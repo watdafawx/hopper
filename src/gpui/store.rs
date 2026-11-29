@@ -2618,6 +2618,12 @@ impl Store {
         }
     }
 
+    /// Whether the image could not be fetched (gone, blocked, not a picture).
+    /// Pages show its alt text instead of a blank gap.
+    pub fn image_failed(&self, url: &str) -> bool {
+        matches!(self.images.get(url), Some(Image::Failed))
+    }
+
     /// A project's categories, once known.
     pub fn categories(&self, a: &instances::Addon) -> &[String] {
         hopper::modmeta::key(a)

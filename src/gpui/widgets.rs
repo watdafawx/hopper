@@ -2229,6 +2229,28 @@ pub fn pack_page(
         .into_any_element()
 }
 
+/// `md` with each image in `failed` (by key) replaced by its alt text, so a
+/// picture that can't be fetched leaves its words (still inside its link)
+/// instead of an invisible link.
+fn failed_images_as_alt(md: &str, failed: &[&str]) -> String {
+    let mut out = md.to_string();
+    for key in failed {
+        let tail = format!("](<{key}>)");
+        let mut from = 0;
+        while let Some(rel) = out[from..].find(&tail) {
+            let end = from + rel + tail.len();
+            let close = from + rel;
+            let Some(start) = out[..close].rfind("![") else { break };
+            let alt = out[start + 2..close].trim();
+            let alt = if alt.is_empty() { "image" } else { alt };
+            let alt = alt.to_string();
+            out.replace_range(start..end, &alt);
+            from = start + alt.len();
+        }
+    }
+    out
+}
+
 /// A 1x1 transparent PNG: what a description image shows until the store
 /// has cached it (GPUI would otherwise fetch it itself, uncached).
 fn blank_image() -> Arc<Image> {
@@ -2648,6 +2670,7 @@ pub fn description_view(
 ) -> AnyElement {
     use hopper::richtext::Segment;
     let s = store.read(cx);
+    let failed: Vec<&str> = images.iter().map(String::as_str).filter(|k| s.image_failed(k)).collect();
     let cached: Arc<std::collections::HashMap<String, Arc<Path>>> = Arc::new(
         images
             .iter()
@@ -2686,7 +2709,10 @@ pub fn description_view(
         let store = store.clone();
         let gallery = gallery.clone();
         move |url: &str, window: &mut Window, cx: &mut App| {
-            match gallery.iter().position(|s| s.url == url) {
+            // A picture's own link carries its cache key (maybe with a width
+            // suffix), the viewer's list the plain address.
+            let plain = hopper::imgcache::split_width(url).0;
+            match gallery.iter().position(|s| s.url == plain) {
                 Some(i) => {
                     crate::image_viewer::open(store.clone(), (*gallery).clone(), i, window, cx)
                 }
@@ -2714,9 +2740,13 @@ pub fn description_view(
                 let open = open.clone();
                 let pics = crate::thumbs::cache(cx);
                 let shown = tr.shown(md);
+                let is_shown = shown.is_some();
+                let text = shown.unwrap_or_else(|| SharedString::from(md.clone()));
+                // Pictures that failed to load become their alt text.
+                let text = if failed.is_empty() { text } else { SharedString::from(failed_images_as_alt(&text, &failed)) };
                 gpui_kit::base::TextView::markdown(
-                    ElementId::Name(format!("{id}:{i}{}", if shown.is_some() { ":en" } else { "" }).into()),
-                    shown.unwrap_or_else(|| SharedString::from(md.clone())),
+                    ElementId::Name(format!("{id}:{i}{}", if is_shown { ":en" } else { "" }).into()),
+                    text,
                 )
                 .scrollable(false)
                 .selectable(true)
@@ -2765,6 +2795,24 @@ pub fn description_view(
                     let target = b.link.clone().unwrap_or_else(|| b.url.clone());
                     let frame = clips.get(&b.key).map(|c| c.frame_now());
                     let open = open.clone();
+                    // A picture that can't be fetched leaves its alt text.
+                    if failed.contains(&b.key.as_str()) {
+                        return div()
+                            .id(ElementId::NamedInteger(format!("{id}:{i}").into(), j as u64))
+                            .flex_none()
+                            // Looks like the description's other links.
+                            .text_color(cx.theme().link)
+                            .underline()
+                            .clickable(cx)
+                            .hover(|s| s.opacity(0.85))
+                            .on_click({
+                                let (open, target) = (open.clone(), target.clone());
+                                move |_, window, cx| open(&target, window, cx)
+                            })
+                            .on_aux_click(desc_aux(&target, open.clone()))
+                            .child(if b.alt.is_empty() { "image".to_string() } else { b.alt.clone() })
+                            .into_any_element();
+                    }
                     // A badge wider than the panel shrinks, keeping its shape.
                     div()
                         .id(ElementId::NamedInteger(format!("{id}:{i}").into(), j as u64))
@@ -2786,6 +2834,7 @@ pub fn description_view(
                             };
                             d.child(img(src).size_full().object_fit(ObjectFit::Contain))
                         })
+                        .into_any_element()
                 }))
                 .into_any_element(),
             // A table of screenshots: cells share the width evenly, each
@@ -2834,6 +2883,24 @@ pub fn description_view(
                                         let target = b.link.clone().unwrap_or_else(|| b.url.clone());
                                         let frame = clips.get(&b.key).map(|c| c.frame_now());
                                         let open = open.clone();
+                                        // A picture that can't be fetched leaves its alt text, as a link.
+                                        if failed.contains(&b.key.as_str()) {
+                                            let el = div()
+                                                .id(ElementId::NamedInteger(format!("{id}:{i}:{r}:{c}").into(), j as u64))
+                                                .flex_none()
+                                                .text_color(cx.theme().link)
+                                                .underline()
+                                                .clickable(cx)
+                                                .hover(|s| s.opacity(0.85))
+                                                .on_click({
+                                                    let (open, target) = (open.clone(), target.clone());
+                                                    move |_, window, cx| open(&target, window, cx)
+                                                })
+                                                .on_aux_click(desc_aux(&target, open.clone()))
+                                                .child(if b.alt.is_empty() { "image".to_string() } else { b.alt.clone() })
+                                                .into_any_element();
+                                            return (el, 40.);
+                                        }
                                         let tile = div()
                                             .id(ElementId::NamedInteger(format!("{id}:{i}:{r}:{c}").into(), j as u64))
                                             .when(!small, |d| d.w_full())
