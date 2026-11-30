@@ -113,6 +113,97 @@ pub fn install_project(
     Ok((inst.root.clone(), line))
 }
 
+/// Puts the mod (pack, shader) `file` of `from` into `into` too, the way it
+/// got into `from`: from its source (CurseForge, Modrinth, a followed link)
+/// first, as the best file for `into`'s Minecraft and loader. Only when the
+/// source can't be reached does the file itself get copied, and only when
+/// both instances run the same Minecraft and loader (a jar for another
+/// version would just break the game). Returns a line saying what happened.
+pub fn install_same(
+    from: &Instance,
+    file: &str,
+    into: &Instance,
+    allow_sources: bool,
+    job: &Job,
+) -> anyhow::Result<String> {
+    use crate::sources::{self, carry};
+    let a = from
+        .addon_by_file(file)
+        .ok_or_else(|| anyhow::anyhow!("{file} isn't in {} any more", from.name))?;
+    let there = |o: &crate::instances::Addon| {
+        o.file_name.eq_ignore_ascii_case(&a.file_name)
+            || (a.project_id != 0 && o.project_id == a.project_id)
+            || (!a.mr_project.is_empty() && o.mr_project == a.mr_project)
+    };
+    if into.addons.iter().any(there) {
+        return Ok(format!("{} is already in {}", a.name, into.name));
+    }
+    let from_source = || -> anyhow::Result<String> {
+        if let Some(mut s) = a.source.clone() {
+            anyhow::ensure!(
+                allow_sources && sources::trusted(&s),
+                "{} comes from {}, which isn't turned on on this PC",
+                a.name,
+                s.publisher
+            );
+            // What it followed before stays with the first instance.
+            s.prev_project = 0;
+            s.prev_mr_project.clear();
+            let pin = carry::Pin { file: a.file_name.clone(), source: s };
+            let mut t = into.clone();
+            sources::install_pinned(&mut t, &pin, a.enabled, job)?;
+            return Ok(format!("Added {} to {}. Updates come from {}.", a.name, into.name, pin.source.publisher));
+        }
+        anyhow::ensure!(a.project_id != 0 || !a.mr_project.is_empty(), "{} has no source", a.name);
+        // A Modrinth id's number is only known again once it's been made.
+        let id = if a.mr_project.is_empty() { a.project_id } else { crate::modrinth::num_id(&a.mr_project) };
+        let m = crate::source::get_mod(id)?;
+        let class = if a.class_id == 0 { m.class_id.unwrap_or(cf::CLASS_MODS) } else { a.class_id };
+        let place = Placement { instances_root: Path::new(""), target: Some(into.clone()), dest: None };
+        install_project(&m, None, class, place, job).map(|(_, line)| line)
+    };
+    match from_source() {
+        Ok(line) => Ok(line),
+        Err(e) => {
+            let same_game = from.game_version == into.game_version && install::loader_of(from) == install::loader_of(into);
+            anyhow::ensure!(
+                same_game,
+                "{e:#}. A copy wouldn't fit either: {} is Minecraft {} ({}) and {} is Minecraft {} ({}).",
+                from.name,
+                from.game_version,
+                from.loader,
+                into.name,
+                into.game_version,
+                into.loader
+            );
+            job.note(format!("{}: {e:#}. Copying the file instead.", a.name));
+            copy_across(from, a, into)
+        }
+    }
+}
+
+/// Copies `a`'s file from `from` to `into` with its record (project, source,
+/// whether it's on), so `into` lists it as the same mod.
+fn copy_across(from: &Instance, a: &crate::instances::Addon, into: &Instance) -> anyhow::Result<String> {
+    let src = from.addon_path(a);
+    anyhow::ensure!(src.exists(), "{} isn't on disk in {}", a.file_name, from.name);
+    let dest = crate::packs::copy_pack(&src, &into.root.join(a.folder()))?;
+    let name = dest.file_name().unwrap_or_default().to_string_lossy().trim_end_matches(".disabled").to_string();
+    let mut rec = a.clone();
+    rec.file_name = name;
+    rec.from_pack = false;
+    rec.locked = false;
+    rec.locked_version.clear();
+    rec.cf_locked = false;
+    rec.date_added = crate::time::now_iso();
+    // A picture in this PC's cache means nothing to the other instance's record.
+    if !rec.icon.starts_with("http") {
+        rec.icon.clear();
+    }
+    Instance::update_on_disk(&into.root, |inst| crate::install::put_identified(inst, rec))?;
+    Ok(format!("Copied {} to {}", a.name, into.name))
+}
+
 /// A file's required, optional and incompatible projects, required first.
 pub fn dependencies(f: &cf::File) -> Vec<(cf::Mod, u32)> {
     // Modrinth files carry every relation in `dependencies` too; the
@@ -318,6 +409,40 @@ pub fn human_count(n: f64) -> String {
 mod tests {
     use super::*;
     use crate::instances::Addon;
+
+    /// The copy fallback puts the jar and its record into the other
+    /// instance: still switched off, still the same project, no pack flag.
+    #[test]
+    fn copy_across_keeps_the_record() {
+        let tmp = std::env::temp_dir().join(format!("hopper-same-in-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (a_root, b_root) = (tmp.join("a"), tmp.join("b"));
+        for r in [&a_root, &b_root] {
+            std::fs::create_dir_all(r.join("mods")).unwrap();
+        }
+        let rec = Addon {
+            project_id: 42,
+            file_name: "cool-1.0.jar".into(),
+            name: "Cool".into(),
+            enabled: false,
+            from_pack: true,
+            locked: true,
+            class_id: cf::CLASS_MODS,
+            ..Default::default()
+        };
+        std::fs::write(a_root.join("mods/cool-1.0.jar.disabled"), b"jar").unwrap();
+        let from = Instance { root: a_root, name: "A".into(), addons: vec![rec.clone()], ..Default::default() };
+        let into = Instance { root: b_root.clone(), name: "B".into(), ..Default::default() };
+        into.save().unwrap();
+        let line = copy_across(&from, &rec, &into).unwrap();
+        assert_eq!(line, "Copied Cool to B");
+        assert!(b_root.join("mods/cool-1.0.jar.disabled").is_file());
+        let back = crate::instances::load(&b_root).unwrap();
+        let got = back.addon_by_file("cool-1.0.jar").expect("record");
+        assert_eq!(got.project_id, 42);
+        assert!(!got.enabled && !got.from_pack && !got.locked);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn installed_as_matches_across_sites() {

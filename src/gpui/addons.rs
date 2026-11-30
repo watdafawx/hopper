@@ -4847,7 +4847,7 @@ It stays disabled after updating: turn it on in the On column.")
             page,
             update_file,
             reset_cfg,
-            (pid_menu, locked, mr, has_project, global, on),
+            (pid_menu, locked, mr, has_project, global, on, !global && !self.remote && self.class != cf::CLASS_DATAPACKS),
             update.map(|u| (u.versions(), u.file.file_name.clone(), vlocked)),
             src_menu,
             keep_menu,
@@ -5689,7 +5689,7 @@ Change version", a.file_name).into()
         page: String,
         update_file: Option<hopper::cf::File>,
         reset_cfg: Option<(Entity<Store>, PathBuf, u64, String, Option<(bool, String)>)>,
-        (pid_menu, locked, mr, has_project, global, on): (u64, bool, bool, bool, bool, bool),
+        (pid_menu, locked, mr, has_project, global, on, elsewhere): (u64, bool, bool, bool, bool, bool, bool),
         // The offered update's (versions, file name, locked out).
         vlock: Option<((String, String), String, bool)>,
         src_menu: Option<SrcMenu>,
@@ -5703,7 +5703,7 @@ Change version", a.file_name).into()
             // A source-tracked mod isn't on either site.
             let followed = src_menu.as_ref().is_some_and(|s| s.source.is_some());
             let has_site = has_project && !followed;
-            Rc::new(move |menu, _, _| {
+            Rc::new(move |menu, window, cx| {
                 let f = f_menu.clone();
                 let (v1, v2, v3, v4, v5) = (
                     view.clone(),
@@ -5879,6 +5879,8 @@ Change version", a.file_name).into()
                         },
                     ),
                 );
+                // The same mod in another instance, from its source first.
+                let menu = if elsewhere { Self::elsewhere_items(menu, &view, &f, window, cx) } else { menu };
                 // Copy to / Move to the other places this kind of pack loads from.
                 crate::datapacks::copy_move_items(menu, &view, &f, &places)
                 .separator()
@@ -5888,6 +5890,65 @@ Change version", a.file_name).into()
                     },
                 ))
             })
+    }
+
+    /// "Install in another instance ▸": one entry per other instance.
+    fn elsewhere_items(
+        menu: PopupMenu,
+        view: &Entity<Self>,
+        file: &str,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let others: Vec<(String, PathBuf)> = {
+            let this = view.read(cx);
+            let store = this.store.read(cx);
+            // A server (not in the instance list) has no one to hand it to.
+            if this.root.as_ref().and_then(|r| store.instance(r)).is_none() {
+                return menu;
+            }
+            store
+                .instances()
+                .iter()
+                .filter(|i| Some(&i.root) != this.root.as_ref() && i.unreadable.is_none())
+                .map(|i| (i.name.clone(), i.root.clone()))
+                .collect()
+        };
+        if others.is_empty() {
+            return menu;
+        }
+        let (view, file) = (view.clone(), file.to_string());
+        menu.separator().submenu("Install in another instance", window, cx, move |sub, _, _| {
+            // Many instances: the list scrolls (up to half the window) instead of running off screen.
+            let mut sub = sub.scrollable(true);
+            for (name, root) in &others {
+                let (v, f, r) = (view.clone(), file.clone(), root.clone());
+                sub = sub.item(PopupMenuItem::new(name.clone()).icon(IconName::Download).on_click(move |_, window, cx| {
+                    v.update(cx, |this, cx| this.install_elsewhere(f.clone(), r.clone(), window, cx))
+                }));
+            }
+            sub
+        })
+    }
+
+    /// Gets the same mod into instance `to`: from its source, else (same
+    /// Minecraft and loader) a copy of the file. See `browse::install_same`.
+    fn install_elsewhere(&mut self, file: String, to: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        let store = self.store.read(cx);
+        let (Some(from), Some(into)) = (store.instance(&root).cloned(), store.instance(&to).cloned()) else { return };
+        let what = from.addon_by_file(&file).map_or(file.clone(), |a| a.name.clone());
+        let allow = store.settings().allow_sources;
+        let title = format!("Adding {what} to {}", into.name);
+        store.spawn_instance_job(&to, title.clone(), move |job| {
+            let mut into = into;
+            crate::store::fresh(&mut into);
+            let before = crate::store::Before::at(&into.root);
+            let line = hopper::browse::install_same(&from, &file, &into, allow, job)?;
+            job.detail(line);
+            Ok(crate::store::Msg::added(into.root.clone(), &before, None))
+        });
+        window.push_notification(Notification::info(title), cx);
     }
 
     /// Whether the rows show the Update / Changelog column.
