@@ -2637,6 +2637,17 @@ pub fn link_handler(
     }
 }
 
+/// What a description link does, for its hover tip: a project page opens
+/// in Hopper unless the project can't be found (unlisted ones can't), and
+/// anything else opens in the browser.
+fn desc_link_tip(target: &str) -> &'static str {
+    if hopper::source::project_link(target).is_some() {
+        "Opens in Hopper, or in your browser if Hopper can't find it"
+    } else {
+        "Opens in your browser"
+    }
+}
+
 /// The middle / right click handler of an image link in a description.
 fn desc_aux(
     target: &str,
@@ -2805,6 +2816,10 @@ pub fn description_view(
                             .underline()
                             .clickable(cx)
                             .hover(|s| s.opacity(0.85))
+                            .tooltip({
+                                let tip = desc_link_tip(&target);
+                                move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx)
+                            })
                             .on_click({
                                 let (open, target) = (open.clone(), target.clone());
                                 move |_, window, cx| open(&target, window, cx)
@@ -2892,6 +2907,10 @@ pub fn description_view(
                                                 .underline()
                                                 .clickable(cx)
                                                 .hover(|s| s.opacity(0.85))
+                                                .tooltip({
+                                                    let tip = desc_link_tip(&target);
+                                                    move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx)
+                                                })
                                                 .on_click({
                                                     let (open, target) = (open.clone(), target.clone());
                                                     move |_, window, cx| open(&target, window, cx)
