@@ -6290,6 +6290,9 @@ impl Render for BrowseView {
             .children(in_row)
             .child(results)
             .children(detail)
+            // The logos are drawn in their own layer: it goes before the
+            // drawer, or they paint over it.
+            .children(self.logo_layer.clone())
             .when_some(drawer, |r, filters| {
                 // A drawer on the results' left edge; the Filters button
                 // closes it again (a click beside it would also catch the
@@ -6311,7 +6314,6 @@ impl Render for BrowseView {
                         .child(filters),
                 )
             })
-            .children(self.logo_layer.clone())
             .into_any_element()
     }
 }
