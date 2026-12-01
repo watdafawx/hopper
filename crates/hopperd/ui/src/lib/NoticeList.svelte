@@ -29,7 +29,7 @@
         <span class="nrt"><b title={tip(m)}>{m.title}</b>{#if m.subject}<span class="tiny muted" title={tip(m)}>{m.subject}</span>{/if}</span>
         {#if m.primary}{@render m.primary(fit)}{/if}
         {#if rowMore}<button class="btn sm ghost icon" title={open[m.id] ? 'Hide details' : 'Details'} aria-expanded={!!open[m.id]} onclick={() => toggle(m.id)}>{#if open[m.id]}<ChevronUp size={13} />{:else}<ChevronDown size={13} />{/if}</button>{/if}
-        {#if m.dismiss}<button class="btn sm ghost icon" title="Hide this notice" aria-label="Hide this notice" onclick={m.dismiss}><X size={13} /></button>{/if}
+        {#if m.dismiss}<button class="btn sm ghost icon" title="Dismiss" aria-label="Dismiss" onclick={m.dismiss}><X size={13} /></button>{/if}
       </div>
       {#if open[m.id]}
         <div class="ndetails in-list {m.tier}">

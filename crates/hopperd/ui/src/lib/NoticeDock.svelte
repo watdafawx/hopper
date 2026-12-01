@@ -84,7 +84,7 @@
             {#if n.primary}<span class="nacts">{@render n.primary(fit)}</span>{/if}
           </div>
           {#if more(n)}<button class="btn sm ghost icon" title={open[n.id] ? 'Hide details' : 'Details'} aria-expanded={!!open[n.id]} onclick={() => toggle(n.id)}>{#if open[n.id]}<ChevronDown size={13} />{:else}<ChevronUp size={13} />{/if}</button>{/if}
-          {#if n.dismiss}<button class="btn sm ghost icon" title="Hide this notice" aria-label="Hide this notice" onclick={n.dismiss}><X size={13} /></button>{/if}
+          {#if n.dismiss}<button class="btn sm ghost icon" title="Dismiss" aria-label="Dismiss" onclick={n.dismiss}><X size={13} /></button>{/if}
         </div>
         {#if open[n.id] && more(n)}
           <div class="nsdetails">

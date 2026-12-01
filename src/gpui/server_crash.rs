@@ -94,6 +94,13 @@ pub fn stopped_change(c: &Crash) -> Option<(String, Option<Changed>)> {
     Some((s.file_name.clone(), s.changed.clone()))
 }
 
+/// What a closed "The server crashed" notice is remembered by: the server
+/// and the crash (its report and when it happened). A new crash has another
+/// report or time, so its notice shows again; the same crash stays closed.
+pub fn crash_notice_key(root: &Path, source: &Path, when: i64) -> String {
+    hopper::settings::notice_key(&root.to_string_lossy(), "server-crash", &format!("crash|{}|{}", source.to_string_lossy(), when))
+}
+
 pub enum StripEvent {
     /// "See why": open Logs & crashes on this report (its path under the
     /// server folder).
@@ -211,10 +218,15 @@ impl CrashStrip {
 impl CrashStrip {
     /// The crash as a notice for the server page's notice slot: "The server
     /// crashed", what stopped it, "Roll back X to 1.2" when Hopper kept the
-    /// older copy, and "See why →" (Logs & crashes). It stops play, so it
-    /// can't be closed; it goes when the server starts without crashing.
+    /// older copy, and "See why →" (Logs & crashes). The ✕ ("Dismiss")
+    /// hides it for this crash only (and the hero's chip with it); a new
+    /// crash shows it again. The report stays in Logs & crashes.
     pub fn notice(&mut self, cx: &mut Context<Self>) -> Option<Notice> {
         let (root, c) = (self.root.clone()?, self.crash().cloned()?);
+        let key = crash_notice_key(&root, &c.source, c.when);
+        if self.store.read(cx).notice_hidden(&key) {
+            return None;
+        }
         // Names from the pack the server runs, else the jar's own.
         let (addons, pack) = {
             let store = self.store.read(cx);
@@ -267,7 +279,7 @@ impl CrashStrip {
         let changed = stopped.and_then(|(_, ch)| ch);
         let view = cx.entity().downgrade();
         let busy = self.busy;
-        let mut n = Notice::new("srv-crash", Tier::Stop, "The server crashed").since(c.when);
+        let mut n = Notice::new("srv-crash", Tier::Stop, "The server crashed").since(c.when).closable().dismiss_key(&self.store, key);
         n = match what {
             Some((line, details)) => n.subject_rich(subject, line).details(details),
             None => n.subject(subject),
@@ -305,7 +317,42 @@ impl CrashStrip {
 
 #[cfg(test)]
 mod tests {
-    use super::needs_read;
+    use super::{crash_notice_key, needs_read};
+    use std::path::Path;
+
+    #[test]
+    fn closed_crash_stays_closed_and_a_new_one_shows() {
+        let root = Path::new("C:/srv/atm");
+        let old = Path::new("crash-reports/crash-1.txt");
+        let new = Path::new("crash-reports/crash-2.txt");
+        let mut s = hopper::settings::Settings::default();
+        let k1 = crash_notice_key(root, old, 100);
+        assert!(!s.notice_hidden(&k1));
+        s.hide_notice(&k1);
+        // Same crash: still closed.
+        assert!(s.notice_hidden(&crash_notice_key(root, old, 100)));
+        // New report, or the same report written again later: shows again.
+        assert!(!s.notice_hidden(&crash_notice_key(root, new, 200)));
+        assert!(!s.notice_hidden(&crash_notice_key(root, old, 101)));
+        // Another server's crash is not affected.
+        assert!(!s.notice_hidden(&crash_notice_key(Path::new("C:/srv/other"), old, 100)));
+    }
+
+    #[test]
+    fn closing_a_new_crash_forgets_the_older_one_and_clearing_resets() {
+        let root = Path::new("C:/srv/atm");
+        let mut s = hopper::settings::Settings::default();
+        let k1 = crash_notice_key(root, Path::new("a.txt"), 1);
+        let k2 = crash_notice_key(root, Path::new("b.txt"), 2);
+        s.hide_notice(&k1);
+        s.hide_notice(&k2);
+        assert!(s.notice_hidden(&k2));
+        assert!(!s.notice_hidden(&k1));
+        // The player clears the reports; the same crash can't come back, but
+        // showing it again (undo) works.
+        s.show_notice(&k2);
+        assert!(!s.notice_hidden(&k2));
+    }
 
     #[test]
     fn reads_first_time_and_for_another_server() {

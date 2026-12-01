@@ -482,7 +482,7 @@ fn strip(n: Notice, fit: Fit, state: &Entity<DockState>, open: &HashSet<SharedSt
             .xsmall()
             .ghost()
             .icon(IconName::X)
-            .tooltip("Hide this notice")
+            .tooltip("Dismiss")
             .on_click(move |_, window, cx| f(window, cx))
     });
     let tip: SharedString = match &n.subject {
@@ -689,7 +689,7 @@ fn list_row(n: Notice, state: &Entity<SlotState>, open: &HashSet<SharedString>, 
             .xsmall()
             .ghost()
             .icon(IconName::X)
-            .tooltip("Hide this notice")
+            .tooltip("Dismiss")
             .on_click(move |_, window, cx| f(window, cx))
     });
     v_flex()
