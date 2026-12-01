@@ -467,8 +467,8 @@ impl CreateForm {
     /// lines while it is still being worked out.
     fn pick_card(&self, label: &'static str, cx: &mut Context<Self>) -> Field {
         let theme = cx.theme();
-        let (border, bg, skeleton, muted, radius) =
-            (theme.border, theme.background, theme.skeleton, theme.muted_foreground, theme.radius_lg);
+        let (border, bg, skeleton, muted, radius, warning) =
+            (theme.border, theme.background, theme.skeleton, theme.muted_foreground, theme.radius_lg, crate::theme::ink(theme.warning));
         let card = v_flex().w_full().min_w_0().overflow_hidden().gap_1().px_4().py_3().rounded(radius).border_1().border_color(border).bg(bg);
         let card = match &self.pick {
             Some(p) => {
@@ -479,6 +479,11 @@ impl CreateForm {
                 };
                 card.child(div().text_base().font_semibold().child(p.line()))
                     .child(div().w_full().min_w_0().text_sm().text_color(muted).child(why))
+                    // Offline the mod system's versions never arrive, and Create stays
+                    // off with nothing saying why.
+                    .when(!self.kind.is_empty() && self.loaded() && self.options().is_empty(), |c| {
+                        c.child(div().w_full().min_w_0().text_sm().text_color(warning).child("Couldn't get the mod system's versions. Check your internet connection, then open this again."))
+                    })
                     .child(h_flex().child(text_link("new-change", "Change", cx).on_click(cx.listener(|this, _, _, cx| {
                         this.changing = true;
                         cx.notify();
