@@ -204,7 +204,7 @@ fn version_json(f: &cf::File, mr: bool) -> Value {
 fn look_up(link: &PackLink) -> anyhow::Result<Value> {
     let mr = link.mr();
     if !mr && cf::api_key().is_none() {
-        anyhow::bail!("CurseForge needs an API key to check for pack updates: add one in Access & devices.");
+        anyhow::bail!("CurseForge needs an API key to check for pack updates: add one in Settings › Mod sources.");
     }
     let (pid, fid) = link.ids()?;
     let m = source::get_mod(pid)?;
@@ -384,7 +384,7 @@ async fn plan(
         return Err(bad("Modrinth packs don't publish server packs, so Hopper can't update this server in place."));
     }
     if cf::api_key().is_none() {
-        return Err(bad("CurseForge needs an API key: add one in Access & devices."));
+        return Err(bad("CurseForge needs an API key: add one in Settings › Mod sources."));
     }
     let title = format!("Comparing {} with its pack's update", e.name);
     let job = spawn(&app, title, move |job| {

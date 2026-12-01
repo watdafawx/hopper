@@ -652,7 +652,7 @@ async fn search(
     let page: u32 = q.get("page").and_then(|p| p.parse().ok()).unwrap_or(0);
     let v = blocking(move || {
         if !use_mr && cf::api_key().is_none() {
-            anyhow::bail!("CurseForge needs an API key: add one in Access & devices, or search Modrinth.");
+            anyhow::bail!("CurseForge needs an API key: add one in Settings › Mod sources, or search Modrinth.");
         }
         let inst = instance(&e)?;
         let s = cf::Search {

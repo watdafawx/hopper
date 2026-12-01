@@ -447,7 +447,7 @@
     <aside class="filters" class:open={showFilters}>
       <div class="seg site">
         <button class:on={both} onclick={() => setSource('both')} title={cfKey ? 'CurseForge and Modrinth together' : 'Modrinth only until a CurseForge key is added'}>Both</button>
-        <button class="cf" class:on={source === 'curseforge'} disabled={!cfKey} title={cfKey ? '' : 'Needs a CurseForge API key (Access & devices)'} onclick={() => setSource('curseforge')}>CurseForge</button>
+        <button class="cf" class:on={source === 'curseforge'} disabled={!cfKey} title={cfKey ? '' : 'Needs a CurseForge API key (Settings › Mod sources)'} onclick={() => setSource('curseforge')}>CurseForge</button>
         <button class="mr" class:on={source === 'modrinth'} onclick={() => setSource('modrinth')}>Modrinth</button>
       </div>
       <span class="lbl">Type</span>
@@ -520,7 +520,7 @@
           <button class="btn sm" onclick={() => setSource(target.pack_source)}>Switch to {SITE[target.pack_source]}</button></div>
       {/if}
       {#each warnings.filter((w) => w !== 'nokey') as w (w)}<div class="small warn">{w}</div>{/each}
-      {#if warnings.includes('nokey') && both}<div class="small muted row"><KeyRound size={13} />Showing Modrinth only: add a CurseForge API key in Access &amp; devices to search both.</div>{/if}
+      {#if warnings.includes('nokey') && both}<div class="small muted row"><KeyRound size={13} />Showing Modrinth only: add a CurseForge API key in Settings › Mod sources to search both.</div>{/if}
 
       <div class="list">
         {#each results as r (r.source + ':' + r.id)}

@@ -1,6 +1,6 @@
 <script>
-  // The panel's CurseForge API key: set, change or remove it. In Access &
-  // devices, and in the Mods tab while there is none.
+  // The panel's CurseForge API key: set, change or remove it. In Settings ›
+  // Mod sources, and in the Mods tab while there is none.
   import { ExternalLink, KeyRound, Save } from '@lucide/svelte';
   import { api } from './lib/api.js';
   import { say } from './lib/toast.svelte.js';
