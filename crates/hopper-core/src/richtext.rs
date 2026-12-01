@@ -1760,6 +1760,16 @@ fn badge_row(b: &Block) -> Option<Vec<Badge>> {
     (out.len() >= 2 || by_height).then_some(out)
 }
 
+/// A badge's size scaled down to at most `max_w` wide, keeping its shape;
+/// never scaled up.
+pub fn fit_badge(w: f32, h: f32, max_w: f32) -> (f32, f32) {
+    if w > max_w && w > 0. {
+        (max_w, (h * max_w / w).max(1.))
+    } else {
+        (w, h)
+    }
+}
+
 /// Blocks as [`Segment`]s: rows of badges and videos on their own,
 /// everything between them as [`to_markdown`] makes it.
 pub fn to_segments(blocks: &[Block]) -> Vec<Segment> {
@@ -2171,6 +2181,39 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|r| r.len() == 2 && r.iter().all(|c| c.len() == 1)));
         assert_eq!(rows[1][0][0].url, "https://media.forgecdn.net/c.png");
+    }
+
+    /// Continuity: NeoForged's description opens with five rows of SVG
+    /// badges and logos before its first paragraph. Each row is its own
+    /// badge segment, in order, with the text after them: nothing is left
+    /// to draw inside the text (the logos once drew over it).
+    #[test]
+    fn badge_rows_come_before_the_text_in_their_own_segments() {
+        let html = include_str!("richtext_fixtures/descriptions/cf-continuity-neoforged.html");
+        let segs = to_segments(&parse(html));
+        // Segment 0 is the title; then rows of 3, 2, 1 and 3 badges.
+        assert!(matches!(&segs[0], Segment::Markdown(t) if t.contains("Continuity (NeoForge)")), "{segs:?}");
+        let rows: Vec<usize> = segs[1..]
+            .iter()
+            .map_while(|s| match s {
+                Segment::Badges(b) => Some(b.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rows, [3, 2, 1, 3], "{segs:?}");
+        let Segment::Markdown(text) = &segs[5] else { panic!("{segs:?}") };
+        assert!(text.starts_with("Continuity makes resource packs"), "{text}");
+        assert!(!text.contains("!["), "no image left inside the text: {text}");
+        // The coffee badge gives its height only; the page's size is kept.
+        let Segment::Badges(coffee) = &segs[3] else { panic!() };
+        assert_eq!((coffee[0].width, coffee[0].height), (None, Some(40)));
+    }
+
+    #[test]
+    fn wide_badges_scale_down_keeping_their_shape() {
+        assert_eq!(fit_badge(162., 20., 320.), (162., 20.));
+        assert_eq!(fit_badge(640., 80., 320.), (320., 40.));
+        assert_eq!(fit_badge(1., 1., 320.), (1., 1.));
     }
 
     #[test]

@@ -2290,7 +2290,8 @@ pub fn image_size(path: &Path) -> Option<(u32, u32)> {
     let mut sizes = SIZES.get_or_init(Default::default).lock().ok()?;
     *sizes
         .entry(path.to_path_buf())
-        .or_insert_with(|| image::image_dimensions(path).ok())
+        // SVGs (shields, badge sets) have no pixels to read: use their own size.
+        .or_insert_with(|| image::image_dimensions(path).ok().or_else(|| hopper::imgcache::svg_size(path)))
 }
 
 /// A bar over author-written text (changelogs, descriptions) that isn't in
@@ -2677,6 +2678,9 @@ fn desc_aux(
     }
 }
 
+/// The widest an SVG badge is drawn, in pixels: narrower than any peek panel.
+const BADGE_MAX_W: f32 = 320.;
+
 /// A project description (from `richtext::to_segments`) with its images
 /// served from the store's cache (stills of animated ones, unless the store
 /// decoded them to play, scaled to the width the page gave them) and opened in Hopper's image viewer on click;
@@ -2843,12 +2847,19 @@ pub fn description_view(
                             .into_any_element();
                     }
                     // A badge wider than the panel shrinks, keeping its shape.
+                    // An SVG has no pixel size to size its box by, so its
+                    // box gets the height too (the aspect ratio alone let a
+                    // 40 px logo draw over the text below it); one wider than
+                    // `BADGE_MAX_W` is scaled down to it.
+                    let svg = path.as_deref().is_some_and(hopper::imgcache::is_svg);
+                    let (w, h) = if svg { hopper::richtext::fit_badge(w, h, BADGE_MAX_W) } else { (w, h) };
                     div()
                         .id(ElementId::NamedInteger(format!("{id}:{i}").into(), j as u64))
                         .flex_none()
                         .w(px(w))
                         .max_w_full()
                         .aspect_ratio(w / h)
+                        .when(svg, |d| d.h(px(h)))
                         .clickable(cx)
                         .hover(|s| s.opacity(0.85))
                         .on_click({

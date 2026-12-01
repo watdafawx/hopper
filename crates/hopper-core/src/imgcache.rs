@@ -275,6 +275,67 @@ pub fn is_svg(path: &Path) -> bool {
     })
 }
 
+/// The size an SVG draws at on its own, in pixels: its root `width` and
+/// `height`, else its `viewBox`. Shields and badge sets give one of the two;
+/// percentages and other units give none. Raster decoders can't read these
+/// files, so without this a badge has no shape to lay out by.
+pub fn svg_size_bytes(head: &[u8]) -> Option<(u32, u32)> {
+    let text = String::from_utf8_lossy(&head[..head.len().min(4096)]);
+    let start = text.to_ascii_lowercase().find("<svg")?;
+    let tag = &text[start..];
+    let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
+    let attr = |name: &str| -> Option<String> {
+        let lower = tag.to_ascii_lowercase();
+        let mut from = 0;
+        while let Some(i) = lower[from..].find(name) {
+            let at = from + i;
+            from = at + name.len();
+            // A whole attribute name: not `stroke-width` or `data-height`.
+            if at == 0 || !(lower.as_bytes()[at - 1] as char).is_ascii_whitespace() {
+                continue;
+            }
+            let rest = tag[from..].trim_start().strip_prefix('=')?.trim_start();
+            let q = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+            let rest = &rest[1..];
+            return Some(rest[..rest.find(q)?].to_string());
+        }
+        None
+    };
+    let px = |v: &str| -> Option<f32> {
+        let v = v.trim();
+        let num: String = v.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        let unit = v[num.len()..].trim();
+        if !(unit.is_empty() || unit == "px") {
+            return None;
+        }
+        num.parse::<f32>().ok().filter(|n| *n >= 1.)
+    };
+    let size = |w: f32, h: f32| Some((w.round().clamp(1., 8192.) as u32, h.round().clamp(1., 8192.) as u32));
+    let view = attr("viewbox").and_then(|v| {
+        let n: Vec<f32> = v.split(|c: char| c == ' ' || c == ',').filter(|p| !p.is_empty()).filter_map(|p| p.parse().ok()).collect();
+        (n.len() == 4 && n[2] >= 1. && n[3] >= 1.).then(|| (n[2], n[3]))
+    });
+    let w = attr("width").and_then(|v| px(&v));
+    let h = attr("height").and_then(|v| px(&v));
+    match (w, h, view) {
+        (Some(w), Some(h), _) => size(w, h),
+        // One side given: the other follows the view box's shape.
+        (Some(w), None, Some((vw, vh))) => size(w, w * vh / vw),
+        (None, Some(h), Some((vw, vh))) => size(h * vw / vh, h),
+        (None, None, Some((vw, vh))) => size(vw, vh),
+        _ => None,
+    }
+}
+
+/// [`svg_size_bytes`] of the cached file at `path`.
+pub fn svg_size(path: &Path) -> Option<(u32, u32)> {
+    use std::io::Read;
+    let mut head = vec![0u8; 4096];
+    let n = std::fs::File::open(path).and_then(|mut f| f.read(&mut head)).ok()?;
+    head.truncate(n);
+    is_svg_bytes(&head).then(|| svg_size_bytes(&head)).flatten()
+}
+
 /// The first frame of a cached GIF or WebP as a PNG next to it, made once.
 /// An animated icon makes a UI redraw every frame for as long as it shows;
 /// a still one costs nothing. Other images come back as they are.
@@ -479,6 +540,22 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn svg_size_reads_the_root_tag() {
+        // shields.io: width and height, with a nested element's size ignored.
+        let shield = br#"<svg xmlns="http://www.w3.org/2000/svg" width="162" height="20" role="img"><rect width="99" height="9"/></svg>"#;
+        assert_eq!(svg_size_bytes(shield), Some((162, 20)));
+        // devins-badges: both sizes and a view box; a stroke-width is no size.
+        let logo = br#"<svg xmlns="http://www.w3.org/2000/svg" stroke-width="3" width="40" height="40" fill="none" viewBox="0 0 40 40">"#;
+        assert_eq!(svg_size_bytes(logo), Some((40, 40)));
+        // View box only, one side only, units and percentages.
+        assert_eq!(svg_size_bytes(br#"<svg viewBox="0 0 24 12">"#), Some((24, 12)));
+        assert_eq!(svg_size_bytes(br#"<svg height="48" viewBox="0 0 100 50">"#), Some((96, 48)));
+        assert_eq!(svg_size_bytes(br#"<svg width="64px" height='32px'>"#), Some((64, 32)));
+        assert_eq!(svg_size_bytes(br#"<svg width="100%" height="100%">"#), None);
+        assert_eq!(svg_size_bytes(b"not an svg"), None);
+    }
+
     use super::*;
 
     #[test]
