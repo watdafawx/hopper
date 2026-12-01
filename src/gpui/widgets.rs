@@ -4029,6 +4029,11 @@ pub fn set_page_room(px: f32) {
     PAGE_ROOM.with(|r| r.set(Some(px)));
 }
 
+/// [`page_room`] for callers that pick a layout by how much room the page has.
+pub fn page_room_px() -> Option<f32> {
+    page_room()
+}
+
 fn page_room() -> Option<f32> {
     PAGE_ROOM.with(|r| r.get())
 }

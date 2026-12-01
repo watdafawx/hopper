@@ -179,7 +179,8 @@ impl Render for CrashHelp {
             .items_center()
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child(div().child(text))
+            // Wraps inside the card instead of running past its edge.
+            .child(div().min_w_0().max_w_full().child(text))
             .when(self.present == Present::Missing, |r| {
                 r.child(
                     Button::new("ca-modrinth")
