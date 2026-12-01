@@ -2292,13 +2292,13 @@ impl ServersView {
             );
         }
         // A panel that says it is stopped won't answer a ping: no chip that
-        // can only say so. A ping that failed is a problem, so it sits right
-        // after the state and is the last pill to fold into "+N"; the
-        // neutral ones (manager, ping time) fold first.
+        // can only say so. A ping that failed is a problem, so it goes first:
+        // the pills fold from the end into "+N" and the first one never
+        // folds, so the problem stays visible at any width.
         if !pstats.as_ref().is_some_and(|p| !p.running && !p.starting) && self.store.read(cx).pingable(&server) {
             let failed = !self.store.read(cx).pinging(&server.root)
                 && self.store.read(cx).status(&server.root).is_some_and(|st| st.ms().is_none());
-            let at = if failed { 1 } else { pills.len() };
+            let at = if failed { 0 } else { pills.len() };
             pill_names.insert(at, if failed { "Didn't answer" } else { "Ping" }.into());
             pills.insert(at, ping_pill(&self.store, &server, cx));
         }
