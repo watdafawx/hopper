@@ -3574,7 +3574,9 @@ impl AddonsView {
         ];
         extra.extend(keep_btn);
         // The picked mods into another instance, each as the file made for it.
-        if !self.remote && self.class != cf::CLASS_DATAPACKS && Self::elsewhere_targets(&cx.entity(), cx).is_some() {
+        // (Read from `self`: this view is being drawn, so it can't be read as an entity.)
+        let has_other = self.store.read(cx).instances().iter().any(|i| i.root != inst.root && i.unreadable.is_none());
+        if !self.remote && self.class != cf::CLASS_DATAPACKS && has_other {
             let (view, files) = (cx.entity(), f5);
             extra.push(
                 Button::new("bulk-elsewhere")
