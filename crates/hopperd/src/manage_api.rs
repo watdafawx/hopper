@@ -29,6 +29,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/v1/servers/{id}/schedule", get(get_schedule).put(put_schedule))
         .route("/api/v1/servers/create", post(create))
         .route("/api/v1/meta/minecraft", get(mc_versions))
+        .route("/api/v1/meta/autopick", get(autopick))
         .route("/api/v1/meta/loaders/{mc}", get(loader_versions))
 }
 
@@ -483,6 +484,18 @@ async fn mc_versions(State(app): State<Arc<App>>, headers: HeaderMap, method: Me
     require(&app, &headers, &method)?;
     let v = blocking(hopper_core::hosting::create::release_versions).await?;
     Ok(Json(json!({ "versions": v })))
+}
+
+/// The Minecraft version and mod system a new server starts with (the same
+/// pick as desktop's New instance), with the sentences the dialog shows.
+/// Never fails: with no data it is the usual pick.
+async fn autopick(State(app): State<Arc<App>>, headers: HeaderMap, method: Method) -> ApiResult<Json<Value>> {
+    require(&app, &headers, &method)?;
+    let p = blocking(|| Ok(hopper_core::autopick::auto_pick())).await?;
+    Ok(Json(json!({
+        "mc": p.mc, "loader": p.loader, "newest": p.newest, "checked": p.checked, "few": p.few,
+        "line": p.line(), "why": p.why(),
+    })))
 }
 
 async fn loader_versions(

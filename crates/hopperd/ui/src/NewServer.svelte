@@ -169,7 +169,7 @@
     if (from === 'pack' && !packFile) return loadingVersions ? 'Loading its versions…' : 'Pick a version.';
     if (from === 'pack' && check?.choice === 'needs_zip') return 'Download the pack from CurseForge, then pick the zip.';
     if (from === 'fresh' || needsPick) {
-      if (!mc) return 'Pick a Minecraft version.';
+      if (!mc) return from === 'fresh' && auto ? 'Checking which Minecraft fits the mods…' : 'Pick a Minecraft version.';
       if (!OPTIONAL_VERSION.includes(loader) && !lv) return loadingLoaders ? 'Loading builds' : `No ${loaderLabel(loader)} builds for ${mc}: pick another version.`;
     }
     if (!name.trim()) return 'Name the server.';
@@ -226,6 +226,42 @@
   // The first Minecraft picked is the newest release the default type has
   // (a brand-new release can be out before NeoForge is); a pick by hand stops it.
   let autoMc = true;
+  // Hopper's pick for a new game (the newest Minecraft most mods work with,
+  // and its mod system), as desktop's New instance shows it: one sentence
+  // and a Change link. A hand pick (or Change) stops it from deciding.
+  let pick = $state(null);
+  let auto = $state(true);
+  let changing = $state(false);
+  let showVer = $state(false);
+  let moreOpts = $state(false);
+  // When Hopper could not ask at all: the usual pick, said the same way.
+  const USUAL = {
+    mc: '1.21.1',
+    loader: 'neoforge',
+    line: 'Minecraft 1.21.1 with NeoForge',
+    why: 'Could not check which mods work, so this is the usual pick.',
+    few: [],
+    checked: false,
+  };
+  // A fresh server starts from the pick unless the player chose by hand.
+  function applyPick() {
+    if (!auto || !pick || from !== 'fresh') return;
+    autoMc = false;
+    loader = pick.loader;
+    mc = versions.includes(pick.mc) ? pick.mc : versions[0] || '';
+  }
+  function usePick() {
+    auto = true;
+    changing = false;
+    applyPick();
+  }
+  // Picking by hand: Hopper's pick stays out of it from here on.
+  function byHand() {
+    auto = false;
+    autoMc = false;
+  }
+  const showPickers = $derived(from !== 'fresh' || !auto || changing);
+  const fewMods = $derived(pick?.checked && loader === pick.loader && (pick.few || []).includes(mc));
   let loadSeq = 0;
   async function loadLoaders() {
     if (!mc) return;
@@ -453,6 +489,7 @@
   function pickFrom(k) {
     from = k;
     error = '';
+    applyPick();
   }
 
   // Escape closes (unless a confirm dialog is on top); Enter in one of
@@ -482,10 +519,14 @@
     nameEl?.focus();
     try {
       versions = (await api('/meta/minecraft')).versions;
-      mc = versions[0] || '';
+      // A fresh server waits for Hopper's pick; a pack or zip never gets one.
+      if (from !== 'fresh') mc = versions[0] || '';
     } catch (e) {
       error = `Couldn't list Minecraft versions: ${e.message}`;
     }
+    // Never an error for the player: with no answer it is the usual pick.
+    pick = await api('/meta/autopick').catch(() => USUAL);
+    applyPick();
   });
 
   const KIND = { server: 'Server pack', curseforge: 'CurseForge client pack', modrinth: 'Modrinth client pack' };
@@ -493,23 +534,48 @@
 
 <svelte:window onkeydown={onWindowKey} />
 
+{#snippet pickLine()}
+  <div class="f">
+    <span class="lbl">Game and mods</span>
+    <div class="pickbox">
+      {#if pick}
+        <b class="pick-line">{pick.line}</b>
+        <span class="small muted">{pick.why} Players need the same mods on their side.</span>
+        <div><button class="linkish" disabled={!!busy} onclick={() => (changing = true)}>Change</button></div>
+      {:else}
+        <span class="skel" aria-hidden="true"></span><span class="skel short" aria-hidden="true"></span>
+      {/if}
+    </div>
+  </div>
+{/snippet}
+
 {#snippet gameFields()}
   <div class="sec">Game</div>
   <div class="grid">
+    {#if from === 'fresh' && pick}
+      <div class="f">
+        <span class="lbl">Game and mods</span>
+        <div class="row pickhead"><b>Choose yourself</b><span class="sp"></span><button class="linkish" disabled={!!busy} onclick={usePick}>Use Hopper's pick</button></div>
+      </div>
+    {/if}
     <div class="f">
       <label class="lbl" for="ns-mc">Minecraft</label>
-      <select id="ns-mc" class="sel" bind:value={mc} onchange={() => (autoMc = false)} disabled={!!busy}>{#each versions as v (v)}<option value={v}>{v}</option>{/each}</select>
+      <select id="ns-mc" class="sel" bind:value={mc} onchange={byHand} disabled={!!busy}>{#each versions as v (v)}<option value={v}>{v}{pick?.mc === v ? " · Hopper's pick" : ''}</option>{/each}</select>
+      {#if fewMods && from === 'fresh'}<div class="tiny warn">If you pick Minecraft {mc}, fewer mods work with it so far.</div>{/if}
     </div>
     <div class="f">
       <span class="lbl" id="ns-loader">Type</span>
       <!-- A value picker: the segmented control, as desktop's New server and New instance. -->
       <div class="seg" role="radiogroup" aria-labelledby="ns-loader">
         {#each ['vanilla', ...LOADER_GROUPS.flatMap(([, ids]) => ids)] as id (id)}
-          <button role="radio" aria-checked={loader === id} class:on={loader === id} disabled={!!busy} onclick={() => (loader = id)}>{id === 'vanilla' ? 'Vanilla' : loaderLabel(id)}</button>
+          <button role="radio" aria-checked={loader === id} class:on={loader === id} disabled={!!busy} onclick={() => { loader = id; byHand(); }}>{id === 'vanilla' ? 'Vanilla' : loaderLabel(id)}</button>
         {/each}
       </div>
     </div>
-    {#if loader === 'vanilla'}
+    {#if from === 'fresh' && !showVer && (loader === 'vanilla' || options.length || loadingLoaders)}
+      <!-- The exact build is rarely needed: the recommended one is used. -->
+      <div class="f"><span class="lbl"></span><div><button class="linkish" onclick={() => (showVer = true)}>More (exact version)</button></div></div>
+    {:else if loader === 'vanilla'}
       <!-- Kept, so switching type doesn't move the fields below. -->
       <div class="f"><span class="lbl">Loader version</span><div class="small muted plain">None: plain Minecraft.</div></div>
     {:else}
@@ -669,13 +735,19 @@
             {#if whereNode}<div class="tiny muted">It runs on {whereNode.name}, in that machine's servers folder. You use it from here like the others.</div>{/if}
           </div>
         {/if}
-        {#if from === 'fresh'}{@render gameFields()}{/if}
+        {#if from === 'fresh'}{#if showPickers}{@render gameFields()}{:else}{@render pickLine()}{/if}{/if}
 
         <div class="grid">
           <div class="f">
             <label class="lbl" for="ns-name">Name</label>
             <div class="input"><input id="ns-name" bind:this={nameEl} bind:value={name} placeholder="Survival" disabled={!!busy} /></div>
           </div>
+          {#if !moreOpts}
+            <div class="f">
+              <span class="lbl">More options</span>
+              <div class="small muted plain"><button class="linkish" disabled={!!busy} onclick={() => (moreOpts = true)}>Show</button> Message in the server list, port, memory{router?.config?.enabled ? ', address' : ''}</div>
+            </div>
+          {:else}
           <div class="f">
             <label class="lbl" for="ns-motd">MOTD</label>
             <div class="input"><input id="ns-motd" bind:value={motd} placeholder="Same as the name" disabled={!!busy} /></div>
@@ -703,6 +775,7 @@
               </div>
               <div class="tiny muted">A name players join by, when the panel's server addresses are on.</div>
             </div>
+          {/if}
           {/if}
         </div>
         <div class="f"><span class="lbl">EULA</span>
@@ -768,6 +841,12 @@
   .tabs button:hover:not(:disabled) { color: var(--text); }
   .tabs button:disabled { opacity: 0.5; cursor: default; }
   .desc { min-height: 1.45em; }
+  /* Hopper's pick: one sentence and why, in a quiet box; two grey lines while it loads. */
+  .pickbox { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--line2); border-radius: var(--radius-lg); padding: 10px 12px; background: var(--base); min-width: 0; }
+  .pick-line { font-size: 15px; font-weight: 600; }
+  .pickhead { align-items: center; padding-top: 7px; }
+  .skel { height: 12px; width: 70%; border-radius: 6px; background: var(--raise); }
+  .skel.short { width: 45%; }
   /* Secondary choices: a tint, not a filled button (one filled orange per region). */
   .seg { display: flex; border: 1px solid var(--line2); border-radius: var(--radius); overflow: hidden; flex: none; align-self: flex-start; max-width: 100%; }
   .seg button { padding: 5px 11px; font-size: 12.5px; color: var(--subtle); }

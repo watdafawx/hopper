@@ -274,6 +274,19 @@ fn post<T: DeserializeOwned>(path: &str, body: &serde_json::Value) -> anyhow::Re
         .with_context(|| format!("reading {path}"))
 }
 
+/// How many mods Modrinth lists for a mod system and Minecraft version
+/// (a search that asks for no hits, so only the total comes back).
+pub fn mod_count(l: Loader, mc: &str) -> anyhow::Result<u64> {
+    let name = loader_name(l).context("no mod system")?;
+    let facets = serde_json::json!([["project_type:mod"], [format!("categories:{name}")], [format!("versions:{mc}")]]);
+    let r: serde_json::Value = get("/search", &[("limit", "0".into()), ("facets", facets.to_string())])?;
+    parse_total_hits(&r).with_context(|| format!("no total for {name} {mc}"))
+}
+
+fn parse_total_hits(r: &serde_json::Value) -> Option<u64> {
+    r["total_hits"].as_u64()
+}
+
 /// Modrinth's loader name.
 pub fn loader_name(l: Loader) -> Option<&'static str> {
     match l {
@@ -928,6 +941,14 @@ pub fn sha1(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn count_search_reads_the_total_hits() {
+        let r: serde_json::Value =
+            serde_json::from_str(r#"{"hits":[],"offset":0,"limit":0,"total_hits":23067}"#).unwrap();
+        assert_eq!(parse_total_hits(&r), Some(23067));
+        assert_eq!(parse_total_hits(&serde_json::json!({"error":"x"})), None);
+    }
 
     #[test]
     fn gallery_thumbs_are_the_small_copy_and_the_viewer_gets_the_original() {
