@@ -302,6 +302,125 @@ pub fn fits(from: &Instance, file: &str, targets: &[Instance], net: bool) -> Vec
         .collect()
 }
 
+/// [`fits`] for several mods at once: one row per file, one answer per game.
+pub fn fits_many(from: &Instance, files: &[String], targets: &[Instance], net: bool) -> Vec<Vec<Option<Fit>>> {
+    files.iter().map(|f| fits(from, f, targets, net)).collect()
+}
+
+/// What a batch does in one game: who goes in, and who is left out and why.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// Mods to add (names).
+    pub go: Vec<String>,
+    /// Mods the game has already.
+    pub already: Vec<String>,
+    /// No file for the game's Minecraft.
+    pub no_version: Vec<String>,
+    /// Files for its Minecraft, none for its loader.
+    pub no_loader: Vec<String>,
+}
+
+impl Plan {
+    /// Sorts `(name, answer)` pairs; a mod that couldn't be checked goes in
+    /// (installing it says what's wrong, as before).
+    pub fn of(items: &[(String, Fit)]) -> Plan {
+        let mut p = Plan::default();
+        for (name, fit) in items {
+            match fit {
+                Fit::Fits | Fit::Unknown => p.go.push(name.clone()),
+                Fit::Already => p.already.push(name.clone()),
+                Fit::NoVersion(_) => p.no_version.push(name.clone()),
+                Fit::NoLoader(_) => p.no_loader.push(name.clone()),
+            }
+        }
+        p
+    }
+
+    /// How a game reads in the menu for `total` mods: how many go in, and
+    /// the line under its name ("5 of 8 fit", or why none do).
+    pub fn note(&self, total: usize, into: &Instance) -> String {
+        let ok = self.go.len();
+        if total == 1 {
+            return String::new();
+        }
+        if ok == total {
+            return format!("All {total} fit");
+        }
+        if ok > 0 {
+            return format!("{ok} of {total} fit");
+        }
+        if self.already.len() == total {
+            return format!("All already in {}", into.name);
+        }
+        if !self.no_version.is_empty() && self.no_loader.is_empty() {
+            return format!("No version for Minecraft {}", into.game_version);
+        }
+        if !self.no_loader.is_empty() && self.no_version.is_empty() {
+            return format!("No {} version", install::loader_of(into).name());
+        }
+        format!("None of {total} fit")
+    }
+
+    /// The one line after a batch: what went in and who stayed out.
+    /// `failed`: mods that fit but couldn't be added.
+    pub fn summary(&self, into: &Instance, added: usize, failed: &[String]) -> String {
+        let game = format!("{} {}", into.game_version, install::loader_of(into).name());
+        let mut parts = vec![format!("Added {added} to {}.", into.name)];
+        let mut left = |names: &[String], what: String| {
+            if !names.is_empty() {
+                parts.push(format!("{} {what}: {}.", names.len(), names.join(", ")));
+            }
+        };
+        let have = |n: usize| if n == 1 { "has" } else { "have" };
+        left(&self.no_version, format!("{} no version for {game}", have(self.no_version.len())));
+        left(&self.no_loader, format!("{} no version for {game}", have(self.no_loader.len())));
+        left(&self.already, format!("{} already there", if self.already.len() == 1 { "was" } else { "were" }));
+        left(failed, "couldn't be added".into());
+        parts.join(" ")
+    }
+}
+
+/// Puts each of `files` of `from` into `into`, each as the file made for
+/// `into`'s own Minecraft and loader (see [`install_same`]). Mods with no
+/// such file, or already there, are skipped; the one-line result says so.
+/// An error only when nothing could be added.
+pub fn install_many(from: &Instance, files: &[String], into: &Instance, allow_sources: bool, job: &Job) -> anyhow::Result<String> {
+    let fit = fits_many(from, files, std::slice::from_ref(into), true);
+    let items: Vec<(String, Fit)> = files
+        .iter()
+        .zip(&fit)
+        .map(|(f, r)| (from.addon_by_file(f).map_or(f.clone(), |a| a.name.clone()), r[0].clone().unwrap_or(Fit::Unknown)))
+        .collect();
+    let plan = Plan::of(&items);
+    let (mut added, mut failed) = (0, Vec::new());
+    for (n, (f, (name, fit))) in files.iter().zip(&items).enumerate() {
+        if !fit.can_install() {
+            continue;
+        }
+        job.detail(format!("{name} ({} of {})", n + 1, files.len()));
+        match install_same(from, f, into, allow_sources, job) {
+            Ok(_) => added += 1,
+            Err(e) => {
+                job.note(format!("{name}: {e:#}"));
+                failed.push(name.clone());
+            }
+        }
+    }
+    let line = plan.summary(into, added, &failed);
+    anyhow::ensure!(added > 0, "{line}");
+    Ok(line)
+}
+
+/// The newest file of `files` (any Minecraft) that `into` can run: made for
+/// its Minecraft and, for mods, its loader. The pick [`install_project`]
+/// makes for the game, so a mod with files for both 1.20.1 Forge and
+/// 1.21.1 NeoForge puts the right one in each.
+pub fn file_for<'a>(files: &'a [cf::File], class_id: u32, into: &Instance) -> Option<&'a cf::File> {
+    let loader = if class_id == cf::CLASS_MODS { install::loader_of(into) } else { Loader::Any };
+    let ours: Vec<cf::File> = files.iter().filter(|f| f.fits(&into.game_version, loader)).cloned().collect();
+    install::pick_best(&ours, &into.game_version).and_then(|b| files.iter().find(|f| f.id == b.id && f.file_name == b.file_name))
+}
+
 /// Copies `a`'s file from `from` to `into` with its record (project, source,
 /// whether it's on), so `into` lists it as the same mod.
 fn copy_across(from: &Instance, a: &crate::instances::Addon, into: &Instance) -> anyhow::Result<String> {
@@ -534,7 +653,7 @@ mod tests {
         Instance { name: name.into(), game_version: mc.into(), loader: loader.into(), ..Default::default() }
     }
 
-    fn file_for(name: &str, tags: &[&str]) -> cf::File {
+    fn tagged(name: &str, tags: &[&str]) -> cf::File {
         cf::File {
             file_name: name.into(),
             game_versions: tags.iter().map(|t| t.to_string()).collect(),
@@ -547,7 +666,7 @@ mod tests {
     /// 1.20.1 Fabric game has the version but not the loader.
     #[test]
     fn only_games_the_mod_has_a_file_for_fit() {
-        let forge_120 = vec![file_for("crazy-1.0.jar", &["1.20.1", "Forge"])];
+        let forge_120 = vec![tagged("crazy-1.0.jar", &["1.20.1", "Forge"])];
         let class = cf::CLASS_MODS;
         assert_eq!(decide(&forge_120, class, &game("A", "1.20.1", "forge-47.3.0")), Fit::Fits);
         assert_eq!(
@@ -562,23 +681,76 @@ mod tests {
     /// 1.21.1 files; a NeoForge game then fits only a NeoForge file.
     #[test]
     fn loader_must_match_for_mods_but_not_packs() {
-        let fabric_121 = vec![file_for("m.jar", &["1.21.1", "Fabric"])];
+        let fabric_121 = vec![tagged("m.jar", &["1.21.1", "Fabric"])];
         let neo = game("N", "1.21.1", "neoforge-21.1.200");
         assert_eq!(decide(&fabric_121, cf::CLASS_MODS, &neo), Fit::NoLoader(Loader::NeoForge));
         assert_eq!(decide(&fabric_121, cf::CLASS_MODS, &game("F", "1.21.1", "fabric-0.16.0")), Fit::Fits);
         // A resource pack has no loader.
-        let pack = vec![file_for("p.zip", &["1.21.1"])];
+        let pack = vec![tagged("p.zip", &["1.21.1"])];
         assert_eq!(decide(&pack, cf::CLASS_RESOURCE_PACKS, &neo), Fit::Fits);
     }
 
     /// A jar tagged for a year-named Minecraft too is no file for a 1.21.1 game.
     #[test]
     fn year_named_jar_does_not_fit_old_game() {
-        let both = vec![file_for("m.jar", &["1.21.1", "26.1", "NeoForge"])];
+        let both = vec![tagged("m.jar", &["1.21.1", "26.1", "NeoForge"])];
         assert_eq!(
             decide(&both, cf::CLASS_MODS, &game("N", "1.21.1", "neoforge-21.1.200")),
             Fit::NoVersion("1.21.1".into())
         );
+    }
+
+    fn numbered(id: u64, name: &str, tags: &[&str]) -> cf::File {
+        cf::File { id, release_type: 1, ..tagged(name, tags) }
+    }
+
+    /// A mod with files for both 1.20.1 Forge and 1.21.1 NeoForge puts the
+    /// file made for each game in it, not the other's.
+    #[test]
+    fn each_game_gets_its_own_file() {
+        let both = vec![
+            numbered(9, "m-neo-2.0.jar", &["1.21.1", "NeoForge"]),
+            numbered(5, "m-forge-1.5.jar", &["1.20.1", "Forge"]),
+            numbered(8, "m-fabric-2.0.jar", &["1.21.1", "Fabric"]),
+        ];
+        let class = cf::CLASS_MODS;
+        let pick = |g: &Instance| file_for(&both, class, g).map(|f| f.file_name.clone());
+        assert_eq!(pick(&game("N", "1.21.1", "neoforge-21.1.200")).as_deref(), Some("m-neo-2.0.jar"));
+        assert_eq!(pick(&game("F", "1.20.1", "forge-47.3.0")).as_deref(), Some("m-forge-1.5.jar"));
+        assert_eq!(pick(&game("B", "1.21.1", "fabric-0.16.0")).as_deref(), Some("m-fabric-2.0.jar"));
+        assert_eq!(pick(&game("Q", "1.20.1", "fabric-0.15.0")), None);
+    }
+
+    /// A mixed selection into a 1.21.1 NeoForge game: the both-versions mod
+    /// goes, the 1.20.1-only one is left out with its name, the one the game
+    /// has already is skipped. A 1.20.1 Forge game takes the first two.
+    #[test]
+    fn mixed_selection_is_planned_per_game() {
+        let both = vec![numbered(9, "m-neo.jar", &["1.21.1", "NeoForge"]), numbered(5, "m-forge.jar", &["1.20.1", "Forge"])];
+        let old_only = vec![numbered(3, "o-forge.jar", &["1.20.1", "Forge"])];
+        let neo = game("Neo", "1.21.1", "neoforge-21.1.200");
+        let forge = game("Forge", "1.20.1", "forge-47.3.0");
+        let class = cf::CLASS_MODS;
+        let plan = |g: &Instance, already_dup: bool| {
+            // For a game, only files for its own Minecraft come back from the sites.
+            let mc = |fs: &[cf::File]| fs.iter().filter(|f| f.fits(&g.game_version, Loader::Any)).cloned().collect::<Vec<_>>();
+            Plan::of(&[
+                ("Both".into(), decide(&mc(&both), class, g)),
+                ("Old".into(), decide(&mc(&old_only), class, g)),
+                ("Dup".into(), if already_dup { Fit::Already } else { Fit::Fits }),
+            ])
+        };
+        let p = plan(&neo, true);
+        assert_eq!((p.go.clone(), p.no_version.clone(), p.already.clone()), (vec!["Both".into()], vec!["Old".into()], vec!["Dup".into()]));
+        assert_eq!(p.note(3, &neo), "1 of 3 fit");
+        assert_eq!(p.summary(&neo, 1, &[]), "Added 1 to Neo. 1 has no version for 1.21.1 NeoForge: Old. 1 was already there: Dup.");
+        let p = plan(&forge, false);
+        assert_eq!(p.go, vec!["Both".to_string(), "Old".into(), "Dup".into()]);
+        assert_eq!(p.note(3, &forge), "All 3 fit");
+        // Nothing fits: the line says why.
+        let none = Plan::of(&[("A".into(), Fit::NoVersion("1.21.1".into())), ("B".into(), Fit::NoVersion("1.21.1".into()))]);
+        assert_eq!(none.note(2, &neo), "No version for Minecraft 1.21.1");
+        assert_eq!(Plan::of(&[("A".into(), Fit::Already), ("B".into(), Fit::Already)]).note(2, &neo), "All already in Neo");
     }
 
     /// Already installed beats any file check, with no lookup; a local jar

@@ -5883,7 +5883,7 @@ Change version", a.file_name).into()
             })
     }
 
-    /// "Install in another game ▸": the other games, those the mod has a
+    /// "Install in another instance ▸": the other games, those the mod has a
     /// file for first. The rest stay in the list, greyed, with the reason.
     fn elsewhere_items(
         menu: PopupMenu,
@@ -5912,7 +5912,7 @@ Change version", a.file_name).into()
         }
         let (view, file) = (view.clone(), file.to_string());
         let (from, others) = (std::sync::Arc::new(from), std::sync::Arc::new(others));
-        menu.separator().submenu("Install in another game", window, cx, move |sub, window, cx| {
+        menu.separator().submenu("Install in another instance", window, cx, move |sub, window, cx| {
             // Many games: the list scrolls (up to half the window) instead of running off screen.
             let sub = sub.scrollable(true);
             let known = hopper::browse::fits(&from, &file, &others, false);
@@ -5935,7 +5935,7 @@ Change version", a.file_name).into()
         })
     }
 
-    /// The rows of the "Install in another game" list. `fits` is one answer
+    /// The rows of the "Install in another instance" list. `fits` is one answer
     /// per game, `None` while it's still being looked up.
     fn fit_rows(
         mut sub: PopupMenu,
@@ -5952,7 +5952,7 @@ Change version", a.file_name).into()
         let none_fit = order.is_empty() && !checking;
         order.extend((0..games.len()).filter(|&i| !can(&fits[i])));
         if none_fit {
-            sub = sub.label("No other game fits this mod");
+            sub = sub.label("No other instance fits this mod");
         }
         for i in order {
             let game = &games[i];
