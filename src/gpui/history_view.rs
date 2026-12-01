@@ -880,7 +880,7 @@ impl BackupsView {
         let downloads = files.iter().any(|f| f.download);
         let roll_back = all_updates(&files);
         let Some(slot) = queue_undo(self.store.read(cx), &root, files, pack) else {
-            window.push_notification(Notification::error("That instance is gone."), cx);
+            window.push_notification(Notification::error("That game is gone."), cx);
             return;
         };
         self.busy = Some(undo_busy(downloads, roll_back));
@@ -1066,7 +1066,7 @@ impl BackupsView {
                 .child(
                     v_flex()
                         .gap_3()
-                        .child(div().text_sm().child(format!("{}. Pick another for this instance:", g)))
+                        .child(div().text_sm().child(format!("{}. Pick another for this game:", g)))
                         .child(
                             v_flex()
                                 .id("pick-list")
@@ -1347,7 +1347,7 @@ pub(crate) fn get_from_website(
     };
     let s = store.read(cx);
     let Some(inst) = s.instance(root).cloned() else {
-        window.push_notification(Notification::error("That instance is gone."), cx);
+        window.push_notification(Notification::error("That game is gone."), cx);
         return;
     };
     let instances_root = std::path::PathBuf::from(&s.settings().instances_root);

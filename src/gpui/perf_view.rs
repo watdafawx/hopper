@@ -233,7 +233,7 @@ impl PerfView {
         if store.is_busy(root) {
             let (r, memory_mb, java_args) = (root.clone(), c.memory_mb, c.java_args.clone());
             store.spawn_instance_job_quiet(root, "Saving memory settings", move |_| {
-                let mut inst = hopper::instances::load(&r).ok_or_else(|| anyhow::anyhow!("That instance is gone."))?;
+                let mut inst = hopper::instances::load(&r).ok_or_else(|| anyhow::anyhow!("That game is gone."))?;
                 inst.settings.memory_mb = memory_mb;
                 inst.settings.java_args = java_args;
                 inst.save()?;
@@ -242,7 +242,7 @@ impl PerfView {
             return true;
         }
         let Some(mut inst) = store.instance(root).cloned() else {
-            window.push_notification(Notification::error("That instance is gone."), cx);
+            window.push_notification(Notification::error("That game is gone."), cx);
             return false;
         };
         inst.settings.memory_mb = c.memory_mb;
@@ -477,7 +477,7 @@ impl PerfView {
                                 .child(div().text_sm().font_semibold().child(a.text.clone()))
                                 .child(
                                     div().text_xs().text_color(theme.muted_foreground).child(
-                                        "Changed in this instance's Java settings. The next run shows if it helped.",
+                                        "Changed in this game's Java settings. The next run shows if it helped.",
                                     ),
                                 ),
                         )

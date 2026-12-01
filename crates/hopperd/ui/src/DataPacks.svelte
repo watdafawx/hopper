@@ -207,7 +207,7 @@
   {:else}
     <!-- Laid out as Mods' toolbar: actions, search, what's listed. -->
     <div class="row toolbar">
-      <a class="btn sm" href="#{browseHash('datapacks', server.id)}" title="Add content"><Plus size={13} /><span class="lb">Add content</span></a>
+      <a class="btn sm" href="#{browseHash('datapacks', server.id)}" title="Add data packs"><Plus size={13} /><span class="lb">Add packs</span></a>
       <span class="vr"></span>
       <div class="input find"><Search size={13} /><input use:rightClear placeholder="Search" aria-label="Search data packs" bind:value={query} />{#if query}<button class="clr" title="Clear" onclick={() => (query = '')}><X size={12} /></button>{/if}</div>
       <div class="seg icons" role="group" aria-label="Filter" onkeydown={railKey}>

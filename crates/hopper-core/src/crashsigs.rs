@@ -458,7 +458,7 @@ pub fn advice(text: &str, log: &str, native: &str, server: bool) -> String {
         let what = if server { "server" } else { "game" };
         return format!("{why} Close the other copy of the {what} (check Task Manager for a leftover Java) and start it again.");
     }
-    let java_where = if server { "the server's Java settings" } else { "Hopper's Java settings for this instance" };
+    let java_where = if server { "the server's Java settings" } else { "Hopper's Java settings for this game" };
     let java = JAVA_VERSION.captures(text).or_else(|| JAVA_VERSION.captures(log));
     if let Some(m) = java
         && let (Some(need), Some(have)) = (java_of(&m[2]), java_of(&m[3]))
@@ -602,7 +602,7 @@ com.electronwill.nightconfig.core.io.ParsingException: Not enough data available
         mod_signals(&lines, &mut out);
         assert_eq!((out[0].class.as_str(), out[0].certainty), ("com.example.newmod.NewMod", Certainty::Likely));
         assert!(out[0].why.contains("built for Java 21, but the game ran on Java 17"), "{}", out[0].why);
-        assert_eq!(advice(report, "", "", false), "A mod needs Java 21, but it ran on Java 17. Choose Java 21 or newer in Hopper's Java settings for this instance.");
+        assert_eq!(advice(report, "", "", false), "A mod needs Java 21, but it ran on Java 17. Choose Java 21 or newer in Hopper's Java settings for this game.");
         assert!(advice(report, "", "", true).contains("the server's Java settings"));
     }
 

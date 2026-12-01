@@ -116,10 +116,10 @@ pub fn found() -> Vec<(Kind, PathBuf, usize)> {
         .collect()
 }
 
-/// "12 instances", "1 instance"; the Modrinth App calls its instances
+/// "12 games", "1 game"; the Modrinth App calls its games
 /// profiles, so it says "2 profiles". `None` is CurseForge's folder.
 pub fn count_label(kind: Option<Kind>, n: usize) -> String {
-    let word = if kind == Some(Kind::Modrinth) { "profile" } else { "instance" };
+    let word = if kind == Some(Kind::Modrinth) { "profile" } else { "game" };
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
@@ -505,11 +505,11 @@ mod tests {
 
     #[test]
     fn count_labels() {
-        assert_eq!(count_label(None, 12), "12 instances");
-        assert_eq!(count_label(Some(Kind::Prism), 1), "1 instance");
+        assert_eq!(count_label(None, 12), "12 games");
+        assert_eq!(count_label(Some(Kind::Prism), 1), "1 game");
         assert_eq!(count_label(Some(Kind::Modrinth), 2), "2 profiles");
         assert_eq!(count_label(Some(Kind::Modrinth), 1), "1 profile");
-        assert_eq!(count_label(Some(Kind::FtbApp), 0), "0 instances");
+        assert_eq!(count_label(Some(Kind::FtbApp), 0), "0 games");
     }
 
     #[test]

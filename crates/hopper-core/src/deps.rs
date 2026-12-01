@@ -826,7 +826,7 @@ impl Blocker {
     pub fn text(&self) -> String {
         match &self.kind {
             BlockerKind::Loader { id, versions, have } => {
-                format!("needs {} {}, this instance has {have}", loader_name(id), range_words(versions))
+                format!("needs {} {}, this game has {have}", loader_name(id), range_words(versions))
             }
             BlockerKind::WrongVersion { needs, versions, jar, have } => {
                 format!("only works with {needs} {}, {jar} is {have}", range_words(versions))

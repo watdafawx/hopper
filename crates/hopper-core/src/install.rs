@@ -550,7 +550,7 @@ pub fn plan(inst: &Instance, m: &cf::Mod, file: &cf::File, job: Option<&Job>) ->
                 out.suggest.push(if has_loader {
                     format!("{} needs the mod {}", pm.name, dm.name)
                 } else {
-                    format!("{} needs the mod {}, which needs an instance with a mod loader", pm.name, dm.name)
+                    format!("{} needs the mod {}, which needs a game with a mod loader", pm.name, dm.name)
                 });
                 continue;
             }

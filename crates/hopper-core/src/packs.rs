@@ -40,13 +40,13 @@ pub fn locations(inst: &Instance, class: u32) -> Vec<Location> {
     use crate::cf::{CLASS_DATAPACKS, CLASS_RESOURCE_PACKS, CLASS_SHADERS};
     let mut out = Vec::new();
     if class == CLASS_RESOURCE_PACKS {
-        out.push(loc("instance", "This instance", inst.root.join("resourcepacks"), false, None));
+        out.push(loc("instance", "This game", inst.root.join("resourcepacks"), false, None));
         for (dir, name) in ops::global_resourcepack_dirs(inst) {
             let key = global_key(dir, ops::GLOBAL_RESOURCEPACK_DIRS);
             out.push(loc(&key, name, inst.root.join(dir), true, None));
         }
     } else if class == CLASS_SHADERS {
-        out.push(loc("instance", "This instance", inst.root.join("shaderpacks"), false, None));
+        out.push(loc("instance", "This game", inst.root.join("shaderpacks"), false, None));
     } else if class == CLASS_DATAPACKS {
         let jars: Vec<String> = fs::read_dir(inst.mods_dir())
             .into_iter()
@@ -432,7 +432,7 @@ mod tests {
         touch(&i.root.join("config/paxi/resourcepacks/pack.zip"));
         let l = locations(&i, CLASS_RESOURCE_PACKS);
         assert_eq!(also_in(&l, "instance", "pack.zip"), ["Paxi"]);
-        assert_eq!(also_in(&l, "paxi", "PACK.zip"), ["This instance"]);
+        assert_eq!(also_in(&l, "paxi", "PACK.zip"), ["This game"]);
         assert!(also_in(&l, "paxi", "nope.zip").is_empty());
         let _ = fs::remove_dir_all(&i.root);
     }

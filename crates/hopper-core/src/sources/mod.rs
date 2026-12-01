@@ -1237,7 +1237,7 @@ pub fn follow(inst: &mut Instance, file_name: &str, r: &Resolved, idx: usize, jo
             let on = mods.join(file_name).is_file();
             anyhow::ensure!(
                 on || mods.join(format!("{file_name}.disabled")).is_file(),
-                "that mod is no longer in the instance"
+                "that mod is no longer in the game"
             );
             inst.addons.push(Addon {
                 file_name: file_name.to_string(),
@@ -1303,7 +1303,7 @@ pub fn unfollow(inst: &mut Instance, file_name: &str) -> anyhow::Result<()> {
         .addons
         .iter_mut()
         .find(|a| a.file_name.eq_ignore_ascii_case(file_name))
-        .context("that mod is no longer in the instance")?;
+        .context("that mod is no longer in the game")?;
     let Some(src) = a.source.take() else { return Ok(()) };
     a.project_id = src.prev_project;
     a.mr_project = src.prev_mr_project;

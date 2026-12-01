@@ -377,7 +377,7 @@ impl PeersView {
                     let recipe = hub.recipe(&id2, &rinst2)?;
                     let share = hopper::sharecode::decode(&recipe.code)?;
                     let inst = hopper::instances::load(&root2).ok_or_else(|| {
-                        anyhow::anyhow!("{} isn't an instance any more", root2.display())
+                        anyhow::anyhow!("{} isn't a game any more", root2.display())
                     })?;
                     Ok::<_, anyhow::Error>((recipe, hopper::recipe::fit(&inst, &share)))
                 })
@@ -438,7 +438,7 @@ impl PeersView {
                         let name = f.peer_name.clone();
                         this.save_follow(f, cx);
                         this.message = Some(Ok(if changed {
-                            format!("{name} changed their instance. Update to apply it.")
+                            format!("{name} changed their game. Update to apply it.")
                         } else {
                             "You're up to date.".to_string()
                         }));
@@ -512,7 +512,7 @@ impl PeersView {
     fn stop_follow(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
         self.store.update(cx, |s, cx| s.stop_following(&root, cx));
-        self.message = Some(Ok("Stopped following this instance.".into()));
+        self.message = Some(Ok("Stopped following this game.".into()));
         cx.notify();
     }
 
@@ -782,7 +782,7 @@ impl PeersView {
                     h_flex()
                         .gap_2()
                         .child(Spinner::new().small())
-                        .child(widgets::caption("Asking the other PC for its instances", cx))
+                        .child(widgets::caption("Asking the other PC for its games", cx))
                         .into_any_element(),
                 );
             }
@@ -1033,8 +1033,8 @@ impl PeersView {
                                 Button::new("peer-follow")
                                     .small()
                                     .primary()
-                                    .label("Follow this instance")
-                                    .tooltip("Match this instance to theirs. The mods download from their own sites.")
+                                    .label("Follow this game")
+                                    .tooltip("Match this game to theirs. The mods download from their own sites.")
                                     .disabled(self.running)
                                     .on_click(cx.listener(|this, _, _, cx| this.follow(cx))),
                             )
@@ -1044,7 +1044,7 @@ impl PeersView {
                                 .small()
                                 .ghost()
                                 .label(if self.show_files { "Hide files" } else { "Files…" })
-                                .tooltip("Copy individual files instead of following the whole instance")
+                                .tooltip("Copy individual files instead of following the whole game")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.show_files = !this.show_files;
                                     if this.show_files {

@@ -497,7 +497,7 @@ impl BackupsView {
 
     fn confirm_restore(&mut self, snap: Snapshot, c: Changes, window: &mut Window, cx: &mut Context<Self>) {
         if c.is_empty() {
-            window.push_notification(Notification::info("Nothing to restore: the instance is the same as this snapshot."), cx);
+            window.push_notification(Notification::info("Nothing to restore: the game is the same as this snapshot."), cx);
             return;
         }
         let view = cx.entity();
@@ -540,7 +540,7 @@ impl BackupsView {
                     v_flex()
                         .gap_2()
                         .text_sm()
-                        .child(format!("{when}. Your instance goes back to how it was then."))
+                        .child(format!("{when}. Your game goes back to how it was then."))
                         .child(
                             v_flex()
                                 .gap_1()
@@ -626,7 +626,7 @@ impl BackupsView {
                 .or_else(|| s.servers().iter().find(|x| x.root == self.root).map(|x| x.name.clone()))
                 .unwrap_or_default()
         };
-        let what = "The files only this snapshot keeps go with it. The instance itself isn't touched.".to_string();
+        let what = "The files only this snapshot keeps go with it. The game itself isn't touched.".to_string();
         crate::delete_ask::open(title, what, false, "Delete snapshot", window, cx, move |for_good, window, cx| {
             let (id, owner) = (id.clone(), owner.clone());
             view.update(cx, |this, cx| {
@@ -859,7 +859,7 @@ impl Render for BackupsView {
                 "What changed in this server's files, newest first. Undo puts a mod back by downloading it again; configs come back from the text Hopper kept.".into()
             }
             (None, false) => {
-                "What changed in this instance, newest first. Undo puts a mod back by downloading it again; configs come back from the text Hopper kept.".into()
+                "What changed in this game, newest first. Undo puts a mod back by downloading it again; configs come back from the text Hopper kept.".into()
             }
         };
         let body = match &self.error {

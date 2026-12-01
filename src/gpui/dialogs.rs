@@ -86,7 +86,7 @@ pub struct CreateForm {
 
 impl CreateForm {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::named("New instance", window, cx)
+        Self::named("New game", window, cx)
     }
 
     /// The form for a new server: plugin servers (Paper, Purpur) too.
@@ -562,7 +562,7 @@ pub fn open_create_then(
         let (store, f2) = (store.clone(), form.clone());
         let ready = form.read(cx).ready(cx);
         dialog
-            .title("New instance")
+            .title("New game")
             .w(rems(36.).to_pixels(window.rem_size()))
             .margin_top(rems(widgets::DIALOG_TOP).to_pixels(window.rem_size()))
             .child(form.clone())
@@ -615,7 +615,7 @@ pub fn confirm_delete(store: Entity<Store>, root: PathBuf, window: &mut Window, 
     if let Some(k) = hopper::launchers::Kind::from_key(&inst.source) {
         window.push_notification(
             gpui_kit::component::notification::Notification::info(format!(
-                "{} is a {} instance. Delete it in {}.",
+                "{} is a {} game. Delete it in {}.",
                 inst.name,
                 k.name(),
                 k.name()
@@ -629,7 +629,7 @@ pub fn confirm_delete(store: Entity<Store>, root: PathBuf, window: &mut Window, 
     if store.read(cx).is_busy(&root) {
         window.push_notification(
             gpui_kit::component::notification::Notification::error(
-                "Can't delete it now: a task is changing this instance. Wait for it to finish, or cancel it in Tasks.",
+                "Can't delete it now: a task is changing this game. Wait for it to finish, or cancel it in Tasks.",
             ),
             cx,
         );
@@ -637,7 +637,7 @@ pub fn confirm_delete(store: Entity<Store>, root: PathBuf, window: &mut Window, 
     }
     let title = format!("Delete {}?", inst.name);
     let what = format!("{}, worlds and all.", inst.root.display());
-    crate::delete_ask::open(title, what, false, "Delete instance", window, cx, move |for_good, _, cx| {
+    crate::delete_ask::open(title, what, false, "Delete game", window, cx, move |for_good, _, cx| {
         // Big folders take a while (counting, or deleting for good): off
         // the UI thread.
         let inst = inst.clone();
@@ -1809,7 +1809,7 @@ impl Render for ShareView {
                 return h_flex()
                     .gap_2()
                     .child(gpui_kit::component::spinner::Spinner::new().small())
-                    .child(widgets::caption("Comparing the instance with its pack", cx))
+                    .child(widgets::caption("Comparing the game with its pack", cx))
                     .into_any_element();
             }
             Some(Err(e)) => {
@@ -1825,7 +1825,7 @@ impl Render for ShareView {
         v_flex()
             .gap_3()
             .child(note(
-                "Send this code to a friend. In Hopper, they click the link button above the instance list (or press Ctrl+K) and pick Install from a share code. They get this exact pack.",
+                "Send this code to a friend. In Hopper, they click the link button above the game list (or press Ctrl+K) and pick Install from a share code. They get this exact pack.",
                 cx,
             ))
             .child(
@@ -2005,7 +2005,7 @@ impl Render for RedeemForm {
         let theme = cx.theme();
         let status = match &self.parsed {
             None => note(
-                "Paste the code a friend sent you. Hopper installs the pack and the same mods as a new instance.",
+                "Paste the code a friend sent you. Hopper installs the pack and the same mods as a new game.",
                 cx,
             )
             .into_any_element(),

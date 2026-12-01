@@ -63,7 +63,7 @@ pub fn from_source(inst: &mut Instance, file_name: &str, need: &Need, job: &Job)
         .iter()
         .find(|a| a.file_name.eq_ignore_ascii_case(file_name.trim_end_matches(".disabled")))
         .cloned()
-        .ok_or_else(|| anyhow::anyhow!("{file_name} isn't one of this instance's mods."))?;
+        .ok_or_else(|| anyhow::anyhow!("{file_name} isn't one of this game's mods."))?;
     anyhow::ensure!(a.project_id != 0, "Hopper doesn't know where {} came from, so it can't look for an older version.", a.name);
     let files = crate::source::files(a.project_id, &inst.game_version, crate::install::loader_of(inst))?;
     // Newest first: the ones after the installed file are older.

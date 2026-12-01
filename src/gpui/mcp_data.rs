@@ -69,7 +69,7 @@ pub(crate) fn json_reply(v: Value) -> Reply {
 }
 
 pub(crate) fn no_instance(q: &str) -> String {
-    format!("No instance matches \"{q}\". list_instances shows their names.")
+    format!("No game matches \"{q}\". list_instances shows their names.")
 }
 
 /// The instance whose name is `q`, or contains it (one match).
@@ -219,7 +219,7 @@ fn read_log(inst: &Instance, args: &Value) -> Reply {
     let which = args["file"].as_str().unwrap_or("latest");
     let path = match which {
         "debug" => inst.root.join("logs/debug.log"),
-        "crash" => crash_files(inst).into_iter().next().map(|(p, _)| p).ok_or("This instance has no crash reports.")?,
+        "crash" => crash_files(inst).into_iter().next().map(|(p, _)| p).ok_or("This game has no crash reports.")?,
         "latest" => inst.root.join("logs/latest.log"),
         // A crash report by its file name.
         name => crash_dir(inst).join(Path::new(name).file_name().unwrap_or_default()),

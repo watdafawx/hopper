@@ -263,7 +263,7 @@ impl SettingsPage {
             .map(|i| (i.root.clone(), i.name.clone()))
             .collect();
         if list.is_empty() {
-            return Row::new("mc-import").note(Some(widgets::caption("None of your instances has been started yet.", cx).into_any_element()));
+            return Row::new("mc-import").note(Some(widgets::caption("None of your games has been started yet.", cx).into_any_element()));
         }
         let ix = self.mc.import_from.as_ref().and_then(|p| list.iter().position(|(r, _)| r == p)).unwrap_or(0);
         let roots: Vec<_> = list.iter().map(|(r, _)| r.clone()).collect();

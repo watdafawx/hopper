@@ -87,7 +87,7 @@ pub fn create_from_instance(
         )?;
         set_motd(client, &made, &o.motd, &o.name);
         job.note(format!(
-            "Built from {}'s server pack. Mods you added to the instance yourself go over on the server's Sync tab.",
+            "Built from {}'s server pack. Mods you added to the game yourself go over on the server's Sync tab.",
             if p.name.is_empty() { &inst.name } else { &p.name }
         ));
         return Ok(PanelReport { made, content: None });

@@ -1969,7 +1969,7 @@ fn missing_note(left_out: &[&MrEntry]) -> Option<String> {
         return None;
     }
     let mut s = String::from(
-        "These files are not in this pack. Download them yourself and put them\nin the same folder of the instance.\n\n",
+        "These files are not in this pack. Download them yourself and put them\nin the same folder of the game.\n\n",
     );
     for e in left_out {
         let MrFate::LeftOut(why) = &e.fate else { continue };
@@ -3198,7 +3198,7 @@ fn apply_mrpack_with(
         }
         if !safe_pack_path(&f.path) {
             job.note(format!(
-                "Skipped {}: the path leaves the instance folder",
+                "Skipped {}: the path leaves the game folder",
                 f.path
             ));
             continue;
@@ -4373,7 +4373,7 @@ mod override_jar_tests {
         assert_eq!((a.from_pack, a.project_id, a.name.as_str()), (true, 0, "CC: Tweaked"));
         // It looks once per run: the second load costs nothing.
         assert!(!claim_shipped_jars(&mut inst));
-        assert_eq!(inst.shipped_checked, 9431424, "the instance notes which pack file it checked");
+        assert_eq!(inst.shipped_checked, 9431424, "the game notes which pack file it checked");
         let _ = fs::remove_dir_all(&root);
     }
 

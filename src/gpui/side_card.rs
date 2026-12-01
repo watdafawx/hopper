@@ -110,7 +110,7 @@ fn body(c: &SideCard, _: &mut Window, cx: &mut App) -> AnyElement {
 
     let (tag, status) = match d.status {
         _ if rigsync::is_on_here(&d) => (widgets::chip(cx.theme().warning), "Off on the server"),
-        _ if rigsync::is_off_here(&d) => (widgets::chip(cx.theme().warning), "Off in this instance"),
+        _ if rigsync::is_off_here(&d) => (widgets::chip(cx.theme().warning), "Off in this game"),
         DiffStatus::Same => (widgets::chip(cx.theme().success), "In sync"),
         DiffStatus::OnlyClient if d.skip_reason.is_some() => (widgets::chip(cx.theme().muted_foreground), "Kept off"),
         DiffStatus::OnlyClient => (widgets::chip(cx.theme().warning), "Not on the server"),
@@ -139,7 +139,7 @@ fn body(c: &SideCard, _: &mut Window, cx: &mut App) -> AnyElement {
                 .child(tag.xsmall().child(status))
                 .child(note(format!("on {server}"))),
         )
-        .child(line("This instance", version(&d.client)))
+        .child(line("This game", version(&d.client)))
         .child(line("Server", version(&d.server)))
         .child(note(rigsync::explain(&d)))
         .when_some(d.skip_reason.clone(), |c, r| {
@@ -212,7 +212,7 @@ fn body(c: &SideCard, _: &mut Window, cx: &mut App) -> AnyElement {
             .ghost()
             .icon(IconName::ArrowLeftRight)
             .label("Server sync")
-            .tooltip("Compare the whole instance with the server")
+            .tooltip("Compare the whole game with the server")
             .on_click(move |_, _, cx| view.update(cx, |this, cx| this.open_rig_sync(cx))),
     );
     card.child(actions).into_any_element()

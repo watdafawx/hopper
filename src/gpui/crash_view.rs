@@ -404,7 +404,7 @@ pub fn note(c: &Crash) -> Option<String> {
     }
     let n = match (c.kind, c.server) {
         (CrashKind::Mods, _) => None,
-        (CrashKind::Memory, false) => Some("Java ran out of memory. Give this instance more in Settings › Memory."),
+        (CrashKind::Memory, false) => Some("Java ran out of memory. Give this game more in Settings › Memory."),
         (CrashKind::Memory, true) => Some("Java ran out of memory. Give the server more in its Java settings."),
         (CrashKind::Native, false) => Some("Java itself crashed. Try another Java in Settings › Java, or update your graphics driver."),
         (CrashKind::Native, true) => Some("Java itself crashed. Try another Java in the server's Java settings."),

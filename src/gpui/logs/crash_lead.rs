@@ -71,7 +71,7 @@ impl LogsView {
                 Found::Said(e)
             } else if guess || offer.len() > 1 {
                 match state.and_then(|u| u.ready()).map(Vec::len) {
-                    Some(0) => Found::Said("Everything in this instance is up to date.".into()),
+                    Some(0) => Found::Said("Everything in this game is up to date.".into()),
                     Some(n) => Found::Said(format!("{n} update{} found. Open Mods to see {}.", if n == 1 { "" } else { "s" }, if n == 1 { "it" } else { "them" })),
                     None => Found::Nothing,
                 }

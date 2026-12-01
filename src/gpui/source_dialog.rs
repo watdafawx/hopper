@@ -312,7 +312,7 @@ impl SourceForm {
             }
             store.update(cx, |s, _| {
                 s.spawn_instance_job(&root.clone(), format!("{name} follows {}", a.source.publisher), move |job| {
-                    let mut inst = hopper::instances::load(&root).ok_or_else(|| anyhow::anyhow!("the instance is gone"))?;
+                    let mut inst = hopper::instances::load(&root).ok_or_else(|| anyhow::anyhow!("the game is gone"))?;
                     sources::adopt(&mut inst, &file, &a)?;
                     job.detail(match &a.newest {
                         Some(c) => format!("{name} follows {}. {} is out: it's in Updates.", a.source.publisher, c.version),
@@ -574,7 +574,7 @@ impl Render for SourceForm {
                     let why = if folders {
                         "This folder isn't a pack itself. Pick the folder that is; Hopper checks it has a pack.mcmeta after download."
                     } else if r.pick.is_none() {
-                        "None of these say they fit this instance. Pick one only if you know it does; Hopper reads the jar after download and stops if it doesn't."
+                        "None of these say they fit this game. Pick one only if you know it does; Hopper reads the jar after download and stops if it doesn't."
                     } else {
                         "Several files fit. Pick the one you want; updates keep to the same kind of file."
                     };
@@ -603,7 +603,7 @@ impl Render for SourceForm {
                                             c.title.clone(),
                                             if folders && c.size > 0 { format!("download up to {}", size(c.size)) } else { size(c.size) },
                                             match (&self.pack, &c.fit) {
-                                                (_, Fit::Good) => "fits this instance".into(),
+                                                (_, Fit::Good) => "fits this game".into(),
                                                 (Some(_), _) if folders => format!("updates come from new commits on {}", branch_of(&r.source.url)),
                                                 (Some(_), _) => "Hopper checks it's a pack after download".into(),
                                                 _ => "Hopper checks the jar after download".into(),
@@ -771,7 +771,7 @@ pub fn unfollow(store: Entity<Store>, root: PathBuf, file: String, cx: &mut App)
     }
     store.update(cx, |s, _| {
         s.spawn_instance_job(&root.clone(), format!("Stop following a source for {file}"), move |job| {
-            let mut inst = hopper::instances::load(&root).ok_or_else(|| anyhow::anyhow!("the instance is gone"))?;
+            let mut inst = hopper::instances::load(&root).ok_or_else(|| anyhow::anyhow!("the game is gone"))?;
             hopper::sources::unfollow(&mut inst, &file)?;
             job.detail(format!("{file} no longer follows its source."));
             Ok(Msg::InstanceChanged(root))
@@ -960,7 +960,7 @@ impl FindForm {
         let n = picked.len();
         store.update(cx, |s, _| {
             s.spawn_instance_job(&root.clone(), format!("Finding sources for {}", hopper::words::count(n, "mod")), move |job| {
-                let mut inst = hopper::instances::load(&root).ok_or_else(|| anyhow::anyhow!("the instance is gone"))?;
+                let mut inst = hopper::instances::load(&root).ok_or_else(|| anyhow::anyhow!("the game is gone"))?;
                 let mut done = 0;
                 for (i, (file, link)) in picked.iter().enumerate() {
                     job.check_cancelled()?;

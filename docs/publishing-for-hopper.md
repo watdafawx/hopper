@@ -23,7 +23,7 @@ a download: it only opens the jar as a zip to read its metadata.
    version, and put both in the name, split by `-`, `+`, `_` or `.`:
    `modid-1.4.2+neoforge-1.21.1.jar`, `modid-1.4.2+fabric-1.21.1.jar`.
    Hopper recognises `neoforge`, `forge`, `fabric` and `quilt` (Quilt
-   instances take Fabric jars), and Minecraft versions like `1.21.1`,
+   games take Fabric jars), and Minecraft versions like `1.21.1`,
    `1.21`, `1.21.x` and the yearly `26.1`. Naming the loader only in the tag
    (`neoforge/v1.4.2`) also works.
 4. **Skip extra jars by name.** Names ending in `-sources`, `-javadoc`,
@@ -82,7 +82,7 @@ lookup, then cached), but that is slower, so name your files.
 
 The Resource packs and Shaders tabs (Add content ▾ › From GitHub or a link)
 and Hopper Server's Worlds › Data packs take packs from the same sources,
-into the location the player picks (This instance, Paxi, Global Packs, or a
+into the location the player picks (This game, Paxi, Global Packs, or a
 server world's `datapacks/`).
 
 - **A folder on a branch.** Paste the folder's link:
