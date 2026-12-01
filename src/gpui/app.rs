@@ -425,6 +425,8 @@ impl AppView {
                 StoreEvent::DiskContent(..) => {}
                 // The Servers page reloads its open tab itself.
                 StoreEvent::PanelChanged(..) => {}
+                // The crash strips and the Library read it again themselves.
+                StoreEvent::CrashesChanged(..) => {}
                 StoreEvent::ShowServer { root, compare } => {
                     let root = root.clone();
                     if *compare {

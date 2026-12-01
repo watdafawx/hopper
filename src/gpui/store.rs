@@ -248,6 +248,9 @@ pub enum StoreEvent {
     /// Something about a server on a Hopper Server changed elsewhere: its
     /// open tab loads again. The areas are hopperd's (`mods`, `files`…).
     PanelChanged(PathBuf, Vec<String>),
+    /// A server's crash reports were deleted or came back (its folder): every
+    /// view that shows the server's last crash reads it again.
+    CrashesChanged(PathBuf),
     /// Something to tell the user in a notice: (text, is a problem).
     Notice(String, bool),
     /// GitHub's rate limit for this PC is used up: one notice for every

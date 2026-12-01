@@ -12,6 +12,7 @@
   import { confirmIt } from './lib/dialog.svelte.js';
   import { say } from './lib/toast.svelte.js';
   import ServerCrash from './ServerCrash.svelte';
+  import { crashesChanged } from './lib/crashseen.svelte.js';
   import LogText from './LogText.svelte';
   import ModPeek from './ModPeek.svelte';
   import ProjectPeek from './lib/ProjectPeek.svelte';
@@ -127,6 +128,8 @@
     picked = '';
     sel.clear();
     oldSel.clear();
+    // The server's crash notice reads again: it goes with its reports.
+    crashesChanged(server.id);
     await loadList();
     await loadOld();
   }

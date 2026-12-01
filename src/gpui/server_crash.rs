@@ -109,13 +109,34 @@ pub struct CrashStrip {
     root: Option<PathBuf>,
     /// Read for `root`; `None` until the first read lands.
     crash: Option<Option<Crash>>,
+    /// Whether the server was up at the last draw: it going up or down is
+    /// when a crash shows or goes (a clean start, or a new crash).
+    up: Option<bool>,
     busy: bool,
     _task: Option<Task<()>>,
+    _sub: Subscription,
+}
+
+/// Does the strip read the crash again? The first time and when the server
+/// changed, and when it started or stopped. Not on a plain draw: for a server
+/// run by Hopper Server a read is a request.
+pub fn needs_read(same_root: bool, was_up: Option<bool>, up: bool) -> bool {
+    !same_root || was_up.is_some_and(|w| w != up)
 }
 
 impl CrashStrip {
-    pub fn new(store: Entity<Store>) -> Self {
-        Self { store, root: None, crash: None, busy: false, _task: None }
+    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+        // Deleted reports (any page) read again here: the same server shows
+        // on the Library's instance page and on the Servers page, each with
+        // its own strip.
+        let sub = cx.subscribe(&store, |this, _, e: &crate::store::StoreEvent, cx| {
+            if let crate::store::StoreEvent::CrashesChanged(root) = e
+                && this.root.as_ref() == Some(root)
+            {
+                this.refresh(root.clone(), cx);
+            }
+        });
+        Self { store, root: None, crash: None, up: None, busy: false, _task: None, _sub: sub }
     }
 
     /// Reads the last start's crash again for `root`, off the UI thread.
@@ -137,10 +158,13 @@ impl CrashStrip {
         }));
     }
 
-    /// The server on screen: reads its crash the first time and when it
-    /// changed. Called on every draw, so it does nothing otherwise.
-    pub fn show(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        if self.root.as_ref() != Some(&root) {
+    /// The server on screen (`up`: it runs): reads its crash the first time,
+    /// when the server changed and when it started or stopped. Called on
+    /// every draw, so it does nothing otherwise.
+    pub fn show(&mut self, root: PathBuf, up: bool, cx: &mut Context<Self>) {
+        let read = needs_read(self.root.as_ref() == Some(&root), self.up, up);
+        self.up = Some(up);
+        if read {
             self.refresh(root, cx);
         }
     }
@@ -276,5 +300,29 @@ impl CrashStrip {
                 }),
         );
         Some(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::needs_read;
+
+    #[test]
+    fn reads_first_time_and_for_another_server() {
+        assert!(needs_read(false, None, false));
+        assert!(needs_read(false, Some(true), true));
+    }
+
+    #[test]
+    fn plain_draws_do_not_read() {
+        assert!(!needs_read(true, None, false));
+        assert!(!needs_read(true, Some(false), false));
+        assert!(!needs_read(true, Some(true), true));
+    }
+
+    #[test]
+    fn start_or_stop_reads() {
+        assert!(needs_read(true, Some(false), true));
+        assert!(needs_read(true, Some(true), false));
     }
 }

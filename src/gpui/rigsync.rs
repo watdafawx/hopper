@@ -418,7 +418,7 @@ impl SyncPanel {
             c
         });
         // The Configs tab shows how many files need syncing.
-        let strip = cx.new(|_| crate::server_crash::CrashStrip::new(store.clone()));
+        let strip = cx.new(|cx| crate::server_crash::CrashStrip::new(store.clone(), cx));
         subs.push(cx.observe(&strip, |_, _, cx| cx.notify()));
         subs.push(cx.subscribe(&strip, |this, _, e: &crate::server_crash::StripEvent, cx| match e {
             crate::server_crash::StripEvent::SeeWhy(rel) => {
@@ -601,6 +601,11 @@ impl SyncPanel {
     /// header's menu can act before the tab is opened.
     pub fn watch(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         self.control.update(cx, |c, cx| c.show(root, cx));
+    }
+
+    /// Reads the server's last crash again for its notice (instance picked).
+    pub fn refresh_crash(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.strip.update(cx, |s, cx| s.refresh(root, cx));
     }
 
     /// One poll of the server's state now (instance picked, window focused).
@@ -1011,7 +1016,8 @@ impl SyncPanel {
     /// why), for the instance page's notice dock and its red chip next to the
     /// run state pill. Empty when it didn't crash.
     pub fn crash_notices(&mut self, root: &std::path::Path, cx: &mut Context<Self>) -> Vec<crate::notice_slot::Notice> {
-        self.strip.update(cx, |st, cx| st.show(root.to_path_buf(), cx));
+        let up = server_online(self.store.read(cx), Some(self.control.read(cx)), root);
+        self.strip.update(cx, |st, cx| st.show(root.to_path_buf(), up, cx));
         self.strip.update(cx, |st, cx| st.notice(cx)).into_iter().collect()
     }
 
