@@ -1515,6 +1515,14 @@ impl ServersView {
         self.set_tab(tab, cx);
     }
 
+    /// Esc: closes the project page docked beside the Mods tab. False when
+    /// none is open.
+    pub(crate) fn close_peek(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(p) = self.mods_peek(cx) else { return false };
+        p.update(cx, |p, cx| p.dismiss_peek(cx));
+        true
+    }
+
     /// Opens the picked server's tab called `name` (any case), for scripts.
     pub(crate) fn set_tab_named(&mut self, name: &str, cx: &mut Context<Self>) {
         if let Some(code) = (0..=TAB_DATAPACKS).find(|c| tab_name(*c).eq_ignore_ascii_case(name.trim())) {

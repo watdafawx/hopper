@@ -1082,7 +1082,12 @@ impl AppView {
                     self.library.update(cx, |l, cx| l.nav_restore(i, t, None, cx));
                     return;
                 }
+                // The Friends panel, an author page or a config file.
+                if self.library.update(cx, |l, cx| l.close_dock(cx)) {
+                    return;
+                }
             }
+            Page::Servers if self.servers.update(cx, |s, cx| s.close_peek(cx)) => return,
             Page::Browse if self.browse.read(cx).is_open() => {
                 let class = self.browse.read(cx).nav_loc().0;
                 self.browse.update(cx, |b, cx| b.nav_restore(class, None, cx));
