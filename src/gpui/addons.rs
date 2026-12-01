@@ -847,7 +847,7 @@ pub(crate) fn take_out(store: &Entity<Store>, root: &Path, files: &[String], win
     });
     window.push_notification(
         match r {
-            Ok(()) => Notification::success(format!("Took out {}. Undo in ⋯ › History.", took_out_text(files.len()))),
+            Ok(()) => Notification::success(format!("Took out {}. Undo in History.", took_out_text(files.len()))),
             Err(e) => Notification::error(hopper::plain_error::plain(e)),
         },
         cx,
@@ -2285,7 +2285,7 @@ impl AddonsView {
         let what = if one { change.names[0].clone() } else { format!("{} locked mods", change.names.len()) };
         let mut text = format!("{} {what} for {}.", if remove { "Removed" } else { "Turned off" }, change.with.for_whom());
         if remove {
-            text.push_str(" Undo in ⋯ › History.");
+            text.push_str(" Undo in History.");
         }
         let tip = if remove {
             "Back for everyone else, removed only on this PC"
@@ -2691,9 +2691,9 @@ impl AddonsView {
             let n = moved.len();
             let undone = Rc::new(std::cell::Cell::new(false));
             let note = Notification::success(if n == 1 {
-                format!("Removed {what}. Undo here or in ⋯ › History.")
+                format!("Removed {what}. Undo here or in History.")
             } else {
-                format!("Removed {n} files. Undo here or in ⋯ › History.")
+                format!("Removed {n} files. Undo here or in History.")
             })
             .action_below(move |_, _, cx| {
                 let (store, root, moved, undone) =
