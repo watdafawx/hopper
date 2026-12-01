@@ -5,6 +5,7 @@
 // kick / ban question (panel_tabs/players.rs).
 import { post } from './api.js';
 import { say } from './toast.svelte.js';
+import { eulaNeeded } from './plainError.js';
 import { ask, confirmIt } from './dialog.svelte.js';
 
 /**
@@ -93,6 +94,22 @@ export async function askPower(server, action, panel) {
     say(`${DONE[action]} ${name}`);
     return true;
   } catch (e) {
+    // Start refused for the EULA: say so in words, with a button that accepts it and starts.
+    if (action === 'start' && eulaNeeded(e.message)) {
+      say(`${name} needs the Minecraft EULA accepted before it can start. Accept means you agree to it (aka.ms/MinecraftEULA).`, true, {
+        label: 'Accept and start',
+        run: async () => {
+          try {
+            await post(`/servers/${encodeURIComponent(server.id)}/eula`, {}, { panel });
+            await post(`/servers/${encodeURIComponent(server.id)}/power`, { action }, { panel });
+            say(`${DONE[action]} ${name}`);
+          } catch (err) {
+            say(err.message, true);
+          }
+        },
+      });
+      return false;
+    }
     say(e.message, true);
     return false;
   }

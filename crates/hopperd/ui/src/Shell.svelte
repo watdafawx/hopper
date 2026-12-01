@@ -463,6 +463,7 @@
     <div class="toast" class:bad={toast.bad} onclick={hush}>
       {#if toast.bad}<CircleAlert size={15} color="var(--red-text)" />{:else}<CircleCheck size={15} color="var(--green)" />{/if}
       <span>{toast.text}</span>
+      {#if toast.action}<button class="btn sm pri" onclick={(e) => { e.stopPropagation(); const run = toast.action.run; hush(); run(); }}>{toast.action.label}</button>{/if}
     </div>
   {/if}
 </div>
