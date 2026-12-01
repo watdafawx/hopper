@@ -104,7 +104,7 @@
   .chip.bad { color: var(--ink-red); background: var(--red-dim); }
   .t { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); }
   .t b { color: var(--text); font-weight: 500; }
-  .t b.w { color: var(--gold); } .t b.r { color: var(--red-text); }
+  .t b.w { color: var(--t-gold); } .t b.r { color: var(--red-text); }
   .gap { margin-top: 10px; }
-  .lnk { color: var(--acc); font-size: inherit; padding: 0; }
+  .lnk { color: var(--t-acc); font-size: inherit; padding: 0; }
 </style>

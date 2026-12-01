@@ -187,7 +187,7 @@
   .zl { flex: 1; min-width: 0; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--base); }
   .ze { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 10px; border-bottom: 1px solid #24242a; font-size: 12.5px; }
 
-  .ze :global(.fo) { color: var(--acc); flex: none; }
+  .ze :global(.fo) { color: var(--t-acc); flex: none; }
   .ze :global(.fi) { color: var(--muted); flex: none; }
   .zp { width: 45%; min-width: 260px; display: flex; flex-direction: column; gap: 6px; min-height: 0; }
   .zp pre { flex: 1; overflow: auto; margin: 0; background: var(--term); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 8px 10px; font-size: 11.5px; white-space: pre-wrap; }

@@ -60,7 +60,7 @@
   .split button { display: flex; align-items: center; gap: 4px; height: 100%; }
   .go { padding: 0 8px; background: var(--acc); color: #1c0d02; white-space: nowrap; }
   .go:hover { background: #fb8a3c; }
-  .nt { padding: 0 6px; background: var(--surface); color: var(--acc); }
+  .nt { padding: 0 6px; background: var(--surface); color: var(--t-acc); }
   .nt:hover { background: var(--raise); }
   .vstate { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: var(--radius); font-size: 11.5px; font-weight: 600; white-space: nowrap; color: var(--ink-blue); background: var(--blue-dim); border: 1px solid #38bdf84d; }
   .vstate:hover { background: #38bdf833; }

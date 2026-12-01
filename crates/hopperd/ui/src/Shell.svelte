@@ -469,7 +469,7 @@
 
 <style>
   .win { height: 100%; display: flex; flex-direction: column; }
-  .updated { flex: none; display: flex; align-items: center; gap: 10px; padding: 5px 8px 5px 14px; font-size: 12.5px; color: var(--blue); background: var(--blue-dim); border-bottom: 1px solid var(--side-line); }
+  .updated { flex: none; display: flex; align-items: center; gap: 10px; padding: 5px 8px 5px 14px; font-size: 12.5px; color: var(--t-blue); background: var(--blue-dim); border-bottom: 1px solid var(--side-line); }
   .updated span { color: var(--text); }
   .tbar { height: var(--titlebar); flex: none; display: flex; align-items: center; gap: 14px; padding: 0 8px 0 14px; background: var(--side); border-bottom: 1px solid var(--side-line); }
   .brand { display: flex; align-items: center; gap: 8px; flex: none; }

@@ -125,7 +125,7 @@
   .fl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px; align-items: center; padding: 10px 4px; border-bottom: 1px solid var(--line); }
   .lab > div:first-child { font-weight: 500; }
   .ctl { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
-  .warn { color: var(--gold); margin-top: 4px; }
+  .warn { color: var(--t-gold); margin-top: 4px; }
   .box { width: min(500px, 100%); display: flex; flex-direction: column; gap: 8px; padding: 14px; }
   .box h3 { margin: 0 0 4px; display: flex; align-items: center; gap: 8px; font-size: 14px; }
   .two { display: grid; grid-template-columns: 140px 1fr; gap: 12px; }
@@ -137,6 +137,6 @@
   .seg button.on { background: var(--acc); color: #1a1a1f; font-weight: 600; }
   .note { border: 1px solid var(--line); background: var(--base); border-radius: var(--radius-lg); padding: 8px 10px; color: var(--subtle); }
   .end { margin-top: 6px; gap: 8px; }
-  .busy { display: flex; align-items: center; gap: 8px; color: var(--gold); }
+  .busy { display: flex; align-items: center; gap: 8px; color: var(--t-gold); }
   @media (max-width: 900px) { .fl { grid-template-columns: 1fr; } .ctl { justify-content: flex-start; } .two { grid-template-columns: 1fr; } }
 </style>

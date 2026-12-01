@@ -179,14 +179,14 @@
   .wrap { flex-wrap: wrap; }
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .nowrap { white-space: nowrap; }
-  .status b { color: var(--acc); font-size: 13px; }
-  .status b.ok { color: var(--green); }
+  .status b { color: var(--t-acc); font-size: 13px; }
+  .status b.ok { color: var(--t-green); }
   .oth { background: #ffffff07; border-radius: var(--radius-lg); padding: 7px 10px; display: flex; flex-direction: column; gap: 6px; }
   .ohead { gap: 6px; text-align: left; font-size: 12.5px; }
   .lbl { padding-top: 4px; }
   .locknote { gap: 8px; background: var(--raise); border-radius: var(--radius-lg); padding: 8px 10px; }
   .notes { background: var(--base); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; max-height: 320px; overflow: auto; overflow-wrap: anywhere; }
   .icon { padding: 3px 5px; }
-  .busy { display: flex; align-items: center; gap: 8px; color: var(--gold); }
-  .spinner.blue { color: var(--blue); }
+  .busy { display: flex; align-items: center; gap: 8px; color: var(--t-gold); }
+  .spinner.blue { color: var(--t-blue); }
 </style>

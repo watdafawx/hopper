@@ -174,7 +174,7 @@
   .frow { display: grid; grid-template-columns: 72px minmax(0, 1fr); align-items: center; gap: 10px; }
   .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; }
   .steps li { display: flex; align-items: center; gap: 7px; color: var(--subtle); }
-  .ck { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--green-dim); color: var(--green); flex: none; }
+  .ck { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--green-dim); color: var(--t-green); flex: none; }
   .steps li.bad { color: var(--text); }
   .steps li.bad .ck { background: var(--red-dim); color: var(--red-text); }
   .fix { display: flex; flex-direction: column; gap: 8px; font-size: 13px; border-radius: var(--radius-lg); background: var(--raise); padding: 10px 12px; }

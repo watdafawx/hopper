@@ -104,6 +104,6 @@
   .sp0 { width: 12px; }
   .lab { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; padding: 3px 4px; text-align: left; color: var(--subtle); }
   .n.row-sel .lab { color: var(--text); font-weight: 500; }
-  .lab :global(.fo) { color: var(--acc); flex: none; }
+  .lab :global(.fo) { color: var(--t-acc); flex: none; }
   .ell { overflow: hidden; text-overflow: ellipsis; }
 </style>

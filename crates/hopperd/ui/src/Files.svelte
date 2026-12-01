@@ -1025,7 +1025,7 @@
   .sep { color: var(--muted); }
   .find { padding: 3px 8px; width: 210px; }
   .find .rx { font: 600 11px var(--mono); color: var(--muted); padding: 0 3px; border-radius: var(--radius-sm); }
-  .find .rx.on { color: var(--acc); background: var(--acc-dim); }
+  .find .rx.on { color: var(--t-acc); background: var(--acc-dim); }
   .seg { display: flex; border: 1px solid var(--line2); border-radius: var(--radius); overflow: hidden; }
   .seg button { padding: 4px 7px; color: var(--subtle); }
   .seg button.on { background: var(--raise); color: var(--text); }
@@ -1036,7 +1036,7 @@
   .found { flex: 1; overflow: auto; min-height: 200px; }
   .fh { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--base); }
   .fg { padding: 6px 0; border-bottom: 1px solid var(--line); }
-  .fp { display: block; padding: 2px 12px; color: var(--acc); text-align: left; }
+  .fp { display: block; padding: 2px 12px; color: var(--t-acc); text-align: left; }
   .hit { display: flex; gap: 10px; width: 100%; text-align: left; padding: 1px 12px 1px 24px; white-space: pre; overflow: hidden; text-overflow: ellipsis; color: var(--subtle); }
   .hit:hover, .fp:hover { background: var(--hover); }
   .ln { min-width: 34px; text-align: right; flex: none; }
@@ -1074,7 +1074,7 @@
   .c-date { width: 110px; text-align: right; }
   .c-kind { width: 70px; text-align: right; }
   .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .list :global(.fold) { color: var(--acc); flex: none; }
+  .list :global(.fold) { color: var(--t-acc); flex: none; }
   .list :global(.fic) { color: var(--muted); flex: none; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px; padding: 10px; }
   .tile { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 6px 8px; border-radius: var(--radius); text-align: center; cursor: default; }
@@ -1084,7 +1084,7 @@
   .band { position: absolute; border: 1px solid var(--acc); background: #f9731622; pointer-events: none; z-index: 3; }
   .prev { width: 280px; flex: none; border-left: 1px solid var(--line); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; overflow: auto; }
   .pv-h { display: flex; align-items: center; gap: 8px; }
-  .prev :global(.fold) { color: var(--acc); }
+  .prev :global(.fold) { color: var(--t-acc); }
   .prev :global(.fic) { color: var(--muted); }
   .prev pre { margin: 0; background: var(--term); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px; font-size: 11px; white-space: pre-wrap; word-break: break-all; max-height: 420px; overflow: auto; }
   .pimg { max-width: 100%; image-rendering: pixelated; background: var(--raise); border-radius: var(--radius); }

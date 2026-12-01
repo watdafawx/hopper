@@ -31,6 +31,13 @@
   --ink-violet: light-dark(color-mix(in srgb, var(--violet) 50%, #000), color-mix(in srgb, var(--violet) 35%, var(--text)));
   --ink-subtle: light-dark(color-mix(in srgb, var(--subtle) 50%, #000), color-mix(in srgb, var(--subtle) 35%, var(--text)));
   --ink-muted: light-dark(color-mix(in srgb, var(--muted) 50%, #000), color-mix(in srgb, var(--muted) 35%, var(--text)));
+  /* Coloured text on the page itself (a stat, a link, a status word): the theme colour as it is on dark, pulled
+     35% toward black on light, where the plain green, blue, orange and gold are 2.4-3.9:1 (>= 4.5:1 this way on
+     Hopper Light's page, cards and raised rows). Use these for `color:`; --green etc. stay for fills, dots and borders. */
+  --t-green: light-dark(color-mix(in srgb, var(--green) 65%, #000), var(--green));
+  --t-blue: light-dark(color-mix(in srgb, var(--blue) 65%, #000), var(--blue));
+  --t-acc: light-dark(color-mix(in srgb, var(--acc) 65%, #000), var(--acc));
+  --t-gold: light-dark(color-mix(in srgb, var(--gold) 65%, #000), var(--gold));
   /* input.border, and the title bar / side bar edge (title_bar.border). */
   --input-line: #64646e; --side-line: #202024;
   /* widgets::alpha: hovered rows (foreground at 6%), selected rows (primary at 12%). */
@@ -56,8 +63,8 @@ body { background: var(--bg); color: var(--text); font: 13px/1.45 Inter, system-
 #app { height: 100%; }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
 input { font: inherit; color: inherit; }
-a { color: #fb923c; text-decoration: none; }
-a:hover { color: #fdba74; }
+a { color: light-dark(#b8400c, #fb923c); text-decoration: none; }
+a:hover { color: light-dark(#8f300a, #fdba74); }
 /* The focus ring (widgets::focus_shadow): 2px in the accent, inside the edge, keyboard focus only. */
 button:focus-visible, a:focus-visible, summary:focus-visible, [role='button']:focus-visible, div[tabindex]:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--acc); }
 .mono { font-family: var(--mono); }
@@ -74,6 +81,9 @@ a.btn { color: var(--text); }
 .btn:hover:not(:disabled) { background: var(--raise); }
 .btn:active:not(:disabled) { background: #2e2e34; }
 .btn:disabled { opacity: .5; cursor: default; }
+/* A disabled filled button: a quiet grey fill with readable text (>= 3:1 for the shape, 4.5:1 for the label),
+   not the fill at half strength, which was 1.9-2.6:1 in both themes. */
+.btn.pri:disabled, .btn.go:disabled { opacity: 1; background: var(--raise); border-color: var(--line2); color: var(--muted); }
 .btn.pri { background: var(--acc); border-color: var(--acc); color: #1c0d02; font-weight: 600; }
 .btn.pri:hover:not(:disabled) { background: #fb8a3c; }
 .btn.pri:active:not(:disabled) { background: #ea6a0c; }

@@ -326,7 +326,7 @@
   .rnote { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--raise); border-bottom: 1px solid var(--line); color: var(--subtle); }
   .rnote :global(svg) { color: var(--muted); flex: none; }
   .pnote { flex: none; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; background: var(--blue-dim); border-bottom: 1px solid var(--line); color: var(--text); }
-  .pnote :global(svg) { color: var(--blue); flex: none; }
+  .pnote :global(svg) { color: var(--t-blue); flex: none; }
   @media (max-width: 700px) {
     /* The page scrolls as a whole on a phone; the unsaved bar sticks to the bottom. */
     :global(.full:has(> .cfgp)) { display: block; overflow: auto; }

@@ -111,7 +111,7 @@
   .dz { border: 1px solid #ef444455; background: #ef44440a; border-radius: var(--radius-lg); padding: 10px 12px; margin-top: 4px; }
   .grow { flex: 1; min-width: 200px; color: var(--subtle); }
   .wrap { flex-wrap: wrap; gap: 8px; }
-  .warn { color: var(--gold); }
+  .warn { color: var(--t-gold); }
   .dialog-back { z-index: 80; }
   .box { width: min(440px, 100%); padding: 18px; }
   .f { display: flex; flex-direction: column; gap: 12px; }

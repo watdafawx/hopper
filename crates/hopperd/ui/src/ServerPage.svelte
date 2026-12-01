@@ -481,7 +481,7 @@
   .wrap { flex-wrap: wrap; }
   h2 { font-size: 17px; font-weight: 700; }
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sleep { color: var(--gold); }
+  .sleep { color: var(--t-gold); }
   .boot { display: flex; align-items: center; gap: 10px; margin-top: 7px; max-width: 520px; }
   .boot .bar { flex: 1; min-width: 80px; }
   .boot .bar.slow i { background: var(--gold); }
@@ -494,10 +494,10 @@
   .facts > .fact.muted .mono:first-of-type { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .fact { display: inline-flex; align-items: center; gap: 6px; padding: 0; color: inherit; }
   .fi { display: inline-flex; color: var(--muted); }
-  .fi.g { color: var(--green); } .fi.o { color: var(--gold); } .fi.b { color: var(--blue); }
+  .fi.g { color: var(--t-green); } .fi.o { color: var(--t-gold); } .fi.b { color: var(--t-blue); }
   .cpi { display: inline-flex; align-items: center; padding: 3px 4px; margin-left: -2px; border-radius: var(--radius-sm); color: var(--muted); }
   .cpi:hover { background: var(--raise); color: var(--text); }
-  .vlink:hover { color: var(--acc); }
+  .vlink:hover { color: var(--t-acc); }
   .tabs { display: flex; gap: 20px; padding: 0 18px; border-bottom: 1px solid var(--line); margin-bottom: 14px; overflow-x: auto; container: stabs / inline-size; }
   /* Narrow, as desktop: the tabs keep their icons and the open one its name. */
   @container stabs (max-width: 1080px) {
@@ -506,7 +506,7 @@
   .tabs button { display: inline-flex; align-items: center; gap: 6px; padding: 9px 0; color: var(--subtle); font-weight: 500; white-space: nowrap; }
   .tabs button:hover { color: var(--text); }
   .tabs button :global(svg) { color: var(--muted); }
-  .tabs button.tab-sel :global(svg) { color: var(--acc); }
+  .tabs button.tab-sel :global(svg) { color: var(--t-acc); }
   .morewrap { position: relative; }
   .drop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 40; }
   .menu-item.bad { color: var(--red-text); }

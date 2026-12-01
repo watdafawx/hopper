@@ -143,5 +143,5 @@
   .wrapany { overflow-wrap: anywhere; }
   .foot { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
   .right { text-align: right; }
-  .busy { display: flex; align-items: center; gap: 8px; color: var(--gold); }
+  .busy { display: flex; align-items: center; gap: 8px; color: var(--t-gold); }
 </style>

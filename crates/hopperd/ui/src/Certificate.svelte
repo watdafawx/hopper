@@ -95,11 +95,11 @@
 </div>
 
 <style>
-  .share { display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid #22c55e4d; border-radius: var(--radius-lg); background: var(--green-dim); color: var(--green); margin-bottom: 4px; }
+  .share { display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid #22c55e4d; border-radius: var(--radius-lg); background: var(--green-dim); color: var(--t-green); margin-bottom: 4px; }
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .f { display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
   .f:last-child { border: 0; }
   .l { width: 92px; flex: none; color: var(--muted); font-size: 12.5px; }
   .err { color: var(--red-text); }
-  .warn { color: var(--gold); }
+  .warn { color: var(--t-gold); }
 </style>

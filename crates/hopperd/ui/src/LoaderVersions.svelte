@@ -94,6 +94,6 @@
   .card2.installed { background: #ffffff08; }
   .txt { white-space: pre-wrap; color: var(--subtle); overflow-wrap: anywhere; }
   .chip.xs { font-size: 10.5px; height: 18px; padding: 0 6px 2px; gap: 3px; }
-  .gold { color: var(--gold); }
+  .gold { color: var(--t-gold); }
   .icon { padding: 3px 5px; }
 </style>

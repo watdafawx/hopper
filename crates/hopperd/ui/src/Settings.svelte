@@ -370,5 +370,5 @@
   .savebar .ell { max-width: none; }
   .savebar { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 30; gap: 10px; padding: 8px 12px; box-shadow: 0 12px 40px #000c; border-color: #f9731677; width: min(620px, calc(100vw - 32px)); }
   @media (max-width: 900px) { .layout { flex-direction: column; } .secs { width: 100%; position: static; } .fl { grid-template-columns: 1fr; } .ctl { justify-content: flex-start; } .wide { width: 100%; } }
-  .port-warn { color: var(--gold); gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+  .port-warn { color: var(--t-gold); gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
 </style>

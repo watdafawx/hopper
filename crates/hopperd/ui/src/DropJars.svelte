@@ -163,7 +163,7 @@
 
 <style>
   .drop-veil { position: fixed; inset: 0; z-index: 150; background: color-mix(in srgb, var(--bg) 70%, transparent); display: flex; align-items: center; justify-content: center; pointer-events: none; }
-  .drop-box { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 36px 56px; border: 2px dashed var(--acc); border-radius: var(--radius-lg); background: var(--popover); color: var(--acc); max-width: min(520px, calc(100vw - 32px)); text-align: center; }
+  .drop-box { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 36px 56px; border: 2px dashed var(--acc); border-radius: var(--radius-lg); background: var(--popover); color: var(--t-acc); max-width: min(520px, calc(100vw - 32px)); text-align: center; }
   .drop-box .t { font-size: 15px; font-weight: 600; color: var(--text); }
   .drop-box .s { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--subtle); }
   .drop-card { position: fixed; right: 16px; bottom: 16px; z-index: 90; width: min(340px, calc(100vw - 32px)); max-height: 50vh; overflow: auto; background: var(--popover); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 8px 12px; box-shadow: 0 16px 40px #000a; font-size: 12.5px; }

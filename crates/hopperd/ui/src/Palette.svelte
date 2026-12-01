@@ -187,7 +187,7 @@
   .it { display: flex; align-items: center; gap: 10px; width: 100%; height: 36px; padding: 0 10px; border-radius: var(--radius); color: var(--muted); text-align: left; }
   .it.on { background: var(--hover); color: var(--text); }
   .tt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
-  .tt b { color: var(--acc); font-weight: 600; }
+  .tt b { color: var(--t-acc); font-weight: 600; }
   .hint { flex: none; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); }
   .none { padding: 16px; color: var(--muted); }
   .ft { display: flex; align-items: center; gap: 14px; height: 36px; padding: 0 14px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); flex: none; }

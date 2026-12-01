@@ -585,7 +585,7 @@
   .fix { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: var(--radius); border: 1px solid #f9731659; background: #f9731612; }
   .acts { gap: 6px; flex-wrap: wrap; align-items: center; }
   .share { padding-top: 2px; }
-  .report { font-size: 12.5px; color: var(--acc); align-self: center; }
+  .report { font-size: 12.5px; color: var(--t-acc); align-self: center; }
   .report:hover { text-decoration: underline; }
   .what { font-size: 13px; font-weight: 600; padding-top: 4px; }
   .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -611,20 +611,20 @@
   .facts { list-style: none; margin: 2px 0 0; padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; border-radius: var(--radius); background: var(--raise); }
   .facts li { display: flex; gap: 8px; align-items: flex-start; }
   .mark { flex: none; width: 10px; font-size: 12px; color: var(--subtle); }
-  .mark.up { color: var(--green); }
+  .mark.up { color: var(--t-green); }
   .mark.down { color: var(--red-text); }
   .note { font-size: 13px; }
   .switches, .sw { display: flex; flex-direction: column; gap: 6px; }
   .fixfirst { padding: 10px 12px; border-radius: var(--radius); border: 1px solid #f9731659; background: #f9731612; }
   .or { align-items: center; }
-  .warnline { color: var(--gold); white-space: normal; }
+  .warnline { color: var(--t-gold); white-space: normal; }
   .diff { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: var(--radius); border: 1px solid var(--line, #27272a); background: var(--bg, #0a0a0b); font-family: var(--mono, Consolas, monospace); font-size: 12px; }
   .dl { padding: 1px 4px; border-radius: var(--radius-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
   .dl.add { color: var(--ink-green); background: #22c55e14; }
   .dl.del { color: var(--ink-red); background: #ef444414; }
-  code { font-family: var(--mono, Consolas, monospace); font-size: 12px; color: var(--gold); }
+  code { font-family: var(--mono, Consolas, monospace); font-size: 12px; color: var(--t-gold); }
   .mod { display: inline-flex; align-items: center; gap: 7px; flex: none; color: var(--text); padding: 0; max-width: 100%; }
-  button.mod:hover b { color: var(--acc); }
+  button.mod:hover b { color: var(--t-acc); }
   .mod img, .ph { width: 18px; height: 18px; border-radius: var(--radius-sm); background: var(--raise); flex: none; display: inline-block; }
   .mod b { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tag { font-size: 11px; padding: 0 6px; }
@@ -640,7 +640,7 @@
   .todo ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
   .todo li { display: flex; gap: 6px; white-space: normal; overflow-wrap: anywhere; }
   .todo li > :first-child { flex: none; width: 1rem; }
-  .done { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--green); border: 1px solid #22c55e55; border-radius: var(--radius); padding: 2px 8px; }
+  .done { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--t-green); border: 1px solid #22c55e55; border-radius: var(--radius); padding: 2px 8px; }
   /* A narrow card (beside the console): the reason goes under the name. */
   @container (max-width: 620px) {
     .sus { flex-wrap: wrap; row-gap: 2px; }

@@ -82,7 +82,7 @@
   .nm { color: var(--subtle); overflow-wrap: anywhere; }
   .ex { overflow-wrap: anywhere; }
   .bad { color: var(--red-text); display: inline-flex; align-items: center; gap: 4px; overflow-wrap: anywhere; text-align: left; }
-  .last { display: inline-flex; align-items: center; gap: 4px; color: var(--green); text-align: left; overflow-wrap: anywhere; font: inherit; }
+  .last { display: inline-flex; align-items: center; gap: 4px; color: var(--t-green); text-align: left; overflow-wrap: anywhere; font: inherit; }
   .last.bad { color: var(--red-text); }
   .log { font: 11px/1.6 var(--mono); color: var(--subtle); background: var(--term); border-radius: var(--radius); padding: 6px 8px; margin-top: 4px; max-height: 160px; overflow-y: auto; }
   .log .bad { display: block; }

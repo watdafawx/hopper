@@ -22,7 +22,7 @@
   .changelog :global(:is(h1, h2, h3, h4, h5, h6):first-child) { margin-top: 0; }
   .changelog :global(ul) { margin: 2px 0 8px; padding-left: 18px; }
   .changelog :global(li) { margin: 2px 0; }
-  .changelog :global(a) { color: var(--blue); }
+  .changelog :global(a) { color: var(--t-blue); }
   .changelog :global(b) { font-weight: 650; color: var(--text); }
   .changelog :global(code) { font: 12px var(--mono); background: var(--raise); padding: 0 5px; border-radius: var(--radius-sm); }
   .changelog :global(img) { max-width: 100%; }

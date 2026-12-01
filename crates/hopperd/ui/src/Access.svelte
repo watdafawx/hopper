@@ -154,11 +154,11 @@
   .code { display: flex; gap: 8px; justify-content: center; margin: 14px 0; }
   .code span { width: 42px; height: 52px; border-radius: var(--radius); background: var(--base); border: 1px solid var(--line2); display: grid; place-items: center; font: 600 24px var(--mono); }
   .center { justify-content: center; }
-  .path { display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid #38bdf84d; border-radius: var(--radius-lg); background: var(--blue-dim); color: var(--blue); }
+  .path { display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid #38bdf84d; border-radius: var(--radius-lg); background: var(--blue-dim); color: var(--t-blue); }
   .path.ts { border-color: #a78bfa4d; background: var(--violet-dim); color: var(--violet); }
-  .path.net { border-color: #f973164d; background: var(--acc-dim); color: var(--acc); }
+  .path.net { border-color: #f973164d; background: var(--acc-dim); color: var(--t-acc); }
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-  .fp { display: flex; gap: 8px; align-items: flex-start; margin-top: 10px; color: var(--green); word-break: break-all; }
+  .fp { display: flex; gap: 8px; align-items: flex-start; margin-top: 10px; color: var(--t-green); word-break: break-all; }
   .note { margin-top: 10px; }
   .manage { margin: 10px 0 0; justify-content: center; }
   .mg { gap: 8px; margin-right: 12px; }
