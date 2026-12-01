@@ -1479,6 +1479,48 @@ pub fn stuck_line(headline: &str, what: &str) -> String {
     }
 }
 
+/// The mod the card names as the likely cause: the first suspect (they come
+/// most likely first) that isn't a knock-on or a mod that only read another
+/// mod's value. Whatever it is sure of is shown beside it, so a guess is
+/// named as one.
+pub fn lead_suspect(c: &Crash) -> Option<&Suspect> {
+    c.suspects.iter().find(|s| !s.knock_on && !only_read(s))
+}
+
+/// The card's one-click button: "Turn off Create". A guess says "this mod"
+/// (the card shows the name beside it, with how unsure Hopper is), and so
+/// does a name too long for a button; several mods say how many.
+pub fn turn_off_label(name: &str, certainty: Certainty, count: usize) -> String {
+    match count {
+        0 => "Turn off".to_string(),
+        1 if certainty == Certainty::Possible || name.chars().count() > 28 => "Turn off this mod".to_string(),
+        1 => format!("Turn off {name}"),
+        n => format!("Turn off {n} mods"),
+    }
+}
+
+/// The card's first line, in plain words. `stopped`: the mod failed while
+/// the game was loading and the crash followed.
+pub fn plain_headline(c: &Crash, name: Option<&str>, stopped: bool) -> String {
+    let what = if c.server { "server" } else { "game" };
+    if c.stuck {
+        return format!("The {what} stopped responding while starting.");
+    }
+    match (lead_suspect(c), name) {
+        (Some(s), Some(n)) if s.certainty != Certainty::Possible => {
+            if stopped { format!("{n} stopped the {what} from starting.") } else { format!("{n} crashed the {what}.") }
+        }
+        _ => format!("The {what} crashed, and Hopper is not sure which mod caused it."),
+    }
+}
+
+/// A jar's name when it gives itself one (mods.toml / fabric.mod.json), so a
+/// card can say "Unknown mod" instead of a file stem like "auditdep-1.0".
+pub fn jar_known_name(mods_dir: &Path, file: &str) -> Option<String> {
+    let (_, name) = crate::deps::own_ids(&mods_dir.join(file));
+    (!name.is_empty()).then_some(name)
+}
+
 /// What the card's one-click "Turn off" acts on: [`to_turn_off`], and when
 /// nothing is that sure, the best guess (the first Possible mod that isn't a
 /// knock-on, a timing problem, a client-only mod or one that only read
@@ -2899,6 +2941,32 @@ mod tests {
         let l = stuck_line("Audit looks stuck (no new log line for 1 minute: 1.00 of a core)", "server");
         assert_eq!(l, "Nothing new was written for 1 minute, so the server is probably stuck.");
         assert_eq!(stuck_line("looks stuck", "game"), "The game stopped writing to its log, so it is probably stuck.");
+    }
+
+    #[test]
+    fn the_button_names_the_mod_unless_it_is_a_guess_or_the_name_is_long() {
+        assert_eq!(turn_off_label("Audit Mod", Certainty::Certain, 1), "Turn off Audit Mod");
+        assert_eq!(turn_off_label("Audit Mod", Certainty::Likely, 1), "Turn off Audit Mod");
+        assert_eq!(turn_off_label("Audit Mod", Certainty::Possible, 1), "Turn off this mod");
+        assert_eq!(turn_off_label("Extremely Long Mod Name: Ultimate Reborn Edition Remastered", Certainty::Certain, 1), "Turn off this mod");
+        assert_eq!(turn_off_label("A", Certainty::Certain, 3), "Turn off 3 mods");
+        assert_eq!(turn_off_label("A", Certainty::Certain, 0), "Turn off");
+    }
+
+    #[test]
+    fn the_headline_is_plain_and_does_not_claim_a_guess() {
+        let mut c = Crash { suspects: vec![sus("a.jar", "a", Certainty::Certain)], ..Default::default() };
+        assert_eq!(plain_headline(&c, Some("Audit Mod"), true), "Audit Mod stopped the game from starting.");
+        assert_eq!(plain_headline(&c, Some("Audit Mod"), false), "Audit Mod crashed the game.");
+        c.suspects[0].certainty = Certainty::Possible;
+        assert_eq!(plain_headline(&c, Some("Audit Mod"), false), "The game crashed, and Hopper is not sure which mod caused it.");
+        c.stuck = true;
+        assert_eq!(plain_headline(&c, Some("Audit Mod"), false), "The game stopped responding while starting.");
+        // The first suspect that is only a knock-on is not the lead.
+        let mut k = sus("k.jar", "k", Certainty::Possible);
+        k.knock_on = true;
+        let c = Crash { suspects: vec![k, sus("b.jar", "b", Certainty::Likely)], ..Default::default() };
+        assert_eq!(lead_suspect(&c).map(|s| s.mod_id.as_str()), Some("b"));
     }
 
     #[test]
