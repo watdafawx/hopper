@@ -130,12 +130,7 @@ pub fn install_same(
     let a = from
         .addon_by_file(file)
         .ok_or_else(|| anyhow::anyhow!("{file} isn't in {} any more", from.name))?;
-    let there = |o: &crate::instances::Addon| {
-        o.file_name.eq_ignore_ascii_case(&a.file_name)
-            || (a.project_id != 0 && o.project_id == a.project_id)
-            || (!a.mr_project.is_empty() && o.mr_project == a.mr_project)
-    };
-    if into.addons.iter().any(there) {
+    if is_in(a, into) {
         return Ok(format!("{} is already in {}", a.name, into.name));
     }
     let from_source = || -> anyhow::Result<String> {
@@ -180,6 +175,131 @@ pub fn install_same(
             copy_across(from, a, into)
         }
     }
+}
+
+/// Whether `into` already has `a`: the same file name, or the same project.
+pub fn is_in(a: &crate::instances::Addon, into: &Instance) -> bool {
+    into.addons.iter().any(|o| {
+        o.file_name.eq_ignore_ascii_case(&a.file_name)
+            || (a.project_id != 0 && o.project_id == a.project_id)
+            || (!a.mr_project.is_empty() && o.mr_project == a.mr_project)
+    })
+}
+
+/// Whether a project can go into a game, for the "Install in another game"
+/// list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fit {
+    /// It has a file for the game's Minecraft and loader.
+    Fits,
+    /// The game has it already.
+    Already,
+    /// No file for this Minecraft version.
+    NoVersion(String),
+    /// Files for this Minecraft, but none for the game's loader.
+    NoLoader(Loader),
+    /// Couldn't find out (offline, or a source we can't ask): offered as before.
+    Unknown,
+}
+
+impl Fit {
+    /// Whether the game is offered as a click target.
+    pub fn can_install(&self) -> bool {
+        matches!(self, Fit::Fits | Fit::Unknown)
+    }
+
+    /// The short plain reason a game is greyed out.
+    pub fn reason(&self, into: &Instance) -> Option<String> {
+        match self {
+            Fit::NoVersion(mc) => Some(format!("No version for Minecraft {mc}")),
+            Fit::NoLoader(l) => Some(format!("No {} version", l.name())),
+            Fit::Already => Some(format!("Already in {}", into.name)),
+            Fit::Fits | Fit::Unknown => None,
+        }
+    }
+}
+
+/// [`Fit`] of a project's `files` (for the target's Minecraft, any loader)
+/// in `into`. Uses the one rule installs and updates use: [`cf::File::fits`].
+/// Packs and shaders ignore the loader, as [`install::best_file`] does.
+pub fn decide(files: &[cf::File], class_id: u32, into: &Instance) -> Fit {
+    let mc = &into.game_version;
+    let loader = if class_id == cf::CLASS_MODS { install::loader_of(into) } else { Loader::Any };
+    if files.iter().any(|f| f.fits(mc, loader)) {
+        return Fit::Fits;
+    }
+    if files.iter().any(|f| f.fits(mc, Loader::Any)) {
+        Fit::NoLoader(loader)
+    } else {
+        Fit::NoVersion(mc.clone())
+    }
+}
+
+/// A mod with no project to ask (a local jar): only a copy can go across,
+/// and a copy only works for the same Minecraft and loader.
+fn decide_copy(from: &Instance, into: &Instance) -> Fit {
+    if from.game_version != into.game_version {
+        Fit::NoVersion(into.game_version.clone())
+    } else if install::loader_of(from) != install::loader_of(into) {
+        Fit::NoLoader(install::loader_of(into))
+    } else {
+        Fit::Fits
+    }
+}
+
+type FileCache = std::sync::Mutex<HashMap<(u64, String), std::sync::Arc<Vec<cf::File>>>>;
+
+/// A project's files per Minecraft version, kept for the session so
+/// reopening the menu doesn't ask the sites again.
+static FILES: std::sync::LazyLock<FileCache> = std::sync::LazyLock::new(Default::default);
+
+/// What a project has for `mc`, from the cache when asked before.
+fn files_for(id: u64, mc: &str, net: bool) -> Option<std::sync::Arc<Vec<cf::File>>> {
+    let key = (id, mc.to_string());
+    if let Some(f) = FILES.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return Some(f.clone());
+    }
+    if !net {
+        return None;
+    }
+    // A failed lookup isn't kept: the next open asks again.
+    let files = std::sync::Arc::new(crate::source::files(id, mc, Loader::Any).ok()?);
+    FILES.lock().unwrap_or_else(|e| e.into_inner()).insert(key, files.clone());
+    Some(files)
+}
+
+/// The Modrinth or CurseForge project id of `a`, 0 when it has neither.
+fn project_of(a: &crate::instances::Addon) -> u64 {
+    if a.mr_project.is_empty() { a.project_id } else { crate::modrinth::num_id(&a.mr_project) }
+}
+
+/// [`Fit`] of the mod `file` of `from` for each of `targets`. With `net`
+/// false only what needs no lookup (or what an earlier one kept) is
+/// answered and the rest is `None`; with `net` true it asks the sites, one
+/// request per Minecraft version, and a failed one is `Unknown`.
+pub fn fits(from: &Instance, file: &str, targets: &[Instance], net: bool) -> Vec<Option<Fit>> {
+    let Some(a) = from.addon_by_file(file) else { return vec![Some(Fit::Unknown); targets.len()] };
+    let id = project_of(a);
+    let class = if a.class_id == 0 { cf::CLASS_MODS } else { a.class_id };
+    targets
+        .iter()
+        .map(|t| {
+            if is_in(a, t) {
+                Some(Fit::Already)
+            } else if a.source.is_some() {
+                // Followed from GitHub or a link: install_same decides.
+                Some(Fit::Unknown)
+            } else if id == 0 {
+                Some(decide_copy(from, t))
+            } else if crate::sources::is_src(id) {
+                Some(Fit::Unknown)
+            } else if net {
+                Some(files_for(id, &t.game_version, true).map_or(Fit::Unknown, |f| decide(&f, class, t)))
+            } else {
+                files_for(id, &t.game_version, false).map(|f| decide(&f, class, t))
+            }
+        })
+        .collect()
 }
 
 /// Copies `a`'s file from `from` to `into` with its record (project, source,
@@ -409,6 +529,85 @@ pub fn human_count(n: f64) -> String {
 mod tests {
     use super::*;
     use crate::instances::Addon;
+
+    fn game(name: &str, mc: &str, loader: &str) -> Instance {
+        Instance { name: name.into(), game_version: mc.into(), loader: loader.into(), ..Default::default() }
+    }
+
+    fn file_for(name: &str, tags: &[&str]) -> cf::File {
+        cf::File {
+            file_name: name.into(),
+            game_versions: tags.iter().map(|t| t.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    /// A mod with only 1.20.1 Forge files: fits the 1.20.1 Forge game, not
+    /// the 1.21.1 NeoForge or Fabric ones (those lack the version), and a
+    /// 1.20.1 Fabric game has the version but not the loader.
+    #[test]
+    fn only_games_the_mod_has_a_file_for_fit() {
+        let forge_120 = vec![file_for("crazy-1.0.jar", &["1.20.1", "Forge"])];
+        let class = cf::CLASS_MODS;
+        assert_eq!(decide(&forge_120, class, &game("A", "1.20.1", "forge-47.3.0")), Fit::Fits);
+        assert_eq!(
+            decide(&[], class, &game("B", "1.21.1", "neoforge-21.1.200")),
+            Fit::NoVersion("1.21.1".into())
+        );
+        assert_eq!(decide(&[], class, &game("C", "1.21.1", "fabric-0.16.0")), Fit::NoVersion("1.21.1".into()));
+        assert_eq!(decide(&forge_120, class, &game("D", "1.20.1", "fabric-0.15.0")), Fit::NoLoader(Loader::Fabric));
+    }
+
+    /// The sites are asked per Minecraft version, so a 1.21.1 list has only
+    /// 1.21.1 files; a NeoForge game then fits only a NeoForge file.
+    #[test]
+    fn loader_must_match_for_mods_but_not_packs() {
+        let fabric_121 = vec![file_for("m.jar", &["1.21.1", "Fabric"])];
+        let neo = game("N", "1.21.1", "neoforge-21.1.200");
+        assert_eq!(decide(&fabric_121, cf::CLASS_MODS, &neo), Fit::NoLoader(Loader::NeoForge));
+        assert_eq!(decide(&fabric_121, cf::CLASS_MODS, &game("F", "1.21.1", "fabric-0.16.0")), Fit::Fits);
+        // A resource pack has no loader.
+        let pack = vec![file_for("p.zip", &["1.21.1"])];
+        assert_eq!(decide(&pack, cf::CLASS_RESOURCE_PACKS, &neo), Fit::Fits);
+    }
+
+    /// A jar tagged for a year-named Minecraft too is no file for a 1.21.1 game.
+    #[test]
+    fn year_named_jar_does_not_fit_old_game() {
+        let both = vec![file_for("m.jar", &["1.21.1", "26.1", "NeoForge"])];
+        assert_eq!(
+            decide(&both, cf::CLASS_MODS, &game("N", "1.21.1", "neoforge-21.1.200")),
+            Fit::NoVersion("1.21.1".into())
+        );
+    }
+
+    /// Already installed beats any file check, with no lookup; a local jar
+    /// (no project) only goes where a plain copy would run.
+    #[test]
+    fn already_there_and_local_jars() {
+        let mut from = game("From", "1.20.1", "forge-47.3.0");
+        from.addons.push(Addon { project_id: 42, file_name: "crazy-1.0.jar".into(), ..Default::default() });
+        from.addons.push(Addon { file_name: "local.jar".into(), ..Default::default() });
+        let mut has = game("Has", "1.20.1", "forge-47.3.0");
+        has.addons.push(Addon { project_id: 42, file_name: "crazy-1.1.jar".into(), ..Default::default() });
+        let targets = vec![
+            has,
+            game("Neo", "1.21.1", "neoforge-21.1.200"),
+            game("Same", "1.20.1", "forge-47.3.0"),
+        ];
+        let got = fits(&from, "crazy-1.0.jar", &targets, false);
+        assert_eq!(got[0], Some(Fit::Already));
+        // Needs a lookup that isn't cached (and none asked for).
+        assert_eq!(got[1], None);
+        let local = fits(&from, "local.jar", &targets, false);
+        assert_eq!(local[0], Some(Fit::Fits));
+        assert_eq!(local[1], Some(Fit::NoVersion("1.21.1".into())));
+        assert_eq!(local[2], Some(Fit::Fits));
+        assert_eq!(Fit::NoLoader(Loader::NeoForge).reason(&targets[1]).as_deref(), Some("No NeoForge version"));
+        assert_eq!(Fit::NoVersion("1.21.1".into()).reason(&targets[1]).as_deref(), Some("No version for Minecraft 1.21.1"));
+        assert_eq!(Fit::Already.reason(&targets[0]).as_deref(), Some("Already in Has"));
+        assert!(Fit::Unknown.can_install() && !Fit::Already.can_install());
+    }
 
     /// The copy fallback puts the jar and its record into the other
     /// instance: still switched off, still the same project, no pack flag.
