@@ -699,7 +699,7 @@ impl ServerControl {
             return size(Button::new("panel-set-up"))
                 .outline()
                 .icon(IconName::Settings)
-                .label("Control from Hopper…")
+                .when(!icons, |b| b.label("Control from Hopper…"))
                 .tooltip("Start, stop and see the console from Hopper")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(ControlEvent::SetUp)))
                 .into_any_element();
@@ -730,7 +730,7 @@ impl ServerControl {
                         size(Button::new("panel-unmatched"))
                             .outline()
                             .icon(IconName::Settings)
-                            .label("Panel settings")
+                            .when(!icons, |b| b.label("Panel settings"))
                             .tooltip(tip)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ControlEvent::SetUp))),
                     )
