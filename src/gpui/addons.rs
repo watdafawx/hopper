@@ -3569,7 +3569,7 @@ impl AddonsView {
                 }))
                 .into_any_element()
         });
-        let (f1, f2, f3, f4) = (files.clone(), files.clone(), files.clone(), files);
+        let (f1, f2, f3, f4, f5) = (files.clone(), files.clone(), files.clone(), files.clone(), files);
         let mut extra = vec![
             Button::new("bulk-enable")
                 .small()
@@ -3595,6 +3595,23 @@ impl AddonsView {
                 .into_any_element(),
         ];
         extra.extend(keep_btn);
+        // The picked mods into another instance, each as the file made for it.
+        // (Read from `self`: this view is being drawn, so it can't be read as an entity.)
+        let has_other = self.store.read(cx).instances().iter().any(|i| i.root != inst.root && i.unreadable.is_none());
+        if !self.remote && self.class != cf::CLASS_DATAPACKS && has_other {
+            let (view, files) = (cx.entity(), f5);
+            extra.push(
+                Button::new("bulk-elsewhere")
+                    .small()
+                    .ghost()
+                    .icon(IconName::Download)
+                    .label("Install in another instance")
+                    .dropdown_caret(true)
+                    .tooltip("Put the picked mods in another instance")
+                    .dropdown_menu(move |menu: PopupMenu, window, cx| Self::elsewhere_list(menu, &view, &files, window, cx))
+                    .into_any_element(),
+            );
+        }
         if !ups.is_empty() {
             let n = ups.len();
             extra.push(
@@ -5917,7 +5934,8 @@ Change version", a.file_name).into()
             })
     }
 
-    /// "Install in another instance ▸": one entry per other instance.
+    /// "Install in another instance ▸": the mods this menu is for, the
+    /// picked ones when this row is among them (see [`Self::elsewhere_list`]).
     fn elsewhere_items(
         menu: PopupMenu,
         view: &Entity<Self>,
@@ -5925,52 +5943,149 @@ Change version", a.file_name).into()
         window: &mut Window,
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
-        let others: Vec<(String, PathBuf)> = {
+        let files = {
             let this = view.read(cx);
-            let store = this.store.read(cx);
-            // A server (not in the instance list) has no one to hand it to.
-            if this.root.as_ref().and_then(|r| store.instance(r)).is_none() {
-                return menu;
-            }
-            store
-                .instances()
-                .iter()
-                .filter(|i| Some(&i.root) != this.root.as_ref() && i.unreadable.is_none())
-                .map(|i| (i.name.clone(), i.root.clone()))
-                .collect()
+            if this.selected.len() > 1 && this.selected.contains(file) { this.picked_in_order() } else { vec![file.to_string()] }
         };
-        if others.is_empty() {
+        if Self::elsewhere_targets(view, cx).is_none() {
             return menu;
         }
-        let (view, file) = (view.clone(), file.to_string());
-        menu.separator().submenu("Install in another instance", window, cx, move |sub, _, _| {
-            // Many instances: the list scrolls (up to half the window) instead of running off screen.
-            let mut sub = sub.scrollable(true);
-            for (name, root) in &others {
-                let (v, f, r) = (view.clone(), file.clone(), root.clone());
-                sub = sub.item(PopupMenuItem::new(name.clone()).icon(IconName::Download).on_click(move |_, window, cx| {
-                    v.update(cx, |this, cx| this.install_elsewhere(f.clone(), r.clone(), window, cx))
-                }));
-            }
-            sub
+        let view = view.clone();
+        menu.separator().submenu("Install in another instance", window, cx, move |sub, window, cx| {
+            Self::elsewhere_list(sub, &view, &files, window, cx)
         })
     }
 
-    /// Gets the same mod into instance `to`: from its source, else (same
-    /// Minecraft and loader) a copy of the file. See `browse::install_same`.
-    fn install_elsewhere(&mut self, file: String, to: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    /// This instance and the others it can hand mods to; `None` for a
+    /// server (not in the instance list) or when there is no other one.
+    fn elsewhere_targets(view: &Entity<Self>, cx: &App) -> Option<(Instance, Vec<Instance>)> {
+        let this = view.read(cx);
+        let store = this.store.read(cx);
+        let from = this.root.as_ref().and_then(|r| store.instance(r)).cloned()?;
+        let others: Vec<Instance> = store
+            .instances()
+            .iter()
+            .filter(|i| Some(&i.root) != this.root.as_ref() && i.unreadable.is_none())
+            .cloned()
+            .collect();
+        (!others.is_empty()).then_some((from, others))
+    }
+
+    /// The other instances, those every picked mod (or at least one) has a
+    /// file for first. The rest stay in the list, greyed, with the reason.
+    /// Shared by the row menu and the selection bar's button.
+    fn elsewhere_list(sub: PopupMenu, view: &Entity<Self>, files: &[String], window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+        let Some((from, others)) = Self::elsewhere_targets(view, cx) else { return sub };
+        // Many instances: the list scrolls (up to half the window) instead of running off screen.
+        let sub = sub.scrollable(true);
+        let names: Vec<String> = files.iter().map(|f| from.addon_by_file(f).map_or(f.clone(), |a| a.name.clone())).collect();
+        let (from, others, files) = (std::sync::Arc::new(from), std::sync::Arc::new(others), std::sync::Arc::new(files.to_vec()));
+        let known = hopper::browse::fits_many(&from, &files, &others, false);
+        if known.iter().flatten().all(Option::is_some) {
+            return Self::fit_rows(sub, view, &files, &names, &others, &known);
+        }
+        // The sites are asked off the UI thread; the rows say "Checking…"
+        // until the answer swaps them in.
+        let (v, fl, nm, fr, ot) = (view.clone(), files.clone(), names.clone(), from.clone(), others.clone());
+        cx.spawn_in(window, async move |menu, cx| {
+            let (fr2, ot2, fl2) = (fr.clone(), ot.clone(), fl.clone());
+            let got = cx.background_executor().spawn(async move { hopper::browse::fits_many(&fr2, &fl2, &ot2, true) }).await;
+            menu.update_in(cx, |menu, window, cx| {
+                menu.rebuild(window, cx, |m, _, _| Self::fit_rows(m, &v, &fl, &nm, &ot, &got));
+            })
+            .ok();
+        })
+        .detach();
+        Self::fit_rows(sub, view, &files, &names, &others, &known)
+    }
+
+    /// The rows of the "Install in another instance" list. `fits[file][game]`
+    /// is one answer per mod and instance, `None` while it's being looked up.
+    fn fit_rows(
+        mut sub: PopupMenu,
+        view: &Entity<Self>,
+        files: &[String],
+        names: &[String],
+        games: &[Instance],
+        fits: &[Vec<Option<hopper::browse::Fit>>],
+    ) -> PopupMenu {
+        use hopper::browse::{Fit, Plan};
+        let many = files.len() > 1;
+        // Per game: still looking, and what the batch would do there.
+        let state: Vec<(bool, Plan)> = (0..games.len())
+            .map(|g| {
+                let col: Vec<Option<Fit>> = fits.iter().map(|row| row[g].clone()).collect();
+                let items: Vec<(String, Fit)> = names.iter().cloned().zip(col.iter().flatten().cloned()).collect();
+                (col.iter().any(Option::is_none), Plan::of(&items))
+            })
+            .collect();
+        let can = |g: usize| !state[g].0 && !state[g].1.go.is_empty();
+        let checking = state.iter().any(|(c, _)| *c);
+        // Offered first; the rest keep their order after them.
+        let mut order: Vec<usize> = (0..games.len()).filter(|&g| can(g)).collect();
+        let none_fit = order.is_empty() && !checking;
+        order.extend((0..games.len()).filter(|&g| !can(g)));
+        if none_fit {
+            sub = sub.label(if many { "No other instance fits these mods" } else { "No other instance fits this mod" });
+        }
+        for g in order {
+            let game = &games[g];
+            let name = game.name.clone();
+            // The line under the name: why not, or how many fit.
+            let note = if state[g].0 {
+                "Checking…".to_string()
+            } else if many {
+                state[g].1.note(files.len(), game)
+            } else {
+                fits[0][g].as_ref().and_then(|f| f.reason(game)).unwrap_or_default()
+            };
+            let ok = can(g);
+            let item = PopupMenuItem::element(move |_, cx| {
+                v_flex()
+                    .py_0p5()
+                    .max_w(rems(20.))
+                    .child(div().text_sm().truncate().child(name.clone()))
+                    .when(!note.is_empty(), |d| {
+                        d.child(div().text_xs().truncate().text_color(cx.theme().muted_foreground).child(note.clone()))
+                    })
+            })
+            .icon(IconName::Download);
+            sub = if ok {
+                let (v, f, r) = (view.clone(), files.to_vec(), game.root.clone());
+                sub.item(item.on_click(move |_, window, cx| {
+                    v.update(cx, |this, cx| this.install_elsewhere(f.clone(), r.clone(), window, cx))
+                }))
+            } else {
+                sub.item(item.disabled(true))
+            };
+        }
+        sub
+    }
+
+    /// Gets the same mods into instance `to`: each from its source as the
+    /// file made for `to`'s Minecraft and loader, else (same Minecraft and
+    /// loader) a copy of the file. See `browse::install_same`. A mod that
+    /// doesn't fit is left out, and the one result line says which.
+    fn install_elsewhere(&mut self, files: Vec<String>, to: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
         let store = self.store.read(cx);
         let (Some(from), Some(into)) = (store.instance(&root).cloned(), store.instance(&to).cloned()) else { return };
-        let what = from.addon_by_file(&file).map_or(file.clone(), |a| a.name.clone());
+        let what = match files.as_slice() {
+            [f] => from.addon_by_file(f).map_or(f.clone(), |a| a.name.clone()),
+            many => format!("{} mods", many.len()),
+        };
         let allow = store.settings().allow_sources;
         let title = format!("Adding {what} to {}", into.name);
         store.spawn_instance_job(&to, title.clone(), move |job| {
             let mut into = into;
             crate::store::fresh(&mut into);
             let before = crate::store::Before::at(&into.root);
-            let line = hopper::browse::install_same(&from, &file, &into, allow, job)?;
+            let line = match files.as_slice() {
+                [f] => hopper::browse::install_same(&from, f, &into, allow, job)?,
+                _ => hopper::browse::install_many(&from, &files, &into, allow, job)?,
+            };
             job.detail(line);
+            job.show();
             Ok(crate::store::Msg::added(into.root.clone(), &before, None))
         });
         window.push_notification(Notification::info(title), cx);
