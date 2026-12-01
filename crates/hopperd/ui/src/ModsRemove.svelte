@@ -125,6 +125,6 @@
   .end { justify-content: flex-end; }
   .grow { flex: 1; min-width: 0; }
   .undo { align-items: center; }
-  .undo.up { bottom: 74px; }
+  .undo.up { bottom: calc(74px + var(--ndock-h, 0px)); }
   .icon { padding: 3px 5px; }
 </style>
