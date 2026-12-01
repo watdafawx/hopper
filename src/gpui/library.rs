@@ -1742,7 +1742,7 @@ impl LibraryView {
                 widgets::empty_state(
                     IconName::Package,
                     "No instances yet",
-                    Some("Your games will show up here.".into()),
+                    Some("Your instances will show up here.".into()),
                     cx,
                 )
             } else {

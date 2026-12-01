@@ -164,7 +164,7 @@ fn named_mods(text: &str) -> Vec<String> {
     out
 }
 
-const LOADER_WHY: &str = "The server runs a different NeoForge (or Forge) than this game, or needs one this game doesn't have.";
+const LOADER_WHY: &str = "The server runs a different NeoForge (or Forge) than this instance, or needs one this instance doesn't have.";
 const LOADER_FIX: &str = "Use the same NeoForge build as the server: change the pack's, or update the server.";
 
 /// What one disconnect or refusal message means. `None` when it doesn't
@@ -174,7 +174,7 @@ pub fn classify(msg: &str) -> Option<Reason> {
     if REGISTRY.is_match(msg) {
         let mut x = r(
             JoinKind::Registry,
-            "The server has blocks or items this game doesn't know. Its mods aren't the same as yours.",
+            "The server has blocks or items this instance doesn't know. Its mods aren't the same as yours.",
             "Use the same mods, at the same versions, as the server.",
         );
         x.mods = named_mods(msg);
@@ -213,9 +213,9 @@ pub fn classify(msg: &str) -> Option<Reason> {
             return Some(x);
         }
         let mut x = if side == "client" {
-            r(JoinKind::GameVersion, "The server runs a newer Minecraft than this game.", "Play the server's Minecraft version, or ask its owner which pack to use.")
+            r(JoinKind::GameVersion, "The server runs a newer Minecraft than this instance.", "Play the server's Minecraft version, or ask its owner which pack to use.")
         } else {
-            r(JoinKind::GameVersion, "The server runs an older Minecraft than this game.", "Play the server's Minecraft version.")
+            r(JoinKind::GameVersion, "The server runs an older Minecraft than this instance.", "Play the server's Minecraft version.")
         };
         if !v.is_empty() {
             x.versions = Some((String::new(), v));
@@ -240,7 +240,7 @@ pub fn classify(msg: &str) -> Option<Reason> {
     if NEWER_WORLD.is_match(msg) {
         return Some(r(
             JoinKind::NewerWorld,
-            "The world was saved by a newer Minecraft than this game.",
+            "The world was saved by a newer Minecraft than this instance.",
             "Open it with the Minecraft version it was last played on. Opening it in an older one can break it.",
         ));
     }

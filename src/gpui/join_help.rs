@@ -323,7 +323,7 @@ pub fn card<V: 'static>(store: &Entity<Store>, root: &Path, p: &JoinProblem, cx:
     let server_nf = p.versions.as_ref().map(|v| v.1.clone()).filter(|v| p.kind == JoinKind::Loader && !v.is_empty());
     let versions = match (p.kind, &p.versions) {
         (JoinKind::Loader, Some((_, sv))) if !sv.is_empty() => Some(sentence(vec![
-            widgets::caption("This game:", cx).into_any_element(),
+            widgets::caption("This instance:", cx).into_any_element(),
             div().font_semibold().child(pack_nf.clone().map_or("NeoForge (unknown build)".into(), |v| format!("NeoForge {v}"))).into_any_element(),
             widgets::caption("· the server:", cx).into_any_element(),
             div().font_semibold().child(format!("NeoForge {sv}")).into_any_element(),

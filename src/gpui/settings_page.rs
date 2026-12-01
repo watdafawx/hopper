@@ -123,7 +123,7 @@ impl Category {
             Category::Accounts => "Who plays: your Microsoft accounts.",
             Category::Folders => "Where Hopper finds your instances and Minecraft's launcher, and how long backups stay.",
             Category::Launchers => "Instances from other launchers, managed where they are, without copying.",
-            Category::Java => "How games start, what happens while one runs, and memory and Java for instances that don't set their own.",
+            Category::Java => "How instances start, what happens while one runs, and memory and Java for instances that don't set their own.",
             Category::Minecraft => "Your usual in-game options: sound, mouse, view and keys. Hopper sets them in each instance before it starts.",
             Category::Servers => "Your server packs, servers hosted on this PC, and the panel that runs them.",
             Category::Content => "The CurseForge API key, where Browse looks first, mods from GitHub, and mod links from other apps.",
@@ -209,7 +209,7 @@ const ENTRIES: &[Entry] = &[
     e(C::General, "dependents", "Mods others need", "Turning off a mod that others need, or turning on one that needs mods that are off.", "dependencies deps required library"),
     e(C::General, "translate", "Translate mod text", "Translate non-English changelogs and descriptions on this PC, nothing is sent anywhere. Each language downloads once (about 300 MB).", "translate translation language english chinese russian japanese korean changelog description offline"),
     e(C::General, "translate-langs", "Translation models", "Languages downloaded for translation. Remove one to free its space.", "translate translation language model download disk space remove"),
-    e(C::Accounts, "account", "Microsoft accounts", "Switch which one starts your games, add another, or sign one out.", "sign in login microsoft profile skin"),
+    e(C::Accounts, "account", "Microsoft accounts", "Switch which one starts your instances, add another, or sign one out.", "sign in login microsoft profile skin"),
     e(C::Folders, "instances-root", "Instances folder", "Where your instances live. CurseForge's Instances folder works.", "path directory library"),
     e(C::Folders, "launcher-dir", "Launcher folder", "The folder with minecraft.exe. CurseForge keeps one in Curse\\Install.", "minecraft.exe mojang path directory"),
     e(C::Folders, "keep-actions", "Keep the last", "Updates, removals and syncs keep the old files so you can undo; this many of the latest actions always stay, however old.", "backups undo hopper-backups disk space clean up retention keep"),
@@ -217,10 +217,10 @@ const ENTRIES: &[Entry] = &[
     e(C::Folders, "keep-gb", "Up to", "Per instance. Past this the oldest go first; 0 is no limit. Snapshots you take and world backups stay until you delete them.", "backups undo hopper-backups disk space clean up retention size limit gb"),
     e(C::Folders, "recently-deleted", "Recently deleted", "Deleted instances, worlds, backups, servers, screenshots, mods and logs wait here for 7 days, on the drive they were on, then go for good.", "recently deleted trash recycle bin restore undo undelete delete permanent skip disk space empty"),
     e(C::Launchers, "launchers", "Other launchers", "Found on this PC, and folders you add. Each one's instances can be managed in Hopper.", "modrinth prism multimc atlauncher gdlauncher ftb import manage"),
-    e(C::Java, "launch-with", "Launch with", "Hopper starts games itself with your Microsoft sign-in, like CurseForge. Mojang's launcher opens instead and you press Play there.", "launcher native mojang direct"),
-    e(C::Java, "minimize", "Minimize while playing", "Hide Hopper while a game runs, and bring it back when it closes.", "minimize window hide"),
+    e(C::Java, "launch-with", "Launch with", "Hopper starts instances itself with your Microsoft sign-in, like CurseForge. Mojang's launcher opens instead and you press Play there.", "launcher native mojang direct"),
+    e(C::Java, "minimize", "Minimize while playing", "Hide Hopper while an instance runs, and bring it back when it closes.", "minimize window hide"),
     e(C::Java, "record", "Record how instances run", "FPS, frame times, CPU, RAM, GPU and GC pauses of each run, to compare Java arguments. See an instance's Performance tab.", "performance fps stats gc record benchmark"),
-    e(C::Java, "stuck", "Stuck start check", "When a game or server makes no progress for this long while it starts, Hopper says so and names the mods.", "hang hung frozen freeze stuck loading deadlock thread dump jcmd"),
+    e(C::Java, "stuck", "Stuck start check", "When an instance or server makes no progress for this long while it starts, Hopper says so and names the mods.", "hang hung frozen freeze stuck loading deadlock thread dump jcmd"),
     e(C::Java, "window", "Window", "The window size new instances start with. An instance's own setting wins.", "size resolution width height fullscreen maximized screen"),
     e(C::Java, "memory", "Memory", "For older instances that don't set their own. Newer ones get what their pack asks for, fitted to this PC.", "ram xmx gb heap"),
     e(C::Java, "java", "Java", "The Java instances use unless they pick one.", "jdk jre runtime path"),
@@ -1436,7 +1436,7 @@ impl SettingsPage {
             .map(|a| {
                 let active = is_active(a);
                 let sub = if active {
-                    "Starts your games".to_string()
+                    "Starts your instances".to_string()
                 } else {
                     a.last_used
                         .as_deref()
@@ -1496,7 +1496,7 @@ impl SettingsPage {
                         .child(widgets::caption("Saved sign-in", cx).text_xs()),
                 )
             })
-            .when(empty, |r| r.child(widgets::caption("Not signed in. Add an account to start games directly.", cx)));
+            .when(empty, |r| r.child(widgets::caption("Not signed in. Add an account to start instances directly.", cx)));
         let any = !list.is_empty() || legacy;
         let account = Row::new("account")
             .control(
