@@ -725,6 +725,9 @@ impl LibraryView {
                     cx.notify();
                 }
             }),
+            cx.subscribe(&logs, |this, _, event: &crate::logs::LogsEvent, cx| match event {
+                crate::logs::LogsEvent::OpenMods => this.set_tab(InstTab::Mods, cx),
+            }),
             cx.subscribe(&friends, |this, _, event, cx| this.friends_event(event, cx)),
             cx.subscribe(&worlds, |this, _, event, cx| this.content_event(event, cx)),
             cx.subscribe(&store, |this, _, event: &store::StoreEvent, cx| this.disk_event(event, cx)),

@@ -14,7 +14,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hopper::logs::{Level, is_problem, level};
@@ -23,6 +23,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod crash_lead;
 mod crash_story;
 pub(crate) use crash_story::mod_ref;
 pub(crate) mod crash_switch;
@@ -132,6 +133,14 @@ fn read_new(path: &Path, from: u64) -> Chunk {
     }
 }
 
+/// What the Logs & crashes tab asks of the page around it.
+pub enum LogsEvent {
+    /// The crash card's "Open Mods".
+    OpenMods,
+}
+
+impl EventEmitter<LogsEvent> for LogsView {}
+
 pub struct LogsView {
     store: Entity<Store>,
     root: Option<PathBuf>,
@@ -153,6 +162,10 @@ pub struct LogsView {
     /// "Turn off…" asked: the jars ticked in its list (nothing is turned
     /// off until its confirm).
     turn_off_pick: Option<std::collections::HashSet<String>>,
+    /// The crash card's 'Show details' is open.
+    details_open: bool,
+    /// 'Check for update' was clicked on the card: its answer shows under the buttons.
+    update_asked: bool,
     pane: Pane,
     /// The user picked a tab for this instance; it stays.
     tab_picked: bool,
@@ -228,6 +241,8 @@ impl LogsView {
             newest_told: None,
             why_open: Default::default(),
             turn_off_pick: None,
+            details_open: false,
+            update_asked: false,
             pane: Pane::Latest,
             tab_picked: false,
             query,
@@ -252,6 +267,8 @@ impl LogsView {
             self.newest_told = None;
             self.why_open.clear();
             self.turn_off_pick = None;
+            self.details_open = false;
+            self.update_asked = false;
             self.tab_picked = false;
         }
         self.root = Some(root.clone());
@@ -443,6 +460,8 @@ impl LogsView {
         }
         self.crashes.picked = Some(rel.clone());
         self.turn_off_pick = None;
+        self.details_open = false;
+        self.update_asked = false;
         cx.notify();
         if self.cards.contains_key(&rel) {
             return;
@@ -598,7 +617,8 @@ impl LogsView {
                 let name = a
                     .map(|a| a.name.clone())
                     .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| hopper::crashdetect::jar_name(&root.join("mods"), &s.file_name));
+                    .or_else(|| hopper::crashdetect::jar_known_name(&root.join("mods"), &s.file_name))
+                    .unwrap_or_else(|| format!("Unknown mod · file {}", s.file_name.trim_end_matches(".disabled")));
                 let icon = a.and_then(|a| store.image(&a.icon)).map(Path::to_path_buf);
                 let pid = a.map_or(0, |a| a.project_id);
                 // Mod ids in the reason read as names.
@@ -720,6 +740,14 @@ impl LogsView {
             .filter(|st| c.suspects.iter().any(|s| s.file_name == st.file_name))
             .map(|st| self.crash_story(root, c, st, cx));
         let listed = story.is_none();
+        // The plain lead, when the crash names a mod to act on: the rest is
+        // behind "Show details".
+        let lead = self.crash_lead(root, c, cx);
+        let has_lead = lead.is_some();
+        let (story_fix, story_body) = match story {
+            Some((fix, body)) => (fix, Some(body)),
+            None => (None, None),
+        };
         let first = crash_switch::settings_first(c);
         let rel = source.strip_prefix(root).ok().map(|r| r.to_string_lossy().replace('\\', "/"));
         let times = rel.as_deref().and_then(|r| self.crashes.times(r));
@@ -768,35 +796,55 @@ impl LogsView {
         };
         let share = rel.filter(|_| source.is_file()).map(|r| crash_list::crash_share_row(self, &r, &c.headline, cx));
         let follow = crash_list::follow_up_note(c, cx);
+        let details_open = self.details_open;
+        let details_button = Button::new("crash-details")
+            .small()
+            .ghost()
+            .icon(if details_open { IconName::ChevronDown } else { IconName::ChevronRight })
+            .label(if details_open { "Hide details" } else { "Show details" })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.details_open = !this.details_open;
+                cx.notify();
+            }));
+        // Without a lead (a crash that names no mod) the card keeps its
+        // plain layout; with one, the engine's own list and story are details.
+        let raw_headline = (!c.headline.is_empty()).then(|| div().text_sm().font_medium().line_clamp(2).child(c.headline.clone()));
+        let likely_line = (!likely.is_empty()).then(|| {
+            h_flex()
+                .gap_1p5()
+                .text_sm()
+                .child(widgets::caption(if likely.len() == 1 { "Likely cause:" } else { "Likely causes:" }, cx))
+                .child(div().font_semibold().child(likely.join(", ")))
+        });
+        let list = (!rows.is_empty()).then(|| {
+            v_flex()
+                .child(widgets::caption("Mods in this crash, most likely first:", cx).text_xs())
+                .child(v_flex().children(rows))
+        });
+        let detail_body = v_flex()
+            .gap_2()
+            .children(raw_headline.filter(|_| listed))
+            .children(likely_line.filter(|_| listed && !has_lead))
+            .children(list.filter(|_| listed))
+            .children(story_body)
+            .when_some(note.clone().filter(|_| has_lead), |d, n| d.child(div().text_sm().child(n)));
+        let (inline_body, folded_body) = if has_lead { (None, Some(detail_body)) } else { (Some(detail_body), None) };
         callout(theme.danger, cx)
             .child(crash_list::card_head(title, c.when, times, buttons, cx))
-            .when(listed && !c.headline.is_empty(), |d| {
-                d.child(div().text_sm().font_medium().line_clamp(2).child(c.headline.clone()))
-            })
-            .when(listed && !likely.is_empty(), |d| {
-                d.child(
-                    h_flex()
-                        .gap_1p5()
-                        .text_sm()
-                        .child(widgets::caption(if likely.len() == 1 { "Likely cause:" } else { "Likely causes:" }, cx))
-                        .child(div().font_semibold().child(likely.join(", "))),
-                )
-            })
-            .when(listed && !rows.is_empty(), |d| {
-                d.child(widgets::caption("Mods in this crash, most likely first:", cx).text_xs())
-                    .child(v_flex().children(rows))
-            })
-            .children(story)
-            .when_some(note, |d, n| d.child(div().text_sm().child(n)))
+            .children(lead)
+            .children(story_fix)
+            .children(inline_body)
+            .when_some(note.filter(|_| !has_lead), |d, n| d.child(div().text_sm().child(n)))
             // A setting that keeps the mod comes first when there is one.
             .when(listed && first, |d| d.children(self.config_switches(root, c, None, cx)).children(self.or_actions(root, c, cx)))
             .when(listed && !first, |d| d.children(self.crash_actions(root, c, cx)))
             .when(listed && !first, |d| d.children(self.config_switches(root, c, None, cx)))
             .children(follow)
+            .when(has_lead, |d| d.child(h_flex().gap_3().flex_wrap().items_center().pt_1().child(details_button)))
+            .children(folded_body.filter(|_| details_open))
             .when_some(share, |d, s| d.child(div().pt_1().child(s)))
             .into_any_element()
     }
-
     /// Mods whose mixins failed in the current or last game: no crash (yet),
     /// but worth knowing when something misbehaves.
     fn warnings_card(&mut self, root: &Path, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -857,28 +905,12 @@ impl LogsView {
         widgets::closable_notice(body, key, widgets::Closed::Chip, title, theme.warning, &self.store, cx)
     }
 
-    /// Turn the likely mods off (then play), or back on.
+    /// The card's other fixes: back to a version that works, or undoing the
+    /// update the crash followed. (Turning mods off, and playing without
+    /// them, is the lead's button: `crash_lead.rs`.)
     fn crash_actions(&mut self, root: &Path, c: &hopper::crashdetect::Crash, cx: &mut Context<Self>) -> Option<AnyElement> {
         use hopper::crashdetect::Certainty;
         let store = self.store.read(cx);
-        let inst = store.instance(root)?;
-        let on = |f: &str| {
-            inst.addons
-                .iter()
-                .any(|a| a.enabled && a.file_name.eq_ignore_ascii_case(f.trim_end_matches(".disabled")))
-        };
-        let turn_off_mods: Vec<&hopper::crashdetect::Suspect> =
-            hopper::crashdetect::to_turn_off(c).into_iter().filter(|s| on(&s.file_name)).collect();
-        let to_turn_off: Vec<&str> = turn_off_mods.iter().map(|s| s.file_name.as_str()).collect();
-        let can_turn_off = to_turn_off.len();
-        // One mod: its own name on the button.
-        let only = (can_turn_off == 1)
-            .then(|| {
-                let f = to_turn_off[0].trim_end_matches(".disabled");
-                inst.addons.iter().find(|a| a.file_name.eq_ignore_ascii_case(f)).map(|a| a.name.clone()).filter(|n| !n.is_empty())
-            })
-            .flatten();
-        let turned = c.turned_off.len();
         let playing = store.running(root).is_some();
         // A mod that needs a newer mod or loader: back to a version that works.
         let reverts: Vec<crate::revert_ui::Offer> = c
@@ -898,58 +930,10 @@ impl LogsView {
             .filter(|ch| ch.backup.exists())
             .take(1)
             .collect();
-        if can_turn_off == 0 && turned == 0 && reverts.is_empty() && undos.is_empty() {
+        if reverts.is_empty() && undos.is_empty() {
             return None;
         }
-        let (r1, r2, r3) = (root.to_path_buf(), root.to_path_buf(), root.to_path_buf());
-        let all_files: Vec<String> = to_turn_off.iter().map(|f| f.to_string()).collect();
-        // The list "Turn off…" opened: each mod ticked, with why; its confirm
-        // turns off only the ticked ones.
-        let picker = self.turn_off_pick.as_ref().filter(|_| can_turn_off > 0).map(|picked| {
-            let named: Vec<(String, String)> = c
-                .suspects
-                .iter()
-                .filter(|s| !s.mod_id.is_empty())
-                .map(|s| (s.mod_id.clone(), hopper::crashdetect::jar_name(&root.join("mods"), &s.file_name)))
-                .collect();
-            let readable = move |t: &str| {
-                named.iter().fold(t.to_string(), |w, (id, n)| w.replace(&format!(" {id},"), &format!(" {n},")).replace(&format!(" {id} "), &format!(" {n} ")))
-            };
-            let store3 = self.store.clone();
-            let root3 = root.to_path_buf();
-            let link_of = move |file: &str, key: &str, cx: &App| crash_story::mod_ref(&store3, &root3, file, key, cx);
-            let view = cx.entity().downgrade();
-            let toggle: std::rc::Rc<dyn Fn(String, bool, &mut Window, &mut App)> = std::rc::Rc::new(move |file, on, _, cx| {
-                view.update(cx, |this, cx| {
-                    if let Some(p) = this.turn_off_pick.as_mut() {
-                        if on {
-                            p.insert(file);
-                        } else {
-                            p.remove(&file);
-                        }
-                    }
-                    cx.notify();
-                })
-                .ok();
-            });
-            let confirm = cx.listener(move |this, _, window, cx| {
-                let Some(picked) = this.turn_off_pick.take() else { return };
-                let files: Vec<String> = picked.into_iter().collect();
-                let r = this.store.update(cx, |s, cx| {
-                    let r = s.crash_turn_off(&r1, &files);
-                    cx.notify();
-                    r
-                });
-                if let Err(e) = r {
-                    window.push_notification(gpui_kit::component::notification::Notification::warning(e), cx);
-                }
-            });
-            let cancel = cx.listener(|this, _, _, cx| {
-                this.turn_off_pick = None;
-                cx.notify();
-            });
-            crate::crash_view::turn_off_picker("crash", &turn_off_mods, picked, &link_of, &readable, toggle, confirm, cancel, playing, "instance", cx)
-        });
+        let turned = c.turned_off.len();
         let revert_buttons: Vec<AnyElement> = reverts
             .into_iter()
             .enumerate()
@@ -976,27 +960,6 @@ impl LogsView {
                 .pt_1()
                 .flex_wrap()
                 .children(revert_buttons)
-                .when(can_turn_off > 0, |r| {
-                    r.child(
-                        Button::new("crash-turn-off")
-                            .small()
-                            .outline()
-                            .icon(IconName::PowerOff)
-                            .label(if let Some(n) = &only {
-                                format!("Turn off {n}…")
-                            } else if can_turn_off == 1 {
-                                "Turn off 1 mod…".to_string()
-                            } else {
-                                format!("Turn off {can_turn_off} mods…")
-                            })
-                            .tooltip("Shows the mods first. You can turn them back on here.")
-                            .disabled(self.turn_off_pick.is_some())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.turn_off_pick = Some(all_files.iter().cloned().collect());
-                                cx.notify();
-                            })),
-                    )
-                })
                 .when(turned == 0, |r| {
                     r.children(undos.into_iter().map(|ch| {
                         let root = root.to_path_buf();
@@ -1013,48 +976,9 @@ impl LogsView {
                             }))
                     }))
                 })
-                .when(turned > 0, |r| {
-                    r.child(
-                        Button::new("crash-play")
-                            .small()
-                            .success()
-                            .icon(IconName::Play)
-                            .label(if turned == 1 { "Play without it" } else { "Play without them" })
-                            .disabled(playing)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let native = this.store.read(cx).settings().launch_native;
-                                if native && !hopper::msauth::has_saved_login() {
-                                    crate::dialogs::open_sign_in(this.store.clone(), window, cx);
-                                    return;
-                                }
-                                if let Err(e) = this.store.update(cx, |s, _| s.play(&r2)) {
-                                    window.push_notification(gpui_kit::component::notification::Notification::warning(e), cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("crash-turn-on")
-                            .small()
-                            .ghost()
-                            .icon(IconName::Undo2)
-                            .label(if turned == 1 { "Turn it back on".to_string() } else { format!("Turn {turned} back on") })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let r = this.store.update(cx, |s, cx| {
-                                    let r = s.crash_turn_back_on(&r3);
-                                    cx.notify();
-                                    r
-                                });
-                                if let Err(e) = r {
-                                    window.push_notification(gpui_kit::component::notification::Notification::warning(e), cx);
-                                }
-                            })),
-                    )
-                })
                 .into_any_element(),
         )
-        .map(|row| v_flex().gap_2().child(row).children(picker).into_any_element())
     }
-
     /// Installs a mod the crash says is missing (as the Mods tab's banner
     /// does), as a task.
     fn install_needed(&mut self, root: &Path, id: String, cx: &mut Context<Self>) {

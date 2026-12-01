@@ -2451,13 +2451,13 @@ impl Store {
         self.warnings.get(root).map_or(&[], Vec::as_slice)
     }
 
-    /// Turns off the crash's Certain and Likely suspects that are on, and
+    /// Turns off the crash's offered mods (Certain and Likely, else the best guess) that are on, and
     /// remembers them on the crash to turn back on. The files turned off.
     pub fn crash_turn_off(&mut self, root: &Path, only: &[String]) -> Result<Vec<String>, String> {
         let Some(mut c) = self.crash(root).cloned() else { return Ok(Vec::new()) };
         let inst = self.instance(root).ok_or("That instance is gone.")?;
         // Only the mods the player ticked in the card's list.
-        let files: Vec<String> = hopper::crashdetect::to_turn_off(&c)
+        let files: Vec<String> = hopper::crashdetect::turn_off_offer(&c)
             .into_iter()
             .filter(|s| only.iter().any(|f| f.eq_ignore_ascii_case(&s.file_name)))
             .filter_map(|s| {

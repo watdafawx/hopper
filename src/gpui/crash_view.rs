@@ -36,29 +36,60 @@ pub fn what(c: &Crash) -> &'static str {
     if c.server { "server" } else { "game" }
 }
 
-/// The Certain / Likely / Possible tag.
+/// How sure, in words a player reads: "Sure", "Probably", "Maybe", with a
+/// three-dot meter. Sized as body text (14 px at the default zoom), not as
+/// a small tag: it is the most important word on the card.
 pub fn tag(c: Certainty, cx: &App) -> AnyElement {
+    let theme = cx.theme();
     let color = match c {
-        Certainty::Certain => cx.theme().danger,
-        Certainty::Likely => cx.theme().warning,
-        Certainty::Possible => cx.theme().muted_foreground,
+        Certainty::Certain => theme.success,
+        Certainty::Likely => theme.warning,
+        Certainty::Possible => theme.muted_foreground,
     };
-    widgets::chip(color).xsmall().outline().child(c.label()).into_any_element()
+    let ink = crate::theme::chip_ink(color);
+    let dots = h_flex().gap(px(3.)).items_center().children((0..3).map(|i| {
+        let d = div().size(rems(0.4)).rounded_full().border_1().border_color(ink);
+        if i < c.dots() { d.bg(ink) } else { d }
+    }));
+    h_flex()
+        .id(SharedString::from(format!("confidence-{}", c.word())))
+        .flex_none()
+        .gap_1p5()
+        .items_center()
+        .px_2p5()
+        .py_1()
+        .rounded(crate::theme::radius_sm())
+        .bg(color.opacity(widgets::alpha::TINT))
+        .text_sm()
+        .font_semibold()
+        .text_color(ink)
+        .whitespace_nowrap()
+        .child(dots)
+        .child(c.word())
+        .into_any_element()
 }
 
-/// A suspect's tag: how sure, or "Knock-on" for an error that only
-/// followed from another mod's failure (ignore it).
+/// A suspect's tag: how sure, or "Waiting on another mod" for an error that
+/// only followed from another mod's failure (ignore it).
 pub fn suspect_tag(s: &Suspect, cx: &App) -> AnyElement {
     if s.knock_on {
-        return widgets::chip(cx.theme().muted_foreground)
-            .xsmall()
-            .outline()
-            .child("Knock-on")
+        return div()
+            .flex_none()
+            .px_2p5()
+            .py_1()
+            .rounded(crate::theme::radius_sm())
+            .bg(cx.theme().muted_foreground.opacity(widgets::alpha::TINT))
+            .text_sm()
+            .text_color(crate::theme::chip_ink(cx.theme().muted_foreground))
+            .whitespace_nowrap()
+            .child(KNOCK_ON_WORDS)
             .into_any_element();
     }
     tag(s.certainty, cx)
 }
 
+/// What a knock-on error is called on a card.
+pub const KNOCK_ON_WORDS: &str = "Waiting on another mod";
 /// "Made for another version of <mod> 1.18.0": the other mod a suspect's
 /// error is about, by its link.
 pub fn partner_line(s: &Suspect, link: Link, cx: &App) -> Option<AnyElement> {
@@ -326,7 +357,7 @@ pub fn what_happened(c: &Crash, st: &Stopped, changed: Option<(&Changed, &str)>,
         let error = c.headline.split_once(" · ").map_or(c.headline.as_str(), |(_, e)| e).to_string();
         let mut parts = vec![words(format!("Then the {thing} crashed in"))];
         parts.extend(knock.iter().enumerate().map(|(i, f)| link(f, &format!("knock{i}"), cx)));
-        parts.push(words(format!("(knock-on, ignore). That's the report's own error, which only followed from step {cause}:")));
+        parts.push(words(format!("(waiting on another mod, probably not the cause). That's the report's own error, which only followed from step {cause}:")));
         steps.push((
             false,
             v_flex()
