@@ -393,7 +393,7 @@
       {#if owner}<Tasks />{/if}
       <div class="track">
         <button class="btn ghost sm" title="Search or run a command (Ctrl+K)" onclick={openPalette}><Search size={14} /><span class="kl">Ctrl K</span></button>
-        {#if owner}<button class="btn ghost icon" title="Look for new server folders" onclick={rescan}><RefreshCw size={14} /></button>{/if}
+        {#if owner}<button class="btn ghost icon rescan" title="Look for new server folders" onclick={rescan}><RefreshCw size={14} /></button>{/if}
         <!-- Help sits with the tools, as in desktop: report a problem, or the project page. -->
         <a class="btn ghost icon" href={issueUrl()} target="_blank" rel="noopener" title="Report a problem on GitHub" aria-label="Report a problem on GitHub"><Bug size={14} /></a>
         <a class="btn ghost icon" href={REPO_URL} target="_blank" rel="noopener" title="Hopper on GitHub" aria-label="Hopper on GitHub"><GithubMark size={14} /></a>
@@ -505,5 +505,11 @@
     .tbar { scrollbar-width: none; }
     .tab { padding: 0 9px; }
     .body { flex-direction: column; }
+  }
+  /* Phone width: the account button must stay on screen, not behind a hidden
+     scroll. The server list's header has the same "look for new folders". */
+  @media (max-width: 480px) {
+    .tbar { gap: 6px; }
+    .rescan { display: none; }
   }
 </style>

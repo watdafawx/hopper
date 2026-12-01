@@ -696,12 +696,17 @@ impl ServerControl {
         let theme = cx.theme().clone();
         let pname = self.panel_name(cx);
         if !self.configured(cx) {
-            return size(Button::new("panel-set-up"))
-                .outline()
-                .icon(IconName::Settings)
-                .when(!icons, |b| b.label("Control from Hopper…"))
-                .tooltip("Start, stop and see the console from Hopper")
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(ControlEvent::SetUp)))
+            // flex_none: a squeezed header must not shrink it over its neighbour.
+            return div()
+                .flex_none()
+                .child(
+                    size(Button::new("panel-set-up"))
+                        .outline()
+                        .icon(IconName::Settings)
+                        .when(!icons, |b| b.label("Control from Hopper…"))
+                        .tooltip("Start, stop and see the console from Hopper")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ControlEvent::SetUp))),
+                )
                 .into_any_element();
         }
         // One line, cut short in a narrow header (beside a mod's page); the
@@ -722,18 +727,24 @@ impl ServerControl {
                 // The panel has no server with this folder, port or name:
                 // the way out is its settings (which panel, which address).
                 let tip: SharedString = format!("{pname} has no server with this folder, port or name. Check which panel this server uses.").into();
+                // Icon-only header: no room for the note (the tooltip says
+                // it), and a squeezed button would draw over Folder/History.
+                let button = div().flex_none().child(
+                    size(Button::new("panel-unmatched"))
+                        .outline()
+                        .icon(IconName::Settings)
+                        .when(!icons, |b| b.label("Panel settings"))
+                        .tooltip(tip)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ControlEvent::SetUp))),
+                );
+                if icons {
+                    return button.into_any_element();
+                }
                 return h_flex()
                     .min_w_0()
                     .gap_2()
                     .child(note(format!("{pname} doesn't have this server")))
-                    .child(
-                        size(Button::new("panel-unmatched"))
-                            .outline()
-                            .icon(IconName::Settings)
-                            .when(!icons, |b| b.label("Panel settings"))
-                            .tooltip(tip)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ControlEvent::SetUp))),
-                    )
+                    .child(button)
                     .into_any_element();
             }
             _ => {}

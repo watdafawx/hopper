@@ -2,7 +2,7 @@
   // The mod remove question and its Undo, for every Remove on this page (Mods, the crash card, the editor's mod panel).
   import ModsRemove from './ModsRemove.svelte';
   import RemoveServer from './RemoveServer.svelte';
-  import { session, outside, roleLabel } from './lib/me.svelte.js';
+  import { session, outside, roleLabel, lookOnly } from './lib/me.svelte.js';
   import Avatar from './Avatar.svelte';
   import { onMount, onDestroy, untrack } from 'svelte';
   import { Play, Square, RotateCw, Ellipsis, Archive, Skull, Gauge, Users, Info, PackagePlus, SquareTerminal, FolderOpen, Puzzle, Globe, Clock, Settings2, LogOut, Crown, UserPlus, UserMinus, ShieldOff, ChevronDown, Box, Blocks, Tag, Copy, Folder, ArrowRightLeft, Trash2, EyeOff, SlidersHorizontal, Stethoscope, Database } from '@lucide/svelte';
@@ -380,12 +380,12 @@
         <button class="btn icon ghost" title="More" aria-haspopup="menu" aria-expanded={more} onclick={(e) => { e.stopPropagation(); playerMenu = null; moreTabs = false; more = !more; }}><Ellipsis size={15} /></button>
         {#if more}
           <div class="popover menu drop" role="menu">
-            <button class="menu-item" role="menuitem" onclick={backUpNow}><Archive size={13} />Back up now</button>
+            <button class="menu-item" role="menuitem" disabled={lookOnly()} onclick={backUpNow}><Archive size={13} />Back up now</button>
             <button class="menu-item" role="menuitem" title={s.path} onclick={() => copyOf(s.path, 'the folder path')}><Folder size={13} />Copy folder path</button>
             {#if !panel && session.owner}<button class="menu-item" role="menuitem" onclick={() => ((more = false), openMove(s))}><ArrowRightLeft size={13} />Move or copy to…</button>{/if}
             {#if !panel && session.owner}<button class="menu-item" role="menuitem" onclick={() => ((more = false), (relaySetup = true))}><Globe size={13} />Relay through a VPS…</button>{/if}
             <div class="menu-sep"></div>
-            <button class="menu-item bad" role="menuitem" disabled={!alive} onclick={kill}><Skull size={13} />Kill (no save)</button>
+            <button class="menu-item bad" role="menuitem" disabled={!alive || lookOnly()} onclick={kill}><Skull size={13} />Kill (no save)</button>
             {#if session.owner}
               <button class="menu-item bad" role="menuitem" disabled={alive} title={alive ? 'Stop the server first.' : 'Keeps its folder; add it again any time with New server › Folder.'} onclick={() => ((more = false), removal?.takeOff())}><EyeOff size={13} />Remove from panel…</button>
               {#if deletable}<button class="menu-item bad" role="menuitem" disabled={alive} title={alive ? 'Stop the server first.' : 'Moves its folder to Recently deleted for 30 days, or deletes it for good.'} onclick={() => ((more = false), removal?.openDelete())}><Trash2 size={13} />Delete server…</button>{/if}
@@ -533,7 +533,7 @@
   .acts { flex: none; }
   /* No clip here: a chip's popover hangs below the row. The title and the plain chips cut themselves. */
   .chips { flex-wrap: nowrap; min-width: 0; }
-  .chips h2 { flex: none; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chips h2 { flex: 0 1 auto; min-width: 3.5em; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chips > :global(.chip) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   @container shead (max-width: 620px) {
     .acts .lb { display: none; }

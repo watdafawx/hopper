@@ -1,4 +1,6 @@
 <script>
+  import { lookOnly } from './lib/me.svelte.js';
+  import LookNote from './LookNote.svelte';
   import { onChange } from './lib/changes.svelte.js';
   // A server's schedule, as desktop's Server settings › Schedule: daily
   // restart with warnings, start again after a crash, start with the panel,
@@ -74,12 +76,15 @@
 
   // Changed elsewhere (another tab, Hopper desktop, on disk): show it.
   $effect(() => onChange(sid, ['schedule'], () => !changed && load()));
+  // A viewer only looks: the panel turns their changes down, so the form is off too.
+  const viewOnly = $derived(lookOnly());
 </script>
 
 <svelte:window onkeydown={keys} />
 
 {#if s}
-  <div class="card form">
+  <LookNote />
+  <fieldset class="card form" disabled={viewOnly}>
     <h3><CalendarClock size={14} />Schedule</h3>
 
     <div class="sec lbl">Restarts</div>
@@ -118,10 +123,11 @@
       <button class="btn pri" disabled={!changed || saving} onclick={save}><Save size={13} />Save</button>
       <button class="btn ghost" disabled={!changed || saving} onclick={load}><RotateCcw size={13} />Discard</button>
     </div>
-  </div>
+  </fieldset>
 {/if}
 
 <style>
+  fieldset.form { min-width: 0; margin: 0; }
   .form { max-width: 720px; display: flex; flex-direction: column; gap: 4px; }
   .sec { margin-top: 14px; }
   .f { display: flex; align-items: center; gap: 16px; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--line); }

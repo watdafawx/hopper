@@ -2971,8 +2971,10 @@ impl SettingsPage {
                 let repo = this.store.read(cx).settings().update_repo.clone();
                 crate::whats_new::open_recent(repo, window, cx);
             }));
+        // Wraps so "Other versions" stays inside the card at a narrow window or a big zoom.
         let version = h_flex()
             .gap_3()
+            .flex_wrap()
             .child(widgets::stat_tile(hopper::selfupdate::CURRENT, "Version", cx))
             .child(
                 v_flex()

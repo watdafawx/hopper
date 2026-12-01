@@ -25,7 +25,7 @@
   import { panels, retry, signOut, setOff, retryStuck } from './lib/panels.svelte.js';
   import { onOnly, offOnly, SWITCH_TIP } from './lib/panelOff.js';
   import { tokenFor } from './lib/panelTokens.js';
-  import { roleLabel } from './lib/me.svelte.js';
+  import { roleLabel, lookOnly, LOOK } from './lib/me.svelte.js';
   import PanelSignIn from './PanelSignIn.svelte';
   import AddMachine from './AddMachine.svelte';
   import { KIND, kindTip, keepsPanels, nodeLight, panelLight, serverCount, ago } from './lib/machines.js';
@@ -423,7 +423,7 @@
       <span class="title">Servers</span>
       {#if owner || livePanels.length}<button class="btn ghost icon" title={owner ? 'Look for new server folders and check every panel again' : 'Check every panel again now'} onclick={() => { if (owner) onRescan(); retryStuck(); }}><RefreshCw size={14} /></button>{/if}
       <a class="btn ghost icon" title="Browse modpacks to make a server from" href="#/browse"><Compass size={15} /></a>
-      <button class="btn ghost icon" title="New server" onclick={onNew}><Plus size={15} /></button>
+      <button class="btn ghost icon" title={lookOnly() ? LOOK : "New server"} disabled={lookOnly()} onclick={onNew}><Plus size={15} /></button>
       {#if anyServers}<button class="btn ghost icon" class:on={selecting} aria-pressed={selecting} title={selecting ? 'Stop selecting (Esc)' : 'Select servers to start, stop or restart together'} onclick={() => (selecting ? stopSelecting() : (selecting = true))}><ListChecks size={15} /></button>{/if}
       <button class="btn ghost icon" title="Hide server list" onclick={toggle}><PanelLeftClose size={15} /></button>
     </div>
@@ -483,7 +483,7 @@
             <span class="es-ic"><Server size={18} /></span>
             <b>No servers yet</b>
             <p>Make one with New server{owner ? ', or put server folders in the panel folder' : ''}.</p>
-            <button class="btn sm pri" onclick={onNew}><Plus size={13} />New server</button>
+            <button class="btn sm pri" disabled={lookOnly()} title={lookOnly() ? LOOK : undefined} onclick={onNew}><Plus size={13} />New server</button>
             <a class="btn sm" href="#/browse"><Compass size={13} />Browse modpacks</a>
           </div>
         {/if}

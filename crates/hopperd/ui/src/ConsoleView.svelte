@@ -7,6 +7,7 @@
   // filters and search, and the command line.
   import { tick, onDestroy } from 'svelte';
   import { CornerDownLeft, Search, ArrowDown, Share2, Copy, TextSelect, X, SquareTerminal } from '@lucide/svelte';
+  import { lookOnly, LOOK } from './lib/me.svelte.js';
   import { consoles } from './lib/live.svelte.js';
   import { api, post, target } from './lib/api.js';
   import { say } from './lib/toast.svelte.js';
@@ -319,8 +320,8 @@
   {/if}
   <form class="cmd" onsubmit={send}>
     <span class="mono slash">/</span>
-    <input bind:value={cmd} onkeydown={cmdKeys} placeholder="Console command, e.g. say Restarting soon" disabled={!alive} spellcheck="false" autocomplete="off" aria-label="Console command" />
-    <button class="btn sm pri" disabled={!alive || !cmd.trim()}><CornerDownLeft size={13} />Send</button>
+    <input bind:value={cmd} onkeydown={cmdKeys} placeholder="Console command, e.g. say Restarting soon" disabled={!alive || lookOnly()} spellcheck="false" autocomplete="off" aria-label="Console command" title={lookOnly() ? LOOK : undefined} />
+    <button class="btn sm pri" disabled={!alive || lookOnly() || !cmd.trim()}><CornerDownLeft size={13} />Send</button>
   </form>
   {#if !alive}<div class="tiny muted off">Start the server to send commands.</div>{/if}
 </section>

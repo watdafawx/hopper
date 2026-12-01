@@ -2403,10 +2403,14 @@ impl ServersView {
             // At the last level the row takes the room it's given: the
             // status note gives way first (cut short, whole on hover).
             .map(|r| if lv > HEADER_FIT_MAX { r.flex_shrink(1.).min_w_0() } else { r.flex_none() })
-            .flex_nowrap()
+            // Past the last level a button that has no room drops to a second
+            // line rather than being cut off at the edge.
+            .map(|r| if lv > HEADER_FIT_MAX { r.flex_wrap().justify_end() } else { r.flex_nowrap() })
             .gap_2()
             .child(self.control.update(cx, |c, cx| if lv >= 3 { c.controls_hero_compact(cx) } else { c.controls_hero(cx) }))
-            .child(open)
+            // flex_none: only the status note may shrink; a squeezed button
+            // would draw over its neighbour.
+            .child(div().flex_none().child(open))
             .children(self.history_button(cx))
             .children(self.control.update(cx, |c, cx| c.more_button(cx)));
         // Past Overview the hero folds to one row: the tab's content gets the room.

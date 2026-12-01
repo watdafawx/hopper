@@ -105,7 +105,7 @@
   .wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; border: 1px solid var(--line); border-radius: var(--radius-lg); overflow: hidden; background: var(--base); }
   .ftool { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   .list { flex: 1; overflow: auto; }
-  .it { padding: 8px 12px; border-bottom: 1px solid #26262c; }
+  .it { padding: 8px 12px; border-bottom: 1px solid var(--line); }
   .nmw { flex: 1; min-width: 0; }
   .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .skels { padding: 8px 4px; }
