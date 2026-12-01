@@ -1,4 +1,5 @@
 import { api } from './api.js';
+import { plainError } from './plainError.js';
 
 /**
  * Follows a panel job until it ends. `onUpdate(state)` gets each poll.
@@ -13,7 +14,7 @@ export function followJob(id, onUpdate = () => {}) {
         if (!st.done) {
           setTimeout(poll, 500);
         } else if (st.error) {
-          reject(new Error(st.error));
+          reject(new Error(plainError(st.error)));
         } else {
           resolve(st.result);
         }

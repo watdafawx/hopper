@@ -5,6 +5,7 @@
   // somewhere else.
   import { Archive, RotateCcw, Trash2, Download, Plus, X, HardDrive, Clock, CloudUpload, Check, RefreshCw, AlertTriangle, Undo2, ChevronRight, ChevronDown } from '@lucide/svelte';
   import { api, post, del } from './lib/api.js';
+  import { plainError } from './lib/plainError.js';
   import { bytes } from './lib/format.js';
   import { say } from './lib/toast.svelte.js';
   import { ask, confirmIt } from './lib/dialog.svelte.js';
@@ -598,7 +599,7 @@
             {#if t.last_error}<AlertTriangle size={13} color="var(--red-text)" />{:else if t.working || t.pending}<RefreshCw size={13} color="var(--gold)" />{:else}<Check size={13} color="var(--green)" />{/if}
             <div class="nmw"><div class="ell small">{t.name}{#if !t.enabled}<span class="muted"> (off)</span>{/if}</div>
               <div class="tiny ell" class:muted={!t.last_error} class:errc={t.last_error} title={t.last_error || ''}>
-                {t.last_error ? t.last_error : t.working ? 'Copying now' : t.pending ? `${t.pending} waiting` : t.last_ok ? `Up to date · ${ago(t.last_ok)}` : 'Waiting'}</div></div>
+                {t.last_error ? plainError(t.last_error) : t.working ? 'Copying now' : t.pending ? `${t.pending} waiting` : t.last_ok ? `Up to date · ${ago(t.last_ok)}` : 'Waiting'}</div></div>
             {#if data.can_edit_targets}<button class="btn sm icon ghost" title="Bring a backup back from here" onclick={() => openRemote(t)}><Undo2 size={13} /></button>{/if}
           </div>
         {:else}

@@ -3796,8 +3796,8 @@ impl CopyState {
     /// The line under the pack's name, when there's something to say.
     fn note(&self, sender: &str) -> Option<String> {
         match self {
-            CopyState::Failed(why, true) => Some(format!("Couldn't get {sender}'s changes: {why} Trying again soon.")),
-            CopyState::Failed(why, false) => Some(format!("Couldn't get {sender}'s changes: {why}")),
+            CopyState::Failed(why, true) => Some(format!("Couldn't get {sender}'s changes: {} Trying again soon.", hopper::plain_error::plain(why))),
+            CopyState::Failed(why, false) => Some(format!("Couldn't get {sender}'s changes: {}", hopper::plain_error::plain(why))),
             CopyState::Held(names) => Some(match names.as_slice() {
                 [one] => format!("{one} is from GitHub or another link, so it wasn't added. Update asks about it."),
                 many => format!("{} mods from GitHub and other links weren't added. Update asks about them.", many.len()),

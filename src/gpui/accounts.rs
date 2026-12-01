@@ -1854,7 +1854,7 @@ impl AccountsView {
                 .into_any_element(),
             Load::Failed(e) => h_flex()
                 .gap_2()
-                .child(widgets::caption(format!("Couldn't get them: {e}"), cx))
+                .child(widgets::caption(format!("Couldn't get them: {}", hopper::plain_error::plain(format!("{e}"))), cx))
                 .child(
                     Button::new("retry-defaults")
                         .xsmall()
@@ -1984,7 +1984,7 @@ impl AccountsView {
                     .child(widgets::caption("What well-known players wear now, from Mojang.", cx)),
             )
             .when_some(self.discover_error.clone(), |r, e| {
-                r.child(widgets::caption(format!("Couldn't look them up: {e}"), cx))
+                r.child(widgets::caption(format!("Couldn't look them up: {}", hopper::plain_error::plain(format!("{e}"))), cx))
             })
             .child(h_flex().gap_2().flex_wrap().children(tiles))
     }

@@ -101,7 +101,7 @@ pub fn toast_of(j: &JobState) -> Option<(ToastKind, String, String)> {
         if t.info && t.failed.is_empty() {
             return None;
         }
-        return Some((ToastKind::Failed, t.failed.clone(), e.clone()));
+        return Some((ToastKind::Failed, t.failed.clone(), crate::plain_error::plain(e)));
     }
     let mut body = vec![t.body.clone()];
     let kind = match (j.waited, j.waits_failed) {
@@ -638,8 +638,9 @@ mod tests {
 
         let bad = jobs.start("Bad");
         bad.toast("B updated", "B didn't update");
-        bad.finish::<()>(&Err(anyhow::anyhow!("connection reset")));
-        assert_eq!(toast_of(&jobs.snapshot()[3]), Some((ToastKind::Failed, "B didn't update".into(), "connection reset".into())));
+        bad.finish::<()>(&Err(anyhow::anyhow!("GET x: http status: 404")));
+        assert_eq!(toast_of(&jobs.snapshot()[3]), Some((ToastKind::Failed, "B didn't update".into(), crate::plain_error::plain("GET x: http status: 404"))));
+        assert!(!toast_of(&jobs.snapshot()[3]).unwrap().2.contains("http"), "the raw error never reaches the toast");
 
         let stopped = jobs.start("Stopped");
         stopped.toast("S updated", "S didn't update");

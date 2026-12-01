@@ -538,7 +538,7 @@ pub fn into_chip<V: 'static>(
     }
     match &add_job {
         Some(j) if j.error.is_some() => {
-            lines.push(format!("Adding to {} didn't finish: {}", p.server, j.error.clone().unwrap_or_default()));
+            lines.push(format!("Adding to {} didn't finish: {}", p.server, hopper::plain_error::plain(j.error.clone().unwrap_or_default())));
         }
         // The server runs the mods it had when it started.
         Some(j) if j.done && online && live => {
@@ -552,7 +552,7 @@ pub fn into_chip<V: 'static>(
             only_at = None;
         }
         Some(j) if j.error.is_some() => {
-            lines.push(format!("The update didn't finish: {}", j.error.clone().unwrap_or_default()));
+            lines.push(format!("The update didn't finish: {}", hopper::plain_error::plain(j.error.clone().unwrap_or_default())));
         }
         // Done, and the server still differs: say what it did.
         Some(j) if !checking && !j.detail.is_empty() => lines.push(format!("Last update: {}.", j.detail)),

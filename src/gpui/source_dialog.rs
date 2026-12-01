@@ -805,7 +805,7 @@ fn with_opt_in(
                             ),
                             cx,
                         ),
-                        Err(e) => window.push_notification(Notification::error(format!("Couldn't reach the Hopper Server: {e:#}")), cx),
+                        Err(e) => window.push_notification(Notification::error(format!("Couldn't reach the Hopper Server: {}", hopper::plain_error::plain(format!("{e:#}")))), cx),
                     })
                     .ok();
                 })

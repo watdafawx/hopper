@@ -101,7 +101,7 @@ fn open_for_mod_on_panel(store: Entity<Store>, root: PathBuf, r: hopper::hopperd
         .spawn(cx, async move |cx| {
             let r = task.await;
             cx.update(|window, cx| match r {
-                Err(e) => window.push_notification(Notification::error(format!("Couldn't read {name}'s config from the panel: {e:#}")), cx),
+                Err(e) => window.push_notification(Notification::error(format!("Couldn't read {name}'s config from the panel: {}", hopper::plain_error::plain(format!("{e:#}")))), cx),
                 Ok((files, _)) if files.is_empty() => {
                     window.push_notification(Notification::info(format!("{name} has no config files yet. Most mods write them on the first launch.")), cx)
                 }

@@ -263,7 +263,7 @@ impl Render for HopperVersions {
             Some(Err(e)) => v_flex()
                 .gap_2()
                 .items_start()
-                .child(div().text_sm().text_color(theme.danger).child(format!("Couldn't read the releases: {e}")))
+                .child(div().text_sm().text_color(theme.danger).child(format!("Couldn't read the releases: {}", hopper::plain_error::plain(format!("{e}")))))
                 .child(
                     Button::new("hv-retry")
                         .small()

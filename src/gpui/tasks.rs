@@ -229,7 +229,7 @@ impl TasksButton {
                                         .text_xs()
                                         .when(!j.done, |d| d.truncate())
                                         .text_color(if j.error.is_some() && !j.cancelled { theme.danger } else { theme.muted_foreground })
-                                        .child(j.error.clone().unwrap_or(j.detail.clone())),
+                                        .child(j.error.as_deref().map(hopper::plain_error::plain).unwrap_or(j.detail.clone())),
                                 ),
                         )
                         .child({

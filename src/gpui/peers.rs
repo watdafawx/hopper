@@ -136,7 +136,7 @@ impl PeersView {
                         // The "found their PC" note is old news once they're connecting.
                         this.message = None;
                     }
-                    Err(e) => this.message = Some(Err(format!("Couldn't connect to their PC: {e:#}"))),
+                    Err(e) => this.message = Some(Err(format!("Couldn't connect to their PC: {}", hopper::plain_error::plain(format!("{e:#}"))))),
                 }
                 cx.notify();
             })

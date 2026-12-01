@@ -953,7 +953,7 @@ impl ExportForm {
                             .min_w_0()
                             .text_sm()
                             .text_color(theme.danger)
-                            .child(format!("Couldn't reach Modrinth: {e}")),
+                            .child(format!("Couldn't reach Modrinth: {}", hopper::plain_error::plain(format!("{e}")))),
                     )
                     .child(
                         Button::new("export-recheck")

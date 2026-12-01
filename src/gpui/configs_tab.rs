@@ -568,7 +568,7 @@ impl ConfigsTab {
                     Ok(t) => t,
                     Err(e) => {
                         use gpui_kit::component::WindowExt as _;
-                        window.push_notification(gpui_kit::component::notification::Notification::error(format!("Couldn't read the files from the panel: {e}")), cx);
+                        window.push_notification(gpui_kit::component::notification::Notification::error(format!("Couldn't read the files from the panel: {}", hopper::plain_error::plain(format!("{e}")))), cx);
                         return;
                     }
                 };
