@@ -8,44 +8,7 @@ import { say } from './toast.svelte.js';
 import { eulaNeeded } from './plainError.js';
 import { ask, confirmIt } from './dialog.svelte.js';
 
-/**
- * How a console line reads: 'e' error, 'w' warning, 'f' a stack frame
- * (counted with the errors, as desktop's "Errors and warnings only"),
- * 'h' Hopper's own notes, 'j' joins and leaves, 'c' chat, '' plain.
- */
-export function kind(line) {
-  if (/\[Hopper\]/.test(line)) return 'h';
-  if (/ERROR|FATAL|Exception/.test(line)) return 'e';
-  if (/WARN/.test(line)) return 'w';
-  if (/^\s+at |^\s*Caused by:|^\s*\.\.\. \d+ more/.test(line)) return 'f';
-  if (/ (joined|left) the game/.test(line)) return 'j';
-  if (/<[^>]+> /.test(line)) return 'c';
-  return '';
-}
-
-/**
- * How far a re-read window of lines moved: the fewest lines `old` lost from
- * its top so that what is left starts `now`. `old.length` when they share
- * nothing (a new run). Keys then stay with their lines.
- */
-export function shift(old, now) {
-  if (!old.length) return 0;
-  for (let k = 0; k < old.length; k++) {
-    const rest = old.length - k;
-    if (rest > now.length) continue;
-    // Cheap checks first: the first and last kept lines.
-    if (old[k] !== now[0] || old[old.length - 1] !== now[rest - 1]) continue;
-    let same = true;
-    for (let i = 1; i < rest - 1; i++) {
-      if (old[k + i] !== now[i]) {
-        same = false;
-        break;
-      }
-    }
-    if (same) return k;
-  }
-  return old.length;
-}
+export { kind, shift } from './consoleFeed.js';
 
 const LABEL = { start: 'Start', stop: 'Stop', restart: 'Restart', kill: 'Kill' };
 const DONE = { start: 'Starting', stop: 'Stopping', restart: 'Restarting', kill: 'Killed' };

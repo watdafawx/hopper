@@ -4,7 +4,7 @@
 import { hello, seen, check } from './boot.svelte.js';
 import { dispatch, resync } from './changes.svelte.js';
 
-const MAX_LINES = 2000;
+import { Pending, ingest } from './consoleFeed.js';
 
 export const live = $state({
   connected: false,
@@ -20,8 +20,37 @@ export const live = $state({
   via: null,
 });
 
-/** Console lines per server id, oldest first. */
+/** Console lines per server id: a Feed (lib/consoleFeed.js), oldest first,
+ * capped. Lines come in at most once a frame, and not at all while the tab
+ * is hidden: they wait (capped) and go in together when it is shown. */
 export const consoles = $state({});
+
+const pending = new Pending();
+let flushing = false;
+
+function flush() {
+  flushing = false;
+  for (const [id, p] of pending.take()) consoles[id] = ingest(consoles[id], p.lines, p.reset);
+}
+
+function schedule() {
+  if (flushing || document.hidden) return;
+  flushing = true;
+  // The frame, or a quarter second if the browser isn't drawing frames.
+  let done = false;
+  const go = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(t);
+    flush();
+  };
+  const t = setTimeout(go, 250);
+  requestAnimationFrame(go);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && pending.size) schedule();
+});
 
 /** The last two minutes of samples, for sparklines: host.cpu, host.mem,
  * and `${id}.cpu` / `${id}.mem` per server. Values are 0..1. */
@@ -81,9 +110,8 @@ export function connect() {
     } else if (msg.t === 'changed') {
       dispatch(msg);
     } else if (msg.t === 'console') {
-      const prev = msg.reset ? [] : consoles[msg.server] || [];
-      const next = prev.concat(msg.lines);
-      consoles[msg.server] = next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next;
+      pending.add(msg);
+      schedule();
     }
   };
   socket.onclose = () => {
