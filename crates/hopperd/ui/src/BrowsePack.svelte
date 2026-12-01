@@ -322,6 +322,17 @@
     loadVersions();
   });
 
+  // The install row follows the server picked under "Install into": a
+  // change of it with the page open asks again, instead of leaving the old
+  // server's state (or none) on it.
+  let lastInto = untrack(() => target?.id || '');
+  $effect(() => {
+    const now = target?.id || '';
+    if (now === lastInto) return;
+    lastInto = now;
+    untrack(() => load(true));
+  });
+
   // The viewer's next and previous pictures load as it opens, so the
   // arrows show them at once.
   $effect(() => {

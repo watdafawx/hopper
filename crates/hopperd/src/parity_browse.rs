@@ -209,7 +209,11 @@ fn file_of(inst: &hopper_core::instances::Instance, m: &cf::Mod, file: Option<u6
     match file {
         Some(f) => source::file(m.id, f),
         None => install::best_file(m.id, Some(m.class_id.unwrap_or(cf::CLASS_MODS)), inst)?
-            .ok_or_else(|| anyhow::anyhow!("No file for this version.")),
+            .ok_or_else(|| {
+            let class = m.class_id.unwrap_or(cf::CLASS_MODS);
+            let loader = (class == cf::CLASS_MODS).then(|| install::loader_of(inst).name());
+            anyhow::anyhow!("{}", hopper_core::browse::no_file_text(&inst.game_version, loader))
+        }),
     }
 }
 
