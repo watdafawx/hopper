@@ -143,6 +143,11 @@ impl crash_list::Host for ServerLogsView {
         // Reads the list again now; it also picks the newest report when
         // the one on screen is gone.
         crash_list::watch(self, cx);
+        // The server's crash notice (Library and Servers pages) reads again:
+        // it's gone when the reports it showed are.
+        if let Some(root) = self.root.clone() {
+            self.store.update(cx, |_, cx| cx.emit(crate::store::StoreEvent::CrashesChanged(root)));
+        }
         cx.notify();
     }
 }

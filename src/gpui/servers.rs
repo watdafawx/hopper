@@ -1349,7 +1349,7 @@ impl ServersView {
             p.set_in_server_page(true);
             p
         });
-        let strip = cx.new(|_| crate::server_crash::CrashStrip::new(store.clone()));
+        let strip = cx.new(|cx| crate::server_crash::CrashStrip::new(store.clone(), cx));
         let subs = vec![
             cx.observe(&control, |_, _, cx| cx.notify()),
             cx.observe(&sync, |_, _, cx| cx.notify()),
@@ -2055,7 +2055,8 @@ impl ServersView {
     fn run_notices(&self, root: &std::path::Path, cx: &mut Context<Self>) -> Vec<crate::notice_slot::Notice> {
         let mut notices: Vec<crate::notice_slot::Notice> = Vec::new();
         if self.tab != TAB_LOGS {
-            self.strip.update(cx, |st, cx| st.show(root.to_path_buf(), cx));
+            let up = crate::rigsync::server_online(self.store.read(cx), Some(self.control.read(cx)), root);
+            self.strip.update(cx, |st, cx| st.show(root.to_path_buf(), up, cx));
             notices.extend(self.strip.update(cx, |st, cx| st.notice(cx)));
         }
         // The control polls this server every second or two; the store's

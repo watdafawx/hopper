@@ -22,3 +22,10 @@ export function markSeen(id) {
   } catch {}
   crashes[id] = when;
 }
+
+// Bumped when a server's crash reports go (Logs & crashes): the crash notice
+// reads the server's last crash again. Desktop's `StoreEvent::CrashesChanged`.
+export const crashEpoch = $state({});
+export function crashesChanged(id) {
+  crashEpoch[id] = (crashEpoch[id] || 0) + 1;
+}

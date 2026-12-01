@@ -10,7 +10,7 @@
   import { mainClass } from './lib/noticeorder.js';
   import { api, post } from './lib/api.js';
   import { say } from './lib/toast.svelte.js';
-  import { crashes } from './lib/crashseen.svelte.js';
+  import { crashes, crashEpoch } from './lib/crashseen.svelte.js';
 
   let { server, seeWhy, hidden = false } = $props();
   // The live feed hands over a new `server` object every second; effects key on the id.
@@ -42,6 +42,8 @@
 
   $effect(() => {
     sid;
+    // Reports deleted in Logs & crashes: read again.
+    crashEpoch[sid];
     back = false;
     if (settled) load();
     else {

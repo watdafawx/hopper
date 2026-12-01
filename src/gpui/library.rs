@@ -899,6 +899,7 @@ impl LibraryView {
             p.watch(server.clone(), cx);
             if again {
                 p.refresh_state(cx);
+                p.refresh_crash(server.clone(), cx);
             }
         });
         if !again && self.crashes.contains_key(&server) {
@@ -1109,6 +1110,15 @@ impl LibraryView {
     /// them reads them again.
     fn disk_event(&mut self, event: &store::StoreEvent, cx: &mut Context<Self>) {
         use hopper::disk_watch::Area;
+        // The paired server's crash reports changed: its dot and reason read
+        // them again (the crash notices do it themselves).
+        if let store::StoreEvent::CrashesChanged(server) = event {
+            let paired = self.selected.as_ref().and_then(|r| self.store.read(cx).server_of(r)).map(|s| s.root.clone());
+            if paired.as_ref() == Some(server) {
+                self.watch_paired(true, cx);
+            }
+            return;
+        }
         let store::StoreEvent::DiskContent(root, area) = event else { return };
         if self.selected.as_ref() != Some(root) {
             return;
