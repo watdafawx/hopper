@@ -39,6 +39,7 @@ pub mod crashscan;
 pub mod crashsigs;
 pub mod crashtrace;
 pub mod joinfail;
+pub mod depcheck;
 pub mod deps;
 pub mod emoji;
 pub mod diff;

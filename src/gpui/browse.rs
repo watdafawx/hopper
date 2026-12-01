@@ -395,6 +395,10 @@ pub struct BrowseView {
     deps: HashMap<u64, Vec<(cf::Mod, u32)>>,
     /// What installing a project into an instance also downloads.
     plans: HashMap<PlanKey, Load<Rc<Plan>>>,
+    /// What each plan's file needs, with versions, held against what the
+    /// instance has. It follows the plan (a few ranged reads of the file),
+    /// and a failed lookup leaves the card as the plan alone drew it.
+    checks: HashMap<PlanKey, Load<Rc<hopper::depcheck::Check>>>,
     /// The author whose projects the panel lists, over the project.
     author: Option<AuthorPanel>,
     categories: HashMap<u32, Vec<cf::Category>>,
@@ -634,6 +638,7 @@ impl BrowseView {
             warmed: None,
             deps: HashMap::new(),
             plans: HashMap::new(),
+            checks: HashMap::new(),
             author: None,
             categories: HashMap::new(),
             versions: Vec::new(),
@@ -2380,16 +2385,22 @@ impl BrowseView {
         self.plans.insert(key.clone(), Load::Loading);
         let (m, class) = (m.clone(), Some(m.class_id.unwrap_or(self.class)));
         cx.spawn(async move |this, cx| {
+            let (inst2, m2) = (inst.clone(), m.clone());
             let r = cx
                 .background_spawn(async move {
                     let f = hopper::install::best_file(m.id, class, &inst)?
                         .ok_or_else(|| anyhow::anyhow!("no file for this version"))?;
-                    hopper::install::plan(&inst, &m, &f, None)
+                    let p = hopper::install::plan(&inst, &m, &f, None)?;
+                    Ok::<_, anyhow::Error>((p, f))
                 })
                 .await;
             this.update(cx, |this, cx| {
                 let load = match r {
-                    Ok(p) => {
+                    Ok((p, f)) => {
+                        // Mods only: a resource pack's needs have no ranges.
+                        if m2.class_id.unwrap_or(cf::CLASS_MODS) == cf::CLASS_MODS {
+                            this.want_check(key.clone(), inst2, m2, f, p.clone(), cx);
+                        }
                         let urls: Vec<String> = p
                             .extra()
                             .iter()
@@ -2403,6 +2414,33 @@ impl BrowseView {
                     Err(e) => Load::Failed(format!("{e:#}")),
                 };
                 this.plans.insert(key, load);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Reads what the plan's files need (versions) off the network, once,
+    /// after the plan shows. Never holds the Install button.
+    fn want_check(&mut self, key: PlanKey, inst: Instance, m: cf::Mod, f: cf::File, p: Plan, cx: &mut Context<Self>) {
+        if self.checks.contains_key(&key) {
+            return;
+        }
+        self.checks.insert(key.clone(), Load::Loading);
+        cx.spawn(async move |this, cx| {
+            let r = cx.background_spawn(async move { hopper::depcheck::check(&inst, &m, &f, &p) }).await;
+            this.update(cx, |this, cx| {
+                let load = match r {
+                    Ok(c) => {
+                        let urls: Vec<String> = c.needs.iter().filter(|n| !n.icon.is_empty()).map(|n| n.icon.clone()).collect();
+                        this.store.update(cx, |s, _| urls.iter().for_each(|u| s.want_image(u)));
+                        Load::Ready(Rc::new(c))
+                    }
+                    // Offline or slow: the card stays as the plan drew it.
+                    Err(e) => Load::Failed(format!("{e:#}")),
+                };
+                this.checks.insert(key, load);
                 cx.notify();
             })
             .ok();
@@ -5405,6 +5443,24 @@ impl BrowseView {
         let (pending, progress, fetch) = self.install_state(m.id, false, cx);
         // A no-break space: "127 MB" never splits over two lines.
         let size = |b: u64| hopper::instance_ops::human_bytes(b).replace(' ', "\u{a0}");
+        // What the files say they need, once read: versions per needed mod.
+        let check: Option<Rc<hopper::depcheck::Check>> = self.plan_key(m, t).and_then(|k| match self.checks.get(&k) {
+            Some(Load::Ready(c)) => Some(c.clone()),
+            _ => None,
+        });
+        let game = t.game_version.clone();
+        let updates = check.as_ref().map_or(0, |c| c.updates().count());
+        let problems = check.as_ref().map_or(0, |c| c.problems().count());
+        let chip_of = |label: String, tone: hopper::depcheck::Tone| -> AnyElement {
+            use hopper::depcheck::Tone;
+            let color = match tone {
+                Tone::Ok => theme.success,
+                Tone::Up => theme.primary,
+                Tone::Bad => theme.danger,
+                Tone::Unknown => theme.muted_foreground,
+            };
+            widgets::chip(color).child(label).into_any_element()
+        };
 
         let summary: AnyElement = match plan {
             Load::Loading => h_flex()
@@ -5415,21 +5471,37 @@ impl BrowseView {
             Load::Failed(e) => widgets::caption(e.clone(), cx).into_any_element(),
             Load::Ready(p) => {
                 let n = p.extra().len();
-                let total: u64 = p.steps.iter().map(|(_, f)| f.file_length).sum();
-                let text = match n {
-                    0 => format!("Nothing else needed · {}", size(total)),
-                    1 => format!("Also downloads 1 required mod · {} total", size(total)),
-                    n => format!("Also downloads {n} required mods · {} total", size(total)),
+                let total: u64 = p.steps.iter().map(|(_, f)| f.file_length).sum::<u64>() + check.as_ref().map_or(0, |c| c.update_bytes());
+                let mods = |n: usize| if n == 1 { "1 required mod".to_string() } else { format!("{n} required mods") };
+                let text = match (n, updates) {
+                    _ if problems > 0 => "Won't start as it is: see below".to_string(),
+                    (0, 0) => format!("Nothing else needed · {}", size(total)),
+                    (n, 0) => format!("Also downloads {} · {} total", mods(n), size(total)),
+                    (0, u) => format!("Updates {} · {} total", if u == 1 { "1 mod it needs".to_string() } else { format!("{u} mods it needs") }, size(total)),
+                    (n, u) => format!("Also downloads {} and updates {u} · {} total", mods(n), size(total)),
                 };
+                let calm = n == 0 && updates == 0 && problems == 0;
                 // Wraps under its icon in a narrow panel instead of running
                 // on under the button.
                 h_flex()
                     .gap_1p5()
                     .items_start()
                     .text_sm()
-                    .text_color(if n == 0 { theme.success } else { theme.muted_foreground })
+                    .text_color(if calm {
+                        theme.success
+                    } else if problems > 0 || updates > 0 {
+                        theme.warning
+                    } else {
+                        theme.muted_foreground
+                    })
                     .child(
-                        Icon::new(if n == 0 { IconName::CircleCheck } else { IconName::Layers })
+                        Icon::new(if problems > 0 {
+                            IconName::TriangleAlert
+                        } else if calm {
+                            IconName::CircleCheck
+                        } else {
+                            IconName::Layers
+                        })
                             .xsmall()
                             .flex_none()
                             .mt_1(),
@@ -5465,7 +5537,7 @@ impl BrowseView {
             .child(
                 install_button(
                     site_primary(Button::new("panel-install"), m.modrinth.is_some(), cx).icon(IconName::Download),
-                    "Install",
+                    if problems > 0 { "Install anyway" } else { "Install" },
                     pending,
                     progress,
                     fetch.as_ref(),
@@ -5493,14 +5565,20 @@ impl BrowseView {
 
         if let Load::Ready(p) = plan {
             let kept_on: Vec<&hopper::install::Kept> = p.kept.iter().filter(|k| k.on).collect();
-            if !p.extra().is_empty() || !kept_on.is_empty() {
+            let conflicts: Vec<&hopper::depcheck::Need> = check
+                .as_ref()
+                .map(|c| c.needs.iter().filter(|n| n.kind == hopper::depcheck::Kind::Conflict).collect())
+                .unwrap_or_default();
+            if !p.extra().is_empty() || !kept_on.is_empty() || !conflicts.is_empty() {
                 // Past two mods the rows shrink to one line each (icon, name,
                 // size or "Installed") so a long list doesn't push the page down.
-                let compact = p.extra().len() + kept_on.len() > 2;
+                let compact = p.extra().len() + kept_on.len() + conflicts.len() > 2;
                 let (ico, row_py) = if compact { (rems(1.25), px(2.)) } else { (rems(1.75), px(6.)) };
                 let rows = p.extra().iter().map(|(d, f)| {
                     let icon = d.icon().and_then(|u| store.image(u)).map(Path::to_path_buf);
                     let by = p.by.get(&d.id).filter(|b| **b != m.name);
+                    let need = check.as_ref().and_then(|c| c.of(d.id));
+                    let chip = need.and_then(|n| n.chip());
                     let open = d.clone();
                     h_flex()
                         .id(ElementId::Name(format!("plan:{}", d.id).into()))
@@ -5521,23 +5599,30 @@ impl BrowseView {
                                 .flex_1()
                                 .min_w_0()
                                 .child(div().text_sm().truncate().child(d.name.clone()))
-                                .when(!compact, |c| c.child(
+                                .when(!compact || chip.is_some(), |c| c.child(
                                     widgets::caption(
-                                        match (by, mod_for_pack(m, d)) {
-                                            (Some(b), _) => format!("Needed by {b}"),
-                                            (None, true) => "Required mod, goes in the mods folder".to_string(),
-                                            (None, false) => "Required".to_string(),
+                                        match (by, need.map(|n| n.detail(&game)), mod_for_pack(m, d)) {
+                                            (Some(b), Some(t), _) => format!("Needed by {b} · {t}"),
+                                            (None, Some(t), _) => t,
+                                            (Some(b), None, _) => format!("Needed by {b}"),
+                                            (None, None, true) => "Required mod, goes in the mods folder".to_string(),
+                                            (None, None, false) => "Required".to_string(),
                                         },
                                         cx,
                                     )
                                     .text_xs(),
                                 )),
                         )
-                        .child(widgets::caption(size(f.file_length), cx).text_xs().flex_none())
+                        .child(match chip.clone() {
+                            Some((label, tone)) => chip_of(label, tone),
+                            None => widgets::caption(size(f.file_length), cx).text_xs().flex_none().into_any_element(),
+                        })
                 });
                 // Mods the instance already has: the same row, with
                 // "Already installed" where the download size would be.
                 let have_rows = kept_on.iter().map(|k| {
+                    let need = check.as_ref().and_then(|c| c.of(k.id));
+                    let chip = need.and_then(|n| n.chip());
                     let url = (!k.icon.is_empty()).then_some(k.icon.as_str());
                     let icon = url.and_then(|u| store.image(u)).map(Path::to_path_buf);
                     let id = k.id;
@@ -5559,21 +5644,57 @@ impl BrowseView {
                                 .flex_1()
                                 .min_w_0()
                                 .child(div().text_sm().truncate().child(k.name.clone()))
-                                .when(!compact, |c| c.child(widgets::caption("Required", cx).text_xs())),
+                                .when(!compact || chip.is_some(), |c| {
+                                    c.child(widgets::caption(need.map_or("Required".to_string(), |n| n.detail(&game)), cx).text_xs())
+                                }),
                         )
-                        .child(widgets::caption(if compact { "Installed" } else { "Already installed" }, cx).text_xs().flex_none())
+                        .child(match chip.clone() {
+                            Some((label, tone)) => chip_of(label, tone),
+                            None => widgets::caption(if compact { "Installed" } else { "Already installed" }, cx)
+                                .text_xs()
+                                .flex_none()
+                                .into_any_element(),
+                        })
+                });
+                // Installed mods this file and they won't take each other.
+                let conflict_rows = conflicts.iter().map(|n| {
+                    let url = (!n.icon.is_empty()).then_some(n.icon.as_str());
+                    let icon = url.and_then(|u| store.image(u)).map(Path::to_path_buf);
+                    let id = n.id;
+                    h_flex()
+                        .id(ElementId::Name(format!("plan-conflict:{}", n.id).into()))
+                        .gap_3()
+                        .px_2()
+                        .py(row_py)
+                        .items_center()
+                        .rounded(theme.radius)
+                        .when(id != 0, |r| {
+                            r.clickable(cx)
+                                .hover(|s| s.bg(theme.list_hover))
+                                .on_click(cx.listener(move |this, _, _, cx| this.show_project(id, cx)))
+                        })
+                        .child(crate::logos::thumb(&self.logos, url, icon.as_deref(), ico, cx))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().text_sm().truncate().child(n.name.clone()))
+                                .child(widgets::caption(n.detail(&game), cx).text_xs()),
+                        )
+                        .children(n.chip().map(|(label, tone)| chip_of(label, tone)))
                 });
                 // Folds shut by default when it is long, or when nothing is
                 // downloaded; the player's own choice is kept in settings.
                 let (open_key, shut_key) = ("install-deps:open", "install-deps:closed");
                 let groups = &self.store.read(cx).settings().collapsed_groups;
-                let n_rows = p.extra().len() + kept_on.len();
+                let n_rows = p.extra().len() + kept_on.len() + conflicts.len();
                 let open = if groups.contains(open_key) {
                     true
                 } else if groups.contains(shut_key) {
                     false
                 } else {
-                    !p.extra().is_empty() && n_rows <= 3
+                    // A problem is never folded away by default.
+                    problems > 0 || (!p.extra().is_empty() && n_rows <= 3)
                 };
                 let flip = {
                     let store = self.store.clone();
@@ -5590,7 +5711,13 @@ impl BrowseView {
                         })
                     }
                 };
-                let title = if p.extra().is_empty() { "ALREADY IN THIS INSTANCE" } else { "ALSO DOWNLOADS" };
+                let title = if !p.extra().is_empty() {
+                    "ALSO DOWNLOADS"
+                } else if !kept_on.is_empty() {
+                    "ALREADY IN THIS INSTANCE"
+                } else {
+                    "WON'T WORK TOGETHER"
+                };
                 card = card.child(
                     v_flex()
                         .gap_0p5()
@@ -5630,6 +5757,19 @@ impl BrowseView {
                                 )
                             })
                             .children(have_rows)
+                            .when(!conflicts.is_empty() && (!p.extra().is_empty() || !kept_on.is_empty()), |c| {
+                                c.child(
+                                    div()
+                                        .px_2()
+                                        .pt_2()
+                                        .pb_1()
+                                        .text_xs()
+                                        .font_semibold()
+                                        .text_color(theme.muted_foreground)
+                                        .child("WON'T WORK TOGETHER"),
+                                )
+                            })
+                            .children(conflict_rows)
                         }),
                 );
             }

@@ -55,6 +55,14 @@
   let viewer = $state(-1);
   let deps = $state(null); // null: loading; [] or the list; { error }
   let plan = $state(null); // 'loading', the plan, { error }, or null
+  // What the file needs, with versions, held against the server (read after the plan shows; null until then or when it can't be read).
+  let needs = $state(null);
+  const problems = $derived(needs?.problems ?? 0);
+  const updates = $derived(needs?.updates ?? 0);
+  const needOf = (id) => needs?.needs.find((n) => n.kind === 'needs' && n.id === String(id));
+  const conflicts = $derived(needs?.needs.filter((n) => n.kind === 'conflict') ?? []);
+  const toneClass = { ok: 'running', up: 'acc', bad: 'crashed', unk: '' };
+  const modsText = (n) => `${n} required mod${n === 1 ? '' : 's'}`;
   let author = $state(null); // 'loading', { name, url, projects }, { error }
   let menu = $state(null); // a listed project's right-click menu: { r, x, y }
 
@@ -176,12 +184,18 @@
   /** What installing it into the target also downloads (mods only, like desktop). */
   async function loadPlan() {
     plan = null;
+    needs = null;
     if (!isMods || !target?.loader || have || !p) return;
     const my = cur;
     plan = 'loading';
     try {
       const r = await api(`/browse/plan?into=${encodeURIComponent(target.id)}&project=${p.num}`);
-      if (my === cur) plan = r;
+      if (my !== cur) return;
+      plan = r;
+      // The versions come after the plan and never hold the Install button; a failed read leaves the card as it was.
+      api(`/browse/needs?into=${encodeURIComponent(target.id)}&project=${p.num}&file=${r.file.id}`)
+        .then((n) => { if (my === cur) needs = n; })
+        .catch(() => {});
     } catch (e) {
       if (my === cur) plan = { error: e.message };
     }
@@ -357,7 +371,7 @@
   {#if busy}<span class="busy small"><span class="spinner"></span><span class="ell">{busy}</span></span>
   {:else if have?.update}<button class="btn pri {p.source}" title={have.enabled === false ? 'A newer file is out; replaces the installed one, which stays disabled' : 'A newer file is out; replaces the installed one'} onclick={() => install()}><Download size={14} />Update</button>
   {:else if have}<span class="chip running"><Check size={11} />Installed</span>
-  {:else if target}<button class="btn pri {p.source}" disabled={!canInstall || p.distribution === false} onclick={() => install()}><Download size={14} />Install</button>{/if}
+  {:else if target}<button class="btn pri {p.source}" disabled={!canInstall || p.distribution === false} onclick={() => install()}><Download size={14} />{problems ? 'Install anyway' : 'Install'}</button>{/if}
 {/snippet}
 
 <div class="pack">
@@ -458,8 +472,9 @@
               {:else if !isMods}<span class="small muted">The newest for Minecraft {target.game_version || 'it runs'}.</span>
               {:else if plan === 'loading' || plan === null}<span class="small muted row"><span class="spinner"></span>Checking what it needs</span>
               {:else if plan.error}<span class="small muted">{plan.error}</span>
-              {:else if !plan.extra.length}<span class="small ok row"><CircleCheck size={13} />Nothing else needed · {size(plan.total)}</span>
-              {:else}<span class="small muted row"><Layers size={13} />Also downloads {plan.extra.length} required mod{plan.extra.length === 1 ? '' : 's'} · {size(plan.total)} total</span>{/if}
+              {:else if problems}<span class="small warn row"><TriangleAlert size={13} />Won't start as it is: see below</span>
+              {:else if !plan.extra.length && !updates}<span class="small ok row"><CircleCheck size={13} />Nothing else needed · {size(plan.total)}</span>
+              {:else}<span class="small row" class:warn={updates} class:muted={!updates}><Layers size={13} />{#if !plan.extra.length}Updates {updates === 1 ? '1 mod it needs' : `${updates} mods it needs`}{:else}Also downloads {modsText(plan.extra.length)}{#if updates} and updates {updates}{/if}{/if} · {size(plan.total + (needs?.update_bytes ?? 0))} total</span>{/if}
             {/if}
           </div>
           {@render act()}
@@ -467,21 +482,28 @@
         {#if target && !have && plan && plan !== 'loading' && !plan.error}
           {@const on = plan.kept.filter((k) => k.on)}
           {@const off = plan.kept.filter((k) => !k.on).map((k) => k.name)}
-          {#if plan.extra.length || on.length}
-            <!-- Folded by default when long or when nothing is downloaded; the choice is remembered (desktop's install card). -->
-            {@const compact = plan.extra.length + on.length > 2}
-            {@const open = depsOpen ?? (plan.extra.length > 0 && plan.extra.length + on.length <= 3)}
+          {#if plan.extra.length || on.length || conflicts.length}
+            <!-- Folded by default when long or when nothing is downloaded; the choice is remembered (desktop's install card). A problem is never folded away by default. -->
+            {@const compact = plan.extra.length + on.length + conflicts.length > 2}
+            {@const open = depsOpen ?? (problems > 0 || (plan.extra.length > 0 && plan.extra.length + on.length + conflicts.length <= 3))}
             <div class="also">
-              <button class="lbl fold" aria-expanded={open} onclick={() => toggleDeps(open)}>{#if open}<ChevronDown size={12} />{:else}<ChevronRight size={12} />{/if}{plan.extra.length ? 'Also downloads' : `Already on ${target.name}`}</button>
+              <button class="lbl fold" aria-expanded={open} onclick={() => toggleDeps(open)}>{#if open}<ChevronDown size={12} />{:else}<ChevronRight size={12} />{/if}{plan.extra.length ? 'Also downloads' : on.length ? `Already on ${target.name}` : "Won't work together"}</button>
               {#if open}
                 {#each plan.extra as d (d.source + d.id)}
-                  {#snippet tags()}<span class="tiny muted">{size(d.size)}</span>{/snippet}
-                  {@render row(d, { sub: d.by ? `Needed by ${d.by}` : 'Required', tags, compact })}
+                  {@const nd = needOf(d.num)}
+                  {#snippet tags()}{#if nd?.chip}<span class="chip {toneClass[nd.chip.tone]}">{nd.chip.label}</span>{:else}<span class="tiny muted">{size(d.size)}</span>{/if}{/snippet}
+                  {@render row(d, { sub: nd ? (d.by ? `Needed by ${d.by} · ${nd.detail}` : nd.detail) : d.by ? `Needed by ${d.by}` : 'Required', tags, compact: compact && !nd?.chip })}
                 {/each}
                 {#if plan.extra.length && on.length}<div class="lbl sub">Already on {target.name}</div>{/if}
                 {#each on as k (k.source + k.id)}
-                  {#snippet tags()}<span class="tiny muted">{compact ? 'Installed' : 'Already installed'}</span>{/snippet}
-                  {@render row({ ...k, kind: 'mods' }, { sub: 'Required', tags, compact })}
+                  {@const nk = needOf(k.id)}
+                  {#snippet tags()}{#if nk?.chip}<span class="chip {toneClass[nk.chip.tone]}">{nk.chip.label}</span>{:else}<span class="tiny muted">{compact ? 'Installed' : 'Already installed'}</span>{/if}{/snippet}
+                  {@render row({ ...k, kind: 'mods' }, { sub: nk ? nk.detail : 'Required', tags, compact: compact && !nk?.chip })}
+                {/each}
+                {#if conflicts.length && (plan.extra.length || on.length)}<div class="lbl sub">Won't work together</div>{/if}
+                {#each conflicts as c (c.source + c.id)}
+                  {#snippet tags()}{#if c.chip}<span class="chip {toneClass[c.chip.tone]}">{c.chip.label}</span>{/if}{/snippet}
+                  {@render row({ ...c, kind: 'mods' }, { sub: c.detail, tags, compact: false })}
                 {/each}
               {/if}
             </div>

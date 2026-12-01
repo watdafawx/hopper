@@ -222,6 +222,24 @@ struct Meta {
     fml_mod_type: bool,
 }
 
+/// What a fabric.mod.json says about the mod's ids and the mods it needs
+/// or refuses.
+fn fabric_side(v: &serde_json::Value) -> FabricSide {
+    let mut side = FabricSide::default();
+    side.provides.extend(v["id"].as_str().map(str::to_lowercase));
+    for p in v["provides"].as_array().into_iter().flatten().filter_map(|p| p.as_str()) {
+        side.provides.push(p.to_lowercase());
+    }
+    for (dep, range) in v["depends"].as_object().into_iter().flatten() {
+        side.requires.push((dep.to_lowercase(), range.to_string().trim_matches('"').to_string()));
+    }
+    // "breaks" stops the game; "conflicts" only warns.
+    for (dep, range) in v["breaks"].as_object().into_iter().flatten() {
+        side.incompatible.push((dep.to_lowercase(), range.to_string().trim_matches('"').to_string(), String::new()));
+    }
+    side
+}
+
 fn read(zip: &mut zip::ZipArchive<impl Read + std::io::Seek>, name: &str) -> Option<String> {
     let mut e = zip.by_name(name).ok()?;
     let mut s = String::new();
@@ -287,19 +305,8 @@ fn inspect(zip: &mut zip::ZipArchive<impl Read + std::io::Seek>, depth: u8) -> J
     if let Some(text) = read(zip, "fabric.mod.json")
         && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
     {
-        let mut side = FabricSide::default();
+        let side = fabric_side(&v);
         let id = v["id"].as_str().map(str::to_lowercase);
-        side.provides.extend(id.clone());
-        for p in v["provides"].as_array().into_iter().flatten().filter_map(|p| p.as_str()) {
-            side.provides.push(p.to_lowercase());
-        }
-        for (dep, range) in v["depends"].as_object().into_iter().flatten() {
-            side.requires.push((dep.to_lowercase(), range.to_string().trim_matches('"').to_string()));
-        }
-        // "breaks" stops the game; "conflicts" only warns.
-        for (dep, range) in v["breaks"].as_object().into_iter().flatten() {
-            side.incompatible.push((dep.to_lowercase(), range.to_string().trim_matches('"').to_string(), String::new()));
-        }
         if forge_jar {
             info.fabric = Some(Box::new(side));
         } else {
@@ -517,6 +524,104 @@ pub fn range_for(path: &Path, id: &str) -> Option<String> {
         .flatten()
         .find(|(i, r)| i.eq_ignore_ascii_case(id) && !matches!(r.trim(), "" | "*" | "[0,)" | ">=0"))
         .map(|(_, r)| r.clone())
+}
+
+/// What one jar's metadata says about the mods it needs and refuses, read
+/// from the metadata text alone, so it works on the few small entries a
+/// ranged read of a file not downloaded yet gives (see [`JarNeeds`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileNeeds {
+    /// The mod ids the file itself is.
+    pub own: Vec<String>,
+    /// Its own (first) mod's version; empty when the file doesn't say.
+    pub version: String,
+    /// (mod id, version range) it needs.
+    pub requires: Vec<(String, String)>,
+    /// (mod id, version range, reason) it refuses to load beside.
+    pub incompatible: Vec<(String, String, String)>,
+}
+
+/// [`FileNeeds`] by metadata file. A jar made for several loaders has more
+/// than one; which counts depends on the instance ([`JarNeeds::pick`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JarNeeds {
+    pub neoforge: Option<FileNeeds>,
+    pub forge: Option<FileNeeds>,
+    pub fabric: Option<FileNeeds>,
+}
+
+fn toml_needs(text: &str, manifest: Option<&str>) -> Option<FileNeeds> {
+    let t = toml::from_str::<Toml>(text).ok().filter(|t| !t.mods.is_empty())?;
+    // ${file.jarVersion} comes from the manifest, as the loader does.
+    let jar_version = manifest
+        .and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("Implementation-Version:").map(|v| v.trim().to_string())))
+        .filter(|v| !v.is_empty() && !v.contains("${"));
+    let version = match t.mods.first() {
+        Some(m) if m.version.contains("${") => jar_version.unwrap_or_default(),
+        Some(m) => m.version.clone(),
+        None => String::new(),
+    };
+    let (requires, _, incompatible) = toml_deps(&t);
+    Some(FileNeeds { own: t.mods.iter().map(|m| m.mod_id.to_lowercase()).collect(), version, requires, incompatible })
+}
+
+fn fabric_needs(text: &str) -> Option<FileNeeds> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let side = fabric_side(&v);
+    let id = v["id"].as_str()?;
+    let version = v["version"].as_str().filter(|x| !x.contains("${")).unwrap_or_default().to_string();
+    Some(FileNeeds { own: vec![id.to_lowercase()], version, requires: side.requires, incompatible: side.incompatible })
+}
+
+impl JarNeeds {
+    /// Reads what each metadata text says; a text that doesn't parse leaves
+    /// its slot empty (nothing is guessed from it).
+    pub fn read(neoforge: Option<&str>, mods_toml: Option<&str>, fabric: Option<&str>, manifest: Option<&str>) -> JarNeeds {
+        JarNeeds {
+            neoforge: neoforge.and_then(|t| toml_needs(t, manifest)),
+            forge: mods_toml.and_then(|t| toml_needs(t, manifest)),
+            fabric: fabric.and_then(fabric_needs),
+        }
+    }
+
+    /// The file the instance's loader reads: a Fabric or Quilt instance
+    /// reads fabric.mod.json only; Forge, and NeoForge before 1.20.5, read
+    /// mods.toml over neoforge.mods.toml.
+    pub fn pick(&self, fabric_loader: bool, mods_toml_first: bool) -> Option<&FileNeeds> {
+        if fabric_loader {
+            return self.fabric.as_ref();
+        }
+        if mods_toml_first { self.forge.as_ref().or(self.neoforge.as_ref()) } else { self.neoforge.as_ref().or(self.forge.as_ref()) }
+    }
+}
+
+/// Turned-on jars in `mods_dir` besides `skip` (a file name) that need one
+/// of the mod ids `ids` at a version range that limits something: (file
+/// name, mod name, range).
+pub fn requiring(mods_dir: &Path, ids: &[String], skip: &str) -> Vec<(String, String, String)> {
+    let jars: Vec<PathBuf> = enabled_jars(mods_dir)
+        .into_iter()
+        .filter(|p| p.file_name().is_some_and(|n| n != skip))
+        .collect();
+    let refs: Vec<&PathBuf> = jars.iter().collect();
+    let on = read_all(&refs);
+    let v = view(&on);
+    let ov = overrides(mods_dir);
+    let mut out = Vec::new();
+    for (path, j) in &on {
+        for (id, range) in seen_as(j, v).1 {
+            if ids.iter().any(|i| i.eq_ignore_ascii_case(id))
+                && !matches!(range.trim(), "" | "*" | "[0,)" | ">=0")
+                && !overridden(&ov, j, id)
+            {
+                let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                out.push((file, j.name.clone(), range.clone()));
+                break;
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 /// Whether the jar at `path` asks for a newer `id` than `have`, the way
@@ -883,7 +988,7 @@ fn loader_name(id: &str) -> &str {
 }
 
 /// "[21.1.262,)" → "21.1.262 or newer"; other ranges as written.
-fn range_words(r: &str) -> String {
+pub fn range_words(r: &str) -> String {
     let t = r.trim();
     if let Some(v) = t.strip_prefix('[').and_then(|x| x.strip_suffix(",)")) {
         return format!("{} or newer", v.trim());
@@ -918,7 +1023,7 @@ fn mc_at_least(v: &str, min: (u64, u64)) -> bool {
 /// Whether `have` is below `range`'s lowest version. Only that stops the
 /// game: NeoForge loads mods past a range's upper end (Cucumber's
 /// "[1.21,1.21.1)" on 1.21.1 runs).
-fn too_old(range: &str, have: &str) -> bool {
+pub fn too_old(range: &str, have: &str) -> bool {
     let r = range.trim().trim_matches('"');
     if r.starts_with('[') && r.contains('"') {
         let Ok(alts) = serde_json::from_str::<Vec<String>>(r) else { return false };
