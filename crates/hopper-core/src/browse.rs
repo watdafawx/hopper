@@ -393,12 +393,16 @@ pub fn install_many(from: &Instance, files: &[String], into: &Instance, allow_so
         .collect();
     let plan = Plan::of(&items);
     let (mut added, mut failed) = (0, Vec::new());
+    let mut now = into.clone();
     for (n, (f, (name, fit))) in files.iter().zip(&items).enumerate() {
         if !fit.can_install() {
             continue;
         }
         job.detail(format!("{name} ({} of {})", n + 1, files.len()));
-        match install_same(from, f, into, allow_sources, job) {
+        // Each install saves its own copy of the instance: the next one starts
+        // from what the last one wrote, or it would undo it.
+        crate::instances::reload(&mut now);
+        match install_same(from, f, &now, allow_sources, job) {
             Ok(_) => added += 1,
             Err(e) => {
                 job.note(format!("{name}: {e:#}"));
