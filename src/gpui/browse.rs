@@ -5610,6 +5610,7 @@ impl BrowseView {
                                         },
                                         cx,
                                     )
+                                    .whitespace_normal()
                                     .text_xs(),
                                 )),
                         )
@@ -5645,7 +5646,7 @@ impl BrowseView {
                                 .min_w_0()
                                 .child(div().text_sm().truncate().child(k.name.clone()))
                                 .when(!compact || chip.is_some(), |c| {
-                                    c.child(widgets::caption(need.map_or("Required".to_string(), |n| n.detail(&game)), cx).text_xs())
+                                    c.child(widgets::caption(need.map_or("Required".to_string(), |n| n.detail(&game)), cx).whitespace_normal().text_xs())
                                 }),
                         )
                         .child(match chip.clone() {
@@ -5679,7 +5680,7 @@ impl BrowseView {
                                 .flex_1()
                                 .min_w_0()
                                 .child(div().text_sm().truncate().child(n.name.clone()))
-                                .child(widgets::caption(n.detail(&game), cx).text_xs()),
+                                .child(widgets::caption(n.detail(&game), cx).whitespace_normal().text_xs()),
                         )
                         .children(n.chip().map(|(label, tone)| chip_of(label, tone)))
                 });

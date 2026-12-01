@@ -108,10 +108,28 @@ pub fn limit_words(r: &str) -> String {
     deps::range_words(t)
 }
 
+/// "1.4.0-neoforge+mc1.21.1" → "1.4.0": the loader and game tags a file name
+/// adds are noise next to a version number. Pre-release tags ("1.4.0-beta.1")
+/// and anything not starting with a plain number stay as they are.
+pub fn shown(v: &str) -> String {
+    let end = v.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(v.len());
+    let head = v[..end].trim_end_matches('.');
+    if !head.starts_with(|c: char| c.is_ascii_digit()) {
+        return v.to_string();
+    }
+    let tag = v[end..].strip_prefix('-').unwrap_or(&v[end..]);
+    let word = tag.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("").to_ascii_lowercase();
+    let pre = matches!(word.as_str(), "alpha" | "beta" | "rc" | "pre" | "snapshot" | "dev");
+    if pre || (!v[end..].starts_with('+') && !v[end..].starts_with('-') && end < v.len()) {
+        return v.to_string();
+    }
+    head.to_string()
+}
+
 impl Need {
     /// The grey line under the mod's name.
     pub fn detail(&self, game: &str) -> String {
-        let have = if self.have.is_empty() { String::new() } else { format!(" · you have {}", self.have) };
+        let have = if self.have.is_empty() { String::new() } else { format!(" · you have {}", shown(&self.have)) };
         match self.kind {
             Kind::Conflict if self.range.is_empty() => String::new(),
             Kind::Conflict if self.installed && self.by.is_empty() => {
@@ -125,7 +143,7 @@ impl Need {
                     Status::Unknown => format!("version not checked{have}"),
                     Status::NoFit { newest } if newest.is_empty() => format!("{base} · no file for {game}"),
                     Status::NoFit { newest } if *newest == self.have => format!("{base}{have}"),
-                    Status::NoFit { newest } => format!("{base} · newest for {game} is {newest}"),
+                    Status::NoFit { newest } => format!("{base} · newest for {game} is {}", shown(newest)),
                     _ => format!("{base}{have}"),
                 }
             }
@@ -137,7 +155,7 @@ impl Need {
     pub fn chip(&self) -> Option<(String, Tone)> {
         match &self.status {
             Status::Fine | Status::Unknown => None,
-            Status::Update { to } => Some((format!("updates to {to}"), Tone::Up)),
+            Status::Update { to } => Some((format!("updates to {}", shown(to)), Tone::Up)),
             Status::NoFit { .. } => Some(("no version fits".into(), Tone::Bad)),
             Status::Conflict { update: true } => Some(("update it first".into(), Tone::Bad)),
             Status::Conflict { update: false } => Some(("won't load together".into(), Tone::Bad)),
@@ -816,6 +834,15 @@ versionRange = "[1.6.0,)"
 
     fn lib_toml(version: &str) -> String {
         format!("modLoader = \"javafml\"\n[[mods]]\nmodId = \"cookery\"\nversion = \"{version}\"\n")
+    }
+
+    #[test]
+    fn shown_drops_loader_tags() {
+        assert_eq!(shown("1.4.0-neoforge+mc1.21.1"), "1.4.0");
+        assert_eq!(shown("1.7.0-neoforge"), "1.7.0");
+        assert_eq!(shown("1.7.2"), "1.7.2");
+        assert_eq!(shown("1.4.0-beta.1"), "1.4.0-beta.1");
+        assert_eq!(shown("v2"), "v2");
     }
 
     /// An instance with Cookery `have` installed, as a real jar on disk.
