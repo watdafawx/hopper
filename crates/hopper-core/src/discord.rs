@@ -440,6 +440,11 @@ mod tests {
 
     const T: Times = Times { app_started: 1000, game_started: Some(2000) };
 
+    /// The switches as a user who turned sharing on has them: it starts off.
+    fn on() -> Prefs {
+        Prefs { enabled: true, ..Prefs::default() }
+    }
+
     fn atm() -> Pack {
         Pack {
             name: "All the Mods 10".into(),
@@ -451,7 +456,7 @@ mod tests {
     }
 
     fn act(d: &Doing) -> Activity {
-        activity(d, &Prefs::default(), T).unwrap()
+        activity(d, &on(), T).unwrap()
     }
 
     #[test]
@@ -467,10 +472,10 @@ mod tests {
 
     #[test]
     fn off_or_hidden_idle_shows_nothing() {
-        let off = Prefs { enabled: false, ..Prefs::default() };
+        let off = Prefs { enabled: false, ..on() };
         assert_eq!(activity(&Doing::Idle, &off, T), None);
         assert_eq!(activity(&Doing::Playing { pack: atm(), game_version: "1.21.1".into(), loader: "neoforge".into() }, &off, T), None);
-        let hide = Prefs { hide_idle: true, ..Prefs::default() };
+        let hide = Prefs { hide_idle: true, ..on() };
         assert_eq!(activity(&Doing::Idle, &hide, T), None);
         assert!(activity(&Doing::Browsing { kind: Kind::Mods, modrinth: true }, &hide, T).is_some());
     }
@@ -481,7 +486,7 @@ mod tests {
         assert_eq!(a.details, "Browsing modpacks");
         assert_eq!(a.state.as_deref(), Some("on CurseForge"));
         assert_eq!(a.small_image.as_deref(), Some("browsing"));
-        let quiet = Prefs { show_browsing: false, ..Prefs::default() };
+        let quiet = Prefs { show_browsing: false, ..on() };
         let a = activity(&Doing::Browsing { kind: Kind::Mods, modrinth: true }, &quiet, T).unwrap();
         assert_eq!(a.details, "Browsing");
         assert_eq!(a.state, None);
@@ -503,7 +508,7 @@ mod tests {
         assert_eq!(a.large_image, "https://cdn.modrinth.com/data/create/icon.png");
         assert_eq!(a.large_text, "Create · 6.0.6");
         assert_eq!(a.buttons[1], ("View on Modrinth".to_string(), "https://modrinth.com/mod/create".to_string()));
-        let quiet = Prefs { show_browsing: false, ..Prefs::default() };
+        let quiet = Prefs { show_browsing: false, ..on() };
         let a = activity(&d, &quiet, T).unwrap();
         assert_eq!(a.details, "Browsing");
         assert_eq!(a.large_image, "hopper");
@@ -549,7 +554,7 @@ mod tests {
 
     #[test]
     fn hidden_pack_says_minecraft() {
-        let p = Prefs { show_pack: false, ..Prefs::default() };
+        let p = Prefs { show_pack: false, ..on() };
         let a = activity(&Doing::Playing { pack: atm(), game_version: "1.20.1".into(), loader: "forge".into() }, &p, T).unwrap();
         assert_eq!(a.details, "Playing Minecraft");
         assert_eq!(a.large_image, "hopper");
@@ -598,7 +603,7 @@ mod tests {
         assert_eq!(a.details, "Managing 6 servers");
         assert_eq!(a.state.as_deref(), Some("2 running"));
         assert_eq!(a.large_image, "hopperd");
-        let show = Prefs { show_server: true, ..Prefs::default() };
+        let show = Prefs { show_server: true, ..on() };
         let a = activity(&Doing::Servers { count: 6, running: 2, open: open.clone() }, &show, T).unwrap();
         assert_eq!(a.details, "Running TNP-LL8");
         assert_eq!(a.state.as_deref(), Some("3/20 players"));
@@ -612,7 +617,7 @@ mod tests {
     fn join_needs_switch_and_a_host_name() {
         let open = Some(OpenServer { name: "Cozy SMP".into(), running: true, online: 1, max: 10 });
         let d = Doing::Servers { count: 1, running: 1, open };
-        let mut p = Prefs { show_server: true, join_button: true, share_address: "play.example.com".into(), ..Prefs::default() };
+        let mut p = Prefs { show_server: true, join_button: true, share_address: "play.example.com".into(), ..on() };
         let a = activity(&d, &p, T).unwrap();
         assert_eq!(a.buttons[1].0, "Join Cozy SMP");
         assert_eq!(a.buttons[1].1, format!("{SITE}join.html?address=play.example.com&name=Cozy%20SMP"));
@@ -631,7 +636,7 @@ mod tests {
         assert_eq!(a.details.chars().count(), 128);
         assert!(a.large_text.chars().count() <= 128);
         let open = Some(OpenServer { name: "A very long server name for friends".into(), running: true, online: 0, max: 0 });
-        let p = Prefs { show_server: true, join_button: true, share_address: "mc.example.com".into(), ..Prefs::default() };
+        let p = Prefs { show_server: true, join_button: true, share_address: "mc.example.com".into(), ..on() };
         let a = activity(&Doing::Servers { count: 1, running: 1, open }, &p, T).unwrap();
         assert_eq!(a.buttons[1].0, "Join server");
         assert!(a.buttons.iter().all(|(l, _)| l.chars().count() <= 32));
