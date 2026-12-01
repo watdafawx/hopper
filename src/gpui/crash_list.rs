@@ -718,6 +718,20 @@ pub fn split<V: Host>(this: &mut V, card: AnyElement, none: &'static str, cx: &m
         Some(Ok(_)) => {}
     }
     let side = list_column(this, cx);
+    // Beside a side panel or at a big zoom the card would get a sliver and
+    // cut its text off: it goes under a short list instead.
+    let rem: f32 = cx.theme().font_size.into();
+    if widgets::page_room_px().is_some_and(|room| room < 55. * rem) {
+        return v_flex()
+            .id("crash-card")
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(div().h(rems(14.)).w_full().flex_none().child(side))
+            .child(div().w_full().min_w_0().pb_2().child(card))
+            .overflow_y_scrollbar()
+            .into_any_element();
+    }
     h_flex()
         .flex_1()
         .min_h_0()
@@ -957,8 +971,14 @@ fn share_row_at<V: Host>(this: &V, rel: &str, lv: usize, cx: &mut Context<V>) ->
         Some(Some(Err(e))) => div().text_sm().text_color(theme.danger).child(e.clone()).into_any_element(),
         None => {
             let p = rel.to_string();
+            // Wraps (the tick box drops under the button) so a narrow card or
+            // a side panel beside it never cuts the label off.
             h_flex()
-                .gap_3()
+                .gap_x_3()
+                .gap_y_1()
+                .flex_wrap()
+                .min_w_0()
+                .max_w_full()
                 .child(
                     Button::new("share-log")
                         .outline()

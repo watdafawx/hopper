@@ -3644,7 +3644,7 @@ impl AddonsView {
             cell.id(SharedString::from(format!("head-{label}"))).child(
                 h_flex()
                     .id(label)
-                    .clickable(cx)
+                    .clickable_roomy(cx)
                     .gap_1()
                     .hover(|s| s.text_color(theme.foreground))
                     .when(active, |r| r.text_color(theme.foreground))
@@ -4527,7 +4527,7 @@ Details").into()),
                         d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
                     })
                     .when(pid != 0, |d| {
-                        d.clickable(cx)
+                        d.clickable_roomy(cx)
                             .hover(|s| s.text_color(crate::theme::ink(theme.primary)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -4901,7 +4901,7 @@ It stays disabled after updating: turn it on in the On column.")
                     // Dimmed logos stay still: the layer paints at full strength.
                     .when(dim, |d| d.opacity(0.45))
                     .when(pid != 0, |d| {
-                        d.clickable(cx).on_click(cx.listener(move |this, _, _, cx| {
+                        d.clickable_roomy(cx).on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.open_peek(pid, cx);
                         }))
@@ -5062,7 +5062,7 @@ Change version", a.file_name).into()
                     .max_w_full()
                     .truncate()
                     .when_some(by_pid, |d, pid| {
-                        d.clickable(cx)
+                        d.clickable_roomy(cx)
                             .hover(move |s| s.text_color(crate::theme::ink(accent)).underline())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 // Not a click on the row under it.

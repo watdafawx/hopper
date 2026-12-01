@@ -1961,7 +1961,8 @@ impl AddonsView {
             .outline()
             .icon(IconName::Layers)
             .map(|b| if icon_only { b.tooltip("Profiles") } else { b.label("Profiles") })
-            .dropdown_caret(true)
+            // As an icon the button is a fixed square: its caret would hang out of it and be cut off.
+            .dropdown_caret(!icon_only)
             .dropdown_menu(move |menu, window, cx| {
                 let mut menu = menu.label("Switch which mods are enabled");
                 for n in &names {

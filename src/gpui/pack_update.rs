@@ -2168,7 +2168,7 @@ impl UpdatePreview {
             .child(thumb)
             .child(div().min_w_0().text_sm().truncate().child(name.to_string()))
             .when(project != 0, |d| {
-                d.clickable(cx)
+                d.clickable_roomy(cx)
                     .hover(|s| s.text_color(crate::theme::ink(theme.primary)))
 
                     .on_click(cx.listener(move |this, _, window, cx| this.open_peek(project, window, cx)))

@@ -558,6 +558,19 @@ fn reach(c: &str, to: &str, bg: &str, ratio: f32) -> String {
     out
 }
 
+/// [`reach`] against every surface the result can sit on (a switch's off
+/// track sits on the page, a card or a dialog), not only the first.
+fn reach_all(c: &str, to: &str, bgs: &[&str], ratio: f32) -> String {
+    let mut out = c.to_string();
+    for i in 0..=20 {
+        out = mix(c, to, i as f32 * 0.05);
+        if bgs.iter().all(|bg| contrast(&out, bg) >= ratio) {
+            break;
+        }
+    }
+    out
+}
+
 /// The theme's red as small text (an error line, a status word): the same
 /// hue and saturation with the lightness moved, up on a dark theme and down
 /// on a light one, the least that reaches [`INK_RATIO`] on the page, the side
@@ -667,7 +680,7 @@ fn config(p: &Palette) -> Option<ThemeConfig> {
         ("table.background", page.into()),
         ("table.head.foreground", p.muted.into()),
         ("table.row.border", alpha(p.fg, 0.05)),
-        ("switch.background", reach(p.raised, p.fg, p.bg, 3.0)),
+        ("switch.background", reach_all(p.raised, p.fg, &[p.bg, p.panel, p.surface, &pop], 3.0)),
         ("progress_bar.background", p.accent.into()),
         ("slider.bar.background", p.accent.into()),
         ("slider.thumb.background", if p.dark { p.fg.into() } else { white.into() }),
