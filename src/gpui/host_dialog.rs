@@ -819,7 +819,7 @@ impl HostForm {
 
     fn panel_body(&self, cx: &App) -> Result<(&'static str, serde_json::Value), String> {
         if self.node.is_some() && !matches!(self.source, Source::Fresh) {
-            return Err("Only a fresh server can be made on a node for now.".into());
+            return Err("A server on another machine starts from scratch. Pick Fresh.".into());
         }
         if let Source::Files(p) = &self.source {
             return self.panel_pack_body(p, cx).map(|b| ("/servers/create-from-pack", b));

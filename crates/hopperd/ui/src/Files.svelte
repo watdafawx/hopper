@@ -754,13 +754,13 @@
     </div>
     <!-- Narrow, these fold into the ⋯ menu below instead of the bar wrapping. -->
     <div class="wide">
-      {#if inConfig && prefs.view === 'list'}<button class="btn sm icon" class:on={prefs.group} title="Group by mod" onclick={() => flipPane('group')}><Layers size={14} /></button>{/if}
-      <button class="btn sm icon" class:on={prefs.tree} title="Folder tree" onclick={() => flipPane('tree')}><PanelLeft size={14} /></button>
-      <button class="btn sm icon" class:on={prefs.preview} title="Preview pane" onclick={() => flipPane('preview')}><PanelRight size={14} /></button>
-      <button class="btn sm icon" title="Refresh (F5)" onclick={refresh}><RefreshCw size={14} /></button>
-      <button class="btn sm icon" title={viewOnly ? LOOK : 'New file'} disabled={viewOnly} onclick={newFile}><FilePlus size={14} /></button>
-      <button class="btn sm icon" title={viewOnly ? LOOK : 'New folder'} disabled={viewOnly} onclick={mkdir}><FolderPlus size={14} /></button>
-      <button class="btn sm icon" title={viewOnly ? LOOK : 'Upload a folder'} disabled={viewOnly} onclick={() => folderPick.click()}><FolderUp size={14} /></button>
+      {#if inConfig && prefs.view === 'list'}<button class="btn sm icon" class:on={prefs.group} title="Group by mod" aria-label="Group by mod" onclick={() => flipPane('group')}><Layers size={14} /><span class="lb xl">Group</span></button>{/if}
+      <button class="btn sm icon" class:on={prefs.tree} title="Folder tree" aria-label="Folder tree" onclick={() => flipPane('tree')}><PanelLeft size={14} /><span class="lb xl">Tree</span></button>
+      <button class="btn sm icon" class:on={prefs.preview} title="Preview pane" aria-label="Preview pane" onclick={() => flipPane('preview')}><PanelRight size={14} /><span class="lb xl">Preview</span></button>
+      <button class="btn sm icon" title="Refresh (F5)" aria-label="Refresh" onclick={refresh}><RefreshCw size={14} /><span class="lb xl">Refresh</span></button>
+      <button class="btn sm icon" title={viewOnly ? LOOK : 'New file'} aria-label="New file" disabled={viewOnly} onclick={newFile}><FilePlus size={14} /><span class="lb xl">New file</span></button>
+      <button class="btn sm icon" title={viewOnly ? LOOK : 'New folder'} aria-label="New folder" disabled={viewOnly} onclick={mkdir}><FolderPlus size={14} /><span class="lb xl">New folder</span></button>
+      <button class="btn sm icon" title={viewOnly ? LOOK : 'Upload a folder'} aria-label="Upload a folder" disabled={viewOnly} onclick={() => folderPick.click()}><FolderUp size={14} /><span class="lb xl">Upload folder</span></button>
     </div>
     <div class="more">
       <button class="btn sm icon" title="More" aria-haspopup="menu" aria-expanded={toolMore} onclick={(e) => { e.stopPropagation(); toolMore = !toolMore; }}><Ellipsis size={14} /></button>
@@ -778,7 +778,7 @@
       {/if}
     </div>
     <button class="btn sm pri" title={viewOnly ? LOOK : 'Upload'} disabled={viewOnly} onclick={() => filePick.click()}><Upload size={14} /><span class="lb">Upload</span></button>
-    <button class="btn sm icon ghost" title={viewOnly ? LOOK : 'Trash'} disabled={viewOnly} onclick={openTrash}><Trash2 size={14} /></button>
+    <button class="btn sm icon ghost" title={viewOnly ? LOOK : 'Trash'} aria-label="Trash" disabled={viewOnly} onclick={openTrash}><Trash2 size={14} /><span class="lb xl">Trash</span></button>
     <input type="file" multiple hidden bind:this={filePick} onchange={(e) => picked(e, false)} />
     <input type="file" hidden webkitdirectory bind:this={folderPick} onchange={(e) => picked(e, true)} />
   </div>
@@ -1022,6 +1022,12 @@
   @container ftool (max-width: 900px) {
     .wide { display: none; }
     .more { display: block; }
+  }
+  /* Words beside the buttons' icons where the bar has the room; icons with a tooltip before that. */
+  .btn.icon .xl { display: none; margin-left: 5px; }
+  @container ftool (min-width: 1480px) {
+    .btn.icon:has(.xl) { width: auto; padding-inline: 8px; }
+    .btn.icon .xl { display: inline; }
   }
   @container ftool (max-width: 560px) {
     .ftool .lb { display: none; }

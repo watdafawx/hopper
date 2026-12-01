@@ -1,10 +1,11 @@
 <script>
   // The mod remove question and its Undo, for every Remove on this page (Mods, the crash card, the editor's mod panel).
   import ModsRemove from './ModsRemove.svelte';
+  import RemoveServer from './RemoveServer.svelte';
   import { session, outside, roleLabel } from './lib/me.svelte.js';
   import Avatar from './Avatar.svelte';
   import { onMount, onDestroy, untrack } from 'svelte';
-  import { Play, Square, RotateCw, Ellipsis, Archive, Skull, Gauge, Users, Info, PackagePlus, SquareTerminal, FolderOpen, Puzzle, Globe, Clock, Settings2, LogOut, Crown, UserPlus, UserMinus, ShieldOff, ChevronDown, Box, Blocks, Tag, Copy, Folder, ArrowRightLeft, SlidersHorizontal, Stethoscope, Database } from '@lucide/svelte';
+  import { Play, Square, RotateCw, Ellipsis, Archive, Skull, Gauge, Users, Info, PackagePlus, SquareTerminal, FolderOpen, Puzzle, Globe, Clock, Settings2, LogOut, Crown, UserPlus, UserMinus, ShieldOff, ChevronDown, Box, Blocks, Tag, Copy, Folder, ArrowRightLeft, Trash2, EyeOff, SlidersHorizontal, Stethoscope, Database } from '@lucide/svelte';
   import { live, history, follow, unfollow } from './lib/live.svelte.js';
   import { enter, leave, followOn, unfollowOn } from './lib/panels.svelte.js';
   import { api, post, here } from './lib/api.js';
@@ -130,6 +131,9 @@
   let peek = $state(null);
   /** The header's "…" menu, and a player's menu in the Players card. */
   let more = $state(false);
+  // Remove from panel / Delete server: its questions live in RemoveServer, the "…" menu asks for them.
+  let removal = $state(null);
+  let deletable = $state(false);
   // The sync chips; the header's room for them is what its text column has left after the name and state.
   let ttlW = $state(0);
   const syncChips = $derived(previewChips(new URLSearchParams(location.search).get('syncchip')));
@@ -184,6 +188,35 @@
     if (tab === 'logs') markSeen(id);
   });
   const onTab = (t) => (t === 'files' ? filesTab : tab === t);
+
+  // Narrow: the last tabs fold into "More (N)", as the desktop's do. The open tab, and Logs &
+  // crashes while it has a crash to show, never fold. Every tab is also drawn in a hidden row,
+  // to know how wide it is.
+  const TAB_GAP = 20;
+  const MORE_W = 96;
+  let navW = $state(0);
+  let measureW = $state(0);
+  let measure = $state(null);
+  let sizes = $state([]);
+  let moreTabs = $state(false);
+  $effect(() => {
+    measureW;
+    online;
+    if (measure) sizes = [...measure.children].map((c) => c.getBoundingClientRect().width);
+  });
+  const folded = $derived.by(() => {
+    const n = TABS.length;
+    const avail = navW - 36;
+    if (avail <= 0 || sizes.length !== n) return [];
+    const pin = TABS.map(([t]) => onTab(t) || (t === 'logs' && unseen(id)));
+    const fold = [];
+    const width = () => {
+      const kept = sizes.filter((_, i) => !fold.includes(i));
+      return kept.reduce((a, b) => a + b, 0) + TAB_GAP * Math.max(kept.length - 1, 0) + (fold.length ? MORE_W + TAB_GAP : 0);
+    };
+    for (let i = n - 1; i >= 0 && width() > avail; i--) if (!pin[i]) fold.push(i);
+    return fold.sort((a, b) => a - b);
+  });
 
   // The header backdrop bends toward the new tab, and quickens on Start/Stop/Restart and while a start or stop runs.
   let prevTab = -1;
@@ -344,7 +377,7 @@
       {/if}
       <HistoryButton {id} onOpen={() => nav('mods', 'history')} />
       <div class="morewrap">
-        <button class="btn icon ghost" title="More" aria-haspopup="menu" aria-expanded={more} onclick={(e) => { e.stopPropagation(); playerMenu = null; more = !more; }}><Ellipsis size={15} /></button>
+        <button class="btn icon ghost" title="More" aria-haspopup="menu" aria-expanded={more} onclick={(e) => { e.stopPropagation(); playerMenu = null; moreTabs = false; more = !more; }}><Ellipsis size={15} /></button>
         {#if more}
           <div class="popover menu drop" role="menu">
             <button class="menu-item" role="menuitem" onclick={backUpNow}><Archive size={13} />Back up now</button>
@@ -353,6 +386,10 @@
             {#if !panel && session.owner}<button class="menu-item" role="menuitem" onclick={() => ((more = false), (relaySetup = true))}><Globe size={13} />Relay through a VPS…</button>{/if}
             <div class="menu-sep"></div>
             <button class="menu-item bad" role="menuitem" disabled={!alive} onclick={kill}><Skull size={13} />Kill (no save)</button>
+            {#if session.owner}
+              <button class="menu-item bad" role="menuitem" disabled={alive} title={alive ? 'Stop the server first.' : 'Keeps its folder; add it again any time with New server › Folder.'} onclick={() => ((more = false), removal?.takeOff())}><EyeOff size={13} />Remove from panel…</button>
+              {#if deletable}<button class="menu-item bad" role="menuitem" disabled={alive} title={alive ? 'Stop the server first.' : 'Moves its folder to Recently deleted for 30 days, or deletes it for good.'} onclick={() => ((more = false), removal?.openDelete())}><Trash2 size={13} />Delete server…</button>{/if}
+            {/if}
           </div>
         {/if}
       </div>
@@ -365,10 +402,32 @@
   <StuckStrip server={s} hidden={tab === 'logs'} seeWhy={(rel) => nav('logs', rel)} />
   <ModsNotices server={s} openMods={(chip) => ((modsShared.want = chip), nav('mods'))} />
 
-  <nav class="tabs">
-    {#each TABS as [t, label, Icon] (t)}
-      <button class:tab-sel={onTab(t)} title={label} onclick={() => nav(t)}><Icon size={14} /><span class="lb">{label}</span>{#if t === 'logs' && tab !== 'logs' && unseen(id)}<i class="dot" title="A crash you haven't looked at"></i>{/if}{t === 'players' && online != null ? ` ${online}` : ''}</button>
-    {/each}
+  <nav class="tabs" bind:clientWidth={navW}>
+    <div class="trow">
+      {#each TABS as [t, label, Icon], i (t)}
+        {#if !folded.includes(i)}
+          <button class:tab-sel={onTab(t)} title={label} onclick={() => nav(t)}><Icon size={14} /><span class="lb">{label}</span>{#if t === 'logs' && tab !== 'logs' && unseen(id)}<i class="dot" title="A crash you haven't looked at"></i>{/if}{t === 'players' && online != null ? ` ${online}` : ''}</button>
+        {/if}
+      {/each}
+    </div>
+    {#if folded.length}
+      <div class="morewrap">
+        <button class="more-tabs" aria-haspopup="menu" aria-expanded={moreTabs} onclick={(e) => { e.stopPropagation(); more = false; playerMenu = null; moreTabs = !moreTabs; }}>More ({folded.length})<ChevronDown size={13} /></button>
+        {#if moreTabs}
+          <div class="popover menu drop" role="menu">
+            {#each folded as i (i)}
+              {@const [t, label, Icon] = TABS[i]}
+              <button class="menu-item" role="menuitem" onclick={() => ((moreTabs = false), nav(t))}><Icon size={13} />{label}{t === 'players' && online != null ? ` ${online}` : ''}</button>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {/if}
+    <div class="tmeasure" aria-hidden="true" bind:this={measure} bind:clientWidth={measureW}>
+      {#each TABS as [t, label, Icon] (t)}
+        <button tabindex="-1"><Icon size={14} /><span class="lb">{label}</span>{t === 'logs' && unseen(id) ? '    ' : ''}{t === 'players' && online != null ? ` ${online}` : ''}</button>
+      {/each}
+    </div>
   </nav>
 
 
@@ -454,7 +513,7 @@
   </div>
 {/if}
 
-<svelte:window onclick={() => { more = false; playerMenu = null; }} onkeydown={(e) => { if (e.key === 'Escape') { more = false; playerMenu = null; } }} />
+<svelte:window onclick={() => { more = false; moreTabs = false; playerMenu = null; }} onkeydown={(e) => { if (e.key === 'Escape') { more = false; moreTabs = false; playerMenu = null; } }} />
 
 
 {#if relaySetup && s}<VpsRelaySetup server={s} onClose={() => (relaySetup = false)} />{/if}
@@ -463,6 +522,7 @@
 {#if versionsOpen && s}<PackVersions server={s} check={versionsOpen} onPick={openUpdate} onClose={() => (versionsOpen = null)} />{/if}
 {#if loaderOpen && s}<LoaderVersions server={s} onClose={() => (loaderOpen = false)} />{/if}
 <ModsRemove />
+{#if s && session.owner}<RemoveServer bind:this={removal} server={s} bind:inRoot={deletable} />{/if}
 <style>
   .pad { padding: 18px; }
   /* One line at any width, as desktop's header: chips and facts ellipsize,
@@ -498,11 +558,11 @@
   .cpi { display: inline-flex; align-items: center; padding: 3px 4px; margin-left: -2px; border-radius: var(--radius-sm); color: var(--muted); }
   .cpi:hover { background: var(--raise); color: var(--text); }
   .vlink:hover { color: var(--t-acc); }
-  .tabs { display: flex; gap: 20px; padding: 0 18px; border-bottom: 1px solid var(--line); margin-bottom: 14px; overflow-x: auto; container: stabs / inline-size; }
-  /* Narrow, as desktop: the tabs keep their icons and the open one its name. */
-  @container stabs (max-width: 1080px) {
-    .tabs button:not(.tab-sel) .lb { display: none; }
-  }
+  .tabs { display: flex; align-items: center; gap: 20px; padding: 0 18px; border-bottom: 1px solid var(--line); margin-bottom: 14px; position: relative; }
+  .trow { display: flex; gap: 20px; flex: 1; min-width: 0; overflow-x: auto; }
+  .tmeasure { position: absolute; left: 0; top: 0; visibility: hidden; pointer-events: none; display: flex; gap: 20px; width: max-content; }
+  .more-tabs { display: inline-flex; align-items: center; gap: 4px; padding: 9px 0; color: var(--subtle); font-weight: 500; white-space: nowrap; }
+  .more-tabs:hover { color: var(--text); }
   .tabs button { display: inline-flex; align-items: center; gap: 6px; padding: 9px 0; color: var(--subtle); font-weight: 500; white-space: nowrap; }
   .tabs button:hover { color: var(--text); }
   .tabs button :global(svg) { color: var(--muted); }
