@@ -631,6 +631,8 @@ impl Render for InstanceSettings {
                 .into_any_element()
         };
 
+        // Instances only follow Settings > Minecraft while its master switch is on.
+        let mc_master = self.store.read(cx).settings().mc_options.enabled;
         let channel_items = CHANNELS
             .iter()
             .map(|(c, l)| (l.to_string(), *c == self.channel))
@@ -715,10 +717,15 @@ impl Render for InstanceSettings {
                 Field::new()
                     .label("Minecraft settings")
                     .items_start()
-                    .description("Your sound, mouse, view and keys from Settings > Minecraft, set before the game starts. Off leaves this instance's options as they are.")
+                    .description(if mc_master {
+                        "Your sound, mouse, view and keys from Settings > Minecraft, set before the game starts. Off leaves this instance's options as they are."
+                    } else {
+                        "Off for every instance until you turn on \"Use my Minecraft settings\" in Settings > Minecraft."
+                    })
                     .child(
                         Switch::new("use-my-options")
-                            .checked(self.use_my_options)
+                            .checked(self.use_my_options && mc_master)
+                            .disabled(!mc_master)
                             .label("Use my Minecraft settings")
                             .on_click(cx.listener(|this, on: &bool, _, cx| {
                                 this.use_my_options = *on;
