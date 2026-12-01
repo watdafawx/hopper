@@ -106,6 +106,7 @@ mod source_dialog;
 mod store;
 mod stuck;
 mod theme;
+mod toasts;
 mod memlog;
 mod wakes;
 mod procinfo;
@@ -222,6 +223,7 @@ fn main() {
                 .as_ref()
                 .map_or((String::new(), 0, 100), |s| (s.theme_name.clone(), s.theme, s.zoom));
             theme::apply(&name, mode, zoom, cx);
+            toasts::init(cx);
             // A test window (`HOPPER_TEST_WINDOW=1`) goes to a monitor the
             // player isn't working on; with one monitor it stays on the primary.
             let other = test_display(cx);

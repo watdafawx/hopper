@@ -3554,19 +3554,24 @@ impl AddonsView {
         // In a pack friends keep the same: keep the picked mods only on this
         // PC, or sync them again when every one is kept.
         let synced = self.store.read(cx).synced_with(&inst.root).is_some();
+        // How far the bar has given way to a narrow list: icons only at 1,
+        // the buttons folded into "More (N)" at 2 (`selection::bar_pinned`).
+        let lv = crate::selection::level("bulk-bar");
         let all_kept = files.iter().filter_map(|f| inst.addon_by_file(f)).all(|a| hopper::onlyhere::is_kept(inst, a));
         let keep_btn = (synced || all_kept).then(|| {
             let f = files.clone();
-            Button::new("bulk-only-here")
-                .small()
-                .ghost()
-                .icon(if all_kept { IconName::RefreshCw } else { IconName::Monitor })
-                .label(if all_kept { "Sync again" } else { "Only on this PC" })
-                .tooltip(if all_kept {
+            widgets::fit_label(
+                Button::new("bulk-only-here").small().ghost().icon(if all_kept { IconName::RefreshCw } else { IconName::Monitor }),
+                if all_kept { "Sync again" } else { "Only on this PC" },
+                lv == 1,
+            )
+            .when(lv != 1, |b| {
+                b.tooltip(if all_kept {
                     "Put them back the way friends have them"
                 } else {
                     "Friends' changes skip them here, and yours stay here"
                 })
+            })
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if all_kept {
                         this.ask_sync_again(f.clone(), w, cx)
@@ -3578,26 +3583,18 @@ impl AddonsView {
         });
         let (f1, f2, f3, f4, f5) = (files.clone(), files.clone(), files.clone(), files.clone(), files);
         let mut extra = vec![
-            Button::new("bulk-enable")
-                .small()
-                .ghost()
-                .icon(IconName::CircleCheck)
-                .label("Enable")
+            widgets::fit_label(Button::new("bulk-enable").small().ghost().icon(IconName::CircleCheck), "Enable", lv == 1)
                 .on_click(cx.listener(move |this, _, w, cx| this.toggle(f1.clone(), true, w, cx)))
                 .into_any_element(),
-            Button::new("bulk-disable")
-                .small()
-                .ghost()
-                .icon(IconName::CircleOff)
-                .label("Disable")
+            widgets::fit_label(Button::new("bulk-disable").small().ghost().icon(IconName::CircleOff), "Disable", lv == 1)
                 .on_click(cx.listener(move |this, _, w, cx| this.toggle(f2.clone(), false, w, cx)))
                 .into_any_element(),
-            Button::new("bulk-lock")
-                .small()
-                .ghost()
-                .icon(if all_locked { IconName::LockOpen } else { IconName::Lock })
-                .label(if all_locked { "Unlock" } else { "Lock" })
-                .tooltip(if all_locked { "Allow updates again" } else { "Keep this version: updates are ignored" })
+            widgets::fit_label(
+                Button::new("bulk-lock").small().ghost().icon(if all_locked { IconName::LockOpen } else { IconName::Lock }),
+                if all_locked { "Unlock" } else { "Lock" },
+                lv == 1,
+            )
+            .when(lv != 1, |b| b.tooltip(if all_locked { "Allow updates again" } else { "Keep this version: updates are ignored" }))
                 .on_click(cx.listener(move |this, _, w, cx| this.set_locks(f4.clone(), !all_locked, w, cx)))
                 .into_any_element(),
         ];
@@ -3644,27 +3641,25 @@ impl AddonsView {
                     });
                 }))
                 .trigger(
-                    Button::new("bulk-elsewhere")
-                        .small()
-                        .ghost()
-                        .icon(IconName::Download)
-                        .label("Install in another instance")
-                        .dropdown_caret(true)
-                        .tooltip("Put the picked mods in another instance"),
+                    widgets::fit_label(
+                        // The kit's caret is cut off a button with no label.
+                        Button::new("bulk-elsewhere").small().ghost().icon(IconName::Download).dropdown_caret(lv != 1),
+                        "Install in another instance",
+                        lv == 1,
+                    )
+                    .when(lv != 1, |b| b.tooltip("Put the picked mods in another instance")),
                 );
             if let Some(menu) = self.bar_menu.clone() {
                 pop = pop.child(menu);
             }
             extra.push(pop.into_any_element());
         }
+        // The filled button stays in the bar when the others fold away.
+        let mut pinned: Vec<AnyElement> = Vec::new();
         if !ups.is_empty() {
             let n = ups.len();
-            extra.push(
-                Button::new("bulk-update")
-                    .small()
-                    .primary()
-                    .icon(IconName::Download)
-                    .label(format!("Update {n}"))
+            pinned.push(
+                widgets::fit_label(Button::new("bulk-update").small().primary().icon(IconName::Download), &format!("Update {n}"), lv >= 2)
                     .on_click(cx.listener(move |this, _, window, cx| this.review_updates(ups.clone(), window, cx)))
                     .into_any_element(),
             );
@@ -3675,10 +3670,11 @@ impl AddonsView {
             Box::new(move |_, w, cx| view.update(cx, |this, cx| this.ask_remove(f3.clone(), w, cx)))
         };
         // Floats over the table, bottom centre, so the list doesn't jump.
-        let bar = crate::selection::bar(
+        let bar = crate::selection::bar_pinned(
             "bulk-bar",
             self.selected.len(),
             extra,
+            pinned,
             Some(("Remove".into(), remove)),
             move |_, _, cx| {
                 view.update(cx, |this, cx| {

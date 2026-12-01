@@ -1897,6 +1897,7 @@ impl Render for AppView {
             .children(friends_pop)
             .children(widgets::link_menu_overlay(window, cx))
             .children(self.palette.as_ref().map(|p| p.view()))
+            .child(crate::toasts::layer(window, cx))
             // A playing video's window hides under the palette and dialogs.
             .child({
                 let covered = self.palette.is_some();

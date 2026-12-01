@@ -19,9 +19,84 @@
 use crate::widgets;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::*;
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
+/// How a bar gives way when its list is narrower than it is (a narrow
+/// window, a side panel beside it): 0 the labelled buttons, 1 icons only
+/// (the label in the tooltip), 2 the list's own buttons folded into one
+/// "More (N)" menu. Nothing wraps, overlaps or runs off the edges.
+const LAST_LEVEL: usize = 2;
+
+/// What one bar has been measured at, to pick its level from the room it has
+/// (the same idea as `widgets::Fit`, for a bar that hugs its content).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BarFit {
+    /// The level drawn last.
+    level: usize,
+    /// The width the bar took at each level, once seen wider than its room.
+    need: [Option<f32>; LAST_LEVEL + 1],
+    /// The room the bar had at the last measuring.
+    room: Option<f32>,
+}
+
+impl BarFit {
+    /// The level to draw now: down while the level below was seen to fit the
+    /// room, up while this one was seen not to. Only goes where measuring
+    /// would also go, so the two never flicker.
+    pub fn predict(&mut self) -> usize {
+        if let Some(room) = self.room {
+            let mut l = self.level;
+            while l > 0 && self.need[l - 1].is_some_and(|n| n <= room + 0.5) {
+                l -= 1;
+            }
+            while l < LAST_LEVEL && self.need[l].is_some_and(|n| n > room + 0.5) {
+                l += 1;
+            }
+            self.level = l;
+        }
+        self.level
+    }
+
+    /// Takes in the bar's width `w` against `room` at the level drawn; true
+    /// when the level changed (the bar needs another frame).
+    pub fn decide(&mut self, w: f32, room: f32) -> bool {
+        self.room = Some(room);
+        let l = self.level;
+        if w > room + 0.5 {
+            self.need[l] = Some(w);
+            if l < LAST_LEVEL {
+                self.level = l + 1;
+                return true;
+            }
+            return false;
+        }
+        // It fits: a width kept from before that no longer fits is stale.
+        if self.need[l].is_some_and(|n| n > room + 0.5) {
+            self.need[l] = None;
+        }
+        // Try the roomier level when it was never seen not to fit.
+        if l > 0 && self.need[l - 1].is_none_or(|n| n <= room + 0.5) {
+            self.level = l - 1;
+            return true;
+        }
+        false
+    }
+}
+
+thread_local! {
+    static FITS: RefCell<HashMap<&'static str, BarFit>> = RefCell::new(HashMap::new());
+}
+
+/// The level bar `id` is drawn at this frame (0 until it has been measured).
+/// A list builds its own buttons with labels while this is 0 and without at 1
+/// (`widgets::fit_label`).
+pub fn level(id: &'static str) -> usize {
+    FITS.with(|f| f.borrow_mut().entry(id).or_default().predict())
+}
 
 /// The picked rows of one list, by key.
 #[derive(Default, Clone, Debug)]
@@ -228,7 +303,39 @@ pub fn bar(
     on_clear: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
+    bar_pinned(id, n, extra, Vec::new(), delete, on_clear, cx)
+}
+
+/// [`bar`] with `pinned` actions (the list's one filled button) that stay in
+/// the bar when `extra` folds into a "More (N)" menu.
+pub fn bar_pinned(
+    id: &'static str,
+    n: usize,
+    extra: Vec<AnyElement>,
+    pinned: Vec<AnyElement>,
+    delete: Option<(SharedString, Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>)>,
+    on_clear: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let lv = level(id);
     let theme = cx.theme();
+    // Folded: the buttons go in one menu that opens above the bar.
+    let (inline, folded): (Vec<AnyElement>, Option<AnyElement>) = if lv >= LAST_LEVEL && !extra.is_empty() {
+        let more = Popover::new(SharedString::from(format!("{id}-more")))
+            .anchor(Anchor::BottomRight)
+            .offset(px(8.))
+            .trigger(
+                Button::new(SharedString::from(format!("{id}-more-btn")))
+                    .small()
+                    .ghost()
+                    .label(format!("More ({})", extra.len()))
+                    .dropdown_caret(true),
+            )
+            .child(v_flex().gap_1().p_1().items_start().children(extra));
+        (Vec::new(), Some(more.into_any_element()))
+    } else {
+        (extra, None)
+    };
     let mut row = h_flex()
         .id(id)
         .px_2()
@@ -242,19 +349,19 @@ pub fn bar(
         .border_color(theme.border)
         .shadow_xl()
         .occlude()
-        .child(div().text_sm().font_semibold().px_2().child(format!("{n} selected")))
+        .child(div().text_sm().font_semibold().px_2().whitespace_nowrap().child(format!("{n} selected")))
         .child(div().w_px().h_5().bg(theme.border))
-        .children(extra);
+        .children(inline)
+        .children(folded)
+        .children(pinned);
     if let Some((label, f)) = delete {
-        row = row.child(
-            Button::new(SharedString::from(format!("{id}-delete")))
-                .small()
-                .ghost()
-                .danger()
-                .icon(IconName::Trash)
-                .label(label)
-                .on_click(move |e, w, cx| f(e, w, cx)),
-        );
+        let b = Button::new(SharedString::from(format!("{id}-delete")))
+            .small()
+            .ghost()
+            .danger()
+            .icon(IconName::Trash)
+            .on_click(move |e, w, cx| f(e, w, cx));
+        row = row.child(widgets::fit_label(b, &label, lv >= 1));
     }
     row.child(div().w_px().h_5().bg(theme.border))
         .child(
@@ -269,21 +376,39 @@ pub fn bar(
 }
 
 /// `bar` floated over the bottom of its list (the list needs `.relative()`).
+/// The bar keeps its natural width and is measured against the list's:
+/// `bar` reads the level this settles on. Toasts stay above it.
 pub fn floating(id: &'static str, bar: AnyElement) -> AnyElement {
     h_flex()
         .absolute()
         .bottom_4()
         .left_0()
         .right_0()
+        .px_4()
         .justify_center()
-        .child(widgets::enter(SharedString::from(format!("{id}-in")), div().child(bar)))
+        .child(widgets::enter(SharedString::from(format!("{id}-in")), div().flex_none().child(bar)))
+        .child(canvas(|_, _, _| {}, |_, _, _, _| {}).absolute().inset_0())
+        .on_children_prepainted(move |b, window, cx| {
+            let (Some(inner), Some(outer)) = (b.first(), b.get(1)) else { return };
+            let pad = f32::from(window.rem_size()) * 2.;
+            let room = f32::from(outer.size.width) - pad;
+            let changed = FITS.with(|f| f.borrow_mut().entry(id).or_default().decide(f32::from(inner.size.width), room));
+            if changed {
+                // Another frame at the new level (not only this view: it may
+                // sit in a cached part).
+                cx.defer(|cx| cx.refresh_windows());
+            }
+            let left = outer.left() + (outer.size.width - inner.size.width) / 2.;
+            let at = Bounds::new(point(left, outer.top()), size(inner.size.width, outer.size.height));
+            crate::toasts::dock(id, at, window, cx);
+        })
         .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     // Not `super::*`: GPUI's own `test` macro would shadow `#[test]`.
-    use super::Selection;
+    use super::{BarFit, Selection};
     use gpui_kit::Modifiers;
 
     fn order() -> Vec<String> {
@@ -341,6 +466,36 @@ mod tests {
         s.step(-1, true, &o);
         s.step(-1, true, &o);
         assert_eq!(picked(&s), ["b", "c"]);
+    }
+
+    #[test]
+    fn bar_gives_way_one_level_at_a_time_and_comes_back() {
+        let mut f = BarFit::default();
+        // Wide bar, narrow room: labels -> icons -> folded.
+        assert!(f.decide(900., 500.));
+        assert_eq!(f.predict(), 1);
+        assert!(f.decide(640., 500.));
+        assert_eq!(f.predict(), 2);
+        // The last level can't give way further, even when still wide.
+        assert!(!f.decide(520., 500.));
+        assert_eq!(f.predict(), 2);
+        // More room: the level above is known not to fit 600, stay folded.
+        assert!(!f.decide(330., 600.));
+        assert_eq!(f.predict(), 2);
+        // Room for the icons (640): back up one level, then it fits.
+        assert!(f.decide(330., 700.));
+        assert_eq!(f.predict(), 1);
+        assert!(!f.decide(640., 700.));
+        // Room for the labels (900).
+        assert!(f.decide(640., 950.));
+        assert_eq!(f.predict(), 0);
+    }
+
+    #[test]
+    fn bar_that_fits_stays_at_the_top_level() {
+        let mut f = BarFit::default();
+        assert!(!f.decide(400., 800.));
+        assert_eq!(f.predict(), 0);
     }
 
     #[test]

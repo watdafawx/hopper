@@ -417,6 +417,9 @@ pub fn apply(name: &str, mode: u8, zoom: u16, cx: &mut App) {
     // Toasts open bottom right, off the hero's Play / Stop button (the
     // kit's default is top right, right over it).
     Theme::update(cx, |t| t.notification.placement = Anchor::BottomRight);
+    // Hopper draws the toast cards itself (`toasts`): the kit's pile of
+    // overlapping cards shows none, so only a card fading out is left to it.
+    Theme::update(cx, |t| t.notification.max_items = 0);
     if let Some(c) = config {
         Theme::update(cx, |t| t.apply_config(&Rc::new(c)));
     }
