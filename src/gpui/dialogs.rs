@@ -314,6 +314,8 @@ impl Render for CreateForm {
         let hopper_mc = self.pick.as_ref().map(|p| p.mc.clone());
         let mc_field = Field::new().label("Minecraft").child(
             v_flex()
+                .w_full()
+                .min_w_0()
                 .gap_1p5()
                 .child(h_flex().child(widgets::field_picker(
                     "new-mc",
@@ -333,7 +335,7 @@ impl Render for CreateForm {
                     pick_version,
                 )))
                 .when(few, |c| {
-                    c.child(div().text_sm().text_color(warning).child(format!(
+                    c.child(div().w_full().min_w_0().text_sm().text_color(warning).child(format!(
                         "If you pick Minecraft {}, fewer mods work with it so far.",
                         self.game_version
                     )))
@@ -341,6 +343,8 @@ impl Render for CreateForm {
         );
         let kind_field = Field::new().label(if self.server { "Type" } else { "Mod system" }).child(
             v_flex()
+                .w_full()
+                .min_w_0()
                 .gap_1p5()
                 .child(h_flex().child(
                     widgets::Segmented::new("new-kind")
@@ -355,7 +359,7 @@ impl Render for CreateForm {
                         })),
                 ))
                 .when(!self.server, |c| {
-                    c.child(div().text_sm().text_color(muted).child(
+                    c.child(div().w_full().min_w_0().text_sm().text_color(muted).child(
                         "None means plain Minecraft, with no mods. Most mods are made for one mod system, so pick the one your mods use.",
                     ))
                 }),
@@ -454,7 +458,7 @@ impl CreateForm {
         let theme = cx.theme();
         let (border, bg, skeleton, muted, radius) =
             (theme.border, theme.background, theme.skeleton, theme.muted_foreground, theme.radius_lg);
-        let card = v_flex().w_full().gap_1().px_4().py_3().rounded(radius).border_1().border_color(border).bg(bg);
+        let card = v_flex().w_full().min_w_0().overflow_hidden().gap_1().px_4().py_3().rounded(radius).border_1().border_color(border).bg(bg);
         let card = match &self.pick {
             Some(p) => {
                 let why = if self.server {
@@ -463,7 +467,7 @@ impl CreateForm {
                     p.why()
                 };
                 card.child(div().text_base().font_semibold().child(p.line()))
-                    .child(div().text_sm().text_color(muted).child(why))
+                    .child(div().w_full().min_w_0().text_sm().text_color(muted).child(why))
                     .child(h_flex().child(text_link("new-change", "Change", cx).on_click(cx.listener(|this, _, _, cx| {
                         this.changing = true;
                         cx.notify();
@@ -474,7 +478,7 @@ impl CreateForm {
                 .child(div().h(rems(0.75)).w(relative(0.7)).rounded_full().bg(skeleton))
                 .child(div().h(rems(0.75)).w(relative(0.45)).rounded_full().bg(skeleton)),
         };
-        Field::new().label(label).child(card)
+        Field::new().label(label).child(div().w_full().min_w_0().child(card))
     }
 }
 
