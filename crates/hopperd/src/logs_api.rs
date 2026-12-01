@@ -181,6 +181,17 @@ async fn crashes(State(app): State<Arc<App>>, headers: HeaderMap, method: Method
                 o.extend(add.clone());
             }
         }
+        // The row's title and how sure, read from the verdict the same way
+        // desktop's list does (crashgroup::row_verdict).
+        for v in list.iter_mut() {
+            let row = v["verdict"].as_str().map(hopper_core::crashgroup::row_verdict);
+            if let (Some(o), Some(r)) = (v.as_object_mut(), row) {
+                o.insert(
+                    "row".into(),
+                    json!({ "title": r.title, "certainty": r.certainty, "word": r.certainty.map(|c| c.word()), "dots": r.certainty.map(|c| c.dots()) }),
+                );
+            }
+        }
         (list, pending)
     })
     .await

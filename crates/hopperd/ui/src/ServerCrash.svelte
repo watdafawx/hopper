@@ -9,7 +9,7 @@
   // lingered}) it shows that one instead, read-only: no fixes from an old
   // report.
   import { issueUrl } from './lib/report.js';
-  import { AlertTriangle, FileText, Share2, RefreshCw, Undo2, PowerOff, Trash2, Check, ChevronDown, ChevronRight, Info, Download } from '@lucide/svelte';
+  import { AlertTriangle, FileText, Share2, RefreshCw, Undo2, PowerOff, Trash2, Check, ChevronDown, ChevronRight, Info, Download, Bug } from '@lucide/svelte';
   import { api, post } from './lib/api.js';
   import { followJob } from './lib/jobs.js';
   import { removeMods, setOn } from './lib/modops.js';
@@ -34,6 +34,8 @@
   // The mods the crash names: the first two, the rest a click away.
   const FOLD = 2;
   let more = $state(false);
+  // The head's Share menu.
+  let shareOpen = $state(false);
   const fold = (list) => (more ? list : list.slice(0, FOLD));
 
   const sid = $derived(server.id);
@@ -461,13 +463,26 @@
   {/each}
 {/snippet}
 
+<svelte:window onclick={() => (shareOpen = false)} />
 {#if pushing}<PushPlayers {server} items={pushItems(pushing)} onClose={() => (pushing = null)} />{/if}
 
 {#if crash && (settled || given)}
-  <div class="crash">
+  <div class="crash" class:plain={!!given}>
     <div class="row head">
-      <AlertTriangle size={15} /><b>{crash.stuck ? 'The server got stuck starting' : 'The server crashed'}</b><span class="muted when" title={fullDate(crash.when)}>{exactLabel(crash.when)}</span>{#if times}<span class="chip crashed" title={fullDate(times.first)}>{times.n} times since {exactLabel(times.first).replace('Today · ', '')}</span>{/if}
+      <span class="what-chip"><AlertTriangle size={13} />{crash.stuck ? 'The server got stuck starting' : 'The server crashed'}</span><span class="muted when" title={fullDate(crash.when)}>{exactLabel(crash.when)}</span>{#if times}<span class="chip crashed" title={fullDate(times.first)}>{times.n} times since {exactLabel(times.first).replace('Today · ', '')}</span>{/if}
       <span class="grow"></span>
+      {#if report || crash.source}
+        <!-- Share and "Report a wrong cause" under one menu, out of the fixes' way (desktop's crash_list::share_menu). -->
+        <div class="sharew">
+          <button class="btn sm" aria-haspopup="menu" aria-expanded={shareOpen} title="Share this report on mclo.gs, or report a crash Hopper read wrong" onclick={(e) => { e.stopPropagation(); shareOpen = !shareOpen; }}><Share2 size={13} />Share<ChevronDown size={12} /></button>
+          {#if shareOpen}
+            <div class="popover menu smenu" role="menu" tabindex="-1" onclick={() => (shareOpen = false)} onkeydown={(e) => e.key === 'Escape' && (shareOpen = false)}>
+              {#if canShareLog(server)}<button class="menu-item" role="menuitem" onclick={() => onShare(report || crash.source)}><Share2 size={13} />Share on mclo.gs</button>{/if}
+              <a class="menu-item" role="menuitem" href={issueUrl(`Crash: ${crash.headline || 'the server crashed'}`)} target="_blank" rel="noopener"><Bug size={13} />Report a wrong cause to Hopper</a>
+            </div>
+          {/if}
+        </div>
+      {/if}
       {#if report}<button class="btn sm" title="Opens the crash report file" onclick={() => openFile(report)}><FileText size={13} />Open report</button>{/if}
       {#if !given}<button class="btn sm ghost icon" title="Look again" disabled={checking} onclick={load}><RefreshCw size={13} /></button>{/if}
     </div>
@@ -563,19 +578,17 @@
 
     {#if lingered}<div class="tiny muted">{lingered}</div>{/if}
     {#if given?.follow_note}<div class="tiny muted follow"><Info size={12} />{given.follow_note}</div>{/if}
-    {#if report || crash.source}
-      <div class="row acts share">
-        {#if canShareLog(server)}<button class="btn sm" onclick={() => onShare(report || crash.source)}><Share2 size={13} />Share on mclo.gs</button>{/if}
-        <a class="report" href={issueUrl(`Crash: ${crash.headline || 'the server crashed'}`)} target="_blank" rel="noopener" title="Report it on GitHub if Hopper caused this crash or got its cause wrong">Report</a>
-      </div>
-    {/if}
   </div>
 {/if}
 
 <style>
   .crash { container-type: inline-size; display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; margin-bottom: 10px; border: 1px solid #ef444499; border-radius: var(--radius-lg); background: #ef44440f; }
-  .head { gap: 8px; color: var(--red-text); }
-  .head b { font-weight: 600; font-size: 14px; }
+  /* In Logs & crashes the card is a plain panel: the words, not a red frame, say what happened. */
+  .crash.plain { border-color: var(--line); background: var(--base); padding: 16px 18px; margin-bottom: 0; gap: 10px; }
+  .head { gap: 8px; flex-wrap: wrap; }
+  .what-chip { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: var(--radius-sm); background: var(--red-dim); color: var(--ink-red); font-size: 13px; font-weight: 600; white-space: nowrap; }
+  .sharew { position: relative; }
+  .smenu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 40; min-width: 250px; }
   .follow { display: flex; gap: 6px; align-items: flex-start; }
   .follow :global(svg) { flex: none; margin-top: 2px; }
   .when { font-size: 12.5px; }
@@ -587,9 +600,6 @@
   .headline { font-size: 13px; font-weight: 500; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .fix { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: var(--radius); border: 1px solid #f9731659; background: #f9731612; }
   .acts { gap: 6px; flex-wrap: wrap; align-items: center; }
-  .share { padding-top: 2px; }
-  .report { font-size: 12.5px; color: var(--t-acc); align-self: center; }
-  .report:hover { text-decoration: underline; }
   .what { font-size: 13px; font-weight: 600; padding-top: 4px; }
   .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
   .steps li { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; }

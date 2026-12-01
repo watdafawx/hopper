@@ -41,6 +41,9 @@ struct LogFile {
     lines: Vec<String>,
     /// Indices into `lines` of errors, warnings and stack frames.
     problems: Vec<usize>,
+    /// The longest line's length in characters (for scrolling sideways
+    /// with line wrap off).
+    widest: usize,
     /// Bytes of the file read so far (always ends after a full line while
     /// following, so a half-written line is read again whole).
     read_to: u64,
@@ -57,6 +60,7 @@ impl LogFile {
             if is_problem(l) {
                 self.problems.push(self.lines.len());
             }
+            self.widest = self.widest.max(l.chars().count());
             self.lines.push(l.to_string());
         }
         if self.lines.len() > KEEP_LINES {
@@ -70,6 +74,7 @@ impl LogFile {
     fn clear(&mut self) {
         self.lines.clear();
         self.problems.clear();
+        self.widest = 0;
     }
 }
 
@@ -147,7 +152,10 @@ pub struct LogsView {
     help: Entity<CrashHelp>,
     /// The file shown and its lines.
     log: Option<LogFile>,
-    errors_only: bool,
+    /// The level filter above the log.
+    show: hopper::logs::Show,
+    /// Following paused: new lines don't move the view.
+    paused: bool,
     /// The crash reports, the older logs and sharing (shared with a
     /// server's tab).
     crashes: CrashList,
@@ -235,7 +243,8 @@ impl LogsView {
             root: None,
             help,
             log: None,
-            errors_only: false,
+            show: Default::default(),
+            paused: false,
             crashes: CrashList::new(false, cx),
             cards: HashMap::new(),
             newest_told: None,
@@ -295,6 +304,7 @@ impl LogsView {
             path: path.clone(),
             lines: Vec::new(),
             problems: Vec::new(),
+            widest: 0,
             read_to: 0,
             loading: true,
             error: None,
@@ -361,7 +371,7 @@ impl LogsView {
                             log.error = None;
                         }
                     }
-                    if at_end {
+                    if at_end && !this.paused {
                         this.scroll_to_end();
                     }
                     cx.notify();
@@ -397,22 +407,56 @@ impl LogsView {
         l.lines.get(i).map(String::as_str)
     }
 
-    /// Which lines show: errors only and the search, both optional.
+    /// Which lines show: the level filter and the search, both optional.
+    /// A crash report under its card shows whole.
     fn filter(&self, cx: &App) -> Option<Vec<usize>> {
         let log = self.log.as_ref()?;
-        let q = self.query.read(cx).value().trim().to_lowercase();
-        if q.is_empty() && !self.errors_only {
+        if self.pane == Pane::Crashes {
             return None;
         }
-        let base: Box<dyn Iterator<Item = usize>> = if self.errors_only {
-            Box::new(log.problems.iter().copied())
-        } else {
-            Box::new(0..log.lines.len())
-        };
-        Some(
-            base.filter(|i| q.is_empty() || log.lines[*i].to_lowercase().contains(&q))
-                .collect(),
-        )
+        let q = self.query.read(cx).value().trim().to_lowercase();
+        let base = hopper::logs::shown(&log.lines, &log.problems, self.show);
+        if q.is_empty() {
+            return base;
+        }
+        let keep = |i: &usize| log.lines[*i].to_lowercase().contains(&q);
+        Some(match base {
+            Some(b) => b.into_iter().filter(keep).collect(),
+            None => (0..log.lines.len()).filter(keep).collect(),
+        })
+    }
+
+    /// The first row shown that is an error, if any.
+    fn first_error_row(&self) -> Option<usize> {
+        (0..self.line_count()).find(|&r| self.line(r).is_some_and(|l| level(l) == Level::Error))
+    }
+
+    /// A log toolbar's or the report's button.
+    fn log_act(&mut self, a: crash_list::LogAct, cx: &mut Context<Self>) {
+        use crash_list::LogAct;
+        match a {
+            LogAct::Show(s) => {
+                self.show = s;
+                self.visible = self.filter(cx);
+                self.scroll_to_end();
+            }
+            LogAct::JumpError => {
+                self.visible = self.filter(cx);
+                if let Some(r) = self.first_error_row() {
+                    self.paused = true;
+                    self.lines.scroll_to_row(r);
+                }
+            }
+            LogAct::Follow(f) => {
+                self.paused = !f;
+                if f {
+                    self.scroll_to_end();
+                }
+            }
+            LogAct::Wrap(w) => self.lines.wrap = w,
+            LogAct::Copy => crate::line_select::copy_shown(self, cx),
+        }
+        cx.notify();
     }
 
     /// Shows pane `pane`, opening its log.
@@ -432,6 +476,15 @@ impl LogsView {
                 let path = root.join(rel);
                 if self.log.as_ref().map(|l| &l.path) != Some(&path) {
                     self.open_log(path, true, cx);
+                }
+            }
+            // The crash reports show the picked report's text under its card.
+            None if pane == Pane::Crashes => {
+                if let Some(rel) = self.crashes.picked.clone() {
+                    let path = root.join(rel);
+                    if self.log.as_ref().map(|l| &l.path) != Some(&path) {
+                        self.open_log(path, false, cx);
+                    }
                 }
             }
             None => {
@@ -463,10 +516,13 @@ impl LogsView {
         self.details_open = false;
         self.update_asked = false;
         cx.notify();
+        let Some(root) = self.root.clone() else { return };
+        if self.pane == Pane::Crashes && self.log.as_ref().map(|l| &l.path) != Some(&root.join(&rel)) {
+            self.open_log(root.join(&rel), false, cx);
+        }
         if self.cards.contains_key(&rel) {
             return;
         }
-        let Some(root) = self.root.clone() else { return };
         self.cards.insert(rel.clone(), None);
         cx.spawn(async move |this, cx| {
             let (r, p) = (root.clone(), root.join(&rel));
@@ -516,7 +572,7 @@ impl Render for LogsView {
             this.select(p, cx);
         });
         let body = match self.pane {
-            Pane::Crashes => self.crashes_pane(&root, cx),
+            Pane::Crashes => self.crashes_pane(&root, window, cx),
             Pane::Older => crash_list::older_pane(self, "The game keeps its last start in latest.log. Older ones show up here.", cx),
             _ => self.log_body(&root, window, cx),
         };
@@ -527,7 +583,7 @@ impl Render for LogsView {
 impl LogsView {
     /// The crash reports: the instance's notices on top, then the list with
     /// the picked report's card beside it.
-    fn crashes_pane(&mut self, root: &Path, cx: &mut Context<Self>) -> AnyElement {
+    fn crashes_pane(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // What Hopper read from the last crash, when it was one of Hopper's
         // games ("Roll back X" for a mod an older version of it fixes).
         let detected = self.store.update(cx, |s, _| {
@@ -551,7 +607,6 @@ impl LogsView {
             notices.push(crate::join_help::card(&self.store.clone(), root, &p, cx));
         }
         notices.extend(self.warnings_card(root, cx));
-        let theme = cx.theme().clone();
         let card = match self.crashes.picked.clone() {
             None => div().into_any_element(),
             Some(rel) => {
@@ -563,15 +618,16 @@ impl LogsView {
                     (None, Some(Some(None))) => {
                         let when = self.crashes.report(&rel).map_or(0, |r| r.modified);
                         let times = self.crashes.times(&rel);
-                        callout(theme.danger, cx)
-                            .child(crash_list::card_head("The game crashed", when, times, vec![crash_list::open_button(path)], cx))
-                            .child(widgets::caption("Hopper couldn't tell what went wrong. The report has the details.", cx))
-                            .child(div().pt_1().child(crash_list::crash_share_row(self, &rel, "", cx)))
+                        let share = crash_list::share_menu(self, &rel, Some(""), false, cx);
+                        crash_list::frame(cx)
+                            .child(crash_list::card_head("The game crashed", when, times, vec![share, crash_list::open_button(path)], cx))
+                            .child(div().text_xl().font_semibold().child("Hopper couldn't tell what went wrong"))
+                            .child(widgets::caption("The report below has the details. Share it if you want help with it.", cx).whitespace_normal())
                             .into_any_element()
                     }
                     _ => {
                         let when = self.crashes.report(&rel).map_or(0, |r| r.modified);
-                        callout(theme.danger, cx)
+                        crash_list::frame(cx)
                             .child(crash_list::card_head("The game crashed", when, None, vec![crash_list::open_button(path)], cx))
                             .child(h_flex().gap_2().child(Spinner::new().small()).child(widgets::caption("Reading the report", cx)))
                             .into_any_element()
@@ -581,7 +637,8 @@ impl LogsView {
         };
         // The Crash Assistant line sits under the card, small and grey.
         let card = v_flex().w_full().gap_3().child(card).child(self.help.clone()).into_any_element();
-        let split = crash_list::split(self, card, "This instance hasn't crashed. If it does, the report and what Hopper makes of it show up here.", cx);
+        let report = self.report_view(root, window, cx);
+        let split = crash_list::split(self, card, report, "This instance hasn't crashed. If it does, the report and what Hopper makes of it show up here.", cx);
         v_flex()
             .flex_1()
             .min_h_0()
@@ -795,18 +852,13 @@ impl LogsView {
         } else {
             "The game crashed"
         };
-        let share = rel.filter(|_| source.is_file()).map(|r| crash_list::crash_share_row(self, &r, &c.headline, cx));
+        // Share sits with Open report in the head, out of the actions' way.
+        if let Some(r) = rel.as_deref().filter(|_| source.is_file()) {
+            buttons.insert(0, crash_list::share_menu(self, r, Some(&c.headline), false, cx));
+        }
         let follow = crash_list::follow_up_note(c, cx);
         let details_open = self.details_open;
-        let details_button = Button::new("crash-details")
-            .small()
-            .ghost()
-            .icon(if details_open { IconName::ChevronDown } else { IconName::ChevronRight })
-            .label(if details_open { "Hide details" } else { "Show details" })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.details_open = !this.details_open;
-                cx.notify();
-            }));
+        let details_button = crash_list::details_row(details_open, |this: &mut Self, _| this.details_open = !this.details_open, cx);
         // Without a lead (a crash that names no mod) the card keeps its
         // plain layout; with one, the engine's own list and story are details.
         let raw_headline = (!c.headline.is_empty()).then(|| div().text_sm().font_medium().line_clamp(2).child(c.headline.clone()));
@@ -830,7 +882,7 @@ impl LogsView {
             .children(story_body)
             .when_some(note.clone().filter(|_| has_lead), |d, n| d.child(div().text_sm().child(n)));
         let (inline_body, folded_body) = if has_lead { (None, Some(detail_body)) } else { (Some(detail_body), None) };
-        callout(theme.danger, cx)
+        crash_list::frame(cx)
             .child(crash_list::card_head(title, c.when, times, buttons, cx))
             .children(lead)
             .children(story_fix)
@@ -841,9 +893,8 @@ impl LogsView {
             .when(listed && !first, |d| d.children(self.crash_actions(root, c, cx)))
             .when(listed && !first, |d| d.children(self.config_switches(root, c, None, cx)))
             .children(follow)
-            .when(has_lead, |d| d.child(h_flex().gap_3().flex_wrap().items_center().pt_1().child(details_button)))
+            .when(has_lead, |d| d.child(details_button))
             .children(folded_body.filter(|_| details_open))
-            .when_some(share, |d, s| d.child(div().pt_1().child(s)))
             .into_any_element()
     }
     /// Mods whose mixins failed in the current or last game: no crash (yet),
@@ -994,6 +1045,18 @@ impl LogsView {
         });
     }
 
+    /// The picked crash report's own text, under its card.
+    fn report_view(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let rel = self.crashes.picked.clone()?;
+        let log = self.log.as_ref().filter(|l| l.path == root.join(&rel))?;
+        if log.lines.is_empty() {
+            return None;
+        }
+        let has_error = self.first_error_row().is_some();
+        let lines = crate::line_select::view(self, "report-lines", None, window, cx);
+        Some(crash_list::report_pane(lines, has_error, |this: &mut Self, a, cx| this.log_act(a, cx), cx))
+    }
+
     /// A log tab: one toolbar, then the log filling the rest.
     fn log_body(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(log) = self.log.as_ref() else {
@@ -1020,18 +1083,17 @@ impl LogsView {
             crash_list::LogBar {
                 id: "",
                 query: self.query.clone(),
-                errors_only: self.errors_only,
+                show: self.show,
                 shown: filtered.then(|| format!("{n} of {total} lines")),
                 loading,
                 rel,
                 folder_tip: format!("Open its folder ({})", shown_dir.display()),
                 folder: shown_dir,
+                following: Some(!self.paused),
+                wrap: self.lines.wrap,
+                has_error: self.first_error_row().is_some(),
             },
-            |this, v, cx| {
-                this.errors_only = v;
-                this.scroll_to_end();
-                cx.notify();
-            },
+            |this, a, cx| this.log_act(a, cx),
             cx,
         );
         v_flex()
@@ -1069,6 +1131,10 @@ impl Lines for LogsView {
 
     fn key_text(&self, key: usize) -> Option<String> {
         Some(self.log.as_ref()?.lines.get(key)?.replace('\t', "    "))
+    }
+
+    fn widest(&self) -> usize {
+        self.log.as_ref().map_or(0, |l| l.widest)
     }
 
     fn row_color(&self, row: usize, cx: &App) -> Hsla {
@@ -1119,6 +1185,7 @@ mod tests {
             path: PathBuf::new(),
             lines: Vec::new(),
             problems: Vec::new(),
+            widest: 0,
             read_to: 0,
             loading: false,
             error: None,

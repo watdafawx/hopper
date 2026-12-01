@@ -68,6 +68,48 @@ pub fn is_problem(line: &str) -> bool {
     level(line) != Level::Plain || line.starts_with("\tat ")
 }
 
+/// Which lines a log viewer shows: the level filter above every log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Show {
+    #[default]
+    All,
+    /// Errors, warnings and their stack frames.
+    Warnings,
+    /// Errors and their stack frames, no warnings.
+    Errors,
+}
+
+/// The lines `show` keeps, as indices into `lines`, out of `problems` (the
+/// indices of errors, warnings and stack frames, in order). `None` keeps
+/// every line. A stack frame belongs to the line above it, so Errors drops
+/// the frames under a warning.
+pub fn shown(lines: &[String], problems: &[usize], show: Show) -> Option<Vec<usize>> {
+    match show {
+        Show::All => None,
+        Show::Warnings => Some(problems.to_vec()),
+        Show::Errors => {
+            let mut out = Vec::new();
+            let mut in_error = false;
+            for &i in problems {
+                let Some(l) = lines.get(i) else { continue };
+                match level(l) {
+                    Level::Error => {
+                        in_error = true;
+                        out.push(i);
+                    }
+                    Level::Warn => in_error = false,
+                    Level::Plain => {
+                        if in_error {
+                            out.push(i)
+                        }
+                    }
+                }
+            }
+            Some(out)
+        }
+    }
+}
+
 /// Crash reports in a game folder, newest first.
 pub fn crash_reports(root: &Path) -> Vec<PathBuf> {
     let mut crashes: Vec<PathBuf> = std::fs::read_dir(root.join("crash-reports"))
@@ -103,5 +145,23 @@ mod tests {
         assert_eq!(level("[12:00] [main/WARN] hm"), Level::Warn);
         assert!(is_problem("\tat net.minecraft.Foo"));
         assert!(!is_problem("[12:00] [main/INFO] ok"));
+    }
+
+    #[test]
+    fn errors_keep_their_frames_and_drop_warnings() {
+        let lines: Vec<String> = [
+            "[main/INFO] ok",
+            "[main/WARN] slow",
+            "\tat a.Warned",
+            "[main/ERROR] broke",
+            "\tat b.Failed",
+            "[main/INFO] fine",
+        ]
+        .map(String::from)
+        .to_vec();
+        let problems: Vec<usize> = (0..lines.len()).filter(|&i| is_problem(&lines[i])).collect();
+        assert_eq!(shown(&lines, &problems, Show::All), None);
+        assert_eq!(shown(&lines, &problems, Show::Warnings), Some(vec![1, 2, 3, 4]));
+        assert_eq!(shown(&lines, &problems, Show::Errors), Some(vec![3, 4]));
     }
 }

@@ -42,10 +42,13 @@ struct Card {
 
 /// A log on screen.
 struct LogFile {
-    rel: &'static str,
+    rel: String,
     lines: Vec<String>,
     /// Indices into `lines` of errors, warnings and stack frames.
     problems: Vec<usize>,
+    /// The longest line's length in characters (for scrolling sideways
+    /// with line wrap off).
+    widest: usize,
     /// Still reading it the first time.
     loading: bool,
     /// Why it couldn't be read (before any line came).
@@ -58,6 +61,7 @@ impl LogFile {
             if is_problem(l) {
                 self.problems.push(self.lines.len());
             }
+            self.widest = self.widest.max(l.chars().count());
             self.lines.push(l.to_string());
         }
         if self.lines.len() > KEEP_LINES {
@@ -71,6 +75,7 @@ impl LogFile {
     fn clear(&mut self) {
         self.lines.clear();
         self.problems.clear();
+        self.widest = 0;
     }
 }
 
@@ -96,7 +101,10 @@ pub struct ServerLogsView {
     /// A fix is running on the server.
     fix_busy: bool,
     log: Option<LogFile>,
-    errors_only: bool,
+    /// The level filter above the log.
+    show: hopper::logs::Show,
+    /// Following paused: new lines don't move the view.
+    paused: bool,
     query: Entity<InputState>,
     /// Lines shown when filtered (errors only or a search); `None` shows all.
     visible: Option<Vec<usize>>,
@@ -174,7 +182,8 @@ impl ServerLogsView {
             turn_off_pick: None,
             fix_busy: false,
             log: None,
-            errors_only: false,
+            show: Default::default(),
+            paused: false,
             query,
             visible: None,
             lines: LineSelect::new(cx),
@@ -289,6 +298,9 @@ impl ServerLogsView {
         }
         self.crashes.picked = Some(rel.clone());
         cx.notify();
+        if self.pane == Pane::Crashes && self.log.as_ref().map(|l| l.rel.as_str()) != Some(rel.as_str()) {
+            self.open_log(rel.clone(), false, cx);
+        }
         if self.cards.get(&rel).is_some_and(|c| !matches!(c, Some(Err(_)))) {
             return;
         }
@@ -320,8 +332,16 @@ impl ServerLogsView {
             crash_list::load_old(self, cx);
         }
         match pane.log() {
-            Some(rel) if self.log.as_ref().map(|l| l.rel) != Some(rel) => self.open_log(rel, cx),
+            Some(rel) if self.log.as_ref().map(|l| l.rel.as_str()) != Some(rel) => self.open_log(rel.to_string(), true, cx),
             Some(_) => {}
+            // The crash reports show the picked report's text under its card.
+            None if pane == Pane::Crashes => {
+                if let Some(rel) = self.crashes.picked.clone()
+                    && self.log.as_ref().map(|l| &l.rel) != Some(&rel)
+                {
+                    self.open_log(rel, false, cx);
+                }
+            }
             // Off a log: stop following it.
             None => {
                 self.log = None;
@@ -333,19 +353,20 @@ impl ServerLogsView {
     }
 
 
-    /// Shows log `rel` and follows it: what the server appends is read
+    /// Shows log `rel`. With `follow`, what the server appends is read
     /// every second (two on a Hopper Server), and the view stays at the
-    /// bottom while it is there (scrolled up, it stays put).
-    fn open_log(&mut self, rel: &'static str, cx: &mut Context<Self>) {
+    /// bottom while it is there (scrolled up, it stays put); without, it's
+    /// read once and opens at its top (a crash report, where the cause is).
+    fn open_log(&mut self, rel: String, follow: bool, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
         self.lines.clear();
-        self.log = Some(LogFile { rel, lines: Vec::new(), problems: Vec::new(), loading: true, error: None });
+        self.log = Some(LogFile { rel: rel.clone(), lines: Vec::new(), problems: Vec::new(), widest: 0, loading: true, error: None });
         let every = Duration::from_secs(if hopper::hopperd::is_remote_root(&root) { 2 } else { 1 });
         self._follow = Some(cx.spawn(async move |this, cx| {
             let mut from = 0u64;
             loop {
-                let r = root.clone();
-                let got = cx.background_spawn(async move { read_log(&r, rel, from) }).await;
+                let (r, f) = (root.clone(), rel.clone());
+                let got = cx.background_spawn(async move { read_log(&r, &f, from) }).await;
                 let next = this.update(cx, |this, cx| {
                     // Follow only a reader who is at the bottom already.
                     let at_end = this.lines.at_end();
@@ -374,7 +395,9 @@ impl ServerLogsView {
                         }
                     };
                     if changed || first {
-                        if first || at_end {
+                        if !follow {
+                            this.lines.scroll_to_start();
+                        } else if first || (at_end && !this.paused) {
                             this.scroll_to_end();
                         }
                         cx.notify();
@@ -382,6 +405,9 @@ impl ServerLogsView {
                     Some(next)
                 });
                 let Ok(Some(n)) = next else { return };
+                if !follow {
+                    return;
+                }
                 from = n;
                 cx.background_executor().timer(every).await;
             }
@@ -411,16 +437,68 @@ impl ServerLogsView {
         l.lines.get(i).map(String::as_str)
     }
 
-    /// Which lines show: errors only and the search, both optional.
+    /// Which lines show: the level filter and the search, both optional.
+    /// A crash report under its card shows whole.
     fn filter(&self, cx: &App) -> Option<Vec<usize>> {
         let log = self.log.as_ref()?;
-        let q = self.query.read(cx).value().trim().to_lowercase();
-        if q.is_empty() && !self.errors_only {
+        if self.pane == Pane::Crashes {
             return None;
         }
-        let base: Box<dyn Iterator<Item = usize>> =
-            if self.errors_only { Box::new(log.problems.iter().copied()) } else { Box::new(0..log.lines.len()) };
-        Some(base.filter(|i| q.is_empty() || log.lines[*i].to_lowercase().contains(&q)).collect())
+        let q = self.query.read(cx).value().trim().to_lowercase();
+        let base = hopper::logs::shown(&log.lines, &log.problems, self.show);
+        if q.is_empty() {
+            return base;
+        }
+        let keep = |i: &usize| log.lines[*i].to_lowercase().contains(&q);
+        Some(match base {
+            Some(b) => b.into_iter().filter(keep).collect(),
+            None => (0..log.lines.len()).filter(keep).collect(),
+        })
+    }
+
+    /// The first row shown that is an error, if any.
+    fn first_error_row(&self) -> Option<usize> {
+        (0..self.line_count()).find(|&r| self.line(r).is_some_and(|l| level(l) == Level::Error))
+    }
+
+    /// A log toolbar's or the report's button.
+    fn log_act(&mut self, a: crash_list::LogAct, cx: &mut Context<Self>) {
+        use crash_list::LogAct;
+        match a {
+            LogAct::Show(s) => {
+                self.show = s;
+                self.visible = self.filter(cx);
+                self.scroll_to_end();
+            }
+            LogAct::JumpError => {
+                self.visible = self.filter(cx);
+                if let Some(r) = self.first_error_row() {
+                    self.paused = true;
+                    self.lines.scroll_to_row(r);
+                }
+            }
+            LogAct::Follow(f) => {
+                self.paused = !f;
+                if f {
+                    self.scroll_to_end();
+                }
+            }
+            LogAct::Wrap(w) => self.lines.wrap = w,
+            LogAct::Copy => crate::line_select::copy_shown(self, cx),
+        }
+        cx.notify();
+    }
+
+    /// The picked crash report's own text, under its card.
+    fn report_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let rel = self.crashes.picked.clone()?;
+        let log = self.log.as_ref().filter(|l| l.rel == rel)?;
+        if log.lines.is_empty() {
+            return None;
+        }
+        let has_error = self.first_error_row().is_some();
+        let lines = crate::line_select::view(self, "srv-report-lines", None, window, cx);
+        Some(crash_list::report_pane(lines, has_error, |this: &mut Self, a, cx| this.log_act(a, cx), cx))
     }
 }
 
@@ -439,7 +517,8 @@ impl Render for ServerLogsView {
                     Some(r) => self.report_card(&root, &r, cx),
                     None => div().into_any_element(),
                 };
-                crash_list::split(self, card, "This server hasn't crashed. If it does, the report and what Hopper makes of it show up here.", cx)
+                let report = self.report_view(window, cx);
+                crash_list::split(self, card, report, "This server hasn't crashed. If it does, the report and what Hopper makes of it show up here.", cx)
             }
             Pane::Older => crash_list::older_pane(self, "The server keeps its last start in latest.log. Older ones show up here.", cx),
             _ => self.log_body(&root, window, cx),
@@ -457,32 +536,35 @@ impl ServerLogsView {
         let running_now = crate::rigsync::server_online(self.store.read(cx), None, root);
         let path = root.join(&r.rel);
         let times = self.crashes.times(&r.rel);
-        let head = |title: &'static str, cx: &mut Context<Self>| crash_list::card_head(title, r.modified, times, vec![crash_list::open_button(path.clone())], cx);
+        let head = |title: &'static str, share: Option<AnyElement>, cx: &mut Context<Self>| {
+            crash_list::card_head(title, r.modified, times, share.into_iter().chain([crash_list::open_button(path.clone())]).collect(), cx)
+        };
         let card = match self.cards.get(&r.rel) {
             None | Some(None) => {
-                return callout(theme.danger, cx)
-                    .child(head("The server crashed", cx))
+                return crash_list::frame(cx)
+                    .child(head("The server crashed", None, cx))
                     .child(h_flex().gap_2().child(Spinner::new().small()).child(widgets::caption("Reading the report", cx)))
                     .into_any_element();
             }
             Some(Some(Err(e))) => {
                 let e = e.clone();
-                return callout(theme.danger, cx)
-                    .child(head("The server crashed", cx))
+                let share = crash_list::share_menu(self, &r.rel, Some(""), false, cx);
+                return crash_list::frame(cx)
+                    .child(head("The server crashed", Some(share), cx))
                     .child(crate::crash_view::note_text(format!("Hopper couldn't read this report: {e}"), cx))
-                    .child(div().pt_1().child(crash_list::crash_share_row(self, &r.rel, "", cx)))
                     .into_any_element();
             }
             Some(Some(Ok(c))) => c.clone(),
         };
         let Some(c) = card.crash else {
-            return callout(theme.danger, cx)
-                .child(head("The server crashed", cx))
-                .child(widgets::caption("Hopper couldn't tell what went wrong. The report has the details.", cx))
-                .child(div().pt_1().child(crash_list::crash_share_row(self, &r.rel, "", cx)))
+            let share = crash_list::share_menu(self, &r.rel, Some(""), false, cx);
+            return crash_list::frame(cx)
+                .child(head("The server crashed", Some(share), cx))
+                .child(div().text_xl().font_semibold().child("Hopper couldn't tell what went wrong"))
+                .child(widgets::caption("The report below has the details. Share it if you want help with it.", cx).whitespace_normal())
                 .into_any_element();
         };
-        let share = crash_list::crash_share_row(self, &r.rel, &c.headline, cx);
+        let share = crash_list::share_menu(self, &r.rel, Some(&c.headline), false, cx);
 
         // Names and icons from the pack the server runs, else the jar's own.
         let addons: Vec<Addon> = {
@@ -765,10 +847,9 @@ impl ServerLogsView {
             body.push(crate::crash_view::note_text(n, cx).into_any_element());
         }
         body.extend(crash_list::follow_up_note(&c, cx));
-        callout(theme.danger, cx)
-            .child(head(if c.stuck { "The server got stuck starting" } else { "The server crashed" }, cx))
+        crash_list::frame(cx)
+            .child(head(if c.stuck { "The server got stuck starting" } else { "The server crashed" }, Some(share), cx))
             .children(body)
-            .child(div().pt_1().child(share))
             .into_any_element()
     }
 
@@ -777,9 +858,9 @@ impl ServerLogsView {
         let Some(log) = self.log.as_ref() else {
             return div().into_any_element();
         };
-        let (rel, loading, total) = (log.rel, log.loading, log.lines.len());
+        let (rel, loading, total) = (log.rel.clone(), log.loading, log.lines.len());
         if let Some(e) = log.error.clone().filter(|_| total == 0) {
-            let name = file_name(rel).to_string();
+            let name = file_name(&rel).to_string();
             // Not written yet is the usual reason; say so plainly.
             let missing = e.contains("isn't one of this server's logs") || e.contains("cannot find") || e.contains("No such file");
             return if missing {
@@ -797,18 +878,17 @@ impl ServerLogsView {
             crash_list::LogBar {
                 id: "srv-",
                 query: self.query.clone(),
-                errors_only: self.errors_only,
+                show: self.show,
                 shown: filtered.then(|| format!("{n} of {total} lines")),
                 loading,
-                rel: rel.to_string(),
+                rel,
                 folder_tip: "Open the logs folder".into(),
                 folder: dir,
+                following: Some(!self.paused),
+                wrap: self.lines.wrap,
+                has_error: self.first_error_row().is_some(),
             },
-            |this, v, cx| {
-                this.errors_only = v;
-                this.scroll_to_end();
-                cx.notify();
-            },
+            |this, a, cx| this.log_act(a, cx),
             cx,
         );
         v_flex()
@@ -846,6 +926,10 @@ impl Lines for ServerLogsView {
 
     fn key_text(&self, key: usize) -> Option<String> {
         Some(self.log.as_ref()?.lines.get(key)?.replace('\t', "    "))
+    }
+
+    fn widest(&self) -> usize {
+        self.log.as_ref().map_or(0, |l| l.widest)
     }
 
     fn row_color(&self, row: usize, cx: &App) -> Hsla {

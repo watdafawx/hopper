@@ -172,9 +172,55 @@ pub fn follow_up_title(lead_verdict: Option<&str>) -> String {
     format!("Follow-up error (after {})", cause.trim())
 }
 
+/// A list row's verdict split for showing: its title, the mod it blames when
+/// it names one, and how sure Hopper is (the verdict's own wording says:
+/// "likely X" is Likely, "X failed to load" and the like are Certain). Both
+/// apps read the verdict strings they already have, so the rows match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowVerdict {
+    /// "AE2 Crafting Optimizer", "Sodium failed to load", "Out of memory".
+    pub title: String,
+    pub certainty: Option<crate::crashdetect::Certainty>,
+}
+
+pub fn row_verdict(v: &str) -> RowVerdict {
+    use crate::crashdetect::Certainty;
+    let v = v.trim();
+    let cap = |s: &str| {
+        let mut c = s.chars();
+        c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+    };
+    if let Some(rest) = v.strip_prefix("Stuck start: likely ") {
+        return RowVerdict { title: format!("Stuck start: {rest}"), certainty: Some(Certainty::Likely) };
+    }
+    if let Some(rest) = v.strip_prefix("likely ") {
+        return RowVerdict { title: cap(rest), certainty: Some(Certainty::Likely) };
+    }
+    // The verdict's Certain shapes (crashdetect::verdict); a follow-up's
+    // advice line never ends this way.
+    let certain = !is_follow_up_verdict(v) && (v.ends_with(" failed to load") || v.ends_with(" is client-only") || v.contains(" doesn't match "));
+    RowVerdict { title: cap(v), certainty: certain.then_some(Certainty::Certain) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_verdicts_read_their_certainty() {
+        use crate::crashdetect::Certainty;
+        let r = row_verdict("likely AE2 Crafting Optimizer");
+        assert_eq!((r.title.as_str(), r.certainty), ("AE2 Crafting Optimizer", Some(Certainty::Likely)));
+        assert_eq!(row_verdict("Sodium failed to load").certainty, Some(Certainty::Certain));
+        assert_eq!(row_verdict("Embeddium is client-only").certainty, Some(Certainty::Certain));
+        assert_eq!(row_verdict(LEAD).certainty, Some(Certainty::Certain));
+        let s = row_verdict("Stuck start: likely Distant Horizons");
+        assert_eq!((s.title.as_str(), s.certainty), ("Stuck start: Distant Horizons", Some(Certainty::Likely)));
+        assert_eq!(row_verdict("Stuck start").certainty, None);
+        let a = row_verdict("out of memory");
+        assert_eq!((a.title.as_str(), a.certainty), ("Out of memory", None));
+        assert_eq!(row_verdict(FOLLOW).certainty, None);
+    }
 
     const FOLLOW: &str = "This error came while the loader was undoing the server's registries after an earlier error, so it isn't the cause.";
     const LEAD: &str = "Mystical Agriculture Plus doesn't match LogisticsNetworks";

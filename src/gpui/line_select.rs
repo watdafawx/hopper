@@ -19,7 +19,11 @@ use std::ops::Range;
 use std::rc::Rc;
 
 /// Height of one row of text, in rem. A line that wraps is several rows.
-const ROW_H: f32 = 1.25;
+const ROW_H: f32 = 1.3125;
+
+/// The lines' text size, in rem: 13 px at the default size, a step up from
+/// the 12 px captions so a long log reads without leaning in.
+const TEXT_REM: f32 = 0.8125;
 
 /// Room kept free at the right of the text, so a full row never touches
 /// the scrollbar.
@@ -38,6 +42,12 @@ pub trait Lines: 'static + Sized {
     fn key_text(&self, key: usize) -> Option<String>;
     /// The color of row `row`'s text.
     fn row_color(&self, row: usize, cx: &App) -> Hsla;
+    /// The longest line's length in characters (or a little more): how
+    /// wide the lines are when they don't wrap. 0 when the owner can't say,
+    /// and then they always wrap.
+    fn widest(&self) -> usize {
+        0
+    }
 }
 
 /// The picking state a [`Lines`] owner keeps.
@@ -60,6 +70,11 @@ pub struct LineSelect {
     /// Where the owner asked to scroll since the last frame (true: the
     /// end), applied again once the list has been told the new lines.
     goto: Cell<Option<bool>>,
+    /// A row the owner asked to show (the first error), applied like `goto`.
+    goto_row: Cell<Option<usize>>,
+    /// Long lines wrap onto more rows (else each line is one row and the
+    /// view scrolls sideways).
+    pub wrap: bool,
     focus: FocusHandle,
     /// The list: its items are lines, of whatever height their wrapping
     /// makes them.
@@ -77,6 +92,8 @@ impl LineSelect {
             cols: usize::MAX,
             seen: None,
             goto: Cell::new(None),
+            goto_row: Cell::new(None),
+            wrap: true,
             focus: cx.focus_handle(),
             scroll: ListState::new(0, ListAlignment::Top, px(400.)),
         }
@@ -99,6 +116,14 @@ impl LineSelect {
     pub fn scroll_to_end(&self) {
         self.goto.set(Some(true));
         self.scroll.scroll_to_end();
+    }
+
+    /// Scrolls so row `ix` is at the top (a few rows of context above it).
+    pub fn scroll_to_row(&self, ix: usize) {
+        let ix = ix.saturating_sub(2);
+        self.goto.set(None);
+        self.goto_row.set(Some(ix));
+        self.scroll.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.) });
     }
 
     /// Scrolls to the first row.
@@ -158,6 +183,9 @@ fn sync<T: Lines>(this: &mut T, hint: Pixels) {
         Some(false) => list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) }),
         None => {}
     }
+    if let Some(r) = ls.goto_row.take() {
+        list.scroll_to(ListOffset { item_ix: r.min(n.saturating_sub(1)), offset_in_item: px(0.) });
+    }
 }
 
 /// The lines in a scrolling box filling the space it gets. `empty` shows
@@ -171,7 +199,7 @@ pub fn view<T: Lines>(
 ) -> AnyElement {
     let theme = cx.theme().clone();
     // The character width, for mapping the mouse to characters.
-    let size = rems(0.75).to_pixels(window.rem_size());
+    let size = rems(TEXT_REM).to_pixels(window.rem_size());
     let ts = window.text_system();
     let font_id = ts.resolve_font(&font(theme.mono_font_family.clone()));
     if let Ok(adv) = ts.advance(font_id, size, 'm') {
@@ -189,8 +217,15 @@ pub fn view<T: Lines>(
     // Characters per row: what the box holds beside the numbers. Until the
     // box has been laid out once, nothing wraps.
     let room = ls.bounds.get().size.width - ls.gutter_w - px(RIGHT_ROOM);
-    let cols = if room > ls.char_w * 4. { ((room / ls.char_w) as usize).max(4) } else { usize::MAX };
+    let mut cols = if room > ls.char_w * 4. { ((room / ls.char_w) as usize).max(4) } else { usize::MAX };
+    // Not wrapping: every line is one row, and the lines are as wide as the
+    // longest one (the box scrolls sideways).
+    let widest = this.widest();
     let ls = this.line_select_mut();
+    let wide = (!ls.wrap && widest > 0).then(|| ls.gutter_w + ls.char_w * widest as f32 + px(RIGHT_ROOM));
+    if wide.is_some() {
+        cols = usize::MAX;
+    }
     if ls.cols != cols {
         ls.cols = cols;
         ls.scroll.remeasure();
@@ -209,7 +244,7 @@ pub fn view<T: Lines>(
         .bg(theme.muted)
         .p_3()
         .font_family(theme.mono_font_family.clone())
-        .text_xs()
+        .text_size(rems(TEXT_REM))
         .cursor_text()
         .track_focus(&focus)
         .on_key_down(cx.listener(|this: &mut T, e: &KeyDownEvent, _, cx| {
@@ -227,8 +262,17 @@ pub fn view<T: Lines>(
         .when_some(empty.filter(|_| n == 0), |d, e| d.child(e))
         .child(
             div()
-                .id(ElementId::Name(format!("{id}-lines").into()))
+                .id(ElementId::Name(format!("{id}-across").into()))
                 .size_full()
+                .when(wide.is_some(), |d| d.overflow_x_scroll())
+                .child(
+            div()
+                .id(ElementId::Name(format!("{id}-lines").into()))
+                .h_full()
+                .map(|d| match wide {
+                    Some(w) => d.w(w).min_w_full(),
+                    None => d.w_full(),
+                })
                 .relative()
                 .on_mouse_down(MouseButton::Left, cx.listener(|this: &mut T, e: &MouseDownEvent, window, cx| {
                     mouse_down(this, e, window, cx)
@@ -255,6 +299,7 @@ pub fn view<T: Lines>(
                     .size_full(),
                 )
                 .child(drag_watch(this, cx)),
+                ),
         )
         .vertical_scrollbar(&scroll)
         .into_any_element()
@@ -412,6 +457,18 @@ fn picked_text<T: Lines>(this: &T) -> String {
 
 fn copy<T: Lines>(this: &mut T, cx: &mut Context<T>) {
     let text = picked_text(this);
+    if !text.is_empty() {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+}
+
+/// Copies the picked text, or every row shown when nothing is picked (a
+/// log toolbar's Copy: what the filter and search leave).
+pub fn copy_shown<T: Lines>(this: &mut T, cx: &mut Context<T>) {
+    let mut text = picked_text(this);
+    if text.is_empty() {
+        text = (0..this.row_count()).filter_map(|r| this.row_key(r)).filter_map(|k| this.key_text(k)).collect::<Vec<_>>().join("\n");
+    }
     if !text.is_empty() {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
