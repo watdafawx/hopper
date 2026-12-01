@@ -417,16 +417,31 @@ pub struct ZipEntry {
 
 /// Every entry of a remote zip, from its central directory.
 pub fn remote_zip_entries(url: &str, size: u64) -> anyhow::Result<Vec<ZipEntry>> {
-    entries_from_ranges(size, |start, end| cf::fetch_range(url, start, end))
+    entries_from_ranges(size, SERVER_PACK_TAIL, |start, end| cf::fetch_range(url, start, end))
 }
 
 /// One small entry's contents from a remote zip, read by range.
 pub fn remote_zip_read(url: &str, e: &ZipEntry) -> anyhow::Result<Vec<u8>> {
+    read_entry_with(e, |start, end| cf::fetch_range(url, start, end))
+}
+
+/// [`remote_zip_entries`] over any `fetch(start, end_inclusive)`: a ranged
+/// server, or bytes in memory in a test. `tail`: how much of the end is read
+/// first; the file list is fetched on its own when it starts before that.
+pub fn entries_with(size: u64, tail: u64, fetch: impl Fn(u64, u64) -> anyhow::Result<Vec<u8>>) -> anyhow::Result<Vec<ZipEntry>> {
+    entries_from_ranges(size, tail, fetch)
+}
+
+/// [`remote_zip_read`] over any `fetch(start, end_inclusive)`.
+pub fn read_entry_with(
+    e: &ZipEntry,
+    fetch: impl Fn(u64, u64) -> anyhow::Result<Vec<u8>>,
+) -> anyhow::Result<Vec<u8>> {
     use std::io::Read as _;
     if e.size > 16 << 20 || e.compressed > 16 << 20 {
         bail!("{} is too large to read remotely", e.name);
     }
-    let head = cf::fetch_range(url, e.offset, e.offset + 29)?;
+    let head = fetch(e.offset, e.offset + 29)?;
     if !sig_at(&head, 0, [0x50, 0x4b, 0x03, 0x04]) {
         bail!("bad local header for {}", e.name);
     }
@@ -434,7 +449,7 @@ pub fn remote_zip_read(url: &str, e: &ZipEntry) -> anyhow::Result<Vec<u8>> {
     let data = if e.compressed == 0 {
         Vec::new()
     } else {
-        cf::fetch_range(url, start, start + e.compressed - 1)?
+        fetch(start, start + e.compressed - 1)?
     };
     let out = match e.method {
         0 => data,
@@ -465,18 +480,21 @@ fn names_from_ranges(
     size: u64,
     fetch: impl Fn(u64, u64) -> anyhow::Result<Vec<u8>>,
 ) -> anyhow::Result<Vec<String>> {
-    Ok(entries_from_ranges(size, fetch)?.into_iter().map(|e| e.name).collect())
+    Ok(entries_from_ranges(size, SERVER_PACK_TAIL, fetch)?.into_iter().map(|e| e.name).collect())
 }
+
+/// A server pack's end is read in one 4 MB piece: its file list is large.
+const SERVER_PACK_TAIL: u64 = 4 * 1024 * 1024;
 
 fn entries_from_ranges(
     size: u64,
+    tail_len: u64,
     fetch: impl Fn(u64, u64) -> anyhow::Result<Vec<u8>>,
 ) -> anyhow::Result<Vec<ZipEntry>> {
-    const TAIL: u64 = 4 * 1024 * 1024;
     if size < EOCD_LEN as u64 {
         bail!("not a zip ({size} bytes)");
     }
-    let tail_start = size.saturating_sub(TAIL);
+    let tail_start = size.saturating_sub(tail_len);
     let tail = fetch(tail_start, size - 1)?;
     let (cd_offset, cd_size) = find_central_directory(&tail, tail_start)?;
     if cd_size == 0 {

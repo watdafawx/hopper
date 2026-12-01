@@ -12,13 +12,14 @@ use axum::http::{HeaderMap, Method};
 use axum::routing::get;
 use axum::{Json, Router};
 use hopper_core::cf::{self, Loader};
-use hopper_core::{browse, install, source};
+use hopper_core::{browse, depcheck, install, source};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/api/v1/browse/plan", get(plan))
+        .route("/api/v1/browse/needs", get(needs))
         .route("/api/v1/browse/deps", get(deps))
         .route("/api/v1/browse/author", get(author))
         .route("/api/v1/browse/link", get(link))
@@ -119,11 +120,7 @@ async fn plan(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Q
     let v = blocking(move || {
         let inst = have.inst;
         let m = source::get_mod(project)?;
-        let f = match file {
-            Some(f) => source::file(m.id, f)?,
-            None => install::best_file(m.id, Some(m.class_id.unwrap_or(cf::CLASS_MODS)), &inst)?
-                .ok_or_else(|| anyhow::anyhow!("No file for this version."))?,
-        };
+        let f = file_of(&inst, &m, file)?;
         let p = install::plan(&inst, &m, &f, None)?;
         let extra: Vec<Value> = p
             .extra()
@@ -146,6 +143,74 @@ async fn plan(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Q
     })
     .await?;
     Ok(Json(v))
+}
+
+/// What a mod's file needs, with versions, held against what the server
+/// has (desktop's install card rows): read from the file's own metadata
+/// with a few ranged reads, after [`plan`] shows. A lookup that fails
+/// (offline, slow) answers with no rows and `offline`, so the card stays as
+/// the plan drew it. `file` is the plan's file.
+async fn needs(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Query(q): Q) -> ApiResult<Json<Value>> {
+    let who = require(&app, &headers, &method)?;
+    let project = project_of(&q)?;
+    let file: Option<u64> = arg(&q, "file").parse().ok().filter(|n| *n != 0);
+    let have = Have::of(&app, &who, &q)?.ok_or_else(|| bad("Which server?"))?;
+    let v = blocking(move || {
+        let inst = have.inst;
+        let m = source::get_mod(project)?;
+        if m.class_id.unwrap_or(cf::CLASS_MODS) != cf::CLASS_MODS {
+            return Ok(json!({ "needs": [], "updates": 0, "problems": 0, "update_bytes": 0 }));
+        }
+        let f = file_of(&inst, &m, file)?;
+        let p = install::plan(&inst, &m, &f, None)?;
+        let c = match depcheck::check(&inst, &m, &f, &p) {
+            Ok(c) => c,
+            Err(_) => return Ok(json!({ "needs": [], "updates": 0, "problems": 0, "update_bytes": 0, "offline": true })),
+        };
+        let rows: Vec<Value> = c
+            .needs
+            .iter()
+            .map(|n| {
+                let chip = n.chip().map(|(label, tone)| json!({ "label": label, "tone": tone.name() }));
+                json!({
+                    "id": n.id.to_string(),
+                    "source": if hopper_core::modrinth::is_mr(n.id) { "modrinth" } else { "curseforge" },
+                    "name": n.name,
+                    "icon": n.icon,
+                    "kind": if n.kind == depcheck::Kind::Conflict { "conflict" } else { "needs" },
+                    "by": n.by,
+                    "detail": n.detail(&inst.game_version),
+                    "chip": chip,
+                    "status": match n.status {
+                        depcheck::Status::Fine => "fine",
+                        depcheck::Status::Update { .. } => "update",
+                        depcheck::Status::NoFit { .. } => "nofit",
+                        depcheck::Status::Conflict { .. } => "conflict",
+                        depcheck::Status::Unknown => "unknown",
+                    },
+                    "installed": n.installed,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "needs": rows,
+            "updates": c.updates().count(),
+            "problems": c.problems().count(),
+            "update_bytes": c.update_bytes(),
+        }))
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+/// The file a plan or a needs check works on: `file`, else the newest that
+/// fits the instance.
+fn file_of(inst: &hopper_core::instances::Instance, m: &cf::Mod, file: Option<u64>) -> anyhow::Result<cf::File> {
+    match file {
+        Some(f) => source::file(m.id, f),
+        None => install::best_file(m.id, Some(m.class_id.unwrap_or(cf::CLASS_MODS)), inst)?
+            .ok_or_else(|| anyhow::anyhow!("No file for this version.")),
+    }
 }
 
 /// A project's required, optional and incompatible projects (required

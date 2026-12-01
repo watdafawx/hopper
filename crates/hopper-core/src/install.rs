@@ -593,7 +593,26 @@ pub fn install(
 ) -> anyhow::Result<Vec<String>> {
     let mut added = Vec::new();
     let is_mod = |m: &cf::Mod| m.class_id.unwrap_or(cf::CLASS_MODS) == cf::CLASS_MODS;
-    let Plan { steps: plan, suggest, notes, same, .. } = self::plan(inst, m, file, Some(job))?;
+    let full = self::plan(inst, m, file, Some(job))?;
+    // A needed mod the instance has but the new file asks a newer version of
+    // is updated first, as the install card said. A failed lookup (offline)
+    // installs as before.
+    if is_mod(m)
+        && let Ok(check) = crate::depcheck::check(inst, m, file, &full)
+    {
+        for n in check.needs.iter().filter(|n| n.blocks()) {
+            job.note(format!("{}: {}", n.name, n.detail(&inst.game_version)));
+        }
+        for n in check.updates() {
+            let Some(up) = n.update.as_deref() else { continue };
+            let from_pack = inst.addons.iter().find(|a| a.project_id == n.id).is_some_and(|a| a.from_pack);
+            match put_file(inst, &up.0, &up.1, from_pack, job) {
+                Ok(()) => job.note(format!("{} updated to {} (needed by {})", n.name, up.1.display_name, m.name)),
+                Err(e) => job.note(format!("{} couldn't be updated: {e:#}", n.name)),
+            }
+        }
+    }
+    let Plan { steps: plan, suggest, notes, same, .. } = full;
     for n in notes {
         job.note(n);
     }
