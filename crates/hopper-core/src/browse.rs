@@ -591,6 +591,75 @@ pub fn installed_addon<'a>(inst: &'a Instance, m: &cf::Mod) -> Option<&'a crate:
     })
 }
 
+/// What the install lookup says when no file of a project fits the instance.
+/// Matched by [`peek_install_state`] to word it with the Minecraft version
+/// and loader that were needed.
+pub const NO_FILE: &str = "no file for this version";
+
+/// Where a project panel's install lookup stands (see `Browse::want_plan`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PlanLoad<'a> {
+    /// Not asked yet (the instance or its mod count changed under the panel).
+    Missing,
+    Loading,
+    Failed(&'a str),
+    Ready,
+}
+
+/// What a project panel's install row says. One row, always there for an
+/// installable project, whatever opened the panel (a list row, a link in a
+/// description, a dependency, Back or Forward) and whatever type the page
+/// behind it lists.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PeekInstall {
+    /// No instance to install into.
+    PickInstance,
+    /// In the instance already; `update`: a newer file fits.
+    Installed { update: bool },
+    /// Working out the file and what it needs.
+    Checking,
+    /// No file of the project fits the instance. `loader` is `None` for
+    /// types that ignore it (resource packs, shaders).
+    NoFile { mc: String, loader: Option<&'static str> },
+    /// The lookup failed for another reason (the text to show).
+    Failed(String),
+    Ready,
+}
+
+/// Decides the install row of the panel of `m` for `target`. It follows the
+/// panel's own project (`class`: its type, not the one the list behind it
+/// shows): a mod is matched on the instance's Minecraft version and loader,
+/// a resource pack on the version alone.
+pub fn peek_install_state(
+    m: &cf::Mod,
+    class: u32,
+    target: Option<&Instance>,
+    plan: PlanLoad,
+    update: bool,
+) -> PeekInstall {
+    let Some(t) = target else { return PeekInstall::PickInstance };
+    if installed_as(t, m).is_some() {
+        return PeekInstall::Installed { update };
+    }
+    match plan {
+        PlanLoad::Missing | PlanLoad::Loading => PeekInstall::Checking,
+        PlanLoad::Ready => PeekInstall::Ready,
+        PlanLoad::Failed(e) if e == NO_FILE => PeekInstall::NoFile {
+            mc: t.game_version.clone(),
+            loader: (class == cf::CLASS_MODS).then(|| install::loader_of(t).name()),
+        },
+        PlanLoad::Failed(e) => PeekInstall::Failed(e.to_string()),
+    }
+}
+
+/// "No file for Minecraft 1.21.1 on NeoForge".
+pub fn no_file_text(mc: &str, loader: Option<&str>) -> String {
+    match loader {
+        Some(l) if !matches!(l, "Any loader") => format!("No file for Minecraft {mc} on {l}"),
+        _ => format!("No file for Minecraft {mc}"),
+    }
+}
+
 /// A modpack's official server files: what a dedicated server runs.
 #[derive(Clone, Debug)]
 pub struct ServerFiles {
@@ -738,6 +807,48 @@ mod tests {
 
     fn game(name: &str, mc: &str, loader: &str) -> Instance {
         Instance { name: name.into(), game_version: mc.into(), loader: loader.into(), ..Default::default() }
+    }
+
+    /// The panel's install row always says something for an installable
+    /// project: also for a mod opened from a resource pack's page, when the
+    /// list behind shows another type.
+    #[test]
+    fn peek_install_row_has_a_state_for_every_case() {
+        let m = cf::Mod { id: 7, name: "ConnectedTexturesMod".into(), ..Default::default() };
+        let atm = game("ATM10", "1.21.1", "neoforge-21.1.256");
+        let mods = cf::CLASS_MODS;
+        let packs = cf::CLASS_RESOURCE_PACKS;
+        let st = |class, t: Option<&Instance>, plan, up| peek_install_state(&m, class, t, plan, up);
+
+        assert_eq!(st(mods, None, PlanLoad::Ready, false), PeekInstall::PickInstance);
+        // Not asked yet (the instance changed under the panel): still a row.
+        assert_eq!(st(mods, Some(&atm), PlanLoad::Missing, false), PeekInstall::Checking);
+        assert_eq!(st(mods, Some(&atm), PlanLoad::Loading, false), PeekInstall::Checking);
+        assert_eq!(st(mods, Some(&atm), PlanLoad::Ready, false), PeekInstall::Ready);
+        // A mod names its loader; a resource pack doesn't have one.
+        assert_eq!(
+            st(mods, Some(&atm), PlanLoad::Failed(NO_FILE), false),
+            PeekInstall::NoFile { mc: "1.21.1".into(), loader: Some("NeoForge") }
+        );
+        assert_eq!(
+            st(packs, Some(&atm), PlanLoad::Failed(NO_FILE), false),
+            PeekInstall::NoFile { mc: "1.21.1".into(), loader: None }
+        );
+        assert_eq!(
+            st(mods, Some(&atm), PlanLoad::Failed("offline"), false),
+            PeekInstall::Failed("offline".into())
+        );
+        // In the instance: Installed, or Update when a newer file fits.
+        let has = Instance { addons: vec![Addon { project_id: 7, ..Default::default() }], ..atm.clone() };
+        assert_eq!(st(mods, Some(&has), PlanLoad::Missing, false), PeekInstall::Installed { update: false });
+        assert_eq!(st(mods, Some(&has), PlanLoad::Missing, true), PeekInstall::Installed { update: true });
+    }
+
+    #[test]
+    fn no_file_text_names_version_and_loader() {
+        assert_eq!(no_file_text("1.21.1", Some("NeoForge")), "No file for Minecraft 1.21.1 on NeoForge");
+        assert_eq!(no_file_text("1.21.1", None), "No file for Minecraft 1.21.1");
+        assert_eq!(no_file_text("1.21.1", Some("Any loader")), "No file for Minecraft 1.21.1");
     }
 
     fn tagged(name: &str, tags: &[&str]) -> cf::File {

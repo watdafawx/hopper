@@ -2379,6 +2379,12 @@ impl BrowseView {
         plain.then(|| (m.id, target.root.clone(), target.addons.len()))
     }
 
+    /// Whether the panel of `m` has an install row: all but modpacks (they
+    /// make a new instance, with their own buttons).
+    fn has_install_card(&self, m: &cf::Mod) -> bool {
+        !hopper::browse::is_modpack(m, self.class)
+    }
+
     fn plan_for(&self, m: &cf::Mod, target: Option<&Instance>) -> Option<&Load<Rc<Plan>>> {
         self.plans.get(&self.plan_key(m, target?)?)
     }
@@ -2396,7 +2402,7 @@ impl BrowseView {
             let r = cx
                 .background_spawn(async move {
                     let f = hopper::install::best_file(m.id, class, &inst)?
-                        .ok_or_else(|| anyhow::anyhow!("no file for this version"))?;
+                        .ok_or_else(|| anyhow::anyhow!(hopper::browse::NO_FILE))?;
                     hopper::install::plan(&inst, &m, &f, None)
                 })
                 .await;
@@ -4178,10 +4184,8 @@ impl BrowseView {
             crate::img_log::once(&format!("strip-all({})", shots.len()), &format!("peek:{}", m.id));
         }
 
-        // Whether `install_card` shows (it needs a target, a plan and the
-        // project not installed yet).
-        let has_card =
-            target.is_some_and(|t| installed_as(t, m).is_none()) && self.plan_for(m, target).is_some();
+        // Whether `install_card` shows: every project but a modpack.
+        let has_card = self.has_install_card(m);
         let header = h_flex()
             .relative()
             .gap_4()
@@ -5360,7 +5364,10 @@ impl BrowseView {
             .into_any_element()
         };
         if installed_as(t, m).is_none() {
-            self.plan_for(m, target)?;
+            // No file fits: the panel's own row says so; no button here.
+            if matches!(self.plan_for(m, target), Some(Load::Failed(e)) if e == hopper::browse::NO_FILE) {
+                return None;
+            }
             return Some(button(None, "Install", cx));
         }
         if let Some(f) = self.newest_update(m, t).cloned() {
@@ -5460,25 +5467,56 @@ impl BrowseView {
 
     /// The panel's install box: where it goes and every mod it pulls in.
     fn install_card(&self, m: &cf::Mod, target: Option<&Instance>, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let t = target?;
-        let plan = self.plan_for(m, target)?;
-        if installed_as(t, m).is_some() {
+        if !self.has_install_card(m) {
             return None;
         }
+        // Always there, with a state of its own (hopper::browse::
+        // peek_install_state): never hidden because a lookup hasn't run for
+        // this project, instance or type yet.
+        let class = m.class_id.unwrap_or(self.class);
+        let looked = target.and_then(|t| self.plan_key(m, t).map(|k| self.plans.get(&k)));
+        let (plan, load) = match looked {
+            // Worlds and data packs: no lookup, the button says what it does.
+            None if target.is_some() => (None, hopper::browse::PlanLoad::Ready),
+            Some(Some(Load::Loading)) => (None, hopper::browse::PlanLoad::Loading),
+            Some(Some(Load::Failed(e))) => (None, hopper::browse::PlanLoad::Failed(e.as_str())),
+            Some(Some(Load::Ready(p))) => (Some(p), hopper::browse::PlanLoad::Ready),
+            _ => (None, hopper::browse::PlanLoad::Missing),
+        };
+        let update = target.and_then(|t| self.newest_update(m, t).cloned());
+        let state = hopper::browse::peek_install_state(m, class, target, load, update.is_some());
         let store = self.store.read(cx);
         let theme = cx.theme();
         let (pending, progress, fetch) = self.install_state(m.id, false, cx);
         // A no-break space: "127 MB" never splits over two lines.
         let size = |b: u64| hopper::instance_ops::human_bytes(b).replace(' ', "\u{a0}");
+        let into = target.map(|t| t.name.clone());
+        let line = |text: String, color: Hsla| {
+            div().text_sm().text_color(color).child(text).into_any_element()
+        };
 
-        let summary: AnyElement = match plan {
-            Load::Loading => h_flex()
+        let summary: AnyElement = match &state {
+            hopper::browse::PeekInstall::PickInstance => {
+                line("Pick an instance under Install into".into(), theme.muted_foreground)
+            }
+            hopper::browse::PeekInstall::Installed { update } => line(
+                if *update { "A newer file fits" } else { "Already in this instance" }.into(),
+                theme.muted_foreground,
+            ),
+            hopper::browse::PeekInstall::Checking => h_flex()
                 .gap_2()
                 .child(Spinner::new().xsmall())
                 .child(widgets::caption("Checking what it needs", cx))
                 .into_any_element(),
-            Load::Failed(e) => widgets::caption(e.clone(), cx).into_any_element(),
-            Load::Ready(p) => {
+            hopper::browse::PeekInstall::NoFile { mc, loader } => {
+                line(hopper::browse::no_file_text(mc, *loader), theme.warning)
+            }
+            hopper::browse::PeekInstall::Failed(e) => widgets::caption(e.clone(), cx).into_any_element(),
+            hopper::browse::PeekInstall::Ready if plan.is_none() => {
+                line("Ready to install".into(), theme.muted_foreground)
+            }
+            hopper::browse::PeekInstall::Ready => {
+                let Some(p) = plan else { unreachable!() };
                 let n = p.extra().len();
                 let total: u64 = p.steps.iter().map(|(_, f)| f.file_length).sum();
                 let text = match n {
@@ -5522,26 +5560,50 @@ impl BrowseView {
                         h_flex()
                             .gap_1()
                             .min_w_0()
-                            .child(div().flex_none().text_color(theme.muted_foreground).child("Into"))
-                            .child(div().min_w_0().font_semibold().truncate().child(t.name.clone())),
+                            .child(div().flex_none().text_color(theme.muted_foreground).child(
+                                match &state {
+                                    hopper::browse::PeekInstall::Installed { .. } => "In",
+                                    _ => "Into",
+                                },
+                            ))
+                            .child(div().min_w_0().font_semibold().truncate().child(into.unwrap_or_else(|| "…".into()))),
                     )
                     .child(summary),
             )
-            .child(
-                install_button(
-                    site_primary(Button::new("panel-install"), m.modrinth.is_some(), cx).icon(IconName::Download),
-                    "Install",
-                    pending,
-                    progress,
-                    fetch.as_ref(),
-                    cx,
-                )
-                .flex_none()
-                // One width from "Install" to "Installing 100%": the header
-                // doesn't jump as the percent grows.
-                .min_w(rems(8.))
-                .on_click(cx.listener(move |this, _, w, cx| this.install(m1.clone(), None, w, cx))),
-            );
+            .children(match &state {
+                hopper::browse::PeekInstall::PickInstance => None,
+                hopper::browse::PeekInstall::Installed { update: false } => Some(
+                    widgets::chip(theme.success)
+                        .flex_none()
+                        .child(h_flex().gap_1().child(Icon::new(IconName::CircleCheck).xsmall()).child("Installed"))
+                        .into_any_element(),
+                ),
+                s => {
+                    let (label, file) = match (s, update) {
+                        (hopper::browse::PeekInstall::Installed { .. }, f) => ("Update", f),
+                        _ => ("Install", None),
+                    };
+                    // Nothing to install while no file fits.
+                    let off = matches!(s, hopper::browse::PeekInstall::NoFile { .. });
+                    Some(
+                        install_button(
+                            site_primary(Button::new("panel-install"), m.modrinth.is_some(), cx).icon(IconName::Download),
+                            label,
+                            pending,
+                            progress,
+                            fetch.as_ref(),
+                            cx,
+                        )
+                        .flex_none()
+                        // One width from "Install" to "Installing 100%": the header
+                        // doesn't jump as the percent grows.
+                        .min_w(rems(8.))
+                        .when(off, |b| b.disabled(true))
+                        .on_click(cx.listener(move |this, _, w, cx| this.install(m1.clone(), file.clone(), w, cx)))
+                        .into_any_element(),
+                    )
+                }
+            });
 
         // A bar closing the header, not a boxed card: a line above and
         // below, the panel's full width.
@@ -5556,7 +5618,7 @@ impl BrowseView {
             // "Pick the file myself" when it failed.
             .when_some(fetch.as_ref(), |c, v| c.child(crate::fetch_progress::status_line(&self.store, v, "panel-fetch", cx)));
 
-        if let Load::Ready(p) = plan {
+        if let Some(p) = plan.filter(|_| matches!(state, hopper::browse::PeekInstall::Ready)) {
             let kept_on: Vec<&hopper::install::Kept> = p.kept.iter().filter(|k| k.on).collect();
             if !p.extra().is_empty() || !kept_on.is_empty() {
                 // Past two mods the rows shrink to one line each (icon, name,
@@ -6524,6 +6586,11 @@ impl BrowseView {
             return Some(self.frame(ElementId::Name(format!("author:{name}").into()), body, window, cx));
         }
         if let Some(m) = self.selected.clone() {
+            // The install lookup is keyed by project, instance and its mod
+            // count, so a change of instance or an install under the open
+            // panel leaves it without one: ask again (once) rather than
+            // lose the install row.
+            self.want_plan(&m, cx);
             if let (0, Some(Load::Ready(d))) = (self.detail_tab, self.detail.get(&m.id)) {
                 let (id, segments, images) = (m.id, d.segments.clone(), d.images.clone());
                 if crate::img_log::on() {
