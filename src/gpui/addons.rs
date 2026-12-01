@@ -13,6 +13,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use crate::switch::Switch;
 use gpui_kit::component::{
@@ -348,6 +349,9 @@ impl Render for ColDrag {
     }
 }
 
+/// Gap between the selection bar's list button and the list above it: more than the
+/// bar's own padding, so the list ends clear of the bar's top edge.
+const BAR_MENU_GAP: f32 = 14.0;
 /// The name column's narrowest (columns step aside below it) and widest
 /// (on wide windows the actions follow the name instead of the far edge).
 const NAME_MIN: f32 = 16.0;
@@ -969,6 +973,8 @@ pub struct AddonsView {
     yours_first: bool,
     sort: (SortCol, bool),
     pub(crate) selected: HashSet<String>,
+    /// The selection bar's "Install in another instance" list while it is open.
+    bar_menu: Option<Entity<PopupMenu>>,
     /// Resource packs Paxi (or another global folder) also has: shown,
     /// rather than folded into one row.
     pub(crate) show_copies: bool,
@@ -1150,6 +1156,7 @@ impl AddonsView {
             yours_first: false,
             sort: (SortCol::Added, false),
             selected: HashSet::new(),
+            bar_menu: None,
             pick: PickState::default(),
             pick_anchor: None,
             swept: HashSet::new(),
@@ -3600,17 +3607,55 @@ impl AddonsView {
         let has_other = self.store.read(cx).instances().iter().any(|i| i.root != inst.root && i.unreadable.is_none());
         if !self.remote && self.class != cf::CLASS_DATAPACKS && has_other {
             let (view, files) = (cx.entity(), f5);
-            extra.push(
-                Button::new("bulk-elsewhere")
-                    .small()
-                    .ghost()
-                    .icon(IconName::Download)
-                    .label("Install in another instance")
-                    .dropdown_caret(true)
-                    .tooltip("Put the picked mods in another instance")
-                    .dropdown_menu(move |menu: PopupMenu, window, cx| Self::elsewhere_list(menu, &view, &files, window, cx))
-                    .into_any_element(),
-            );
+            // The bar floats at the bottom, so the list opens above the button.
+            // A stock dropdown's gap is smaller than the bar's own padding, which
+            // left the list sitting on the bar's edge: this one keeps clear of it.
+            let mut pop = Popover::new("bulk-elsewhere-pop")
+                .anchor(Anchor::BottomLeft)
+                .offset(px(BAR_MENU_GAP))
+                .appearance(false)
+                .overlay_closable(false)
+                .open(self.bar_menu.is_some())
+                .on_open_change(cx.listener(move |this, open: &bool, window, cx| {
+                    if !*open {
+                        this.bar_menu = None;
+                        cx.notify();
+                        return;
+                    }
+                    if this.bar_menu.is_some() {
+                        return;
+                    }
+                    // Built after this update ends: the list reads this view.
+                    let (v, f) = (view.clone(), files.clone());
+                    window.defer(cx, move |window, cx| {
+                        let (v2, f2) = (v.clone(), f.clone());
+                        let menu = PopupMenu::build(window, cx, move |m, window, cx| Self::elsewhere_list(m, &v2, &f2, window, cx));
+                        menu.focus_handle(cx).focus(window, cx);
+                        v.update(cx, |this, cx| {
+                            // Picking a row (or Esc, or a click elsewhere) closes it.
+                            cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+                                this.bar_menu = None;
+                                cx.notify();
+                            })
+                            .detach();
+                            this.bar_menu = Some(menu);
+                            cx.notify();
+                        });
+                    });
+                }))
+                .trigger(
+                    Button::new("bulk-elsewhere")
+                        .small()
+                        .ghost()
+                        .icon(IconName::Download)
+                        .label("Install in another instance")
+                        .dropdown_caret(true)
+                        .tooltip("Put the picked mods in another instance"),
+                );
+            if let Some(menu) = self.bar_menu.clone() {
+                pop = pop.child(menu);
+            }
+            extra.push(pop.into_any_element());
         }
         if !ups.is_empty() {
             let n = ups.len();
@@ -6082,7 +6127,12 @@ Change version", a.file_name).into()
             let before = crate::store::Before::at(&into.root);
             let line = match files.as_slice() {
                 [f] => hopper::browse::install_same(&from, f, &into, allow, job)?,
-                _ => hopper::browse::install_many(&from, &files, &into, allow, job)?,
+                _ => {
+                    // One History row for the whole batch (the mods they needed
+                    // included), so Undo there takes it back in one step too.
+                    let _one = hopper::actor::batch(&into.root, hopper::actor::Who::you());
+                    hopper::browse::install_many(&from, &files, &into, allow, job)?
+                }
             };
             job.detail(line);
             job.show();

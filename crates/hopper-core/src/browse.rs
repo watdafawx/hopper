@@ -370,6 +370,11 @@ impl Plan {
         if self.already.len() == total {
             return format!("All already in {}", into.name);
         }
+        // Some are there already and the rest have no file: say there is nothing
+        // new to add rather than blaming only the version.
+        if !self.already.is_empty() {
+            return format!("Nothing new fits ({} already in {})", self.already.len(), into.name);
+        }
         if !self.no_version.is_empty() && self.no_loader.is_empty() {
             return format!("No version for Minecraft {}", into.game_version);
         }
@@ -382,11 +387,23 @@ impl Plan {
     /// The one line after a batch: what went in and who stayed out.
     /// `failed`: mods that fit but couldn't be added.
     pub fn summary(&self, into: &Instance, added: usize, failed: &[String]) -> String {
-        let game = format!("{} {}", into.game_version, install::loader_of(into).name());
         let mut parts = vec![format!("Added {added} to {}.", into.name)];
+        let rest = self.left_out(into, failed);
+        if !rest.is_empty() {
+            parts.push(rest);
+        }
+        parts.join(" ")
+    }
+
+    /// Who stayed out and why, in plain words, names cut after
+    /// [`NAMES_SHOWN`]: "3 have no version for 1.21.1 NeoForge: A, B, C.
+    /// 2 were already there: D, E." Empty when nobody stayed out.
+    pub fn left_out(&self, into: &Instance, failed: &[String]) -> String {
+        let game = format!("{} {}", into.game_version, install::loader_of(into).name());
+        let mut parts = Vec::new();
         let mut left = |names: &[String], what: String| {
             if !names.is_empty() {
-                parts.push(format!("{} {what}: {}.", names.len(), names.join(", ")));
+                parts.push(format!("{} {what}: {}.", names.len(), names_line(names)));
             }
         };
         let have = |n: usize| if n == 1 { "has" } else { "have" };
@@ -395,6 +412,34 @@ impl Plan {
         left(&self.already, format!("{} already there", if self.already.len() == 1 { "was" } else { "were" }));
         left(failed, "couldn't be added".into());
         parts.join(" ")
+    }
+
+    /// The toast after a batch: "Installed 5 in Neo" over the left-out line.
+    /// `added` counts every file that came in, the mods it needed included
+    /// (`needed` of them, said once so the count isn't a surprise).
+    pub fn toast(&self, into: &Instance, added: usize, needed: usize, failed: &[String]) -> (String, String) {
+        let title = format!("Installed {added} in {}", into.name);
+        let mut body = Vec::new();
+        if needed > 0 {
+            body.push(format!("{needed} of them {} needed by the others.", if needed == 1 { "is" } else { "are" }));
+        }
+        let rest = self.left_out(into, failed);
+        if !rest.is_empty() {
+            body.push(rest);
+        }
+        (title, body.join(" "))
+    }
+}
+
+/// How many names a sentence lists before "and N more".
+pub const NAMES_SHOWN: usize = 3;
+
+/// "A, B, C" or, past [`NAMES_SHOWN`], "A, B, C and 2 more".
+pub fn names_line(names: &[String]) -> String {
+    let shown = names.iter().take(NAMES_SHOWN).cloned().collect::<Vec<_>>().join(", ");
+    match names.len().saturating_sub(NAMES_SHOWN) {
+        0 => shown,
+        n => format!("{shown} and {n} more"),
     }
 }
 
@@ -412,6 +457,9 @@ pub fn install_many(from: &Instance, files: &[String], into: &Instance, allow_so
     let plan = Plan::of(&items);
     let (mut added, mut failed) = (0, Vec::new());
     let mut now = into.clone();
+    // What the instance had, so the toast counts and can undo everything the
+    // batch brought in, the mods they needed included.
+    let had: std::collections::HashSet<String> = into.addons.iter().map(|a| a.file_name.clone()).collect();
     for (n, (f, (name, fit))) in files.iter().zip(&items).enumerate() {
         if !fit.can_install() {
             continue;
@@ -430,6 +478,15 @@ pub fn install_many(from: &Instance, files: &[String], into: &Instance, allow_so
     }
     let line = plan.summary(into, added, &failed);
     anyhow::ensure!(added > 0, "{line}");
+    crate::instances::reload(&mut now);
+    let came: Vec<String> = now.addons.iter().filter(|a| !had.contains(&a.file_name)).map(|a| a.file_name.clone()).collect();
+    // One toast for the batch (the per-mod ones from each install are
+    // replaced), with one Undo for every file that came.
+    let total = came.len().max(added);
+    let (title, body) = plan.toast(into, total, total.saturating_sub(added), &failed);
+    job.toast(title, format!("{} didn't install", into.name));
+    job.toast_body(body, Some(into.root.clone()));
+    job.toast_undo(into.root.clone(), came);
     Ok(line)
 }
 
@@ -781,6 +838,37 @@ mod tests {
         let none = Plan::of(&[("A".into(), Fit::NoVersion("1.21.1".into())), ("B".into(), Fit::NoVersion("1.21.1".into()))]);
         assert_eq!(none.note(2, &neo), "No version for Minecraft 1.21.1");
         assert_eq!(Plan::of(&[("A".into(), Fit::Already), ("B".into(), Fit::Already)]).note(2, &neo), "All already in Neo");
+        assert_eq!(
+            Plan::of(&[("A".into(), Fit::Already), ("B".into(), Fit::NoVersion("1.21.1".into()))]).note(2, &neo),
+            "Nothing new fits (1 already in Neo)"
+        );
+    }
+
+    /// The batch toast: counted title, names cut after three, "already
+    /// there" kept apart from "no version", needed mods said once.
+    #[test]
+    fn batch_toast_words() {
+        let neo = game("Neo", "1.21.1", "neoforge-21.1.200");
+        let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let plan = Plan {
+            go: n(&["G1"]),
+            already: n(&["D1", "D2"]),
+            no_version: n(&["A", "B", "C"]),
+            no_loader: vec![],
+        };
+        let (title, body) = plan.toast(&neo, 5, 0, &[]);
+        assert_eq!(title, "Installed 5 in Neo");
+        assert_eq!(body, "3 have no version for 1.21.1 NeoForge: A, B, C. 2 were already there: D1, D2.");
+        let many = Plan { no_version: n(&["A", "B", "C", "D", "E", "F"]), ..Plan::default() };
+        let (_, body) = many.toast(&neo, 2, 1, &n(&["Z"]));
+        assert_eq!(
+            body,
+            "1 of them is needed by the others. 6 have no version for 1.21.1 NeoForge: A, B, C and 3 more. 1 couldn't be added: Z."
+        );
+        let (title, body) = Plan::default().toast(&neo, 4, 2, &[]);
+        assert_eq!((title.as_str(), body.as_str()), ("Installed 4 in Neo", "2 of them are needed by the others."));
+        assert_eq!(names_line(&n(&["A", "B", "C"])), "A, B, C");
+        assert_eq!(names_line(&n(&["A", "B", "C", "D"])), "A, B, C and 1 more");
     }
 
     /// Already installed beats any file check, with no lookup; a local jar
