@@ -221,23 +221,23 @@ pub fn auto_pick() -> AutoPick {
     {
         return c.pick.clone();
     }
-    match fetch_capped() {
-        Some(p) => {
-            if let Some(path) = &path {
-                write_cache(path, &p, now);
-            }
-            p
-        }
+    match fetch_capped(path, now) {
+        Some(p) => p,
         None => old.map(|c| c.pick).unwrap_or_else(|| AutoPick::usual("")),
     }
 }
 
-/// `fetch` on its own thread, given up on after `FETCH_LIMIT` (the thread
-/// finishes in the background and its answer is dropped).
-fn fetch_capped() -> Option<AutoPick> {
+/// `fetch` on its own thread, given up on after `FETCH_LIMIT`. A slow
+/// answer still lands in the cache (the thread writes it), so the next
+/// dialog starts from it.
+fn fetch_capped(path: Option<PathBuf>, now: u64) -> Option<AutoPick> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(fetch());
+        let p = fetch();
+        if let (Some(p), Some(path)) = (&p, &path) {
+            write_cache(path, p, now);
+        }
+        let _ = tx.send(p);
     });
     rx.recv_timeout(FETCH_LIMIT).ok().flatten()
 }

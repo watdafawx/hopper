@@ -315,8 +315,7 @@ impl Render for CreateForm {
         let mc_field = Field::new().label("Minecraft").child(
             v_flex()
                 .gap_1p5()
-                .items_start()
-                .child(widgets::field_picker(
+                .child(h_flex().child(widgets::field_picker(
                     "new-mc",
                     if self.game_version.is_empty() {
                         "Loading versions".into()
@@ -332,7 +331,7 @@ impl Render for CreateForm {
                         .collect(),
                     rem,
                     pick_version,
-                ))
+                )))
                 .when(few, |c| {
                     c.child(div().text_sm().text_color(warning).child(format!(
                         "If you pick Minecraft {}, fewer mods work with it so far.",
@@ -343,8 +342,7 @@ impl Render for CreateForm {
         let kind_field = Field::new().label(if self.server { "Type" } else { "Mod system" }).child(
             v_flex()
                 .gap_1p5()
-                .items_start()
-                .child(
+                .child(h_flex().child(
                     widgets::Segmented::new("new-kind")
                         .selected_index(kind_ix)
                         .children(kinds.iter().map(|(_, l)| widgets::SegItem::new().label(*l)))
@@ -355,7 +353,7 @@ impl Render for CreateForm {
                             this.pick_loader();
                             cx.notify();
                         })),
-                )
+                ))
                 .when(!self.server, |c| {
                     c.child(div().text_sm().text_color(muted).child(
                         "None means plain Minecraft, with no mods. Most mods are made for one mod system, so pick the one your mods use.",
