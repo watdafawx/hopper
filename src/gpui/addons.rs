@@ -837,6 +837,28 @@ impl Breaks {
     }
 }
 
+/// Undo of an install: takes out the files it brought in, all at once (one
+/// change in History, which undoes them together).
+pub(crate) fn take_out(store: &Entity<Store>, root: &Path, files: &[String], window: &mut Window, cx: &mut App) {
+    let r = store.update(cx, |s, cx| {
+        let r = s.remove_files(root, files);
+        cx.notify();
+        r
+    });
+    window.push_notification(
+        match r {
+            Ok(()) => Notification::success(format!("Took out {}. Undo in ⋯ › History.", took_out_text(files.len()))),
+            Err(e) => Notification::error(hopper::plain_error::plain(e)),
+        },
+        cx,
+    );
+}
+
+/// "Sodium" is one mod, "4 mods" are several.
+fn took_out_text(n: usize) -> String {
+    if n == 1 { "the mod".to_string() } else { format!("{n} mods") }
+}
+
 /// Moves removed files back and puts their entries back in the instance.
 pub(crate) fn undo_remove(store: &Entity<Store>, root: PathBuf, items: Vec<Removed>, window: &mut Window, cx: &mut App) {
     let s = store.read(cx);
@@ -3965,7 +3987,7 @@ impl AddonsView {
                     .px_3()
                     .gap_3()
                     .child(widgets::caption(
-                        format!("{n} jars not from CurseForge"),
+                        if *n == 1 { "1 mod not from CurseForge".to_string() } else { format!("{n} mods not from CurseForge") },
                         cx,
                     ))
                     .child(
@@ -6164,7 +6186,6 @@ pub fn set_locks(
 /// How Risk shows in the review (the kind itself is hopper::install::Risk).
 trait RiskUi {
     fn tag(self, cx: &App) -> gpui_kit::component::tag::Tag;
-    fn label(self) -> &'static str;
 }
 
 impl RiskUi for Risk {
@@ -6172,17 +6193,9 @@ impl RiskUi for Risk {
     fn tag(self, cx: &App) -> gpui_kit::component::tag::Tag {
         let theme = cx.theme();
         match self {
-            Risk::Patch => widgets::chip(theme.success).child("Patch"),
-            Risk::Major => widgets::chip(theme.warning).child("Major"),
-            Risk::Pre => widgets::chip(theme.danger).child("Alpha / beta"),
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Risk::Patch => "fixes within the same version",
-            Risk::Major => "new major or minor versions: worth a look at the changelog",
-            Risk::Pre => "test versions, not marked as releases",
+            Risk::Patch => widgets::chip(theme.success).child(self.name()),
+            Risk::Major => widgets::chip(theme.warning).child(self.name()),
+            Risk::Pre => widgets::chip(theme.danger).child(self.name()),
         }
     }
 }
@@ -6334,9 +6347,8 @@ impl Render for UpdateReview {
                                     cx.notify();
                                 })),
                         )
-                        .child(div().w_8().text_sm().font_semibold().child(rows.len().to_string()))
                         .child(g.tag(cx))
-                        .child(widgets::caption(g.label(), cx).text_xs().min_w_0()),
+                        .child(widgets::caption(g.note(rows.len()), cx).text_xs().min_w_0()),
                 )
                 .children(rows.iter().map(|r| {
                     let pid = r.update.project_id;
@@ -6839,13 +6851,13 @@ impl AddonsView {
             _ if self.server => (
                 IconName::Package,
                 "No mods yet",
-                "Add content finds mods for this server, or drop .jar files on the window.",
+                "Add mods, or drop mod files on the window.",
                 "Add mods",
             ),
             _ => (
                 IconName::Package,
                 "No mods yet",
-                "Add content finds mods for this instance, or drop .jar files on the window.",
+                "Add mods, or drop mod files on the window.",
                 "Add mods",
             ),
         };

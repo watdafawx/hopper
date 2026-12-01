@@ -104,7 +104,7 @@ impl Render for DeleteForm {
                     .bg(theme.muted)
                     .children(world_line)
                     .child(row("Its mods, configs and every other file".into(), None))
-                    .when(self.backups, |c| c.child(row("Its backups in .hopper-backups".into(), None))),
+                    .when(self.backups, |c| c.child(row("Its backups".into(), None))),
             )
             .when(self.panel.is_some() || !self.worlds.is_empty(), |c| {
                 c.child(

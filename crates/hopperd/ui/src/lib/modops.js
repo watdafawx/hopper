@@ -5,6 +5,7 @@ import { api, post } from './api.js';
 import { say } from './toast.svelte.js';
 import { confirmIt, choose } from './dialog.svelte.js';
 import { followJob } from './jobs.js';
+import { plainError } from './plainError.js';
 import { removing, askRemove, offerUndo } from './modsremove.svelte.js';
 
 const what = (mods) => (mods.length === 1 ? mods[0].name : `${mods.length} mods`);
@@ -77,6 +78,18 @@ export async function removeMods(base, mods, alive, { onUndo = () => {} } = {}) 
     say(e.message, true);
     // Some may have gone before the one that failed.
     return /removed \d+ before/i.test(e.message);
+  }
+}
+
+/** Undo of an install: takes out the files it brought in, together (one change in Mods › History). */
+export async function takeOut(base, files) {
+  try {
+    const r = await post(`${base}/mods/remove-many`, { files });
+    say(`Took out ${r.removed === 1 ? 'the mod' : `${r.removed} mods`}. Undo in Mods › History.`);
+    return true;
+  } catch (e) {
+    say(plainError(e.message), true);
+    return false;
   }
 }
 

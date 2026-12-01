@@ -723,7 +723,7 @@ impl WorldsView {
                                 .small()
                                 .icon(IconName::Archive)
                                 .label("Back up")
-                                .tooltip(if server { "Back up into the server's Backups" } else { "Zip into .hopper-backups/worlds" })
+                                .tooltip(if server { "Back up into the server's Backups" } else { "Zip this world into the game's backups" })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.back_up(&[dir4.clone()], cx)
@@ -1492,7 +1492,7 @@ impl Render for WorldsView {
                             .ghost()
                             .icon(IconName::Archive)
                             .label("Back up")
-                            .tooltip(if server { "Back up into the server's Backups" } else { "Zip into .hopper-backups/worlds" })
+                            .tooltip(if server { "Back up into the server's Backups" } else { "Zip this world into the game's backups" })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let dirs = this.picked_dirs();
                                 this.back_up(&dirs, cx)

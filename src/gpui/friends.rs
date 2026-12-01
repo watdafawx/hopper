@@ -1444,7 +1444,7 @@ impl FriendsPanel {
                 .xsmall()
                 .outline()
                 .icon(IconName::Upload)
-                .label(if pushing { "Pushing...".to_string() } else { hopper::syncmode::push_label(*changes) })
+                .label(if pushing { "Pushing…".to_string() } else { hopper::syncmode::push_label(*changes) })
                 .disabled(pushing)
                 .tooltip("Sends your changes to the people you share with")
                 .on_click(cx.listener(move |this, _, _, cx| this.store.update(cx, |s, cx| s.push_changes(std::slice::from_ref(&root), cx))));
@@ -1454,7 +1454,7 @@ impl FriendsPanel {
             .xsmall()
             .outline()
             .icon(IconName::RefreshCw)
-            .label(if pulling { "Checking..." } else if in_step { "Check now" } else { "Pull now" })
+            .label(if pulling { "Checking…" } else if in_step { "Check now" } else { "Pull now" })
             .disabled(pulling)
             .tooltip("Checks the group for newer changes and takes them in now")
             .on_click(cx.listener(move |this, _, _, cx| this.store.update(cx, |s, cx| s.pull_group_now(&root, cx))))
@@ -2116,7 +2116,7 @@ impl FriendsPanel {
                             Button::new("gs-manage")
                                 .xsmall()
                                 .outline()
-                                .label("Manage...")
+                                .label("Manage…")
                                 .tooltip("See every shared mod and stop several at once")
                                 .on_click(cx.listener(move |this, _, window, cx| this.manage_shared(gid.clone(), gname.clone(), window, cx))),
                         )
@@ -3796,8 +3796,8 @@ impl CopyState {
     /// The line under the pack's name, when there's something to say.
     fn note(&self, sender: &str) -> Option<String> {
         match self {
-            CopyState::Failed(why, true) => Some(format!("Couldn't get {sender}'s changes: {why} Trying again soon.")),
-            CopyState::Failed(why, false) => Some(format!("Couldn't get {sender}'s changes: {why}")),
+            CopyState::Failed(why, true) => Some(format!("Couldn't get {sender}'s changes: {} Trying again soon.", hopper::plain_error::plain(why))),
+            CopyState::Failed(why, false) => Some(format!("Couldn't get {sender}'s changes: {}", hopper::plain_error::plain(why))),
             CopyState::Held(names) => Some(match names.as_slice() {
                 [one] => format!("{one} is from GitHub or another link, so it wasn't added. Update asks about it."),
                 many => format!("{} mods from GitHub and other links weren't added. Update asks about them.", many.len()),

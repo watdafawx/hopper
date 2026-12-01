@@ -2190,7 +2190,7 @@ pub fn pack_page(
     let m = match page {
         Some(PackPage::Ready(m, ..)) => m,
         Some(PackPage::Failed(e)) => {
-            return caption(format!("Couldn't load the pack's page: {e}"), cx).into_any_element();
+            return caption(format!("Couldn't load the pack's page: {}", hopper::plain_error::plain(format!("{e}"))), cx).into_any_element();
         }
         _ => return caption("Loading the pack's page…", cx).into_any_element(),
     };
@@ -2418,7 +2418,7 @@ pub fn translate_bar(
             )
             .into_any_element(),
         BarState::Failed(e) => row()
-            .child(text(format!("Couldn't translate: {e}")).text_color(theme.danger))
+            .child(text(format!("Couldn't translate: {}", hopper::plain_error::plain(format!("{e}")))).text_color(theme.danger))
             .child(
                 Button::new(SharedString::from(format!("{id}-retry")))
                     .label("Try again")

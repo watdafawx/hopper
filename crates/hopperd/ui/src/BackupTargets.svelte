@@ -5,6 +5,7 @@
   import { onMount } from 'svelte';
   import { CloudUpload, Plus, Trash2, Pencil, PlugZap, AlertTriangle, KeyRound, Copy, Inbox } from '@lucide/svelte';
   import { api, post, del } from './lib/api.js';
+  import { plainError } from './lib/plainError.js';
   import { say } from './lib/toast.svelte.js';
   import { confirmIt, ask } from './lib/dialog.svelte.js';
   import { whenLabel, fullDate } from './lib/worlds.js';
@@ -224,7 +225,7 @@
           <div>{t.name} <span class="chip">{label(t.kind)}</span></div>
           <div class="tiny muted ell mono">{t.place}</div>
           <div class="tiny muted">{t.servers.length ? t.servers.map((s) => `${s.name}: ${s.copies} backup${s.copies === 1 ? '' : 's'}${s.pending ? `, ${s.pending} waiting` : ''}`).join(' · ') : 'No server copies here yet; pick it in a server\'s Backups tab.'}</div>
-          {#if bad}<div class="tiny err"><AlertTriangle size={11} /> {bad.name}: {bad.last_error}</div>{/if}
+          {#if bad}<div class="tiny err"><AlertTriangle size={11} /> {bad.name}: {plainError(bad.last_error)}</div>{/if}
         </div>
         <label class="switch" title={t.enabled ? 'Pause copies' : 'Resume copies'}><input type="checkbox" checked={t.enabled} aria-label="Copy to {t.name}" onchange={(e) => toggle(t, e)} /><span></span></label>
         <button class="btn sm icon ghost" title="Edit" onclick={() => edit(t)}><Pencil size={13} /></button>

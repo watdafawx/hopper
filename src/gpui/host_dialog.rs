@@ -2120,7 +2120,7 @@ pub fn open_for_files(
                 }
                 Err(e) => window.push_notification(
                     gpui_kit::component::notification::Notification::error(format!(
-                        "Couldn't look up {name}: {e:#}"
+                        "Couldn't look up {name}: {}", hopper::plain_error::plain(format!("{e:#}"))
                     )),
                     cx,
                 ),
@@ -2176,8 +2176,8 @@ pub fn open_for_client_pack(
                 }
                 Err(e) => window.push_notification(
                     gpui_kit::component::notification::Notification::error(format!(
-                        "Couldn't look up {}: {e:#}",
-                        pack.name
+                        "Couldn't look up {}: {}",
+                        pack.name, hopper::plain_error::plain(format!("{e:#}"))
                     )),
                     cx,
                 ),

@@ -388,7 +388,7 @@ impl AppearanceButton {
                             .ghost()
                             .xsmall()
                             .icon(IconName::FolderOpen)
-                            .tooltip("Open your theme folder: gpui-component theme .json files go here")
+                            .tooltip("Open your theme folder: put your own theme files here")
                             .on_click(|_, _, _| {
                                 if let Some(d) = crate::theme::custom_dir() {
                                     let _ = std::fs::create_dir_all(&d);
@@ -441,7 +441,7 @@ impl AppearanceButton {
                                     .child(zoom_btn("zoom-reset", IconName::RotateCcw, "Reset zoom (Ctrl 0)", || Box::new(crate::app::ZoomReset))),
                             ),
                     )
-                    .child(switch_row("ap-still", "Still header", s.still_header, |st, v| st.still_header = v))
+                    .child(switch_row("ap-still", "Keep the header still", s.still_header, |st, v| st.still_header = v))
                     .child(switch_row("ap-smooth", "Smooth scrolling", s.smooth_scroll, |st, v| st.smooth_scroll = v)),
             )
             .child(

@@ -13,8 +13,8 @@
 
   let { server, updates, mods = [], busy = '', onApply, onClose } = $props();
   const GROUPS = [
-    ['patch', 'Patch', 'running', 'fixes within the same version'],
-    ['major', 'Major', 'starting', 'new major or minor versions: worth a look at the changelog'],
+    ['patch', 'Small fixes', 'running', 'small changes on the version you have'],
+    ['major', 'Bigger updates', 'starting', 'new versions: worth a look at what changed'],
     ['pre', 'Alpha / beta', 'crashed', 'test versions, not marked as releases'],
   ];
   // Ticked when the dialog opens; later changes are the user's.
@@ -81,7 +81,7 @@
         {@const all = g.rows.every((u) => picked.has(u.project_id))}
         <div class="gh row">
           <input type="checkbox" checked={all} onchange={() => group(g, !all)} />
-          <b class="n">{g.rows.length}</b><span class="chip {g.tint}">{g.label}</span><span class="tiny muted ell">{g.about}</span>
+          <span class="chip {g.tint}">{g.label}</span><span class="tiny muted ell">{g.rows.length} {g.rows.length === 1 ? 'mod' : 'mods'} · {g.about}</span>
         </div>
         {#each g.rows as u (u.project_id)}
           {@const on = picked.has(u.project_id)}
@@ -112,7 +112,6 @@
   .box h3 { margin: 0; font-size: 15px; font-weight: 600; }
   .list { overflow: auto; display: flex; flex-direction: column; gap: 2px; min-height: 0; }
   .gh { gap: 8px; padding: 8px 4px 4px; }
-  .gh .n { width: 28px; }
   .gap4 { gap: 4px; }
   .u { padding: 4px 4px 4px 24px; border-radius: var(--radius); }
   .u.dim .nm, .u.dim img, .u.dim .vchip { opacity: 0.55; }

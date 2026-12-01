@@ -1196,7 +1196,7 @@ impl BackupsTab {
                 );
             }
             Load::Failed(e) => {
-                return Some(div().text_xs().text_color(theme.danger).child(format!("Couldn't compare with now: {e}")).into_any_element());
+                return Some(div().text_xs().text_color(theme.danger).child(format!("Couldn't compare with now: {}", hopper::plain_error::plain(format!("{e}")))).into_any_element());
             }
             Load::Ready(c) => c,
         };

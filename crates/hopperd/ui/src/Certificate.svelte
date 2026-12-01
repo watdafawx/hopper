@@ -5,6 +5,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { ShieldCheck, Copy } from '@lucide/svelte';
   import { api } from './lib/api.js';
+  import { plainError } from './lib/plainError.js';
   import { say } from './lib/toast.svelte.js';
 
   let { port } = $props();
@@ -80,7 +81,7 @@
         {:else if !s.covers && s.next_try}<div class="f"><span class="l">Next try</span><span class="small">{date(s.next_try)}</span></div>{/if}
         {#if s.ip_change}<div class="f"><span class="l">IP changed</span><span class="small warn">{s.ip_change}</span></div>{/if}
         {#if s.note}<div class="f"><span class="l">Note</span><span class="small">{s.note}</span></div>{/if}
-        {#if s.last_error}<div class="f"><span class="l">Last try</span><span class="small err">{s.last_error}</span></div>{/if}
+        {#if s.last_error}<div class="f"><span class="l">Last try</span><span class="small err">{plainError(s.last_error)}</span></div>{/if}
       </div>
       <p class="tiny muted">Port 443 on {s.public_ip ?? 'your public IP'} must reach this panel: forward it to port {port} on your router (port 80 too helps if 443 is blocked). The LAN and paired Hopper desktops keep working either way.</p>
       {#if !s.domain}<p class="tiny muted">Home connection whose IP changes? Then this address changes too. A domain stays the same: a free dynamic DNS name such as <a href="https://www.duckdns.org" target="_blank" rel="noopener">DuckDNS</a>, set as <span class="mono">acme_domain</span> in hopperd.toml.</p>{/if}

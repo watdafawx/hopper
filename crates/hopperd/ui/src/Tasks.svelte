@@ -7,6 +7,7 @@
   import { ListChecks, CircleCheck, CircleX, Copy } from '@lucide/svelte';
   import { api, post } from './lib/api.js';
   import { say } from './lib/toast.svelte.js';
+  import { plainError } from './lib/plainError.js';
 
   let jobs = $state([]);
   let open = $state(false);
@@ -123,7 +124,7 @@
                 </span>
                 <div class="txt">
                   <div class="t">{j.title}</div>
-                  <div class="d" class:bad={j.error && !j.cancelled}>{j.error || j.detail}</div>
+                  <div class="d" class:bad={j.error && !j.cancelled}>{j.error ? plainError(j.error) : j.detail}</div>
                 </div>
                 {#if j.done && j.error && !j.cancelled}<button class="btn ghost sm" onclick={() => copy(j)}><Copy size={12} />Copy details</button>{/if}
                 <button class="btn ghost sm" title={j.done ? 'Remove from the list' : 'Stops at the next safe point'} onclick={() => act(j)}>{j.done ? 'Dismiss' : 'Cancel'}</button>

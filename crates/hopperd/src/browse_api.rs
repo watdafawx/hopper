@@ -641,10 +641,18 @@ async fn install_into(State(app): State<Arc<App>>, headers: HeaderMap, method: M
         };
         job.detail(format!("Adding {}", m.name));
         let root = inst.root.clone();
+        let had: std::collections::HashSet<String> = inst.addons.iter().map(|a| a.file_name.clone()).collect();
         let place = browse::Placement { instances_root: &root, target: Some(inst), dest };
         let (_, line) = browse::install_project(&m, file, class, place, job)?;
         log::info!("{}: {line}", e.name);
-        Ok(json!({ "name": m.name, "line": line, "restart_needed": e.server.state().is_alive() }))
+        // What a mod needed came along: its files, so the page can say so and
+        // offer Undo for all of them together.
+        let files: Vec<String> = if class == cf::CLASS_MODS {
+            crate::mods_api::instance_of(&e).map(|i| i.addons.into_iter().map(|a| a.file_name).filter(|f| !had.contains(f)).collect()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        Ok(json!({ "name": m.name, "line": line, "restart_needed": e.server.state().is_alive(), "files": files }))
     });
     Ok(Json(json!({ "job": job })))
 }

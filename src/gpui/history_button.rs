@@ -1,7 +1,7 @@
-//! The History button in an instance's header: an icon-only button that
-//! opens History, with a badge counting what was added since History was
-//! last opened for that instance, and a short turn of the icon when a new
-//! entry lands.
+//! The History button in an instance's header: opens History (the icon, and
+//! the word "History" while the header has room), with a badge counting
+//! what was added since History was last opened for that instance, and a
+//! short turn of the icon when a new entry lands.
 //!
 //! It is its own small view, so the recount and the animation redraw only
 //! this button, never the whole header.
@@ -122,6 +122,8 @@ pub struct HistoryButton {
     pulse: u64,
     /// The first read has happened (it sets the count without a pulse).
     read: bool,
+    /// The word "History" shows beside the icon (the header has room).
+    labeled: bool,
     /// A count is waiting or running.
     job: Option<Task<()>>,
     /// The store changed while a count was waiting: count once more after.
@@ -165,7 +167,7 @@ impl HistoryButton {
                 })]
             }
         };
-        let mut this = Self { source, on_open, count: 0, pulse: 0, read: false, job: None, again: false, _subs: subs };
+        let mut this = Self { source, on_open, count: 0, pulse: 0, read: false, labeled: false, job: None, again: false, _subs: subs };
         this.recount(Duration::ZERO, cx);
         this
     }
@@ -203,6 +205,14 @@ impl HistoryButton {
         }));
     }
 
+    /// Shows or hides the word beside the icon, as the header gives room.
+    pub fn set_labeled(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.labeled != on {
+            self.labeled = on;
+            cx.notify();
+        }
+    }
+
     pub fn is_for(&self, root: &Path) -> bool {
         matches!(&self.source, Source::Folder(r) if r == root)
     }
@@ -216,7 +226,7 @@ impl Render for HistoryButton {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (count, pulse, primary) = (self.count, self.pulse, theme.primary);
-        let tip = if count > 0 { format!("History ({count} new)") } else { "History".to_string() };
+        let tip = tooltip(count);
         let source = self.source.clone();
         let on_open = self.on_open.clone();
         div()
@@ -230,6 +240,7 @@ impl Render for HistoryButton {
                     .ghost()
                     .small()
                     .icon(IconName::RotateCcwClock)
+                    .when(self.labeled, |b| b.label("History"))
                     .tooltip(tip)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let s = source.clone();
@@ -270,6 +281,17 @@ impl Render for HistoryButton {
     }
 }
 
+/// What hovering the button says: what History is, and what its number
+/// counts (the changes since it was last opened).
+fn tooltip(new: usize) -> String {
+    let what = "History: what Hopper changed here, with Undo";
+    match new {
+        0 => what.to_string(),
+        1 => format!("{what}. 1 change since you last looked."),
+        n => format!("{what}. {n} changes since you last looked."),
+    }
+}
+
 /// A Hopper Server reports which areas changed; History entries come from the
 /// mods area ("*" means everything).
 fn touches_mods(areas: &[String]) -> bool {
@@ -278,7 +300,14 @@ fn touches_mods(areas: &[String]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::touches_mods;
+    use super::{touches_mods, tooltip};
+
+    #[test]
+    fn the_tooltip_says_what_the_badge_counts() {
+        assert_eq!(tooltip(0), "History: what Hopper changed here, with Undo");
+        assert!(tooltip(1).ends_with("1 change since you last looked."));
+        assert!(tooltip(7).ends_with("7 changes since you last looked."));
+    }
 
     #[test]
     fn only_mod_changes_recount_the_badge() {

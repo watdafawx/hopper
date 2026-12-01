@@ -993,6 +993,31 @@ impl Risk {
             Risk::Pre => "pre",
         }
     }
+
+    /// The group's name in the review before updating.
+    pub fn name(self) -> &'static str {
+        match self {
+            Risk::Patch => "Small fixes",
+            Risk::Major => "Bigger updates",
+            Risk::Pre => "Alpha / beta",
+        }
+    }
+
+    /// What the group means, for the line beside its name.
+    pub fn about(self) -> &'static str {
+        match self {
+            Risk::Patch => "small changes on the version you have",
+            Risk::Major => "new versions: worth a look at what changed",
+            Risk::Pre => "test versions, not marked as releases",
+        }
+    }
+
+    /// The group's line in the review: "3 mods · small changes on the
+    /// version you have". The count sits in words, so it never reads as a
+    /// number of bugs.
+    pub fn note(self, n: usize) -> String {
+        format!("{n} {} · {}", if n == 1 { "mod" } else { "mods" }, self.about())
+    }
 }
 
 /// The numbers at the start of a version: "5.27.26-beta" gives [5, 27, 26].
@@ -3284,5 +3309,18 @@ mod era_tests {
         assert_eq!(pick_best(&files, "1.21.1").unwrap().id, 9);
         assert!(pick_update(&files, "1.21.1", 1, 0).is_none());
         assert_eq!(pick_update(&files, "1.21.1", 2, 0).unwrap().id, 9);
+    }
+}
+
+#[cfg(test)]
+mod risk_words_tests {
+    use super::Risk;
+
+    #[test]
+    fn the_review_names_each_group_in_plain_words() {
+        assert_eq!(Risk::Patch.name(), "Small fixes");
+        assert_eq!(Risk::Patch.note(1), "1 mod · small changes on the version you have");
+        assert_eq!(Risk::Major.note(3), "3 mods · new versions: worth a look at what changed");
+        assert_eq!(Risk::Pre.note(2), "2 mods · test versions, not marked as releases");
     }
 }

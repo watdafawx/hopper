@@ -20,10 +20,16 @@ struct WaitingOnPlayer;
 /// Shows the toast for job `j` that just ended, if it asked for one.
 pub fn ended(store: &Entity<Store>, j: &JobState, window: &mut Window, cx: &mut App) {
     let Some((kind, title, body)) = hopper::jobs::toast_of(j) else { return };
+    // What an install brought in, for Undo (a failed job has none to take out).
+    let undo = j.toast.as_ref().filter(|_| kind != ToastKind::Failed).and_then(|t| t.root.clone().map(|r| (r, t.undo.clone()))).filter(|(_, f)| !f.is_empty());
+    let with_undo = |n: Notification| match &undo {
+        Some((root, files)) => with_undo(n, store.clone(), root.clone(), files.clone()),
+        None => n,
+    };
     // With nothing more to say, the title alone is the message: a title over
     // an empty body leaves a blank line in the toast.
     if body.is_empty() && kind == ToastKind::Done {
-        window.push_notification(Notification::success(title), cx);
+        window.push_notification(with_undo(Notification::success(title)), cx);
         return;
     }
     let n = match kind {
@@ -40,7 +46,25 @@ pub fn ended(store: &Entity<Store>, j: &JobState, window: &mut Window, cx: &mut 
             }
         }
     };
-    window.push_notification(n, cx);
+    window.push_notification(with_undo(n), cx);
+}
+
+/// Undo takes out the files the install brought in, all together.
+fn with_undo(n: Notification, store: Entity<Store>, root: PathBuf, files: Vec<String>) -> Notification {
+    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    n.action_below(move |_, _, cx| {
+        let (store, root, files, done) = (store.clone(), root.clone(), files.clone(), done.clone());
+        Button::new("job-toast-undo")
+            .label("Undo")
+            .small()
+            .outline()
+            .on_click(cx.listener(move |note, _, window, cx| {
+                if !done.replace(true) {
+                    crate::addons::take_out(&store, &root, &files, window, cx);
+                }
+                note.dismiss(window, cx);
+            }))
+    })
 }
 
 fn with_retry(n: Notification, store: Entity<Store>, root: PathBuf) -> Notification {

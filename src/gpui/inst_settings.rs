@@ -623,7 +623,7 @@ impl Render for InstanceSettings {
                                 .label("Update CurseForge")
                                 .loading(self.cf_writing)
                                 .disabled(self.cf_writing || dirty)
-                                .tooltip("Write this instance's saved loader, pack version and mod locks into CurseForge's minecraftinstance.json")
+                                .tooltip("Save this instance's loader, pack version and mod locks into CurseForge's own record of it")
                                 .on_click(cx.listener(|this, _, w, cx| this.update_cf(w, cx))),
                         )
                 }))

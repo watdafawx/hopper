@@ -2397,11 +2397,13 @@ impl LibraryView {
                 .on_click(cx.listener(move |this, _, window, cx| this.play(&r_play, window, cx)))
         };
 
+        let history = self.history_button(&root, cx);
+        // The word beside the icon while the header still has its full row.
+        history.update(cx, |h, cx| h.set_labeled(lv < 3, cx));
         let theme = cx.theme();
         let play_color = if playing { theme.danger } else { theme.success };
         // First in the row on every tab, so it never moves.
         let play_small = Some(widgets::glow(if lv >= 6 { play } else { play.min_w_24() }, play_color, cx));
-        let history = self.history_button(&root, cx);
         let site = self.pack_facts(inst, cx).map(|(_, _, _, url, mr)| (url, mr));
         let actions = h_flex()
             .flex_none()
@@ -3103,10 +3105,10 @@ impl LibraryView {
                     div()
                         .text_sm()
                         .text_color(theme.danger)
-                        .child(format!("Hopper can't read this instance's hopper.json: {why}")),
+                        .child(format!("Hopper can't read this instance's saved details: {why}")),
                 )
                 .child(widgets::caption(
-                    "Its files are untouched. Start over keeps the damaged file aside (hopper.json.bad-…) and reads the instance again from CurseForge's records and its folders.",
+                    "Its files are untouched. Start over keeps the damaged file aside and reads the instance again from CurseForge's records and its folders.",
                     cx,
                 ))
                 .child(

@@ -467,7 +467,7 @@ impl BackupsView {
         let Some(snap) = self.snap(&id) else { return };
         match self.changes.get(&id).cloned() {
             Some(Ok(c)) => self.confirm_restore(snap, c, window, cx),
-            Some(Err(e)) => window.push_notification(Notification::error(format!("Couldn't compare with now: {e}")), cx),
+            Some(Err(e)) => window.push_notification(Notification::error(format!("Couldn't compare with now: {}", hopper::plain_error::plain(format!("{e}")))), cx),
             None => {
                 // Compare first, then ask.
                 self.busy = Some("Comparing with now…".into());
@@ -484,7 +484,7 @@ impl BackupsView {
                         this.changes.insert(id.clone(), r.clone());
                         match r {
                             Ok(c) => this.confirm_restore(snap, c, window, cx),
-                            Err(e) => window.push_notification(Notification::error(format!("Couldn't compare with now: {e}")), cx),
+                            Err(e) => window.push_notification(Notification::error(format!("Couldn't compare with now: {}", hopper::plain_error::plain(format!("{e}")))), cx),
                         }
                         cx.notify();
                     })
