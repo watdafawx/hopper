@@ -680,7 +680,8 @@
   .btn.pri.modrinth { background: #1bd96a; border-color: #1bd96a; color: #06210f; }
   .also { border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 1px; }
   .also .lbl { padding: 0 8px 4px; }
-  .also .lbl.fold { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; padding-bottom: 4px; }
+  /* The bare .fold rule below is the zero-height scroll sentinel; this button shares its class name, so undo it here. */
+  .also .lbl.fold { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; padding-bottom: 4px; height: auto; margin-top: 0; }
   .also .lbl.fold:hover { color: var(--text); }
   .also .lbl.sub { padding-top: 8px; }
   .line { display: flex; gap: 6px; align-items: flex-start; padding: 0 8px; font-size: 11.5px; }
