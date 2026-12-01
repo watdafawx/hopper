@@ -139,21 +139,24 @@
   // Follows new lines while at the bottom and nothing is picked. The last
   // key too: once the live window is full, a new line keeps the count.
   // One scroll per frame, however many batches came in.
-  let followQueued = false;
   $effect(() => {
     shown.length;
     shown[shown.length - 1]?.key;
-    if (stuck && !picking && !picked && !followQueued) {
-      followQueued = true;
-      requestAnimationFrame(() => {
-        followQueued = false;
-        if (box && stuck && !picking && !picked) box.scrollTop = box.scrollHeight;
-      });
-    }
+    // Right away, in the same frame as the rows: waiting for the next frame
+    // paints one frame at the clamped (jumped-up) position.
+    if (stuck && !picking && !picked && box) box.scrollTop = box.scrollHeight;
   });
 
+  // The view lets go of the bottom only when you scroll it yourself (wheel,
+  // touch, keys, dragging the bar). Rows coming and going move the scroll
+  // position too, and that must not read as "scrolled up".
+  let userAt = -Infinity;
+  const byUser = () => picking || performance.now() - userAt < 500;
+  const touched = () => (userAt = performance.now());
+
   function onScroll() {
-    stuck = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    if (box.scrollHeight - box.scrollTop - box.clientHeight < 40) stuck = true;
+    else if (byUser()) stuck = false;
     if (stuck) limit = RENDER_BASE;
     // At the top with more waiting: bring in the next part.
     else if (box.scrollTop < 300 && more > 0 && cap < RENDER_MAX) limit = Math.min(RENDER_MAX, cap + 800);
@@ -290,7 +293,7 @@
     <div class="input find"><Search size={13} /><input use:rightClear placeholder="Search this log" bind:value={query} spellcheck="false" />{#if query}<button class="x" title="Clear" onclick={() => (query = '')}><X size={12} /></button>{/if}</div>
   </div>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-  <div class="lines" bind:this={box} onscroll={onScroll} onpointerdown={down} oncontextmenu={context} onkeydown={keys} tabindex="0" role="log" aria-label="Console">
+  <div class="lines" bind:this={box} onscroll={onScroll} onwheel={touched} ontouchmove={touched} onpointerdown={down} oncontextmenu={context} onkeydown={(e) => { touched(); keys(e); }} tabindex="0" role="log" aria-label="Console">
     {#if source === 'file' && fileErr}<div class="err note">Couldn't read latest.log: {fileErr}</div>{/if}
     {#if source === 'file' && fileLoading}
       <div class="muted note row"><span class="spinner"></span>Reading latest.log…</div>
@@ -342,7 +345,7 @@
   .lines:focus-visible { box-shadow: inset 0 0 0 1px var(--acc); }
   .note { padding-left: 2px; margin-bottom: 6px; }
   .lines .empty-state { height: 100%; cursor: default; }
-  .ln { position: relative; padding-left: var(--gw); white-space: pre-wrap; word-break: break-word; content-visibility: auto; contain-intrinsic-size: auto 19px; }
+  .ln { position: relative; padding-left: var(--gw); white-space: pre-wrap; word-break: break-word; }
   /* The number is drawn, not text: picking and copying leave it out. */
   .ln::before { content: attr(data-n); position: absolute; left: 0; width: calc(var(--gw) - 2ch); text-align: right; color: var(--muted); opacity: .6; user-select: none; }
   .ln::selection { background: #f9731659; }
