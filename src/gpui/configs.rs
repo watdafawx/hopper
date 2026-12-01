@@ -733,7 +733,7 @@ impl ConfigsPanel {
         match r {
             Ok(()) => self.set_rule(rule, cx),
             Err(e) => window.push_notification(
-                gpui_kit::component::notification::Notification::error(format!("{e:#}")),
+                gpui_kit::component::notification::Notification::error(hopper::plain_error::plain(format!("{e:#}"))),
                 cx,
             ),
         }

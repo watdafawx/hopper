@@ -175,7 +175,7 @@ fn confirm_remove(t: Target, store: Entity<Store>, name: String, window: &mut Wi
                                 store.update(cx, |s, _| s.rediscover_servers());
                                 Notification::success(format!("{name} is off the panel. Its folder is untouched."))
                             }
-                            Err(e) => Notification::error(format!("{e:#}")),
+                            Err(e) => Notification::error(hopper::plain_error::plain(format!("{e:#}"))),
                         };
                         window.push_notification(n, cx);
                     })

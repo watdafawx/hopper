@@ -899,7 +899,7 @@ impl BackupsView {
                     this.say_pack(&name, &r, window, cx);
                 }
                 for e in errors {
-                    window.push_notification(Notification::error(e), cx);
+                    window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
                 }
                 for (f, w) in website {
                     get_from_website(&this.store, &this.root, f, w, window, cx);
@@ -977,7 +977,7 @@ impl BackupsView {
                 }
                 this.changed(cx);
                 for e in errors {
-                    window.push_notification(Notification::error(e), cx);
+                    window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
                 }
                 if let Some((f, g)) = gone {
                     this.pick_version(f, g, window, cx);

@@ -1152,7 +1152,7 @@ impl AddonsView {
         });
         self.resync(cx);
         if let Err(e) = r {
-            window.push_notification(Notification::error(e), cx);
+            window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
         }
     }
 
@@ -1704,7 +1704,7 @@ impl AddonsView {
                         window.push_notification(Notification::error(format!("{}: {g}. History can roll back to another version.", f.name)), cx);
                     }
                     for e in errors {
-                        window.push_notification(Notification::error(e), cx);
+                        window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
                     }
                 }
                 // The notice checks the folder again.
@@ -1837,7 +1837,7 @@ impl AddonsView {
         // An untracked jar leaves the instance as it was: re-read the folder.
         self.resync(cx);
         if let Err(e) = r {
-            window.push_notification(Notification::error(e), cx);
+            window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
         }
     }
 
@@ -2024,7 +2024,7 @@ fn delete_profile(view: Entity<AddonsView>, name: String, window: &mut Window, c
     });
     match r {
         Ok(()) => window.push_notification(Notification::success(format!("Deleted profile “{name}”")), cx),
-        Err(e) => window.push_notification(Notification::error(e), cx),
+        Err(e) => window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx),
     }
 }
 
@@ -2065,7 +2065,7 @@ fn save_profile_dialog(view: Entity<AddonsView>, window: &mut Window, cx: &mut A
                     r
                 });
                 if let Err(e) = r {
-                    window.push_notification(Notification::error(e), cx);
+                    window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
                 }
                 true
             })

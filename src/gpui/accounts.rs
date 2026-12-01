@@ -166,7 +166,7 @@ pub fn switch_account(store: &Entity<Store>, id: String, window: &mut Window, cx
             store.update(cx, |s, cx| s.set_accounts(list, cx));
             window.push_notification(Notification::info(format!("Games now start as {name}.")), cx);
         }
-        Err(e) => window.push_notification(Notification::error(format!("{e:#}")), cx),
+        Err(e) => window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx),
     }
 }
 
@@ -193,7 +193,7 @@ pub fn ask_sign_out(store: Entity<Store>, a: Saved, window: &mut Window, cx: &mu
                         });
                         window.push_notification(Notification::info(format!("Signed out of {}.", a.name)), cx);
                     }
-                    Err(e) => window.push_notification(Notification::error(format!("{e:#}")), cx),
+                    Err(e) => window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx),
                 }
                 true
             })
@@ -890,7 +890,7 @@ impl AccountsView {
                             window.push_notification(Notification::success(success), cx);
                         }
                         Err(e) => {
-                            window.push_notification(Notification::error(format!("{e:#}")), cx)
+                            window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx)
                         }
                     }
                 }
@@ -977,7 +977,7 @@ impl AccountsView {
                 this.loading = None;
                 match r {
                     Ok(p) => this.pending = Some(p),
-                    Err(e) => window.push_notification(Notification::error(format!("{e:#}")), cx),
+                    Err(e) => window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx),
                 }
                 cx.notify();
             })
@@ -1115,7 +1115,7 @@ impl AccountsView {
     fn forget(&mut self, file: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(h) = history() else { return };
         if let Err(e) = h.forget(&file) {
-            window.push_notification(Notification::error(format!("{e:#}")), cx);
+            window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
         }
         self.history = h.list();
         cx.notify();

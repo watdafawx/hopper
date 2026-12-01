@@ -3052,7 +3052,7 @@ impl LibraryView {
                                             cx.notify();
                                         }),
                                         Err(e) => window.push_notification(
-                                            gpui_kit::component::notification::Notification::error(format!("{e:#}")),
+                                            gpui_kit::component::notification::Notification::error(hopper::plain_error::plain(format!("{e:#}"))),
                                             cx,
                                         ),
                                     }
@@ -3763,7 +3763,7 @@ fn instance_menu(
                     Ok(_) => gpui_kit::component::notification::Notification::success(
                         "Shortcut created on the desktop.",
                     ),
-                    Err(e) => gpui_kit::component::notification::Notification::error(format!("{e:#}")),
+                    Err(e) => gpui_kit::component::notification::Notification::error(hopper::plain_error::plain(format!("{e:#}"))),
                 };
                 window.push_notification(n, cx);
             }),

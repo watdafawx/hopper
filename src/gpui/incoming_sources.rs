@@ -173,7 +173,7 @@ fn confirm_each(mut srcs: Vec<sources::ModSource>, then: Then, window: &mut Wind
             })
             .on_ok(move |_, window, cx| {
                 if let Err(e) = sources::trust(&s2) {
-                    window.push_notification(gpui_kit::component::notification::Notification::error(format!("{e:#}")), cx);
+                    window.push_notification(gpui_kit::component::notification::Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
                 }
                 let (r, t) = (rest2.clone(), t2.clone());
                 window.defer(cx, move |window, cx| confirm_each(r, t, window, cx));

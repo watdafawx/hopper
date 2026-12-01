@@ -254,7 +254,7 @@ impl PerfView {
                 true
             }
             Err(e) => {
-                window.push_notification(Notification::error(format!("{e:#}")), cx);
+                window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
                 false
             }
         }

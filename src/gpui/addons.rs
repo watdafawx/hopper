@@ -1984,7 +1984,7 @@ impl AddonsView {
 
     fn report(&self, r: Result<(), String>, window: &mut Window, cx: &mut App) {
         if let Err(e) = r {
-            window.push_notification(Notification::error(e), cx);
+            window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
         }
     }
 
@@ -2293,7 +2293,7 @@ impl AddonsView {
                                 r
                             });
                             if let Err(e) = r {
-                                window.push_notification(Notification::error(e), cx);
+                                window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
                             }
                         }
                         note.dismiss(window, cx);
@@ -2656,7 +2656,7 @@ impl AddonsView {
             })
             .collect();
         if let Err(e) = r {
-            window.push_notification(Notification::error(e), cx);
+            window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
         }
         // Locked mods friends had too: that toast, with "Just for me" (Undo
         // stays in History), rather than two toasts.
@@ -2713,7 +2713,7 @@ impl AddonsView {
                     let token = match r {
                         Ok(t) => t,
                         Err(e) => {
-                            window.push_notification(Notification::error(format!("{e:#}")), cx);
+                            window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
                             return;
                         }
                     };
@@ -2740,7 +2740,7 @@ impl AddonsView {
                                                 cx.update(|window, cx| {
                                                     store.update(cx, |s, _| s.reload_server_mods(&root));
                                                     if let Err(e) = r {
-                                                        window.push_notification(Notification::error(format!("{e:#}")), cx);
+                                                        window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
                                                     }
                                                 })
                                                 .ok();
@@ -3267,6 +3267,23 @@ impl AddonsView {
                     .min_w_0()
                     .child(div().min_w_0().text_sm().text_color(cx.theme().danger).truncate().child(e.clone()))
                     .children(widgets::cf_key_fix("updates-cf-key", e))
+                    // A key problem has its own fix; anything else may pass on a second try.
+                    .when(!hopper::cf::key_rejected_text(e), |r| {
+                        let root = inst.root.clone();
+                        r.child(
+                            Button::new("updates-retry")
+                                .xsmall()
+                                .outline()
+                                .icon(IconName::RefreshCw)
+                                .label("Retry")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.store.update(cx, |s, cx| {
+                                        s.check_updates(&root, true);
+                                        cx.notify();
+                                    })
+                                })),
+                        )
+                    })
                     .into_any_element(),
             )
         } else {
@@ -6141,7 +6158,7 @@ pub fn set_locks(
         res
     });
     if let Err(e) = res {
-        window.push_notification(Notification::error(e), cx);
+        window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
         return;
     }
     // A server's folder has no CurseForge app list to tell.
