@@ -2292,10 +2292,15 @@ impl ServersView {
             );
         }
         // A panel that says it is stopped won't answer a ping: no chip that
-        // can only say so.
+        // can only say so. A ping that failed is a problem, so it sits right
+        // after the state and is the last pill to fold into "+N"; the
+        // neutral ones (manager, ping time) fold first.
         if !pstats.as_ref().is_some_and(|p| !p.running && !p.starting) && self.store.read(cx).pingable(&server) {
-            pill_names.push("Ping".into());
-            pills.push(ping_pill(&self.store, &server, cx));
+            let failed = !self.store.read(cx).pinging(&server.root)
+                && self.store.read(cx).status(&server.root).is_some_and(|st| st.ms().is_none());
+            let at = if failed { 1 } else { pills.len() };
+            pill_names.insert(at, if failed { "Didn't answer" } else { "Ping" }.into());
+            pills.insert(at, ping_pill(&self.store, &server, cx));
         }
         let fact_texts: Vec<String> = [
             minecraft.as_ref().map(|v| format!("Minecraft {v}")),
@@ -2442,10 +2447,11 @@ impl ServersView {
                 let danger = cx.theme().danger;
                 let logs_dot = self.strip.read(cx).unseen_key().is_some_and(|k| !self.store.read(cx).notice_hidden(&k));
                 let online = pstats.as_ref().filter(|p| p.running).map(|p| p.online);
-                // Narrow: the tabs other than the open one show their icon
-                // (named on hover), then the bar gets the kit's menu of all
-                // tabs and scrolls.
-                let lt = self.tabs_fit.level();
+                // Narrow: the last tabs fold into "More (N)", as the instance
+                // page's do. The open tab, and Logs & crashes while it has a
+                // crash to show, never fold.
+                let max = codes.len().saturating_sub(1);
+                let lt = self.tabs_fit.level().min(max);
                 let labels: Vec<String> = codes
                     .iter()
                     .map(|&code| match code {
@@ -2454,33 +2460,63 @@ impl ServersView {
                         _ => tab_name(code).to_string(),
                     })
                     .collect();
-                let key = widgets::fit_key(labels.iter().map(|s| s.as_str()).chain([tab_name(self.tab)]));
+                let pinned = |c: usize| c == self.tab || (c == TAB_LOGS && logs_dot);
+                let mut folded: Vec<usize> = Vec::new();
+                for &c in codes.iter().rev() {
+                    if folded.len() == lt {
+                        break;
+                    }
+                    if !pinned(c) {
+                        folded.push(c);
+                    }
+                }
+                folded.reverse();
+                let shown: Vec<(usize, String)> =
+                    codes.iter().zip(labels.iter()).filter(|(c, _)| !folded.contains(c)).map(|(c, l)| (*c, l.clone())).collect();
+                let shown_codes: Vec<usize> = shown.iter().map(|(c, _)| *c).collect();
+                let key = widgets::fit_key(
+                    labels.iter().map(|s| s.as_str()).chain([tab_name(self.tab), if logs_dot { "dot" } else { "" }]),
+                );
                 let bar = TabBar::new("server-tabs")
                     .underline()
-                    .menu(lt >= 2)
-                    .selected_index(codes.iter().position(|c| *c == self.tab).unwrap_or(0))
-                    .children(codes.iter().zip(labels).map(|(&code, label)| {
-                        let short = lt >= 1 && code != self.tab;
+                    .selected_index(shown_codes.iter().position(|c| *c == self.tab).unwrap_or(0))
+                    .children(shown.iter().map(|(code, label)| {
                         Tab::new()
-                            .prefix(Icon::new(tab_icon(code)).small())
-                            .map(|t| {
-                                if short {
-                                    let tip: SharedString = label.clone().into();
-                                    t.aria_label(label).tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-                                } else {
-                                    t.label(label)
-                                }
-                            })
-                            .when(code == TAB_LOGS && logs_dot && self.tab != TAB_LOGS, |t| t.suffix(widgets::tab_dot(danger)))
+                            .prefix(Icon::new(tab_icon(*code)).small())
+                            .label(label.clone())
+                            .when(*code == TAB_LOGS && logs_dot && self.tab != TAB_LOGS, |t| t.suffix(widgets::tab_dot(danger)))
                     }))
                     .on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                        if let Some(code) = codes.get(*ix) {
+                        if let Some(code) = shown_codes.get(*ix) {
                             this.set_tab(*code, cx)
                         }
                     }));
-                // At the last level the bar takes the room it's given and
-                // scrolls, so it isn't measured against it.
-                self.tabs_fit.wrap("server-tabs-fit", bar, 2, key, cx.entity_id())
+                let more = (!folded.is_empty()).then(|| {
+                    let view = cx.entity();
+                    let list: Vec<(usize, String)> =
+                        folded.iter().map(|c| (*c, labels[codes.iter().position(|x| x == c).unwrap_or(0)].clone())).collect();
+                    Button::new("server-tabs-more")
+                        .ghost()
+                        .small()
+                        .label(format!("More ({})", list.len()))
+                        .dropdown_caret(true)
+                        // Right edges aligned, so it opens inside the window.
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                            list.iter().fold(menu, |m, (code, label)| {
+                                let (view, code) = (view.clone(), *code);
+                                m.item(PopupMenuItem::new(label.clone()).icon(tab_icon(code)).on_click(move |_, _, cx| {
+                                    view.update(cx, |this, cx| this.set_tab(code, cx));
+                                }))
+                            })
+                        })
+                });
+                self.tabs_fit.wrap(
+                    "server-tabs-fit",
+                    h_flex().gap_2().child(div().id("server-tabs-scroll").flex_1().min_w_0().overflow_x_scroll().child(bar)).children(more),
+                    max,
+                    key,
+                    cx.entity_id(),
+                )
             })
 
             .when(remote && matches!(self.tab, TAB_FILES | TAB_MODS | TAB_PLAYERS | TAB_BACKUPS | TAB_SCHEDULE | TAB_SETTINGS), |c| {
