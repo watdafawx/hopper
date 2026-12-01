@@ -2406,6 +2406,21 @@ impl Store {
                 self.newest_crash_report(root, &l);
             }
         }
+        // A mod switched back on by anything but the card (History Undo, the toast, the Mods table)
+        // is no longer "turned off" for the card and the banner.
+        let mut back = self.crashes.get(root).and_then(Option::as_ref).filter(|c| !c.turned_off.is_empty()).cloned();
+        // A switch waiting for the game to let go of a jar isn't on yet.
+        let waiting = self.waiting.get(root);
+        let changed = back.as_mut().zip(self.instance(root)).is_some_and(|(c, i)| {
+            hopper::crashdetect::forget_turned_back_on(c, |f| {
+                i.addons.iter().any(|a| a.enabled && a.file_name.trim_end_matches(".disabled").eq_ignore_ascii_case(f))
+                    && !waiting.is_some_and(|w| w.get(&f.to_lowercase()) == Some(&false))
+            })
+        });
+        if let (true, Some(c)) = (changed, back) {
+            hopper::crashdetect::save(root, &c);
+            self.crashes.insert(root.to_path_buf(), Some(c));
+        }
         self.crashes.get(root).and_then(Option::as_ref)
     }
 

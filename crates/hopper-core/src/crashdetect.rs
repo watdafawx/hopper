@@ -1521,6 +1521,17 @@ pub fn jar_known_name(mods_dir: &Path, file: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// Drops the files in `c.turned_off` that are switched on again, whoever did
+/// it (History's Undo, the Undo toast, the Mods table switch, the card).
+/// Only the card's own "Turn back on" used to clear them, so the card and the
+/// banner stayed in their "turned off" state for a mod that was back on.
+/// True when something was dropped.
+pub fn forget_turned_back_on(c: &mut Crash, is_on: impl Fn(&str) -> bool) -> bool {
+    let before = c.turned_off.len();
+    c.turned_off.retain(|f| !is_on(f.trim_end_matches(".disabled")));
+    c.turned_off.len() != before
+}
+
 /// What the card's one-click "Turn off" acts on: [`to_turn_off`], and when
 /// nothing is that sure, the best guess (the first Possible mod that isn't a
 /// knock-on, a timing problem, a client-only mod or one that only read
@@ -2924,6 +2935,19 @@ mod tests {
         assert_eq!(to_turn_off(&c).iter().map(|s| s.mod_id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
         c.suspects[0].partner = Some(Partner { file_name: "l.jar".into(), name: "Lib".into(), version: "1.0".into() });
         assert_eq!(verdict(&c, &name), "A doesn't match Lib");
+    }
+
+    #[test]
+    fn a_mod_switched_back_on_is_forgotten_as_turned_off() {
+        let mut c = Crash { turned_off: vec!["a.jar".into(), "b.jar".into()], ..Default::default() };
+        // Nothing is on again: nothing changes.
+        assert!(!forget_turned_back_on(&mut c, |_| false));
+        assert_eq!(c.turned_off.len(), 2);
+        // b.jar back on (Undo, toast or the Mods table): only a.jar stays.
+        assert!(forget_turned_back_on(&mut c, |f| f == "b.jar"));
+        assert_eq!(c.turned_off, ["a.jar"]);
+        assert!(forget_turned_back_on(&mut c, |f| f == "a.jar"));
+        assert!(c.turned_off.is_empty());
     }
 
     #[test]
