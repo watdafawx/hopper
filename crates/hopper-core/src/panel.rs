@@ -322,6 +322,11 @@ pub trait ServerPanel: Send + Sync {
     fn servers(&self) -> anyhow::Result<Vec<PanelServer>>;
     fn stats(&self, id: &str) -> anyhow::Result<PanelStats>;
     fn act(&self, id: &str, action: PanelAction) -> anyhow::Result<()>;
+    /// Accepts the Minecraft EULA for the server (what its Start asked for).
+    /// Only panels that can write the server's files do it.
+    fn accept_eula(&self, _id: &str) -> anyhow::Result<()> {
+        bail!("Accept the EULA in the panel itself.")
+    }
     /// The console's latest lines, oldest first.
     fn console(&self, id: &str) -> anyhow::Result<Vec<String>>;
     /// Sends a console command (without the leading slash).

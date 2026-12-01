@@ -226,7 +226,7 @@ async fn search(State(app): State<Arc<App>>, headers: HeaderMap, method: Method,
     let (use_cf, use_mr) = sites(&q);
     let picked_cf = arg(&q, "source") == "curseforge";
     if picked_cf && !has_cf_key() {
-        return Err(bad("CurseForge needs an API key: add one in Access & devices, or search Modrinth."));
+        return Err(bad("CurseForge needs an API key: add one in Settings › Mod sources, or search Modrinth."));
     }
     let page: u32 = arg(&q, "page").parse().unwrap_or(0);
     let class = class_of(&q);

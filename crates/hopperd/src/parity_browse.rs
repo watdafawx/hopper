@@ -189,7 +189,7 @@ async fn author(State(app): State<Arc<App>>, headers: HeaderMap, method: Method,
     require(&app, &headers, &method)?;
     let project = project_of(&q)?;
     if !hopper_core::modrinth::is_mr(project) && !has_cf_key() {
-        return Err(bad("CurseForge needs an API key: add one in Access & devices."));
+        return Err(bad("CurseForge needs an API key: add one in Settings › Mod sources."));
     }
     let v = blocking(move || {
         let m = source::get_mod(project)?;

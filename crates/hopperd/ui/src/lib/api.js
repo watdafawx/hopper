@@ -12,6 +12,7 @@ import { clientId } from './changes.svelte.js';
 import { createBrake } from './brake.js';
 import { say } from './toast.svelte.js';
 import { tokenFor } from './panelTokens.js';
+import { plainError } from './plainError.js';
 
 // Identical GETs at the same moment share one request, and a page asking
 // for the same thing in a loop is stopped here (lib/brake.js).
@@ -93,7 +94,13 @@ async function send(p, path, method, body, timeout) {
     // empty body
   }
   if (p && res.status === 401) hooks.signedOut?.(p);
-  if (!res.ok) throw new ApiError(res.status, data?.error || `${res.status} ${res.statusText}`, data);
+  if (!res.ok) {
+    // Players read a plain sentence; the raw text stays in the console.
+    const raw = data?.error || `${res.status} ${res.statusText}`;
+    const text = plainError(raw);
+    if (text !== raw) console.warn(raw);
+    throw new ApiError(res.status, text, data);
+  }
   return data;
 }
 

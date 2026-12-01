@@ -7,6 +7,7 @@
   // The hero's chips flash a strip (`flash` in notices.svelte.js). Narrow, the sentence keeps its
   // width and the button wraps under it.
   import { ChevronDown, ChevronUp, X } from '@lucide/svelte';
+  import { tick } from 'svelte';
   import { docked, flashed, stopSeen } from './notices.svelte.js';
 
   // `key` names the page (the server), the same key its chips flash.
@@ -17,6 +18,10 @@
   const narrow = $derived(width > 0 && width < 640);
   let box = $state(null);
   const list = $derived(docked(notices));
+  // Two strips show; the rest wait behind one "N more" line, so a page with several notices keeps its list.
+  const SHOWN = 2;
+  let all = $state(false);
+  const shown = $derived(all || list.length <= SHOWN ? list : list.slice(0, SHOWN));
   // The region's one filled button: the first strip's main action.
   const lead = $derived(list.findIndex((n) => !!n.primary));
   const toggle = (id) => (open = { ...open, [id]: !open[id] });
@@ -31,14 +36,34 @@
     open = { ...open, ...Object.fromEntries(fresh.map((n) => [n.id, true])) };
   });
 
+  // Toasts sit at the window's bottom right: lift them over the dock so they never cover its buttons.
+  $effect(() => {
+    if (!box) return;
+    const root = document.documentElement;
+    const lift = () => root.style.setProperty('--ndock-h', `${Math.max(0, Math.round(window.innerHeight - box.getBoundingClientRect().top))}px`);
+    lift();
+    const ro = new ResizeObserver(lift);
+    ro.observe(box);
+    addEventListener('resize', lift);
+    return () => {
+      ro.disconnect();
+      removeEventListener('resize', lift);
+      root.style.removeProperty('--ndock-h');
+    };
+  });
+
   // A chip or a row marker asked for a strip: bring it into view and flash it.
   let done = 0;
-  $effect(() => {
+  $effect(async () => {
     const ask = flashed.n && flashed.key === key && flashed.n !== done ? { ...flashed } : null;
     if (!ask || !box) return;
     done = ask.n;
     const target = list.find((n) => n.id === ask.id) || list[0];
     if (!target) return;
+    if (list.indexOf(target) >= SHOWN) {
+      all = true;
+      await tick();
+    }
     if (ask.open && more(target)) open = { ...open, [target.id]: true };
     const el = box.querySelector(`[data-notice="${CSS.escape(target.id)}"]`);
     if (!el) return;
@@ -50,7 +75,7 @@
 
 {#if list.length}
   <div class="ndock" bind:this={box} bind:clientWidth={width} role="region" aria-label="Notices">
-    {#each list as n, i (n.id)}
+    {#each shown as n, i (n.id)}
       {@const fit = { narrow, lead: i === lead }}
       <div class="nstrip {n.tier}" data-notice={n.id}>
         <div class="nshead">
@@ -69,11 +94,14 @@
         {/if}
       </div>
     {/each}
+    {#if list.length > SHOWN}
+      <button class="btn sm ghost nmore" onclick={() => (all = !all)}>{all ? 'Show fewer' : `${list.length - SHOWN} more notice${list.length - SHOWN === 1 ? '' : 's'}`}</button>
+    {/if}
   </div>
 {/if}
 
 <style>
-  .ndock { flex: none; max-height: 45vh; overflow: auto; border-top: 1px solid var(--line); background: var(--bg); padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
+  .ndock { flex: none; max-height: min(45vh, 22rem); overflow: auto; border-top: 1px solid var(--line); background: var(--bg); padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
   .nstrip { --tone: var(--gold); position: relative; border-radius: var(--radius); background: var(--surface); padding: 4px 6px 4px 14px; display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
   .nstrip::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--tone); }
   .nstrip.stop { --tone: var(--red); }
@@ -83,5 +111,6 @@
   .nsline { flex: 1; min-width: 12rem; height: 28px; display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; font-size: 13px; }
   .nsline > * { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .nsline > .muted { flex: 1; }
+  .nmore { align-self: flex-start; }
   .nsdetails { display: flex; flex-direction: column; gap: 8px; padding: 0 6px 4px 0; font-size: 12.5px; }
 </style>

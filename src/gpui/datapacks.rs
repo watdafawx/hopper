@@ -604,7 +604,7 @@ impl AddonsView {
                                         hopper::sync::backup_into(&root, &new).map(|_| ())
                                     };
                                     match r {
-                                        Err(e) => window.push_notification(Notification::error(format!("{e:#}")), cx),
+                                        Err(e) => window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx),
                                         Ok(()) => {
                                             if let Some(it) = removed.clone() {
                                                 undo_remove(&store, root.clone(), vec![it], window, cx);
@@ -815,7 +815,7 @@ impl AddonsView {
                     );
                 }
             }
-            Some(Err(e)) => window.push_notification(Notification::error(format!("{e:#}")), cx),
+            Some(Err(e)) => window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx),
             None => {}
         }
     }
@@ -996,7 +996,7 @@ impl AddonsView {
         let before = self.table.shader.clone();
         let r = self.store.read(cx).instance(&root).map(|inst| packs::set_active_shader(inst, file.as_deref()));
         match r {
-            Some(Err(e)) => window.push_notification(Notification::error(format!("{e:#}")), cx),
+            Some(Err(e)) => window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx),
             Some(Ok(())) if toast => {
                 let msg = match &file {
                     Some(f) => format!("Shaders: {} (from the next launch)", self.describe_packs(std::slice::from_ref(f))),

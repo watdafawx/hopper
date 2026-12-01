@@ -614,7 +614,7 @@
             <form class="row search" onsubmit={search}>
               <div class="seg">
                 <button type="button" class:on={source === 'both'} disabled={!!busy} title={cfKey ? 'CurseForge and Modrinth together' : 'Modrinth only until a CurseForge key is added'} onclick={() => setSource('both')}>Both</button>
-                <button type="button" class:on={source === 'curseforge'} disabled={!cfKey || !!busy} title={cfKey ? '' : 'Needs a CurseForge API key (Access & devices)'} onclick={() => setSource('curseforge')}>CurseForge</button>
+                <button type="button" class:on={source === 'curseforge'} disabled={!cfKey || !!busy} title={cfKey ? '' : 'Needs a CurseForge API key (Settings › Mod sources)'} onclick={() => setSource('curseforge')}>CurseForge</button>
                 <button type="button" class:on={source === 'modrinth'} disabled={!!busy} onclick={() => setSource('modrinth')}>Modrinth</button>
               </div>
               <div class="input grow"><Search size={13} /><input use:rightClear bind:value={query} oninput={searchSoon} placeholder={source === 'both' ? 'Search modpacks on CurseForge and Modrinth' : `Search modpacks on ${SITE[source]}`} /></div>

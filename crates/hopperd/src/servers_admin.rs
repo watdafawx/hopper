@@ -640,7 +640,7 @@ async fn pack_search(State(app): State<Arc<App>>, headers: HeaderMap, method: Me
     let page: u32 = q.get("page").and_then(|p| p.parse().ok()).unwrap_or(0);
     let v = blocking(move || {
         if !use_mr && cf::api_key().is_none() {
-            anyhow::bail!("CurseForge needs an API key: add one in Access & devices, or search Modrinth.");
+            anyhow::bail!("CurseForge needs an API key: add one in Settings › Mod sources, or search Modrinth.");
         }
         let s = cf::Search { class_id: cf::CLASS_MODPACKS, text, index: page * 20, ..Default::default() };
         let (packs, _) = source::search(&s, use_mr)?;

@@ -13,6 +13,7 @@
     Link, Ellipsis,
   } from '@lucide/svelte';
   import { api, post, here, target } from './lib/api.js';
+  import { session } from './lib/me.svelte.js';
   import { bytes } from './lib/format.js';
   import { say } from './lib/toast.svelte.js';
   import { ask, confirmIt, dialog } from './lib/dialog.svelte.js';
@@ -405,12 +406,18 @@
     refresh();
   }
 
+  // A viewer only looks: the panel turns their changes down, so the buttons are off too.
+  const viewOnly = $derived(session.role === 'viewer');
+  const LOOK = 'View only: your account can look but not change files.';
+
   async function mkdir() {
+    if (viewOnly) return;
     const name = await ask('New folder', '', { ok: 'Create', placeholder: 'Folder name' });
     if (name?.trim()) ops([{ op: 'mkdir', path: join(name.trim()) }]);
   }
 
   async function newFile() {
+    if (viewOnly) return;
     const name = await ask('New file', '', { ok: 'Create', placeholder: 'name.toml' });
     const rel = join(name?.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') || '');
     if (!name?.trim() || rel === path) return;
@@ -434,6 +441,7 @@
   }
 
   async function rename() {
+    if (viewOnly) return;
     const e = selList[0];
     const name = await ask(`Rename ${e.name}`, e.name, { ok: 'Rename' });
     if (name?.trim() && name.trim() !== e.name) ops([{ op: 'rename', path: join(e.name), name: name.trim() }]);
@@ -449,6 +457,7 @@
   }
 
   async function trash() {
+    if (viewOnly) return;
     const n = selList.length;
     const ok = await confirmIt(`Move ${n === 1 ? selList[0].name : `${n} items`} to the trash?`, {
       body: 'You can restore it from the trash for 30 days.',
@@ -477,6 +486,7 @@
   }
 
   function paste(to = path) {
+    if (viewOnly) return;
     if (!clip.paths.length || clip.sid !== sid) return;
     if (clip.op === 'move' && clip.from === to) return say('They are in this folder already.');
     const n = clip.paths.length;
@@ -497,6 +507,7 @@
 
   /** Uploads into `dir`, asking first if top-level names already exist there. */
   async function upload(items, dir = path) {
+    if (viewOnly) return;
     if (!items.length) return;
     let names = new Set(entries.map((e) => e.name));
     if (dir !== path) {
@@ -558,6 +569,7 @@
   async function dropOn(ev, dir) {
     ev.preventDefault();
     ev.stopPropagation();
+    if (viewOnly) return;
     dragging = false;
     overDir = null;
     const raw = ev.dataTransfer.getData(INTERNAL);
@@ -746,9 +758,9 @@
       <button class="btn sm icon" class:on={prefs.tree} title="Folder tree" onclick={() => flipPane('tree')}><PanelLeft size={14} /></button>
       <button class="btn sm icon" class:on={prefs.preview} title="Preview pane" onclick={() => flipPane('preview')}><PanelRight size={14} /></button>
       <button class="btn sm icon" title="Refresh (F5)" onclick={refresh}><RefreshCw size={14} /></button>
-      <button class="btn sm icon" title="New file" onclick={newFile}><FilePlus size={14} /></button>
-      <button class="btn sm icon" title="New folder" onclick={mkdir}><FolderPlus size={14} /></button>
-      <button class="btn sm icon" title="Upload a folder" onclick={() => folderPick.click()}><FolderUp size={14} /></button>
+      <button class="btn sm icon" title={viewOnly ? LOOK : 'New file'} disabled={viewOnly} onclick={newFile}><FilePlus size={14} /></button>
+      <button class="btn sm icon" title={viewOnly ? LOOK : 'New folder'} disabled={viewOnly} onclick={mkdir}><FolderPlus size={14} /></button>
+      <button class="btn sm icon" title={viewOnly ? LOOK : 'Upload a folder'} disabled={viewOnly} onclick={() => folderPick.click()}><FolderUp size={14} /></button>
     </div>
     <div class="more">
       <button class="btn sm icon" title="More" aria-haspopup="menu" aria-expanded={toolMore} onclick={(e) => { e.stopPropagation(); toolMore = !toolMore; }}><Ellipsis size={14} /></button>
@@ -759,14 +771,14 @@
           <button class="menu-item" role="menuitem" onclick={() => flipPane('preview')}><PanelRight size={13} />{prefs.preview ? 'Hide preview pane' : 'Show preview pane'}</button>
           <button class="menu-item" role="menuitem" onclick={refresh}><RefreshCw size={13} />Refresh</button>
           <div class="menu-sep"></div>
-          <button class="menu-item" role="menuitem" onclick={newFile}><FilePlus size={13} />New file</button>
-          <button class="menu-item" role="menuitem" onclick={mkdir}><FolderPlus size={13} />New folder</button>
-          <button class="menu-item" role="menuitem" onclick={() => folderPick.click()}><FolderUp size={13} />Upload a folder</button>
+          <button class="menu-item" role="menuitem" disabled={viewOnly} onclick={newFile}><FilePlus size={13} />New file</button>
+          <button class="menu-item" role="menuitem" disabled={viewOnly} onclick={mkdir}><FolderPlus size={13} />New folder</button>
+          <button class="menu-item" role="menuitem" disabled={viewOnly} onclick={() => folderPick.click()}><FolderUp size={13} />Upload a folder</button>
         </div>
       {/if}
     </div>
-    <button class="btn sm pri" title="Upload" onclick={() => filePick.click()}><Upload size={14} /><span class="lb">Upload</span></button>
-    <button class="btn sm icon ghost" title="Trash" onclick={openTrash}><Trash2 size={14} /></button>
+    <button class="btn sm pri" title={viewOnly ? LOOK : 'Upload'} disabled={viewOnly} onclick={() => filePick.click()}><Upload size={14} /><span class="lb">Upload</span></button>
+    <button class="btn sm icon ghost" title={viewOnly ? LOOK : 'Trash'} disabled={viewOnly} onclick={openTrash}><Trash2 size={14} /></button>
     <input type="file" multiple hidden bind:this={filePick} onchange={(e) => picked(e, false)} />
     <input type="file" hidden webkitdirectory bind:this={folderPick} onchange={(e) => picked(e, true)} />
   </div>

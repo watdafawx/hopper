@@ -1990,7 +1990,7 @@ impl AddonsView {
 
     fn report(&self, r: Result<(), String>, window: &mut Window, cx: &mut App) {
         if let Err(e) = r {
-            window.push_notification(Notification::error(e), cx);
+            window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
         }
     }
 
@@ -2299,7 +2299,7 @@ impl AddonsView {
                                 r
                             });
                             if let Err(e) = r {
-                                window.push_notification(Notification::error(e), cx);
+                                window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
                             }
                         }
                         note.dismiss(window, cx);
@@ -2662,7 +2662,7 @@ impl AddonsView {
             })
             .collect();
         if let Err(e) = r {
-            window.push_notification(Notification::error(e), cx);
+            window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
         }
         // Locked mods friends had too: that toast, with "Just for me" (Undo
         // stays in History), rather than two toasts.
@@ -2719,7 +2719,7 @@ impl AddonsView {
                     let token = match r {
                         Ok(t) => t,
                         Err(e) => {
-                            window.push_notification(Notification::error(format!("{e:#}")), cx);
+                            window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
                             return;
                         }
                     };
@@ -2746,7 +2746,7 @@ impl AddonsView {
                                                 cx.update(|window, cx| {
                                                     store.update(cx, |s, _| s.reload_server_mods(&root));
                                                     if let Err(e) = r {
-                                                        window.push_notification(Notification::error(format!("{e:#}")), cx);
+                                                        window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
                                                     }
                                                 })
                                                 .ok();
@@ -2974,6 +2974,14 @@ impl AddonsView {
     fn start_bulk(&mut self, updates: Vec<Update>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
         let global = self.global_dir().is_some();
+        // What the toast names once it's done.
+        let labels: HashMap<u64, (String, String, String)> = updates
+            .iter()
+            .map(|u| {
+                let (from, to) = u.versions();
+                (u.project_id, (u.name.clone(), from, to))
+            })
+            .collect();
         // Each mod as it is now, and where its file is.
         let olds: Vec<(Addon, PathBuf)> = if global {
             Vec::new()
@@ -3018,7 +3026,7 @@ impl AddonsView {
             // The saved instance says which files changed.
             let r2 = root.clone();
             let sum = cx
-                .background_spawn(async move { BulkSum::read(&r2, olds, since) })
+                .background_spawn(async move { BulkSum::read(&r2, olds, since, &labels) })
                 .await;
             let Some(sum) = sum else { return };
             cx.update(|window, cx| sum.notify(store, root, window, cx)).ok();
@@ -3265,6 +3273,23 @@ impl AddonsView {
                     .min_w_0()
                     .child(div().min_w_0().text_sm().text_color(cx.theme().danger).truncate().child(e.clone()))
                     .children(widgets::cf_key_fix("updates-cf-key", e))
+                    // A key problem has its own fix; anything else may pass on a second try.
+                    .when(!hopper::cf::key_rejected_text(e), |r| {
+                        let root = inst.root.clone();
+                        r.child(
+                            Button::new("updates-retry")
+                                .xsmall()
+                                .outline()
+                                .icon(IconName::RefreshCw)
+                                .label("Retry")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.store.update(cx, |s, cx| {
+                                        s.check_updates(&root, true);
+                                        cx.notify();
+                                    })
+                                })),
+                        )
+                    })
                     .into_any_element(),
             )
         } else {
@@ -6145,7 +6170,7 @@ pub fn set_locks(
         res
     });
     if let Err(e) = res {
-        window.push_notification(Notification::error(e), cx);
+        window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
         return;
     }
     // A server's folder has no CurseForge app list to tell.
@@ -6490,19 +6515,61 @@ struct BulkSum {
     /// Waiting for Hopper's download window (website-only files).
     web: usize,
     replaced: Vec<Replaced>,
+    /// What each updated mod went from and to, in list order: name, old
+    /// version, new version.
+    changes: Vec<(String, String, String)>,
+}
+
+/// Marks the "Updated ..." toast so its timer can close it.
+struct UpdatedToast;
+
+/// How long the update toast stays: long enough to read the names and reach
+/// for Undo (the kit's own autohide is 5 s).
+const UPDATED_TOAST_SECS: u64 = 15;
+
+/// The toast's words: the mod and its versions, or the first mod and how
+/// many more. `failed` and `web` add what didn't go through.
+fn updated_text(changes: &[(String, String, String)], failed: usize, web: usize) -> String {
+    let mut text = match changes {
+        [] => "Updated 0 mods".to_string(),
+        [first, rest @ ..] => {
+            let (name, from, to) = first;
+            let one = match (from.as_str(), to.as_str()) {
+                ("", "") => format!("Updated {name}"),
+                // File names that don't say a version: "yours" isn't one.
+                ("" | "yours", to) => format!("Updated {name} to {to}"),
+                (from, "") => format!("Updated {name} from {from}"),
+                (from, to) => format!("Updated {name} {from} to {to}"),
+            };
+            match rest.len() {
+                0 => one,
+                n => format!("{one} and {n} more"),
+            }
+        }
+    };
+    if failed > 0 {
+        text.push_str(&format!(", {failed} failed (the task list says why)"));
+    }
+    if web > 0 {
+        text.push_str(&format!(", {web} coming from the website"));
+    }
+    text.push('.');
+    text
 }
 
 impl BulkSum {
     /// Reads the saved instance and the backups (off the UI thread).
-    fn read(root: &Path, olds: Vec<(Addon, PathBuf)>, since: u64) -> Option<Self> {
+    /// `labels` is each update's name and versions, by project.
+    fn read(root: &Path, olds: Vec<(Addon, PathBuf)>, since: u64, labels: &HashMap<u64, (String, String, String)>) -> Option<Self> {
         let after = hopper::instances::load(root)?;
         let web: HashSet<u64> = hopper::modpack::pending_downloads(&after).iter().map(|p| p.project_id).collect();
-        let mut sum = BulkSum { updated: 0, failed: 0, web: 0, replaced: Vec::new() };
+        let mut sum = BulkSum { updated: 0, failed: 0, web: 0, replaced: Vec::new(), changes: Vec::new() };
         for (old, original) in olds {
             let now = after.addons.iter().find(|a| a.project_id == old.project_id);
             match now {
                 Some(a) if a.file_id != old.file_id || a.file_name != old.file_name => {
                     sum.updated += 1;
+                    sum.changes.push(labels.get(&old.project_id).cloned().unwrap_or_else(|| (old.name.clone(), String::new(), String::new())));
                     // None when the new file took the old one's name, or the
                     // game still holds the old one.
                     if let Some(backup) = find_backup(root, &original, since) {
@@ -6516,17 +6583,22 @@ impl BulkSum {
         Some(sum)
     }
 
-    /// "Updated N, M failed", with Undo when the old files can go back.
+    /// "Updated Sodium 0.5.1 to 0.5.2 and 2 more", with Undo when the old
+    /// files can go back. Stays 15 s, or until closed.
     fn notify(self, store: Entity<Store>, root: PathBuf, window: &mut Window, cx: &mut App) {
-        let mut text = format!("Updated {}", self.updated);
-        if self.failed > 0 {
-            text.push_str(&format!(", {} failed (the task list says why)", self.failed));
-        }
-        if self.web > 0 {
-            text.push_str(&format!(", {} coming from the website", self.web));
-        }
-        text.push('.');
+        let text = updated_text(&self.changes, self.failed, self.web);
+        // One key per toast: a second Update all doesn't replace this one,
+        // and the timer below closes only its own.
+        let key = SharedString::from(format!("{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())));
         let note = if self.failed > 0 { Notification::warning(text) } else { Notification::success(text) };
+        let note = note.id1::<UpdatedToast>(key.clone()).autohide(false);
+        let timer_key = key;
+        window
+            .spawn(cx, async move |cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(UPDATED_TOAST_SECS)).await;
+                cx.update(|window, cx| window.remove_notification1::<UpdatedToast>(timer_key, cx)).ok();
+            })
+            .detach();
         let replaced = self.replaced;
         if replaced.is_empty() {
             window.push_notification(note, cx);
@@ -6544,10 +6616,7 @@ impl BulkSum {
                     }
                     note.dismiss(window, cx);
                 }))
-        })
-        // History keeps the undo (the old jars are in .hopper-backups); the
-        // toast shouldn't linger.
-        .autohide(true);
+        });
         window.push_notification(note, cx);
     }
 }
@@ -7006,6 +7075,20 @@ impl Render for AddonsView {
 #[cfg(test)]
 mod tests {
     use super::{find_backup, Rail, Show};
+
+    #[test]
+    fn updated_toast_names_the_mod_and_versions() {
+        let c = |n: &str, a: &str, b: &str| (n.to_string(), a.to_string(), b.to_string());
+        assert_eq!(super::updated_text(&[c("Sodium", "0.5.1", "0.5.2")], 0, 0), "Updated Sodium 0.5.1 to 0.5.2.");
+        assert_eq!(
+            super::updated_text(&[c("Sodium", "0.5.1", "0.5.2"), c("Lithium", "1", "2"), c("Iris", "3", "4")], 0, 0),
+            "Updated Sodium 0.5.1 to 0.5.2 and 2 more."
+        );
+        assert_eq!(super::updated_text(&[c("Pack", "yours", "2026-11-02")], 0, 0), "Updated Pack to 2026-11-02.");
+        assert_eq!(super::updated_text(&[c("Iris", "", "")], 1, 2), "Updated Iris, 1 failed (the task list says why), 2 coming from the website.");
+        assert_eq!(super::updated_text(&[], 2, 0), "Updated 0 mods, 2 failed (the task list says why).");
+    }
+
 
     #[test]
     fn pack_mods_label_names_a_newer_pack_only_when_there_is_one() {

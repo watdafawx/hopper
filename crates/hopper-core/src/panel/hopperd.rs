@@ -167,6 +167,11 @@ impl ServerPanel for HopperServer {
         Ok(())
     }
 
+    fn accept_eula(&self, id: &str) -> anyhow::Result<()> {
+        self.client.post(&format!("/servers/{}/eula", enc(id)), serde_json::json!({}))?;
+        Ok(())
+    }
+
     fn console(&self, id: &str) -> anyhow::Result<Vec<String>> {
         let v = self.client.get(&format!("/servers/{}/console?since=0", enc(id)))?;
         Ok(v["lines"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect())

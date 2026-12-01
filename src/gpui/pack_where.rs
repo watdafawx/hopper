@@ -989,7 +989,7 @@ impl AddonsView {
             pw::set_paxi_order(inst, class, &all)
         });
         match r {
-            Some(Err(e)) => window.push_notification(Notification::error(format!("{e:#}")), cx),
+            Some(Err(e)) => window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx),
             Some(Ok(())) => {
                 self.resync(cx);
                 if let Some((msg, before)) = undo {
@@ -1018,7 +1018,7 @@ impl AddonsView {
                 this.resync(cx);
                 let reload = match r {
                     Ok(reload) => reload,
-                    Err(e) => return window.push_notification(Notification::error(format!("{e:#}")), cx),
+                    Err(e) => return window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx),
                 };
                 match undo {
                     Some((msg, before)) => {

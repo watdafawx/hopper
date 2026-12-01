@@ -296,6 +296,11 @@ impl Servers {
         self.panel.act(&e.panel_id, action)
     }
 
+    /// Writes `eula=true` for the server.
+    pub fn accept_eula(&self, e: &Entry) -> anyhow::Result<()> {
+        self.panel.accept_eula(&e.panel_id)
+    }
+
     pub fn command(&self, e: &Entry, line: &str) -> anyhow::Result<()> {
         let line = line.trim().trim_start_matches('/');
         if line.is_empty() {

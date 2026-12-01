@@ -3641,7 +3641,12 @@ impl Store {
         // asks GitHub again; the automatic ones may use a recent answer.
         let check = if force { hopper::sources::Check::Manual } else { hopper::sources::Check::Auto };
         self.spawn(move || Msg::Updates {
-            result: install::check_updates(&inst, check).map_err(|e| format!("{e:#}")),
+            // The player reads a plain sentence; the raw error is in the log.
+            result: install::check_updates(&inst, check).map_err(|e| {
+                let raw = format!("{e:#}");
+                log::warn!("update check: {raw}");
+                hopper::plain_error::plain(raw)
+            }),
             root,
             prev,
         });

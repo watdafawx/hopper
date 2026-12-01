@@ -204,6 +204,10 @@ impl ServerPanel for LocalPanel {
         }
     }
 
+    fn accept_eula(&self, id: &str) -> anyhow::Result<()> {
+        super::write_eula(self.server(id)?.root(), true)
+    }
+
     fn console(&self, id: &str) -> anyhow::Result<Vec<String>> {
         Ok(self.server(id)?.console())
     }
@@ -236,6 +240,11 @@ mod tests {
         // No EULA: start refuses before running anything.
         let e = p.act(&list[0].id, PanelAction::Start).unwrap_err();
         assert!(e.to_string().contains("EULA"));
+        // The Accept button's path: the refusal is recognised, accepting writes the file.
+        assert!(crate::hosting::eula_needed(&format!("{e:#}")));
+        assert!(!crate::hosting::eula_accepted(&a));
+        p.accept_eula(&list[0].id).unwrap();
+        assert!(crate::hosting::eula_accepted(&a));
         assert!(p.command(&list[0].id, "say hi").is_err());
         assert_eq!(uptime(7500), "2h 05m");
         assert_eq!(uptime(90_000), "1d 1h");

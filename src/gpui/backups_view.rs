@@ -605,7 +605,7 @@ impl BackupsView {
                             cx,
                         )
                     }
-                    Err(e) => window.push_notification(Notification::error(format!("{e:#}")), cx),
+                    Err(e) => window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx),
                 }
                 this.changed(cx);
                 this.reload_snaps(cx);
@@ -643,7 +643,7 @@ impl BackupsView {
                         .await;
                     this.update_in(cx, |this, window, cx| {
                         if let Err(e) = r {
-                            window.push_notification(Notification::error(format!("{e:#}")), cx);
+                            window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
                         }
                         this.reload_snaps(cx);
                     })

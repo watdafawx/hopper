@@ -257,7 +257,7 @@ impl WorldsView {
                         .await;
                     cx.update(|window, cx| {
                         for e in errs {
-                            window.push_notification(Notification::error(e), cx);
+                            window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
                         }
                         view.update(cx, |v, cx| v.reload(cx));
                     })
@@ -489,7 +489,7 @@ impl WorldsView {
             return;
         }
         if let Err(e) = hopper::sync::backup_into(&root, &path) {
-            window.push_notification(Notification::error(format!("{e:#}")), cx);
+            window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
         }
         self.reload(cx);
     }
@@ -1682,7 +1682,7 @@ impl ScreenshotsView {
                 .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, window, cx| {
                     if let Err(e) = view.read(cx).to_recently_deleted(&paths) {
-                        window.push_notification(Notification::error(format!("{e:#}")), cx);
+                        window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
                     }
                     view.update(cx, |v, cx| v.reload(cx));
                     true
@@ -1762,7 +1762,7 @@ impl ScreenshotsView {
                 cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(format, bytes)));
                 window.push_notification(Notification::success("Copied the screenshot."), cx);
             }
-            Err(e) => window.push_notification(Notification::error(format!("{e:#}")), cx),
+            Err(e) => window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx),
         }
     }
 
@@ -1777,7 +1777,7 @@ impl ScreenshotsView {
                 let n = i.min(self.shots.len().saturating_sub(1));
                 self.open = (!self.shots.is_empty()).then_some(n);
             }
-            Err(e) => window.push_notification(Notification::error(format!("{e:#}")), cx),
+            Err(e) => window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx),
         }
         cx.notify();
     }

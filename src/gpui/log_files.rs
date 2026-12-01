@@ -96,7 +96,7 @@ pub fn report(window: &mut Window, cx: &mut App, r: anyhow::Result<usize>) {
         Ok(0) => {}
         Ok(1) => window.push_notification(Notification::success("Deleted 1 file. It's in the trash."), cx),
         Ok(n) => window.push_notification(Notification::success(format!("Deleted {n} files. They're in the trash.")), cx),
-        Err(e) => window.push_notification(Notification::error(format!("{e:#}")), cx),
+        Err(e) => window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx),
     }
 }
 

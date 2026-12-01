@@ -308,7 +308,7 @@ impl SourceForm {
         if let (Stage::Adopt(a), Some((file, name))) = (&this.stage, this.follow.clone()) {
             let (a, store, root) = ((**a).clone(), this.store.clone(), this.root.clone());
             if let Err(e) = sources::trust(&a.source) {
-                window.push_notification(Notification::error(format!("{e:#}")), cx);
+                window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
             }
             store.update(cx, |s, _| {
                 s.spawn_instance_job(&root.clone(), format!("{name} follows {}", a.source.publisher), move |job| {
@@ -328,7 +328,7 @@ impl SourceForm {
             let Some((place, dir)) = p.places.get(p.picked).cloned() else { return false };
             let (store, root) = (this.store.clone(), this.root.clone());
             if let Err(e) = sources::trust(&r.source) {
-                window.push_notification(Notification::error(format!("{e:#}")), cx);
+                window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
             }
             let name = r.candidates.get(i).map(|c| c.file_name.clone()).unwrap_or_default();
             store.update(cx, |s, _| {
@@ -345,7 +345,7 @@ impl SourceForm {
         let follow = this.follow.clone();
         let store = this.store.clone();
         if let Err(e) = sources::trust(&r.source) {
-            window.push_notification(Notification::error(format!("{e:#}")), cx);
+            window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
         }
         let file = r.candidates[i].file_name.clone();
         let what = match &follow {
@@ -790,7 +790,7 @@ fn with_opt_in(
     then: impl Fn(Entity<Store>, &mut Window, &mut App) + 'static,
 ) {
     match on_panel(root) {
-        Err(e) => return window.push_notification(Notification::error(e), cx),
+        Err(e) => return window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx),
         Ok(true) => {
             let r2 = root.to_path_buf();
             let ask = cx.background_spawn(async move { Store::remote_sources_allowed(&r2) });
@@ -876,7 +876,7 @@ pub fn confirm_trust(store: Entity<Store>, root: PathBuf, file: String, src: sou
                         return true;
                     }
                     if let Err(e) = sources::trust(&s2) {
-                        window.push_notification(Notification::error(format!("{e:#}")), cx);
+                        window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
                     }
                     st.update(cx, |s, cx| {
                         s.check_updates(&r2, true);

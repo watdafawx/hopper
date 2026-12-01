@@ -172,6 +172,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/servers/{id}/neoforge", get(neoforge))
         .route("/api/v1/servers/{id}", get(server))
         .route("/api/v1/servers/{id}/power", post(power))
+        .route("/api/v1/servers/{id}/eula", post(accept_eula))
         .route("/api/v1/servers/{id}/command", post(command))
         .route("/api/v1/servers/{id}/console", get(console))
         .route("/api/v1/servers/{id}/icon", get(icon))
@@ -1185,6 +1186,25 @@ async fn power(
         .map_err(bad)?
         .map_err(|e| ApiError(StatusCode::CONFLICT, format!("{e:#}")))?;
     app.refresh.notify_one();
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Accepts the Minecraft EULA for a server, as the Accept button next to
+/// Start's "Accept the Minecraft EULA" answer. Same access as Start.
+async fn accept_eula(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let who = require(&app, &headers, &method)?;
+    let e = app.servers.get(&id).ok_or_else(|| not_found("server"))?;
+    log::info!("EULA accepted for {} by {}", e.name, who_name(&who));
+    let a = app.clone();
+    tokio::task::spawn_blocking(move || a.servers.accept_eula(&e))
+        .await
+        .map_err(bad)?
+        .map_err(|e| ApiError(StatusCode::CONFLICT, format!("{e:#}")))?;
     Ok(Json(json!({ "ok": true })))
 }
 
