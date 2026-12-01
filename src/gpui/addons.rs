@@ -3101,7 +3101,7 @@ impl AddonsView {
     /// kept by `sync` (here or from a Hopper Server's panel). Not read from
     /// the folder here: this runs on every draw, and listing a big mods
     /// folder each frame made scrolling stutter.
-    fn loose_count(&self) -> usize {
+    pub(crate) fn loose_count(&self) -> usize {
         self.loose.1.len()
     }
 
@@ -4052,6 +4052,25 @@ impl AddonsView {
                                     })),
                             )
                         })
+                        // The columns of the header, empty, so Remove sits
+                        // under its own header like on the tracked rows.
+                        .when(self.show_action(), |r| r.child(col_action(self.compact)))
+                        .children(self.spacer())
+                        .children(in_col_order(&self.col_order, {
+                            let dash = |c: Div| c.text_sm().text_color(cx.theme().muted_foreground).child("—").into_any_element();
+                            let mut cells: Vec<(Col, AnyElement)> = Vec::new();
+                            if self.cols.author {
+                                cells.push((Col::Author, dash(col_author())));
+                            }
+                            if self.cols.side {
+                                cells.push((Col::Side, col_env().into_any_element()));
+                            }
+                            cells.push((Col::On, self.col_on().into_any_element()));
+                            if self.cols.date {
+                                cells.push((Col::Added, dash(col_date())));
+                            }
+                            cells
+                        }))
                         .child(col_trash(self.cols.rm).child(if self.cols.rm {
                             Button::new(ElementId::Name(format!("rm-loose:{name}").into()))
                                 .ghost()

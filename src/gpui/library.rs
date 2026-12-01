@@ -2656,7 +2656,12 @@ impl LibraryView {
             let count = t
                 .class()
                 .filter(|_| !t.is_pack())
-                .map(|c| crate::addons::shown_count(inst, c));
+                // The same jars the table's "All" counts: the mods the game
+                // lists plus the loose jars in the folder.
+                .map(|c| {
+                    crate::addons::shown_count(inst, c)
+                        + if c == cf::CLASS_MODS { self.addons.read(cx).loose_count() } else { 0 }
+                });
             let tab = *t;
             h_flex()
                 .id(("inst-tab", i))
