@@ -579,6 +579,8 @@ impl LogsView {
                 }
             }
         };
+        // The Crash Assistant line sits under the card, small and grey.
+        let card = v_flex().w_full().gap_3().child(card).child(self.help.clone()).into_any_element();
         let split = crash_list::split(self, card, "This instance hasn't crashed. If it does, the report and what Hopper makes of it show up here.", cx);
         v_flex()
             .flex_1()
@@ -586,7 +588,6 @@ impl LogsView {
             .gap_3()
             // No cap: the notices span the page like the cards above and below.
             .when(!notices.is_empty(), |d| d.child(v_flex().w_full().gap_3().children(notices)))
-            .child(self.help.clone())
             .child(split)
             .into_any_element()
     }

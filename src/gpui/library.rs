@@ -1168,10 +1168,14 @@ impl LibraryView {
             }
             InstTab::Logs => {
                 self.logs.update(cx, |w, cx| w.show_for(root.clone(), cx));
-                // Looked at: the tab's dot goes.
+                // Looked at: the tab's dot goes, and so does the crash banner.
                 if let Some(inst) = self.store.read(cx).instance(&root).cloned()
                     && let Some((key, _)) = self.logs_news(&inst, cx)
                 {
+                    self.store.update(cx, |s, cx| s.hide_notice(&key, cx));
+                }
+                if let Some(c) = self.store.update(cx, |s, _| s.crash(&root).cloned()) {
+                    let key = Self::crash_banner_key(&root, &c);
                     self.store.update(cx, |s, cx| s.hide_notice(&key, cx));
                 }
                 return;
@@ -2025,10 +2029,89 @@ impl LibraryView {
         let hint = self.server_hint(&inst, cx);
         let cf_change = self.cf_change_bar(&inst, cx);
         let mut notices: Vec<Notice> = Vec::new();
+        notices.extend(self.crash_banner(&inst, cx));
         notices.extend(cf_change);
         notices.extend(self.addons.update(cx, |a, cx| a.notices(root, cx)));
         notices.extend(hint);
         notices
+    }
+
+    /// The key of the banner for the crash on screen: closing it (or opening
+    /// Logs & crashes, or turning the mod off) hides it for this crash only.
+    fn crash_banner_key(root: &Path, c: &hopper::crashdetect::Crash) -> String {
+        hopper::settings::notice_key(&root.to_string_lossy(), "crash-banner", &format!("crash|{}|{}", c.source.to_string_lossy(), c.when))
+    }
+
+    /// Once per crash, on every tab but Logs & crashes: what happened in a
+    /// line, the likely mod with how sure Hopper is, "Turn off <mod>" and
+    /// "See what happened". The tab's own dot stays until that tab is opened.
+    fn crash_banner(&mut self, inst: &Instance, cx: &mut Context<Self>) -> Option<Notice> {
+        use hopper::crashdetect::Certainty;
+        if self.tab == InstTab::Logs {
+            return None;
+        }
+        let c = self.store.update(cx, |s, _| s.crash(&inst.root).cloned())?;
+        let key = Self::crash_banner_key(&inst.root, &c);
+        if !c.turned_off.is_empty() || self.store.read(cx).notice_hidden(&key) {
+            return None;
+        }
+        let lead = hopper::crashdetect::lead_suspect(&c);
+        let name_of = |f: &str| {
+            inst.addons
+                .iter()
+                .find(|a| a.file_name.eq_ignore_ascii_case(f.trim_end_matches(".disabled")))
+                .map(|a| a.name.clone())
+                .filter(|n| !n.is_empty())
+                .or_else(|| hopper::crashdetect::jar_known_name(&inst.root.join("mods"), f))
+        };
+        let name = lead.and_then(|s| name_of(&s.file_name));
+        let offer: Vec<String> = hopper::crashdetect::turn_off_offer(&c)
+            .into_iter()
+            .filter(|s| inst.addons.iter().any(|a| a.enabled && a.file_name.eq_ignore_ascii_case(s.file_name.trim_end_matches(".disabled"))))
+            .map(|s| s.file_name.clone())
+            .collect();
+        let title = if c.stuck { "The game got stuck starting last time." } else { "The game crashed last time you played." };
+        let guess = lead.map_or(Certainty::Possible, |s| s.certainty);
+        let subject = match (lead, &name) {
+            (Some(s), Some(n)) if s.certainty != Certainty::Possible => format!("{n} is the most likely cause ({}).", s.certainty.word()),
+            (Some(s), Some(n)) => format!("{n} might be the cause ({}).", s.certainty.word()),
+            (Some(s), None) => format!("An unknown mod is the most likely cause ({}).", s.certainty.word()),
+            _ => "Hopper is not sure which mod caused it.".to_string(),
+        };
+        let label = hopper::crashdetect::turn_off_label(name.as_deref().unwrap_or("this mod"), guess, offer.len());
+        let playing = self.store.read(cx).running(&inst.root).is_some();
+        let r1 = inst.root.clone();
+        let mut n = Notice::new("crash-banner", Tier::Stop, title).subject(subject).since(c.when).closable().dismiss_key(&self.store, key);
+        if !offer.is_empty() {
+            n = n.primary({
+                let click = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    let files = offer.clone();
+                    let r = this.store.update(cx, |s, cx| {
+                        let r = s.crash_turn_off(&r1, &files);
+                        cx.notify();
+                        r
+                    });
+                    if let Err(e) = r {
+                        window.push_notification(gpui_kit::component::notification::Notification::warning(e), cx);
+                    }
+                });
+                move |fit| {
+                    notice_slot::main_button(Button::new("crash-banner-off").small(), fit)
+                        .icon(IconName::PowerOff)
+                        .label(label)
+                        .disabled(playing)
+                        .tooltip("You can turn it back on in Mods, and History can undo it.")
+                        .on_click(click)
+                }
+            });
+        }
+        Some(n.action(
+            Button::new("crash-banner-see")
+                .small()
+                .outline()
+                .label("See what happened")
+                .on_click(cx.listener(|this, _, _, cx| this.see_crash(cx))),
+        ))
     }
 
     /// With server tools off, once per instance when there's a sign the

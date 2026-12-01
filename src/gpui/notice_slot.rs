@@ -101,8 +101,12 @@ pub struct Notice {
     /// Its details open the first time it shows (the player can close them
     /// and they stay closed): for a list the player needs to see.
     pub open_new: bool,
-    /// The ✕. Ignored for [`Tier::Stop`]: those stay until fixed.
+    /// The ✕. Ignored for [`Tier::Stop`] (those stay until fixed) unless the
+    /// notice is [`Notice::closable`].
     pub dismiss: Option<Dismiss>,
+    /// A [`Tier::Stop`] notice that can still be closed: a crash banner shows
+    /// once, and the card it points to has the details.
+    pub closable: bool,
     /// When it happened (unix seconds), for the order within a tier; 0 when
     /// unknown.
     pub since: i64,
@@ -122,6 +126,7 @@ impl Notice {
             details: None,
             open_new: false,
             dismiss: None,
+            closable: false,
             since: 0,
         }
     }
@@ -190,6 +195,12 @@ impl Notice {
             store.update(cx, |s, cx| s.hide_notice(&key, cx));
             window.refresh();
         })
+    }
+
+    /// Lets a [`Tier::Stop`] notice be closed with its ✕ ([`Notice::dismiss`]).
+    pub fn closable(mut self) -> Self {
+        self.closable = true;
+        self
     }
 
     pub fn since(mut self, t: i64) -> Self {
@@ -463,7 +474,7 @@ fn strip(n: Notice, fit: Fit, state: &Entity<DockState>, open: &HashSet<SharedSt
                 })
             })
     });
-    let close = n.dismiss.filter(|_| n.tier != Tier::Stop).map(|f| {
+    let close = n.dismiss.filter(|_| n.tier != Tier::Stop || n.closable).map(|f| {
         Button::new(SharedString::from(format!("notice-hide:{id}")))
             .xsmall()
             .ghost()
@@ -670,7 +681,7 @@ fn list_row(n: Notice, state: &Entity<SlotState>, open: &HashSet<SharedString>, 
             .tooltip(if is_open { "Hide details" } else { "Details" })
             .on_click(move |_, _, cx| toggle(&state, id2.clone(), cx))
     });
-    let close = n.dismiss.filter(|_| n.tier != Tier::Stop).map(|f| {
+    let close = n.dismiss.filter(|_| n.tier != Tier::Stop || n.closable).map(|f| {
         Button::new(SharedString::from(format!("notice-hide:{id}")))
             .xsmall()
             .ghost()

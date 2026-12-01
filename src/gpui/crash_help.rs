@@ -1,15 +1,14 @@
-//! An instance's Crash help: points to Crash Assistant, the mod that
-//! explains crashes in game, and installs it when the pack lacks it. Hopper
-//! only checks whether the mod is there; the diagnosis is the mod's own.
+//! An instance's Crash help: a small grey line under the crash card that says
+//! Crash Assistant, a separate mod, exists. Hopper only checks whether the mod
+//! is there; the diagnosis on the card is Hopper's own.
 
 use crate::store::Store;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};use gpui_kit::*;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::*;
 use std::path::{Path, PathBuf};
 
 const MODRINTH: &str = "https://modrinth.com/mod/crash-assistant";
-const CURSEFORGE: &str = "https://www.curseforge.com/minecraft/mc-mods/crash-assistant";
 
 /// Puts back the older copy of a mod the last crash's error names (the
 /// newer one goes to Backups) and re-reads the instance. Says why in a
@@ -154,104 +153,51 @@ impl CrashHelp {
             cx.notify();
         }
     }
-
-    fn install(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.root.clone() else { return };
-        let store = self.store.read(cx);
-        let Some(mut inst) = store.instance(&root).cloned() else { return };
-        store.spawn_instance_job(&root, "Installing Crash Assistant", move |job| {
-            crate::store::fresh(&mut inst);
-            let before = crate::store::Before::at(&inst.root);
-            let added = hopper::install::install_mod_id(&mut inst, "crash_assistant", job)?;
-            job.note(format!("Installed {}", added.join(", ")));
-            Ok(crate::store::Msg::added(inst.root.clone(), &before, None))
-        });
-    }
 }
 
 impl Render for CrashHelp {
+    /// A small grey line under the crash card, in our own words: Hopper's card
+    /// is the explanation; this only says a separate in-game mod exists.
+    /// Nothing at all when the mod is already on, or the player hid the line.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (color, title, text) = match self.present {
-            Present::On => (
-                theme.success,
-                "Crash Assistant is installed",
-                "When the game crashes, Crash Assistant opens a window that explains why, names the mod at fault and helps share the logs.",
-            ),
-            Present::Off => (
-                theme.warning,
-                "Crash Assistant is turned off",
-                "It's in this instance's mods but disabled. Turn it on in the Mods tab to get its crash explanations.",
-            ),
-            Present::Missing => (
-                theme.primary,
-                "Get crash explanations with Crash Assistant",
-                "Crash Assistant by KostromDan is a mod that explains crashes when they happen: what went wrong, which mod caused it, and how to share the logs. Hopper can add it to this instance.",
-            ),
+        let (text, key_part) = match self.present {
+            Present::On => return div().into_any_element(),
+            Present::Off => ("Crash Assistant is in this instance's mods but turned off. Turn it on in Mods if you want its in-game crash window.", "off"),
+            Present::Missing => ("Want more detail inside the game? A separate mod called Crash Assistant can explain crashes while you play.", "missing"),
         };
-        let links = h_flex()
-            .gap_2()
+        let place = self.root.as_ref().map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
+        let key = hopper::settings::notice_key(&place, "crash-assistant-line", key_part);
+        if self.store.read(cx).notice_hidden(&key) {
+            return div().into_any_element();
+        }
+        let store = self.store.clone();
+        h_flex()
+            .id("crash-assistant")
+            .flex_wrap()
+            .gap_x_2()
+            .items_center()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(div().child(text))
             .when(self.present == Present::Missing, |r| {
                 r.child(
-                    Button::new("ca-install")
-                        .small()
-                        .primary()
-                        .icon(IconName::Download)
-                        .label("Install Crash Assistant")
-                        .on_click(cx.listener(|this, _, _, cx| this.install(cx))),
+                    Button::new("ca-modrinth")
+                        .link()
+                        .xsmall()
+                        .label("See it on Modrinth")
+                        .on_click(|_, _, cx| cx.open_url(MODRINTH)),
                 )
             })
             .child(
-                Button::new("ca-modrinth")
-                    .small()
-                    .ghost()
-                    .icon(IconName::ExternalLink)
-                    .label("Modrinth")
-                    .text_color(crate::widgets::site_color(true))
-                    .on_click(|_, _, cx| cx.open_url(MODRINTH)),
-            )
-            .child(
-                Button::new("ca-curseforge")
-                    .small()
-                    .ghost()
-                    .icon(IconName::ExternalLink)
-                    .label("CurseForge")
-                    .text_color(crate::widgets::site_color(false))
-                    .on_click(|_, _, cx| cx.open_url(CURSEFORGE)),
-            );
-        // One line above the crash reports: it is a pointer, not the news.
-        let theme = cx.theme();
-        let body = h_flex()
-            .id("crash-assistant")
-            .gap_3()
-            .px_3()
-            .py_1p5()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(color.opacity(0.4))
-            .bg(color.opacity(0.04))
-            .child(Icon::new(IconName::Stethoscope).small().text_color(color))
-            // In a narrow window the title shortens after the text has gone,
-            // so the buttons never slide under the ✕.
-            .child(div().min_w_0().truncate().text_sm().font_semibold().text_color(color).child(title))
-            .child(
-                div()
-                    .id("crash-assistant-text")
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
+                Button::new("ca-hide")
+                    .link()
+                    .xsmall()
+                    .label("Hide this")
                     .text_color(theme.muted_foreground)
-                    .child(text)
-                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(text).build(w, cx)),
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.hide_notice(&key, cx))),
             )
-            .child(links.flex_none());
-        let place = self.root.as_ref().map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
-        let key = hopper::settings::notice_key(&place, "crash-assistant", title);
-        v_flex()
-            .gap_3()
-            .children(crate::widgets::closable_notice(body, key, crate::widgets::Closed::Gone, "", color, &self.store, cx))
+            .into_any_element()
     }
 }
-
 use gpui_kit::prelude::FluentBuilder as _;
