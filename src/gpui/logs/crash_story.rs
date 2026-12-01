@@ -15,13 +15,19 @@ use std::path::Path;
 
 /// A mod by its jar: icon and name, opening the mod peek on click.
 pub(crate) fn mod_ref(store: &Entity<Store>, root: &Path, file: &str, key: &str, cx: &App) -> AnyElement {
+    mod_link_of(store, root, file, key, cx).flex_none().font_semibold().into_any_element()
+}
+
+/// [`mod_ref`] that may shrink (name ends in an ellipsis) when the line is narrow.
+pub(super) fn mod_link_of(store: &Entity<Store>, root: &Path, file: &str, key: &str, cx: &App) -> Stateful<Div> {
     let s = store.read(cx);
     let bare = file.trim_end_matches(".disabled");
     let a = s.instance(root).and_then(|i| i.addons.iter().find(|a| a.file_name.eq_ignore_ascii_case(bare)));
     let name = a
         .map(|a| a.name.clone())
         .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| hopper::crashdetect::jar_name(&root.join("mods"), file));
+        .or_else(|| hopper::crashdetect::jar_known_name(&root.join("mods"), file))
+        .unwrap_or_else(|| format!("Unknown mod · file {bare}"));
     let icon = a.and_then(|a| s.image(&a.icon)).map(Path::to_path_buf);
     let pid = a.map_or(0, |a| a.project_id);
     let (store2, root2) = (store.clone(), root.to_path_buf());
@@ -36,16 +42,13 @@ pub(crate) fn mod_ref(store: &Entity<Store>, root: &Path, file: &str, key: &str,
         },
         cx,
     )
-    .flex_none()
-    .font_semibold()
-    .into_any_element()
 }
 
 pub(super) use crate::crash_view::{sentence, words};
 
 impl LogsView {
     /// The body of the crash card for `st`: what to do, then what happened.
-    pub(super) fn crash_story(&mut self, root: &Path, c: &Crash, st: &Stopped, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn crash_story(&mut self, root: &Path, c: &Crash, st: &Stopped, cx: &mut Context<Self>) -> (Option<AnyElement>, AnyElement) {
         let store = self.store.clone();
         let mods = root.join("mods");
         let link = |file: &str, key: &str, cx: &App| mod_ref(&store, root, file, key, cx);
@@ -128,11 +131,6 @@ impl LogsView {
 
         let happened = crate::crash_view::what_happened(c, st, changed.as_ref().zip(changed_file.as_deref()), &link, cx);
 
-        v_flex()
-            .gap_2()
-            .child(title)
-            .when(has_fix, |d| d.child(fix))
-            .child(happened)
-            .into_any_element()
+        (has_fix.then(|| fix.into_any_element()), v_flex().gap_2().child(title).child(happened).into_any_element())
     }
 }
