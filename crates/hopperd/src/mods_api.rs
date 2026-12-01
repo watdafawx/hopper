@@ -823,6 +823,20 @@ pub(crate) fn pack_offer(u: &Value) -> bool {
     u["pack"].as_bool() == Some(true)
 }
 
+/// Sets each offer's "breaks" from the mods folder as it is now (see
+/// `updates`, which keeps offers from the last check for a while).
+fn refresh_breaks(inst: &Instance, v: &mut [Value]) {
+    let dir = inst.mods_dir();
+    for u in v {
+        let (Some(file), Some(from), Some(to)) = (u["from_file"].as_str(), u["from"].as_str(), u["to"].as_str()) else { continue };
+        let breaks: Vec<Value> = hopper_core::deps::broken_by(&dir, file, from, to)
+            .into_iter()
+            .map(|(name, needs)| json!({ "name": name, "needs": needs }))
+            .collect();
+        u["breaks"] = json!(breaks);
+    }
+}
+
 /// The last check's offers without the pack's own mods: the ones Update
 /// all, Browse and a crash card's "Update X" may act on.
 pub(crate) fn own_updates(id: &str) -> Option<Vec<Value>> {
@@ -882,6 +896,18 @@ async fn updates(
                 a
             }
         };
+        // "breaks" depends on every other mod's current jar, not on the
+        // offers: a mod updated since the check may now ask for this one's
+        // new version. Read it again from the folder as it is now.
+        let v = blocking({
+            let e = e.clone();
+            move || {
+                let mut v = v;
+                refresh_breaks(&instance(&e)?, &mut v);
+                Ok(v)
+            }
+        })
+        .await?;
         let v = shown_offers(v, with_pack);
         return Ok(Json(json!({ "updates": v, "archived": archived, "cached": true, "curseforge": cf::api_key().is_some(), "github_paused": hopper_core::sources::http::pause().map(|p| p.paused_note()) })));
     }
@@ -1085,6 +1111,35 @@ async fn set_cf_key(State(app): State<Arc<App>>, headers: HeaderMap, method: Met
 mod tests {
     use hopper_core::server_mods::mc_for_neoforge;
     use super::is_mod_id;
+
+    /// A kept offer's "breaks" follows the folder: Flora asks for Cookery
+    /// below 1.7 until Flora is updated to ask for 1.7 or newer.
+    #[test]
+    fn kept_offers_breaks_follow_the_folder_as_it_is_now() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("hopperd-brk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        let jar = |name: &str, id: &str, deps: &str| {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(root.join("mods").join(name)).unwrap());
+            z.start_file::<_, ()>("META-INF/neoforge.mods.toml", Default::default()).unwrap();
+            z.write_all(format!("modLoader=\"javafml\"\n[[mods]]\nmodId=\"{id}\"\nversion=\"1.0\"\n{deps}").as_bytes()).unwrap();
+            z.finish().unwrap();
+        };
+        let dep = |range: &str| {
+            format!("[[dependencies.flora]]\nmodId=\"cookery\"\ntype=\"required\"\nversionRange=\"{range}\"\nside=\"BOTH\"\n")
+        };
+        jar("cookery-1.6.0.jar", "cookery", "");
+        jar("flora.jar", "flora", &dep("[1.0,1.7)"));
+        let inst = hopper_core::instances::Instance { root: root.clone(), ..Default::default() };
+        let mut v = vec![serde_json::json!({ "from_file": "cookery-1.6.0.jar", "from": "1.6.0", "to": "1.7.0", "breaks": [] })];
+        super::refresh_breaks(&inst, &mut v);
+        assert_eq!(v[0]["breaks"].as_array().map(Vec::len), Some(1));
+        jar("flora.jar", "flora", &dep("[1.7.0,)"));
+        super::refresh_breaks(&inst, &mut v);
+        assert_eq!(v[0]["breaks"].as_array().map(Vec::len), Some(0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn only_mod_ids_are_looked_up() {

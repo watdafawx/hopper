@@ -139,7 +139,7 @@ pub enum Msg {
     },
     /// What each update would stop loading: project → (mod, the range it
     /// needs).
-    Breaks(PathBuf, HashMap<u64, Vec<(String, String)>>),
+    Breaks(PathBuf, u64, HashMap<u64, Vec<(String, String)>>),
     /// Projects whose installed file the author archived.
     Archived(PathBuf, std::collections::HashSet<u64>),
     /// A mods folder's Revert offers (see [`Store::revert_offer`]).
@@ -571,6 +571,9 @@ pub struct Store {
     /// Per instance, the mods each update would stop loading (see
     /// [`Store::update_breaks`]).
     breaks: HashMap<PathBuf, HashMap<u64, Vec<(String, String)>>>,
+    /// Which run of the breaks scan is the latest per instance, so a slow
+    /// older run can't overwrite a newer answer.
+    breaks_gen: HashMap<PathBuf, u64>,
     /// Per Hopper Server, newer files of mods its pack ships (offered one
     /// at a time, never with Update all) and the pack's newer version.
     pack_offers: HashMap<PathBuf, (Vec<Update>, Option<String>)>,
@@ -1015,6 +1018,7 @@ impl Store {
             cats_pending: Default::default(),
             updates: HashMap::new(),
             breaks: HashMap::new(),
+            breaks_gen: HashMap::new(),
             pack_offers: HashMap::new(),
             archived: HashMap::new(),
             reverts: HashMap::new(),
@@ -1820,28 +1824,6 @@ impl Store {
                     }
                     u
                 });
-                // What each update would stop loading, read from the other
-                // mods' own requirements in the background.
-                if let (Ok(u), Some(inst)) = (&result, self.instance(&root).filter(|_| server_mods::remote(&root).is_none())) {
-                    let (dir, r2) = (inst.mods_dir(), root.clone());
-                    let list: Vec<(u64, String, String, String)> = u
-                        .iter()
-                        .map(|u| {
-                            let (from, to) = u.versions();
-                            (u.project_id, u.from.clone(), from, to)
-                        })
-                        .collect();
-                    self.spawn(move || {
-                        let map = list
-                            .into_iter()
-                            .filter_map(|(pid, file, from, to)| {
-                                let b = hopper::deps::broken_by(&dir, &file, &from, &to);
-                                (!b.is_empty()).then_some((pid, b))
-                            })
-                            .collect();
-                        Msg::Breaks(r2, map)
-                    });
-                }
                 // The new answer replaces the list in one go; a failed check
                 // keeps the old one. Files changed while it ran drop out.
                 let state = self.updates.entry(root.clone()).or_default();
@@ -1850,9 +1832,12 @@ impl Store {
                     state.keep_current(&inst.addons);
                 }
                 self.save_updates(&root);
+                self.refresh_breaks(&root);
             }
-            Msg::Breaks(root, map) => {
-                self.breaks.insert(root, map);
+            Msg::Breaks(root, run, map) => {
+                if self.breaks_gen.get(&root) == Some(&run) {
+                    self.breaks.insert(root, map);
+                }
             }
             Msg::Archived(root, set) => {
                 self.archived.insert(root, set);
@@ -1991,9 +1976,53 @@ impl Store {
         }
     }
 
+    /// What each listed update would stop loading, read from the other mods'
+    /// own requirements in the background. It depends on every mod that's on
+    /// now, not just on the update list, so it runs again whenever the files
+    /// change (see `put_instance`): a mod updated meanwhile may ask for the
+    /// new version, and "breaks X" would be stale. A Hopper Server works this
+    /// out itself.
+    fn refresh_breaks(&mut self, root: &Path) {
+        if server_mods::remote(root).is_some() {
+            return;
+        }
+        let (Some(inst), Some(list)) = (self.instance(root), self.updates.get(root).and_then(|u| u.ready())) else {
+            return;
+        };
+        let (dir, r2) = (inst.mods_dir(), root.to_path_buf());
+        let list: Vec<(u64, String, String, String)> = list
+            .iter()
+            .map(|u| {
+                let (from, to) = u.versions();
+                (u.project_id, u.from.clone(), from, to)
+            })
+            .collect();
+        let run = self.breaks_gen.entry(r2.clone()).or_default();
+        *run += 1;
+        let run = *run;
+        self.spawn(move || {
+            let map = list
+                .into_iter()
+                .filter_map(|(pid, file, from, to)| {
+                    let b = hopper::deps::broken_by(&dir, &file, &from, &to);
+                    (!b.is_empty()).then_some((pid, b))
+                })
+                .collect();
+            Msg::Breaks(r2, run, map)
+        });
+    }
+
     /// Puts a freshly read instance in place of its old copy (or adds it).
     fn put_instance(&mut self, new: Instance) {
         let root = new.root.clone();
+        // Any jar added, removed, renamed (updated, rolled back) or turned
+        // on or off changes what the updates would break.
+        let files = |l: &[hopper::instances::Addon]| -> Vec<String> {
+            let mut v: Vec<String> = l.iter().map(|a| a.file_name.clone()).collect();
+            v.sort();
+            v
+        };
+        let files_changed = self.instance(&root).is_some_and(|old| files(&old.addons) != files(&new.addons));
         self.read_pending(&new);
         self.read_waiting(&root);
         // Updates stay listed while their old file is still
@@ -2020,6 +2049,9 @@ impl Store {
         }
         if dropped {
             self.save_updates(&root);
+        }
+        if files_changed || dropped {
+            self.refresh_breaks(&root);
         }
         if recheck {
             self.check_updates(&root, true);
