@@ -107,10 +107,28 @@ pub fn install_project(
                 anyhow::anyhow!("{} has no file for {} {}", m.name, inst.game_version, inst.loader)
             })?,
         };
+        let had: std::collections::HashSet<String> = inst.addons.iter().map(|a| a.file_name.clone()).collect();
         let added = install::install(&mut inst, m, &f, job)?;
+        // The mods it needed came along without being asked for: say so once
+        // it's done, with Undo for all of them together.
+        let files: Vec<String> = inst.addons.iter().filter(|a| !had.contains(&a.file_name)).map(|a| a.file_name.clone()).collect();
+        if let Some(text) = installed_with_needs(&m.name, added.len().max(files.len())) {
+            job.toast(text, format!("{} didn't install", m.name));
+            job.toast_undo(inst.root.clone(), files);
+        }
         format!("Added {}", added.join(", "))
     };
     Ok((inst.root.clone(), line))
+}
+
+/// What the toast after an install says when `total` mods came in (the one
+/// asked for and the ones it needs): "Installed Sodium and 3 it needs."
+/// `None` when nothing else came along, as the row already shows Installed.
+pub fn installed_with_needs(name: &str, total: usize) -> Option<String> {
+    match total {
+        0 | 1 => None,
+        n => Some(format!("Installed {name} and {} it needs.", n - 1)),
+    }
 }
 
 /// Puts the mod (pack, shader) `file` of `from` into `into` too, the way it
@@ -409,6 +427,14 @@ pub fn human_count(n: f64) -> String {
 mod tests {
     use super::*;
     use crate::instances::Addon;
+
+    #[test]
+    fn the_install_toast_counts_what_came_along() {
+        assert_eq!(installed_with_needs("Sodium", 0), None);
+        assert_eq!(installed_with_needs("Sodium", 1), None);
+        assert_eq!(installed_with_needs("Sodium", 2).as_deref(), Some("Installed Sodium and 1 it needs."));
+        assert_eq!(installed_with_needs("Create", 5).as_deref(), Some("Installed Create and 4 it needs."));
+    }
 
     /// The copy fallback puts the jar and its record into the other
     /// instance: still switched off, still the same project, no pack flag.

@@ -13,6 +13,13 @@ export const TYPES = {
 
 export const LOADER_NAME = { neoforge: 'NeoForge', forge: 'Forge', fabric: 'Fabric', quilt: 'Quilt' };
 
+/// What the toast after an install says when `total` mods came in (the one
+/// asked for and the ones it needs). Null when nothing else came along.
+/// The same words as hopper-core's browse::installed_with_needs.
+export function installedWithNeeds(name, total) {
+  return total > 1 ? `Installed ${name} and ${total - 1} it needs.` : null;
+}
+
 /// Where a project runs, as desktop's facts say it.
 export const SIDE = { client: 'Client', server: 'Server', both: 'Client & server' };
 

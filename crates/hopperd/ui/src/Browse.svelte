@@ -21,7 +21,8 @@
   import { live } from './lib/live.svelte.js';
   import { say } from './lib/toast.svelte.js';
   import { followJob } from './lib/jobs.js';
-  import { SITE, TYPES, count, ago, preset, store, browseHash, andList, takeBrowseSeed } from './lib/browse.js';
+  import { SITE, TYPES, count, ago, preset, store, browseHash, andList, takeBrowseSeed, installedWithNeeds } from './lib/browse.js';
+  import { takeOut } from './lib/modops.js';
   import { rightClear } from './lib/rightclear.js';
   import BrowsePack from './BrowsePack.svelte';
   import { packQuery, packPage, warm } from './lib/prefetch.js';
@@ -393,7 +394,12 @@
       // What other mods would pull in may be on the server now: ask again.
       plans = {};
       const where = type === 'datapacks' ? (target.datapack_dirs.find((d) => d.path === dest)?.label || dest) : target.name;
-      say(`Added ${res?.name || r.name}${v ? ` ${v.name}` : ''} to ${where}.${res?.restart_needed ? ' Restart the server to load it.' : ''}`);
+      const files = res?.files || [];
+      const withNeeds = type === 'mods' ? installedWithNeeds(res?.name || r.name, files.length) : null;
+      const restart = res?.restart_needed ? ' Restart the server to load it.' : '';
+      // Mods it needed came along: one line with Undo for all of them.
+      if (withNeeds) say(`${withNeeds}${restart}`, false, { label: 'Undo', run: () => takeOut(`/servers/${encodeURIComponent(target.id)}`, files) });
+      else say(`Added ${res?.name || r.name}${v ? ` ${v.name}` : ''} to ${where}.${restart}`);
       return res || {};
     } catch (e) {
       say(e.message, true);

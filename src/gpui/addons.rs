@@ -837,6 +837,28 @@ impl Breaks {
     }
 }
 
+/// Undo of an install: takes out the files it brought in, all at once (one
+/// change in History, which undoes them together).
+pub(crate) fn take_out(store: &Entity<Store>, root: &Path, files: &[String], window: &mut Window, cx: &mut App) {
+    let r = store.update(cx, |s, cx| {
+        let r = s.remove_files(root, files);
+        cx.notify();
+        r
+    });
+    window.push_notification(
+        match r {
+            Ok(()) => Notification::success(format!("Took out {}. Undo in ⋯ › History.", took_out_text(files.len()))),
+            Err(e) => Notification::error(hopper::plain_error::plain(e)),
+        },
+        cx,
+    );
+}
+
+/// "Sodium" is one mod, "4 mods" are several.
+fn took_out_text(n: usize) -> String {
+    if n == 1 { "the mod".to_string() } else { format!("{n} mods") }
+}
+
 /// Moves removed files back and puts their entries back in the instance.
 pub(crate) fn undo_remove(store: &Entity<Store>, root: PathBuf, items: Vec<Removed>, window: &mut Window, cx: &mut App) {
     let s = store.read(cx);

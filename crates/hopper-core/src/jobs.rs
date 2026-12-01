@@ -60,6 +60,9 @@ pub struct Toast {
     pub root: Option<std::path::PathBuf>,
     /// Something to know rather than a result: shown as information.
     pub info: bool,
+    /// Files in the instance's mods folder this job added: the toast's Undo
+    /// takes them out again, together (see [`Job::toast_undo`]).
+    pub undo: Vec<String>,
 }
 
 /// How a finished job's toast looks.
@@ -458,6 +461,16 @@ impl Job {
         });
     }
 
+    /// Lets the toast offer Undo: these files of the instance `root` (the
+    /// ones this job added) are taken out again, together.
+    pub fn toast_undo(&self, root: std::path::PathBuf, files: Vec<String>) {
+        self.jobs.update(self.id, |j| {
+            let t = j.toast.get_or_insert_with(Toast::default);
+            t.root = Some(root);
+            t.undo = files;
+        });
+    }
+
     /// Shows `title` and `body` as information when the job works (nothing
     /// when it fails: its error says enough).
     pub fn toast_info(&self, title: impl Into<String>, body: impl Into<String>) {
@@ -633,6 +646,20 @@ mod tests {
         stopped.cancel();
         stopped.finish::<()>(&Err(anyhow::anyhow!("Cancelled")));
         assert_eq!(toast_of(&jobs.snapshot()[4]), None, "the player stopped it");
+    }
+
+    #[test]
+    fn a_toast_can_carry_the_files_its_undo_takes_out() {
+        let jobs = Jobs::default();
+        let job = jobs.start("Installing Sodium");
+        job.toast("Installed Sodium and 1 it needs.", "Sodium didn't install");
+        job.toast_undo("C:/g".into(), vec!["sodium.jar".into(), "lib.jar".into()]);
+        job.finish(&anyhow::Ok(()));
+        let j = &jobs.snapshot()[0];
+        assert_eq!(toast_of(j), Some((ToastKind::Done, "Installed Sodium and 1 it needs.".into(), String::new())));
+        let t = j.toast.as_ref().unwrap();
+        assert_eq!(t.undo, ["sodium.jar", "lib.jar"]);
+        assert_eq!(t.root.as_deref(), Some(std::path::Path::new("C:/g")));
     }
 
     #[test]
