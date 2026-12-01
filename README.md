@@ -91,7 +91,7 @@ You can still use a key of your own, which keeps CurseForge working even if Hopp
 
 1. Sign in at [console.curseforge.com](https://console.curseforge.com/) (free).
 2. Open **API keys** and copy yours.
-3. Paste it in Settings → CurseForge & Modrinth (or the setup wizard's "Use your own key instead"), and press Test.
+3. Paste it in Settings → Mod sources (or the setup wizard's "Use your own key instead"), and press Test.
 
 Your key stays on your PC, in Windows Credential Manager, and only your copy of Hopper uses it. Once saved, it's used instead of the built-in one; Settings shows which key is in use. Modrinth needs no key at all.
 
