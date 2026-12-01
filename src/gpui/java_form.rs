@@ -431,16 +431,25 @@ impl JavaForm {
             _ => None,
         };
         let detecting = javas.is_none();
+        // Fills the field column but never more, so a side panel that narrows the
+        // form shrinks the picker instead of pushing Browse past the edge.
         let java = v_flex()
+            .w_full()
+            .min_w_0()
             .gap_2()
             .child(
                 h_flex()
                     .w_full().max_w(rems(FIELD_W))
+                    .min_w_0()
                     .gap_2()
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
+                            .w_0()
+                            // Lets the picker shrink (its text truncates) when a side
+                            // panel narrows the form, instead of pushing Browse out.
+                            .overflow_hidden()
                             .child(widgets::field_picker("java", current, items, rem, pick)),
                     )
                     .when_some(want, |r, major| {

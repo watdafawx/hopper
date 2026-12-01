@@ -1249,7 +1249,7 @@ impl Render for ExportForm {
                         Field::new().label("Save to").child(
                             h_flex()
                                 .gap_2()
-                                .child(div().flex_1().child(Input::new(&self.out)))
+                                .child(div().flex_1().min_w_0().child(Input::new(&self.out)))
                                 .child(
                                     Button::new("export-browse")
                                         .outline()
