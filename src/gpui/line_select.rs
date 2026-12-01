@@ -329,7 +329,9 @@ fn row<T: Lines>(this: &mut T, ix: usize, cx: &mut Context<T>) -> AnyElement {
                 .h(rems(ROW_H))
                 .pr(cw * 2.)
                 .text_right()
-                .text_color(muted.opacity(0.6))
+                // Full muted colour: at 60% the numbers measured 3.0:1 (dark)
+                // and 2.5:1 (light), under the 4.5:1 text needs.
+                .text_color(muted)
                 .child((key + 1).to_string()),
         )
         .child(

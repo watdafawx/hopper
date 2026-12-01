@@ -159,7 +159,14 @@
   // Characters per row. The row is given exactly this width (plus a pixel)
   // so the browser wraps where the sum says it does.
   // With wrap off every line is one row and the view scrolls sideways.
-  const cols = $derived(wrap ? Math.max(8, Math.floor((width - 24) / cw) - gwCh) : Math.max(8, widest));
+  // The widest line shown (all lines: `widest`, kept as lines arrive).
+  const widestShown = $derived.by(() => {
+    if (wrap || !shown) return widest;
+    let w = 0;
+    for (const i of shown) if (lines[i].length > w) w = lines[i].length;
+    return w;
+  });
+  const cols = $derived(wrap ? Math.max(8, Math.floor((width - 24) / cw) - gwCh) : Math.max(8, widestShown));
   const nrows = (i) => Math.max(1, Math.ceil(lines[i].length / cols));
   // offs[k] = top of line k; offs[count] = total height.
   const offs = $derived.by(() => {
@@ -310,7 +317,12 @@
   .tb > .sp { flex: 1 1 0; min-width: 0; }
   .tb > .find { flex: 0 1 220px; min-width: 110px; width: auto; }
   .tb .count { white-space: nowrap; }
-  .lv button { padding: 3px 10px; font-size: 12.5px; }
+  /* Which lines show: a segmented control, the picked one in the selected tint (desktop's widgets::Segmented). */
+  .lv { display: inline-flex; flex: none; gap: 2px; padding: 2px; border-radius: var(--radius); background: var(--hover); }
+  .lv button { height: 24px; padding: 0 10px; border-radius: var(--radius-sm); color: var(--muted); font-size: 12.5px; }
+  .lv button:hover { color: var(--text); }
+  .lv button.on { background: var(--sel); color: var(--text); font-weight: 600; }
+  .lv button:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
   .rh { gap: 6px; color: var(--text); }
   .wide { display: contents; }
   .wide > :global(*) { flex: none; }
@@ -341,7 +353,7 @@
   .ln { position: absolute; left: 0; box-sizing: border-box; padding-left: var(--gw); white-space: break-spaces; word-break: break-all; }
   .probe { position: absolute; visibility: hidden; pointer-events: none; font: 13px/20px var(--mono); white-space: pre; }
   /* The number is drawn, not text: picking and copying leave it out. */
-  .ln::before { content: attr(data-n); position: absolute; left: 0; width: calc(var(--gw) - 2ch); text-align: right; color: var(--muted); opacity: .6; user-select: none; }
+  .ln::before { content: attr(data-n); position: absolute; left: 0; width: calc(var(--gw) - 2ch); text-align: right; color: var(--muted); user-select: none; }
   .ln::selection { background: #f9731659; }
   .ln.e { color: var(--red-text); } .ln.w { color: var(--t-gold); }
   .ln.tr { opacity: .75; }

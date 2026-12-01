@@ -14,7 +14,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -201,24 +200,24 @@ pub fn file_name(rel: &str) -> &str {
     rel.rsplit('/').next().unwrap_or(rel)
 }
 
-/// The tab bar: "Crash reports (17) · latest.log · debug.log · Older logs".
-pub fn tabs<V: Host>(id: &'static str, pane: Pane, count: usize, live: bool, cx: &mut Context<V>, on: impl Fn(&mut V, Pane, &mut Context<V>) + 'static) -> TabBar {
+/// The tab bar: "Crash reports 17 · latest.log · debug.log · Older logs", in
+/// the house underline tabs (the kit's small tab bar cut the labels'
+/// descenders off at a big zoom).
+pub fn tabs<V: Host>(id: &'static str, pane: Pane, count: usize, live: bool, cx: &mut Context<V>, on: impl Fn(&mut V, Pane, &mut Context<V>) + 'static) -> AnyElement {
     let ix = Pane::ALL.iter().position(|p| *p == pane).unwrap_or(0);
-    let muted = cx.theme().muted_foreground;
-    TabBar::new(id)
-        .underline()
-        .small()
-        .selected_index(ix)
-        .child(
-            Tab::new()
-                .label("Crash reports")
-                // The count as plain muted text, like the other tab bars.
-                .when(count > 0, |t| t.suffix(div().text_xs().text_color(muted).child(count.to_string()))),
-        )
-        .child(Tab::new().label(if live { "latest.log · live" } else { "latest.log" }))
-        .child(Tab::new().label("debug.log"))
-        .child(Tab::new().label("Older logs"))
-        .on_click(cx.listener(move |this, ix: &usize, _, cx| on(this, Pane::ALL[*ix], cx)))
+    let view = cx.entity();
+    let on = std::rc::Rc::new(on);
+    let tabs = vec![
+        (SharedString::from("Crash reports"), (count > 0).then_some(count)),
+        (SharedString::from(if live { "latest.log · live" } else { "latest.log" }), None),
+        (SharedString::from("debug.log"), None),
+        (SharedString::from("Older logs"), None),
+    ];
+    widgets::underline_tabs(id, tabs, ix, move |&i: &usize, _, cx| {
+        let on = on.clone();
+        view.update(cx, |this, cx| on(this, Pane::ALL[i], cx));
+    }, cx)
+    .into_any_element()
 }
 
 // ---- Reading, off the UI thread ------------------------------------------
@@ -478,8 +477,9 @@ fn picked_groups(picked: &[String], groups: &HashMap<String, Vec<String>>) -> Ve
 
 /// The list of crash reports (the left column): Clear all, a row per
 /// failure with how many times it came and its follow-ups folded under it,
-/// Ctrl / Shift picking, Delete and right-click.
-pub fn list_column<V: Host>(this: &mut V, cx: &mut Context<V>) -> AnyElement {
+/// Ctrl / Shift picking, Delete and right-click. `stacked`: it sits above
+/// the card on a narrow page and takes the full width.
+pub fn list_column<V: Host>(this: &mut V, stacked: bool, cx: &mut Context<V>) -> AnyElement {
     let theme = cx.theme().clone();
     let Some(Ok(list)) = this.list().reports.clone() else { return div().into_any_element() };
     let picked = this.list().picked.clone();
@@ -698,8 +698,7 @@ pub fn list_column<V: Host>(this: &mut V, cx: &mut Context<V>) -> AnyElement {
         .overflow_y_scrollbar();
     div()
         .relative()
-        .w(rems(20.))
-        .border_r_1()
+        .map(|d| if stacked { d.w_full().border_b_1() } else { d.w(rems(20.)).border_r_1() })
         .border_color(theme.border)
         .flex_none()
         .h_full()
@@ -742,12 +741,13 @@ pub fn split<V: Host>(this: &mut V, card: AnyElement, report: Option<AnyElement>
         }
         Some(Ok(_)) => {}
     }
-    let side = list_column(this, cx);
     // Beside a side panel or at a big zoom the card would get a sliver and
     // cut its text off: it goes under a short list instead, and the page
     // scrolls with the report at a fixed height.
     let rem: f32 = cx.theme().font_size.into();
-    if widgets::page_room_px().is_some_and(|room| room < 55. * rem) {
+    let stacked = widgets::page_room_px().is_some_and(|room| room < 55. * rem);
+    let side = list_column(this, stacked, cx);
+    if stacked {
         return v_flex()
             .id("crash-card")
             .flex_1()
@@ -779,9 +779,11 @@ pub fn split<V: Host>(this: &mut V, card: AnyElement, report: Option<AnyElement>
                         .w_full()
                         // With the report under it, the card takes what it
                         // needs up to most of the page and scrolls past that.
-                        .map(|d| if has_report { d.flex_none().max_h(relative(0.62)) } else { d.flex_1() })
-                        .child(div().w_full().child(card))
-                        .overflow_y_scrollbar(),
+                        // A plain scroll, not the scrollbar wrapper: that one
+                        // fills its whole max height and leaves a gap above
+                        // the report.
+                        .map(|d| if has_report { d.flex_none().max_h(relative(0.62)).overflow_y_scroll() } else { d.flex_1().overflow_y_scroll() })
+                        .child(div().w_full().child(card)),
                 )
                 .children(report),
         )
@@ -979,8 +981,9 @@ fn share<V: Host>(this: &mut V, rel: String, cx: &mut Context<V>) {
 /// A log pane's toolbar, the same for a game's and a server's logs: the
 /// search, which lines show (All, Warnings, Errors), "Jump to the first
 /// error", how many lines show, then following, line wrap, copy, the Share
-/// menu and the folder button. One line at any width: it gives way step by
-/// step (levels in [`LOG_BAR_FIT_MAX`]) instead of wrapping under itself.
+/// menu and the folder button. It gives way step by step (levels in
+/// [`LOG_BAR_FIT_MAX`]) instead of wrapping on its own; only the last level
+/// puts the buttons on a second row.
 pub struct LogBar {
     /// Element id prefix, so a game's and a server's panes stay apart.
     pub id: &'static str,
@@ -1019,8 +1022,9 @@ fn act_listener<V: 'static>(on: &ActFn<V>, a: LogAct, cx: &mut Context<V>) -> im
 
 /// The log toolbar's levels for a narrow page (`widgets::Fit`): 1 the
 /// jump, follow and wrap buttons as icons, 2 "Share" as its icon and a
-/// narrower search, 3 the narrowest search.
-pub const LOG_BAR_FIT_MAX: usize = 3;
+/// narrower search, 3 the narrowest search, 4 two rows (search and levels
+/// over the buttons), for a big zoom where even the icons don't fit one row.
+pub const LOG_BAR_FIT_MAX: usize = 4;
 
 pub fn log_toolbar<V: Host>(this: &V, bar: LogBar, on: impl Fn(&mut V, LogAct, &mut Context<V>) + 'static, cx: &mut Context<V>) -> AnyElement {
     use hopper::logs::Show;
@@ -1042,16 +1046,25 @@ pub fn log_toolbar<V: Host>(this: &V, bar: LogBar, on: impl Fn(&mut V, LogAct, &
             view.update(cx, |this, cx| on(this, LogAct::Show(shows[i]), cx));
         });
     let icons = lv >= 1;
+    let two_rows = lv >= 4;
+    let search = div()
+        .map(|d| match lv {
+            0 | 1 => d.flex_none().w(rems(16.)),
+            2 => d.flex_none().w(rems(12.)),
+            3 => d.flex_none().w(rems(9.)),
+            _ => d.flex_1().min_w(rems(6.)),
+        })
+        .child(widgets::search_input(&bar.query).small().cleanable(true));
+    let levels = div().flex_none().child(levels);
+    let mut head = Some((search, levels));
     let row = h_flex()
         .w_full()
         .items_center()
         .gap_2()
-        .child(div().flex_none().w(rems(match lv {
-            0 | 1 => 16.,
-            2 => 12.,
-            _ => 9.,
-        })).child(widgets::search_input(&bar.query).small().cleanable(true)))
-        .child(div().flex_none().child(levels))
+        .when(!two_rows, |r| match head.take() {
+            Some((s, l)) => r.child(s).child(l),
+            None => r,
+        })
         .child(widgets::fit_label(
             Button::new(SharedString::from(format!("{}log-jump", bar.id)))
                 .small()
@@ -1093,6 +1106,12 @@ pub fn log_toolbar<V: Host>(this: &V, bar: LogBar, on: impl Fn(&mut V, LogAct, &
                 .tooltip(bar.folder_tip)
                 .on_click(move |_, _, _| crate::store::open_path(&dir)),
         );
+    // The search and levels get their own row above the buttons; both rows
+    // are filled from the room Fit gives its last level.
+    let row = match head {
+        Some((search, levels)) => v_flex().w_full().gap_2().child(h_flex().w_full().items_center().gap_2().child(search).child(levels)).child(row).into_any_element(),
+        None => row.into_any_element(),
+    };
     this.list().log_fit.wrap(SharedString::from(format!("{}log-bar-fit", bar.id)), row, LOG_BAR_FIT_MAX, key, cx.entity_id()).into_any_element()
 }
 
@@ -1138,7 +1157,8 @@ pub fn share_menu<V: Host>(this: &V, rel: &str, report: Option<&str>, icon_only:
         .icon(IconName::Share2)
         .when(!icon_only, |b| b.label("Share"))
         .tooltip("Share this file on mclo.gs, or report a crash Hopper read wrong")
-        .dropdown_caret(true)
+        // The kit squares an icon-only button, which cut the caret in half.
+        .dropdown_caret(!icon_only)
         .dropdown_menu(move |menu, _, _| {
             let (v1, v2, p1) = (view.clone(), view.clone(), p.clone());
             let menu = menu
@@ -1292,7 +1312,7 @@ pub fn report_pane<V: Host>(lines: AnyElement, has_error: bool, on: impl Fn(&mut
                         .on_click(cx.listener(move |this, _, _, cx| c(this, LogAct::Copy, cx))),
                 ),
         )
-        .child(div().flex_1().min_h_0().p_1().child(lines))
+        .child(v_flex().flex_1().min_h_0().p_1().child(lines))
         .into_any_element()
 }
 

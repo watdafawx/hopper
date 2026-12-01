@@ -234,7 +234,7 @@
             {@const on = sel.many ? sel.has(c.path) : picked === c.path}
             <div class="repw" role="presentation" oncontextmenu={(e) => { e.preventDefault(); sel.many && sel.has(c.path) ? delPicked() : delReport(c); }}>
               <button class="rep row-hover" class:fu={c.lead} class:row-sel={on} role="option" aria-selected={on} data-sel-key={c.path} title={c.path} onclick={(e) => repClick(c, e)}>
-                <span class="small v" class:muted={!c.verdict || c.lead}>{titleOf(c)}</span>
+                <span class="small v" title={titleOf(c)} class:muted={!c.verdict || c.lead}>{titleOf(c)}</span>
                 <span class="meta">
                   <span class="tiny muted" title={fullDate(c.modified)}>{exactLabel(c.modified)}</span>
                   {#if sureOf(c)}<span class="chip sure {sureOf(c).toLowerCase()}">{c.row.word}</span>{/if}
@@ -348,7 +348,7 @@
   .fu { padding-left: 22px; }
   .fold { display: flex; align-items: center; gap: 4px; padding: 4px 8px 4px 22px; border-radius: var(--radius); width: 100%; color: var(--muted); text-align: left; }
   .fold :global(.open) { transform: rotate(90deg); }
-  .v { white-space: normal; overflow-wrap: anywhere; font-weight: 600; color: var(--text); font-size: 13.5px; }
+  .v { white-space: normal; overflow-wrap: anywhere; font-weight: 600; color: var(--text); font-size: 13.5px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .sure.certain { color: var(--ink-green); background: var(--green-dim); }
   .sure.likely { color: var(--ink-gold); background: var(--gold-dim); }
