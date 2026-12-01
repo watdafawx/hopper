@@ -108,6 +108,16 @@ pub fn open(entries: Vec<Entry>, title: String, repo: String, window: &mut Windo
                 v_flex()
                     .gap_3()
                     .map(|c| {
+                        // No notes at all (none shipped, or an empty list):
+                        // say so instead of a blank dialog.
+                        if entries.is_empty() {
+                            return c.child(widgets::empty_state(
+                                IconName::Info,
+                                "No release notes here",
+                                Some("The full list is on GitHub.".into()),
+                                cx,
+                            ));
+                        }
                         let list = v_flex().gap_3().children(cards).children(older_toggle.map(|b| h_flex().child(b)));
                         if scrolls {
                             // Room on the right so the scrollbar doesn't sit on the cards' border.

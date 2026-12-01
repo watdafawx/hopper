@@ -19,7 +19,7 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -506,6 +506,11 @@ pub struct BrowseView {
     dock: widgets::SidePanel,
     /// The filter column, resizable.
     filters_panel: widgets::SidePanel,
+    /// The filters stepped aside for a project beside the results (set
+    /// while drawing): the results then offer a Filters button.
+    filters_hidden: std::cell::Cell<bool>,
+    /// The Filters button opened them over the results.
+    filters_open: bool,
     /// The list shows the saved bookmarks instead of search results.
     bookmarked: bool,
     /// Typo help: "Did you mean X?" and its name lists.
@@ -668,6 +673,8 @@ impl BrowseView {
             blur_armed: None,
             dock: widgets::SidePanel::new(widgets::DOCK),
             filters_panel: widgets::SidePanel::new(FILTERS_PANEL),
+            filters_hidden: std::cell::Cell::new(false),
+            filters_open: false,
             bookmarked: false,
             suggest: Default::default(),
             server_files: HashMap::new(),
@@ -3580,6 +3587,12 @@ impl BrowseView {
             tail.push_str(" · pick an instance on the left to install");
         }
         self.sync_list(saved.as_deref().unwrap_or(&self.results));
+        // The saved list says its own emptiness in the line above it.
+        let void = if saved.is_some() {
+            ResultsVoid::Rows
+        } else {
+            results_void(self.results.len(), self.searched, self.loading, self.error.is_some(), &self.searched_text)
+        };
         let sort_bar = saved.is_none().then(|| self.sort_bar(cx));
         let did_you_mean = self.did_you_mean_row(saved.is_none(), cx);
         let theme = cx.theme();
@@ -3596,7 +3609,10 @@ impl BrowseView {
                     .pb_3()
                     .gap_2()
                     .child(
+                        h_flex().gap_2().child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             // Down from the search box goes into the results.
                             .capture_action(cx.listener(|this, _: &gpui_kit::component::input::MoveDown, w, cx| {
                                 if !this.shown_results().is_empty() {
@@ -3612,6 +3628,22 @@ impl BrowseView {
                                     .prefix(Icon::new(IconName::Search).small())
                                     .cleanable(true),
                             ),
+                        )
+                        // The filters stepped aside for the project panel:
+                        // this brings them back over the list.
+                        .when(self.filters_hidden.get(), |r| {
+                            r.child(
+                                Button::new("browse-filters-toggle")
+                                    .outline()
+                                    .icon(IconName::SlidersHorizontal)
+                                    .label("Filters")
+                                    .selected(self.filters_open)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.filters_open = !this.filters_open;
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
                     )
                     .children(did_you_mean)
                     .child(
@@ -3710,7 +3742,22 @@ impl BrowseView {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(self.result_list(Rc::new(RowsFor { target, global, saved: saved.clone() }), cx))
+                    .child(match void {
+                        // Nothing to list yet: the shapes of rows while the
+                        // first search runs, or why it came back empty.
+                        ResultsVoid::Skeleton => v_flex()
+                            .size_full()
+                            .px_6()
+                            .child(widgets::skeleton_rows(8, rems(4.), cx))
+                            .into_any_element(),
+                        ResultsVoid::NoResults(title, hint) => {
+                            widgets::empty_state(IconName::SearchX, title, Some(hint.into()), cx)
+                                .into_any_element()
+                        }
+                        ResultsVoid::Rows => self
+                            .result_list(Rc::new(RowsFor { target, global, saved: saved.clone() }), cx)
+                            .into_any_element(),
+                    })
                     .vertical_scrollbar(&self.list)
                     .when(!self.fresh.is_empty() && saved.is_none(), |r| {
                         let n = self.fresh.len();
@@ -6087,6 +6134,9 @@ fn instances_root_at(view: &Entity<BrowseView>, ix: usize, cx: &App) -> Option<P
 
 /// The filter column: 16rem by default, dragged between 13 and 26.
 const FILTERS_PANEL: widgets::PanelSpec = widgets::PanelSpec::new("browse.filters", 16., 13., 26.);
+/// The least room the results keep beside an open project, in rem: a card
+/// (icon, title, two lines, Install) is cut short below it.
+const RESULTS_MIN: f32 = 34.;
 
 /// A filled button in the site's color: the theme's primary for
 /// CurseForge, its green for Modrinth.
@@ -6187,13 +6237,23 @@ impl Render for BrowseView {
         self.logos.show([results.entity_id()].into_iter().chain(has_detail.then(|| panel.entity_id())));
         // The cache style carries the column's width (a cached view sizes by it).
         let filters_w = self.filters_panel.layout(self.store.read(cx).settings(), window).width;
-        // Beside an open project the results keep PAGE_MIN, as Library's
-        // page does: the project gives way down to its minimum, then the
-        // filters step aside till it closes (Library folds its list).
+        // Beside an open project the results keep RESULTS_MIN (a card needs
+        // more than a Library page does): the project gives way down to its
+        // minimum, then the filters step aside till it closes, and the
+        // Filters button brings them back over the list.
         let win = window.viewport_size().width / window.rem_size();
-        let no_filters = has_detail && win - filters_w - widgets::DOCK.min < widgets::PAGE_MIN;
+        let no_filters = has_detail && win - filters_w - widgets::DOCK.min < RESULTS_MIN;
+        let open_w = filters_w;
         let filters_w = if no_filters { 0. } else { filters_w };
-        if self.dock.cap_to(has_detail.then_some(win - filters_w - widgets::PAGE_MIN)) {
+        // Stepped aside, they stay a button away (drawn over the results).
+        if self.filters_hidden.replace(no_filters) != no_filters {
+            cx.notify();
+        }
+        let over = no_filters && self.filters_open;
+        if !no_filters {
+            self.filters_open = false;
+        }
+        if self.dock.cap_to(has_detail.then_some(win - filters_w - RESULTS_MIN)) {
             cx.notify();
         }
         let filters = AnyView::from(filters).cached(StyleRefinement::default().w(rems(filters_w)).flex_none().h_full());
@@ -6206,6 +6266,13 @@ impl Render for BrowseView {
             let w = self.panel_width(window, cx);
             AnyView::from(panel).cached(StyleRefinement::default().w(rems(w)).flex_none().h_full())
         });
+        // The filters column: in the row, or (stepped aside and asked for)
+        // as a drawer over the results.
+        let (in_row, drawer) = match (no_filters, over) {
+            (false, _) => (Some(filters), None),
+            (true, true) => (None, Some(filters)),
+            (true, false) => (None, None),
+        };
         h_flex()
             .relative()
             .size_full()
@@ -6220,9 +6287,30 @@ impl Render for BrowseView {
                     linear_color_stop(site_color(self.modrinth).opacity(0.), 0.55),
                 ))
             })
-            .when(!no_filters, |r| r.child(filters))
+            .children(in_row)
             .child(results)
             .children(detail)
+            .when_some(drawer, |r, filters| {
+                // A drawer on the results' left edge; the Filters button
+                // closes it again (a click beside it would also catch the
+                // pickers' menus, which sit outside it).
+                r.child(
+                    div()
+                        .id("browse-filters-drawer")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .h_full()
+                        .w(rems(open_w))
+                        .occlude()
+                        // Solid, or the results show through the filters.
+                        .bg(cx.theme().background)
+                        .border_r_1()
+                        .border_color(cx.theme().border)
+                        .shadow_lg()
+                        .child(filters),
+                )
+            })
             .children(self.logo_layer.clone())
             .into_any_element()
     }
@@ -6340,6 +6428,38 @@ impl BrowseView {
     }
 }
 
+/// What the results area shows.
+#[derive(Debug, PartialEq)]
+enum ResultsVoid {
+    /// The list.
+    Rows,
+    /// A search is out and nothing is listed yet.
+    Skeleton,
+    /// The search came back with nothing: what to say (title, hint).
+    NoResults(String, String),
+}
+
+/// Decides the results area. `searched` is false before the first search
+/// has been asked for (it counts as loading); `failed` leaves the empty
+/// list to the error line above it; `text` is what the search was for.
+fn results_void(rows: usize, searched: bool, loading: bool, failed: bool, text: &str) -> ResultsVoid {
+    if rows > 0 {
+        return ResultsVoid::Rows;
+    }
+    if loading || !searched {
+        return ResultsVoid::Skeleton;
+    }
+    if failed {
+        return ResultsVoid::Rows;
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        ResultsVoid::NoResults("No results".into(), "Try another category or version, or clear a filter.".into())
+    } else {
+        ResultsVoid::NoResults(format!("No results for \"{text}\""), "Try fewer words.".into())
+    }
+}
+
 /// The result count with thousands separators; CurseForge stops counting at 10,000.
 fn total_label(n: u32) -> String {
     let digits = n.to_string();
@@ -6351,6 +6471,30 @@ fn total_label(n: u32) -> String {
         out.push(c);
     }
     if n >= 10_000 { out + "+" } else { out }
+}
+
+#[cfg(test)]
+mod void_tests {
+    use super::{results_void, ResultsVoid::*};
+
+    #[test]
+    fn rows_win_then_loading_then_empty() {
+        assert_eq!(results_void(3, true, true, false, "x"), Rows);
+        assert_eq!(results_void(0, true, true, false, "x"), Skeleton);
+        // Before the first search is asked for, the page isn't empty yet.
+        assert_eq!(results_void(0, false, false, false, ""), Skeleton);
+        // The error line above says why; no second message.
+        assert_eq!(results_void(0, true, false, true, "x"), Rows);
+    }
+
+    #[test]
+    fn no_results_names_the_words() {
+        assert_eq!(
+            results_void(0, true, false, false, " sodiumm "),
+            NoResults("No results for \"sodiumm\"".into(), "Try fewer words.".into())
+        );
+        assert!(matches!(results_void(0, true, false, false, "  "), NoResults(t, _) if t == "No results"));
+    }
 }
 
 #[cfg(test)]
