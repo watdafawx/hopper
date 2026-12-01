@@ -743,7 +743,7 @@ impl LogsView {
         let listed = story.is_none();
         // The plain lead, when the crash names a mod to act on: the rest is
         // behind "Show details".
-        let lead = self.crash_lead(root, c, cx);
+        let lead = self.crash_lead(root, c, latest, cx);
         let has_lead = lead.is_some();
         let (story_fix, story_body) = match story {
             Some((fix, body)) => (fix, Some(body)),

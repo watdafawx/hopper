@@ -15,6 +15,11 @@ use std::path::Path;
 
 /// A mod by its jar: icon and name, opening the mod peek on click.
 pub(crate) fn mod_ref(store: &Entity<Store>, root: &Path, file: &str, key: &str, cx: &App) -> AnyElement {
+    mod_link_of(store, root, file, key, cx).flex_none().font_semibold().into_any_element()
+}
+
+/// [`mod_ref`] that may shrink (name ends in an ellipsis) when the line is narrow.
+pub(super) fn mod_link_of(store: &Entity<Store>, root: &Path, file: &str, key: &str, cx: &App) -> Stateful<Div> {
     let s = store.read(cx);
     let bare = file.trim_end_matches(".disabled");
     let a = s.instance(root).and_then(|i| i.addons.iter().find(|a| a.file_name.eq_ignore_ascii_case(bare)));
@@ -37,9 +42,6 @@ pub(crate) fn mod_ref(store: &Entity<Store>, root: &Path, file: &str, key: &str,
         },
         cx,
     )
-    .flex_none()
-    .font_semibold()
-    .into_any_element()
 }
 
 pub(super) use crate::crash_view::{sentence, words};

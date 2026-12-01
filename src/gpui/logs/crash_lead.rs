@@ -6,7 +6,7 @@
 //! design/crash-detection.md.
 
 use super::LogsView;
-use super::crash_story::mod_ref;
+use super::crash_story::{mod_link_of, mod_ref};
 use crate::crash_view::{self, tag};
 use crate::widgets;
 use gpui_kit::assets::IconName;
@@ -31,7 +31,7 @@ enum Found {
 impl LogsView {
     /// The lead of the crash card, or `None` when the crash names no mod to
     /// act on (then the card keeps its plain note).
-    pub(super) fn crash_lead(&mut self, root: &Path, c: &Crash, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn crash_lead(&mut self, root: &Path, c: &Crash, latest: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let lead = hopper::crashdetect::lead_suspect(c)?;
         let theme = cx.theme().clone();
         let store = self.store.read(cx);
@@ -55,7 +55,7 @@ impl LogsView {
         let reason = if c.stuck { hopper::crashdetect::stuck_line(&c.headline, what) } else { why };
 
         let waiting = c.suspects.iter().filter(|s| s.knock_on).count();
-        let offer: Vec<&hopper::crashdetect::Suspect> = hopper::crashdetect::turn_off_offer(c).into_iter().filter(|s| on(&s.file_name)).collect();
+        let offer: Vec<&hopper::crashdetect::Suspect> = hopper::crashdetect::turn_off_offer(c).into_iter().filter(|s| latest && on(&s.file_name)).collect();
         let files: Vec<String> = offer.iter().map(|s| s.file_name.clone()).collect();
         let turned = c.turned_off.len();
         let playing = store.running(root).is_some();
@@ -89,7 +89,7 @@ impl LogsView {
         // The cause line: the mod with its icon and how sure Hopper is.
         let store_e = self.store.clone();
         let link = if known.is_some() || addon(&lead.file_name).is_some() {
-            mod_ref(&store_e, root, &lead.file_name, "lead", cx)
+            mod_link_of(&store_e, root, &lead.file_name, "lead", cx).min_w_0().font_semibold().into_any_element()
         } else {
             div().font_semibold().child("Unknown mod").into_any_element()
         };
@@ -181,8 +181,14 @@ impl LogsView {
                                         cx.notify();
                                         r
                                     });
-                                    if let Err(e) = r {
-                                        window.push_notification(Notification::warning(e), cx);
+                                    log::info!("crash card: turn off {f}: {r:?}");
+                                    match r {
+                                        Err(e) => window.push_notification(Notification::warning(e), cx),
+                                        // Never a silent no-op: say so when the mod isn't switched on in Mods any more.
+                                        Ok(done) if done.is_empty() => {
+                                            window.push_notification(Notification::warning("That mod is already off or no longer in Mods."), cx)
+                                        }
+                                        Ok(_) => {}
                                     }
                                 } else {
                                     this.turn_off_pick = Some(many.iter().cloned().collect());
