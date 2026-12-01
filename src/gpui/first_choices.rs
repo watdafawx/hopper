@@ -30,8 +30,8 @@ impl FirstChoice {
 
     fn blurb(self) -> &'static str {
         match self {
-            FirstChoice::Pack => "A ready-made game with its mods already picked. Most people start here.",
-            FirstChoice::Own => "Start with an empty game, then pick the mods you want.",
+            FirstChoice::Pack => "A ready-made modpack with its mods already picked. Most people start here.",
+            FirstChoice::Own => "Start with an empty instance, then pick the mods you want.",
         }
     }
 
@@ -115,7 +115,7 @@ fn card(choice: FirstChoice, pick: &Pick, cx: &App) -> impl IntoElement + use<> 
 
 /// The empty Library's two big choices: "Let's get you playing", two cards
 /// side by side (stacked when the pane is narrow), and a way to bring in
-/// games from another launcher (`bring_in`).
+/// instances from another launcher (`bring_in`).
 pub fn cards(pick: Pick, bring_in: Rc<dyn Fn(&mut Window, &mut App)>, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     div()
@@ -158,7 +158,7 @@ pub fn cards(pick: Pick, bring_in: Rc<dyn Fn(&mut Window, &mut App)>, cx: &App) 
                         .gap_1()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("Already have games in another launcher?")
+                        .child("Already have instances in another launcher?")
                         .child(
                             Button::new("first-bring-in")
                                 .link()
