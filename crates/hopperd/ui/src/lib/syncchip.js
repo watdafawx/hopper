@@ -36,7 +36,7 @@ export function restartLook(changed, what = 'server') {
     : look('restart', 'quiet', 'behind', `Waiting for the ${what} to close`, 'Waiting');
 }
 // The "Needs you" chip: every notice the page has that no other chip says. One notice shows its own
-// title (cut to 28 letters), more say "N need you"; red when one stops play, amber for a choice. Only
+// title (a title over 28 letters says "Needs you" / "Stops play" instead, the dock has the whole text), more say "N need you"; red when one stops play, amber for a choice. Only
 // notes make a quiet grey "N notes" that may fold. `needs` are the tiers ('stop' | 'choice' | 'info').
 const ATTENTION_TITLE = 28;
 export function attentionLook(needs, title = '') {
@@ -48,8 +48,9 @@ export function attentionLook(needs, title = '') {
     return look('attention', 'quiet', 'note', label, label);
   }
   const t = title.trim();
-  const label = n === 1 ? ([...t].length > ATTENTION_TITLE ? `${[...t].slice(0, ATTENTION_TITLE - 1).join('').trimEnd()}…` : t) : `${n} need you`;
-  return look('attention', worst === 'stop' ? 'bad' : 'warn', 'alert', label, n === 1 ? (worst === 'stop' ? 'Stops play' : 'Needs you') : 'Needs you', { fixed: true });
+  const short = worst === 'stop' && n === 1 ? 'Stops play' : 'Needs you';
+  const label = n === 1 ? ([...t].length > ATTENTION_TITLE ? short : t) : `${n} need you`;
+  return look('attention', worst === 'stop' ? 'bad' : 'warn', 'alert', label, short, { fixed: true });
 }
 // The chip beside the run state while the server has a problem: red, never folds, its notice in the
 // popover. `problem` is { kind: 'stuck', minutes } or { kind: 'crashed' }.

@@ -60,7 +60,7 @@ test('needs-you chip: words, tone, folding (as desktop)', () => {
   assert.deepEqual([many.label, many.short, many.tone], ['3 need you', 'Needs you', 'bad']);
   assert.equal(attentionLook(['choice'], 'Client-only mods on').tone, 'warn');
   const long = attentionLook(['stop'], 'A very long title about a mod that is missing');
-  assert.ok([...long.label].length <= 28 && long.label.endsWith('…'), long.label);
+  assert.equal(long.label, 'Stops play');
   // Beside a sync chip: a fixed one keeps every chip, a quiet one folds with them.
   assert.equal(maxLevel([false], 0, true), 2);
   assert.deepEqual(plan([false], 0, 9, true).forms, ['icon']);
