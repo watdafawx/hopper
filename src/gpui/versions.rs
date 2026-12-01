@@ -277,7 +277,7 @@ impl VersionsView {
                 from,
                 file,
             };
-            store.read(cx).run_updates(&root, vec![u]);
+            crate::addons::run_updates_toasted(&store, &root, vec![u], window, cx);
         }
         window.close_dialog(cx);
     }

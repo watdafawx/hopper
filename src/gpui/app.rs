@@ -1696,7 +1696,11 @@ impl AppView {
                                         .icon(IconName::Users)
                                         .selected(open)
                                         .when(!dialog, |b| b.tooltip(tip))
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            // So Esc closes the panel without a click inside it first.
+                                            if window.focused(cx).is_none() {
+                                                window.focus(&this.focus, cx);
+                                            }
                                             // From another page it opens the panel; on the
                                             // Library it opens or closes it.
                                             let away = this.page != Page::Library;
@@ -1819,6 +1823,15 @@ impl Render for AppView {
         v_flex()
             .id("app")
             .track_focus(&self.focus)
+            // Esc is an action, which only reaches the app when something in it
+            // has the keyboard. A click on a button or the bare page can leave
+            // nothing focused, so Esc would do nothing (Friends opened from the
+            // toolbar icon): take the focus back unless a field or panel has it.
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                if window.focused(cx).is_none() {
+                    window.focus(&this.focus, cx);
+                }
+            }))
             .on_action(cx.listener(Self::find))
             .on_action(cx.listener(Self::refresh))
             .on_action(cx.listener(Self::zoom_in))

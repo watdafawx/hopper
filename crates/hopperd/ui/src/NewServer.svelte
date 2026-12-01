@@ -848,9 +848,11 @@
   .skel { height: 12px; width: 70%; border-radius: 6px; background: var(--raise); }
   .skel.short { width: 45%; }
   /* Secondary choices: a tint, not a filled button (one filled orange per region). */
-  .seg { display: flex; border: 1px solid var(--line2); border-radius: var(--radius); overflow: hidden; flex: none; align-self: flex-start; max-width: 100%; }
+  .seg { display: flex; border: 1px solid var(--line2); border-radius: var(--radius); overflow: hidden; flex: none; flex-wrap: wrap; align-self: flex-start; max-width: 100%; }
   .seg button { padding: 5px 11px; font-size: 12.5px; color: var(--subtle); }
   .seg button + button { border-left: 1px solid var(--line2); }
+  /* A narrow dialog wraps the buttons onto a second row (Quilt and Fabric were clipped); the first button of each row has no left divider. */
+  .seg button:first-child { border-left: 0; }
   .seg button:hover:not(:disabled):not(.on) { background: #ffffff08; }
   .seg button.on { background: var(--acc-dim); color: var(--t-acc); font-weight: 600; }
   .seg button:disabled { opacity: 0.4; }

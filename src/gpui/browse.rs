@@ -3177,10 +3177,10 @@ impl BrowseView {
                     return;
                 }
                 match &listed {
-                    Some(u) => this.store.update(cx, |s, cx| {
-                        s.run_updates(&root, vec![u.clone()]);
+                    Some(u) => {
+                        crate::addons::run_updates_toasted(&this.store.clone(), &root, vec![u.clone()], w, cx);
                         cx.notify();
-                    }),
+                    }
                     // Not in the instance's list yet: install the newest
                     // file over the old one.
                     None => this.install(m1.clone(), None, w, cx),

@@ -1056,8 +1056,6 @@ pub struct AddonsView {
     pub(crate) config_open: Option<String>,
     /// Which mods have config files, and which you changed (Mods tab).
     cfg_index: Option<std::sync::Arc<crate::config_view::InstIndex>>,
-    /// Waits for a reviewed Update all to end, then sums it up.
-    _bulk_watch: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1167,7 +1165,6 @@ impl AddonsView {
             config_open: None,
             cfg_index: None,
             keys: false,
-            _bulk_watch: None,
             _subscriptions: subs,
         }
     }
@@ -2972,67 +2969,19 @@ impl AddonsView {
     /// Runs reviewed updates; once they end, says how it went and offers
     /// Undo (the old files are in `.hopper-backups`).
     fn start_bulk(&mut self, updates: Vec<Update>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.root.clone() else { return };
-        let global = self.global_dir().is_some();
-        // What the toast names once it's done.
-        let labels: HashMap<u64, (String, String, String)> = updates
-            .iter()
-            .map(|u| {
-                let (from, to) = u.versions();
-                (u.project_id, (u.name.clone(), from, to))
-            })
-            .collect();
-        // Each mod as it is now, and where its file is.
-        let olds: Vec<(Addon, PathBuf)> = if global {
-            Vec::new()
-        } else {
-            self.store
-                .read(cx)
-                .instance(&root)
-                .map(|inst| {
-                    updates
-                        .iter()
-                        .filter_map(|u| inst.addons.iter().find(|a| a.project_id == u.project_id && !a.locked))
-                        .map(|a| (a.clone(), inst.addon_path(a)))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        // Backup folders are named by the second; allow for a tick.
-        let since = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs())
-            .saturating_sub(1);
-        self.run_updates(updates, cx);
-        self.pull_recent(cx);
-        if olds.is_empty() || !self.store.read(cx).queues_updates(&root) {
-            return;
-        }
-        let store = self.store.clone();
-        self._bulk_watch = Some(cx.spawn_in(window, async move |this, cx| {
-            // Until the update job (and anything else on the instance) ends.
-            loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
-                let Ok(done) = this.update(cx, |this, cx| {
-                    let s = this.store.read(cx);
-                    !s.queues_updates(&root) && !s.is_busy(&root)
-                }) else {
-                    return;
-                };
-                if done {
-                    break;
-                }
-            }
-            // The saved instance says which files changed.
-            let r2 = root.clone();
-            let sum = cx
-                .background_spawn(async move { BulkSum::read(&r2, olds, since, &labels) })
-                .await;
-            let Some(sum) = sum else { return };
-            cx.update(|window, cx| sum.notify(store, root, window, cx)).ok();
-        }));
+        self.run_updates_toasted(updates, window, cx);
     }
 
+    /// Every update button goes through here, so each says how it went
+    /// ("Updated Sodium 0.5.1 to 0.5.2.") and offers Undo, whichever button
+    /// was pressed.
+    fn run_updates_toasted(&mut self, updates: Vec<Update>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        let watch = UpdateWatch::capture(self.store.read(cx), &root, &updates, self.global_dir().is_some());
+        self.run_updates(updates, cx);
+        self.pull_recent(cx);
+        watch.start(&self.store, window, cx);
+    }
     /// The switch column's name. Mostly it's whether the file is enabled,
     /// the word the Disabled filter uses. Shaders pick the one pack in use
     /// instead, and an instance's resource packs are on when the game uses
@@ -4809,8 +4758,7 @@ It stays disabled after updating: turn it on in the On column.")
                                     return;
                                 }
                                 this.settle.clicked();
-                                this.run_updates(vec![u.clone()], cx);
-                                this.pull_recent(cx);
+                                this.run_updates_toasted(vec![u.clone()], window, cx);
                             })),
                 )),
                 id("changes"),
@@ -5758,11 +5706,10 @@ Change version", a.file_name).into()
                     m.item(
                         PopupMenuItem::new(format!("Update to {}", u.versions().1))
                             .icon(IconName::Download)
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 v.update(cx, |this, cx| {
                                     this.settle.clicked();
-                                    this.run_updates(vec![u.clone()], cx);
-                                    this.pull_recent(cx);
+                                    this.run_updates_toasted(vec![u.clone()], window, cx);
                                 })
                             }),
                     )
@@ -6508,6 +6455,87 @@ struct Replaced {
     backup: PathBuf,
 }
 
+/// What a batch of updates replaced, taken before it starts so the toast can
+/// name the versions and Undo can put the old files back.
+pub(crate) struct UpdateWatch {
+    root: PathBuf,
+    olds: Vec<(Addon, PathBuf)>,
+    labels: HashMap<u64, (String, String, String)>,
+    since: u64,
+}
+
+impl UpdateWatch {
+    pub(crate) fn capture(store: &Store, root: &Path, updates: &[Update], global: bool) -> Self {
+        // What the toast names once it's done.
+        let labels = updates
+            .iter()
+            .map(|u| {
+                let (from, to) = u.versions();
+                (u.project_id, (u.name.clone(), from, to))
+            })
+            .collect();
+        // Each mod as it is now, and where its file is.
+        let olds = if global {
+            Vec::new()
+        } else {
+            store
+                .instance(root)
+                .map(|inst| {
+                    updates
+                        .iter()
+                        .filter_map(|u| inst.addons.iter().find(|a| a.project_id == u.project_id && !a.locked))
+                        .map(|a| (a.clone(), inst.addon_path(a)))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        // Backup folders are named by the second; allow for a tick.
+        let since = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+            .saturating_sub(1);
+        UpdateWatch { root: root.to_path_buf(), olds, labels, since }
+    }
+
+    /// Call after the updates were handed to the store: waits for the update
+    /// job (and anything else on the instance) to end, then shows the toast.
+    pub(crate) fn start(self, store: &Entity<Store>, window: &mut Window, cx: &mut App) {
+        let UpdateWatch { root, olds, labels, since } = self;
+        if olds.is_empty() || !store.read(cx).queues_updates(&root) {
+            return;
+        }
+        let store = store.clone();
+        window
+            .spawn(cx, async move |cx| {
+                loop {
+                    cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                    let Ok(done) = cx.update(|_, cx| {
+                        let s = store.read(cx);
+                        !s.queues_updates(&root) && !s.is_busy(&root)
+                    }) else {
+                        return;
+                    };
+                    if done {
+                        break;
+                    }
+                }
+                // The saved instance says which files changed.
+                let r2 = root.clone();
+                let sum = cx.background_spawn(async move { BulkSum::read(&r2, olds, since, &labels) }).await;
+                let Some(sum) = sum else { return };
+                cx.update(|window, cx| sum.notify(store, root, window, cx)).ok();
+            })
+            .detach();
+    }
+}
+
+/// Starts `updates` on an instance and toasts how it went, with Undo. For
+/// update buttons outside the mod list (mod page, version picker).
+pub(crate) fn run_updates_toasted(store: &Entity<Store>, root: &Path, updates: Vec<Update>, window: &mut Window, cx: &mut App) {
+    let watch = UpdateWatch::capture(store.read(cx), root, &updates, false);
+    store.read(cx).run_updates(root, updates);
+    watch.start(store, window, cx);
+}
 /// How a reviewed Update all went.
 struct BulkSum {
     updated: usize,
@@ -6761,8 +6789,7 @@ impl Picks for AddonsView {
                 let ups: Vec<Update> = p.rows().filter_map(|i| self.row_update(i, cx)).map(|(_, u)| u).collect();
                 if !ups.is_empty() {
                     self.settle.clicked();
-                    self.run_updates(ups, cx);
-                    self.pull_recent(cx);
+                    self.run_updates_toasted(ups, window, cx);
                 }
             }
         }

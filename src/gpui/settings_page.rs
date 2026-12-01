@@ -587,12 +587,15 @@ impl SettingsPage {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let s = store.read(cx).settings().clone();
         let mut texts = HashMap::new();
+        // The port the server really uses when the box is empty (HOPPER_MCP_PORT
+        // moves it), so the hint never names a port nothing listens on.
+        let mcp_default = crate::mcp::port_of(&hopper::settings::Settings { mcp_port: String::new(), ..s.clone() }).to_string();
         for t in Text::ALL {
             let value = t.saved(&s).to_string();
             let placeholder = match t {
                 Text::PanelUrl => "https://myserver:8443",
                 Text::UpdateRepo => hopper::settings::DEFAULT_UPDATE_REPO,
-                Text::McpPort => "47801",
+                Text::McpPort => mcp_default.as_str(),
                 Text::Host => "myserver",
                 Text::DiscordAddress => "play.example.com",
                 _ => "",
