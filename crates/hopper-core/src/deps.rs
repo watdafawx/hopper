@@ -2049,4 +2049,35 @@ side=\"CLIENT\"
             }
         }
     }
+
+    /// Kaleidoscope Cookery 1.6.0 is installed and 1.7.0 is offered. While
+    /// Flora asks for Cookery below 1.7 the update breaks it; once Flora
+    /// itself is updated to ask for 1.7 or newer, the same update breaks
+    /// nothing (it fixes Flora). The desktop caches this answer, so it has
+    /// to ask again after every file change.
+    #[test]
+    fn update_breaks_follows_the_other_mods_current_files() {
+        let dir = std::env::temp_dir().join(format!("hopper-deps-brk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let toml = |id: &str, ver: &str, deps: &str| format!("modLoader=\"javafml\"\n[[mods]]\nmodId=\"{id}\"\nversion=\"{ver}\"\n{deps}");
+        let req = |owner: &str, id: &str, range: &str| {
+            format!("[[dependencies.{owner}]]\nmodId=\"{id}\"\ntype=\"required\"\nversionRange=\"{range}\"\nside=\"BOTH\"\n")
+        };
+        let cookery = "kaleidoscopecookery-1.6.0.jar";
+        jar(&dir.join(cookery), &[("META-INF/neoforge.mods.toml", &toml("kaleidoscope_cookery", "1.6.0", ""))]);
+        let flora = |ver: &str, range: &str| {
+            jar(
+                &dir.join("kaleidoscopeflora.jar"),
+                &[("META-INF/neoforge.mods.toml", &toml("kaleidoscope_flora", ver, &req("kaleidoscope_flora", "kaleidoscope_cookery", range)))],
+            );
+        };
+        flora("0.3.5.1", "[1.0,1.7)");
+        let b = broken_by(&dir, cookery, "1.6.0", "1.7.0");
+        assert_eq!(b.len(), 1, "old Flora can't run with Cookery 1.7.0: {b:?}");
+
+        flora("0.4.0", "[1.7.0,)");
+        assert_eq!(broken_by(&dir, cookery, "1.6.0", "1.7.0"), vec![], "new Flora needs Cookery 1.7.0: nothing breaks");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
