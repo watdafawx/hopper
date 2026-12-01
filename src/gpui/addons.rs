@@ -3841,7 +3841,9 @@ impl AddonsView {
         let active_rp = self.table.active_rp.clone();
         let active_shader = self.table.shader.as_ref().map(|s| s.to_lowercase());
         let now = hopper::time::parse_iso(&hopper::time::now_iso()).unwrap_or(0);
-        let cursor = self.cursor.filter(|_| self.focus.is_focused(window));
+        // The ring is for the keys: a click or a moving mouse hands the row
+        // back to its own selected look.
+        let cursor = self.cursor.filter(|_| self.keys && self.focus.is_focused(window));
         let start = range.start.min(rows.len());
         // Icons on screen still downloading jump the queue: the tab asks for
         // all of them at once (`want_images`), in the instance's order, not
@@ -3902,6 +3904,7 @@ impl AddonsView {
                         MouseButton::Left,
                         cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                             this.cursor = Some(ix);
+                            this.keys = false;
                             window.focus(&this.focus, cx);
                             if e.modifiers.shift {
                                 this.select_range(this.anchor.unwrap_or(ix), ix, e.modifiers.control);
