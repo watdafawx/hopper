@@ -222,9 +222,13 @@ impl SettingsPage {
                 ))
             }
             _ => self.mc.sliders.get(spec.key).map(|s| {
+                // Grey while this option (or the master switch) is off, so only
+                // what Hopper really writes is orange. Dragging still turns it on.
+                let idle = !v.on || !o.enabled;
+                let grey = cx.theme().muted_foreground;
                 h_flex()
                     .gap_3()
-                    .child(div().w(rems(11.)).child(Slider::new(s)))
+                    .child(div().w(rems(11.)).child(Slider::new(s).when(idle, |sl| sl.bg(grey.opacity(0.5)).text_color(grey))))
                     .child(div().w(rems(4.5)).text_sm().text_right().child(mco::label(spec.kind, &v.value)))
                     .into_any_element()
             }),
