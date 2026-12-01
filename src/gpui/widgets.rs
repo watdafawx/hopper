@@ -1668,10 +1668,24 @@ pub fn clickable<E: InteractiveElement + Styled>(el: E, cx: &App) -> E {
     el.cursor_pointer().tab_index(0).focus_visible(move |s| s.shadow(ring))
 }
 
+/// [`clickable`] for an element whose ring would sit on its own content: an
+/// image fills the inset ring (only the corners show), a bare text link gives
+/// it no air. This adds 4px/2px of padding and takes the same back with a
+/// negative margin, so nothing moves, and the ring then runs around the
+/// content. Use it for icons, text links and mod names.
+pub fn clickable_roomy<E: InteractiveElement + Styled>(el: E, cx: &App) -> E {
+    clickable(el, cx).px(px(4.)).py(px(2.)).mx(px(-4.)).my(px(-2.)).rounded(crate::theme::radius_sm())
+}
+
 /// `widgets::clickable` as a method: `div().id(..).clickable(cx).on_click(..)`.
 pub trait Clickable: InteractiveElement + Styled + Sized {
     fn clickable(self, cx: &App) -> Self {
         clickable(self, cx)
+    }
+
+    /// See [`clickable_roomy`].
+    fn clickable_roomy(self, cx: &App) -> Self {
+        clickable_roomy(self, cx)
     }
 }
 
@@ -3258,7 +3272,7 @@ pub fn mod_link(
     mod_name(id, name, icon, cx).when(project != 0, |d| {
         let (peek, aux) = (open.clone(), open);
         let d = d
-            .clickable(cx)
+            .clickable_roomy(cx)
             .hover(move |s| s.text_color(crate::theme::ink(accent)))
             .on_click(move |_, window, cx| peek(project, window, cx));
         // CurseForge sends a project id to the project's page.
@@ -3282,7 +3296,7 @@ pub fn mod_link_lookup(
 ) -> Stateful<Div> {
     let accent = cx.theme().primary;
     mod_name(id, name, icon, cx)
-        .clickable(cx)
+        .clickable_roomy(cx)
         .hover(move |s| s.text_color(crate::theme::ink(accent)))
         .on_click(move |_, window, cx| open(window, cx))
 }
