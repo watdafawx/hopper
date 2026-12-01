@@ -756,7 +756,7 @@ impl LocalServer {
             h(&self.root);
         }
         if !super::eula_accepted(&self.root) {
-            bail!("Accept the Minecraft EULA for this server first (eula.txt).");
+            bail!("{}", super::EULA_NEEDED);
         }
         // The server list message's {pack_version}, {day}…, filled in for this run.
         if let Err(e) = super::motd::apply(&self.root) {

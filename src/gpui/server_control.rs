@@ -608,6 +608,8 @@ impl ServerControl {
         cx.notify();
         let name = self.server_name(cx);
         let pname = self.panel_name(cx);
+        // The toast for a failed Start can accept the EULA and start again.
+        let (panel2, id2) = (panel.clone(), id.clone());
         cx.spawn_in(window, async move |this, cx| {
             let r = cx
                 .background_spawn(async move { panel.act(&id, action) })
@@ -627,7 +629,7 @@ impl ServerControl {
                     }
                     Err(e) => {
                         this.busy = None;
-                        window.push_notification(Notification::error(format!("{e:#}")), cx);
+                        crate::server_power::failed(&e, &name, panel2, id2, window, cx);
                     }
                 }
                 this.poll_now(cx);
@@ -657,7 +659,7 @@ impl ServerControl {
                 .await;
             this.update_in(cx, |this, window, cx| {
                 if let Err(e) = r {
-                    window.push_notification(Notification::error(format!("{e:#}")), cx);
+                    window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
                 }
                 this.poll_now(cx);
             })
@@ -1519,7 +1521,7 @@ impl ServerControl {
                             this.update_in(cx, |this, window, cx| {
                                 let n = match r {
                                     Ok(_) => Notification::success(format!("Restored the world from {shown}.")),
-                                    Err(e) => Notification::error(format!("{e:#}")),
+                                    Err(e) => Notification::error(hopper::plain_error::plain(format!("{e:#}"))),
                                 };
                                 window.push_notification(n, cx);
                                 this.load_mod_backups(cx);
@@ -1728,7 +1730,7 @@ impl ServerControl {
                             this.update_in(cx, |this, window, cx| {
                                 let n = match r {
                                     Ok(_) => Notification::success(format!("Deleted {shown}.")),
-                                    Err(e) => Notification::error(format!("{e:#}")),
+                                    Err(e) => Notification::error(hopper::plain_error::plain(format!("{e:#}"))),
                                 };
                                 window.push_notification(n, cx);
                                 this.load_mod_backups(cx);
@@ -1754,7 +1756,7 @@ impl ServerControl {
             this.update_in(cx, |this, window, cx| {
                 let n = match r {
                     Ok(()) => Notification::success(format!("{pname} is backing it up.")),
-                    Err(e) => Notification::error(format!("{e:#}")),
+                    Err(e) => Notification::error(hopper::plain_error::plain(format!("{e:#}"))),
                 };
                 window.push_notification(n, cx);
                 this.load_backups(cx);
@@ -1801,7 +1803,7 @@ impl ServerControl {
             this.update_in(cx, |this, window, cx| {
                 let n = match r {
                     Ok(()) => Notification::success(format!("Restoring {shown}.")),
-                    Err(e) => Notification::error(format!("{e:#}")),
+                    Err(e) => Notification::error(hopper::plain_error::plain(format!("{e:#}"))),
                 };
                 window.push_notification(n, cx);
                 this.poll_now(cx);
@@ -1966,7 +1968,7 @@ impl ServerControl {
             this.update_in(cx, |this, window, cx| {
                 let n = match r {
                     Ok(()) => Notification::success(format!("Sent: {shown}")),
-                    Err(e) => Notification::error(format!("{e:#}")),
+                    Err(e) => Notification::error(hopper::plain_error::plain(format!("{e:#}"))),
                 };
                 window.push_notification(n, cx);
                 this.poll_now(cx);
@@ -2221,7 +2223,7 @@ impl ServerControl {
                         this.options = Some(Ok(Some(new)));
                         window.push_notification(Notification::success("Saved to the panel."), cx);
                     }
-                    Err(e) => window.push_notification(Notification::error(e), cx),
+                    Err(e) => window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx),
                 }
                 cx.notify();
             })

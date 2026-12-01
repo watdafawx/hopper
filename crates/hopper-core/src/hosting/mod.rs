@@ -62,6 +62,14 @@ use std::path::Path;
 
 pub const EULA_FILE: &str = "eula.txt";
 pub const EULA_URL: &str = "https://aka.ms/MinecraftEULA";
+/// What Start says when the EULA isn't accepted. The apps look for this
+/// text to offer an Accept button next to it.
+pub const EULA_NEEDED: &str = "Accept the Minecraft EULA to start this server.";
+
+/// Whether an error's text is Start refusing for the EULA.
+pub fn eula_needed(text: &str) -> bool {
+    text.contains(EULA_NEEDED)
+}
 
 /// Whether eula.txt says `eula=true`.
 /// What Hopper made a hosted server as, kept in `.hopper-server.json`.
