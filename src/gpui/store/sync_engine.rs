@@ -105,6 +105,9 @@ pub struct SyncCore {
     /// "Send now": the next tick posts even while the service looked down,
     /// and without waiting out the back-off of a failed post.
     force: bool,
+    /// Website-only download pages the download window already opened by
+    /// itself for a group copy, this run (see [`Store::sync_fetch_by_hand`]).
+    fetched: HashSet<String>,
 }
 
 impl SyncCore {
@@ -354,7 +357,40 @@ impl Store {
             if !plan.steps.is_empty() {
                 self.sync_apply(&local_id, plan, false, cx);
             }
+            // Files a group change left to download from the website, also
+            // ones from before this start of Hopper.
+            self.sync_fetch_by_hand(&root);
         }
+    }
+
+    /// Opens Hopper's download window by itself for the group copy's
+    /// website-only files. The player keeps the copy the same as the group,
+    /// so they already said yes to the change; before, the change stopped at
+    /// "Download by hand" until they found the button. The window opens
+    /// behind Hopper without taking focus, and the download watcher puts
+    /// each file in place as it lands. Each page opens once per run: one that
+    /// doesn't come keeps the Retry button. Not while the game runs (the
+    /// files wait for it to close anyway), and not without the window
+    /// (Linux, macOS): browser tabs opening on their own would surprise.
+    pub(super) fn sync_fetch_by_hand(&mut self, root: &Path) {
+        if !cfg!(windows) || self.hold_reason(root).is_some() {
+            return;
+        }
+        let pending = self.sync_group_pending(root);
+        if pending.is_empty() {
+            return;
+        }
+        // A page the player already started from the button is the window's.
+        let busy: HashSet<String> = self.fetching.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|f| f.url.clone()).collect();
+        let mut tried = self.sync.fetched.clone();
+        tried.extend(busy);
+        let pages = hopper::modpack::pages_to_fetch(&pending, &tried);
+        if pages.is_empty() {
+            return;
+        }
+        log::info!("group sync: opening the download window for {} website-only file(s) at {}", pages.len(), root.display());
+        self.sync.fetched.extend(pages.iter().cloned());
+        self.fetch_pages(root, pages, None);
     }
 
     // ---- Network ------------------------------------------------------------
@@ -684,7 +720,11 @@ impl Store {
         if done > 0 || a.report.results.iter().any(|r| r.outcome == Outcome::Blocked) {
             self.want_group_needs(&root);
             self.handle(Msg::InstanceChanged(root.clone()), cx);
+        } else if let Some(inst) = self.instance(&root).cloned() {
+            // A change that only left website-only files still listed them.
+            self.read_pending(&inst);
         }
+        self.sync_fetch_by_hand(&root);
         for line in said.into_iter().take(1) {
             cx.emit(StoreEvent::Notice(line, true));
         }
