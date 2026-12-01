@@ -1,4 +1,6 @@
 <script>
+  import { lookOnly } from './lib/me.svelte.js';
+  import LookNote from './LookNote.svelte';
   import { onChange } from './lib/changes.svelte.js';
   // A server's backups: the list (each new one only stores what changed),
   // and a rail with the space they take, which ones are kept, and copies
@@ -401,15 +403,18 @@
       busy = '';
     }
   }
+  // A viewer only looks: the panel turns their changes down, so these are off too.
+  const viewOnly = $derived(lookOnly());
 </script>
 
+<LookNote />
 <div class="split">
   <div class="main">
     <div class="card">
       <h3><Archive size={14} />Backups
         <span class="sp"></span>
-        <button class="btn sm" disabled={!!busy} onclick={() => make(true)}><Plus size={13} />Back up worlds</button>
-        <button class="btn sm pri" disabled={!!busy} onclick={() => make(false)}><Plus size={13} />Back up everything</button>
+        <button class="btn sm" disabled={viewOnly || !!busy} onclick={() => make(true)}><Plus size={13} />Back up worlds</button>
+        <button class="btn sm pri" disabled={viewOnly || !!busy} onclick={() => make(false)}><Plus size={13} />Back up everything</button>
       </h3>
       <!-- What's running, else what this is (desktop shows it in the intro's place). -->
       {#if busy}<div class="busy small"><span class="spinner"></span>{busy}</div>
@@ -436,8 +441,8 @@
                 {/if}
                 <span class="chip" class:acc={!auto} title={b.kind === 'scheduled' ? 'Made on the schedule; the keep rules thin these out' : b.kind === 'safety' ? 'Made before a reset, restore or update; stays until you delete it' : 'Yours; stays until you delete it'}>{auto ? 'auto' : 'manual'}</span>
                 <button class="btn sm icon ghost" title="Download as a zip" onclick={() => download(`/api/v1${base}/backups/${encodeURIComponent(b.name)}/download`)}><Download size={13} /></button>
-                <button class="btn sm" disabled={alive || !!busy} title={alive ? 'Stop the server first' : 'Put the server back to how it was then'} onclick={() => restore(b)}><Undo2 size={13} />Restore</button>
-                <button class="btn sm icon ghost" title="Delete this backup" disabled={!!busy} onclick={() => remove(b)}><Trash2 size={13} /></button>
+                <button class="btn sm" disabled={viewOnly || alive || !!busy} title={alive ? 'Stop the server first' : 'Put the server back to how it was then'} onclick={() => restore(b)}><Undo2 size={13} />Restore</button>
+                <button class="btn sm icon ghost" title="Delete this backup" disabled={viewOnly || !!busy} onclick={() => remove(b)}><Trash2 size={13} /></button>
               </div>
               {#if open}
                 {@const sc = since[b.name]}
@@ -468,7 +473,7 @@
                     <div class="row">
                       <div class="input sm grow"><input use:rightClear placeholder="Filter {plural(entries.length, 'file')}" bind:value={filter} /></div>
                       {#if pick.size}<button class="btn sm ghost" onclick={() => (pick = new Set())}>Clear</button>{/if}
-                      <button class="btn sm" disabled={!pick.size || alive || !!busy} title={alive ? 'Stop the server first' : pick.size ? '' : 'Tick files to restore only those'} onclick={() => restore(b, [...pick])}><Undo2 size={13} />Restore {pick.size || ''}</button>
+                      <button class="btn sm" disabled={viewOnly || !pick.size || alive || !!busy} title={alive ? 'Stop the server first' : pick.size ? '' : 'Tick files to restore only those'} onclick={() => restore(b, [...pick])}><Undo2 size={13} />Restore {pick.size || ''}</button>
                     </div>
                     <div class="entries" data-pick-list="backup-files" role="presentation" onkeydown={filesKey}>
                       {#each shown as e, ix (e[0])}
@@ -569,7 +574,7 @@
 
     <div class="card">
       <h3><Clock size={14} />Keep<span class="sp"></span>
-        {#if data && !keepEdit}<button class="btn sm ghost" onclick={() => (keepEdit = { ...data.keep })}>Edit</button>{/if}</h3>
+        {#if data && !keepEdit}<button class="btn sm ghost" disabled={viewOnly} onclick={() => (keepEdit = { ...data.keep })}>Edit</button>{/if}</h3>
       {#if keepEdit}
         <div class="f"><span>Newest</span><div class="input w"><input type="number" min="1" max="500" bind:value={keepEdit.last} /></div></div>
         <div class="f"><span>One a day for <small>days</small></span><div class="input w"><input type="number" min="0" max="366" bind:value={keepEdit.daily_days} /></div></div>
@@ -586,7 +591,7 @@
 
     <div class="card">
       <h3><CloudUpload size={14} />Copies off-site<span class="sp"></span>
-        {#if data?.can_edit_targets && data.targets.length && !copiesEdit}<button class="btn sm ghost" onclick={() => (copiesEdit = new Set(data.targets.filter((t) => t.on).map((t) => t.id)))}>Edit</button>{/if}</h3>
+        {#if data?.can_edit_targets && data.targets.length && !copiesEdit}<button class="btn sm ghost" disabled={viewOnly} onclick={() => (copiesEdit = new Set(data.targets.filter((t) => t.on).map((t) => t.id)))}>Edit</button>{/if}</h3>
       {#if copiesEdit}
         {#each data.targets as t (t.id)}
           <label class="tck"><input type="checkbox" checked={copiesEdit.has(t.id)} onchange={() => { const s = new Set(copiesEdit); s.has(t.id) ? s.delete(t.id) : s.add(t.id); copiesEdit = s; }} />{t.name}{#if !t.enabled}<span class="tiny muted"> (off)</span>{/if}</label>

@@ -1,5 +1,5 @@
 <script>
-  import { session, outside, roleLabel } from './lib/me.svelte.js';
+  import { session, outside, roleLabel, lookOnly, LOOK } from './lib/me.svelte.js';
   import { panels } from './lib/panels.svelte.js';
   import { onOnly } from './lib/panelOff.js';
   import { KIND, kindTip, nodeLight, panelLight, serverCount } from './lib/machines.js';
@@ -57,7 +57,7 @@
   /** Whether the card may start, stop and restart server `s` of group `g`:
    * not as a viewer there, not on a node this panel may only look at, not
    * while its machine can't be reached. */
-  const canAct = (s, g) => !s.stale && (g.panel ? g.panel.state === 'ok' && g.panel.role !== 'viewer' : g.node?.ceiling !== 'look');
+  const canAct = (s, g) => !s.stale && (g.panel ? g.panel.state === 'ok' && g.panel.role !== 'viewer' : g.node?.ceiling !== 'look' && !lookOnly());
 </script>
 
 {#snippet chips(s, up, p)}
@@ -71,7 +71,7 @@
 <div class="pad">
   <div class="row hd"><h2>Overview</h2>{#if needs}<SyncChip chips={[needs]} />{/if}<span class="sp"></span>
     <a class="btn ghost icon" title="Browse modpacks to make a server from" href="#/browse"><Compass size={15} /></a>
-    <button class="btn pri" onclick={onNew}><Plus size={14} />New server</button></div>
+    <button class="btn pri" disabled={lookOnly()} title={lookOnly() ? LOOK : undefined} onclick={onNew}><Plus size={14} />New server</button></div>
   <ServerAlerts server={PANEL} part="banner" />
   <div class="grid4">
     <div class="card stat">
@@ -181,7 +181,7 @@
             <span class="es-ic"><Server size={18} /></span>
             <b>No servers yet</b>
             <p>Make one with New server, from a modpack or a server pack zip. Every folder with a <span class="mono">server.properties</span> in the panel's servers folder shows here too.</p>
-            <button class="btn sm pri" onclick={onNew}><Plus size={13} />New server</button>
+            <button class="btn sm pri" disabled={lookOnly()} title={lookOnly() ? LOOK : undefined} onclick={onNew}><Plus size={13} />New server</button>
             <a class="btn sm" href="#/browse"><Compass size={13} />Browse modpacks</a>
           </div>
         </div>

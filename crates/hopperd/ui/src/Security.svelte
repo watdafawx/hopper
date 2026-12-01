@@ -248,7 +248,7 @@
   .chk input { accent-color: var(--acc); }
   .audit { max-height: 360px; overflow: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  td { padding: 5px 8px; border-bottom: 1px solid #26262c; }
+  td { padding: 5px 8px; border-bottom: 1px solid var(--line); }
   tr.bad td { color: var(--red-text); }
   .nw { white-space: nowrap; }
   /* On a phone the node tabs get their own line, so Refresh stays in view. */

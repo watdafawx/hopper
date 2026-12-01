@@ -728,8 +728,8 @@
   ondrop={(e) => dropOn(e, path)}
 >
   <div class="ftool">
-    <button class="btn sm icon" title="Back (Alt+←, mouse back)" disabled={!canBack} onclick={back}><ArrowLeft size={14} /></button>
-    <button class="btn sm icon" title="Forward (Alt+→, mouse forward)" disabled={!canFwd} onclick={forward}><ArrowRight size={14} /></button>
+    <button class="btn sm icon nb" title="Back (Alt+←, mouse back)" disabled={!canBack} onclick={back}><ArrowLeft size={14} /></button>
+    <button class="btn sm icon nb" title="Forward (Alt+→, mouse forward)" disabled={!canFwd} onclick={forward}><ArrowRight size={14} /></button>
     <button class="btn sm icon" title="Up (Alt+↑, Backspace)" disabled={!path} onclick={up}><ArrowUp size={14} /></button>
     {#if editingPath}
       <form class="input addr" onsubmit={submitPath}><HardDrive size={13} /><input bind:value={pathText} placeholder="config/ae2" onblur={() => (editingPath = false)} onkeydown={(e) => e.key === 'Escape' && (editingPath = false)} use:focus /></form>
@@ -747,7 +747,7 @@
       <Search size={13} /><input use:rightClear placeholder="Filter · Enter searches inside" bind:value={filter} />
       <button type="button" class="rx" class:on={regex} title="Regular expression" onclick={() => (regex = !regex)}>.*</button>
     </form>
-    <button class="btn sm icon" title="Search inside files here and below" disabled={filter.trim().length < 2 || finding} onclick={searchIn}><TextSearch size={14} /></button>
+    <button class="btn sm icon nb" title="Search inside files here and below" disabled={filter.trim().length < 2 || finding} onclick={searchIn}><TextSearch size={14} /></button>
     <div class="seg">
       <button class:on={prefs.view === 'list'} title="List" onclick={() => setView('list')}><List size={14} /></button>
       <button class:on={prefs.view === 'tiles'} title="Tiles" onclick={() => setView('tiles')}><LayoutGrid size={14} /></button>
@@ -1034,6 +1034,12 @@
     .ftool > .addr { min-width: 70px; }
     .ftool > .find { min-width: 90px; }
   }
+  /* A phone-wide bar keeps what it needs (Up, address, filter, view, ⋯, Upload,
+     Trash): Back, Forward and the search-inside button go (Alt+arrows and Enter
+     in the filter do the same), so nothing is cut off at the right. */
+  @container ftool (max-width: 480px) {
+    .ftool .nb { display: none; }
+  }
   .addr { flex: 1; min-width: 220px; display: flex; align-items: center; gap: 2px; border: 1px solid var(--line2); border-radius: var(--radius); padding: 2px 6px; background: var(--bg); cursor: text; min-height: 30px; }
   .addr.input { padding: 3px 8px; }
   .crumbs { color: var(--subtle); font-size: 12.5px; overflow: hidden; }
@@ -1064,7 +1070,7 @@
   .spacer { position: relative; }
   /* Room under the last row for the floating selection bar. */
   .list.withbar { padding-bottom: 64px; }
-  .frow { position: absolute; left: 0; right: 0; height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid #26262c; cursor: default; }
+  .frow { position: absolute; left: 0; right: 0; height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--line); cursor: default; }
   .tile.sel, .tile.sel:hover { background: var(--sel); box-shadow: inset 0 0 0 1px #f9731655; }
   .ghead { background: var(--base); gap: 8px; }
   .gh { display: inline-flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 6px 2px 2px; border-radius: var(--radius-sm); font-size: 12.5px; }

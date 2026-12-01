@@ -24,3 +24,8 @@ export function outside(s) {
   const under = (dir) => !!dir && (q === n(dir) || q.startsWith(n(dir) + '/'));
   return !under(session.home) && !under(session.servers);
 }
+
+/** A viewer only looks: the panel turns their changes down with this
+ * sentence (403), so the buttons that would change something are off. */
+export const LOOK = 'Your account can only look.';
+export const lookOnly = () => session.role === 'viewer';

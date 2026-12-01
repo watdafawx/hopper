@@ -1,4 +1,6 @@
 <script>
+  import { lookOnly } from './lib/me.svelte.js';
+  import LookNote from './LookNote.svelte';
   import { onChange } from './lib/changes.svelte.js';
   // A server's worlds, as desktop's Worlds tab shows an instance's: one card
   // per world (size, last played, seed), the one in level-name marked
@@ -207,32 +209,35 @@
 
   // Changed elsewhere (another tab, Hopper desktop, on disk): show it.
   $effect(() => onChange(sid, ['worlds', 'backups'], load));
+  // A viewer only looks: the panel turns their changes down, so these are off too.
+  const viewOnly = $derived(lookOnly());
 </script>
 
 <svelte:window onkeydowncapture={dlgKeys} onclick={() => (toolMore = false)} />
 
 <!-- One line at any width, as desktop's Worlds bar: the buttons go icon
      only, then Upload and Backups fold into ⋯. -->
+<LookNote />
 <div class="wtop">
 <div class="top row">
   <span class="small muted ell">{data ? `${plural(data.worlds.length, 'world')} · ${bytes(data.total_size)}` : ''}</span>
   {#if busy}<span class="busy small"><span class="spinner"></span><span class="ell">{busy}</span></span>{/if}
   <span class="sp"></span>
   <div class="wide">
-    <button class="btn sm" disabled={!!busy || !!pendingUpload} onclick={() => fileInput.click()} title="Upload a world as a zip"><Upload size={13} /><span class="lb">{pendingUpload ? 'Uploading…' : 'Upload world'}</span></button>
+    <button class="btn sm" disabled={viewOnly || !!busy || !!pendingUpload} onclick={() => fileInput.click()} title="Upload a world as a zip"><Upload size={13} /><span class="lb">{pendingUpload ? 'Uploading…' : 'Upload world'}</span></button>
     <button class="btn sm" title="Backups" onclick={openBackups}><Archive size={13} /><span class="lb">Backups</span></button>
   </div>
   <div class="more">
     <button class="btn sm icon" title="More" aria-haspopup="menu" aria-expanded={toolMore} onclick={(e) => { e.stopPropagation(); toolMore = !toolMore; }}><Ellipsis size={14} /></button>
     {#if toolMore}
       <div class="popover menu tmenu" role="menu" tabindex="-1" onclick={() => (toolMore = false)} onkeydown={() => {}}>
-        <button class="menu-item" role="menuitem" disabled={!!busy || !!pendingUpload} onclick={() => fileInput.click()}><Upload size={13} />{pendingUpload ? 'Uploading…' : 'Upload world'}</button>
+        <button class="menu-item" role="menuitem" disabled={viewOnly || !!busy || !!pendingUpload} onclick={() => fileInput.click()}><Upload size={13} />{pendingUpload ? 'Uploading…' : 'Upload world'}</button>
         <button class="menu-item" role="menuitem" onclick={openBackups}><Archive size={13} />Backups</button>
       </div>
     {/if}
   </div>
   <input type="file" accept=".zip" bind:this={fileInput} onchange={pickZip} hidden />
-  <button class="btn sm pri" title="New world" disabled={!!busy} onclick={openNew}><Plus size={13} /><span class="lb">New world</span></button>
+  <button class="btn sm pri" title="New world" disabled={viewOnly || !!busy} onclick={openNew}><Plus size={13} /><span class="lb">New world</span></button>
 </div>
 </div>
 
@@ -250,13 +255,13 @@
         {#if w.created}
           <button class="btn sm icon ghost" title="Open world folder" onclick={() => openFiles(w.name)}><FolderOpen size={14} /></button>
           <button class="btn sm icon ghost" title="Download as zip" onclick={() => zip(w)}><Download size={14} /></button>
-          <button class="btn sm" title="Back up" disabled={!!busy} onclick={() => backup(w)}><Archive size={13} /><span class="lb">Back up</span></button>
+          <button class="btn sm" title="Back up" disabled={viewOnly || !!busy} onclick={() => backup(w)}><Archive size={13} /><span class="lb">Back up</span></button>
         {/if}
         {#if w.active}
-          {#if w.created}<button class="btn sm" disabled={alive || !!busy} title={alive ? 'Stop the server first' : 'Start this world over'} onclick={() => openReset(w)}><RotateCcw size={13} /><span class="lb">Reset…</span></button>{/if}
+          {#if w.created}<button class="btn sm" disabled={viewOnly || alive || !!busy} title={alive ? 'Stop the server first' : 'Start this world over'} onclick={() => openReset(w)}><RotateCcw size={13} /><span class="lb">Reset…</span></button>{/if}
         {:else}
-          <button class="btn sm" disabled={alive || !!busy} title={alive ? 'Stop the server first' : 'Load this world on the next start'} onclick={() => makeActive(w)}><CircleCheck size={13} /><span class="lb">Make active</span></button>
-          <button class="btn sm icon ghost" disabled={!!busy} title="Delete (to the server's trash)" onclick={() => remove(w)}><Trash2 size={14} /></button>
+          <button class="btn sm" disabled={viewOnly || alive || !!busy} title={alive ? 'Stop the server first' : 'Load this world on the next start'} onclick={() => makeActive(w)}><CircleCheck size={13} /><span class="lb">Make active</span></button>
+          <button class="btn sm icon ghost" disabled={viewOnly || !!busy} title="Delete (to the server's trash)" onclick={() => remove(w)}><Trash2 size={14} /></button>
         {/if}
       </div>
 
@@ -270,7 +275,7 @@
               <Package size={14} class="muted" />
               <span class="dpn">{p.name}</span>
               {#if !p.dir}<span class="tiny muted">{bytes(p.size)}</span>{/if}
-              <button class="btn sm icon ghost" title="Move to the trash (Files › Trash)" disabled={!!busy} onclick={() => removePack(w, p)}><Trash2 size={13} /></button>
+              <button class="btn sm icon ghost" title="Move to the trash (Files › Trash)" disabled={viewOnly || !!busy} onclick={() => removePack(w, p)}><Trash2 size={13} /></button>
             </div>
           {/each}
           <div class="row">
@@ -300,9 +305,9 @@
               <div class="row">
                 <div class="bar"><i style="width:{Math.min(100, pg.percent)}%"></i></div>
                 <b class="small">{pg.percent.toFixed(1)}%</b>
-                {#if pg.state === 'running'}<button class="btn sm" disabled={!!busy} onclick={() => pregenOp('pause')}><Pause size={12} />Pause</button>
-                {:else}<button class="btn sm" disabled={!!busy} onclick={() => pregenOp('continue')}><Play size={12} />Continue</button>{/if}
-                <button class="btn sm bad" disabled={!!busy} onclick={() => pregenOp('cancel')}><X size={12} />Cancel</button>
+                {#if pg.state === 'running'}<button class="btn sm" disabled={viewOnly || !!busy} onclick={() => pregenOp('pause')}><Pause size={12} />Pause</button>
+                {:else}<button class="btn sm" disabled={viewOnly || !!busy} onclick={() => pregenOp('continue')}><Play size={12} />Continue</button>{/if}
+                <button class="btn sm bad" disabled={viewOnly || !!busy} onclick={() => pregenOp('cancel')}><X size={12} />Cancel</button>
               </div>
               <div class="tiny muted">{data.chunky.jar?.split('/').pop()} · {pg.chunks.toLocaleString()} chunks done · keeps going if you leave this page</div>
             {:else}
@@ -314,7 +319,7 @@
                   {:else}Generate the land around spawn now, so players don't wait for it (and the server doesn't lag) later.{/if}
                   {#if !data.chunky.jar} Adds Chunky ({chunkyName}) first.{/if}
                 </span>
-                <button class="btn sm" disabled={!!busy || server.state === 'starting' || server.state === 'stopping'} onclick={openPregen}>Pre-generate…</button>
+                <button class="btn sm" disabled={viewOnly || !!busy || server.state === 'starting' || server.state === 'stopping'} onclick={openPregen}>Pre-generate…</button>
               </div>
             {/if}
           </div>
@@ -326,7 +331,7 @@
       <span class="es-ic"><Globe size={20} /></span>
       <b>No worlds yet</b>
       <p>Start the server once to create one, or upload a world to start from.</p>
-      <button class="btn sm" disabled={!!busy || !!pendingUpload} onclick={() => fileInput.click()}><Upload size={13} />Upload world</button>
+      <button class="btn sm" disabled={viewOnly || !!busy || !!pendingUpload} onclick={() => fileInput.click()}><Upload size={13} />Upload world</button>
     </div>
   {/each}
 {:else}
