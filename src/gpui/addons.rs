@@ -5883,7 +5883,8 @@ Change version", a.file_name).into()
             })
     }
 
-    /// "Install in another instance ▸": one entry per other instance.
+    /// "Install in another game ▸": the other games, those the mod has a
+    /// file for first. The rest stay in the list, greyed, with the reason.
     fn elsewhere_items(
         menu: PopupMenu,
         view: &Entity<Self>,
@@ -5891,35 +5892,93 @@ Change version", a.file_name).into()
         window: &mut Window,
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
-        let others: Vec<(String, PathBuf)> = {
+        let (from, others): (Instance, Vec<Instance>) = {
             let this = view.read(cx);
             let store = this.store.read(cx);
             // A server (not in the instance list) has no one to hand it to.
-            if this.root.as_ref().and_then(|r| store.instance(r)).is_none() {
+            let Some(from) = this.root.as_ref().and_then(|r| store.instance(r)).cloned() else {
                 return menu;
-            }
-            store
+            };
+            let others = store
                 .instances()
                 .iter()
                 .filter(|i| Some(&i.root) != this.root.as_ref() && i.unreadable.is_none())
-                .map(|i| (i.name.clone(), i.root.clone()))
-                .collect()
+                .cloned()
+                .collect();
+            (from, others)
         };
         if others.is_empty() {
             return menu;
         }
         let (view, file) = (view.clone(), file.to_string());
-        menu.separator().submenu("Install in another game", window, cx, move |sub, _, _| {
-            // Many instances: the list scrolls (up to half the window) instead of running off screen.
-            let mut sub = sub.scrollable(true);
-            for (name, root) in &others {
-                let (v, f, r) = (view.clone(), file.clone(), root.clone());
-                sub = sub.item(PopupMenuItem::new(name.clone()).icon(IconName::Download).on_click(move |_, window, cx| {
+        let (from, others) = (std::sync::Arc::new(from), std::sync::Arc::new(others));
+        menu.separator().submenu("Install in another game", window, cx, move |sub, window, cx| {
+            // Many games: the list scrolls (up to half the window) instead of running off screen.
+            let sub = sub.scrollable(true);
+            let known = hopper::browse::fits(&from, &file, &others, false);
+            if known.iter().all(Option::is_some) {
+                return Self::fit_rows(sub, &view, &file, &others, &known);
+            }
+            // The sites are asked off the UI thread; the rows say
+            // "Checking…" until the answer swaps them in.
+            let (v, f, fr, ot) = (view.clone(), file.clone(), from.clone(), others.clone());
+            cx.spawn_in(window, async move |menu, cx| {
+                let (fr2, ot2, f2) = (fr.clone(), ot.clone(), f.clone());
+                let got = cx.background_executor().spawn(async move { hopper::browse::fits(&fr2, &f2, &ot2, true) }).await;
+                menu.update_in(cx, |menu, window, cx| {
+                    menu.rebuild(window, cx, |m, _, _| Self::fit_rows(m, &v, &f, &ot, &got));
+                })
+                .ok();
+            })
+            .detach();
+            Self::fit_rows(sub, &view, &file, &others, &known)
+        })
+    }
+
+    /// The rows of the "Install in another game" list. `fits` is one answer
+    /// per game, `None` while it's still being looked up.
+    fn fit_rows(
+        mut sub: PopupMenu,
+        view: &Entity<Self>,
+        file: &str,
+        games: &[Instance],
+        fits: &[Option<hopper::browse::Fit>],
+    ) -> PopupMenu {
+        use hopper::browse::Fit;
+        let can = |f: &Option<Fit>| f.as_ref().is_some_and(Fit::can_install);
+        let checking = fits.iter().any(Option::is_none);
+        // Offered first; the rest keep their order after them.
+        let mut order: Vec<usize> = (0..games.len()).filter(|&i| can(&fits[i])).collect();
+        let none_fit = order.is_empty() && !checking;
+        order.extend((0..games.len()).filter(|&i| !can(&fits[i])));
+        if none_fit {
+            sub = sub.label("No other game fits this mod");
+        }
+        for i in order {
+            let game = &games[i];
+            let name = game.name.clone();
+            if can(&fits[i]) {
+                let (v, f, r) = (view.clone(), file.to_string(), game.root.clone());
+                sub = sub.item(PopupMenuItem::new(name).icon(IconName::Download).on_click(move |_, window, cx| {
                     v.update(cx, |this, cx| this.install_elsewhere(f.clone(), r.clone(), window, cx))
                 }));
+                continue;
             }
-            sub
-        })
+            // Greyed: the game's name, and why the mod can't go there.
+            let why = fits[i].as_ref().and_then(|f| f.reason(game)).unwrap_or_else(|| "Checking…".into());
+            sub = sub.item(
+                PopupMenuItem::element(move |_, cx| {
+                    v_flex()
+                        .py_0p5()
+                        .max_w(rems(20.))
+                        .child(div().text_sm().truncate().child(name.clone()))
+                        .child(div().text_xs().truncate().text_color(cx.theme().muted_foreground).child(why.clone()))
+                })
+                .icon(IconName::Download)
+                .disabled(true),
+            );
+        }
+        sub
     }
 
     /// Gets the same mod into instance `to`: from its source, else (same
