@@ -2884,34 +2884,20 @@ impl LibraryView {
     }
 
     fn tab_body(&self, inst: &Instance, cx: &mut Context<Self>) -> AnyElement {
-        match self.tab.class() {
-            Some(_) => {
+        // Every tab has its own arm: a new one won't compile until it has a body.
+        match self.tab {
+            InstTab::Mods | InstTab::ResourcePacks | InstTab::Shaders | InstTab::Datapacks => {
                 self.addons_drawn.set(true);
                 cached(self.addons.clone())
             }
-            None if self.tab == InstTab::Overview => self.overview_body(inst, cx),
-            None if self.tab == InstTab::Server => self.server_tab(cx),
-            None if self.tab == InstTab::Worlds => cached(self.worlds.clone()),
-            None if self.tab == InstTab::Configs => cached(self.configs.clone()),
-            None if self.tab == InstTab::Screenshots => cached(self.shots.clone()),
-            None if self.tab == InstTab::Settings => cached(self.settings.clone()),
-            None if self.tab == InstTab::Logs => cached(self.logs.clone()),
-            None if self.tab == InstTab::Performance => cached(self.perf.clone()),
-            None => v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .child(
-                    Icon::new(self.tab.icon())
-                        .large()
-                        .text_color(cx.theme().muted_foreground),
-                )
-                .child(widgets::caption(
-                    format!("{} is moving to the new UI next.", self.tab.label()),
-                    cx,
-                ))
-                .into_any_element(),
+            InstTab::Overview => self.overview_body(inst, cx),
+            InstTab::Server => self.server_tab(cx),
+            InstTab::Worlds => cached(self.worlds.clone()),
+            InstTab::Configs => cached(self.configs.clone()),
+            InstTab::Screenshots => cached(self.shots.clone()),
+            InstTab::Settings => cached(self.settings.clone()),
+            InstTab::Logs => cached(self.logs.clone()),
+            InstTab::Performance => cached(self.perf.clone()),
         }
     }
 

@@ -719,7 +719,22 @@ impl ServerControl {
             (None, _) => return note(format!("Asking {pname}…")),
             (Some(Err(e)), _) => return self.unreachable(e, compact, cx),
             (Some(Ok(_)), None) => {
-                return note(format!("{pname} doesn't list this server (folder, port or name)"));
+                // The panel has no server with this folder, port or name:
+                // the way out is its settings (which panel, which address).
+                let tip: SharedString = format!("{pname} has no server with this folder, port or name. Check which panel this server uses.").into();
+                return h_flex()
+                    .min_w_0()
+                    .gap_2()
+                    .child(note(format!("{pname} doesn't have this server")))
+                    .child(
+                        size(Button::new("panel-unmatched"))
+                            .outline()
+                            .icon(IconName::Settings)
+                            .label("Panel settings")
+                            .tooltip(tip)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ControlEvent::SetUp))),
+                    )
+                    .into_any_element();
             }
             _ => {}
         }
