@@ -5997,19 +5997,14 @@ Change version", a.file_name).into()
                 fits[0][g].as_ref().and_then(|f| f.reason(game)).unwrap_or_default()
             };
             let ok = can(g);
-            if ok && note.is_empty() {
-                let (v, f, r) = (view.clone(), files.to_vec(), game.root.clone());
-                sub = sub.item(PopupMenuItem::new(name).icon(IconName::Download).on_click(move |_, window, cx| {
-                    v.update(cx, |this, cx| this.install_elsewhere(f.clone(), r.clone(), window, cx))
-                }));
-                continue;
-            }
             let item = PopupMenuItem::element(move |_, cx| {
                 v_flex()
                     .py_0p5()
                     .max_w(rems(20.))
                     .child(div().text_sm().truncate().child(name.clone()))
-                    .child(div().text_xs().truncate().text_color(cx.theme().muted_foreground).child(note.clone()))
+                    .when(!note.is_empty(), |d| {
+                        d.child(div().text_xs().truncate().text_color(cx.theme().muted_foreground).child(note.clone()))
+                    })
             })
             .icon(IconName::Download);
             sub = if ok {
