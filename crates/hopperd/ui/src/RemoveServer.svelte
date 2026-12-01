@@ -1,24 +1,27 @@
 <script>
-  // Bottom of Settings › General: take the server off the panel (the folder
+  // The server header's "…" menu (as desktop's): take the server off the panel (the folder
   // stays), or delete it: the folder moves to Recently deleted (.hopper-deleted) in the
   // servers folder for 30 days (Settings › Panel folder can restore it).
   // Servers that run where they are (maybe for another panel too) can only
-  // be taken off.
-  import { Trash2, EyeOff } from '@lucide/svelte';
+  // be taken off. This holds the questions only; the page's menu calls them.
   import { api, post } from './lib/api.js';
   import { say } from './lib/toast.svelte.js';
   import { confirmIt } from './lib/dialog.svelte.js';
 
-  let { server } = $props();
+  // `inRoot`: the server's folder is in the servers folder, so it can be deleted (else only taken off).
+  let { server, inRoot = $bindable(false) } = $props();
   let root = $state(null);
   let startPermanent = $state(false);
-  const alive = $derived(['running', 'starting', 'stopping'].includes(server.state));
   const norm = (p) => (p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-  const inRoot = $derived(!!root && norm(server.path).slice(0, norm(server.path).lastIndexOf('/')) === norm(root));
+  // The path as a derived, so this doesn't rerun with every feed update.
+  const where = $derived(norm(server.path));
+  $effect(() => {
+    inRoot = !!root && where.slice(0, where.lastIndexOf('/')) === norm(root);
+  });
 
   api('/settings/servers-folder').then((r) => ((root = r.path), (startPermanent = !!r.delete_permanently)), () => {});
 
-  async function takeOff() {
+  export async function takeOff() {
     const ok = await confirmIt(`Remove ${server.name} from the panel?`, {
       body: `The folder stays as it is (${server.path}). Add it again any time with New server › Folder.`,
       ok: 'Remove from panel',
@@ -38,7 +41,7 @@
   // days to change your mind); deleting for good is one tick box. Settings › Panel folder sets which one it starts on.
   let dlg = $state(null); // { permanent, keep, busy }
 
-  function openDelete() {
+  export function openDelete() {
     dlg = { permanent: !!startPermanent, keep: true, busy: false };
   }
 
@@ -73,19 +76,6 @@
 
 <svelte:window onkeydowncapture={keys} />
 
-<h4>Remove this server</h4>
-<div class="dz">
-  <div class="row wrap">
-    <div class="grow small">
-      {#if alive}<span class="warn">Stop the server first.</span>
-      {:else if inRoot}Remove from panel keeps the folder. Delete moves it to Recently deleted for 30 days, or deletes it for good.
-      {:else}It runs where it is{server.managed_by ? `, and ${server.managed_by} knows it too` : ''}: the panel can take it off its list, never delete its files.{/if}
-    </div>
-    <button class="btn sm bad" disabled={alive} onclick={takeOff}><EyeOff size={13} />Remove from panel</button>
-    {#if inRoot}<button class="btn sm danger" disabled={alive} onclick={openDelete}><Trash2 size={13} />Delete server…</button>{/if}
-  </div>
-</div>
-
 {#if dlg}
   <div class="dialog-back" role="presentation" onclick={(e) => e.target === e.currentTarget && !dlg.busy && (dlg = null)}>
     <div class="box popover" role="dialog" aria-modal="true" aria-label="Delete {server.name}">
@@ -108,10 +98,6 @@
 {/if}
 
 <style>
-  .dz { border: 1px solid #ef444455; background: #ef44440a; border-radius: var(--radius-lg); padding: 10px 12px; margin-top: 4px; }
-  .grow { flex: 1; min-width: 200px; color: var(--subtle); }
-  .wrap { flex-wrap: wrap; gap: 8px; }
-  .warn { color: var(--t-gold); }
   .dialog-back { z-index: 80; }
   .box { width: min(440px, 100%); padding: 18px; }
   .f { display: flex; flex-direction: column; gap: 12px; }

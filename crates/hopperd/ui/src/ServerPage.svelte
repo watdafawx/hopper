@@ -1,10 +1,11 @@
 <script>
   // The mod remove question and its Undo, for every Remove on this page (Mods, the crash card, the editor's mod panel).
   import ModsRemove from './ModsRemove.svelte';
+  import RemoveServer from './RemoveServer.svelte';
   import { session, outside, roleLabel } from './lib/me.svelte.js';
   import Avatar from './Avatar.svelte';
   import { onMount, onDestroy, untrack } from 'svelte';
-  import { Play, Square, RotateCw, Ellipsis, Archive, Skull, Gauge, Users, Info, PackagePlus, SquareTerminal, FolderOpen, Puzzle, Globe, Clock, Settings2, LogOut, Crown, UserPlus, UserMinus, ShieldOff, ChevronDown, Box, Blocks, Tag, Copy, Folder, ArrowRightLeft, SlidersHorizontal, Stethoscope, Database } from '@lucide/svelte';
+  import { Play, Square, RotateCw, Ellipsis, Archive, Skull, Gauge, Users, Info, PackagePlus, SquareTerminal, FolderOpen, Puzzle, Globe, Clock, Settings2, LogOut, Crown, UserPlus, UserMinus, ShieldOff, ChevronDown, Box, Blocks, Tag, Copy, Folder, ArrowRightLeft, Trash2, EyeOff, SlidersHorizontal, Stethoscope, Database } from '@lucide/svelte';
   import { live, history, follow, unfollow } from './lib/live.svelte.js';
   import { enter, leave, followOn, unfollowOn } from './lib/panels.svelte.js';
   import { api, post, here } from './lib/api.js';
@@ -130,6 +131,9 @@
   let peek = $state(null);
   /** The header's "…" menu, and a player's menu in the Players card. */
   let more = $state(false);
+  // Remove from panel / Delete server: its questions live in RemoveServer, the "…" menu asks for them.
+  let removal = $state(null);
+  let deletable = $state(false);
   // The sync chips; the header's room for them is what its text column has left after the name and state.
   let ttlW = $state(0);
   const syncChips = $derived(previewChips(new URLSearchParams(location.search).get('syncchip')));
@@ -382,6 +386,10 @@
             {#if !panel && session.owner}<button class="menu-item" role="menuitem" onclick={() => ((more = false), (relaySetup = true))}><Globe size={13} />Relay through a VPS…</button>{/if}
             <div class="menu-sep"></div>
             <button class="menu-item bad" role="menuitem" disabled={!alive} onclick={kill}><Skull size={13} />Kill (no save)</button>
+            {#if session.owner}
+              <button class="menu-item bad" role="menuitem" disabled={alive} title={alive ? 'Stop the server first.' : 'Keeps its folder; add it again any time with New server › Folder.'} onclick={() => ((more = false), removal?.takeOff())}><EyeOff size={13} />Remove from panel…</button>
+              {#if deletable}<button class="menu-item bad" role="menuitem" disabled={alive} title={alive ? 'Stop the server first.' : 'Moves its folder to Recently deleted for 30 days, or deletes it for good.'} onclick={() => ((more = false), removal?.openDelete())}><Trash2 size={13} />Delete server…</button>{/if}
+            {/if}
           </div>
         {/if}
       </div>
@@ -514,6 +522,7 @@
 {#if versionsOpen && s}<PackVersions server={s} check={versionsOpen} onPick={openUpdate} onClose={() => (versionsOpen = null)} />{/if}
 {#if loaderOpen && s}<LoaderVersions server={s} onClose={() => (loaderOpen = false)} />{/if}
 <ModsRemove />
+{#if s && session.owner}<RemoveServer bind:this={removal} server={s} bind:inRoot={deletable} />{/if}
 <style>
   .pad { padding: 18px; }
   /* One line at any width, as desktop's header: chips and facts ellipsize,

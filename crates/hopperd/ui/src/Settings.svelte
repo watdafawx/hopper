@@ -1,7 +1,6 @@
 <script>
   import { onChange } from './lib/changes.svelte.js';
   import { untrack } from 'svelte';
-  import RemoveServer from './RemoveServer.svelte';
   import CopyServer from './CopyServer.svelte';
   import VersionPage from './VersionPage.svelte';
   import { session } from './lib/me.svelte.js';
@@ -311,9 +310,6 @@
         <h4>Sleep</h4>
         <Sleep {server} />
         <CopyServer {server} />
-      {/if}
-      {#if pg === 'general' && session.owner}
-        <RemoveServer {server} />
       {/if}
       {#if pg === 'version'}
         <VersionPage {server} />
