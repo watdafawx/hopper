@@ -2649,7 +2649,7 @@ impl Render for UpdatePreview {
                                 .text_xs()
                                 .text_color(muted)
                                 .child(Icon::new(IconName::Layers).xsmall().flex_none())
-                                .child("Replaced mods and files can be undone from History. No snapshot is made: take one in ⋯ › History › Snapshots first if you want one."),
+                                .child("Replaced mods and files can be undone from History. No snapshot is made: take one in History › Snapshots first if you want one."),
                         )
                     })
                     .when(server_mode, |c| {

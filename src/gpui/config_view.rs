@@ -938,7 +938,7 @@ impl ConfigView {
             invalidate(&root, cx);
             let names: Vec<String> = saved.iter().map(|r| file_name(r)).collect();
             let what = if names.len() == 1 { names[0].clone() } else { format!("{} files", names.len()) };
-            let mut msg = if self.server.is_some() { format!("Saved {what}. Undo it from the server's History.") } else { format!("Saved {what}. Undo it from ⋯ › History.") };
+            let mut msg = if self.server.is_some() { format!("Saved {what}. Undo it from the server's History.") } else { format!("Saved {what}. Undo it from History.") };
             if reapplied {
                 msg.push_str(" The game had changed the file meanwhile: your changes went onto its newer copy.");
             }
@@ -2396,7 +2396,7 @@ fn watch_moved_back(store: Entity<Store>, root: PathBuf, files: Vec<(String, Vec
                             }
                         }
                         invalidate(&r, cx);
-                        window.push_notification(Notification::success(format!("Put back {n} setting{}. Undo it from ⋯ › History.", if n == 1 { "" } else { "s" })), cx);
+                        window.push_notification(Notification::success(format!("Put back {n} setting{}. Undo it from History.", if n == 1 { "" } else { "s" })), cx);
                     });
                     window.push_notification(
                         Notification::warning(format!("The game changed {} back as it closed: {}.", if lines.len() == 1 { "a setting" } else { "some settings" }, lines.join("; ")))

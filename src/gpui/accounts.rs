@@ -164,7 +164,7 @@ pub fn switch_account(store: &Entity<Store>, id: String, window: &mut Window, cx
         Ok(list) => {
             let name = list.get(&id).map(|a| a.name.clone()).unwrap_or_default();
             store.update(cx, |s, cx| s.set_accounts(list, cx));
-            window.push_notification(Notification::info(format!("Games now start as {name}.")), cx);
+            window.push_notification(Notification::info(format!("Instances now start as {name}.")), cx);
         }
         Err(e) => window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx),
     }
@@ -1341,7 +1341,7 @@ impl AccountsView {
                 let active = accounts.active.as_deref() == Some(a.id.as_str());
                 let head = head(store, &a, rems(2.25), cx);
                 let sub = if active {
-                    "Starts your games".to_string()
+                    "Starts your instances".to_string()
                 } else {
                     a.last_used
                         .as_deref()
@@ -1472,7 +1472,7 @@ impl AccountsView {
                     .pt_2()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("The active account starts games when Hopper launches them directly (Settings → Playing & Java)."),
+                    .child("The active account starts instances when Hopper launches them directly (Settings → Playing & Java)."),
             )
     }
 
@@ -2303,7 +2303,7 @@ impl AccountsView {
                     .text_center()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Add one to start games through Hopper and to change your skin, cape and name."),
+                    .child("Add one to start instances through Hopper and to change your skin, cape and name."),
             )
             .child(
                 Button::new("add-first")

@@ -257,7 +257,7 @@ fn launch_with(root: &Path, jvm: &JvmArgs, script_xmx: Option<u32>) -> anyhow::R
     let jar = ["server.jar", "fabric-server-launch.jar", "quilt-server-launch.jar"]
         .into_iter()
         .find(|j| root.join(j).is_file())
-        .with_context(|| format!("{} has no run.bat, start.bat or server.jar to start", root.display()))?;
+        .with_context(|| format!("{} has no start script (run.bat or start.bat) or server.jar to start it with", root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))?;
     let mut args = jvm.args();
     args.extend(["-jar".into(), jar.into(), "nogui".into()]);
     Ok((Launch { java: "java".into(), args, note: None }, String::new()))

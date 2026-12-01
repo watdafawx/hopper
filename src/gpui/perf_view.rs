@@ -750,7 +750,7 @@ impl Render for PerfView {
             .when(!recording, |r| {
                 r.child(
                     card(cx).child(widgets::caption(
-                        "Recording is off. Turn on Settings → Java → Record how games run.",
+                        "Recording is off. Turn on Settings → Java → Record how instances run.",
                         cx,
                     )),
                 )
