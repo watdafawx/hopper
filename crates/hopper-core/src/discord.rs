@@ -43,7 +43,7 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             show_pack: true,
             show_browsing: true,
             show_server: false,

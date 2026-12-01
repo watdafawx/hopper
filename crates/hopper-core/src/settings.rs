@@ -772,7 +772,7 @@ impl Default for Settings {
             open_links_browser: String::new(),
             minimize_while_playing: false,
             discord: Default::default(),
-            record_sessions: true,
+            record_sessions: false,
             stuck_start_secs: crate::stuckstart::DEFAULT_SECS,
             mods_server_column: true,
             content_hidden_cols: Vec::new(),
@@ -1510,6 +1510,21 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A new user shares nothing and records nothing until they turn it on;
+    /// a saved file keeps whatever it says.
+    #[test]
+    fn privacy_switches_start_off() {
+        let s = Settings::default();
+        assert!(!s.discord.enabled);
+        assert!(!s.record_sessions);
+        let saved: Settings =
+            serde_json::from_str(r#"{"discord":{"enabled":true},"record_sessions":true}"#).unwrap();
+        assert!(saved.discord.enabled);
+        assert!(saved.record_sessions);
+        let saved: Settings = serde_json::from_str(r#"{"discord":{"enabled":false}}"#).unwrap();
+        assert!(!saved.discord.enabled);
+    }
 
     /// An instance's group, data pack folder and server pairings are kept
     /// on delete and put back on restore, also under a new folder name; a

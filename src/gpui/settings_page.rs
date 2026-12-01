@@ -290,7 +290,7 @@ const ENTRIES: &[Entry] = &[
     e(C::Content, "open-links-browser", "Other links open in", "Your browser before Hopper.", "browser chrome firefox edge default"),
     e(C::Content, "open-links-windows", "Pick Hopper in Windows", "", "default apps windows settings browser"),
     e(C::Friends, "push-by-hand", "Share my changes", "With your groups and the friends you share packs with. When I press Push: your changes stay on this PC until you send them, from the pack's page or the Friends panel. You still get everyone else's.", "friends groups sync share push send changes manual right away hold"),
-    e(C::Discord, "discord", "Show what I'm doing on Discord", "Needs the Discord app open on this PC, with Discord's own activity sharing on. Hopper only talks to Discord on this PC.", "discord rich presence status activity profile friends playing"),
+    e(C::Discord, "discord", "Show what I'm doing on Discord", "Off until you turn it on. Then your Discord friends see the pack you're playing and what you're browsing. Needs the Discord app open on this PC, with Discord's own activity sharing on. Hopper only talks to Discord on this PC.", "discord rich presence status activity profile friends playing"),
     e(C::Discord, "discord-pack", "Show the pack", "Its name and icon. Off, friends see \"Playing Minecraft\".", "discord pack name icon modpack"),
     e(C::Discord, "discord-browsing", "Show what I'm browsing", "\"Browsing modpacks on CurseForge\", or the mod you're looking at. Never what you search for.", "discord browse search mods"),
     e(C::Discord, "discord-server", "Show the server I'm on", "On the Servers page: its name and the player count. Never its address.", "discord server name players"),

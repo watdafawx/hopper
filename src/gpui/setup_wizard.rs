@@ -727,11 +727,11 @@ impl SetupWizard {
                     .gap_0p5()
                     .child(div().font_medium().child("Show what I'm playing on Discord"))
                     .child(note(
-                        "Friends see the modpack you're playing and what you're browsing in Hopper, and nothing else. Turn it off here or any time in Settings.",
+                        "Off until you turn it on. Then friends see the modpack you're playing and what you're browsing in Hopper, and nothing else. Change it any time in Settings.",
                         cx,
                     )),
             )
-            // On unless it was turned off before; only a click here changes
+            // Off until turned on; only a click here changes
             // it (the full set of Discord choices stays in Settings › Discord).
             .child(
                 Switch::new("setup-discord")
