@@ -5,7 +5,7 @@
 //! card has the details. Same words as the web page; see `relay_view::relays`.
 
 use crate::store::Store;
-use crate::widgets;
+use crate::widgets::{self, Clickable as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
@@ -231,7 +231,7 @@ impl RelaysList {
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
                                     .truncate()
-                                    .cursor_pointer()
+                                    .clickable(cx)
                                     .hover(|d| d.text_color(cx.theme().primary))
                                     .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Open the server").build(window, cx))
                                     .on_click(cx.listener(move |this, _, _, cx| this.open_server(&p, &id, cx)))
