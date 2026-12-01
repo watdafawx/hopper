@@ -1499,7 +1499,7 @@ impl ServerControl {
             alert
                 .title(format!("Restore {name}'s world?"))
                 .description(format!(
-                    "The world is replaced with {}. The current world is kept in .hopper-backups/before-restore.",
+                    "The world is replaced with {}. The world you have now is kept first, so you can go back.",
                     file.name
                 ))
                 .button_props(
@@ -1614,7 +1614,7 @@ impl ServerControl {
                                     .tooltip(if running {
                                         "Stop the server first"
                                     } else {
-                                        "Delete this backup (kept in .hopper-backups/removed)"
+                                        "Delete this backup (a copy is set aside)"
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.ask_remove_mod(file.clone(), window, cx)
@@ -1710,7 +1710,7 @@ impl ServerControl {
             alert
                 .title(format!("Delete {name}'s backup?"))
                 .description(format!(
-                    "{} is moved to .hopper-backups/removed, so it can still be found on disk.",
+                    "{} is set aside rather than erased, so it can still be found in the server's folder.",
                     file.name
                 ))
                 .button_props(

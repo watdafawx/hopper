@@ -253,13 +253,13 @@ fn build(app: &AppView, cx: &App) -> (Vec<Item>, Option<SharedString>) {
         v.push(Item::new(S::Actions, IconName::ScrollText, "Open logs", Target::Inst(r(), InstAct::Logs)).words("latest.log crash reports crash help crash assistant"));
         v.push(Item::new(S::Actions, IconName::Server, "Host a server…", Target::Inst(r(), InstAct::Host)).words("create server multiplayer host this pc"));
         v.push(Item::new(S::Actions, IconName::Link, "Pair with a server…", Target::Inst(r(), InstAct::Pair)).words("server pair link sync rig compare"));
-        v.push(Item::new(S::Actions, IconName::Share2, "Share code", Target::Inst(r(), InstAct::Share)).words("share friend send code copy"));
+        v.push(Item::new(S::Actions, IconName::Share2, "Share code…", Target::Inst(r(), InstAct::Share)).words("share friend send code copy"));
         v.push(Item::new(S::Actions, IconName::Link, "Add a mod from GitHub or a link…", Target::Inst(r(), InstAct::AddFromLink)).words("github maven jenkins url download jar release source add mod"));
     }
     // App-wide actions.
-    v.push(Item::new(S::Actions, IconName::Plus, "Create game", Target::Act(Act::Create)).words("new").browse());
-    v.push(Item::new(S::Actions, IconName::Import, "Import a modpack", Target::Act(Act::Import)).words("zip curseforge add").browse());
-    v.push(Item::new(S::Actions, IconName::Link, "Install from a share code", Target::Act(Act::Redeem)).words("code friend paste join pack redeem").browse());
+    v.push(Item::new(S::Actions, IconName::Plus, "Create game…", Target::Act(Act::Create)).words("new").browse());
+    v.push(Item::new(S::Actions, IconName::Import, "Import a modpack…", Target::Act(Act::Import)).words("zip curseforge add").browse());
+    v.push(Item::new(S::Actions, IconName::Link, "Install from a share code…", Target::Act(Act::Redeem)).words("code friend paste join pack redeem").browse());
     v.push(Item::new(S::Actions, IconName::SunMoon, "Toggle light / dark theme", Target::Act(Act::ToggleTheme)).words("dark light mode appearance").browse());
     v.push(Item::new(S::Actions, IconName::Package, "Check for modpack updates", Target::Act(Act::PackUpdates)).words("upgrade packs"));
     v.push(Item::new(S::Actions, IconName::Download, "Check for a Hopper update", Target::Act(Act::SelfUpdate)).words("upgrade version"));

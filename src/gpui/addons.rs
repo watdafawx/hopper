@@ -3994,7 +3994,7 @@ impl AddonsView {
                     .px_3()
                     .gap_3()
                     .child(widgets::caption(
-                        format!("{n} jars not from CurseForge"),
+                        if *n == 1 { "1 mod not from CurseForge".to_string() } else { format!("{n} mods not from CurseForge") },
                         cx,
                     ))
                     .child(
@@ -6858,13 +6858,13 @@ impl AddonsView {
             _ if self.server => (
                 IconName::Package,
                 "No mods yet",
-                "Use Add mods to find mods for this server, or drop .jar files on the window.",
+                "Add mods, or drop mod files on the window.",
                 "Add mods",
             ),
             _ => (
                 IconName::Package,
                 "No mods yet",
-                "Use Add mods to find mods for this game, or drop .jar files on the window.",
+                "Add mods, or drop mod files on the window.",
                 "Add mods",
             ),
         };

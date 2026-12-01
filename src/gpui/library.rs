@@ -3105,10 +3105,10 @@ impl LibraryView {
                     div()
                         .text_sm()
                         .text_color(theme.danger)
-                        .child(format!("Hopper can't read this game's hopper.json: {why}")),
+                        .child(format!("Hopper can't read this game's saved details: {why}")),
                 )
                 .child(widgets::caption(
-                    "Its files are untouched. Start over keeps the damaged file aside (hopper.json.bad-…) and reads the game again from CurseForge's records and its folders.",
+                    "Its files are untouched. Start over keeps the damaged file aside and reads the game again from CurseForge's records and its folders.",
                     cx,
                 ))
                 .child(

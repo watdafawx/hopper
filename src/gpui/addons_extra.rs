@@ -634,7 +634,7 @@ impl AddonsView {
                     .primary(move |fit| {
                         notice_slot::main_button(Button::new("keep-newest-all").small(), fit)
                             .label(if n > 1 { "Keep newest of all" } else { "Keep newest" })
-                            .tooltip("Removes the older jars (undo from History)")
+                            .tooltip("Removes the older copies (undo from History)")
                             .on_click(keep)
                     })
                     .details(details),
@@ -689,7 +689,7 @@ impl AddonsView {
                     .tooltip(if loads {
                         "Remove the copy that doesn't load (undo from History)"
                     } else {
-                        "Remove the older jars (undo from History)"
+                        "Remove the older copies (undo from History)"
                     })
                     .on_click(cx.listener(move |this, _, window, cx| this.remove(older.clone(), what.clone(), window, cx)))
                     .into_any_element();

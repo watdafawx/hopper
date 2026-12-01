@@ -1009,7 +1009,7 @@ impl Render for FindForm {
             .gap_2()
             .child(div().text_sm().text_color(theme.muted_foreground).child(
                 format!(
-                    "{with} of {} jars link to their GitHub repo in their own files. Tick the ones to follow; each jar stays as it is, and later releases show in Updates.",
+                    "{with} of {} mods link to their GitHub page in their own files. Tick the ones to follow; each mod stays as it is, and later releases show in Updates.",
                     rows.len()
                 ),
             ))

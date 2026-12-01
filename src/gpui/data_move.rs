@@ -118,7 +118,7 @@ fn open(store: Entity<Store>, size: u64, dest: PathBuf, legacy: bool, window: &m
         (
             "Keep all of Hopper in one folder?",
             format!(
-                "Hopper keeps its settings, downloads and caches ({size}) in your Windows user folder (drive {}). Move them next to hopper.exe, so everything Hopper needs is in one folder on the drive you picked?",
+                "Hopper keeps its settings, downloads and caches ({size}) in your Windows user folder (drive {}). Move them next to the app, so everything Hopper needs is in one folder on the drive you picked?",
                 drive(&now)
             ),
         )

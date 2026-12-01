@@ -119,7 +119,7 @@ pub const SPECS: &[Spec] = &[
     // Fullscreen is each instance's Window setting ([`apply_window`]).
     s("lang", "Language", START, Kind::Lang, "en_us", 0),
     s("tutorialStep", "Skip the tutorial hints", START, Kind::Fixed("none"), "none", 12),
-    s("narrator", "Narrator off", START, Kind::Fixed("0"), "0", 0),
+    s("narrator", "Turn the narrator off", START, Kind::Fixed("0"), "0", 0),
 ];
 
 pub fn spec(key: &str) -> Option<&'static Spec> {

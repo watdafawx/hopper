@@ -44,7 +44,7 @@ pub fn pull_button(store: &Entity<Store>, root: &Path, pulling: bool, in_step: b
         .icon(IconName::RefreshCw)
         .disabled(pulling)
         .tooltip("Checks the group for newer changes and takes them in now");
-    let b = if narrow { b } else { b.label(if pulling { "Checking..." } else if in_step { "Check now" } else { "Pull now" }) };
+    let b = if narrow { b } else { b.label(if pulling { "Checking…" } else if in_step { "Check now" } else { "Pull now" }) };
     b.on_click(move |_, _, cx| store.update(cx, |s, cx| s.pull_group_now(&root, cx)))
 }
 
@@ -104,7 +104,7 @@ pub fn group_chip(store: &Entity<Store>, root: &Path, cx: &mut App) -> Option<cr
     };
     // Pull now is always there; in step it only checks.
     let (st, rt) = (store.clone(), root.to_path_buf());
-    let label = if pulling { "Checking..." } else if in_step { "Check now" } else { "Pull now" };
+    let label = if pulling { "Checking…" } else if in_step { "Check now" } else { "Pull now" };
     let pull = Action {
         label: label.into(),
         icon: Some(IconName::RefreshCw),
@@ -253,7 +253,7 @@ fn sync_group_chip(store: &Entity<Store>, root: &Path, state: hopper::syncchip::
         // Sending isn't a pull: its button stays "Send now" while one runs.
         let sends = matches!(state, SyncState::NotSent { .. } | SyncState::Offline { to_send: 1.. });
         let disabled = (pulling && !sends) || (matches!(state, SyncState::Sending { held: true, .. }) && pushing);
-        let label = if pulling && !sends { "Checking...".to_string() } else { label.clone() };
+        let label = if pulling && !sends { "Checking…".to_string() } else { label.clone() };
         actions.push(Action { label: label.into(), icon: Some(IconName::RefreshCw), primary: true, disabled, run });
     }
     let body: Option<crate::sync_chip::Body> = match &state {

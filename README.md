@@ -105,7 +105,7 @@ Some mod authors only allow downloads from the CurseForge website, for every app
 
 Hopper works with servers wherever their files can be reached as a folder:
 
-- **On this PC**: use **Host a server on this PC…** on a game (or **+** on the Servers page). Hopper downloads the pack's server files and runs them itself, with start/stop, console, scheduled restarts and backups. Nothing else to set up.
+- **On this PC**: use **Host a server from this pack…** on a game (or **+** on the Servers page). Hopper downloads the pack's server files and runs them itself, with start/stop, console, scheduled restarts and backups. Nothing else to set up.
 - **On another PC in your home**: share the folder that holds your server folders (right-click → Properties → Sharing), then on this PC either map it to a drive letter or use the `\\PC-NAME\share` path. Put that path in Settings → Servers → Server packs, and the PC's name in Server host (for status pings). Server sync then compares and copies files directly. If a panel such as Crafty, MCSS or Pterodactyl runs the servers, add it in Settings → Servers for start/stop, console and backups.
 - **At a host or on a VPS** (no shared folder): Hopper can't copy files there yet. Get the server files with the game's **⋯ → Download server pack…** (when the pack publishes one), upload them with your host's file manager or SFTP, and if the host runs Pterodactyl, add it as the Server panel to control the server from Hopper.
 
