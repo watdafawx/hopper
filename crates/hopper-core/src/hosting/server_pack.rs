@@ -123,7 +123,7 @@ impl ServerPackReport {
 
 /// What players read when the pack had no server pack and Hopper built
 /// the server from the instance.
-pub const NO_SERVER_PACK: &str = "The pack has no server pack for this version, so Hopper built the server from your instance.";
+pub const NO_SERVER_PACK: &str = "The pack has no server pack for this version, so Hopper built the server from your game.";
 
 /// What [`create_from_server_pack`] did.
 #[derive(Clone, Debug, Default)]
@@ -420,14 +420,14 @@ pub(crate) fn build_from_zip(
     if let ModSource::FirstStart(why) = &plan.mods {
         let Some(inst) = inst else {
             bail!(
-                "{} {why}, so Hopper can't build the server from it alone. Install the pack, then host it from that instance (its ⋯ menu → Host a server on this PC).",
+                "{} {why}, so Hopper can't build the server from it alone. Install the pack, then host it from that game (its ⋯ menu → Host a server on this PC).",
                 label
             );
         };
         let mut create = create_from_instance(inst, opts, &HashSet::new(), &HashSet::new(), job)?;
 
         let note = format!(
-            "{} {why}, so Hopper copied the pack's mods from this instance and left client-only ones out.",
+            "{} {why}, so Hopper copied the pack's mods from this game and left client-only ones out.",
             label
         );
         create.note = Some(match create.note.take() {

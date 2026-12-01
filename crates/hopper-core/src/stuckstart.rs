@@ -361,7 +361,7 @@ pub fn take_dump(pid: u32, java: &Path) -> Result<String, NoDump> {
     }
     if tried.is_empty() {
         Err(NoDump(format!(
-            "This Java ({}) has no jcmd or jstack, so Hopper can't see what the game is waiting on. Use a full JDK for this instance to get that.",
+            "This Java ({}) has no jcmd or jstack, so Hopper can't see what the game is waiting on. Use a full JDK for this game to get that.",
             java.parent().map_or_else(|| java.display().to_string(), |d| d.display().to_string())
         )))
     } else {

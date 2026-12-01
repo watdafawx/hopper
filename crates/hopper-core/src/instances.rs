@@ -476,7 +476,7 @@ impl Instance {
         let lock = root_lock(root);
         let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut inst =
-            load(root).ok_or_else(|| anyhow::anyhow!("{} is not an instance", root.display()))?;
+            load(root).ok_or_else(|| anyhow::anyhow!("{} is not a game", root.display()))?;
         if let Some(e) = &inst.unreadable {
             anyhow::bail!("{} is unreadable: {e}", root.join(HOPPER_FILE).display());
         }
@@ -953,7 +953,7 @@ fn settle_cf_change(
         change.game_version = std::mem::replace(&mut imported.game_version, own.game_version.clone());
     }
     log::warn!(
-        "{}: the CurseForge app changed this instance's info (pack {:?}, loader {:?}, Minecraft {:?}); kept Hopper's",
+        "{}: the CurseForge app changed this game's info (pack {:?}, loader {:?}, Minecraft {:?}); kept Hopper's",
         root.display(),
         change.pack.as_ref().map(|p| &p.version),
         change.loader,

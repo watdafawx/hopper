@@ -396,7 +396,7 @@ pub fn plan(
             Vec::new(),
             KeptMods::default(),
             Some(format!(
-                "{} doesn't include its mods (it downloads them at first start), so only its other files are compared. Server sync brings the mods over from the instance.",
+                "{} doesn't include its mods (it downloads them at first start), so only its other files are compared. Server sync brings the mods over from the game.",
                 file.file_name
             )),
         )

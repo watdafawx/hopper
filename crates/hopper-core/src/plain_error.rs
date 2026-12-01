@@ -75,7 +75,7 @@ mod tests {
 
     #[test]
     fn leaves_sentences_alone() {
-        for s in ["Accept the Minecraft EULA to start this server.", "That instance is gone.", ""] {
+        for s in ["Accept the Minecraft EULA to start this server.", "That game is gone.", ""] {
             assert_eq!(plain(s), s);
             assert!(!is_raw(s));
         }

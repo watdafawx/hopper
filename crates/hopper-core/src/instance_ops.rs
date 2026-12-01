@@ -13,7 +13,7 @@ pub fn duplicate(inst: &Instance, job: &Job) -> anyhow::Result<PathBuf> {
     let parent = inst
         .root
         .parent()
-        .context("instance has no parent folder")?;
+        .context("game has no parent folder")?;
     copy_to(inst, parent, &format!("{} (copy)", inst.name), job)
 }
 
@@ -56,7 +56,7 @@ fn copy_to(inst: &Instance, parent: &Path, name: &str, job: &Job) -> anyhow::Res
         own.root = dest.clone();
         own.save()?;
     }
-    let mut copy = crate::instances::load(&dest).context("the copy is not a readable instance")?;
+    let mut copy = crate::instances::load(&dest).context("the copy is not a readable game")?;
     copy.name = name;
     copy.source.clear();
     // A copy is another instance: shares and follows keep the original.
@@ -521,7 +521,7 @@ pub fn global_resourcepack_dirs(inst: &Instance) -> Vec<(&'static str, &'static 
 /// updates), then global loader folders.
 pub fn resourcepack_targets(inst: &Instance) -> Vec<(String, String)> {
     let mut out = vec![(
-        "This instance (resourcepacks, gets updates)".to_string(),
+        "This game (resourcepacks, gets updates)".to_string(),
         "resourcepacks".to_string(),
     )];
     for (dir, name) in global_resourcepack_dirs(inst) {

@@ -479,7 +479,7 @@ fn pick_java(
         })
         .map(|j| j.exe.clone())
         .with_context(|| {
-            format!("No Java {want} found. Install it, or pick a Java in this instance's Settings.")
+            format!("No Java {want} found. Install it, or pick a Java in this game's Settings.")
         })
 }
 

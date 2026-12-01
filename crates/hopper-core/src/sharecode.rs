@@ -1626,7 +1626,7 @@ mod real_tests {
         assert!(r.is_err(), "a cancelled install stops before the mods");
         let (at, id) = seen.expect("made ran");
         assert!(!id.is_empty());
-        let disk = crate::instances::load(&at).expect("the instance stays");
+        let disk = crate::instances::load(&at).expect("the game stays");
         assert_eq!(disk.id, id);
         let _ = std::fs::remove_dir_all(&root);
     }
