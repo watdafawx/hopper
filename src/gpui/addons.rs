@@ -6193,7 +6193,6 @@ pub fn set_locks(
 /// How Risk shows in the review (the kind itself is hopper::install::Risk).
 trait RiskUi {
     fn tag(self, cx: &App) -> gpui_kit::component::tag::Tag;
-    fn label(self) -> &'static str;
 }
 
 impl RiskUi for Risk {
@@ -6201,17 +6200,9 @@ impl RiskUi for Risk {
     fn tag(self, cx: &App) -> gpui_kit::component::tag::Tag {
         let theme = cx.theme();
         match self {
-            Risk::Patch => widgets::chip(theme.success).child("Patch"),
-            Risk::Major => widgets::chip(theme.warning).child("Major"),
-            Risk::Pre => widgets::chip(theme.danger).child("Alpha / beta"),
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Risk::Patch => "fixes within the same version",
-            Risk::Major => "new major or minor versions: worth a look at the changelog",
-            Risk::Pre => "test versions, not marked as releases",
+            Risk::Patch => widgets::chip(theme.success).child(self.name()),
+            Risk::Major => widgets::chip(theme.warning).child(self.name()),
+            Risk::Pre => widgets::chip(theme.danger).child(self.name()),
         }
     }
 }
@@ -6363,9 +6354,8 @@ impl Render for UpdateReview {
                                     cx.notify();
                                 })),
                         )
-                        .child(div().w_8().text_sm().font_semibold().child(rows.len().to_string()))
                         .child(g.tag(cx))
-                        .child(widgets::caption(g.label(), cx).text_xs().min_w_0()),
+                        .child(widgets::caption(g.note(rows.len()), cx).text_xs().min_w_0()),
                 )
                 .children(rows.iter().map(|r| {
                     let pid = r.update.project_id;
