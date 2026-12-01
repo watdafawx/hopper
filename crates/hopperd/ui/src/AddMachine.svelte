@@ -139,7 +139,7 @@
   .seg button[aria-pressed='true'] { background: var(--sel); color: var(--text); font-weight: 600; }
   .seg button:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
   .warn { color: var(--subtle); display: flex; align-items: center; gap: 6px; }
-  .warn :global(svg) { color: var(--gold); flex: none; }
+  .warn :global(svg) { color: var(--t-gold); flex: none; }
   .hr { height: 1px; background: var(--line); }
   /* The other way in: a quiet row, not a second filled button. */
   .alt { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 10px 12px; border-radius: var(--radius-lg); border: 1px solid var(--line); color: var(--text); font: inherit; }

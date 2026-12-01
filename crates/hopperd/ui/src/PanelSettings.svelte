@@ -122,7 +122,7 @@
   .pane { flex: 1; min-width: 0; overflow-y: auto; padding: 24px 32px 48px; }
   .inner { max-width: 768px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
   .head { display: flex; align-items: center; gap: 16px; padding-bottom: 8px; }
-  .tile { width: 44px; height: 44px; flex: none; display: grid; place-items: center; border-radius: var(--radius-lg); background: #f973161f; border: 1px solid #f9731640; color: var(--acc); }
+  .tile { width: 44px; height: 44px; flex: none; display: grid; place-items: center; border-radius: var(--radius-lg); background: #f973161f; border: 1px solid #f9731640; color: var(--t-acc); }
   .head h1 { font-size: 22px; font-weight: 600; line-height: 1.25; }
   .head p { color: var(--muted); font-size: 12.5px; }
   .body { display: flex; flex-direction: column; gap: 14px; }

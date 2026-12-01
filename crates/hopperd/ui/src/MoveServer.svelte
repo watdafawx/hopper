@@ -247,7 +247,7 @@
   .place:disabled { color: var(--muted); cursor: default; }
   .pn { font-weight: 500; flex: none; }
   .pw { margin-left: auto; color: var(--muted); text-align: right; min-width: 0; }
-  .pw.okc { color: var(--green); }
+  .pw.okc { color: var(--t-green); }
   .opts { gap: 12px; align-items: center; }
   .tick { display: flex; align-items: center; gap: 6px; color: var(--subtle); }
   .seg { display: flex; border: 1px solid var(--line2); border-radius: var(--radius); overflow: hidden; }
@@ -258,12 +258,12 @@
   .checks:empty { display: none; }
   .ck { display: flex; gap: 7px; align-items: flex-start; font-size: 12.5px; }
   .ck :global(svg) { flex: none; margin-top: 2px; }
-  .ck.ok :global(svg) { color: var(--green); }
-  .ck.warn :global(svg) { color: var(--gold); }
+  .ck.ok :global(svg) { color: var(--t-green); }
+  .ck.warn :global(svg) { color: var(--t-gold); }
   .ck.fail :global(svg) { color: var(--red-text); }
   .prog { gap: 8px; min-width: 0; }
   .stp { min-width: 0; }
   .amt { flex: none; white-space: nowrap; }
-  .stp.warn { color: var(--gold); }
+  .stp.warn { color: var(--t-gold); }
   .end { margin-top: 6px; gap: 8px; }
 </style>

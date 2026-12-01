@@ -217,14 +217,14 @@
   .grow { flex: 1; min-width: 0; }
   .err { gap: 8px; align-items: flex-start; }
   .red { color: var(--red-text); }
-  .acc { color: var(--acc); }
-  .gold { color: var(--gold); }
+  .acc { color: var(--t-acc); }
+  .gold { color: var(--t-gold); }
   .loading { gap: 8px; justify-content: center; padding: 24px 0; }
   .cols { flex: 1; min-height: 0; display: flex; gap: 16px; }
   .list { width: 200px; flex: none; gap: 2px; overflow: auto; padding-right: 6px; }
   .vrow { gap: 6px; padding: 6px 10px; border-radius: var(--radius); text-align: left; width: 100%; }
   .v { font-size: 13px; font-weight: 500; }
-  .row-sel .v { color: var(--acc); }
+  .row-sel .v { color: var(--t-acc); }
   .v.old { color: var(--muted); }
   .more { margin-top: 4px; align-self: flex-start; }
   .vr { width: 1px; background: var(--line); flex: none; }

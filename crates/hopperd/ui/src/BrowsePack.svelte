@@ -619,24 +619,24 @@
   .info h2 { font-size: 20px; font-weight: 700; line-height: 24px; }
   .fr { margin-top: 4px; }
   .by { align-self: flex-start; color: var(--muted); padding: 0; margin-top: 2px; }
-  .by:hover { color: var(--acc); text-decoration: underline; }
+  .by:hover { color: var(--t-acc); text-decoration: underline; }
   .meta { display: flex; gap: 8px 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 8px; }
   .meta .cats { flex-basis: 100%; }
   .meta > span { display: inline-flex; align-items: center; gap: 4px; }
-  .meta .dl, .dl { color: var(--blue); display: inline-flex; align-items: center; gap: 3px; }
-  .meta .up { color: var(--green); }
-  .meta .cr { color: var(--gold); }
+  .meta .dl, .dl { color: var(--t-blue); display: inline-flex; align-items: center; gap: 3px; }
+  .meta .up { color: var(--t-green); }
+  .meta .cr { color: var(--t-gold); }
   .catlink { color: inherit; font: inherit; padding: 0; }
   .catlink:hover { color: var(--text); text-decoration: underline; }
   .facts { display: flex; gap: 8px 12px; flex-wrap: wrap; font-size: 11.5px; margin-top: 8px; }
   .facts .vers { flex-basis: 100%; }
   .chip.ld { display: inline-flex; align-items: center; gap: 4px; }
   .grp { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-  .grp :global(.v) { color: var(--blue); }
-  .grp :global(.l) { color: var(--gold); }
-  .grp :global(.s) { color: var(--green); }
+  .grp :global(.v) { color: var(--t-blue); }
+  .grp :global(.l) { color: var(--t-gold); }
+  .grp :global(.s) { color: var(--t-green); }
   .links { gap: 6px; margin-top: 12px; }
-  .links a.curseforge, .links button.curseforge { color: var(--acc); }
+  .links a.curseforge, .links button.curseforge { color: var(--t-acc); }
   .links a.modrinth, .links button.modrinth { color: #1bd96a; }
   /* "Open on CurseForge" and its project id: one pill, as the desktop does. */
   .sitepair { display: inline-flex; }
@@ -644,11 +644,11 @@
   .sitepair .btn:last-child { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding-left: 6px; padding-right: 6px; }
   .wrap { flex-wrap: wrap; }
   .mk { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; max-width: 280px; }
-  .busy { display: inline-flex; align-items: center; gap: 6px; color: var(--gold); max-width: 260px; min-width: 0; }
+  .busy { display: inline-flex; align-items: center; gap: 6px; color: var(--t-gold); max-width: 260px; min-width: 0; }
   .note { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; }
   .note :global(svg) { flex: none; margin-top: 2px; }
-  .warn { color: var(--gold); }
-  .ok { color: var(--green); }
+  .warn { color: var(--t-gold); }
+  .ok { color: var(--t-green); }
   /* The install card: desktop's secondary box with the plan under it. */
   /* A bar closing the header, as on desktop: lines above and below, no box. */
   .icard { display: flex; flex-direction: column; gap: 10px; padding: 10px 0; max-width: 860px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
@@ -685,7 +685,7 @@
   .pkbr img, .pkbr .pico { width: 28px; height: 28px; border-radius: var(--radius); flex: none; background: var(--raise); }
   .pkbr .col { gap: 0; min-width: 0; }
   .pkx { flex: none; padding: 3px 5px; }
-  .sdl { display: inline-flex; align-items: center; gap: 4px; color: var(--blue); flex: none; }
+  .sdl { display: inline-flex; align-items: center; gap: 4px; color: var(--t-blue); flex: none; }
   .stabs { border-bottom: 0; margin-top: 2px; flex-wrap: nowrap; }
   /* Narrow: the downloads go first; name and author truncate. */
   @container (max-width: 460px) { .sdl { display: none; } }

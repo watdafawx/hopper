@@ -134,13 +134,13 @@
   .g2 { gap: 2px; min-width: 0; }
   .grow { flex: 1; min-width: 0; }
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-  .behind { color: var(--acc); }
+  .behind { color: var(--t-acc); }
   .scroll { overflow: auto; min-height: 0; flex: 1; gap: 8px; padding-right: 4px; }
   .ver { border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; }
   .ver.top { border-color: var(--acc); }
   .ver.installed { background: #ffffff06; }
   .vh { gap: 8px; text-align: left; }
-  .vh:hover b { color: var(--acc); }
+  .vh:hover b { color: var(--t-acc); }
   .chip.xs { font-size: 10.5px; height: 18px; padding: 0 6px 2px; }
   .notes { padding: 4px 4px 4px 22px; overflow-wrap: anywhere; }
   .icon { padding: 3px 5px; }

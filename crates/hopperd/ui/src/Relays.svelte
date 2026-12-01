@@ -135,7 +135,7 @@
   .main { grid-area: main; min-width: 0; display: flex; flex-direction: column; gap: 2px; flex: 1; }
   .nm { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   a.nm { color: var(--text); }
-  a.nm:hover { color: var(--acc); }
+  a.nm:hover { color: var(--t-acc); }
   .ln { overflow-wrap: anywhere; }
   .bad { color: var(--red-text); }
   .meta { grid-area: meta; display: flex; align-items: center; gap: 10px; }

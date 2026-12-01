@@ -359,7 +359,7 @@
   .grp.drop { border-color: #38bdf880; background: #38bdf80f; }
   .grp.over { background: var(--blue-dim); }
   .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11.5px; }
-  .grp.drop .hint { color: var(--blue); }
+  .grp.drop .hint { color: var(--t-blue); }
   .wrapp { position: relative; min-width: 0; }
   .pill-w { width: 100%; max-width: 10.5rem; justify-content: space-between; border-color: transparent; background: #ededef14; }
   .pill-w.lan { color: var(--ink-blue); background: var(--blue-dim); }

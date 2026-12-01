@@ -80,6 +80,6 @@
 <style>
   .col { display: flex; flex-direction: column; gap: 8px; }
   .empty { font-size: 13px; line-height: 1.6; }
-  .spinner.blue { color: var(--blue); }
+  .spinner.blue { color: var(--t-blue); }
   .notes { background: var(--base); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; overflow-wrap: anywhere; }
 </style>

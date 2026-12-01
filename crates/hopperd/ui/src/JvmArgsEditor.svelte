@@ -234,8 +234,8 @@
   .grip:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
   textarea::selection { background: #38bdf855; color: transparent; }
   .tok .pre { color: var(--muted); }
-  .tok .name { color: var(--blue); }
-  .tok .val { color: var(--gold); }
+  .tok .name { color: var(--t-blue); }
+  .tok .val { color: var(--t-gold); }
   .tok.unknown .name, .tok.unknown .val { color: var(--text); }
   .tok.unknown { text-decoration: underline dotted var(--muted); text-underline-offset: 3px; }
   .tok.warn { text-decoration: underline wavy #eab308; text-underline-offset: 3px; }
@@ -249,7 +249,7 @@
   .sug { position: absolute; z-index: 21; width: min(520px, 96%); max-height: 260px; overflow: auto; padding: 4px; font-size: 12.5px; }
   .sug .row { display: flex; gap: 10px; align-items: baseline; padding: 4px 8px; border-radius: var(--radius); cursor: pointer; }
   .sug .row[aria-selected='true'] { background: var(--sel); }
-  .ins { color: var(--blue); white-space: nowrap; flex: none; }
+  .ins { color: var(--t-blue); white-space: nowrap; flex: none; }
   .det { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .foot { padding: 4px 8px 2px; border-top: 1px solid var(--line); margin-top: 4px; }
   .count { color: #eab308; margin-top: 4px; }

@@ -145,7 +145,7 @@
 <style>
   .wrap { position: relative; }
   .tb { gap: 5px; }
-  .acc { color: var(--acc); }
+  .acc { color: var(--t-acc); }
   .pop { position: absolute; right: 0; top: calc(100% + 6px); width: min(400px, calc(100vw - 32px)); z-index: 65; }
   .ph { display: flex; align-items: center; padding: 12px 16px 6px; }
   .ph b { font-size: 13px; font-weight: 600; }
@@ -158,6 +158,6 @@
   .d { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .d.bad { color: var(--red-text); }
   .pb { margin-left: 28px; }
-  .note { margin-left: 28px; font-size: 11.5px; color: var(--gold); }
+  .note { margin-left: 28px; font-size: 11.5px; color: var(--t-gold); }
   .none { padding: 24px 0; text-align: center; color: var(--muted); font-size: 12px; }
 </style>

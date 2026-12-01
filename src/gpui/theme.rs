@@ -48,6 +48,27 @@ pub mod palette {
 
     pub const CURSEFORGE: Hsla = hs(14.0, 0.87, 0.58);
     pub const MODRINTH: Hsla = hs(145.0, 0.78, 0.48);
+
+    /// Darker greens and oranges for a light page, where the brand colours
+    /// above are 1.5-4:1 as text and as a button behind white text. These
+    /// are 4.5:1 or more on the light page and on the selected-chip tint behind them.
+    const MODRINTH_LIGHT: u32 = 0x0b6a2c;
+    const CURSEFORGE_LIGHT: u32 = 0xa8360a;
+
+    fn hex(rgb: u32) -> Hsla {
+        let ch = |shift: u32| ((rgb >> shift) & 255) as f32 / 255.;
+        Hsla::from(gpui_kit::Rgba { r: ch(16), g: ch(8), b: ch(0), a: 1.0 })
+    }
+
+    /// The site's colour for the theme in use: the brand colour on dark, a
+    /// darker one on light.
+    pub fn modrinth() -> Hsla {
+        if super::is_light() { hex(MODRINTH_LIGHT) } else { MODRINTH }
+    }
+
+    pub fn curseforge() -> Hsla {
+        if super::is_light() { hex(CURSEFORGE_LIGHT) } else { CURSEFORGE }
+    }
     /// The marker for a mod the player added on top of a pack: a teal of its
     /// own, so "yours" never reads as a warning (yellow) or as an action
     /// (orange, green).
@@ -421,6 +442,11 @@ pub fn apply(name: &str, mode: u8, zoom: u16, cx: &mut App) {
 /// The page colour (0xRRGGBB) of the light theme in use; 0 under a dark one.
 /// [`ink`] reads it, since a chip or a tinted row doesn't know the theme.
 static LIGHT_PAGE: AtomicU32 = AtomicU32::new(0);
+
+/// Whether a light theme is in use.
+pub fn is_light() -> bool {
+    LIGHT_PAGE.load(Ordering::Relaxed) != 0
+}
 
 /// A colour used as small text (an accent, a status, a chip's label), dark
 /// enough to read on its own tint over a light page: the brand orange or a

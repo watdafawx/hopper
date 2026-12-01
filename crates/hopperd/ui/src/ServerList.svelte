@@ -648,7 +648,7 @@
   /* A server being made: desktop's making row. */
   .making.ready { background: #22c55e14; }
   .mk.bad { color: var(--red-text); }
-  .mk.ok { color: var(--green); }
+  .mk.ok { color: var(--t-green); }
   .mkbar { margin-left: 44px; height: 3px; border-radius: 2px; background: var(--line2); overflow: hidden; }
   .mkbar i { display: block; height: 100%; background: var(--acc); }
   .mkact { display: flex; gap: 6px; padding-left: 44px; }

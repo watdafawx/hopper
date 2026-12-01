@@ -788,7 +788,7 @@ pub fn mod_tags(t: ModTags, cx: &App) -> Div {
 
 /// CurseForge's orange or Modrinth's green, wherever a site is named.
 pub fn site_color(modrinth: bool) -> Hsla {
-    if modrinth { crate::theme::palette::MODRINTH } else { crate::theme::palette::CURSEFORGE }
+    if modrinth { crate::theme::palette::modrinth() } else { crate::theme::palette::curseforge() }
 }
 
 /// A filled button in a site's color: green for Modrinth, else the theme's.

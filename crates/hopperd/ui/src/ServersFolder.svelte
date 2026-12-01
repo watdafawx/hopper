@@ -226,12 +226,12 @@
   .it { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--line); }
   .it:last-child { border: 0; }
   .it.dim { opacity: 0.55; }
-  .it :global(.ok) { color: var(--green); }
+  .it :global(.ok) { color: var(--t-green); }
   .it input, .eula input { accent-color: var(--acc); width: 15px; height: 15px; }
   .cbx { width: 15px; }
   .pad { padding: 6px 10px; }
   .eula { display: flex; gap: 8px; align-items: center; }
   .end { justify-content: flex-end; gap: 8px; }
-  .busy { display: flex; align-items: center; gap: 8px; color: var(--gold); }
+  .busy { display: flex; align-items: center; gap: 8px; color: var(--t-gold); }
   .bad { color: var(--red-text); }
 </style>

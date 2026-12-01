@@ -595,8 +595,9 @@ pub enum Need {
     Info,
 }
 
-/// The longest title the chip shows in full; a longer one is cut with "…"
-/// (its full text is in the popover and the tooltip).
+/// The longest title the chip shows in full; a longer one says "Needs you"
+/// (or "Stops play") instead of being cut mid-sentence: the dock under the
+/// tab has the whole text, so it is said once, whole.
 const ATTENTION_TITLE: usize = 28;
 
 /// The "Needs you" chip: every notice the page has that no other chip says.
@@ -616,12 +617,7 @@ pub fn attention_look(needs: &[Need], title: &str) -> Option<Look> {
     let (tone, short) = if worst == Need::Stop { (Tone::Bad, "Stops play") } else { (Tone::Warn, "Needs you") };
     let label = if n == 1 {
         let t = title.trim();
-        if t.chars().count() > ATTENTION_TITLE {
-            let cut: String = t.chars().take(ATTENTION_TITLE - 1).collect();
-            format!("{}…", cut.trim_end())
-        } else {
-            t.to_string()
-        }
+        if t.chars().count() > ATTENTION_TITLE { short.to_string() } else { t.to_string() }
     } else {
         format!("{n} need you")
     };
@@ -970,9 +966,12 @@ mod tests {
         let notes = attention_look(&[Need::Info, Need::Info], "x").unwrap();
         assert_eq!((notes.label.as_str(), notes.tone, notes.fixed, notes.glyph), ("2 notes", Tone::Quiet, false, Glyph::Note));
         assert_eq!(attention_look(&[Need::Info], "x").unwrap().label, "1 note");
-        // A long title is cut, not left to push the row.
-        let long = attention_look(&[Need::Choice], "Create 6.0.6 needs Flywheel 1.0.0 or newer to load").unwrap();
-        assert!(long.label.chars().count() <= ATTENTION_TITLE && long.label.ends_with('…'), "{}", long.label);
+        // A long title is not cut mid-sentence or left to push the row: the chip says what kind of
+        // notice it is and the dock under the tab has the whole text.
+        let long = attention_look(&[Need::Choice], "Install Iris or Oculus to use shaders").unwrap();
+        assert_eq!((long.label.as_str(), long.tone), ("Needs you", Tone::Warn));
+        let long = attention_look(&[Need::Stop], "Create 6.0.6 needs Flywheel 1.0.0 or newer to load").unwrap();
+        assert_eq!(long.label, "Stops play");
         // Beside a sync chip: a fixed one keeps every chip; a quiet one folds with them.
         assert_eq!(plan_with(&[false], &[one.fixed], 0, 9).extra_forms, vec![Some(Form::Icon)]);
         assert_eq!(plan_with(&[false], &[notes.fixed], 0, 3).extra_forms, vec![None]);

@@ -190,7 +190,7 @@
   .side { gap: 8px; }
   .side h3 { margin-bottom: 2px; }
   .mins { width: 64px; padding: 2px 6px; display: inline-flex; }
-  .unsaved { color: var(--gold); font-size: 11.5px; font-weight: 600; }
+  .unsaved { color: var(--t-gold); font-size: 11.5px; font-weight: 600; }
   .wakes { gap: 8px; }
   .wakes.off .seg button, .wakes.off .seg button:hover { cursor: default; background: none; color: var(--muted); }
   .wakes.off .seg button.on { background: var(--hover); color: var(--muted); }
@@ -204,7 +204,7 @@
   .seg { display: inline-flex; border: 1px solid var(--line2); border-radius: var(--radius); overflow: hidden; }
   .seg button { padding: 3px 10px; font-size: 12px; color: var(--subtle); }
   .seg button + button { border-left: 1px solid var(--line2); }
-  .seg button.on { background: var(--acc-dim); color: var(--acc); }
+  .seg button.on { background: var(--acc-dim); color: var(--t-acc); }
   .bad { display: flex; gap: 8px; align-items: flex-start; color: var(--red-text); background: var(--red-dim); border: 1px solid #ef444455; border-radius: var(--radius-lg); padding: 8px 10px; }
   .bad span { color: var(--text); }
   .mc { background: #1d1813; border: 1px solid #ffffff1f; border-radius: var(--radius); padding: 8px 10px; font-family: var(--mono); font-size: 12px; line-height: 1.5; color: #fff; }

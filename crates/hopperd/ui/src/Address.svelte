@@ -198,11 +198,11 @@
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .add { align-self: flex-start; }
   .icon { padding: 3px 5px; }
-  .warn { display: flex; gap: 8px; align-items: flex-start; color: var(--gold); background: var(--gold-dim); border: 1px solid #eab30855; border-radius: var(--radius-lg); padding: 8px 10px; }
+  .warn { display: flex; gap: 8px; align-items: flex-start; color: var(--t-gold); background: var(--gold-dim); border: 1px solid #eab30855; border-radius: var(--radius-lg); padding: 8px 10px; }
   .warn > div { display: flex; flex-direction: column; gap: 6px; color: var(--text); }
-  .unsaved { color: var(--gold); font-size: 11.5px; font-weight: 600; }
-  .gold { color: var(--gold); }
-  .lnk { background: none; border: none; padding: 0; font: inherit; color: var(--acc); cursor: pointer; }
+  .unsaved { color: var(--t-gold); font-size: 11.5px; font-weight: 600; }
+  .gold { color: var(--t-gold); }
+  .lnk { background: none; border: none; padding: 0; font: inherit; color: var(--t-acc); cursor: pointer; }
   .status { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding-top: 8px; min-width: 0; }
   .warn .tiny { color: var(--muted); }
 </style>

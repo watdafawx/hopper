@@ -273,5 +273,5 @@
   .end { justify-content: flex-end; }
   .sub { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
   .rcv { padding: 3px 0; }
-  .lnk { color: var(--acc); font-size: inherit; padding: 0; }
+  .lnk { color: var(--t-acc); font-size: inherit; padding: 0; }
 </style>

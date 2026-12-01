@@ -22,6 +22,12 @@ pub fn status() -> Option<Result<u16, String>> {
     STATUS.lock().ok()?.clone()
 }
 
+/// Started from the command line (`--mcp`, or `HOPPER_MCP`): the server
+/// runs whatever the Settings switch says.
+pub fn forced_on() -> bool {
+    std::env::args().any(|a| a == "--mcp") || std::env::var_os("HOPPER_MCP").is_some()
+}
+
 /// The port Settings asks for (`HOPPER_MCP_PORT` wins, for a second copy).
 pub fn port_of(s: &hopper::settings::Settings) -> u16 {
     std::env::var("HOPPER_MCP_PORT")
@@ -81,7 +87,7 @@ pub fn start(view: &mut AppView, window: &mut Window, cx: &mut Context<AppView>)
 }
 
 fn sync(this: &mut AppView, window: &mut Window, cx: &mut Context<AppView>) {
-    let dev = std::env::args().any(|a| a == "--mcp") || std::env::var_os("HOPPER_MCP").is_some();
+    let dev = forced_on();
     let s = this.store.read(cx).settings();
     let want: Wanted = (s.mcp_enabled || dev, port_of(s), s.mcp_changes, s.mcp_window || dev);
     if this.mcp_applied == Some(want) {

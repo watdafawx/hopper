@@ -440,7 +440,7 @@
   .host { flex: 1; min-height: 300px; overflow: hidden; }
   .skels { flex: 1; padding: 8px 10px; display: flex; flex-direction: column; }
   .hide { display: none; }
-  .on { border-color: var(--acc); color: var(--acc); }
+  .on { border-color: var(--acc); color: var(--t-acc); }
   .hist { flex: 1; min-height: 300px; display: flex; overflow: hidden; }
   .vers { width: 190px; flex: none; border-right: 1px solid var(--line); overflow: auto; background: var(--base); }
   .ver { display: block; width: 100%; text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); }

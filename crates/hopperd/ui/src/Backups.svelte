@@ -644,8 +644,8 @@
   .grow { flex: 1; }
   .gap { margin-top: 6px; }
   .end { justify-content: flex-end; margin-top: 6px; }
-  .lnk { color: var(--acc); font-size: inherit; padding: 0; }
-  .busy { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--gold); }
+  .lnk { color: var(--t-acc); font-size: inherit; padding: 0; }
+  .busy { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--t-gold); }
   .entries { max-height: 420px; overflow: auto; font-size: 12px; }
   .ent { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: var(--radius-sm); cursor: pointer; }
   .ent input, .tck input { accent-color: var(--acc); }
@@ -668,6 +668,6 @@
   .since .wrapr { margin-bottom: 2px; }
   .chg { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 6px; }
   .mk { width: 10px; flex: none; font-weight: 700; text-align: center; }
-  .mk.changed { color: var(--gold); } .mk.added { color: var(--green); } .mk.removed { color: var(--red-text); }
+  .mk.changed { color: var(--t-gold); } .mk.added { color: var(--t-green); } .mk.removed { color: var(--red-text); }
   .pickc { cursor: pointer; }
 </style>

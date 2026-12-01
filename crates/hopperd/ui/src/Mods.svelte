@@ -1194,10 +1194,10 @@ Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><spa
   .clr { color: var(--muted); display: grid; }
   .wrap { flex-wrap: wrap; }
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-  .okt { color: var(--green); gap: 5px; }
-  .link { color: var(--acc); text-decoration: underline; font-size: 12px; }
-  .busy { display: flex; align-items: center; gap: 8px; color: var(--gold); }
-  .spinner.blue { color: var(--blue); }
+  .okt { color: var(--t-green); gap: 5px; }
+  .link { color: var(--t-acc); text-decoration: underline; font-size: 12px; }
+  .busy { display: flex; align-items: center; gap: 8px; color: var(--t-gold); }
+  .spinner.blue { color: var(--t-blue); }
   .vr { width: 1px; height: 20px; background: var(--line2); margin: 0 2px; }
   .bad { color: var(--red-text); }
   .split { display: flex; gap: 12px; align-items: flex-start; }
@@ -1235,9 +1235,9 @@ Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><spa
   .nm { font-weight: 500; display: flex; gap: 6px; align-items: center; min-width: 0; }
   /* The author in a row: quiet like the other cells, a link on hover. */
   .by { text-align: left; padding: 0; color: var(--muted); cursor: pointer; }
-  .by:hover, .by.on { color: var(--acc); text-decoration: underline; }
+  .by:hover, .by.on { color: var(--t-acc); text-decoration: underline; }
   .nmlink { text-align: left; font-weight: 500; cursor: pointer; }
-  .nm .nmlink:hover { color: var(--acc); }
+  .nm .nmlink:hover { color: var(--t-acc); }
   .side-in { display: none; }
   .unk { opacity: 0.75; }
   .lk { color: var(--muted); display: grid; }
@@ -1253,7 +1253,7 @@ Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><spa
   .lockt:hover { color: var(--text); }
   /* The version chip: click to pick another version; with an update, installed → offered. */
   .vchip { display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; max-width: 200px; min-width: 0; padding: 0 6px; border-radius: var(--radius-sm); font-size: 10.5px; line-height: 17px; background: #ffffff0d; color: var(--ink-muted); }
-  .vchip .chev { visibility: hidden; display: grid; color: var(--acc); flex: none; }
+  .vchip .chev { visibility: hidden; display: grid; color: var(--t-acc); flex: none; }
   .vchip:not(.plain):hover { background: var(--acc-dim); color: var(--ink-acc); }
   .vchip:hover .chev { visibility: visible; }
   .vchip.upc { background: var(--acc-dim); color: var(--ink-acc); }
@@ -1262,7 +1262,7 @@ Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><spa
   .vchip.warnv { background: var(--gold-dim); color: var(--ink-gold); }
   .vchip.lockv { background: #ffffff0d; color: var(--ink-muted); }
   .c-act { display: flex; justify-content: flex-start; align-items: center; gap: 6px; }
-  .archw { display: inline-flex; color: var(--gold); flex: none; cursor: help; }
+  .archw { display: inline-flex; color: var(--t-gold); flex: none; cursor: help; }
   .c-on { display: flex; }
   .c-end { gap: 2px; justify-content: flex-end; }
   .ib { color: var(--muted); padding: 3px; border-radius: var(--radius); display: grid; }
@@ -1272,7 +1272,7 @@ Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><spa
   .mod .more, .mod .ghostcl, .mod .cfg { visibility: hidden; }
   /* The config icon: shown on hover when the mod has config files, always (orange) when one is changed. */
   .mod:hover .cfg, .mod.sel .cfg, .mod.keys .cfg, .mod.peeked .cfg, .cfg.chg, .cfg.on { visibility: visible; }
-  .ib.cfg.chg { color: var(--acc); }
+  .ib.cfg.chg { color: var(--t-acc); }
   .ib.cfg.on { color: var(--text); background: #ffffff10; }
   .mod:hover .more, .mod:hover .ghostcl, .mod.sel .more, .mod.sel .ghostcl, .mod.keys .more, .mod.keys .ghostcl, .mod.menu .more, .mod.menu .ghostcl, .mod.peeked .more, .mod.peeked .ghostcl { visibility: visible; }
   /* Folded: the ⋯ menu holds Remove (and Update), so it is always there to reach, and the empty Update column takes no hit area. */
@@ -1287,7 +1287,7 @@ Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><spa
   .splitb button:disabled { opacity: 0.7; }
   .splitb .lead.lit { background: var(--acc); color: #1a1a1f; }
   .splitb.warnb { border-color: #eab30866; }
-  .splitb.warnb .lead { color: var(--gold); border-right-color: #eab30866; }
+  .splitb.warnb .lead { color: var(--t-gold); border-right-color: #eab30866; }
   .splitb.lockb .lead { opacity: 0.6; }
   .switch.pend span { outline: 2px dashed var(--acc); outline-offset: 2px; }
   /* No Side column (hidden, or no room): its icon sits next to the name. */

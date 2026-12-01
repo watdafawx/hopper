@@ -63,5 +63,5 @@
   .grow { flex: 1; min-width: 0; }
   .mg { gap: 12px; }
   .txt { color: var(--text); }
-  .fp { color: var(--blue); word-break: break-all; }
+  .fp { color: var(--t-blue); word-break: break-all; }
 </style>

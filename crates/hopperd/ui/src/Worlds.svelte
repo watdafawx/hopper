@@ -417,7 +417,7 @@
   .world.act { border-color: #f9731655; }
   .world > .row { gap: 8px; }
   .wq { width: 48px; height: 48px; border-radius: var(--radius); flex: none; display: grid; place-items: center; background: var(--raise); color: var(--subtle); object-fit: cover; image-rendering: pixelated; }
-  .wq.act { background: var(--green-dim); color: var(--green); }
+  .wq.act { background: var(--green-dim); color: var(--t-green); }
   .t { flex: 1; min-width: 0; max-width: 40rem; margin-left: 4px; }
   .t + * { margin-left: auto; }
   .nm { font-weight: 600; font-size: 13.5px; display: flex; align-items: center; gap: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -427,7 +427,7 @@
   .pg .row { gap: 8px; }
   .pg .bar { flex: 1; height: 7px; background: var(--surface); }
   .grow { flex: 1; min-width: 0; }
-  .warnc { color: var(--gold); }
+  .warnc { color: var(--t-gold); }
   /* As desktop's widgets::empty_state and skeleton_rows. */
   /* The shared loading row, at a world card's height and icon size. */
   .skel { height: 74px; padding: 0 14px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: var(--radius-lg); }
@@ -435,7 +435,7 @@
   .packs { margin-left: 50px; display: flex; flex-direction: column; gap: 4px; }
   .dp { display: flex; align-items: center; gap: 10px; padding: 3px 8px; border-radius: var(--radius); font-size: 12.5px; }
   .dpn { flex: 1; min-width: 0; max-width: 38.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .busy { display: flex; align-items: center; gap: 8px; color: var(--gold); }
+  .busy { display: flex; align-items: center; gap: 8px; color: var(--t-gold); }
   .box { width: min(500px, 100%); display: flex; flex-direction: column; gap: 8px; padding: 18px; }
   .box h3 { margin: 0 0 4px; display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; }
   .seg { display: flex; border: 1px solid var(--line2); border-radius: var(--radius); overflow: hidden; }

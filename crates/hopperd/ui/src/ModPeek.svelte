@@ -96,13 +96,13 @@
   .nm { font-weight: 600; font-size: 14px; }
   .grow { flex: 1; min-width: 0; }
   .by { padding: 0; color: inherit; font-size: inherit; cursor: pointer; }
-  .by:hover { color: var(--acc); text-decoration: underline; }
+  .by:hover { color: var(--t-acc); text-decoration: underline; }
   .wrap { flex-wrap: wrap; }
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .icon { padding: 3px 5px; }
   .bad { color: var(--red-text); }
-  .warnline { gap: 6px; align-items: flex-start; color: var(--gold); }
+  .warnline { gap: 6px; align-items: flex-start; color: var(--t-gold); }
   .warnline :global(svg) { flex: none; margin-top: 2px; }
-  .busy { display: flex; align-items: center; gap: 8px; color: var(--gold); }
+  .busy { display: flex; align-items: center; gap: 8px; color: var(--t-gold); }
   @media (max-width: 1150px) { .peek { position: fixed; right: 12px; top: 64px; bottom: 12px; max-height: none; z-index: 40; box-shadow: 0 20px 60px #000c; max-width: calc(100vw - 24px); } }
 </style>

@@ -613,7 +613,7 @@
   .seg button + button { border-left: 1px solid var(--line2); }
   .seg button:hover:not(:disabled):not(.on) { background: #ffffff0a; }
   .seg button.on { background: var(--raise); color: var(--text); font-weight: 600; }
-  .seg button.cf.on, .curseforge { color: var(--acc); }
+  .seg button.cf.on, .curseforge { color: var(--t-acc); }
   .seg button.mr.on, .modrinth { color: #1bd96a; }
   .seg button:disabled { opacity: 0.4; cursor: default; }
   .cats { display: flex; flex-direction: column; gap: 1px; }
@@ -630,7 +630,7 @@
   .sorts .lbl { margin-right: 6px; }
   .sorts button { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: var(--radius); color: var(--subtle); font-size: 12px; }
   .sorts button:hover:not(.on) { background: #ffffff0a; color: var(--text); }
-  .sorts button.on { background: var(--acc-dim); color: var(--acc); font-weight: 600; }
+  .sorts button.on { background: var(--acc-dim); color: var(--t-acc); font-weight: 600; }
   .sorts button:not(.on) .sl { display: none; }
   .list { display: flex; flex-direction: column; gap: 6px; }
   /* Cards off screen skip layout and paint: long lists stay quick. */
@@ -645,8 +645,8 @@
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .meta { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); margin-top: 3px; flex-wrap: wrap; min-width: 0; }
   .meta > span:not(.chip) { display: inline-flex; align-items: center; gap: 3px; }
-  .meta .dl { color: var(--blue); }
-  .meta .up { color: var(--green); }
+  .meta .dl { color: var(--t-blue); }
+  .meta .up { color: var(--t-green); }
   .meta .catline { max-width: 300px; display: inline-block; }
   .meta .catline :global(svg) { vertical-align: -1px; margin-right: 3px; }
   .catlink { color: inherit; font: inherit; padding: 0; }
@@ -656,11 +656,11 @@
   .chip.curseforge { color: var(--ink-acc); background: var(--acc-dim); }
   .chip.modrinth { --k: #1bd96a; color: light-dark(color-mix(in srgb, var(--k) 50%, #000), var(--k)); background: #1bd96a1a; }
   .act { display: flex; align-items: center; gap: 8px; }
-  .busy { display: inline-flex; align-items: center; gap: 6px; color: var(--gold); max-width: 220px; min-width: 0; }
+  .busy { display: inline-flex; align-items: center; gap: 6px; color: var(--t-gold); max-width: 220px; min-width: 0; }
   /* Loading cards: the shared skeleton row (app.css .skel) at a card's size. */
   .csk { height: 70px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius-lg); }
   .csk::before { width: 48px; height: 48px; border-radius: var(--radius); }
-  .warn { color: var(--gold); }
+  .warn { color: var(--t-gold); }
   .sentinel { height: 1px; }
   @media (max-width: 1100px) {
     .browse, :global(.pack) { padding: 16px; }

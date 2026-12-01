@@ -95,8 +95,8 @@
   .nmrow { gap: 6px; align-items: center; min-width: 0; }
   .nmt { min-width: 0; }
   .meta { display: flex; gap: 4px 10px; flex-wrap: wrap; align-items: center; margin-top: 2px; }
-  .meta .dl { color: var(--blue); display: inline-flex; align-items: center; gap: 3px; }
-  .meta .up { color: var(--green); display: inline-flex; align-items: center; gap: 3px; }
+  .meta .dl { color: var(--t-blue); display: inline-flex; align-items: center; gap: 3px; }
+  .meta .up { color: var(--t-green); display: inline-flex; align-items: center; gap: 3px; }
   .pad { padding: 12px; }
   @media (max-width: 1150px) { .peek { position: fixed; right: 12px; top: 64px; bottom: 12px; max-height: none; z-index: 40; box-shadow: 0 20px 60px #000c; max-width: calc(100vw - 24px); } }
 </style>

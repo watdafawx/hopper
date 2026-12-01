@@ -110,7 +110,7 @@
 <style>
   .pu { gap: 8px; }
   .wrap { flex-wrap: wrap; }
-  .gold { color: var(--gold); }
+  .gold { color: var(--t-gold); }
   .red { color: var(--red-text); }
   .sw-row { align-items: flex-start; gap: 10px; cursor: pointer; }
   .sw-row input { width: 15px; height: 15px; accent-color: var(--acc); margin-top: 2px; flex: none; }

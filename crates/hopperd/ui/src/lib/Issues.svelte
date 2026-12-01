@@ -175,7 +175,7 @@
   .iss { display: flex; gap: 10px; padding: 10px 8px; border-radius: var(--radius); align-items: flex-start; color: var(--text); text-decoration: none; }
   .iss + .iss { border-top: 1px solid var(--line); border-radius: 0; }
   .iss:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
-  .st { flex: none; display: grid; padding-top: 1px; color: var(--green); }
+  .st { flex: none; display: grid; padding-top: 1px; color: var(--t-green); }
   /* GitHub's purple for closed, nearer the text colour on light themes so it reads. */
   .st.closed { color: color-mix(in srgb, var(--violet) 75%, var(--text)); }
   .grow { flex: 1; min-width: 0; gap: 4px; }

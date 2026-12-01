@@ -290,7 +290,7 @@ const ENTRIES: &[Entry] = &[
     e(C::Content, "open-links-browser", "Other links open in", "Your browser before Hopper.", "browser chrome firefox edge default"),
     e(C::Content, "open-links-windows", "Pick Hopper in Windows", "", "default apps windows settings browser"),
     e(C::Friends, "push-by-hand", "Share my changes", "With your groups and the friends you share packs with. When I press Push: your changes stay on this PC until you send them, from the pack's page or the Friends panel. You still get everyone else's.", "friends groups sync share push send changes manual right away hold"),
-    e(C::Discord, "discord", "Show what I'm doing on Discord", "Needs the Discord app open on this PC, with Discord's own activity sharing on. Hopper only talks to Discord on this PC.", "discord rich presence status activity profile friends playing"),
+    e(C::Discord, "discord", "Show what I'm doing on Discord", "Off until you turn it on. Then your Discord friends see the pack you're playing and what you're browsing. Needs the Discord app open on this PC, with Discord's own activity sharing on. Hopper only talks to Discord on this PC.", "discord rich presence status activity profile friends playing"),
     e(C::Discord, "discord-pack", "Show the pack", "Its name and icon. Off, friends see \"Playing Minecraft\".", "discord pack name icon modpack"),
     e(C::Discord, "discord-browsing", "Show what I'm browsing", "\"Browsing modpacks on CurseForge\", or the mod you're looking at. Never what you search for.", "discord browse search mods"),
     e(C::Discord, "discord-server", "Show the server I'm on", "On the Servers page: its name and the player count. Never its address.", "discord server name players"),
@@ -3132,7 +3132,10 @@ impl SettingsPage {
         let (store_mv, store_pick) = (self.store.clone(), self.store.clone());
         let port = crate::mcp::port_of(s);
         let url = format!("http://127.0.0.1:{port}/mcp");
-        let status: Option<AnyElement> = s.mcp_enabled.then(|| {
+        // Started with --mcp while the switch is off: it still answers, so show it on (and fixed).
+        let mcp_forced = crate::mcp::forced_on();
+        let mcp_on = s.mcp_enabled || mcp_forced;
+        let status: Option<AnyElement> = mcp_on.then(|| {
             let theme = cx.theme();
             match crate::mcp::status() {
                 Some(Ok(p)) => status_line(IconName::CircleCheck, format!("Running on http://127.0.0.1:{p}/mcp"), theme.success),
@@ -3145,9 +3148,9 @@ impl SettingsPage {
         );
         let claude_code = format!("claude mcp add --transport http hopper {url}");
         let mut mcp_rows = vec![Row::new("mcp")
-            .control(self.switch("mcp", s.mcp_enabled, |st, v| st.mcp_enabled = v, cx))
+            .control(self.switch("mcp", mcp_on, |st, v| st.mcp_enabled = v, cx).disabled(mcp_forced))
             .note(status)];
-        if s.mcp_enabled {
+        if mcp_on {
             mcp_rows.push(
                 Row::new("mcp-port")
                     .control(widgets::wheel_number(&self.texts[&Text::McpPort], Some(1.), Some(65535.), 1., true, Input::new(&self.texts[&Text::McpPort]).small()).w(rems(8.)))
@@ -3159,12 +3162,9 @@ impl SettingsPage {
                 |st, v| st.mcp_changes = v,
                 cx,
             )));
-            mcp_rows.push(Row::new("mcp-window").control(self.switch(
-                "mcp-window",
-                s.mcp_window,
-                |st, v| st.mcp_window = v,
-                cx,
-            )));
+            mcp_rows.push(Row::new("mcp-window").control(
+                self.switch("mcp-window", s.mcp_window || mcp_forced, |st, v| st.mcp_window = v, cx).disabled(mcp_forced),
+            ));
             mcp_rows.push(
                 Row::new("mcp-connect").control(
                     h_flex()

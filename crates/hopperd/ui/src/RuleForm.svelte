@@ -167,6 +167,6 @@
   .input.t { width: 110px; }
   .input.grow { flex: 1; min-width: 180px; }
   .sel { background: var(--base); border: 1px solid var(--input-line); border-radius: var(--radius); padding: 4px 8px; color: var(--text); font: inherit; font-size: 12.5px; }
-  .warn { color: var(--gold); }
+  .warn { color: var(--t-gold); }
   input[type='checkbox'] { accent-color: var(--acc); }
 </style>
