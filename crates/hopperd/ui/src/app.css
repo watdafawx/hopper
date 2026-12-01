@@ -151,7 +151,8 @@ mark.hit { background: color-mix(in srgb, var(--acc) 30%, transparent); color: v
    Grey, not orange, so it never reads as an action button. Use a <button aria-pressed>. */
 .tpill { display: inline-flex; align-items: center; gap: 5px; box-sizing: border-box; height: 24px; line-height: 1; padding: 0 11px; border-radius: var(--radius); border: 1px solid var(--line2); color: var(--subtle); font-size: 12.5px; white-space: nowrap; }
 .tpill:hover { background: var(--hover); color: var(--text); }
-.tpill[aria-pressed='true'] { background: #2e2e34; border-color: #6a6a74; color: var(--text); padding-left: 8px; }
+/* light-dark: a fixed dark fill left the text near-black on dark grey in Hopper Light. */
+.tpill[aria-pressed='true'] { background: light-dark(#e2e2e7, #2e2e34); border-color: light-dark(#a1a1aa, #6a6a74); color: var(--text); padding-left: 8px; }
 /* The Mods filter rail (desktop's widgets::Segmented::rail): icon buttons in one rounded track. The picked one (and a toggle that is
    on) opens to icon + name + count; the rest stay icons with a "Name · count" tooltip on hover and keyboard focus. Use
    <div class="seg icons" role="group"> with <button class="si" aria-pressed data-tip>; .tog is a toggle (a ring while on). */

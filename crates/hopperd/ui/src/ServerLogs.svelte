@@ -207,6 +207,10 @@
     return row?.times > 1 ? { n: row.times, first: row.first } : null;
   };
   const toggle = (p) => (opened = { ...opened, [p]: !opened[p] });
+  // A row's title and how sure (the panel's `row`: "likely X" reads "X" with
+  // a Probably chip, as desktop's list).
+  const titleOf = (c) => (c.follow_up ? c.title : c.row?.title || c.verdict || fileOf(c.path));
+  const sureOf = (c) => (c.follow_up || c.lead ? null : c.row?.certainty || null);
 </script>
 
 <div class="logs">
@@ -218,8 +222,8 @@
 
   {#if view === 'crashes'}
     <div class="split">
-      <div class="list card" role="listbox" tabindex="-1" aria-multiselectable="true" aria-label="Crash reports" onkeydown={crashKey}>
-        <div class="row lh"><b>Crash reports</b><span class="sp"></span><button class="btn sm ghost" title="Deletes every crash report of this server" disabled={!list?.length} onclick={() => clearAll('crashes', list.length)}><Trash2 size={13} />Clear all</button><button class="btn sm ghost icon" title="Look again" onclick={loadList}><RefreshCw size={13} /></button></div>
+      <div class="list" role="listbox" tabindex="-1" aria-multiselectable="true" aria-label="Crash reports" onkeydown={crashKey}>
+        <div class="row lh"><b>{list?.length === 1 ? '1 crash' : `${list?.length || 0} crashes`}</b><span class="sp"></span><button class="btn sm ghost" title="Deletes every crash report of this server" disabled={!list?.length} onclick={() => clearAll('crashes', list.length)}><Trash2 size={13} />Clear all</button><button class="btn sm ghost icon" title="Look again" onclick={loadList}><RefreshCw size={13} /></button></div>
         {#if listErr}<div class="small err">{listErr}</div>{/if}
         {#if list === null}
           {#each [0, 1, 2] as k (k)}<div class="skel"><i></i></div>{/each}
@@ -230,8 +234,12 @@
             {@const on = sel.many ? sel.has(c.path) : picked === c.path}
             <div class="repw" role="presentation" oncontextmenu={(e) => { e.preventDefault(); sel.many && sel.has(c.path) ? delPicked() : delReport(c); }}>
               <button class="rep row-hover" class:fu={c.lead} class:row-sel={on} role="option" aria-selected={on} data-sel-key={c.path} title={c.path} onclick={(e) => repClick(c, e)}>
-                <span class="small v" class:muted={!c.verdict || c.lead}>{c.follow_up ? c.title : c.verdict || fileOf(c.path)}{#if c.times > 1}<span class="chip crashed times" title={`The same crash ${c.times} times in a row`}>×{c.times}</span>{/if}</span>
-                <span class="tiny muted" title={fullDate(c.modified)}>{exactLabel(c.modified)}</span>
+                <span class="small v" title={titleOf(c)} class:muted={!c.verdict || c.lead}>{titleOf(c)}</span>
+                <span class="meta">
+                  <span class="tiny muted" title={fullDate(c.modified)}>{exactLabel(c.modified)}</span>
+                  {#if sureOf(c)}<span class="chip sure {sureOf(c).toLowerCase()}">{c.row.word}</span>{/if}
+                  {#if c.times > 1}<span class="chip crashed" title={`The same crash ${c.times} times in a row`}>×{c.times}</span>{/if}
+                </span>
               </button>
               <button class="btn sm ghost icon del" title={c.group?.length ? 'Delete this report and the ones folded under it' : 'Delete this report'} onclick={() => delReport(c)}><Trash2 size={13} /></button>
             </div>
@@ -260,7 +268,7 @@
         {:else if read?.crash}
           <!-- A report the card can't draw still gets a card, never an empty side. -->
           <svelte:boundary onerror={(e) => console.error('crash card', e)}>
-            <ServerCrash {server} given={read} times={timesOf(pickedRow)} fixes={picked === list?.[0]?.path && settled} onPeek={(m) => ((projectPeek = null), (peek = m))} onProject={(p) => ((peek = null), (projectPeek = p))} {onShare} {openFile} />
+            <div class="cardw"><ServerCrash {server} given={read} times={timesOf(pickedRow)} fixes={picked === list?.[0]?.path && settled} onPeek={(m) => ((projectPeek = null), (peek = m))} onProject={(p) => ((peek = null), (projectPeek = p))} {onShare} {openFile} /></div>
             {#snippet failed(error)}
               <div class="card col">
                 <b class="small">Hopper couldn't show this report</b>
@@ -283,6 +291,10 @@
           </div>
         {:else if list?.length}
           <div class="muted small">Pick a crash report to see what Hopper makes of it.</div>
+        {/if}
+        <!-- The report's own text fills the rest (desktop's crash_list::report_pane). -->
+        {#if picked && (read || readErr)}
+          {#key picked}<LogText {server} path={picked} {onShare} {openFile} report />{/key}
         {/if}
       </div>
       {#if peek}<ModPeek {server} mod={peek} onClose={() => (peek = null)} onChanged={() => {}} onUpdate={() => { peek = null; openMods(); }} />{/if}
@@ -318,11 +330,11 @@
 <style>
   .logs { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
   .sub { align-self: flex-start; }
-  .split { flex: 1; min-height: 0; display: flex; gap: 14px; align-items: flex-start; }
-  .list { width: 300px; flex: none; display: flex; flex-direction: column; gap: 2px; padding: 10px; max-height: 100%; overflow: auto; }
+  .split { flex: 1; min-height: 0; display: flex; gap: 16px; align-items: stretch; }
+  .list { width: 300px; flex: none; display: flex; flex-direction: column; gap: 2px; padding: 0 12px 10px 0; border-right: 1px solid var(--line); max-height: 100%; overflow: auto; }
   .lh { padding: 0 4px 6px; }
-  .lh b { font-size: 13px; font-weight: 600; }
-  .rep { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 8px 6px 10px; border-radius: var(--radius); text-align: left; color: var(--text); width: 100%; }
+  .lh b { font-size: 12px; font-weight: 600; color: var(--muted); }
+  .rep { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 8px 8px 8px 10px; border-radius: var(--radius); text-align: left; color: var(--text); width: 100%; }
   .repw { display: flex; align-items: center; gap: 2px; }
   .repw .del { opacity: 0; flex: none; }
   .repw:hover .del, .repw:focus-within .del { opacity: 1; }
@@ -336,11 +348,21 @@
   .fu { padding-left: 22px; }
   .fold { display: flex; align-items: center; gap: 4px; padding: 4px 8px 4px 22px; border-radius: var(--radius); width: 100%; color: var(--muted); text-align: left; }
   .fold :global(.open) { transform: rotate(90deg); }
-  .v { white-space: normal; overflow-wrap: anywhere; font-weight: 500; color: var(--text); }
+  .v { white-space: normal; overflow-wrap: anywhere; font-weight: 600; color: var(--text); font-size: 13.5px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+  .meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .sure.certain { color: var(--ink-green); background: var(--green-dim); }
+  .sure.likely { color: var(--ink-gold); background: var(--gold-dim); }
   .v.muted { color: var(--muted); }
-  .times { margin-left: 6px; height: 18px; vertical-align: 1px; }
-  .read { flex: 1; min-width: 0; max-height: 100%; overflow: auto; }
+  /* The card takes what it needs (scrolling past most of the page); the report fills the rest. */
+  .read { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+  .cardw { flex: none; max-height: 62%; overflow: auto; }
   .col { display: flex; flex-direction: column; gap: 6px; }
   .acts { gap: 6px; flex-wrap: wrap; }
-  @media (max-width: 900px) { .split { flex-direction: column; align-items: stretch; } .list { width: auto; max-height: 40vh; } }
+  @media (max-width: 900px) {
+    .split { flex-direction: column; overflow: auto; }
+    .list { width: auto; max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--line); padding: 0 0 10px; }
+    .read { flex: none; }
+    .cardw { max-height: none; }
+    .read :global(.term) { height: 420px; flex: none; }
+  }
 </style>

@@ -11,12 +11,10 @@ use crate::widgets;
 use crate::widgets::Clickable as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hopper::crashgroup::Role;
@@ -202,24 +200,24 @@ pub fn file_name(rel: &str) -> &str {
     rel.rsplit('/').next().unwrap_or(rel)
 }
 
-/// The tab bar: "Crash reports (17) · latest.log · debug.log · Older logs".
-pub fn tabs<V: Host>(id: &'static str, pane: Pane, count: usize, live: bool, cx: &mut Context<V>, on: impl Fn(&mut V, Pane, &mut Context<V>) + 'static) -> TabBar {
+/// The tab bar: "Crash reports 17 · latest.log · debug.log · Older logs", in
+/// the house underline tabs (the kit's small tab bar cut the labels'
+/// descenders off at a big zoom).
+pub fn tabs<V: Host>(id: &'static str, pane: Pane, count: usize, live: bool, cx: &mut Context<V>, on: impl Fn(&mut V, Pane, &mut Context<V>) + 'static) -> AnyElement {
     let ix = Pane::ALL.iter().position(|p| *p == pane).unwrap_or(0);
-    let muted = cx.theme().muted_foreground;
-    TabBar::new(id)
-        .underline()
-        .small()
-        .selected_index(ix)
-        .child(
-            Tab::new()
-                .label("Crash reports")
-                // The count as plain muted text, like the other tab bars.
-                .when(count > 0, |t| t.suffix(div().text_xs().text_color(muted).child(count.to_string()))),
-        )
-        .child(Tab::new().label(if live { "latest.log · live" } else { "latest.log" }))
-        .child(Tab::new().label("debug.log"))
-        .child(Tab::new().label("Older logs"))
-        .on_click(cx.listener(move |this, ix: &usize, _, cx| on(this, Pane::ALL[*ix], cx)))
+    let view = cx.entity();
+    let on = std::rc::Rc::new(on);
+    let tabs = vec![
+        (SharedString::from("Crash reports"), (count > 0).then_some(count)),
+        (SharedString::from(if live { "latest.log · live" } else { "latest.log" }), None),
+        (SharedString::from("debug.log"), None),
+        (SharedString::from("Older logs"), None),
+    ];
+    widgets::underline_tabs(id, tabs, ix, move |&i: &usize, _, cx| {
+        let on = on.clone();
+        view.update(cx, |this, cx| on(this, Pane::ALL[i], cx));
+    }, cx)
+    .into_any_element()
 }
 
 // ---- Reading, off the UI thread ------------------------------------------
@@ -479,8 +477,9 @@ fn picked_groups(picked: &[String], groups: &HashMap<String, Vec<String>>) -> Ve
 
 /// The list of crash reports (the left column): Clear all, a row per
 /// failure with how many times it came and its follow-ups folded under it,
-/// Ctrl / Shift picking, Delete and right-click.
-pub fn list_column<V: Host>(this: &mut V, cx: &mut Context<V>) -> AnyElement {
+/// Ctrl / Shift picking, Delete and right-click. `stacked`: it sits above
+/// the card on a narrow page and takes the full width.
+pub fn list_column<V: Host>(this: &mut V, stacked: bool, cx: &mut Context<V>) -> AnyElement {
     let theme = cx.theme().clone();
     let Some(Ok(list)) = this.list().reports.clone() else { return div().into_any_element() };
     let picked = this.list().picked.clone();
@@ -523,9 +522,17 @@ pub fn list_column<V: Host>(this: &mut V, cx: &mut Context<V>) -> AnyElement {
     for (i, r) in list.iter().enumerate().filter(|(i, _)| shown(*i)) {
         let sel = if many { is_sel(&r.rel) } else { picked.as_ref() == Some(&r.rel) };
         let folded = matches!(roles[i], Role::FollowUp(Some(_)) | Role::Repeat(_));
-        let title = match &roles[i] {
-            Role::FollowUp(lead) => hopper::crashgroup::follow_up_title(lead.and_then(|l| list[l].verdict.as_deref())),
-            _ => r.verdict.clone().unwrap_or_else(|| file_name(&r.rel).to_string()),
+        // The row names the mod it blames, with how sure Hopper is beside
+        // the time (the same chip words as the card's).
+        let (title, sure) = match &roles[i] {
+            Role::FollowUp(lead) => (hopper::crashgroup::follow_up_title(lead.and_then(|l| list[l].verdict.as_deref())), None),
+            _ => match r.verdict.as_deref() {
+                Some(v) => {
+                    let rv = hopper::crashgroup::row_verdict(v);
+                    (rv.title, rv.certainty)
+                }
+                None => (file_name(&r.rel).to_string(), None),
+            },
         };
         let n = hopper::crashgroup::times(&roles, i);
         let rel = r.rel.clone();
@@ -536,27 +543,38 @@ pub fn list_column<V: Host>(this: &mut V, cx: &mut Context<V>) -> AnyElement {
         rows.push(
             v_flex()
                 .id(("crash-row", i))
-                .gap_0p5()
-                .px_2()
-                .py_1p5()
-                .when(folded, |d| d.pl_5())
+                .gap_1()
+                .px_2p5()
+                .py_2()
+                .when(folded, |d| d.pl_6())
                 .rounded(theme.radius)
                 .clickable(cx)
                 .map(|d| if sel { widgets::row_selected(d, cx) } else { d.hover(|s| widgets::row_hover(s, cx)) })
                 .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_sm()
+                        .font_semibold()
+                        .when(folded || r.verdict.is_none(), |d| d.font_medium().text_color(theme.muted_foreground))
+                        .line_clamp(2)
+                        .child(title),
+                )
+                .child(
                     h_flex()
-                        .gap_1p5()
-                        .items_start()
+                        .gap_2()
+                        .flex_wrap()
+                        .items_center()
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_sm()
-                                .font_medium()
-                                .when(folded || r.verdict.is_none(), |d| d.text_color(theme.muted_foreground))
-                                .line_clamp(2)
-                                .child(title),
+                            widgets::caption(log_files::when(r.modified), cx)
+                                .id(("crash-when", i))
+                                .tooltip({
+                                    let full = hopper::time::exact_full(r.modified);
+                                    move |w, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(w, cx)
+                                })
+                                .text_xs(),
                         )
+                        .children(sure.map(|c| certainty_chip(c, cx)))
                         .when(n > 1, |d| {
                             let tip = format!("The same crash {n} times in a row");
                             d.child(
@@ -567,15 +585,6 @@ pub fn list_column<V: Host>(this: &mut V, cx: &mut Context<V>) -> AnyElement {
                                     .child(widgets::chip(theme.danger).child(format!("×{n}"))),
                             )
                         }),
-                )
-                .child(
-                    widgets::caption(log_files::when(r.modified), cx)
-                        .id(("crash-when", i))
-                        .tooltip({
-                            let full = hopper::time::exact_full(r.modified);
-                            move |w, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(w, cx)
-                        })
-                        .text_xs(),
                 )
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     window.focus(&this.list().focus, cx);
@@ -651,15 +660,28 @@ pub fn list_column<V: Host>(this: &mut V, cx: &mut Context<V>) -> AnyElement {
         selection::floating("crash-bulk", bar)
     });
     let key_order = order.clone();
+    let total = list.len();
     let side = div()
         .id("crash-list")
         .size_full()
         .child(
             v_flex()
                 .gap_0p5()
-                .pr_2()
+                .pr_3()
                 .child(
-                    h_flex().px_2().pb_1().child(div().flex_1()).child(
+                    h_flex()
+                        .px_2()
+                        .pb_1()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(theme.muted_foreground)
+                                .child(if total == 1 { "1 crash".to_string() } else { format!("{total} crashes") }),
+                        )
+                        .child(
                         Button::new("crash-clear")
                             .xsmall()
                             .ghost()
@@ -676,7 +698,8 @@ pub fn list_column<V: Host>(this: &mut V, cx: &mut Context<V>) -> AnyElement {
         .overflow_y_scrollbar();
     div()
         .relative()
-        .w(rems(20.))
+        .map(|d| if stacked { d.w_full().border_b_1() } else { d.w(rems(20.)).border_r_1() })
+        .border_color(theme.border)
         .flex_none()
         .h_full()
         .track_focus(&this.list().focus)
@@ -705,8 +728,9 @@ pub fn list_column<V: Host>(this: &mut V, cx: &mut Context<V>) -> AnyElement {
 }
 
 /// The list beside the card, or what to say instead (loading, can't read,
-/// none). `none` is the empty state's line.
-pub fn split<V: Host>(this: &mut V, card: AnyElement, none: &'static str, cx: &mut Context<V>) -> AnyElement {
+/// none). `none` is the empty state's line. `report`, the picked report's
+/// own text, fills the room under the card.
+pub fn split<V: Host>(this: &mut V, card: AnyElement, report: Option<AnyElement>, none: &'static str, cx: &mut Context<V>) -> AnyElement {
     match &this.list().reports {
         None => return widgets::skeleton_rows(6, rems(2.75), cx).into_any_element(),
         Some(Err(e)) => {
@@ -717,21 +741,26 @@ pub fn split<V: Host>(this: &mut V, card: AnyElement, none: &'static str, cx: &m
         }
         Some(Ok(_)) => {}
     }
-    let side = list_column(this, cx);
     // Beside a side panel or at a big zoom the card would get a sliver and
-    // cut its text off: it goes under a short list instead.
+    // cut its text off: it goes under a short list instead, and the page
+    // scrolls with the report at a fixed height.
     let rem: f32 = cx.theme().font_size.into();
-    if widgets::page_room_px().is_some_and(|room| room < 55. * rem) {
+    let stacked = widgets::page_room_px().is_some_and(|room| room < 55. * rem);
+    let side = list_column(this, stacked, cx);
+    if stacked {
         return v_flex()
             .id("crash-card")
             .flex_1()
             .min_h_0()
             .gap_3()
             .child(div().h(rems(14.)).w_full().flex_none().child(side))
-            .child(div().w_full().min_w_0().pb_2().child(card))
+            .child(div().w_full().min_w_0().child(card))
+            .children(report.map(|r| v_flex().h(rems(26.)).w_full().flex_none().child(r)))
+            .child(div().h_2().flex_none())
             .overflow_y_scrollbar()
             .into_any_element();
     }
+    let has_report = report.is_some();
     h_flex()
         .flex_1()
         .min_h_0()
@@ -739,14 +768,24 @@ pub fn split<V: Host>(this: &mut V, card: AnyElement, none: &'static str, cx: &m
         .gap_4()
         .child(side)
         .child(
-            div()
-                .id("crash-card")
+            v_flex()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                // No cap: the top cards and the list fill the page.
-                .child(div().w_full().pb_2().child(card))
-                .overflow_y_scrollbar(),
+                .gap_3()
+                .child(
+                    div()
+                        .id("crash-card")
+                        .w_full()
+                        // With the report under it, the card takes what it
+                        // needs up to most of the page and scrolls past that.
+                        // A plain scroll, not the scrollbar wrapper: that one
+                        // fills its whole max height and leaves a gap above
+                        // the report.
+                        .map(|d| if has_report { d.flex_none().max_h(relative(0.62)).overflow_y_scroll() } else { d.flex_1().overflow_y_scroll() })
+                        .child(div().w_full().child(card)),
+                )
+                .children(report),
         )
         .into_any_element()
 }
@@ -939,83 +978,17 @@ fn share<V: Host>(this: &mut V, rel: String, cx: &mut Context<V>) {
     cx.notify();
 }
 
-/// "Share on mclo.gs" with "Keep my user and player name" for file `rel`
-/// (under the folder), or its link once shared.
-pub fn share_row<V: Host>(this: &V, rel: &str, cx: &mut Context<V>) -> AnyElement {
-    share_row_at(this, rel, 0, cx)
-}
-
-/// [`share_row`] shortened for a narrow toolbar: `lv` 1 "Keep names", 2
-/// "Share", 3 the share button as its icon (each with the whole wording in
-/// its tooltip).
-fn share_row_at<V: Host>(this: &V, rel: &str, lv: usize, cx: &mut Context<V>) -> AnyElement {
-    let theme = cx.theme();
-    match this.list().shared.get(rel) {
-        Some(None) => h_flex().gap_2().child(Spinner::new().small()).child(widgets::caption("Uploading to mclo.gs", cx)).into_any_element(),
-        Some(Some(Ok(url))) => {
-            let (u1, u2) = (url.clone(), url.clone());
-            h_flex()
-                .gap_2()
-                .child(widgets::caption("Shared:", cx))
-                .child(Button::new("shared-link").link().small().label(url.clone()).on_click(move |_, _, cx| cx.open_url(&u1)))
-                .child(
-                    Button::new("shared-copy")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Copy)
-                        .tooltip("Copy link")
-                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(u2.clone()))),
-                )
-                .into_any_element()
-        }
-        Some(Some(Err(e))) => div().text_sm().text_color(theme.danger).child(e.clone()).into_any_element(),
-        None => {
-            let p = rel.to_string();
-            // Wraps (the tick box drops under the button) so a narrow card or
-            // a side panel beside it never cuts the label off.
-            h_flex()
-                .gap_x_3()
-                .gap_y_1()
-                .flex_wrap()
-                .min_w_0()
-                .max_w_full()
-                .child(
-                    Button::new("share-log")
-                        .outline()
-                        .small()
-                        .icon(IconName::Share2)
-                        .map(|b| match lv {
-                            0 | 1 => b.label("Share on mclo.gs"),
-                            2 => b.label("Share"),
-                            _ => b,
-                        })
-                        .tooltip("Upload this file and get a link for Discord or a bug report. It becomes public. IPs and passwords are always hidden first.")
-                        .on_click(cx.listener(move |this, _, _, cx| share(this, p.clone(), cx))),
-                )
-                .child(
-                    Checkbox::new("keep-names")
-                        .label(if lv == 0 { this.keep_label() } else { "Keep names" })
-                        .tooltip("Off: user folders and the folder it's in become <user> and <server>, and your player name <player>, before upload")
-                        .checked(this.list().keep_names)
-                        .on_change(cx.listener(|this, v: &bool, _, cx| {
-                            this.list_mut().keep_names = *v;
-                            cx.notify();
-                        })),
-                )
-                .into_any_element()
-        }
-    }
-}
-
 /// A log pane's toolbar, the same for a game's and a server's logs: the
-/// search, "Errors and warnings only", how many lines show, the share row
-/// and the folder button. One line at any width: it gives way step by
-/// step (levels in [`LOG_BAR_FIT_MAX`]) instead of wrapping under itself.
+/// search, which lines show (All, Warnings, Errors), "Jump to the first
+/// error", how many lines show, then following, line wrap, copy, the Share
+/// menu and the folder button. It gives way step by step (levels in
+/// [`LOG_BAR_FIT_MAX`]) instead of wrapping on its own; only the last level
+/// puts the buttons on a second row.
 pub struct LogBar {
     /// Element id prefix, so a game's and a server's panes stay apart.
     pub id: &'static str,
     pub query: Entity<gpui_kit::component::input::InputState>,
-    pub errors_only: bool,
+    pub show: hopper::logs::Show,
     /// "12 of 3,400 lines" while a filter hides some.
     pub shown: Option<String>,
     pub loading: bool,
@@ -1023,42 +996,107 @@ pub struct LogBar {
     pub rel: String,
     pub folder_tip: String,
     pub folder: PathBuf,
+    /// Keeping to the end as lines come (`None` for a file that doesn't grow).
+    pub following: Option<bool>,
+    pub wrap: bool,
+    /// The log has an error to jump to.
+    pub has_error: bool,
 }
 
-/// The log toolbar's levels for a narrow page (`widgets::Fit`): 1 "Errors
-/// only" and "Keep names", 2 "Share" and a narrower search, 3 the share
-/// button as its icon and the narrowest search.
-pub const LOG_BAR_FIT_MAX: usize = 3;
+/// What a log toolbar asks of its view.
+#[derive(Clone, Copy)]
+pub enum LogAct {
+    Show(hopper::logs::Show),
+    JumpError,
+    Follow(bool),
+    Wrap(bool),
+    Copy,
+}
 
-pub fn log_toolbar<V: Host>(
-    this: &V,
-    bar: LogBar,
-    on_errors: impl Fn(&mut V, bool, &mut Context<V>) + 'static,
-    cx: &mut Context<V>,
-) -> AnyElement {
+type ActFn<V> = std::rc::Rc<dyn Fn(&mut V, LogAct, &mut Context<V>)>;
+
+fn act_listener<V: 'static>(on: &ActFn<V>, a: LogAct, cx: &mut Context<V>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let on = on.clone();
+    cx.listener(move |this: &mut V, _: &ClickEvent, _, cx| on(this, a, cx))
+}
+
+/// The log toolbar's levels for a narrow page (`widgets::Fit`): 1 the
+/// jump, follow and wrap buttons as icons, 2 "Share" as its icon and a
+/// narrower search, 3 the narrowest search, 4 two rows (search and levels
+/// over the buttons), for a big zoom where even the icons don't fit one row.
+pub const LOG_BAR_FIT_MAX: usize = 4;
+
+pub fn log_toolbar<V: Host>(this: &V, bar: LogBar, on: impl Fn(&mut V, LogAct, &mut Context<V>) + 'static, cx: &mut Context<V>) -> AnyElement {
+    use hopper::logs::Show;
     let lv = this.list().log_fit.level();
-    let share = share_row_at(this, &bar.rel, lv, cx);
+    let on: ActFn<V> = std::rc::Rc::new(on);
+    let share = share_menu(this, &bar.rel, None, lv >= 2, cx);
     let dir = bar.folder;
     let key = widgets::fit_key([bar.rel.as_str(), bar.shown.as_deref().unwrap_or("")]);
+    let view = cx.entity();
+    let seg_on = on.clone();
+    let shows = [Show::All, Show::Warnings, Show::Errors];
+    let levels = widgets::Segmented::new(SharedString::from(format!("{}log-show", bar.id)))
+        .child(widgets::SegItem::new().label("All"))
+        .child(widgets::SegItem::new().label("Warnings"))
+        .child(widgets::SegItem::new().label("Errors"))
+        .selected_index(shows.iter().position(|s| *s == bar.show).unwrap_or(0))
+        .on_click(move |&i: &usize, _, cx| {
+            let on = seg_on.clone();
+            view.update(cx, |this, cx| on(this, LogAct::Show(shows[i]), cx));
+        });
+    let icons = lv >= 1;
+    let two_rows = lv >= 4;
+    let search = div()
+        .map(|d| match lv {
+            0 | 1 => d.flex_none().w(rems(16.)),
+            2 => d.flex_none().w(rems(12.)),
+            3 => d.flex_none().w(rems(9.)),
+            _ => d.flex_1().min_w(rems(6.)),
+        })
+        .child(widgets::search_input(&bar.query).small().cleanable(true));
+    let levels = div().flex_none().child(levels);
+    let mut head = Some((search, levels));
     let row = h_flex()
         .w_full()
         .items_center()
         .gap_2()
-        .child(div().flex_none().w(rems(match lv {
-            0 | 1 => 16.,
-            2 => 12.,
-            _ => 9.,
-        })).child(widgets::search_input(&bar.query).small().cleanable(true)))
-        .child(
-            Checkbox::new(SharedString::from(format!("{}errors-only", bar.id)))
-                .label(if lv == 0 { "Errors and warnings only" } else { "Errors only" })
-                .when(lv > 0, |c| c.tooltip("Errors and warnings only"))
-                .checked(bar.errors_only)
-                .on_change(cx.listener(move |this, v: &bool, _, cx| on_errors(this, *v, cx))),
-        )
+        .when(!two_rows, |r| match head.take() {
+            Some((s, l)) => r.child(s).child(l),
+            None => r,
+        })
+        .child(widgets::fit_label(
+            Button::new(SharedString::from(format!("{}log-jump", bar.id)))
+                .small()
+                .outline()
+                .icon(IconName::ArrowDown)
+                .disabled(!bar.has_error)
+                .on_click(act_listener(&on, LogAct::JumpError, cx)),
+            "Jump to the first error",
+            icons,
+        ))
         .when_some(bar.shown, |r, s| r.child(widgets::caption(s, cx).text_xs().flex_none()))
         .when(bar.loading, |r| r.child(Spinner::new().xsmall()))
         .child(div().flex_1())
+        .when_some(bar.following, |r, f| {
+            r.child(
+                widgets::toggle_chip_fit(SharedString::from(format!("{}log-follow", bar.id)), if f { "Following" } else { "Paused" }, (!icons).then_some(if f { "Following" } else { "Paused" }), if f { IconName::Play } else { IconName::Pause }, f, cx)
+                    .tooltip(if f { "New lines keep the view at the end. Click to pause." } else { "Paused: new lines don't move the view. Click to follow them." })
+                    .on_click(act_listener(&on, LogAct::Follow(!f), cx)),
+            )
+        })
+        .child(
+            widgets::toggle_chip_fit(SharedString::from(format!("{}log-wrap", bar.id)), "Wrap lines", (!icons).then_some("Wrap"), IconName::CornerDownLeft, bar.wrap, cx)
+                .on_click(act_listener(&on, LogAct::Wrap(!bar.wrap), cx)),
+        )
+        .child(
+            Button::new(SharedString::from(format!("{}log-copy", bar.id)))
+                .small()
+                .ghost()
+                .icon(IconName::Copy)
+                .tooltip("Copy the lines shown")
+                .on_click(act_listener(&on, LogAct::Copy, cx)),
+        )
         .child(share)
         .child(
             Button::new(SharedString::from(format!("{}logs-folder", bar.id)))
@@ -1068,44 +1106,115 @@ pub fn log_toolbar<V: Host>(
                 .tooltip(bar.folder_tip)
                 .on_click(move |_, _, _| crate::store::open_path(&dir)),
         );
+    // The search and levels get their own row above the buttons; both rows
+    // are filled from the room Fit gives its last level.
+    let row = match head {
+        Some((search, levels)) => v_flex().w_full().gap_2().child(h_flex().w_full().items_center().gap_2().child(search).child(levels)).child(row).into_any_element(),
+        None => row.into_any_element(),
+    };
     this.list().log_fit.wrap(SharedString::from(format!("{}log-bar-fit", bar.id)), row, LOG_BAR_FIT_MAX, key, cx.entity_id()).into_any_element()
 }
 
-/// A crash card's share row plus "Report", which opens Hopper's bug form
-/// titled "Crash: <headline>". Nothing is attached: the form asks for the
-/// mclo.gs link the row makes.
-pub fn crash_share_row<V: Host>(this: &V, rel: &str, headline: &str, cx: &mut Context<V>) -> AnyElement {
-    let headline = headline.trim();
-    let title = format!("Crash: {}", if headline.is_empty() { "the game or server crashed" } else { headline });
-    h_flex()
-        .gap_3()
-        .flex_wrap()
-        .child(share_row(this, rel, cx))
-        .child(
-            Button::new("crash-report")
-                .link()
-                .small()
-                .label("Report")
-                .tooltip("Report it on GitHub if Hopper caused this crash or got its cause wrong")
-                .on_click(move |_, _, cx| {
-                    use hopper::report::{issue_url, App};
-                    cx.open_url(&issue_url(App::Hopper, hopper::selfupdate::CURRENT, Some(&title)))
-                }),
-        )
-        .into_any_element()
+/// "Share ▾" for file `rel`: upload to mclo.gs, whether to keep names, and
+/// for a crash report (`report`: its headline) "Report a wrong cause",
+/// which opens Hopper's bug form titled "Crash: <headline>" (nothing is
+/// attached: the form asks for the mclo.gs link). Once shared, the link
+/// and a copy button sit beside it. `icon_only` for a narrow toolbar.
+pub fn share_menu<V: Host>(this: &V, rel: &str, report: Option<&str>, icon_only: bool, cx: &mut Context<V>) -> AnyElement {
+    let theme = cx.theme();
+    let status: Option<AnyElement> = match this.list().shared.get(rel) {
+        Some(None) => Some(h_flex().gap_2().child(Spinner::new().small()).child(widgets::caption("Uploading", cx)).into_any_element()),
+        Some(Some(Ok(url))) => {
+            let (u1, u2) = (url.clone(), url.clone());
+            Some(
+                h_flex()
+                    .gap_1()
+                    .min_w_0()
+                    .child(Button::new("shared-link").link().small().label(url.clone()).on_click(move |_, _, cx| cx.open_url(&u1)))
+                    .child(
+                        Button::new("shared-copy")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Copy)
+                            .tooltip("Copy link")
+                            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(u2.clone()))),
+                    )
+                    .into_any_element(),
+            )
+        }
+        Some(Some(Err(e))) => Some(div().text_sm().text_color(theme.danger).line_clamp(2).child(e.clone()).into_any_element()),
+        None => None,
+    };
+    let view = cx.entity();
+    let (p, keep, keep_label) = (rel.to_string(), this.list().keep_names, this.keep_label());
+    let title = report.map(|h| {
+        let h = h.trim();
+        format!("Crash: {}", if h.is_empty() { "the game or server crashed" } else { h })
+    });
+    let button = Button::new(SharedString::from(format!("share-menu:{rel}")))
+        .small()
+        .outline()
+        .icon(IconName::Share2)
+        .when(!icon_only, |b| b.label("Share"))
+        .tooltip("Share this file on mclo.gs, or report a crash Hopper read wrong")
+        // The kit squares an icon-only button, which cut the caret in half.
+        .dropdown_caret(!icon_only)
+        .dropdown_menu(move |menu, _, _| {
+            let (v1, v2, p1) = (view.clone(), view.clone(), p.clone());
+            let menu = menu
+                .item(PopupMenuItem::new("Share on mclo.gs").icon(IconName::Share2).on_click(move |_, _, cx| {
+                    let p = p1.clone();
+                    v1.update(cx, |this, cx| share(this, p, cx));
+                }))
+                .item(PopupMenuItem::new(keep_label).checked(keep).on_click(move |_, _, cx| {
+                    v2.update(cx, |this, cx| {
+                        this.list_mut().keep_names = !keep;
+                        cx.notify();
+                    })
+                }))
+                .label("It becomes public. IPs and passwords are always hidden first.");
+            match title.clone() {
+                Some(t) => menu.separator().item(PopupMenuItem::new("Report a wrong cause to Hopper").icon(IconName::Bug).on_click(move |_, _, cx| {
+                    use hopper::report::{App, issue_url};
+                    cx.open_url(&issue_url(App::Hopper, hopper::selfupdate::CURRENT, Some(&t)))
+                })),
+                None => menu,
+            }
+        });
+    h_flex().gap_2().min_w_0().items_center().children(status).child(button).into_any_element()
 }
 
 // ---- The card's frame -------------------------------------------------------
 
-/// The card's first line: "⚠ The server crashed · Today · 07:56:15 · 4
+/// A crash card's box: a plain bordered panel. The danger colour is only on
+/// the head's chip, so the words, not a red frame, say what happened.
+pub fn frame(cx: &App) -> Div {
+    let theme = cx.theme();
+    v_flex().w_full().gap_3().p_5().rounded(theme.radius_lg).border_1().border_color(theme.border).bg(theme.background)
+}
+
+/// The card's first line: a "The server crashed" chip, the time and "4
 /// times since 03:49", then `buttons` on the right.
 pub fn card_head(title: impl Into<SharedString>, when: i64, times: Option<(usize, i64)>, buttons: Vec<AnyElement>, cx: &App) -> Div {
     let theme = cx.theme();
     h_flex()
         .gap_2()
         .flex_wrap()
-        .child(Icon::new(IconName::TriangleAlert).small().text_color(theme.danger))
-        .child(div().font_semibold().text_color(theme.danger).child(title.into()))
+        .items_center()
+        .child(
+            h_flex()
+                .flex_none()
+                .gap_1p5()
+                .px_2()
+                .py_0p5()
+                .rounded(crate::theme::radius_sm())
+                .bg(theme.danger.opacity(widgets::alpha::TINT))
+                .text_color(crate::theme::chip_ink(theme.danger))
+                .text_sm()
+                .font_semibold()
+                .child(Icon::new(IconName::TriangleAlert).xsmall())
+                .child(title.into()),
+        )
         .when(when > 0, |d| {
             d.child(
                 widgets::caption(log_files::when(when), cx)
@@ -1121,6 +1230,90 @@ pub fn card_head(title: impl Into<SharedString>, when: i64, times: Option<(usize
         })
         .child(div().flex_1())
         .children(buttons)
+}
+
+/// How sure Hopper is of a list row's cause, in the card's words.
+fn certainty_chip(c: hopper::crashdetect::Certainty, cx: &App) -> AnyElement {
+    use hopper::crashdetect::Certainty;
+    let theme = cx.theme();
+    let color = match c {
+        Certainty::Certain => theme.success,
+        Certainty::Likely => theme.warning,
+        Certainty::Possible => theme.muted_foreground,
+    };
+    widgets::chip(color).child(c.word()).into_any_element()
+}
+
+/// "Details" under a card: a full-width row with a chevron, so the
+/// engine's own reading is easy to find but out of the way.
+pub fn details_row<V: 'static>(open: bool, on: impl Fn(&mut V, &mut Context<V>) + 'static, cx: &mut Context<V>) -> AnyElement {
+    let theme = cx.theme();
+    h_flex()
+        .id("crash-details")
+        .w_full()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .clickable(cx)
+        .hover(|s| widgets::row_hover(s, cx))
+        .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).small().text_color(theme.muted_foreground))
+        .child(div().text_sm().font_medium().child("Details"))
+        .child(widgets::caption("Every mod in the crash and how Hopper read it", cx).text_xs().flex_1().min_w_0())
+        .on_click(cx.listener(move |this, _, _, cx| {
+            on(this, cx);
+            cx.notify();
+        }))
+        .into_any_element()
+}
+
+/// The crash report's own text under the card: a head with "Jump to the
+/// error" and "Copy", then the lines (the caller's `LineSelect` view).
+pub fn report_pane<V: Host>(lines: AnyElement, has_error: bool, on: impl Fn(&mut V, LogAct, &mut Context<V>) + 'static, cx: &mut Context<V>) -> AnyElement {
+    let theme = cx.theme();
+    let on = std::rc::Rc::new(on);
+    let (j, c) = (on.clone(), on);
+    v_flex()
+        .w_full()
+        .flex_1()
+        .min_h(rems(12.))
+        .rounded(theme.radius_lg)
+        .border_1()
+        .border_color(theme.border)
+        .overflow_hidden()
+        .child(
+            h_flex()
+                .gap_2()
+                .px_3()
+                .py_1p5()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.secondary)
+                .child(Icon::new(IconName::FileText).small().text_color(theme.muted_foreground))
+                .child(div().text_sm().font_medium().child("The report"))
+                .child(div().flex_1())
+                .child(
+                    Button::new("report-jump")
+                        .xsmall()
+                        .ghost()
+                        .icon(IconName::ArrowDown)
+                        .label("Jump to the error")
+                        .disabled(!has_error)
+                        .on_click(cx.listener(move |this, _, _, cx| j(this, LogAct::JumpError, cx))),
+                )
+                .child(
+                    Button::new("report-copy")
+                        .xsmall()
+                        .ghost()
+                        .icon(IconName::Copy)
+                        .label("Copy")
+                        .on_click(cx.listener(move |this, _, _, cx| c(this, LogAct::Copy, cx))),
+                ),
+        )
+        .child(v_flex().flex_1().min_h_0().p_1().child(lines))
+        .into_any_element()
 }
 
 /// "Open report" for a crash report file.
