@@ -194,6 +194,9 @@
   // the mod off (same as the desktop card).
   const undoUpdate = $derived(st ? null : suspects.find((s) => s.partner && s.changed)?.changed || null);
   // Certain and Likely, apart from errors that only followed from another mod's failure (knock-on: never turned off).
+  // Plain words for how sure the engine is, same as the desktop app (Sure / Probably / Maybe).
+  const wordOf = (c) => ({ Certain: 'Sure', Likely: 'Probably', Possible: 'Maybe' })[c] || c;
+  const dotsOf = (c) => ({ Certain: 3, Likely: 2, Possible: 1 })[c] || 1;
   const likely = $derived(suspects.filter((s) => s.certainty !== 'Possible' && !s.knock_on));
   // Turned off, or removed: Certain and Likely mods still on and here, apart from client-only ones (they go) and a timing problem inside a mod (start again first, same as hopper-core's `to_turn_off`).
   const toTurnOff = $derived(likely.filter((s) => !s.client_only && !s.timing && modOf(s.file_name) && isOn(s.file_name)));
@@ -336,12 +339,12 @@
 {/snippet}
 
 {#snippet tag(c)}
-  <span class="chip tag {c.toLowerCase()}">{c}</span>
+  <span class="chip tag {c.toLowerCase()}"><span class="dots" aria-hidden="true">{#each [0, 1, 2] as d (d)}<i class:on={d < dotsOf(c)}></i>{/each}</span>{wordOf(c)}</span>
 {/snippet}
 
-<!-- How sure, or "Knock-on" for an error that only followed from another mod's failure. -->
+<!-- How sure, or "Waiting on another mod" for an error that only followed from another mod's failure. -->
 {#snippet sTag(s)}
-  {#if s.knock_on}<span class="chip tag knockon" title="This error only followed from another mod's failure. Ignore it.">Knock-on</span>{:else}{@render tag(s.certainty)}{/if}
+  {#if s.knock_on}<span class="chip tag knockon" title="This error only followed from another mod's failure, so it is probably not the cause.">Waiting on another mod</span>{:else}{@render tag(s.certainty)}{/if}
 {/snippet}
 
 <!-- The other mod a suspect's error is about, and what to do, in order. -->
@@ -518,7 +521,7 @@
           <li class="knock">
             <span class="n">{1 + (changed ? 1 : 0) + 1 + (st.skipped?.length ? 1 : 0)}</span>
             <div>
-              <div class="line"><span>Then the server crashed in</span>{#each knock as s (s.file_name)}{@render mod(s.file_name)}{/each}<span>{knockOn ? `(knock-on, ignore). That's the report's own error, which only followed from step ${changed ? 2 : 1}:` : "(Possible). That's the report's own error, a knock-on effect:"}</span></div>
+              <div class="line"><span>Then the server crashed in</span>{#each knock as s (s.file_name)}{@render mod(s.file_name)}{/each}<span>{knockOn ? `(waiting on another mod, probably not the cause). That's the report's own error, which only followed from step ${changed ? 2 : 1}:` : "(Maybe). That's the report's own error, which only followed from another mod:"}</span></div>
               {#if knockError}<div class="tiny muted">{knockError}</div>{/if}
             </div>
           </li>
@@ -532,7 +535,7 @@
     {:else}
       {#if crash.headline}<div class="headline">{crash.headline}</div>{/if}
       {#if likely.length}
-        <div class="line"><span class="muted">{likely.length === 1 ? 'Likely cause:' : 'Likely causes:'}</span><b>{likely.map((s) => nameOf(s.file_name)).join(', ')}</b></div>
+        <div class="line"><span class="muted">{likely.length === 1 ? 'Most likely cause:' : 'Most likely causes:'}</span><b>{likely.map((s) => nameOf(s.file_name)).join(', ')}</b></div>
       {/if}
       {#if suspects.length}
         <div class="tiny muted">Mods in this crash, most likely first:</div>
@@ -627,8 +630,11 @@
   button.mod:hover b { color: var(--t-acc); }
   .mod img, .ph { width: 18px; height: 18px; border-radius: var(--radius-sm); background: var(--raise); flex: none; display: inline-block; }
   .mod b { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tag { font-size: 11px; padding: 0 6px; }
-  .tag.certain { color: var(--ink-red); background: var(--red-dim); }
+  .tag { font-size: 14px; font-weight: 600; padding: 2px 10px; display: inline-flex; align-items: center; gap: 6px; }
+  .tag .dots { display: inline-flex; gap: 2px; }
+  .tag .dots i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: 0.3; }
+  .tag .dots i.on { opacity: 1; }
+  .tag.certain { color: var(--ink-green); background: var(--green-dim); }
   .tag.likely { color: var(--ink-gold); background: var(--gold-dim); }
   .tag.possible { color: var(--subtle); }
   .tag.knockon { color: var(--muted); }
