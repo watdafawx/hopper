@@ -14,13 +14,13 @@ import { tokenFor, setToken, forgetToken } from './panelTokens.js';
 import { session, ownerLike } from './me.svelte.js';
 import { savedList, stuck } from './panelOff.js';
 import { createWatchdog, SILENT_AFTER } from './socketWatch.js';
+import { ingest } from './consoleFeed.js';
 
 /** Lists and sign-in checks give up after this (a dead panel mustn't hold the page). */
 export const LIST_TIMEOUT = 5000;
 /** "Reconnecting" turns into "Offline" after this long without the panel. */
 export const OFFLINE_AFTER = 15000;
 const PING_EVERY = 10000;
-const MAX_LINES = 2000;
 const SAMPLES = 120;
 
 export const panels = $state({ list: [], loaded: false });
@@ -360,9 +360,9 @@ async function openSocket(p) {
         sample(p, `${s.id}.mem`, msg.host?.mem_total ? s.mem_bytes / msg.host.mem_total : 0);
       }
     } else if (msg.t === 'console') {
-      const prev = msg.reset ? [] : p.consoles[msg.server] || [];
-      const next = prev.concat(msg.lines);
-      p.consoles[msg.server] = next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next;
+      // A Feed (lib/consoleFeed.js), capped; one frame's lines at a time is
+      // up to the 150 ms the panel batches them in.
+      p.consoles[msg.server] = ingest(p.consoles[msg.server], msg.lines, msg.reset);
     }
   };
   ws.onclose = () => {
