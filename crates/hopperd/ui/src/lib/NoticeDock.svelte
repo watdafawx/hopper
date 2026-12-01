@@ -84,7 +84,7 @@
             {#if n.primary}<span class="nacts">{@render n.primary(fit)}</span>{/if}
           </div>
           {#if more(n)}<button class="btn sm ghost icon" title={open[n.id] ? 'Hide details' : 'Details'} aria-expanded={!!open[n.id]} onclick={() => toggle(n.id)}>{#if open[n.id]}<ChevronDown size={13} />{:else}<ChevronUp size={13} />{/if}</button>{/if}
-          {#if n.dismiss}<button class="btn sm ghost icon" title="Hide this notice" aria-label="Hide this notice" onclick={n.dismiss}><X size={13} /></button>{/if}
+          {#if n.dismiss}<button class="btn sm ghost icon" title="Dismiss" aria-label="Dismiss" onclick={n.dismiss}><X size={13} /></button>{/if}
         </div>
         {#if open[n.id] && more(n)}
           <div class="nsdetails">
@@ -107,6 +107,8 @@
   .nstrip.stop { --tone: var(--red); }
   .nshead { display: flex; align-items: flex-start; gap: 4px; }
   .nshead > .btn { flex: none; margin-top: 2px; }
+  /* Icon buttons (details, dismiss) are at least 28px square so they are easy to hit. */
+  .nshead > .btn.icon { min-width: 28px; min-height: 28px; display: inline-flex; align-items: center; justify-content: center; margin-top: 0; }
   .nsmain { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
   .nsline { flex: 1; min-width: 12rem; height: 28px; display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; font-size: 13px; }
   .nsline > * { overflow: hidden; text-overflow: ellipsis; min-width: 0; }

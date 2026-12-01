@@ -11,6 +11,7 @@
   import { api, post } from './lib/api.js';
   import { say } from './lib/toast.svelte.js';
   import { crashes, crashEpoch } from './lib/crashseen.svelte.js';
+  import { crashCloseKey } from './lib/crashkey.js';
 
   let { server, seeWhy, hidden = false } = $props();
   // The live feed hands over a new `server` object every second; effects key on the id.
@@ -85,7 +86,7 @@
 </script>
 
 {#if crash && settled && !hidden}
-  <Notice id="srv-crash" tier="stop" run="crashed" title="The server crashed" subject={what} since={crash.when} details={st ? crashDetails : null}>
+  <Notice id="srv-crash" tier="stop" run="crashed" title="The server crashed" subject={what} since={crash.when} closable closeKey={crashCloseKey(server.id, crash)} details={st ? crashDetails : null}>
     {#snippet primary(fit)}
       {#if changed && !back}
         <button class={mainClass(fit)} disabled={busy || alive} title={alive ? 'Stop the server first' : `${fit.narrow ? rollLabel + '. ' : ''}Swaps in the older copy. The newer one goes to Mods › History.`} onclick={putBack}><Undo2 size={13} />{fit.narrow ? `Roll back ${modName || 'the mod'}` : rollLabel}</button>

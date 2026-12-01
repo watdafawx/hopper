@@ -260,5 +260,6 @@ body.picking, body.picking * { user-select: none !important; cursor: grabbing !i
 .ndot.choice { background: var(--gold); }
 .nrow { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: var(--radius); }
 .nrow:hover { background: var(--hover); }
+.nrow > .btn.icon { min-width: 28px; min-height: 28px; display: inline-flex; align-items: center; justify-content: center; }
 .nrow .nrt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .nrow .nrt > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

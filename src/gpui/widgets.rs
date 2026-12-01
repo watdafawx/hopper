@@ -1854,7 +1854,7 @@ where
                         .xsmall()
                         .ghost()
                         .icon(IconName::Close)
-                        .tooltip("Hide this notice")
+                        .tooltip("Dismiss")
                         .on_click(move |_, _, cx| {
                             store.update(cx, |s, cx| s.hide_notice(&key, cx));
                             cx.notify(view);
