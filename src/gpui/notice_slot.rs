@@ -462,7 +462,7 @@ fn strip(n: Notice, fit: Fit, state: &Entity<DockState>, open: &HashSet<SharedSt
     let toggle_btn = has_more.then(|| {
         let (state, id2) = (state.clone(), id.clone());
         Button::new(SharedString::from(format!("notice-details:{id}")))
-            .xsmall()
+            .with_size(px(28.))
             .ghost()
             // The details open upward-looking from the dock: the chevron says
             // which way the strip grows.
@@ -479,7 +479,7 @@ fn strip(n: Notice, fit: Fit, state: &Entity<DockState>, open: &HashSet<SharedSt
     });
     let close = n.dismiss.filter(|_| n.tier != Tier::Stop || n.closable).map(|f| {
         Button::new(SharedString::from(format!("notice-hide:{id}")))
-            .xsmall()
+            .with_size(px(28.))
             .ghost()
             .icon(IconName::X)
             .tooltip("Dismiss")
@@ -678,7 +678,7 @@ fn list_row(n: Notice, state: &Entity<SlotState>, open: &HashSet<SharedString>, 
     let toggle_btn = has_details.then(|| {
         let (state, id2) = (state.clone(), id.clone());
         Button::new(SharedString::from(format!("notice-details:{id}")))
-            .xsmall()
+            .with_size(px(28.))
             .ghost()
             .icon(if is_open { IconName::ChevronUp } else { IconName::ChevronDown })
             .tooltip(if is_open { "Hide details" } else { "Details" })
@@ -686,7 +686,7 @@ fn list_row(n: Notice, state: &Entity<SlotState>, open: &HashSet<SharedString>, 
     });
     let close = n.dismiss.filter(|_| n.tier != Tier::Stop || n.closable).map(|f| {
         Button::new(SharedString::from(format!("notice-hide:{id}")))
-            .xsmall()
+            .with_size(px(28.))
             .ghost()
             .icon(IconName::X)
             .tooltip("Dismiss")
