@@ -223,6 +223,10 @@ pub enum LibraryEvent {
     },
     /// Find a modpack to install.
     BrowsePacks,
+    /// One of the two ways to start, from the empty Library.
+    First(crate::first_choices::FirstChoice),
+    /// Open the setup, to bring in another launcher's games.
+    BringIn,
     /// Search Browse for mods by name or id.
     Find { root: PathBuf, text: String },
     /// Show a project's page in Browse, installing into `root`.
@@ -1727,33 +1731,12 @@ impl LibraryView {
         }
         if empty {
             list = list.child(if self.query.is_empty() {
+                // The choices are in the pane beside it.
                 widgets::empty_state(
                     IconName::Package,
                     "No instances yet",
-                    Some("Install a modpack, or make an instance of your own.".into()),
+                    Some("Your games will show up here.".into()),
                     cx,
-                )
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            Button::new("empty-browse")
-                                .small()
-                                .primary()
-                                .icon(IconName::Package)
-                                .label("Find a modpack")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(LibraryEvent::BrowsePacks))),
-                        )
-                        .child(
-                            Button::new("empty-new")
-                                .small()
-                                .outline()
-                                .icon(IconName::Plus)
-                                .label("New instance")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    crate::dialogs::open_create(this.store.clone(), window, cx)
-                                })),
-                        ),
                 )
             } else {
                 widgets::empty_state(IconName::Search, "No instance matches", None, cx)
@@ -3008,12 +2991,16 @@ impl LibraryView {
             .and_then(|r| self.store.read(cx).instance(r))
             .cloned()
         else {
-            return v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .child(widgets::caption("Pick an instance.", cx))
-                .into_any_element();
+            // Nothing picked (and often nothing to pick): the two ways to
+            // start, the same as at the end of the first-run setup.
+            let me = cx.entity();
+            let pick: crate::first_choices::Pick = {
+                let me = me.clone();
+                Rc::new(move |c, _, cx| me.update(cx, |_, cx| cx.emit(LibraryEvent::First(c))))
+            };
+            let bring_in: Rc<dyn Fn(&mut Window, &mut App)> =
+                Rc::new(move |_, cx| me.update(cx, |_, cx| cx.emit(LibraryEvent::BringIn)));
+            return crate::first_choices::cards(pick, bring_in, cx).into_any_element();
         };
         // A hopper.json Hopper can't read: never written over, so ask.
         if let Some(why) = inst.unreadable.clone() {
