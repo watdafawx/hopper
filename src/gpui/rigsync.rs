@@ -1050,7 +1050,7 @@ impl SyncPanel {
                 if *blocked {
                     "It is running. Stop it first, or allow syncing while it runs in Settings.".into()
                 } else {
-                    "Sync makes the server's mods match this game.".into()
+                    "Sync makes the server's mods match this instance.".into()
                 },
             ),
             ServerState::Comparing => (format!("Comparing with {other}"), "Looking at both mod lists.".into()),
@@ -2533,7 +2533,7 @@ impl SyncPanel {
                 } else if held {
                     SharedString::from("Stop the server first, or tick Allow while online.")
                 } else {
-                    SharedString::from(format!("Makes the server's mods match this game (leaving client-only ones out), and installs the pack's NeoForge on it if needed. Asks first; replaced files go to {}.", self.kept_in()))
+                    SharedString::from(format!("Makes the server's mods match this instance (leaving client-only ones out), and installs the pack's NeoForge on it if needed. Asks first; replaced files go to {}.", self.kept_in()))
                 })
                 .disabled(held || self.running)
                 .on_click(cx.listener(|this, _, w, cx| this.confirm_update(w, cx)))
@@ -3612,7 +3612,7 @@ impl Render for SyncPanel {
                     widgets::empty_state(
                         IconName::Link,
                         format!("{name} has no paired pack"),
-                        Some("Pick the game this server runs, to compare and sync their mods.".into()),
+                        Some("Pick the instance this server runs, to compare and sync their mods.".into()),
                         cx,
                     )
                     .child(div().w_64().child(pick)),

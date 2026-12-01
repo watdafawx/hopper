@@ -56,7 +56,7 @@ pub fn install_project(
     }
     let mut inst = place
         .target
-        .ok_or_else(|| anyhow::anyhow!("pick a game to install into"))?;
+        .ok_or_else(|| anyhow::anyhow!("pick an instance to install into"))?;
     let class = m.class_id.unwrap_or(browsing);
     // Resource packs headed for a loader folder (Paxi…) skip tracking.
     let global_rp = class == cf::CLASS_RESOURCE_PACKS

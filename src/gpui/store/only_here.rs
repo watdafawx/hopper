@@ -139,7 +139,7 @@ impl Store {
     /// "Just for me" on that toast: the mods go back to friends the way
     /// they were, and stay as they are now here. A mark made since stays.
     pub fn keep_only_here_as(&mut self, root: &Path, kept: BTreeMap<String, Kept>) -> Result<(), String> {
-        let inst = self.inst_mut(root).ok_or("That game is gone.")?;
+        let inst = self.inst_mut(root).ok_or("That instance is gone.")?;
         for (k, v) in kept {
             inst.only_here.entry(k).or_insert(v);
         }
@@ -150,7 +150,7 @@ impl Store {
     /// the change the player is making). Saved at once, so the change that
     /// follows publishes them the way friends have them.
     pub fn keep_only_here(&mut self, root: &Path, files: &[String]) -> Result<(), String> {
-        let inst = self.inst_mut(root).ok_or("That game is gone.")?;
+        let inst = self.inst_mut(root).ok_or("That instance is gone.")?;
         let keys: Vec<String> = inst.addons.iter().filter(|a| files.contains(&a.file_name)).map(addon_key).collect();
         hopper::onlyhere::mark_here(inst, &keys);
         inst.save().map_err(|e| format!("{e:#}"))

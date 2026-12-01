@@ -126,7 +126,7 @@ Incremental and off-site backups: see 0.11.0 below.
 
 ## v1 extras (M6)
 
-- **Mods tab:** the server is managed like a game (`hopper.json` in
+- **Mods tab:** the server is managed like an instance (`hopper.json` in
   its folder): identify jars on CurseForge and Modrinth, add mods from
   either (with dependencies), turn them on and off, remove, and update the
   ones added on top of the pack. Pack mods update from the pack's server

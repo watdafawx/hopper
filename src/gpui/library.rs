@@ -691,7 +691,7 @@ impl LibraryView {
     }
 
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search games"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search instances"));
         let addons = cx.new(|cx| AddonsView::new(store.clone(), window, cx));
         let server = cx.new(|cx| {
             let mut p = SyncPanel::new(store.clone(), window, cx);
@@ -1514,7 +1514,7 @@ impl LibraryView {
                     .ghost()
                     .small()
                     .icon(IconName::PanelLeftOpen)
-                    .tooltip("Show game list")
+                    .tooltip("Show instance list")
                     .on_click(cx.listener(|this, _, _, cx| this.set_collapsed(false, cx))),
             )
             .child(
@@ -1522,7 +1522,7 @@ impl LibraryView {
                     .ghost()
                     .small()
                     .icon(IconName::Plus)
-                    .tooltip("New game")
+                    .tooltip("New instance")
                     .on_click(cx.listener(|this, _, window, cx| {
                         crate::dialogs::open_create(this.store.clone(), window, cx)
                     })),
@@ -1564,7 +1564,7 @@ impl LibraryView {
                     .child(
                         h_flex()
                             .justify_between()
-                            .child(div().text_lg().font_semibold().child("Games"))
+                            .child(div().text_lg().font_semibold().child("Instances"))
                             .child(
                                 h_flex()
                                     .gap_1()
@@ -1573,7 +1573,7 @@ impl LibraryView {
                                             .icon(IconName::Plus)
                                             .small()
                                             .ghost()
-                                            .tooltip("New game")
+                                            .tooltip("New instance")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 crate::dialogs::open_create(
                                                     this.store.clone(),
@@ -1617,7 +1617,7 @@ impl LibraryView {
                                             .icon(IconName::PanelLeftClose)
                                             .small()
                                             .ghost()
-                                            .tooltip("Hide game list")
+                                            .tooltip("Hide instance list")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.set_collapsed(true, cx)
                                             })),
@@ -1741,12 +1741,12 @@ impl LibraryView {
                 // The choices are in the pane beside it.
                 widgets::empty_state(
                     IconName::Package,
-                    "No games yet",
+                    "No instances yet",
                     Some("Your games will show up here.".into()),
                     cx,
                 )
             } else {
-                widgets::empty_state(IconName::Search, "No game matches", None, cx)
+                widgets::empty_state(IconName::Search, "No instance matches", None, cx)
             });
         }
         list.overflow_y_scrollbar()
@@ -2319,7 +2319,7 @@ impl LibraryView {
                 let tip = match (&reason, word) {
                     (Some(r), "unreachable") => r.clone(),
                     (Some(r), _) => format!("{name}: {word}, {r}. Opens the Server tab."),
-                    (None, "") => format!("{name}: its mods compared with this game's (the Server tab)"),
+                    (None, "") => format!("{name}: its mods compared with this instance's (the Server tab)"),
                     (None, w) => format!("{name} is {w}{players}. Opens the Server tab."),
                 };
                 let lead = Button::new("sync-to")
@@ -2393,7 +2393,7 @@ impl LibraryView {
                 })
                 .loading(busy || starting)
                 .disabled(busy || starting)
-                .when(busy, |b| b.tooltip("A task is changing this game"))
+                .when(busy, |b| b.tooltip("A task is changing this instance"))
                 .on_click(cx.listener(move |this, _, window, cx| this.play(&r_play, window, cx)))
         };
 
@@ -2429,7 +2429,7 @@ impl LibraryView {
                     .small()
                     .selected(self.tab == InstTab::Settings)
                     .icon(IconName::SlidersHorizontal)
-                    .tooltip("Game settings")
+                    .tooltip("Instance settings")
                     .on_click(cx.listener(|this, _, _, cx| this.set_tab(InstTab::Settings, cx))),
             )
             .child(history)
@@ -2870,7 +2870,7 @@ impl LibraryView {
                 };
                 widgets::pack_page(page, icon, &self.pack_desc, false, cx)
             }
-            None => widgets::caption("This game wasn't installed from a modpack.", cx).into_any_element(),
+            None => widgets::caption("This instance wasn't installed from a modpack.", cx).into_any_element(),
         };
         div()
             .id("overview")
@@ -3103,10 +3103,10 @@ impl LibraryView {
                     div()
                         .text_sm()
                         .text_color(theme.danger)
-                        .child(format!("Hopper can't read this game's hopper.json: {why}")),
+                        .child(format!("Hopper can't read this instance's hopper.json: {why}")),
                 )
                 .child(widgets::caption(
-                    "Its files are untouched. Start over keeps the damaged file aside (hopper.json.bad-…) and reads the game again from CurseForge's records and its folders.",
+                    "Its files are untouched. Start over keeps the damaged file aside (hopper.json.bad-…) and reads the instance again from CurseForge's records and its folders.",
                     cx,
                 ))
                 .child(

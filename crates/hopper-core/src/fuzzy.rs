@@ -419,13 +419,13 @@ mod tests {
 
     #[test]
     fn exact_beats_prefix() {
-        assert!(s("create", "Create") > s("create", "Create game"));
+        assert!(s("create", "Create") > s("create", "Create instance"));
     }
 
     #[test]
     fn word_starts_beat_scattered_letters() {
-        // "ci" as Copy Invite vs. c…i inside one word.
-        assert!(s("ci", "Copy invite") > s("ci", "Music"));
+        // "ci" as Create Instance vs. c…i inside one word.
+        assert!(s("ci", "Create instance") > s("ci", "Music"));
         assert!(s("jei", "Just Enough Items") > s("jei", "Majestic"));
     }
 

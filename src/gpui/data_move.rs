@@ -152,7 +152,7 @@ fn open(store: Entity<Store>, size: u64, dest: PathBuf, legacy: bool, window: &m
                     )
                     .child(
                         widgets::caption(
-                            "Games and servers stay in their folders (see Settings). Hopper restarts when the move is done, then deletes the old copy.",
+                            "Instances and servers stay in their folders (see Settings). Hopper restarts when the move is done, then deletes the old copy.",
                             cx,
                         )
                         .text_xs(),

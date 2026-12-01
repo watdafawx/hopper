@@ -1654,7 +1654,7 @@ impl ScreenshotsView {
     /// Moves screenshots the player deleted to Recently deleted, as one
     /// entry from this instance.
     fn to_recently_deleted(&self, paths: &[PathBuf]) -> anyhow::Result<()> {
-        let root = self.root.as_ref().ok_or_else(|| anyhow::anyhow!("No game is open."))?;
+        let root = self.root.as_ref().ok_or_else(|| anyhow::anyhow!("No instance is open."))?;
         hopper::recently_deleted::delete_files(root, paths, hopper::recently_deleted::Kind::Screenshot).map(|_| ())
     }
 

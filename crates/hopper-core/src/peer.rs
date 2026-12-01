@@ -864,7 +864,7 @@ impl Hub {
                 .jobs
                 .start_quiet(format!("Reading {} as a recipe", si.name));
             let r = crate::instances::load(&si.root)
-                .ok_or_else(|| anyhow::anyhow!("{} isn't a game any more", si.root.display()))
+                .ok_or_else(|| anyhow::anyhow!("{} isn't an instance any more", si.root.display()))
                 .and_then(|inst| crate::recipe::of(&inst, &si.key, &job));
             let done = r
                 .as_ref()

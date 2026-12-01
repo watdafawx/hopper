@@ -387,7 +387,7 @@ fn uninstall() {
             MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("Uninstall Hopper"), style)
         };
         let sure = ask(
-            "Remove Hopper from this PC?\n\nYour games, servers, settings and saved keys stay.",
+            "Remove Hopper from this PC?\n\nYour instances, servers, settings and saved keys stay.",
             MB_YESNO | MB_ICONQUESTION,
         );
         if sure != IDYES {

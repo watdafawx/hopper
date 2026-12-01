@@ -465,7 +465,7 @@ impl SetupWizard {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Use this launcher's games".into()),
+            prompt: Some("Use this launcher's instances".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(p))) = rx.await else { return };
@@ -491,7 +491,7 @@ impl SetupWizard {
                     }
                     None => {
                         this.add_note = Some(format!(
-                            "No Modrinth App, Prism, MultiMC, ATLauncher, GDLauncher or FTB App games in {}.",
+                            "No Modrinth App, Prism, MultiMC, ATLauncher, GDLauncher or FTB App instances in {}.",
                             p.display()
                         ));
                     }
@@ -613,7 +613,7 @@ impl SetupWizard {
         let on = if row.kind.is_none() { self.main_on(row, cx) } else { row.on };
         let path = row.path.display().to_string();
         let line = if row.count == 0 {
-            "Folder found, no games in it".to_string()
+            "Folder found, no instances in it".to_string()
         } else {
             format!("{} · {path}", hopper::launchers::count_label(row.kind, row.count))
         };
@@ -665,7 +665,7 @@ impl SetupWizard {
         if self.found.is_none() {
             return card()
                 .p_3()
-                .child(note("Looking for games on this PC…", cx))
+                .child(note("Looking for instances on this PC…", cx))
                 .into_any_element();
         }
         if self.more {
@@ -766,7 +766,7 @@ impl SetupWizard {
                     .outline()
                     .label("Change…")
                     .on_click(cx.listener(move |_, _, window, cx| {
-                        Self::browse(input.clone(), "New games go here", window, cx)
+                        Self::browse(input.clone(), "New instances go here", window, cx)
                     })),
             )
             .into_any_element()
@@ -776,7 +776,7 @@ impl SetupWizard {
         let theme = cx.theme().clone();
         let open = self.more;
         let what = if self.list_long() {
-            "Games folder, look, servers, CurseForge key, install"
+            "Instances folder, look, servers, CurseForge key, install"
         } else {
             "Look, servers, CurseForge key, install"
         };
@@ -866,7 +866,7 @@ impl SetupWizard {
         let hosted = self.store.read(cx).hosted_root();
         let srv_note = match self.servers {
             Servers::None => "Just play. Add servers any time from the Servers page.".to_string(),
-            Servers::ThisPc => format!("Make one from any game: ⋯ → Host a server from this pack. They go in {hosted}."),
+            Servers::ThisPc => format!("Make one from any instance: ⋯ → Host a server from this pack. They go in {hosted}."),
             Servers::OtherPc => "The shared folder that holds their server folders, and that PC's name for status pings.".to_string(),
         };
         // The CurseForge key.
@@ -1036,7 +1036,7 @@ impl SetupWizard {
         // A row under the one above it, in the field column (no label).
         let more_row = |el: AnyElement| Field::new().label("").child(el);
         settings_form(rem)
-            .when(folder_here, |f| f.child(Field::new().label("New games go in").child(self.folder_field(cx))))
+            .when(folder_here, |f| f.child(Field::new().label("New instances go in").child(self.folder_field(cx))))
             .child(Field::new().label("Look").child(look))
             .child(Field::new().label("Servers").child(servers).description(srv_note))
             .when(self.servers == Servers::OtherPc, |f| {
@@ -1080,7 +1080,7 @@ fn launcher_name(kind: Option<Kind>, path: &Path) -> &'static str {
     match kind {
         Some(k) => k.name(),
         None if path.to_string_lossy().to_lowercase().contains("curseforge") => "CurseForge",
-        None => "Games folder",
+        None => "Instances folder",
     }
 }
 
@@ -1146,20 +1146,20 @@ impl Render for SetupWizard {
                 .child(
                     h_flex()
                         .items_center()
-                        .child(section("Your games · shown in the Library, left where they are", cx).flex_1())
+                        .child(section("Your instances · shown in the Library, left where they are", cx).flex_1())
                         .child(
                             Button::new("setup-add-folder")
                                 .ghost()
                                 .xsmall()
                                 .label("Add a folder…")
-                                .tooltip("A launcher Hopper didn't find: a portable MultiMC or a moved games folder")
+                                .tooltip("A launcher Hopper didn't find: a portable MultiMC or a moved instances folder")
                                 .on_click(cx.listener(|this, _, window, cx| this.add_folder(window, cx))),
                         ),
                 )
                 .child(self.found_list(cx));
         } else {
             body = body
-                .child(section("Your games go in", cx))
+                .child(section("Your instances go in", cx))
                 .child(self.folder_field(cx))
                 .child(
                     h_flex()
@@ -1185,7 +1185,7 @@ impl Render for SetupWizard {
         if found && !long && !self.more {
             body = body
                 .child(div().h_2())
-                .child(section("New games go in", cx))
+                .child(section("New instances go in", cx))
                 .child(self.folder_field(cx));
         }
         body = body.child(div().h_3()).child(self.more_button(cx));

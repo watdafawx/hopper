@@ -125,19 +125,19 @@ fn tools() -> Value {
 }
 
 fn instance_arg() -> Value {
-    json!({ "type": "string", "description": "The game's name, or part of it (see list_instances)" })
+    json!({ "type": "string", "description": "The instance's name, or part of it (see list_instances)" })
 }
 
 fn data_tools() -> Value {
     json!([
         {
             "name": "list_instances",
-            "description": "Every Minecraft game in Hopper: name, Minecraft version, loader, modpack and version, folder, mod count, updates waiting.",
+            "description": "Every Minecraft instance in Hopper: name, Minecraft version, loader, modpack and version, folder, mod count, updates waiting.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "list_mods",
-            "description": "A game's mods (or resource packs or shaders) as Hopper tracks them: name, file, version, on or off, side, project id and site (curseforge, modrinth, source or none), author, whether the modpack or the player added it, the update waiting and to which file, and for a mod that follows a source (GitHub, Maven, Jenkins, a link) where from, its pinned release and sha256 and whether that source is trusted on this PC. For data packs and pack folders (Paxi, Global Packs, worlds) use list_packs.",
+            "description": "An instance's mods (or resource packs or shaders) as Hopper tracks them: name, file, version, on or off, side, project id and site (curseforge, modrinth, source or none), author, whether the modpack or the player added it, the update waiting and to which file, and for a mod that follows a source (GitHub, Maven, Jenkins, a link) where from, its pinned release and sha256 and whether that source is trusted on this PC. For data packs and pack folders (Paxi, Global Packs, worlds) use list_packs.",
             "inputSchema": { "type": "object", "required": ["instance"], "properties": {
                 "instance": instance_arg(),
                 "kind": { "type": "string", "enum": ["mods", "resourcepacks", "shaders"], "description": "Default mods" },
@@ -150,7 +150,7 @@ fn data_tools() -> Value {
         },
         {
             "name": "read_log",
-            "description": "The end of a game's log: latest.log (default), debug.log, or the newest crash report.",
+            "description": "The end of an instance's game log: latest.log (default), debug.log, or the newest crash report.",
             "inputSchema": { "type": "object", "required": ["instance"], "properties": {
                 "instance": instance_arg(),
                 "file": { "type": "string", "enum": ["latest", "debug", "crash"] },
@@ -160,12 +160,12 @@ fn data_tools() -> Value {
         },
         {
             "name": "list_crash_reports",
-            "description": "A game's crash reports, newest first, with their dates; read one with read_log file=crash or by name with read_log.",
+            "description": "An instance's crash reports, newest first, with their dates; read one with read_log file=crash or by name with read_log.",
             "inputSchema": { "type": "object", "required": ["instance"], "properties": { "instance": instance_arg() } }
         },
         {
             "name": "missing_dependencies",
-            "description": "Required mods a game lacks or has in a version its mods don't accept, read from each jar's metadata (what the loader checks at startup).",
+            "description": "Required mods an instance lacks or has in a version its mods don't accept, read from each jar's metadata (what the loader checks at startup).",
             "inputSchema": { "type": "object", "required": ["instance"], "properties": { "instance": instance_arg() } }
         },
         {
@@ -175,7 +175,7 @@ fn data_tools() -> Value {
                 "query": { "type": "string" },
                 "site": { "type": "string", "enum": ["curseforge", "modrinth"], "description": "Default curseforge" },
                 "kind": { "type": "string", "enum": ["mods", "modpacks", "resourcepacks", "shaders", "datapacks"] },
-                "minecraft": { "type": "string", "description": "e.g. 1.21.1; defaults to the game's when instance is given" },
+                "minecraft": { "type": "string", "description": "e.g. 1.21.1; defaults to the instance's when instance is given" },
                 "loader": { "type": "string", "enum": ["neoforge", "forge", "fabric", "quilt"] },
                 "instance": instance_arg()
             } }
@@ -190,7 +190,7 @@ fn data_tools() -> Value {
         },
         {
             "name": "list_packs",
-            "description": "A game's resource packs, shaders or data packs in every place they load from (this game, Paxi, Paxi optional, Global Packs, Open Loader, each world's datapacks), each with its file, Enabled (not switched off) and Active (in the game's resource pack list, or the shader Iris/Oculus uses), and the project and update Hopper knows for it.",
+            "description": "An instance's resource packs, shaders or data packs in every place they load from (this instance, Paxi, Paxi optional, Global Packs, Open Loader, each world's datapacks), each with its file, Enabled (not switched off) and Active (in the game's resource pack list, or the shader Iris/Oculus uses), and the project and update Hopper knows for it.",
             "inputSchema": { "type": "object", "required": ["instance", "kind"], "properties": {
                 "instance": instance_arg(),
                 "kind": { "type": "string", "enum": ["resourcepacks", "shaders", "datapacks"] }
@@ -203,12 +203,12 @@ fn data_tools() -> Value {
         },
         {
             "name": "unknown_mods",
-            "description": "A game's jars that CurseForge and Modrinth don't know and that follow no source, each with the GitHub repo its own metadata links to (if any): candidates for follow_source.",
+            "description": "An instance's jars that CurseForge and Modrinth don't know and that follow no source, each with the GitHub repo its own metadata links to (if any): candidates for follow_source.",
             "inputSchema": { "type": "object", "required": ["instance"], "properties": { "instance": instance_arg() } }
         },
         {
             "name": "look_up_source",
-            "description": "Looks a GitHub, Maven, Jenkins or download link up for a game without changing anything. With file (an installed jar): how that jar matches the source (exact: byte for byte a release's asset; baseline: the release at or before the jar's version; unknown) and the newer release that would show as its update. Without file: the files the newest release offers and which one Hopper would pick. Says whether the source is trusted on this PC.",
+            "description": "Looks a GitHub, Maven, Jenkins or download link up for an instance without changing anything. With file (an installed jar): how that jar matches the source (exact: byte for byte a release's asset; baseline: the release at or before the jar's version; unknown) and the newer release that would show as its update. Without file: the files the newest release offers and which one Hopper would pick. Says whether the source is trusted on this PC.",
             "inputSchema": { "type": "object", "required": ["instance", "link"], "properties": {
                 "instance": instance_arg(),
                 "link": { "type": "string", "description": "A whole https:// link: a GitHub repo, release or asset, a Maven folder, a Jenkins job, or a .jar download" },
@@ -218,7 +218,7 @@ fn data_tools() -> Value {
         },
         {
             "name": "crash_analysis",
-            "description": "Hopper's reading of the last crash or join failure, as its crash and join cards show it, not the raw report. For a game: the crash (headline, kind, suspects with jar, mod id, certainty and why, what they need, the mod that stopped loading, config switches, advice) and the last join problem (server or world, what happened, what to do, the mods named). For a server: its last start's crash. read_log has the raw report.",
+            "description": "Hopper's reading of the last crash or join failure, as its crash and join cards show it, not the raw report. For an instance: the crash (headline, kind, suspects with jar, mod id, certainty and why, what they need, the mod that stopped loading, config switches, advice) and the last join problem (server or world, what happened, what to do, the mods named). For a server: its last start's crash. read_log has the raw report.",
             "inputSchema": { "type": "object", "properties": {
                 "instance": instance_arg(),
                 "server": { "type": "string", "description": "A server's name or part of it (see list_servers), instead of instance" },
@@ -227,7 +227,7 @@ fn data_tools() -> Value {
         },
         {
             "name": "list_servers",
-            "description": "The Minecraft servers Hopper knows (rig folders, Hopper Server, hosted on this PC): name, folder, panel, loader, port, Java memory, the game (pack) it's paired with, and the last ping (online, players, version).",
+            "description": "The Minecraft servers Hopper knows (rig folders, Hopper Server, hosted on this PC): name, folder, panel, loader, port, Java memory, the instance (pack) it's paired with, and the last ping (online, players, version).",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -267,7 +267,7 @@ fn change_tools() -> Value {
     json!([
         {
             "name": "install_project",
-            "description": "Install a project (by id from search_projects) into a game, with its required dependencies, as Browse's Install does. Runs as a task in Hopper.",
+            "description": "Install a project (by id from search_projects) into an instance, with its required dependencies, as Browse's Install does. Runs as a task in Hopper.",
             "inputSchema": { "type": "object", "required": ["instance", "id"], "properties": {
                 "instance": instance_arg(),
                 "id": { "type": "integer" }
@@ -284,7 +284,7 @@ fn change_tools() -> Value {
         },
         {
             "name": "update_mods",
-            "description": "Update a game's mods that have updates waiting: the given project ids, or all of them. Runs as a task in Hopper.",
+            "description": "Update an instance's mods that have updates waiting: the given project ids, or all of them. Runs as a task in Hopper.",
             "inputSchema": { "type": "object", "required": ["instance"], "properties": {
                 "instance": instance_arg(),
                 "ids": { "type": "array", "items": { "type": "integer" }, "description": "Leave out for every update" }
@@ -292,14 +292,14 @@ fn change_tools() -> Value {
         },
         {
             "name": "add_from_source",
-            "description": "Adds a mod from a GitHub release, Maven repository, Jenkins job or download link to a game, as Add from GitHub or a link does; its updates then come from there. Needs Settings > Mod sources on, and the source already trusted on this PC: a new source needs the player to confirm it once in Hopper. Runs as a task.",
+            "description": "Adds a mod from a GitHub release, Maven repository, Jenkins job or download link to an instance, as Add from GitHub or a link does; its updates then come from there. Needs Settings > Mod sources on, and the source already trusted on this PC: a new source needs the player to confirm it once in Hopper. Runs as a task.",
             "inputSchema": { "type": "object", "required": ["instance", "link"], "properties": {
                 "instance": instance_arg(),
                 "link": { "type": "string" },
                 "asset": { "type": "string", "description": "The file to take when the release has several (from look_up_source); default Hopper's pick. For a branch folder that holds several packs, the folder's name" },
                 "prerelease": { "type": "boolean" },
                 "kind": { "type": "string", "enum": ["resourcepacks", "shaders"], "description": "Add a pack instead of a mod: a folder on a GitHub branch (github.com/owner/repo/tree/branch[/folder]), a release's .zip or a link to a .zip" },
-                "location": { "type": "string", "description": "Packs: where it goes, a location key or name from list_packs (default this game)" }
+                "location": { "type": "string", "description": "Packs: where it goes, a location key or name from list_packs (default this instance)" }
             } }
         },
         {
@@ -341,7 +341,7 @@ fn window_tools() -> Value {
         },
         {
             "name": "state",
-            "description": "Hopper's state as JSON: tab, games, selected game, servers and status, sync diff summary, browse results, running tasks.",
+            "description": "Hopper's state as JSON: tab, instances, selected instance, servers and status, sync diff summary, browse results, running tasks.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -349,7 +349,7 @@ fn window_tools() -> Value {
             "description": "Jump to a view. All fields optional.",
             "inputSchema": { "type": "object", "properties": {
                 "tab": { "type": "string", "enum": ["library", "browse", "servers", "sync"] },
-                "instance": { "type": "string", "description": "Part of a game name" },
+                "instance": { "type": "string", "description": "Part of an instance name" },
                 "server": { "type": "string", "description": "Part of a server folder name; on the sync tab this starts the comparison" },
                 "view": { "type": "string", "enum": ["mods", "resourcepacks", "shaders", "datapacks", "worlds", "screenshots", "settings", "logs"] },
                 "search": { "type": "string", "description": "Browse search text" },
@@ -418,7 +418,7 @@ fn command_for(name: &str, args: &Value) -> Result<Command, String> {
     }
     if CHANGE_TOOLS.contains(&name) {
         if !CHANGES.load(Ordering::Relaxed) {
-            return Err("Changing games is off: switch on \"Let assistants change games\" in Hopper's Settings > Advanced.".into());
+            return Err("Changing instances is off: switch on \"Let assistants change instances\" in Hopper's Settings > Advanced.".into());
         }
         if name == "server_action" {
             server_action_of(args)?;
@@ -596,7 +596,7 @@ fn handle(body: &str, tx: &Sender<Request>, wake: &dyn Fn()) -> (u16, String) {
             "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or(PROTOCOL),
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "hopper", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": "Hopper is a Minecraft launcher and mod manager. Start with list_instances, then list_mods, list_packs, read_log, crash_analysis or missing_dependencies for a game; search_projects and project_info look things up on CurseForge and Modrinth; look_up_source and unknown_mods cover mods from GitHub and other links; list_servers, server_status and server_sync cover servers. Tools that change things or drive the window appear only when the user allows them in Hopper's Settings."
+            "instructions": "Hopper is a Minecraft launcher and mod manager. Start with list_instances, then list_mods, list_packs, read_log, crash_analysis or missing_dependencies for an instance; search_projects and project_info look things up on CurseForge and Modrinth; look_up_source and unknown_mods cover mods from GitHub and other links; list_servers, server_status and server_sync cover servers. Tools that change things or drive the window appear only when the user allows them in Hopper's Settings."
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tools() })),

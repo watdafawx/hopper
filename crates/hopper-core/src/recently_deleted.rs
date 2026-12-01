@@ -52,7 +52,7 @@ pub enum Kind {
 impl Kind {
     pub fn label(self) -> &'static str {
         match self {
-            Kind::Instance => "Game",
+            Kind::Instance => "Instance",
             Kind::World => "World",
             Kind::Backup => "Backup",
             Kind::Server => "Server",
@@ -899,7 +899,7 @@ mod tests {
         assert_eq!(c, "World from ATMons · deleted today · goes in 7 days");
         e.meta.owner.clear();
         e.meta.kind = Kind::Instance;
-        assert!(caption(&e, e.meta.at).starts_with("Game · deleted today"));
+        assert!(caption(&e, e.meta.at).starts_with("Instance · deleted today"));
     }
 
     #[test]

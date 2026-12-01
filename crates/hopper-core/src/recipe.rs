@@ -75,7 +75,7 @@ pub fn fit(inst: &Instance, share: &Share) -> Fit {
         && inst.loader != *l
     {
         return Fit::Different(format!(
-            "This recipe runs on {l}, but this game runs {}.",
+            "This recipe runs on {l}, but this instance runs {}.",
             inst.loader
         ));
     }
@@ -86,19 +86,19 @@ pub fn fit(inst: &Instance, share: &Share) -> Fit {
         } => {
             if let Some(p) = &inst.pack {
                 return Fit::Different(format!(
-                    "This recipe makes a plain game, but this one is the pack {}. Install it as a new game with its share code.",
+                    "This recipe makes a plain instance, but this one is the pack {}. Install it as a new instance with its share code.",
                     p.name
                 ));
             }
             if inst.game_version != *game_version {
                 return Fit::Different(format!(
-                    "This recipe is for Minecraft {game_version}, but this game is {}.",
+                    "This recipe is for Minecraft {game_version}, but this instance is {}.",
                     inst.game_version
                 ));
             }
             if !loader.is_empty() && inst.loader != *loader {
                 return Fit::Different(format!(
-                    "This recipe uses {loader}, but this game uses {}.",
+                    "This recipe uses {loader}, but this instance uses {}.",
                     inst.loader
                 ));
             }
@@ -107,13 +107,13 @@ pub fn fit(inst: &Instance, share: &Share) -> Fit {
         Base::Curse { project, file } => {
             let Some(p) = &inst.pack else {
                 return Fit::Different(
-                    "This recipe starts from a modpack, but this game isn't one. Install it as a new game with its share code."
+                    "This recipe starts from a modpack, but this instance isn't one. Install it as a new instance with its share code."
                         .into(),
                 );
             };
             if crate::modrinth::is_mr(p.project_id) || p.project_id != *project {
                 return Fit::Different(format!(
-                    "This recipe starts from {}, but this game is {}.",
+                    "This recipe starts from {}, but this instance is {}.",
                     p.name,
                     pack_name(p)
                 ));
@@ -130,7 +130,7 @@ pub fn fit(inst: &Instance, share: &Share) -> Fit {
         Base::Modrinth { project, version } => {
             let Some(p) = &inst.pack else {
                 return Fit::Different(
-                    "This recipe starts from a modpack, but this game isn't one. Install it as a new game with its share code."
+                    "This recipe starts from a modpack, but this instance isn't one. Install it as a new instance with its share code."
                         .into(),
                 );
             };
@@ -138,7 +138,7 @@ pub fn fit(inst: &Instance, share: &Share) -> Fit {
                 || (p.project_id != 0 && p.project_id == crate::modrinth::num_id(project));
             if !same_project {
                 return Fit::Different(format!(
-                    "This recipe starts from {}, but this game is {}.",
+                    "This recipe starts from {}, but this instance is {}.",
                     p.name,
                     pack_name(p)
                 ));
@@ -189,13 +189,13 @@ pub fn apply_to(
     // this copy is the one being applied and saved.
     let _edit = crate::instances::edit_lock(root);
     let mut inst = crate::instances::load(root)
-        .with_context(|| format!("{} isn't a game any more", root.display()))?;
+        .with_context(|| format!("{} isn't an instance any more", root.display()))?;
     // An instance whose file couldn't be read loads blank, and a blank
     // instance fits nothing: say what's wrong instead of "this instance is
     // Minecraft ''". A file only held open reads fine on the next try.
     if inst.unreadable.is_some() {
         if crate::instances::may_read_later(&inst) {
-            anyhow::bail!("Another program has this game's files open.");
+            anyhow::bail!("Another program has this instance's files open.");
         }
         return Err(NoFit(format!("{}'s settings file is damaged.", inst.name)).into());
     }
@@ -222,7 +222,7 @@ pub fn apply_to(
                 }
             }
             inst = crate::instances::load(root)
-                .with_context(|| format!("{} isn't a game any more", root.display()))?;
+                .with_context(|| format!("{} isn't an instance any more", root.display()))?;
             if let Fit::Different(why) = fit(&inst, &share) {
                 return Err(NoFit(why).into());
             }
@@ -639,12 +639,12 @@ mod tests {
             entries: Vec::new(),
         };
         let err = apply_to(&root, &sharecode::encode(&share), "", &[], &job()).unwrap_err();
-        assert!(format!("{err:#}").contains("this game is ATM"));
+        assert!(format!("{err:#}").contains("this instance is ATM"));
         assert!(root.join("mods/one.jar").exists());
         // Trying it again can't help: no retry is planned.
         let r = Retry::failed(None, "HOP-x", &err, 1, Instant::now());
         assert_eq!(r.next, None);
-        assert!(r.error.contains("this game is ATM"));
+        assert!(r.error.contains("this instance is ATM"));
     }
 
     /// The follower's report: a friend's change failed to apply once (the
@@ -664,7 +664,7 @@ mod tests {
         let code = plain_share(vec![Entry::Off(Target::Curse(101))]);
         let err = apply_to(&root, &code, "", &[], &job()).unwrap_err();
         assert!(err.downcast_ref::<NoFit>().is_none(), "{err:#}");
-        assert_eq!(says(&err), "Another program has this game's files open.");
+        assert_eq!(says(&err), "Another program has this instance's files open.");
         let now = Instant::now();
         let r = Retry::failed(None, &code, &err, 1, now);
         assert_eq!(r.next, Some(now + Duration::from_secs(2)));
@@ -721,7 +721,7 @@ mod tests {
         let unsaved = || -> anyhow::Error {
             crate::mailbox::MailboxError { status: 503, code: "save_failed".into(), message: "could not save that; try again".into() }.into()
         };
-        for e in [anyhow::anyhow!("dns error: no such host"), anyhow::anyhow!("Another program has this game's files open."), unsaved()] {
+        for e in [anyhow::anyhow!("dns error: no such host"), anyhow::anyhow!("Another program has this instance's files open."), unsaved()] {
             let mut r = Retry::failed(None, "HOP-1", &e, 1, t0);
             for n in 2..=GIVE_UP_AFTER + 3 {
                 r = Retry::failed(Some(&r), "HOP-1", &e, n as u64, t0);

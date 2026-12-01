@@ -69,7 +69,7 @@ pub fn answer(store: &Entity<Store>, name: &str, args: Value, reply: Sender<Repl
         }
         _ => {
             let Some(inst) = inst else {
-                let _ = reply.send(Err("a game is needed (see list_instances).".into()));
+                let _ = reply.send(Err("instance is needed (see list_instances).".into()));
                 return;
             };
             let updates = updates_of(s, &inst.root);
@@ -355,7 +355,7 @@ fn change_source(store: &Entity<Store>, name: &str, inst: Instance, args: Value,
                         });
                         store.update(cx, |s, _| {
                             s.spawn_instance_job(&root.clone(), format!("{label} follows {}", a.source.publisher), move |job| {
-                                let mut inst = hopper::instances::load(&root).ok_or_else(|| anyhow::anyhow!("the game is gone"))?;
+                                let mut inst = hopper::instances::load(&root).ok_or_else(|| anyhow::anyhow!("the instance is gone"))?;
                                 sources::adopt(&mut inst, &file, &a)?;
                                 job.detail(match &a.newest {
                                     Some(c) => format!("{label} follows {}. {} is out: it's in Updates.", a.source.publisher, c.version),
@@ -398,7 +398,7 @@ fn change_source(store: &Entity<Store>, name: &str, inst: Instance, args: Value,
                                 r.candidates.iter().filter(|c| c.fit.usable()).map(|c| c.file_name.as_str()).collect::<Vec<_>>().join(", ")
                             ));
                         }
-                        None => r.pick.ok_or("No file of the newest release fits this game (look_up_source lists them).")?,
+                        None => r.pick.ok_or("No file of the newest release fits this instance (look_up_source lists them).")?,
                     };
                     let file = r.candidates[idx].file_name.clone();
                     let root = inst.root.clone();
@@ -525,7 +525,7 @@ fn crash_analysis(inst: Option<&Instance>, server: Option<PathBuf>, args: &Value
             "crash": c.as_ref().map(|c| crash_json(c, None)),
         }));
     }
-    let inst = inst.ok_or("a game or a server is needed")?;
+    let inst = inst.ok_or("instance or server is needed")?;
     let mods_dir = inst.mods_dir();
     let jars = || -> Vec<String> {
         std::fs::read_dir(&mods_dir)

@@ -841,7 +841,7 @@ impl Breaks {
 pub(crate) fn undo_remove(store: &Entity<Store>, root: PathBuf, items: Vec<Removed>, window: &mut Window, cx: &mut App) {
     let s = store.read(cx);
     let Some(mut inst) = s.instance(&root).cloned() else {
-        window.push_notification(Notification::error("That game is gone."), cx);
+        window.push_notification(Notification::error("That instance is gone."), cx);
         return;
     };
     s.spawn_instance_job(&root, "Undoing remove", move |job| {
@@ -3315,13 +3315,6 @@ impl AddonsView {
                 .prefix(Icon::new(IconName::Search).small())
                 .cleanable(true),
         ).into_any_element();
-        // One toolbar button for every content tab, so its words follow the tab.
-        let (add_label, add_tip) = match self.class {
-            cf::CLASS_RESOURCE_PACKS => ("Add packs", "Add resource packs"),
-            cf::CLASS_SHADERS => ("Add shaders", "Add shaders"),
-            cf::CLASS_DATAPACKS => ("Add packs", "Add data packs"),
-            _ => ("Add mods", "Add mods"),
-        };
         let root = inst.root.clone();
         let key = widgets::fit_key([format!("{}{}{}{}{}", self.class, n_up, hint, (self.show == Show::All) as u8, n_pack).as_str()]);
         let bar = h_flex()
@@ -3341,7 +3334,7 @@ impl AddonsView {
                     let m2 = menu.clone();
                     widgets::split_menu(
                         div().id("add-content-wrap").flex_none().context_menu(move |m, w, cx| m2(m, w, cx)).child(
-                            widgets::split_lead(Button::new("add-content").small().outline().icon(IconName::Plus).map(|b| if lv >= 4 { b.tooltip(add_tip) } else { b.label(add_label) }))
+                            widgets::split_lead(Button::new("add-content").small().outline().icon(IconName::Plus).map(|b| if lv >= 4 { b.tooltip("Add content") } else { b.label("Add content") }))
                                 .on_click(cx.listener(|this, _, _, cx| this.add_content(cx))),
                         ),
                         "add-content-more",
@@ -3355,7 +3348,7 @@ impl AddonsView {
                         .small()
                         .outline()
                         .icon(IconName::Plus)
-                        .map(|b| if lv >= 4 { b.tooltip(add_tip) } else { b.label(add_label) })
+                        .map(|b| if lv >= 4 { b.tooltip("Add content") } else { b.label("Add content") })
                         .on_click(cx.listener(|this, _, _, cx| this.add_content(cx)))
                         .into_any_element()
                 }
@@ -5909,7 +5902,7 @@ Change version", a.file_name).into()
             return menu;
         }
         let (view, file) = (view.clone(), file.to_string());
-        menu.separator().submenu("Install in another game", window, cx, move |sub, _, _| {
+        menu.separator().submenu("Install in another instance", window, cx, move |sub, _, _| {
             // Many instances: the list scrolls (up to half the window) instead of running off screen.
             let mut sub = sub.scrollable(true);
             for (name, root) in &others {
@@ -6157,7 +6150,7 @@ pub fn set_locks(
                 }
                 Ok(hopper::cf_instance::Synced::CurseForgeOpen) => window.push_notification(
                     Notification::warning(
-                        "Saved in Hopper. CurseForge is open, so it can still update these mods. Close it, then use Update CurseForge in the game's Settings.",
+                        "Saved in Hopper. CurseForge is open, so it can still update these mods. Close it, then use Update CurseForge in the instance's Settings.",
                     ),
                     cx,
                 ),
@@ -6661,7 +6654,7 @@ impl BulkSum {
 fn undo_update(store: &Entity<Store>, root: PathBuf, items: Vec<Replaced>, window: &mut Window, cx: &mut App) {
     let s = store.read(cx);
     let Some(mut inst) = s.instance(&root).cloned() else {
-        window.push_notification(Notification::error("That game is gone."), cx);
+        window.push_notification(Notification::error("That instance is gone."), cx);
         return;
     };
     s.spawn_instance_job(&root, "Undoing update", move |job| {
@@ -6846,13 +6839,13 @@ impl AddonsView {
             _ if self.server => (
                 IconName::Package,
                 "No mods yet",
-                "Use Add mods to find mods for this server, or drop .jar files on the window.",
+                "Add content finds mods for this server, or drop .jar files on the window.",
                 "Add mods",
             ),
             _ => (
                 IconName::Package,
                 "No mods yet",
-                "Use Add mods to find mods for this game, or drop .jar files on the window.",
+                "Add content finds mods for this instance, or drop .jar files on the window.",
                 "Add mods",
             ),
         };

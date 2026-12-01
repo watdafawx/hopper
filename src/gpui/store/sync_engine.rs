@@ -633,7 +633,7 @@ impl Store {
         self.spawn_instance_job_quiet(&root.clone(), title, move |job| {
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let Some(inst) = hopper::instances::load(&root) else {
-                    return failed(&plan, "the game couldn't be read");
+                    return failed(&plan, "the instance couldn't be read");
                 };
                 let fetch = bridge::InstFetch::prepare(&inst, &plan, allow, &group, job);
                 let report = apply::run(&root, &plan, &fetch, job);

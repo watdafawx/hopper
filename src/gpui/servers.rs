@@ -285,7 +285,7 @@ fn server_list(
                     .text_color(theme.muted_foreground)
                     .icon(IconName::Link)
                     .label("Pair a pack…")
-                    .tooltip("Choose the game this server runs, to compare their mods")
+                    .tooltip("Choose the instance this server runs, to compare their mods")
                     .dropdown_menu(move |menu, _, _| {
                         let mut menu = menu.min_w(rems(13.).to_pixels(rem)).max_h(rems(26.).to_pixels(rem)).scrollable(true);
                         for (ix, n) in names.iter().enumerate() {

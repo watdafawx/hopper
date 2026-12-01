@@ -2426,7 +2426,7 @@ impl BrowseView {
         let target = self.target(cx);
         if !pack && target.is_none() {
             window.push_notification(
-                Notification::warning("Pick a game to install into."),
+                Notification::warning("Pick an instance to install into."),
                 cx,
             );
             return;
@@ -2855,7 +2855,7 @@ impl BrowseView {
                                     this.set_dest(key, rel.to_string_lossy().replace('\\', "/"), cx)
                                 }
                                 Err(_) => {
-                                    this.error = Some("Pick a folder inside the game.".into());
+                                    this.error = Some("Pick a folder inside the instance.".into());
                                     cx.notify();
                                 }
                             });
@@ -2962,7 +2962,7 @@ impl BrowseView {
                     "target",
                     target
                         .as_ref()
-                        .map_or("Pick a game".into(), |t| t.name.clone()),
+                        .map_or("Pick an instance".into(), |t| t.name.clone()),
                     None,
                     target_items,
                     rem,
@@ -3577,7 +3577,7 @@ impl BrowseView {
             None => !is_pack,
         };
         if some_need_target && target.is_none() {
-            tail.push_str(" · pick a game on the left to install");
+            tail.push_str(" · pick an instance on the left to install");
         }
         self.sync_list(saved.as_deref().unwrap_or(&self.results));
         let sort_bar = saved.is_none().then(|| self.sort_bar(cx));
@@ -5543,7 +5543,7 @@ impl BrowseView {
                         })
                     }
                 };
-                let title = if p.extra().is_empty() { "ALREADY IN THIS GAME" } else { "ALSO DOWNLOADS" };
+                let title = if p.extra().is_empty() { "ALREADY IN THIS INSTANCE" } else { "ALSO DOWNLOADS" };
                 card = card.child(
                     v_flex()
                         .gap_0p5()
@@ -5579,7 +5579,7 @@ impl BrowseView {
                                         .text_xs()
                                         .font_semibold()
                                         .text_color(theme.muted_foreground)
-                                        .child("ALREADY IN THIS GAME"),
+                                        .child("ALREADY IN THIS INSTANCE"),
                                 )
                             })
                             .children(have_rows)
@@ -5653,7 +5653,7 @@ impl BrowseView {
                         .child(
                             install_button(
                                 site_primary(Button::new("link-install"), m.modrinth.is_some(), cx).small().icon(IconName::Download),
-                                if pack { "Install as a new game" } else { "Install this file" },
+                                if pack { "Install as a new instance" } else { "Install this file" },
                                 pending,
                                 progress,
                                 fetch.as_ref(),
@@ -5666,7 +5666,7 @@ impl BrowseView {
                                 })),
                         )
                         .when(!ready, |r| {
-                            r.child(widgets::caption("Pick a game under Install into", cx))
+                            r.child(widgets::caption("Pick an instance under Install into", cx))
                         })
                         .into_any_element()
                 });
