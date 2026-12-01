@@ -1,7 +1,7 @@
 # Publishing a mod so Hopper can install and update it
 
 For agents and developers who publish their own mods outside CurseForge
-and Modrinth. Hopper's "From GitHub or a link" (Add content ▾) and
+and Modrinth. Hopper's "From GitHub or a link" (Add mods ▾) and
 "Follow a source" read your releases as described here. Players turn this on
 in Settings › Mod sources. Hopper never runs anything from
 a download: it only opens the jar as a zip to read its metadata.
@@ -80,7 +80,7 @@ lookup, then cached), but that is slower, so name your files.
 
 ## Resource packs, shader packs and data packs
 
-The Resource packs and Shaders tabs (Add content ▾ › From GitHub or a link)
+The Resource packs and Shaders tabs (the Add menu › From GitHub or a link)
 and Hopper Server's Worlds › Data packs take packs from the same sources,
 into the location the player picks (This game, Paxi, Global Packs, or a
 server world's `datapacks/`).
