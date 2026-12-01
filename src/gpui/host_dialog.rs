@@ -827,7 +827,7 @@ impl HostForm {
         let store = self.store.read(cx);
         let (gv, loader) = match &self.source {
             Source::Instance(r) => {
-                let inst = store.instance(r).ok_or("That instance is gone.")?;
+                let inst = store.instance(r).ok_or("That game is gone.")?;
                 (inst.game_version.clone(), inst.loader.clone())
             }
             Source::Fresh => self.base.read(cx).choice(cx).map(|(_, g, l)| (g, l)).ok_or("Pick a version and loader.")?,
@@ -961,7 +961,7 @@ impl HostForm {
         }
         let mut o = match &self.source {
             Source::Instance(r) => {
-                let inst = store.instance(r).ok_or("That instance is gone.")?;
+                let inst = store.instance(r).ok_or("That game is gone.")?;
                 CreateOptions::for_instance(inst, &root, &java).map_err(|e| format!("{e:#}"))?
             }
             Source::Fresh => {
@@ -1403,7 +1403,7 @@ impl Render for HostForm {
         // Tabs: what the server starts from. Folder is for this PC only (a
         // Hopper Server adds folders on its own machine).
         let mut tabs: Vec<(SharedString, Option<usize>)> =
-            vec![("An instance".into(), None), ("Modpack".into(), None), ("Fresh".into(), None), ("Zip".into(), None)];
+            vec![("A game".into(), None), ("Modpack".into(), None), ("Fresh".into(), None), ("Zip".into(), None)];
         if self.place.is_none() {
             tabs.push(("Folder".into(), None));
         }
@@ -1471,7 +1471,7 @@ impl Render for HostForm {
                     .when(from_instance, |c| {
                         c.child(widgets::field_picker(
                             "host-instance",
-                            picked_name.unwrap_or_else(|| "Pick an instance".into()),
+                            picked_name.unwrap_or_else(|| "Pick a game".into()),
                             instances.iter().map(|(r, n)| (n.clone(), Some(r) == match &self.source {
                                 Source::Instance(p) => Some(p),
                                 _ => None,
@@ -1685,7 +1685,7 @@ impl Render for HostForm {
                     )
                     .child(widgets::caption(
                         format!(
-                            "About {}. Untick to build from your instance instead: the mods you play with, client-only ones left out.",
+                            "About {}. Untick to build from your game instead: the mods you play with, client-only ones left out.",
                             hopper::instance_ops::human_bytes(size)
                         ),
                         cx,
@@ -1695,12 +1695,12 @@ impl Render for HostForm {
                         h_flex()
                             .gap_2()
                             .flex_wrap()
-                            .child(widgets::chip(theme.warning).child("From your instance"))
+                            .child(widgets::chip(theme.warning).child("From your game"))
                             .child(widgets::caption(
                                 if curse {
-                                    "No server pack for this version, so Hopper builds it from your instance."
+                                    "No server pack for this version, so Hopper builds it from your game."
                                 } else {
-                                    "Hopper builds it from your instance."
+                                    "Hopper builds it from your game."
                                 },
                                 cx,
                             )),
@@ -1841,7 +1841,7 @@ impl Render for HostForm {
                 } else if on_panel && files.is_some() {
                     "The panel downloads the pack, the server and Java itself."
                 } else if on_panel && from_instance {
-                    "Hopper sends the instance's server files there; the panel gets the loader and Java itself."
+                    "Hopper sends the game's server files there; the panel gets the loader and Java itself."
                 } else if on_panel {
                     "The panel downloads the server and Java itself."
                 } else {

@@ -489,7 +489,7 @@ impl Render for VersionsView {
         let installed_mode = self.installed_file != 0;
         let line = match (&self.server, &self.to) {
             (Some(_), _) if self.entries.is_none() => "Reading the server's version".to_string(),
-            (Some(m), _) if !m.known => format!("Your instance: {} · the server's version isn't recorded", self.from),
+            (Some(m), _) if !m.known => format!("Your game: {} · the server's version isn't recorded", self.from),
             (Some(_), Some(to)) => format!("On the server: {}  →  {to}", self.from),
             (Some(_), None) => format!("On the server: {}", self.from),
             (None, _) if !installed_mode => self.from.clone(),
@@ -658,7 +658,7 @@ impl Render for VersionsView {
                                     r.child(widgets::chip(theme.success).child(if server_mode { "On the server" } else { "Installed" }))
                                 })
                                 .when(server_mode && file.as_ref().is_some_and(|f| f.id == inst_on), |r| {
-                                    r.child(widgets::chip(theme.muted_foreground).child("Your instance"))
+                                    r.child(widgets::chip(theme.muted_foreground).child("Your game"))
                                 })
                                 .when(pack && file.as_ref().is_some_and(|f| f.has_server_files()), |r| {
                                     r.child(widgets::server_files_chip(format!("srv-card-{i}"), cx))
@@ -793,7 +793,7 @@ impl Render for VersionsView {
                                             r.child(widgets::server_files_chip(format!("srv-other-{}", f.id), cx))
                                         })
                                         .when(server_mode && f.id == inst_on, |r| {
-                                            r.child(widgets::chip(theme.muted_foreground).child("Your instance"))
+                                            r.child(widgets::chip(theme.muted_foreground).child("Your game"))
                                         })
                                         .when(server_mode && !f.has_server_files(), |r| {
                                             r.child(no_server_chip(format!("nosrv-other-{}", f.id), cx))

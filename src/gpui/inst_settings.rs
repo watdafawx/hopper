@@ -246,7 +246,7 @@ impl InstanceSettings {
                         let root = inst.root.clone();
                         this.store.read(cx).spawn(move || Msg::InstanceChanged(root));
                         this.check_cf(inst, cx);
-                        window.push_notification(Notification::success("CurseForge now matches this instance."), cx);
+                        window.push_notification(Notification::success("CurseForge now matches this game."), cx);
                     }
                     Err(e) => window.push_notification(Notification::error(format!("{e:#}")), cx),
                 }
@@ -623,7 +623,7 @@ impl Render for InstanceSettings {
                                 .label("Update CurseForge")
                                 .loading(self.cf_writing)
                                 .disabled(self.cf_writing || dirty)
-                                .tooltip("Write this instance's saved loader, pack version and mod locks into CurseForge's minecraftinstance.json")
+                                .tooltip("Write this game's saved loader, pack version and mod locks into CurseForge's minecraftinstance.json")
                                 .on_click(cx.listener(|this, _, w, cx| this.update_cf(w, cx))),
                         )
                 }))
@@ -673,7 +673,7 @@ impl Render for InstanceSettings {
                                 .child(
                                     widgets::caption(
                                         if self.window_own {
-                                            "This instance's own setting."
+                                            "This game's own setting."
                                         } else {
                                             "Using the default from Settings."
                                         },
@@ -718,9 +718,9 @@ impl Render for InstanceSettings {
                     .label("Minecraft settings")
                     .items_start()
                     .description(if mc_master {
-                        "Your sound, mouse, view and keys from Settings > Minecraft, set before the game starts. Off leaves this instance's options as they are."
+                        "Your sound, mouse, view and keys from Settings > Minecraft, set before the game starts. Off leaves this game's options as they are."
                     } else {
-                        "Off for every instance until you turn on \"Use my Minecraft settings\" in Settings > Minecraft."
+                        "Off for every game until you turn on \"Use my Minecraft settings\" in Settings > Minecraft."
                     })
                     .child(
                         Switch::new("use-my-options")

@@ -2013,7 +2013,7 @@ impl FriendsPanel {
                                 .gap_0p5()
                                 .child(div().text_sm().font_medium().child("Keep my packs the same as the group"))
                                 .child(widgets::fine_print(
-                                    "Hopper asks before getting a pack someone shares with the group. Once you have one, when anyone changes a mod in it, your copy changes too. Your other instances don't change.",
+                                    "Hopper asks before getting a pack someone shares with the group. Once you have one, when anyone changes a mod in it, your copy changes too. Your other games don't change.",
                                     cx,
                                 )),
                         )
@@ -3493,8 +3493,8 @@ impl Render for FollowChooser {
             "follow-new".into(),
             FollowPick::New,
             new_icon,
-            "A new instance".into(),
-            "Installs a fresh copy of their pack. Your other instances don't change.".into(),
+            "A new game".into(),
+            "Installs a fresh copy of their pack. Your other games don't change.".into(),
             None,
             cx,
         ));

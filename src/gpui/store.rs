@@ -2455,7 +2455,7 @@ impl Store {
     /// remembers them on the crash to turn back on. The files turned off.
     pub fn crash_turn_off(&mut self, root: &Path, only: &[String]) -> Result<Vec<String>, String> {
         let Some(mut c) = self.crash(root).cloned() else { return Ok(Vec::new()) };
-        let inst = self.instance(root).ok_or("That instance is gone.")?;
+        let inst = self.instance(root).ok_or("That game is gone.")?;
         // Only the mods the player ticked in the card's list.
         let files: Vec<String> = hopper::crashdetect::turn_off_offer(&c)
             .into_iter()
@@ -3291,7 +3291,7 @@ impl Store {
             }
         }
         let Some(mut full) = self.instance(root).cloned() else {
-            return Err("That instance is gone.".into());
+            return Err("That game is gone.".into());
         };
         let dir = PathBuf::from(&self.settings.launcher_dir);
         let defaults = self.launch_defaults();
@@ -3300,7 +3300,7 @@ impl Store {
         // pack wants says so, once.
         let memory_note = hopper::memory::first_start_note(&full, hopper::memory::pc_mb()).map(|n| {
             let given = hopper::memory::effective_mb(&full, defaults.memory_mb);
-            (format!("{} starts with {}", full.name, hopper::memory::gb(given)), format!("{n} Change it in the instance's settings."))
+            (format!("{} starts with {}", full.name, hopper::memory::gb(given)), format!("{n} Change it in the game's settings."))
         });
         if memory_note.is_some() {
             full.settings.memory_told = true;
@@ -3537,7 +3537,7 @@ impl Store {
                     job.waited(pages.len(), left.len());
                     if !left.is_empty() {
                         job.note(format!(
-                            "{} didn't get {} from the CurseForge website. Retry them from the instance's Mods tab, then use Server sync.",
+                            "{} didn't get {} from the CurseForge website. Retry them from the game's Mods tab, then use Server sync.",
                             server.name,
                             and_list(&left.iter().map(|p| p.name.clone()).collect::<Vec<_>>())
                         ));
@@ -4038,7 +4038,7 @@ impl Store {
             self.remote_set_enabled(root, files, on);
             return Ok(());
         }
-        let inst = self.inst_mut(root).ok_or("That instance is gone.")?;
+        let inst = self.inst_mut(root).ok_or("That game is gone.")?;
         // Switching many at once (drag across, Select all) is one History row.
         let _one = (files.len() > 1).then(|| hopper::actor::batch(root, hopper::actor::Who::you()));
         let mut r = Ok(());
@@ -4072,7 +4072,7 @@ impl Store {
     /// Removes files for good; History keeps where to download each again
     /// (or a copy of one nothing else has), for Undo.
     pub fn remove_files(&mut self, root: &Path, files: &[String]) -> Result<(), String> {
-        let inst = self.inst_mut(root).ok_or("That instance is gone.")?;
+        let inst = self.inst_mut(root).ok_or("That game is gone.")?;
         // The projects these files are, to drop from the update list.
         let ids: Vec<u64> = inst
             .addons
@@ -4098,7 +4098,7 @@ impl Store {
             self.remote_profile(root, "/mods/profiles/save", name);
             return Ok(());
         }
-        let inst = self.inst_mut(root).ok_or("That instance is gone.")?;
+        let inst = self.inst_mut(root).ok_or("That game is gone.")?;
         install::save_profile(inst, name).map_err(|e| format!("{e:#}"))
     }
 
@@ -4108,7 +4108,7 @@ impl Store {
             self.remote_profile(root, "/mods/profiles/delete", name);
             return Ok(());
         }
-        let inst = self.inst_mut(root).ok_or("That instance is gone.")?;
+        let inst = self.inst_mut(root).ok_or("That game is gone.")?;
         install::delete_profile(inst, name).map(|_| ()).map_err(|e| format!("{e:#}"))
     }
 
@@ -4149,7 +4149,7 @@ impl Store {
             self.remote_version_lock(root, file, version);
             return Ok(());
         }
-        let inst = self.inst_mut(root).ok_or("That instance is gone.")?;
+        let inst = self.inst_mut(root).ok_or("That game is gone.")?;
         let a = inst.addons.iter_mut().find(|a| a.file_name == file).ok_or("That mod is gone.")?;
         a.locked_version = version.unwrap_or_default();
         inst.save().map_err(|e| format!("{e:#}"))
@@ -4166,7 +4166,7 @@ impl Store {
             self.remote_set_locked(root, files, locked);
             return Ok(());
         }
-        let inst = self.inst_mut(root).ok_or("That instance is gone.")?;
+        let inst = self.inst_mut(root).ok_or("That game is gone.")?;
         let mut ids = Vec::new();
         for a in inst.addons.iter_mut().filter(|a| files.contains(&a.file_name)) {
             a.locked = locked;
@@ -4757,7 +4757,7 @@ impl Store {
                     let r = hopper::hosting::create_from_server_pack(&i, &opts, job)?;
                     job.detail(r.ready_line());
                     if !r.server_pack.is_empty() && r.website_only.is_none() && !r.used_server_pack_mods {
-                        job.note("The mods came from your instance: the server pack downloads its own when it first starts.");
+                        job.note("The mods came from your game: the server pack downloads its own when it first starts.");
                     }
                     if let Some(n) = r.create.note.clone() {
                         job.note(n);
@@ -5160,7 +5160,7 @@ impl Store {
             .instances
             .iter_mut()
             .find(|i| i.root == root)
-            .ok_or("That instance is gone.")?;
+            .ok_or("That game is gone.")?;
         let url = dest.to_string_lossy().into_owned();
         inst.icon = Some(url.clone());
         inst.save().map_err(|e| format!("{e:#}"))?;
@@ -5206,12 +5206,12 @@ impl Store {
                             .is_ok_and(|mut z| z.by_name("manifest.json").is_ok());
                     if is_pack || lower.ends_with(".mrpack") {
                         let inst = hopper::modpack::import_file(&instances_root, p, &skip, job)?;
-                        job.note(format!("Imported {} as a new instance", inst.name));
+                        job.note(format!("Imported {} as a new game", inst.name));
                         last = Some(inst.root);
                         return Ok(());
                     }
                     let Some(inst) = &target else {
-                        job.note(format!("{name}: pick an instance first"));
+                        job.note(format!("{name}: pick a game first"));
                         return Ok(());
                     };
                     // A world zip on the Worlds tab becomes a world.

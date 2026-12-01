@@ -546,7 +546,7 @@ impl AddonsView {
         }
         if moved > 0 {
             let what = if moved == 1 { files[0].clone() } else { format!("{moved} packs") };
-            window.push_notification(Notification::success(format!("Removed {what}. Undo from the instance's History.")), cx);
+            window.push_notification(Notification::success(format!("Removed {what}. Undo from the game's History.")), cx);
         }
         self.reload_globals(cx);
     }
@@ -1388,7 +1388,7 @@ impl AddonsView {
                                 .xsmall()
                                 .outline()
                                 .label(label)
-                                .tooltip("Installs the newest version that fits, like picking it in the instance's settings")
+                                .tooltip("Installs the newest version that fits, like picking it in the game's settings")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.update_loader(root.clone(), kind.clone(), range.clone(), window, cx)
                                 }))
@@ -1555,7 +1555,7 @@ impl AddonsView {
             .when(loader_note, |c| {
                 c.child(
                     widgets::caption(
-                        "For a mod that needs a newer loader, update the loader here or pick a version in this instance's settings.",
+                        "For a mod that needs a newer loader, update the loader here or pick a version in this game's settings.",
                         cx,
                     )
                     .whitespace_normal(),

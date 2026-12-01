@@ -908,7 +908,7 @@ impl UpdatePreview {
                 let d = hopper::configdiff::drift(&client_root, &server.root, &mods);
                 if !d.is_empty() {
                     job.note(format!(
-                        "Still different from your instance: {}. Review them in Server sync.",
+                        "Still different from your game: {}. Review them in Server sync.",
                         d.summary()
                     ));
                 }
@@ -971,7 +971,7 @@ impl UpdatePreview {
                 .targets
                 .iter()
                 .map(|f| {
-                    let whose = if f.id == inst_file { "your instance" } else { "latest" };
+                    let whose = if f.id == inst_file { "your game" } else { "latest" };
                     format!("{} ({whose})", f.display_name)
                 })
                 .collect();
@@ -990,7 +990,7 @@ impl UpdatePreview {
         }
         if let Some(f) = t.targets.get(t.pick).filter(|f| f.id != inst_file) {
             c = c.child(warn(format!(
-                "Your instance is on another pack version. Players need {} to join: update the instance too.",
+                "Your game is on another pack version. Players need {} to join: update the game too.",
                 f.display_name
             )));
         }
@@ -1011,7 +1011,7 @@ impl UpdatePreview {
                 let base = p.base.clone().unwrap_or_default();
                 c = c.child(
                     widgets::caption(
-                        format!("No record of the server pack this server came from, so it's compared with {base} (your instance's version)."),
+                        format!("No record of the server pack this server came from, so it's compared with {base} (your game's version)."),
                         cx,
                     )
                     .text_xs(),
@@ -2545,11 +2545,11 @@ impl Render for UpdatePreview {
                 .child(Spinner::new().small())
                 .child(widgets::caption(
                     if self.reinstall {
-                        "Downloading this pack version and comparing it with your instance"
+                        "Downloading this pack version and comparing it with your game"
                     } else if self.compare {
                         "Downloading both pack versions and comparing them with your changes"
                     } else {
-                        "Downloading the new version and comparing it with your instance"
+                        "Downloading the new version and comparing it with your game"
                     },
                     cx,
                 ))

@@ -617,7 +617,7 @@ pub fn preview(name: &str) -> Vec<Chip> {
         let (title, line) = match &state {
             ServerState::InSync => (format!("Same mods as {other}"), "Nothing to send or take."),
             ServerState::Differ { blocked: true, .. } => (format!("Mods differ from {other}"), "It is running. Stop it first, or allow syncing while it runs in Settings."),
-            ServerState::Differ { .. } => (format!("3 mods differ from {other}"), "Sync makes the server's mods match this instance."),
+            ServerState::Differ { .. } => (format!("3 mods differ from {other}"), "Sync makes the server's mods match this game."),
             ServerState::Comparing => (format!("Comparing with {other}"), "Looking at both mod lists."),
             ServerState::Working(_) => (format!("Sending to {other}"), "It takes a moment. Nothing else to do."),
             ServerState::Offline => (format!("{other} is offline"), "Can't reach it. Hopper tries again by itself."),

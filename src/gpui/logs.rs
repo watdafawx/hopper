@@ -581,7 +581,7 @@ impl LogsView {
         };
         // The Crash Assistant line sits under the card, small and grey.
         let card = v_flex().w_full().gap_3().child(card).child(self.help.clone()).into_any_element();
-        let split = crash_list::split(self, card, "This instance hasn't crashed. If it does, the report and what Hopper makes of it show up here.", cx);
+        let split = crash_list::split(self, card, "This game hasn't crashed. If it does, the report and what Hopper makes of it show up here.", cx);
         v_flex()
             .flex_1()
             .min_h_0()
