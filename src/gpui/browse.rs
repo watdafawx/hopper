@@ -565,10 +565,14 @@ impl BrowseView {
                     // searched for already.
                     if text != this.text {
                         this.text = text;
+                        this.close_for_query(cx);
                         this.search_soon(cx);
                     }
                 }
-                InputEvent::PressEnter { .. } => this.run_search(false, cx),
+                InputEvent::PressEnter { .. } => {
+                    this.close_for_query(cx);
+                    this.run_search(false, cx);
+                }
                 _ => {}
             }),
             // GitHub answers few searches a minute: one once typing pauses,
@@ -1216,6 +1220,7 @@ impl BrowseView {
     pub fn find(&mut self, text: String, cx: &mut Context<Self>) {
         self.text = text.clone();
         self.pending_query = Some(text);
+        self.close_for_query(cx);
         self.run_search(false, cx);
     }
 
@@ -1224,6 +1229,7 @@ impl BrowseView {
         self.text = q.trim().to_string();
         let q = q.to_string();
         self.search.update(cx, |s, cx| s.set_value(q, window, cx));
+        self.close_for_query(cx);
         self.run_search(false, cx);
     }
 
@@ -1338,6 +1344,14 @@ impl BrowseView {
             .ok();
         })
         .detach();
+    }
+
+    /// A new search closes the project page open beside the list: it
+    /// belongs to the results the search is replacing.
+    fn close_for_query(&mut self, cx: &mut Context<Self>) {
+        if !self.peek && self.is_open() {
+            self.dismiss_peek(cx);
+        }
     }
 
     /// Searches once typing pauses.

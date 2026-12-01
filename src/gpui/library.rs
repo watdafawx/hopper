@@ -529,6 +529,14 @@ impl LibraryView {
             || (who == Dock::Friends && self.friends.read(cx).popover_busy())
     }
 
+    /// Esc: closes whatever is docked beside the page (a mod or author page,
+    /// the Friends panel, a config file). False when nothing is docked.
+    pub fn close_dock(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(who) = self.dock_tenant(cx) else { return false };
+        self.dismiss_dock(who, cx);
+        true
+    }
+
     /// The title bar's Friends button: dock or hide the panel.
     pub fn toggle_friends(&mut self, cx: &mut Context<Self>) {
         self.set_friends(!self.friends_open, cx);

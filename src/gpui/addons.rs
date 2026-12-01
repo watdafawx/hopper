@@ -1522,8 +1522,14 @@ impl AddonsView {
                     _ => false,
                 })
             });
+        // The key cursor stays on the same file when a re-sort (an update, a
+        // roll back) moves it, not on the same row number.
+        let cursor_file = self.cursor.and_then(|ix| self.row_file(ix));
         self.table.rows = Rc::new(rows);
         self.table.rows_for = Some(key);
+        if let Some(file) = cursor_file {
+            self.cursor = self.row_ix_of(&file);
+        }
     }
 
     /// Compares the mods with the paired server, for the Server column.
@@ -3835,7 +3841,9 @@ impl AddonsView {
         let active_rp = self.table.active_rp.clone();
         let active_shader = self.table.shader.as_ref().map(|s| s.to_lowercase());
         let now = hopper::time::parse_iso(&hopper::time::now_iso()).unwrap_or(0);
-        let cursor = self.cursor.filter(|_| self.focus.is_focused(window));
+        // The ring is for the keys: a click or a moving mouse hands the row
+        // back to its own selected look.
+        let cursor = self.cursor.filter(|_| self.keys && self.focus.is_focused(window));
         let start = range.start.min(rows.len());
         // Icons on screen still downloading jump the queue: the tab asks for
         // all of them at once (`want_images`), in the instance's order, not
@@ -3896,6 +3904,7 @@ impl AddonsView {
                         MouseButton::Left,
                         cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                             this.cursor = Some(ix);
+                            this.keys = false;
                             window.focus(&this.focus, cx);
                             if e.modifiers.shift {
                                 this.select_range(this.anchor.unwrap_or(ix), ix, e.modifiers.control);
@@ -4391,6 +4400,9 @@ impl AddonsView {
             (global && !a.icon.starts_with("http")).then(|| PathBuf::from(&a.icon)).filter(|p| p.is_file())
         });
         let file = a.file_name.clone();
+        // The row whose project page is open beside the table is marked like a
+        // picked one, found by project so a re-sort keeps it on the right row.
+        let peeked = a.shown_project() != 0 && self.peek.read(cx).selected_id() == Some(a.shown_project());
         let picked = self.selected.contains(&file);
         // Resource packs of the instance: on is "used in game".
         let on = self.row_on(a);
@@ -4875,9 +4887,9 @@ It stays disabled after updating: turn it on in the On column.")
             // A clear border so a selection's edge doesn't shift the row.
             .border_1()
             .border_color(theme.transparent)
-            .when(picked, |r| widgets::row_selected(r, cx))
+            .when(picked || peeked, |r| widgets::row_selected(r, cx))
             // A quiet wash, no outline.
-            .when(!picked, |r| r.hover(|s| widgets::row_hover(s, cx)))
+            .when(!(picked || peeked), |r| r.hover(|s| widgets::row_hover(s, cx)))
             // Additions on top of the pack get a stripe on the leading edge.
             .when(flags.added, |r| {
                 r.child(
