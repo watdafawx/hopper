@@ -70,6 +70,9 @@ pub struct CreateForm {
     /// Making a server: Paper and Purpur too, and Forge's own recommended
     /// version.
     server: bool,
+    /// Runs with the new instance's folder once it exists (the Library's
+    /// "Make my own" goes on to Browse from here).
+    on_created: Option<Rc<dyn Fn(PathBuf, &mut Window, &mut App)>>,
 }
 
 impl CreateForm {
@@ -119,6 +122,7 @@ impl CreateForm {
             loaded: Default::default(),
             loader: String::new(),
             server: false,
+            on_created: None,
         }
     }
 
@@ -217,9 +221,16 @@ impl CreateForm {
         let game_version = this.game_version.clone();
         let name = this.name.read(cx).value().trim().to_string();
         let root = PathBuf::from(&store.read(cx).settings().instances_root);
+        let then = this.on_created.clone();
         match hopper::modpack::create(&root, &name, &game_version, &loader) {
             Ok(inst) => {
-                store.read(cx).spawn(move || Msg::InstanceChanged(inst.root));
+                if let Some(then) = then {
+                    // Read it in now, so what runs next finds it in the store.
+                    store.update(cx, |s, cx| s.reload_instance(&inst.root, cx));
+                    then(inst.root, window, cx);
+                } else {
+                    store.read(cx).spawn(move || Msg::InstanceChanged(inst.root));
+                }
                 true
             }
             Err(e) => {
@@ -384,7 +395,21 @@ fn server_loader_versions(mc: &str, mut list: Vec<LoaderVersion>) -> anyhow::Res
 }
 
 pub fn open_create(store: Entity<Store>, window: &mut Window, cx: &mut App) {
-    let form = cx.new(|cx| CreateForm::new(window, cx));
+    open_create_then(store, None, window, cx)
+}
+
+/// `open_create`, running `then` with the new instance's folder once made.
+pub fn open_create_then(
+    store: Entity<Store>,
+    then: Option<Rc<dyn Fn(PathBuf, &mut Window, &mut App)>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let form = cx.new(|cx| {
+        let mut f = CreateForm::new(window, cx);
+        f.on_created = then;
+        f
+    });
     window.open_dialog(cx, move |dialog, window, cx| {
         let (store, f2) = (store.clone(), form.clone());
         let ready = form.read(cx).ready(cx);

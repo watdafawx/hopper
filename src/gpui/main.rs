@@ -27,6 +27,7 @@ mod configs;
 mod content;
 mod datapacks;
 mod dialogs;
+mod first_choices;
 mod discord;
 mod drag_pick;
 mod files_changes;

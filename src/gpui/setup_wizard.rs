@@ -331,6 +331,15 @@ impl SetupWizard {
         self.app.update(cx, |a, cx| a.go(page, cx)).ok();
     }
 
+    /// The footer's two ways to start when nothing was found: saves like
+    /// "Use these", then does what the Library's cards do.
+    fn start(&mut self, choice: crate::first_choices::FirstChoice, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(cx);
+        self.mark_done(cx);
+        window.close_dialog(cx);
+        self.app.update(cx, |a, cx| a.start_first(choice, window, cx)).ok();
+    }
+
     /// Skip: nothing found is added. On the first run that includes
     /// CurseForge's folder, so the Library starts empty with its "Find a
     /// modpack" button; all of it can be added later in Settings. Running
@@ -1215,14 +1224,13 @@ impl Render for SetupWizard {
                     f.child(note("You can change all of this in Settings.", cx))
                         .child(primary("setup-use", "Use these", Page::Library, cx))
                 } else {
-                    f.child(
-                        Button::new("setup-library")
-                            .outline()
-                            .label("Open the Library")
-                            .disabled(self.files_moving)
-                            .on_click(cx.listener(|this, _, window, cx| this.finish(Page::Library, window, cx))),
-                    )
-                    .child(primary("setup-find", "Find a modpack", Page::Browse, cx))
+                    // Nothing found: the same two ways to start as the empty
+                    // Library's cards, in place of a button that went nowhere.
+                    let me = cx.entity();
+                    let pick: crate::first_choices::Pick =
+                        Rc::new(move |c, window, cx| me.update(cx, |this, cx| this.start(c, window, cx)));
+                    f.child(note("What do you want to do first?", cx))
+                        .child(crate::first_choices::buttons(pick, self.files_moving, cx))
                 }
             });
         // The body scrolls when the window is short; the title and the

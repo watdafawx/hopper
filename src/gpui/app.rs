@@ -462,7 +462,7 @@ impl AppView {
                     this.go(Page::Browse, cx);
                 }
             }),
-            cx.subscribe(&library, |this, _, event, cx| match event {
+            cx.subscribe_in(&library, window, |this, _, event, window, cx| match event {
                 LibraryEvent::Browse { root, class, dest } => {
                     let (root, class, dest) = (root.clone(), *class, dest.clone());
                     this.browse
@@ -495,6 +495,10 @@ impl AppView {
                     this.browse
                         .update(cx, |b, cx| b.browse_class(hopper::cf::CLASS_MODPACKS, cx));
                     this.go(Page::Browse, cx);
+                }
+                LibraryEvent::First(choice) => this.start_first(*choice, window, cx),
+                LibraryEvent::BringIn => {
+                    crate::setup_wizard::open(this.store.clone(), cx.entity().downgrade(), false, window, cx)
                 }
             }),
             cx.subscribe(&servers, |this, _, event, cx| match event {
@@ -973,6 +977,34 @@ impl AppView {
             );
         });
         self.go(Page::Library, cx);
+    }
+
+    /// One of the two ways to start (the empty Library's cards, the setup's
+    /// last buttons): a pack opens Browse on modpacks; "Make my own" asks for
+    /// the new game's name and version, then lands in Browse on mods with
+    /// "Install into" already set to it.
+    pub(crate) fn start_first(&mut self, choice: crate::first_choices::FirstChoice, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::first_choices::FirstChoice;
+        match choice {
+            FirstChoice::Pack => {
+                self.browse.update(cx, |b, cx| b.browse_class(hopper::cf::CLASS_MODPACKS, cx));
+                self.go(Page::Browse, cx);
+            }
+            FirstChoice::Own => {
+                let me = cx.entity().downgrade();
+                let then: std::rc::Rc<dyn Fn(std::path::PathBuf, &mut Window, &mut App)> = std::rc::Rc::new(move |root, _, cx| {
+                    me.update(cx, |this, cx| {
+                        this.library.update(cx, |l, cx| {
+                            l.open(root.clone(), cx);
+                        });
+                        this.browse.update(cx, |b, cx| b.browse_for(root, hopper::cf::CLASS_MODS, None, cx));
+                        this.go(Page::Browse, cx);
+                    })
+                    .ok();
+                });
+                crate::dialogs::open_create_then(self.store.clone(), Some(then), window, cx);
+            }
+        }
     }
 
     /// A page picked from the nav (or its shortcut). Browse picks up where
