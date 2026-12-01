@@ -47,6 +47,25 @@ impl Certainty {
             Certainty::Possible => "Possible",
         }
     }
+
+    /// The word a player reads on a crash card: Sure, Probably, Maybe.
+    /// (`label` stays for the engine's own notes and the web panel's tags.)
+    pub fn word(self) -> &'static str {
+        match self {
+            Certainty::Certain => "Sure",
+            Certainty::Likely => "Probably",
+            Certainty::Possible => "Maybe",
+        }
+    }
+
+    /// How many of the meter's three dots are filled for this word.
+    pub fn dots(self) -> usize {
+        match self {
+            Certainty::Certain => 3,
+            Certainty::Likely => 2,
+            Certainty::Possible => 1,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1440,6 +1459,43 @@ pub fn to_turn_off(c: &Crash) -> Vec<&Suspect> {
     c.suspects.iter().filter(|s| s.certainty <= Certainty::Likely && !s.client_only && !s.knock_on && !s.timing).collect()
 }
 
+/// A stuck start's headline ("X looks stuck while loading mods (no progress
+/// for 4 min, CPU idle: 0.02 of a core)") as the plain sentence the card
+/// shows: how long it was quiet, without CPU figures.
+pub fn stuck_line(headline: &str, what: &str) -> String {
+    let quiet = headline.split(" for ").nth(1).and_then(|rest| {
+        let mut w = rest.split_whitespace();
+        let n: u64 = w.next()?.parse().ok()?;
+        let unit = w.next()?.trim_end_matches([',', ':', ')']);
+        match unit {
+            "min" | "minute" | "minutes" => Some(if n == 1 { "1 minute".to_string() } else { format!("{n} minutes") }),
+            "s" | "sec" | "second" | "seconds" => Some(if n == 1 { "1 second".to_string() } else { format!("{n} seconds") }),
+            _ => None,
+        }
+    });
+    match quiet {
+        Some(q) => format!("Nothing new was written for {q}, so the {what} is probably stuck."),
+        None => format!("The {what} stopped writing to its log, so it is probably stuck."),
+    }
+}
+
+/// What the card's one-click "Turn off" acts on: [`to_turn_off`], and when
+/// nothing is that sure, the best guess (the first Possible mod that isn't a
+/// knock-on, a timing problem, a client-only mod or one that only read
+/// another mod's value). The card words that button "Turn off this mod", so
+/// a guess is never passed off as a finding.
+pub fn turn_off_offer(c: &Crash) -> Vec<&Suspect> {
+    let sure = to_turn_off(c);
+    if !sure.is_empty() {
+        return sure;
+    }
+    c.suspects
+        .iter()
+        .find(|s| s.certainty == Certainty::Possible && !s.client_only && !s.knock_on && !s.timing && !only_read(s))
+        .into_iter()
+        .collect()
+}
+
 /// One line for a crash, naming every mod it's sure of: "Mystical
 /// Agriculture Plus failed to load", "A, B and C failed to load", "likely
 /// X", else the report's headline. `name` gives a jar's name for people.
@@ -2826,6 +2882,39 @@ mod tests {
         assert_eq!(to_turn_off(&c).iter().map(|s| s.mod_id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
         c.suspects[0].partner = Some(Partner { file_name: "l.jar".into(), name: "Lib".into(), version: "1.0".into() });
         assert_eq!(verdict(&c, &name), "A doesn't match Lib");
+    }
+
+    #[test]
+    fn certainty_words_are_plain_and_the_meter_matches() {
+        let all = [Certainty::Certain, Certainty::Likely, Certainty::Possible];
+        assert_eq!(all.map(|c| c.word()), ["Sure", "Probably", "Maybe"]);
+        assert_eq!(all.map(|c| c.dots()), [3, 2, 1]);
+    }
+
+    #[test]
+    fn the_stuck_sentence_names_the_quiet_time_and_no_cpu_figures() {
+        let l = stuck_line("TNP looks stuck while loading mods (no progress for 4 min, CPU idle: 1.00 of a core)", "game");
+        assert_eq!(l, "Nothing new was written for 4 minutes, so the game is probably stuck.");
+        assert!(!l.contains("core"));
+        let l = stuck_line("Audit looks stuck (no new log line for 1 minute: 1.00 of a core)", "server");
+        assert_eq!(l, "Nothing new was written for 1 minute, so the server is probably stuck.");
+        assert_eq!(stuck_line("looks stuck", "game"), "The game stopped writing to its log, so it is probably stuck.");
+    }
+
+    #[test]
+    fn the_one_click_offer_is_the_sure_mods_else_the_best_guess() {
+        let mut c = Crash { suspects: vec![sus("a.jar", "a", Certainty::Possible), sus("b.jar", "b", Certainty::Possible)], ..Default::default() };
+        // Only guesses: the first one, and only that.
+        assert_eq!(turn_off_offer(&c).iter().map(|s| s.mod_id.as_str()).collect::<Vec<_>>(), ["a"]);
+        // A guess that is a knock-on or only read a value is skipped.
+        c.suspects[0].knock_on = true;
+        assert_eq!(turn_off_offer(&c).iter().map(|s| s.mod_id.as_str()).collect::<Vec<_>>(), ["b"]);
+        c.suspects[1].timing = true;
+        assert!(turn_off_offer(&c).is_empty());
+        // Anything Likely or better wins over a guess.
+        c.suspects.push(sus("c.jar", "c", Certainty::Likely));
+        c.suspects[0].knock_on = false;
+        assert_eq!(turn_off_offer(&c).iter().map(|s| s.mod_id.as_str()).collect::<Vec<_>>(), ["c"]);
     }
 
     #[test]
