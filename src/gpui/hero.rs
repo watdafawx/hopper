@@ -69,6 +69,14 @@ pub struct HeroFit {
 /// the name goes below it.
 pub const TITLE_MIN: f32 = 12.;
 
+/// The name column's least once the art has gone too: the page is so
+/// narrow (zoom 200 beside Friends) that the actions, Play first, need
+/// the room more than the name does; the name ends in "…".
+pub const TITLE_FLOOR: f32 = 6.;
+
+/// Page room in rem under which the hero drops its art (see `render`).
+pub const NO_ART_ROOM: f32 = 20.;
+
 /// The room in rem the name column asks for before the actions give way:
 /// the whole name and the main facts on one line, within reason (a very
 /// long name still ellipsizes rather than pushing every action into ⋯).
@@ -137,7 +145,14 @@ pub fn render(h: Hero, cx: &App) -> AnyElement {
     let keep = fit.as_ref().map_or(TITLE_MIN, |f| name_room(h.title.as_ref(), &f.facts));
     // Past that (a side panel at its widest): the name at its least still
     // leaves the actions short, so the art gives its room too.
-    let no_art = squeezed && fit.as_ref().is_some_and(|f| f.actions.short_by() > keep - TITLE_MIN);
+    // Decided from the page's room, not from what the actions still lack:
+    // the lower name floor below changes that shortfall, so judging by it
+    // would flip the art on and off every frame.
+    let rem: f32 = cx.theme().font_size.into();
+    let tight = widgets::page_room_px().is_some_and(|room| room < NO_ART_ROOM * rem);
+    let no_art = squeezed
+        && (tight || fit.as_ref().is_some_and(|f| f.actions.short_by() > keep - TITLE_MIN));
+    let title_min = if no_art { TITLE_FLOOR } else { title_min };
     // Pills that don't fit fold into "+N", which names them on hover. The
     // sync chips come last and go first: their words shorten, they become
     // icons, then fold (a chip that needs the player never folds); see

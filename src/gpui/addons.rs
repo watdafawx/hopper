@@ -181,7 +181,13 @@ pub(crate) fn col_active() -> Div {
 impl AddonsView {
     /// The On column, wide enough for the Where pill on packs.
     pub(crate) fn col_on(&self) -> Div {
-        if self.where_mode() { div().w(rems(self.pill_w())).flex_none() } else { col_active() }
+        if self.where_mode() {
+            div().w(rems(self.pill_w())).flex_none()
+        } else if self.cols.slim {
+            div().w(rems(SLIM_ON)).flex_none()
+        } else {
+            col_active()
+        }
     }
 
     /// The Where pill's width this frame (narrow beside a side panel).
@@ -195,7 +201,11 @@ pub(crate) fn col_date() -> Div {
 /// The row's ⋯ menu and Remove. With `rm` off (no room, see
 /// `fit_columns`) Remove is only in the ⋯ menu and the column narrows.
 pub(crate) fn col_trash(rm: bool) -> Div {
-    h_flex().w(rems(trash_w(rm))).flex_none().justify_end()
+    col_trash_s(rm, false)
+}
+/// [`col_trash`] for the slim table: just the ⋯ button's width.
+pub(crate) fn col_trash_s(rm: bool, slim: bool) -> Div {
+    h_flex().w(rems(if slim { SLIM_TRASH } else { trash_w(rm) })).flex_none().justify_end()
 }
 /// The ⋯ / Remove column's width in rem.
 pub(crate) fn trash_w(rm: bool) -> f32 {
@@ -359,13 +369,21 @@ const NAME_MAX: f32 = 40.0;
 /// Below this the name shows only a few letters, so the Update column goes
 /// too (about 12 characters of a name plus its end padding).
 const NAME_READ: f32 = 8.0;
+/// The slim table's On column and the gap between its cells, in rem.
+const SLIM_ON: f32 = 3.0;
+const SLIM_GAP: f32 = 0.375;
+const SLIM_TRASH: f32 = 2.5;
+/// Slim table: its margins (list and bar, each side) and the row's padding.
+const SLIM_MARGIN: f32 = 0.75;
 
 /// The toolbar's levels for a narrow page (`widgets::Fit`): 1 Profiles and
 /// Find sources as icons, 2 Sort as its icon and no "Up to date" or
 /// collapse hint, 3 Update all as its icon and count, 4 Add content as its
 /// icon, 5 a narrower search box, 6 the narrowest one (the 960 px window
-/// with the instance list as a rail still needs it).
-const BAR_FIT_MAX: usize = 6;
+/// with the instance list as a rail still needs it), 7 the Show filters as
+/// one menu button, 8 closer gaps and the narrowest search box (zoom 200
+/// with Friends open leaves the page about 16 rem).
+const BAR_FIT_MAX: usize = 8;
 
 /// Which optional columns the table shows, fitted to its room each frame.
 /// Header and rows read the same value so they line up.
@@ -389,11 +407,16 @@ pub(crate) struct Cols {
     pub(crate) action: bool,
     /// Packs' Where pill at its narrow width with short labels.
     pub(crate) pill_short: bool,
+    /// The narrowest page (zoom 200 with Friends open): no picture column,
+    /// a switch-only On column and closer gaps, so the name keeps a few
+    /// words instead of being squeezed to nothing and meeting "Enabled".
+    /// The margins stay, so the table lines up with the bar above it.
+    pub(crate) slim: bool,
 }
 
 impl Default for Cols {
     fn default() -> Self {
-        Self { date: true, author: true, side: true, side_inline: false, cap: false, rm: true, action: true, pill_short: false }
+        Self { date: true, author: true, side: true, side_inline: false, cap: false, rm: true, action: true, pill_short: false, slim: false }
     }
 }
 
@@ -3141,7 +3164,9 @@ impl AddonsView {
         hint: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        // How far the bar has given way to a narrow page (BAR_FIT_MAX).
+        // How far the bar has given way to a narrow page (BAR_FIT_MAX). The
+        // slim table's smaller margins move the bar's room too.
+        self.bar_fit.context(self.cols.slim as u64);
         let lv = self.bar_fit.level();
         // Less the ones just done (another copy of the same project still
         // counts: it replaces a different file).
@@ -3307,6 +3332,51 @@ impl AddonsView {
             }
             false => None,
         };
+        // Past the icon rail: one button with a menu of the same choices.
+        let rail_menu: Option<AnyElement> = (lv >= 7).then(|| {
+            let view = cx.entity();
+            let cur = rail.iter().find(|r| matches!(r.kind, Rail::Show(s) if s == self.show)).unwrap_or(&rail[0]);
+            let (icon, tip) = (cur.icon, widgets::rail_tip(cur.label, cur.count));
+            let entries: Vec<(Rail, &'static str, IconName, Option<usize>, bool, bool)> = rail
+                .iter()
+                .map(|r| {
+                    let on = match r.kind {
+                        Rail::Show(s) => s == self.show,
+                        Rail::Added => self.added_only,
+                        Rail::Cfg => self.cfg_changed_only,
+                    };
+                    (r.kind, r.label, r.icon, r.count, on, r.gap)
+                })
+                .collect();
+            Button::new("show-menu")
+                .small()
+                .outline()
+                .icon(icon)
+                .dropdown_caret(true)
+                .tooltip(format!("Showing: {tip}"))
+                .dropdown_menu(move |menu, _, _| {
+                    let mut menu = menu;
+                    for (kind, label, icon, count, on, gap) in entries.clone() {
+                        if gap {
+                            menu = menu.separator();
+                        }
+                        let v = view.clone();
+                        menu = menu.item(PopupMenuItem::new(widgets::rail_tip(label, count)).icon(icon).checked(on).on_click(
+                            move |_, _, cx| {
+                                v.update(cx, |this, cx| {
+                                    let (show, added, cfg) = kind.apply(this.show, this.added_only, this.cfg_changed_only);
+                                    this.show = show;
+                                    this.added_only = added;
+                                    this.cfg_changed_only = cfg;
+                                    cx.notify();
+                                })
+                            },
+                        ));
+                    }
+                    menu
+                })
+                .into_any_element()
+        });
         let rail_el = widgets::Segmented::new("show")
             .rail()
             .children(rail.iter().map(|r| {
@@ -3338,7 +3408,8 @@ impl AddonsView {
                     });
                 }
             }).into_any_element();
-        let search_el = div().flex_1().min_w(rems(match lv { 0..=4 => 12., 5 => 7., _ => 4.5 })).max_w(rems(26.)).child(
+        let rail_el = rail_menu.unwrap_or(rail_el);
+        let search_el = div().flex_1().min_w(rems(match lv { 0..=4 => 12., 5 => 7., 6 | 7 => 4.5, _ => 3.5 })).max_w(rems(26.)).child(
             widgets::search_input(&self.search)
                 .small()
                 .prefix(Icon::new(IconName::Search).small())
@@ -3348,7 +3419,7 @@ impl AddonsView {
         let key = widgets::fit_key([format!("{}{}{}{}{}", self.class, n_up, hint, (self.show == Show::All) as u8, n_pack).as_str()]);
         let bar = h_flex()
             .w_full()
-            .gap_3()
+            .map(|r| if lv >= 8 { r.gap_1p5() } else { r.gap_3() })
             .child({
                 // A click browses, as it always did. With mods from links on,
                 // the arrow and a right-click offer the other way to add;
@@ -3493,7 +3564,9 @@ impl AddonsView {
             .when(self.class == cf::CLASS_MODS, |r| r.child(self.profiles_button(inst, lv >= 1, cx)));
         // One line at any width: the bar gives way step by step (see
         // BAR_FIT_MAX) instead of wrapping under itself.
-        div().px_6().child(self.bar_fit.wrap("content-bar-fit", bar, BAR_FIT_MAX, key, cx.entity_id()))
+        div()
+            .map(|d| if self.cols.slim { d.px(rems(SLIM_MARGIN)) } else { d.px_6() })
+            .child(self.bar_fit.wrap("content-bar-fit", bar, BAR_FIT_MAX, key, cx.entity_id()))
     }
 
     /// "Collapse the list for more room": collapses the instance list, or
@@ -3735,12 +3808,13 @@ impl AddonsView {
                     .on_click(cx.listener(move |this, _, _, cx| this.set_sort(col, cx))),
             )
         };
+        let slim = self.cols.slim;
         h_flex()
-            .mx_6()
+            .map(|r| if slim { r.mx(rems(SLIM_MARGIN)) } else { r.mx_6() })
             .pl_3()
             .pr_2()
             .py_2()
-            .gap_3()
+            .map(|r| if slim { r.gap_1p5() } else { r.gap_3() })
             .border_b_1()
             .border_color(theme.border)
             .text_xs()
@@ -3761,7 +3835,7 @@ impl AddonsView {
                 ),
             )
             .when(self.order_mode() && !self.where_mode(), |r| r.child(crate::datapacks::col_order()))
-            .child(div().w_10().flex_none())
+            .when(!slim, |r| r.child(div().w_10().flex_none()))
             .child(head(SortCol::Name, "Name", self.name_cell()))
             .when(self.show_action(), |r| r.child(col_action(self.compact)))
             .children(self.spacer())
@@ -3802,6 +3876,7 @@ impl AddonsView {
             } else {
                 tip
             };
+            let on = if slim && on == "Enabled" { "On" } else { on };
             cells.push((Col::On, movable(Col::On, on, head(SortCol::Active, on, self.col_on()).tooltip(move |w, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx)
             }))));
@@ -3810,7 +3885,7 @@ impl AddonsView {
             }
             cells
             }))
-            .child(col_trash(self.cols.rm).child({
+            .child(col_trash_s(self.cols.rm, slim).child({
                 let v = cx.entity();
                 Button::new("columns")
                     .ghost()
@@ -4144,7 +4219,7 @@ impl AddonsView {
                             }
                             cells
                         }))
-                        .child(col_trash(self.cols.rm).child(if self.cols.rm {
+                        .child(col_trash_s(self.cols.rm, self.cols.slim).child(if self.cols.rm {
                             Button::new(ElementId::Name(format!("rm-loose:{name}").into()))
                                 .ghost()
                                 .xsmall()
@@ -4953,7 +5028,7 @@ It stays disabled after updating: turn it on in the On column.")
             .w_full()
             .pl_3()
             .pr_2()
-            .gap_3()
+            .map(|r| if self.cols.slim { r.gap_1p5() } else { r.gap_3() })
             .relative()
             .rounded(theme.radius_lg)
             // A clear border so a selection's edge doesn't shift the row.
@@ -4986,7 +5061,7 @@ It stays disabled after updating: turn it on in the On column.")
                 .child(Checkbox::new(id("sel")).checked(picked)),
             )
             .children(order_cell)
-            .child({
+            .when(!self.cols.slim, |r| r.child({
                 let pid = a.shown_project();
                 div()
                     .id(id("thumb"))
@@ -4999,7 +5074,7 @@ It stays disabled after updating: turn it on in the On column.")
                         }))
                     })
                     .child(crate::logos::thumb(&self.logos, (!dim).then_some(a.icon.as_str()), icon.as_deref(), rems(2.5), cx))
-            })
+            }))
             .child(
                 self.name_cell()
                     .flex()
@@ -5225,7 +5300,7 @@ Change version", a.file_name).into()
             cells
             }))
             .child(
-                col_trash(self.cols.rm)
+                col_trash_s(self.cols.rm, self.cols.slim)
                     .children(self.config_button(a, shown, cx))
                     .child(
                         // The right-click menu, for those who don't right-click.
@@ -6150,7 +6225,7 @@ Change version", a.file_name).into()
             (col_hidden(settings, Col::Author), col_hidden(settings, Col::Side), col_hidden(settings, Col::Added));
         self.col_order = col_order(settings);
         let has_side = self.class != cf::CLASS_DATAPACKS && self.table.has_side && !no_side;
-        let mut c = Cols { date: !self.tight && !no_date, author: !no_author, side: has_side, side_inline: false, cap: false, rm: true, action: true, pill_short: false };
+        let mut c = Cols { date: !self.tight && !no_date, author: !no_author, side: has_side, side_inline: false, cap: false, rm: true, action: true, pill_short: false, slim: false };
         let mut compact = self.compact;
         if self.name_room(room, &c, compact) < NAME_MIN {
             c.date = false;
@@ -6176,6 +6251,9 @@ Change version", a.file_name).into()
         if self.name_room(room, &c, compact) < NAME_READ {
             c.action = false;
         }
+        if self.name_room(room, &c, compact) < NAME_READ {
+            c.slim = true;
+        }
         c.cap = self.name_room(room, &c, compact) > NAME_MAX;
         self.name_w = self.name_room(room, &c, compact).min(NAME_MAX);
         self.cols = c;
@@ -6186,6 +6264,13 @@ Change version", a.file_name).into()
     /// widths in `col_*` and the row's padding and gaps.
     fn name_room(&self, room: f32, c: &Cols, compact: bool) -> f32 {
         // List padding, row padding and border, tick, icon, On, ⋯ and Remove.
+        if c.slim {
+            // Margins, row padding and border, tick, On and ⋯: what is
+            // left of the page is the name's (measured: 3.6 rem short of
+            // the earlier estimate at zoom 200 beside Friends).
+            let fixed = 2. * SLIM_MARGIN + 1.4 + 1.5 + SLIM_ON + SLIM_TRASH + 0.5;
+            return room - fixed - SLIM_GAP * 3.;
+        }
         let mut fixed = 3.0 + 1.4 + 1.5 + 2.5 + 4.0 + 4.0 - (trash_w(true) - trash_w(c.rm));
         // In-flow cells, the name included.
         let mut cells = 5;
@@ -7274,7 +7359,7 @@ impl Render for AddonsView {
                     )
                     .track_scroll(&self.scroll)
                     .size_full()
-                    .px_6()
+                    .map(|l| if self.cols.slim { l.px(rems(SLIM_MARGIN)) } else { l.px_6() })
                     // Room for the floating selection bar under the last row.
                     .map(|l| if self.selected.is_empty() { l.pb_4() } else { l.pb_20() }),
                 )

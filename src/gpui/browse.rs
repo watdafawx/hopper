@@ -509,6 +509,16 @@ pub struct BrowseView {
     /// The filters stepped aside for a project beside the results (set
     /// while drawing): the results then offer a Filters button.
     filters_hidden: std::cell::Cell<bool>,
+    /// The results column's width in rem (set while drawing the page): the
+    /// cards and the sort bar give way to it (`card_level`, `sort_level`),
+    /// whatever made it narrow: zoom, a small window, the filters or a
+    /// project beside it.
+    results_room: Cell<f32>,
+    /// Where the search row ends and where the page starts, in window px
+    /// (measured after layout): the Filters drawer opens under the row, so
+    /// the button that closes it stays in view.
+    bar_bottom: Rc<Cell<f32>>,
+    page_top: Rc<Cell<f32>>,
     /// The Filters button opened them over the results.
     filters_open: bool,
     /// The list shows the saved bookmarks instead of search results.
@@ -674,6 +684,9 @@ impl BrowseView {
             dock: widgets::SidePanel::new(widgets::DOCK),
             filters_panel: widgets::SidePanel::new(FILTERS_PANEL),
             filters_hidden: std::cell::Cell::new(false),
+            results_room: Cell::new(RESULTS_WIDE),
+            bar_bottom: Rc::new(Cell::new(0.)),
+            page_top: Rc::new(Cell::new(0.)),
             filters_open: false,
             bookmarked: false,
             suggest: Default::default(),
@@ -1561,7 +1574,7 @@ impl BrowseView {
         // A card beside the open side panel is narrow: the chip goes and the
         // button is an icon (its tooltip says the same), so the title keeps
         // its room.
-        let compact = !long && self.is_open();
+        let compact = !long && (self.is_open() || card_level(self.results_room.get()) >= 1);
         let chip = match &files {
             Some(_) => widgets::chip(theme.success).child("Server files"),
             None => widgets::chip(theme.warning).child("From client pack"),
@@ -3303,6 +3316,33 @@ impl BrowseView {
 
         let open = m.clone();
         let hovered = m.clone();
+        // Narrow column: the actions go in a row under the text (level 2),
+        // and then the picture goes too (level 3), so the title keeps its
+        // width instead of being cut to a letter.
+        let level = card_level(self.results_room.get());
+        let stacked = level >= 2;
+        let actions = h_flex()
+            .flex_none()
+            .gap_1()
+            .children(self.server_badge(m, id("server"), false, cx))
+            .when(off, |r| {
+                let tip: SharedString = match target {
+                    Some(t) => format!("Disabled in {}. Updating keeps it disabled.", t.name),
+                    None => "Disabled. Updating keeps it disabled.".to_string(),
+                }
+                .into();
+                r.child(
+                    widgets::pill("Disabled", theme.warning, false)
+                        .id(id("off"))
+                        .mr_1()
+                        .tooltip(move |w, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                        }),
+                )
+            })
+            .child(action)
+            .child(self.bookmark_button(m, id("bookmark"), cx));
+        let (actions_beside, actions_under) = if stacked { (None, Some(actions)) } else { (Some(actions), None) };
         h_flex()
             .id(id("card"))
             .group(BROWSE_ROW)
@@ -3339,7 +3379,7 @@ impl BrowseView {
                 this.list_focus.focus(window, cx);
                 this.open_detail(open.clone(), cx);
             }))
-            .child(crate::logos::thumb(&self.logos, m.icon(), icon.as_deref(), rems(3.5), cx))
+            .when(level < 3, |r| r.child(crate::logos::thumb(&self.logos, m.icon(), icon.as_deref(), rems(3.5), cx)))
             .child(
                 v_flex()
                     .flex_1()
@@ -3357,31 +3397,10 @@ impl BrowseView {
                             }),
                     )
                     .child(div().text_sm().truncate().child(m.summary.clone()))
-                    .child(stats(m, false, self.on_category(m, cx), cx).pt_0p5()),
+                    .child(stats(m, false, self.on_category(m, cx), cx).pt_0p5())
+                    .children(actions_under.map(|a| a.pt_1())),
             )
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap_1()
-                    .children(self.server_badge(m, id("server"), false, cx))
-                    .when(off, |r| {
-                        let tip: SharedString = match target {
-                            Some(t) => format!("Disabled in {}. Updating keeps it disabled.", t.name),
-                            None => "Disabled. Updating keeps it disabled.".to_string(),
-                        }
-                        .into();
-                        r.child(
-                            widgets::pill("Disabled", theme.warning, false)
-                                .id(id("off"))
-                                .mr_1()
-                                .tooltip(move |w, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
-                                }),
-                        )
-                    })
-                    .child(action)
-                    .child(self.bookmark_button(m, id("bookmark"), cx)),
-            )
+            .children(actions_beside)
             .context_menu({
                 let (view, m) = (cx.entity(), m.clone());
                 let saved = hopper::bookmarks::with(|b| b.has(&m));
@@ -3556,15 +3575,18 @@ impl BrowseView {
             .unwrap_or_default();
         let saved = self.bookmarked.then(|| self.bookmark_results());
         let is_pack = self.class == cf::CLASS_MODPACKS;
+        let room = self.results_room.get();
+        let short_count = room < COUNT_SHORT;
         let note = match &saved {
             Some(list) if list.is_empty() && self.text.is_empty() => {
                 "No bookmarks yet: click the bookmark beside a project's Install to save it here.".to_string()
             }
             Some(list) => format!("{} bookmarked", list.len()),
+            None if short_count => format!("{} results", total_label(self.total)),
             None => format!("{} results on ", total_label(self.total)),
         };
         // The site's name, in its color, after "results on".
-        let site_name = saved.is_none().then(|| {
+        let site_name = (saved.is_none() && !short_count).then(|| {
             div()
                 .flex_none()
                 .text_sm()
@@ -3593,7 +3615,7 @@ impl BrowseView {
         } else {
             results_void(self.results.len(), self.searched, self.loading, self.error.is_some(), &self.searched_text)
         };
-        let sort_bar = saved.is_none().then(|| self.sort_bar(cx));
+        let sort_bar = saved.is_none().then(|| self.sort_bar(sort_level(room), cx));
         let did_you_mean = self.did_you_mean_row(saved.is_none(), cx);
         let theme = cx.theme();
         v_flex()
@@ -3609,7 +3631,11 @@ impl BrowseView {
                     .pb_3()
                     .gap_2()
                     .child(
-                        h_flex().gap_2().child(
+                        h_flex().gap_2()
+                        // Where this row ends, for the Filters drawer to open under.
+                        .relative()
+                        .child(measure_bottom(&self.bar_bottom))
+                        .child(
                         div()
                             .flex_1()
                             .min_w_0()
@@ -3984,26 +4010,59 @@ impl BrowseView {
 
     /// The sorts as a row of icons right of the results count: the picked
     /// one in the site's color with its name, the rest named on hover.
-    fn sort_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn sort_bar(&self, level: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, fg, hover, track, radius) =
             (theme.muted_foreground, theme.foreground, theme.list_hover, theme.muted, theme.radius);
         let color = site_color(self.modrinth);
         let active = self.sort.for_source(self.modrinth);
-        let buttons: Vec<AnyElement> = SortField::ALL
+        let icon_of = |f: SortField| match f {
+            SortField::Popularity => IconName::Flame,
+            SortField::Featured => IconName::Star,
+            SortField::TotalDownloads => IconName::Download,
+            SortField::LastUpdated => IconName::RefreshCw,
+            SortField::Released => IconName::Sparkles,
+            SortField::Name => IconName::ArrowDownAZ,
+        };
+        let fields: Vec<SortField> =
+            SortField::ALL.iter().copied().filter(|f| !self.modrinth || f.supported_on_modrinth()).collect();
+        // Narrowest: one button; its menu has the same choices.
+        if level >= 3 {
+            let view = cx.entity();
+            return Button::new("browse-sort")
+                .small()
+                .outline()
+                .icon(Icon::new(icon_of(active)).text_color(color))
+                .dropdown_caret(true)
+                .tooltip(format!("Sort: {}", active.name()))
+                .dropdown_menu(move |menu, _, _| {
+                    let mut menu = menu.label("Sort by");
+                    for f in fields.clone() {
+                        let v = view.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(f.name()).icon(icon_of(f)).checked(f == active).on_click(move |_, _, cx| {
+                                v.update(cx, |this, cx| {
+                                    if this.sort != f {
+                                        this.sort = f;
+                                        this.store.update(cx, |s, cx| {
+                                            s.update_settings(|st| st.last_sort = f.key().to_string(), cx)
+                                        });
+                                        this.refilter(cx);
+                                    }
+                                })
+                            }),
+                        );
+                    }
+                    menu
+                })
+                .into_any_element();
+        }
+        let buttons: Vec<AnyElement> = fields
             .iter()
             .copied()
-            .filter(|f| !self.modrinth || f.supported_on_modrinth())
             .map(|f| {
                 let on = f == active;
-                let icon = match f {
-                    SortField::Popularity => IconName::Flame,
-                    SortField::Featured => IconName::Star,
-                    SortField::TotalDownloads => IconName::Download,
-                    SortField::LastUpdated => IconName::RefreshCw,
-                    SortField::Released => IconName::Sparkles,
-                    SortField::Name => IconName::ArrowDownAZ,
-                };
+                let icon = icon_of(f);
                 let name = f.name();
                 h_flex()
                     .id(ElementId::Name(format!("sort-{name}").into()))
@@ -4015,8 +4074,13 @@ impl BrowseView {
                     .clickable(cx)
                     .child(Icon::new(icon).small())
                     .map(|d| {
-                        if on {
+                        if on && level < 2 {
                             d.bg(color.opacity(0.15)).text_color(color).font_medium().child(name)
+                        } else if on {
+                            // The chosen field as its icon: the name is in the tooltip.
+                            d.bg(color.opacity(0.15)).text_color(color).tooltip(move |w, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(name).build(w, cx)
+                            })
                         } else {
                             d.text_color(muted)
                                 .hover(move |s| s.bg(hover).text_color(fg))
@@ -4038,7 +4102,7 @@ impl BrowseView {
         h_flex()
             .flex_none()
             .gap_2()
-            .child(div().text_xs().font_semibold().text_color(muted).child("SORT"))
+            .when(level == 0, |r| r.child(div().text_xs().font_semibold().text_color(muted).child("SORT")))
             .child(
                 h_flex()
                     .p_0p5()
@@ -4047,6 +4111,7 @@ impl BrowseView {
                     .bg(track)
                     .children(buttons),
             )
+            .into_any_element()
     }
 
     // ---- detail --------------------------------------------------------
@@ -6137,6 +6202,65 @@ const FILTERS_PANEL: widgets::PanelSpec = widgets::PanelSpec::new("browse.filter
 /// The least room the results keep beside an open project, in rem: a card
 /// (icon, title, two lines, Install) is cut short below it.
 const RESULTS_MIN: f32 = 34.;
+/// An invisible element that records where its parent's bottom edge is
+/// (window px) once laid out.
+fn measure_bottom(cell: &Rc<Cell<f32>>) -> impl IntoElement + use<> {
+    let cell = cell.clone();
+    canvas(move |b, _, _| cell.set(f32::from(b.bottom())), |_, _, _, _| {}).absolute().inset_0()
+}
+
+/// The same for its parent's top edge.
+fn measure_top(cell: &Rc<Cell<f32>>) -> impl IntoElement + use<> {
+    let cell = cell.clone();
+    canvas(move |b, _, _| cell.set(f32::from(b.top())), |_, _, _, _| {}).absolute().inset_0()
+}
+
+/// The results column's width before the page has drawn once, in rem.
+const RESULTS_WIDE: f32 = 80.;
+
+/// How far a result card gives way to the column it sits in (rem): 0 is
+/// the full card; 1 turns "Make a server" into its icon and drops the
+/// "From client pack" chip; 2 puts the actions in a row under the
+/// description so the title keeps the width; 3 drops the picture too.
+/// Measured on the running app: below `CARD_COMPACT` the title was cut to
+/// "A…" at zoom 200.
+fn card_level(room: f32) -> usize {
+    const CARD_FULL: f32 = 55.;
+    const CARD_COMPACT: f32 = 37.;
+    const CARD_STACK: f32 = 24.;
+    if room >= CARD_FULL {
+        0
+    } else if room >= CARD_COMPACT {
+        1
+    } else if room >= CARD_STACK {
+        2
+    } else {
+        3
+    }
+}
+
+/// How far the sort bar gives way to the column (rem), so the count beside
+/// it ("123 results on CurseForge") keeps its room: 0 is the full bar; 1
+/// drops the SORT caption; 2 shows only the chosen field's icon; 3 is one
+/// button with a menu.
+fn sort_level(room: f32) -> usize {
+    const SORT_FULL: f32 = 42.;
+    const SORT_NO_CAPTION: f32 = 38.;
+    const SORT_ICONS: f32 = 33.;
+    if room >= SORT_FULL {
+        0
+    } else if room >= SORT_NO_CAPTION {
+        1
+    } else if room >= SORT_ICONS {
+        2
+    } else {
+        3
+    }
+}
+
+/// Below this the count drops "on CurseForge": the site's color is on the
+/// page already.
+const COUNT_SHORT: f32 = 24.;
 
 /// A filled button in the site's color: the theme's primary for
 /// CurseForge, its green for Modrinth.
@@ -6250,10 +6374,19 @@ impl Render for BrowseView {
             cx.notify();
         }
         let over = no_filters && self.filters_open;
+        let drawer_top = self.bar_bottom.get() - self.page_top.get();
         if !no_filters {
             self.filters_open = false;
         }
         if self.dock.cap_to(has_detail.then_some(win - filters_w - RESULTS_MIN)) {
+            cx.notify();
+        }
+        // What the results column really gets: the cards and the sort bar
+        // fit themselves to it (redrawn when one of them steps a level).
+        let panel_w = if has_detail { self.panel_width(window, cx) } else { 0. };
+        let room = win - filters_w - panel_w;
+        let steps = |r: f32| (card_level(r), sort_level(r), r < COUNT_SHORT);
+        if steps(self.results_room.replace(room)) != steps(room) {
             cx.notify();
         }
         let filters = AnyView::from(filters).cached(StyleRefinement::default().w(rems(filters_w)).flex_none().h_full());
@@ -6263,8 +6396,7 @@ impl Render for BrowseView {
         // every frame. Outside a peek it's open only with a project or an
         // author picked.
         let detail = has_detail.then(|| {
-            let w = self.panel_width(window, cx);
-            AnyView::from(panel).cached(StyleRefinement::default().w(rems(w)).flex_none().h_full())
+            AnyView::from(panel).cached(StyleRefinement::default().w(rems(panel_w)).flex_none().h_full())
         });
         // The filters column: in the row, or (stepped aside and asked for)
         // as a drawer over the results.
@@ -6277,6 +6409,7 @@ impl Render for BrowseView {
             .relative()
             .size_full()
             .items_stretch()
+            .child(measure_top(&self.page_top))
             // The site's color fades in from the top across the whole page,
             // under the filters and the project panel too, which let it
             // show through.
@@ -6301,9 +6434,12 @@ impl Render for BrowseView {
                     div()
                         .id("browse-filters-drawer")
                         .absolute()
-                        .top_0()
+                        // Under the search row, so the Filters button that
+                        // closes the drawer isn't covered (it was, by up to
+                        // 38 px at zoom 200).
+                        .top(px((drawer_top).max(0.)))
+                        .bottom_0()
                         .left_0()
-                        .h_full()
                         .w(rems(open_w))
                         .occlude()
                         // Solid, or the results show through the filters.
@@ -6575,4 +6711,29 @@ pub fn observe_peek<V: 'static>(
             changed(this, cx);
         }
     })
+}
+
+#[cfg(test)]
+mod narrow_tests {
+    use super::{card_level, sort_level};
+
+    #[test]
+    fn cards_and_sort_bar_only_give_way_as_the_column_narrows() {
+        // Wider never asks for more folding than narrower.
+        let rooms: Vec<f32> = (10..120).map(|r| r as f32).collect();
+        for w in rooms.windows(2) {
+            assert!(card_level(w[0]) >= card_level(w[1]));
+            assert!(sort_level(w[0]) >= sort_level(w[1]));
+        }
+    }
+
+    #[test]
+    fn wide_column_is_untouched_and_the_narrowest_is_fully_folded() {
+        assert_eq!((card_level(90.), sort_level(90.)), (0, 0));
+        assert_eq!((card_level(12.), sort_level(12.)), (3, 3));
+        // 1440 px at zoom 200 is 45 rem: a page with the filters beside it
+        // is about 30, where the card stacks its actions.
+        assert_eq!(card_level(30.), 2);
+        assert_eq!(sort_level(30.), 3);
+    }
 }
