@@ -237,7 +237,7 @@ body.picking, body.picking * { user-select: none !important; cursor: grabbing !i
 /* An on/off switch: <label class="switch"><input type="checkbox" …><span></span></label>. Off grey, on accent (desktop's Switch). */
 .switch { position: relative; display: inline-block; width: 32px; height: 18px; flex: none; cursor: pointer; }
 .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
-.switch span { position: absolute; inset: 0; background: #64646e; border-radius: var(--radius); transition: background .15s; }
+.switch span { position: absolute; inset: 0; background: #72727c; border-radius: var(--radius); transition: background .15s; }
 .switch span::after { content: ''; position: absolute; width: 14px; height: 14px; border-radius: var(--radius-sm); background: #fff; top: 2px; left: 2px; transition: left .15s; }
 .switch input:checked + span { background: var(--acc); }
 .switch input:checked + span::after { left: 16px; }
