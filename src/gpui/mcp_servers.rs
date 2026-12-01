@@ -29,7 +29,7 @@ pub fn answer(store: &Entity<Store>, name: &str, args: Value, reply: Sender<Repl
     match name {
         "server_sync" => {
             let Some(inst) = s.paired(&server).cloned() else {
-                let _ = reply.send(Err(format!("{} isn't paired with a game (pair it on its Sync tab).", server.name)));
+                let _ = reply.send(Err(format!("{} isn't paired with an instance (pair it on its Sync tab).", server.name)));
                 return;
             };
             let anyway = s.settings().sync_anyway.clone();

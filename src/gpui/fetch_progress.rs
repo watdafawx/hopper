@@ -267,9 +267,9 @@ impl FetchView {
         let lower = |s: String| s[..1].to_lowercase() + &s[1..];
         if self.step == Step::Done {
             if self.total > 1 {
-                format!("Downloaded {} files; adding them to the game", self.total)
+                format!("Downloaded {} files; adding them to the instance", self.total)
             } else {
-                format!("Downloaded {}; adding it to the game", self.name)
+                format!("Downloaded {}; adding it to the instance", self.name)
             }
         } else if self.running() {
             let step = lower(self.step.label(self.size));

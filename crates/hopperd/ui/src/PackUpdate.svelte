@@ -503,7 +503,7 @@
               {#if openFiles}<button class="btn sm" onclick={() => { openFiles(result.backups); onClose(); }}><FolderOpen size={13} />Open</button>{/if}
             </div>
           {/if}
-          <div class="tiny muted">Players need the same pack version to join: update their games too.</div>
+          <div class="tiny muted">Players need the same pack version to join: update their instances too.</div>
         </div>
         <div class="foot one"><button class="btn pri" onclick={onClose}>Close</button></div>
       {:else}

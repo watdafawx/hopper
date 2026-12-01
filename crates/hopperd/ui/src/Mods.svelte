@@ -894,12 +894,12 @@
     <ModBackups {server} onChanged={() => { load(); loadBackupCount(); checkUpdates(false); }} />
   {:else if data && !mods.length}
     <!-- Truly empty: no toolbar or columns, the same empty state as every content tab (desktop's empty_top). -->
-    <div class="empty-state top"><span class="es-ic"><Package size={20} /></span><b>No mods yet</b><p>Use Add mods to find mods for this server, or drop .jar files on the window.</p><div class="row" style="justify-content:center"><a class="btn sm pri" href="#{browseHash('mods', server.id)}"><Plus size={13} />Add mods</a>{#if srcOn}<button class="btn sm" onclick={() => (sourceFor = { follow: null })}><Link size={13} />From GitHub or a link…</button>{/if}</div></div>
+    <div class="empty-state top"><span class="es-ic"><Package size={20} /></span><b>No mods yet</b><p>Add content finds mods for this server, or drop .jar files on the window.</p><div class="row" style="justify-content:center"><a class="btn sm pri" href="#{browseHash('mods', server.id)}"><Plus size={13} />Add mods</a>{#if srcOn}<button class="btn sm" onclick={() => (sourceFor = { follow: null })}><Link size={13} />From GitHub or a link…</button>{/if}</div></div>
   {:else}
     <!-- Laid out as desktop's: actions, search, what's listed (Filter), in what order (Sort). -->
     <div class="row toolbar">
       <!-- The arrow only shows with mods from links on: Browse is then the only way to add. -->
-      {#if srcOn}<span class="addsplit"><a class="btn sm" href="#{browseHash('mods', server.id)}" title="Add mods" oncontextmenu={openAdd}><Plus size={13} /><span class="lb">Add mods</span></a><button class="btn sm" title="Other ways to add" aria-label="Other ways to add" aria-haspopup="menu" aria-expanded={!!addMenu} onclick={openAdd}><ChevronDown size={12} /></button></span>{:else}<a class="btn sm" href="#{browseHash('mods', server.id)}" title="Add mods"><Plus size={13} /><span class="lb">Add mods</span></a>{/if}
+      {#if srcOn}<span class="addsplit"><a class="btn sm" href="#{browseHash('mods', server.id)}" title="Add content" oncontextmenu={openAdd}><Plus size={13} /><span class="lb">Add content</span></a><button class="btn sm" title="Other ways to add" aria-label="Other ways to add" aria-haspopup="menu" aria-expanded={!!addMenu} onclick={openAdd}><ChevronDown size={12} /></button></span>{:else}<a class="btn sm" href="#{browseHash('mods', server.id)}" title="Add content"><Plus size={13} /><span class="lb">Add content</span></a>{/if}
       <span class="row upd">
         <!-- The last check's results stay up while a new one runs; with results on screen the refresh button spins instead, so nothing moves. -->
         <!-- Update all and the check button are one split button; with nothing to update the check button stands alone. -->
@@ -1045,7 +1045,7 @@ Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><spa
           {:else if filtered}
             <div class="empty-state"><span class="es-ic"><Search size={20} /></span><b>Nothing matches</b><p>No item here fits the search and filters.</p><button class="btn sm" onclick={clearFilters}>Clear search and filters</button></div>
           {:else}
-            <div class="empty-state"><span class="es-ic"><Package size={20} /></span><b>No mods yet</b><p>Use Add mods to find mods for this server, or drop .jar files on the window.</p><div class="row" style="justify-content:center"><a class="btn sm pri" href="#{browseHash('mods', server.id)}"><Plus size={13} />Add mods</a>{#if srcOn}<button class="btn sm" onclick={() => (sourceFor = { follow: null })}><Link size={13} />From GitHub or a link…</button>{/if}</div></div>
+            <div class="empty-state"><span class="es-ic"><Package size={20} /></span><b>No mods yet</b><p>Add content finds mods for this server, or drop .jar files on the window.</p><div class="row" style="justify-content:center"><a class="btn sm pri" href="#{browseHash('mods', server.id)}"><Plus size={13} />Add mods</a>{#if srcOn}<button class="btn sm" onclick={() => (sourceFor = { follow: null })}><Link size={13} />From GitHub or a link…</button>{/if}</div></div>
           {/if}
         {/if}
       </div>

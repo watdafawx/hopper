@@ -72,7 +72,7 @@ impl LaunchersList {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Manage this launcher's games".into()),
+            prompt: Some("Manage this launcher's instances".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(p))) = rx.await else { return };
@@ -99,7 +99,7 @@ impl LaunchersList {
                     }
                     None => {
                         this.note = Some(format!(
-                            "No Modrinth App, Prism, MultiMC, ATLauncher, GDLauncher or FTB App games in {}.",
+                            "No Modrinth App, Prism, MultiMC, ATLauncher, GDLauncher or FTB App instances in {}.",
                             p.display()
                         ));
                     }
@@ -160,7 +160,7 @@ impl Render for LaunchersList {
                         .child(
                             widgets::caption(
                                 match n {
-                                    Some(n) => format!("{n} games · {}", p.display()),
+                                    Some(n) => format!("{n} instances · {}", p.display()),
                                     None => p.display().to_string(),
                                 },
                                 cx,
@@ -190,11 +190,11 @@ impl Render for LaunchersList {
         v_flex()
             .gap_3()
             .child(line(
-                "Manage their games where they are, without copying. They keep working in that launcher too.",
+                "Manage their instances where they are, without copying. They keep working in that launcher too.",
             ))
             .when(empty, |c| {
                 c.child(line(
-                    "No Modrinth App, Prism, MultiMC, ATLauncher, GDLauncher or FTB App games found on this PC.",
+                    "No Modrinth App, Prism, MultiMC, ATLauncher, GDLauncher or FTB App instances found on this PC.",
                 ))
             })
             .child(list)
@@ -207,7 +207,7 @@ impl Render for LaunchersList {
                         .outline()
                         .icon(IconName::FolderOpen)
                         .label("Add a launcher folder…")
-                        .tooltip("For a portable MultiMC or a moved games folder")
+                        .tooltip("For a portable MultiMC or a moved instances folder")
                         .on_click(cx.listener(|this, _, window, cx| this.add_folder(window, cx))),
                 ),
             )

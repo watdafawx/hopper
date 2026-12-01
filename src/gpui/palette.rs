@@ -61,7 +61,7 @@ impl Section {
             Section::Recent => "Recent",
             Section::Actions => "Actions",
             Section::Navigation => "Navigation",
-            Section::Instances => "Games",
+            Section::Instances => "Instances",
             Section::Servers => "Servers",
             Section::Mods => "Mods",
             Section::Themes => "Themes",
@@ -248,7 +248,7 @@ fn build(app: &AppView, cx: &App) -> (Vec<Item>, Option<SharedString>) {
         let name = i.name.as_str();
         // Play isn't listed before typing, so Ctrl+K, Enter can't launch.
         v.push(Item::new(S::Actions, IconName::Play, format!("Play {name}"), Target::Inst(r(), InstAct::Play)).words("launch start run game"));
-        v.push(Item::new(S::Actions, IconName::FolderOpen, "Open game folder", Target::Inst(r(), InstAct::Folder)).words("explorer files").browse());
+        v.push(Item::new(S::Actions, IconName::FolderOpen, "Open instance folder", Target::Inst(r(), InstAct::Folder)).words("explorer files").browse());
         v.push(Item::new(S::Actions, IconName::CircleArrowUp, "Check for mod updates", Target::Inst(r(), InstAct::CheckUpdates)).words("upgrade").browse());
         v.push(Item::new(S::Actions, IconName::ScrollText, "Open logs", Target::Inst(r(), InstAct::Logs)).words("latest.log crash reports crash help crash assistant"));
         v.push(Item::new(S::Actions, IconName::Server, "Host a server…", Target::Inst(r(), InstAct::Host)).words("create server multiplayer host this pc"));
@@ -257,7 +257,7 @@ fn build(app: &AppView, cx: &App) -> (Vec<Item>, Option<SharedString>) {
         v.push(Item::new(S::Actions, IconName::Link, "Add a mod from GitHub or a link…", Target::Inst(r(), InstAct::AddFromLink)).words("github maven jenkins url download jar release source add mod"));
     }
     // App-wide actions.
-    v.push(Item::new(S::Actions, IconName::Plus, "Create game", Target::Act(Act::Create)).words("new").browse());
+    v.push(Item::new(S::Actions, IconName::Plus, "Create instance", Target::Act(Act::Create)).words("new").browse());
     v.push(Item::new(S::Actions, IconName::Import, "Import a modpack", Target::Act(Act::Import)).words("zip curseforge add").browse());
     v.push(Item::new(S::Actions, IconName::Link, "Install from a share code", Target::Act(Act::Redeem)).words("code friend paste join pack redeem").browse());
     v.push(Item::new(S::Actions, IconName::SunMoon, "Toggle light / dark theme", Target::Act(Act::ToggleTheme)).words("dark light mode appearance").browse());
@@ -268,7 +268,7 @@ fn build(app: &AppView, cx: &App) -> (Vec<Item>, Option<SharedString>) {
     }
     v.push(Item::new(S::Actions, IconName::SquareTerminal, "Connect a server panel…", Target::Act(Act::ConnectPanel)).words("server panel crafty mcss pterodactyl pelican hopper server hopperd connect"));
     v.push(Item::new(S::Actions, IconName::Sparkles, "Run setup again", Target::Act(Act::Setup)).words("first run wizard welcome onboarding curseforge api key install"));
-    v.push(Item::new(S::Actions, IconName::RefreshCw, "Re-read games and servers", Target::Act(Act::Refresh)).words("refresh reload rescan").key("f5"));
+    v.push(Item::new(S::Actions, IconName::RefreshCw, "Re-read instances and servers", Target::Act(Act::Refresh)).words("refresh reload rescan").key("f5"));
     v.push(Item::new(S::Actions, IconName::ZoomIn, "Zoom in", Target::Act(Act::ZoomIn)).words("bigger larger scale").key("ctrl-="));
     v.push(Item::new(S::Actions, IconName::ZoomOut, "Zoom out", Target::Act(Act::ZoomOut)).words("smaller scale").key("ctrl--"));
     v.push(Item::new(S::Actions, IconName::RotateCcw, "Reset zoom", Target::Act(Act::ZoomReset)).words("100% scale").key("ctrl-0"));

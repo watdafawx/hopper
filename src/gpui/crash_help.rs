@@ -163,7 +163,7 @@ impl Render for CrashHelp {
         let theme = cx.theme();
         let (text, key_part) = match self.present {
             Present::On => return div().into_any_element(),
-            Present::Off => ("Crash Assistant is in this game's mods but turned off. Turn it on in Mods if you want its in-game crash window.", "off"),
+            Present::Off => ("Crash Assistant is in this instance's mods but turned off. Turn it on in Mods if you want its in-game crash window.", "off"),
             Present::Missing => ("Want more detail inside the game? A separate mod called Crash Assistant can explain crashes while you play.", "missing"),
         };
         let place = self.root.as_ref().map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();

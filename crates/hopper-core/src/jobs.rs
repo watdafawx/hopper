@@ -318,7 +318,7 @@ impl Jobs {
                     j.detail = waited_line(j.waited, j.waits_failed);
                     if j.waits_failed > 0 {
                         j.notes.push(format!(
-                            "{} of {} files from the CurseForge website didn't download. Retry them from the game's Mods tab.",
+                            "{} of {} files from the CurseForge website didn't download. Retry them from the instance's Mods tab.",
                             j.waits_failed, j.waited
                         ));
                     }

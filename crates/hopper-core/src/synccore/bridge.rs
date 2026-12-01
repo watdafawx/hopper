@@ -270,7 +270,7 @@ impl Fetch for InstFetch<'_> {
     }
 
     fn apply_other(&self, step: &Step) -> anyhow::Result<()> {
-        let mut inst = instances::load(&self.root).ok_or_else(|| anyhow::anyhow!("the game couldn't be read"))?;
+        let mut inst = instances::load(&self.root).ok_or_else(|| anyhow::anyhow!("the instance couldn't be read"))?;
         let who = self.who_of(step);
         let _scope = crate::actor::begin(&self.root, Some(who));
         // Everything the installers change for this step is the friend's. A
@@ -326,7 +326,7 @@ impl Fetch for InstFetch<'_> {
                         Ok(())
                     }
                     None if self.adds.contains(k) || step.to == Value::Gone => Ok(()),
-                    None => anyhow::bail!("the mod {} locked isn't in this game", step.name),
+                    None => anyhow::bail!("the mod {} locked isn't in this instance", step.name),
                 }
             }
         }

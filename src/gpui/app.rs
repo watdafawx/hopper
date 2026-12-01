@@ -403,7 +403,7 @@ impl AppView {
                         alert
                             .title(format!("Pair with {}?", req.name))
                             .description(format!(
-                                "From {}. Accept only if this code matches the one on their screen: {}. Once paired, they can read and write this PC's game folders (mods, config…); replaced files are backed up.",
+                                "From {}. Accept only if this code matches the one on their screen: {}. Once paired, they can read and write this PC's instance folders (mods, config…); replaced files are backed up.",
                                 req.addr, req.code
                             ))
                             .confirm()
@@ -1744,7 +1744,7 @@ impl AppView {
                                         .ghost()
                                         .small()
                                         .icon(IconName::RefreshCw)
-                                        .when(!dialog, |b| b.tooltip("Re-read games and servers from disk (F5)"))
+                                        .when(!dialog, |b| b.tooltip("Re-read instances and servers from disk (F5)"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.refresh(&Refresh, window, cx)
                                         })),

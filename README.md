@@ -11,7 +11,7 @@ step with them.
 
 **[Website](https://watdafawx.github.io/hopper/)** · **[Download hopper.exe](https://github.com/watdafawx/hopper/releases/latest/download/hopper.exe)** (Windows 10 and 11) · [Hopper Server downloads](https://github.com/watdafawx/hopper/releases?q=hopperd&expanded=true) (Windows, Linux, `ghcr.io/watdafawx/hopperd`) · [All releases](https://github.com/watdafawx/hopper/releases)
 
-![Game overview](docs/screenshots/overview.png)
+![Instance overview](docs/screenshots/overview.png)
 
 ## Why Hopper
 
@@ -23,17 +23,17 @@ In the open: most of Hopper's code is written with help from AI, Anthropic's Cla
 
 ## What it does
 
-- **Library**: your games, with a pack-art header and an Overview of playtime, mods, worlds and recent screenshots. Play, update packs (with a preview that merges your config changes into the new version), manage mods, resource packs, shaders, worlds and screenshots, read logs and crashes.
+- **Library**: your instances, with a pack-art header and an Overview of playtime, mods, worlds and recent screenshots. Play, update packs (with a preview that merges your config changes into the new version), manage mods, resource packs, shaders, worlds and screenshots, read logs and crashes.
 - **Performance**: each run is recorded (FPS, 1% lows and frame times from Windows' present events, CPU, RAM, GPU, GC pauses and peak heap from Java's GC log, load time), and runs are compared side by side per Java argument preset. Nothing is injected into the game. FPS needs admin or the Performance Log Users group.
-- **Other launchers**: manage Modrinth App, Prism / MultiMC, ATLauncher, GDLauncher and FTB App games where they are, without copying them. CurseForge's folder is read in place too.
+- **Other launchers**: manage Modrinth App, Prism / MultiMC, ATLauncher, GDLauncher and FTB App instances where they are, without copying them. CurseForge's folder is read in place too.
 - **Browse**: CurseForge and Modrinth: install mods and modpacks, with dependencies.
 - **Servers**: each server's loader, Java and mods, plus a diagnosis. With a server panel (Crafty Controller 4, MCSS, Pterodactyl / Pelican) you can start, stop, restart or kill it, see CPU, memory and players, use its console and its backups, through the panel's API. See [Server panels](#server-panels) for what each one supports.
-- **Hosting**: run servers on your own PC: from a pack's official server pack or the game's mods, with Java picked or downloaded for you, a server.properties editor, JVM presets, daily restarts with warnings and crash recovery. A backup mod's backups (SimpleBackups, FTB Backups, Advanced Backups…) are listed and restorable.
+- **Hosting**: run servers on your own PC: from a pack's official server pack or the instance's mods, with Java picked or downloaded for you, a server.properties editor, JVM presets, daily restarts with warnings and crash recovery. A backup mod's backups (SimpleBackups, FTB Backups, Advanced Backups…) are listed and restorable.
 - **Server sync**: compare a server with its pack and push or pull mods and configs, with backups and undo.
 - **Logs & crashes**: the game's live log, debug.log and crash reports, with search, an errors-only filter and mclo.gs sharing. Crash help names the mod behind a crash (certain, likely or possible), says what happened and offers the fix: install a missing mod, update the loader, roll back to the last working version or play without it. It can also install [Crash Assistant](https://modrinth.com/mod/crash-assistant), KostromDan's mod that explains crashes in game.
 - **Hopper Server**: pair Hopper with [Hopper Server](crates/hopperd/README.md), a server panel for Windows, Linux and Docker with a web UI: console, files, mods, players, backups (with off-site copies), schedules, alerts, people with roles, server addresses and sleeping servers. Server sync and server pack updates then work over the network.
 - **Accounts**: several Microsoft accounts; try skins on an animated 3D model (walk, run, swim, dance and more), then change your skin (file, link or player name), cape and name.
-- **Ctrl+K**: jump to any game, tab, server or mod, or run an action.
+- **Ctrl+K**: jump to any instance, tab, server or mod, or run an action.
 - **Ctrl+,**: Settings, with a search over every setting (Ctrl+F there too).
 - **Friends**: share packs with friends and groups. Invite with a code, follow a friend's pack, or keep a group's packs the same for everyone. Changes arrive by themselves, even while you play, and any mod can stay Only on this PC.
 - **History**: every change with who made it (you, a friend or a group), with a filter by person. Undo one change or a whole batch.
@@ -78,8 +78,8 @@ Hopper checks its latest release at start and updates itself from it.
 ## Setup
 
 - **CurseForge**: works out of the box with Hopper's built-in key. You can add your own key too: see [CurseForge key](#curseforge-key).
-- **Folders**: Settings → Library & folders points at your games (CurseForge's `Instances` folder works) and Mojang's launcher; Settings → Servers at the folder your servers live in (see [Your servers](#your-servers)). Folders save as you leave the field, and the library refreshes.
-- **Other launchers**: Settings → Other launchers lists the ones found on this PC; switch each on to see its games in your Library. "Add a launcher folder…" covers a portable MultiMC or a moved games folder.
+- **Folders**: Settings → Library & folders points at your instances (CurseForge's `Instances` folder works) and Mojang's launcher; Settings → Servers at the folder your servers live in (see [Your servers](#your-servers)). Folders save as you leave the field, and the library refreshes.
+- **Other launchers**: Settings → Other launchers lists the ones found on this PC; switch each on to see its instances in your Library. "Add a launcher folder…" covers a portable MultiMC or a moved instances folder.
 - **Server panel** (optional): Settings → Servers takes the panel's address (e.g. `https://myserver:8443`) and an API key. For Crafty: your user → API Keys, with the Commands permission. Servers match by folder name, game port or name.
 - **Playing without Mojang's launcher**: works out of the box. Hopper's releases include Hopper's own Microsoft app id: sign in with your Microsoft account (Settings → Accounts) and Play starts the game from Hopper itself, with no launcher. Only if you build Hopper from source: put an Azure app id approved for the Minecraft API in `.env` as `MS_CLIENT_ID` (see `.env.example`); without it that build keeps starting games through Mojang's launcher.
 
@@ -99,15 +99,15 @@ Builds you make yourself have no built-in key: put `CF_API_KEY=...` in `.env`, p
 
 ### Files you download in your browser
 
-Some mod authors only allow downloads from the CurseForge website, for every app. When a pack or a mod needs one of those, Hopper shows **N files to download in your browser** with **Open pages**. Download them as usual: Hopper watches your Downloads folder, checks each file against CurseForge's checksum, puts it in the game (even when the browser renamed it to `name (1).jar`), and deletes it from Downloads.
+Some mod authors only allow downloads from the CurseForge website, for every app. When a pack or a mod needs one of those, Hopper shows **N files to download in your browser** with **Open pages**. Download them as usual: Hopper watches your Downloads folder, checks each file against CurseForge's checksum, puts it in the instance (even when the browser renamed it to `name (1).jar`), and deletes it from Downloads.
 
 ## Your servers
 
 Hopper works with servers wherever their files can be reached as a folder:
 
-- **On this PC**: use **Host a server on this PC…** on a game (or **+** on the Servers page). Hopper downloads the pack's server files and runs them itself, with start/stop, console, scheduled restarts and backups. Nothing else to set up.
+- **On this PC**: use **Host a server on this PC…** on an instance (or **+** on the Servers page). Hopper downloads the pack's server files and runs them itself, with start/stop, console, scheduled restarts and backups. Nothing else to set up.
 - **On another PC in your home**: share the folder that holds your server folders (right-click → Properties → Sharing), then on this PC either map it to a drive letter or use the `\\PC-NAME\share` path. Put that path in Settings → Servers → Server packs, and the PC's name in Server host (for status pings). Server sync then compares and copies files directly. If a panel such as Crafty, MCSS or Pterodactyl runs the servers, add it in Settings → Servers for start/stop, console and backups.
-- **At a host or on a VPS** (no shared folder): Hopper can't copy files there yet. Get the server files with the game's **⋯ → Download server pack…** (when the pack publishes one), upload them with your host's file manager or SFTP, and if the host runs Pterodactyl, add it as the Server panel to control the server from Hopper.
+- **At a host or on a VPS** (no shared folder): Hopper can't copy files there yet. Get the server files with the instance's **⋯ → Download server pack…** (when the pack publishes one), upload them with your host's file manager or SFTP, and if the host runs Pterodactyl, add it as the Server panel to control the server from Hopper.
 
 ## Server panels
 

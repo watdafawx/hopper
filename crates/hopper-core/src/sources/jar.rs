@@ -148,7 +148,7 @@ pub fn misfit(info: &JarInfo, mc: &str, loader: &str) -> Option<String> {
                 || (loader == "neoforge" && *l == "forge" && mc_before(mc, "1.20.5"))
         });
         if !ok {
-            return Some(format!("This file is a {} mod; the game uses {}", pretty(info.loaders[0]), pretty(loader)));
+            return Some(format!("This file is a {} mod; the instance uses {}", pretty(info.loaders[0]), pretty(loader)));
         }
     }
     if !mc.is_empty() && !info.minecraft.is_empty() && accepts(&info.minecraft, mc) == Some(false) {

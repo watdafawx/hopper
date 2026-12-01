@@ -1,7 +1,7 @@
 # Publishing a mod so Hopper can install and update it
 
 For agents and developers who publish their own mods outside CurseForge
-and Modrinth. Hopper's "From GitHub or a link" (Add mods ▾) and
+and Modrinth. Hopper's "From GitHub or a link" (Add content ▾) and
 "Follow a source" read your releases as described here. Players turn this on
 in Settings › Mod sources. Hopper never runs anything from
 a download: it only opens the jar as a zip to read its metadata.
@@ -23,7 +23,7 @@ a download: it only opens the jar as a zip to read its metadata.
    version, and put both in the name, split by `-`, `+`, `_` or `.`:
    `modid-1.4.2+neoforge-1.21.1.jar`, `modid-1.4.2+fabric-1.21.1.jar`.
    Hopper recognises `neoforge`, `forge`, `fabric` and `quilt` (Quilt
-   games take Fabric jars), and Minecraft versions like `1.21.1`,
+   instances take Fabric jars), and Minecraft versions like `1.21.1`,
    `1.21`, `1.21.x` and the yearly `26.1`. Naming the loader only in the tag
    (`neoforge/v1.4.2`) also works.
 4. **Skip extra jars by name.** Names ending in `-sources`, `-javadoc`,
@@ -80,9 +80,9 @@ lookup, then cached), but that is slower, so name your files.
 
 ## Resource packs, shader packs and data packs
 
-The Resource packs and Shaders tabs (the Add menu › From GitHub or a link)
+The Resource packs and Shaders tabs (Add content ▾ › From GitHub or a link)
 and Hopper Server's Worlds › Data packs take packs from the same sources,
-into the location the player picks (This game, Paxi, Global Packs, or a
+into the location the player picks (This instance, Paxi, Global Packs, or a
 server world's `datapacks/`).
 
 - **A folder on a branch.** Paste the folder's link:
