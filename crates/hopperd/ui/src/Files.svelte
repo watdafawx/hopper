@@ -1025,7 +1025,7 @@
   }
   /* Words beside the buttons' icons where the bar has the room; icons with a tooltip before that. */
   .btn.icon .xl { display: none; margin-left: 5px; }
-  @container ftool (min-width: 1240px) {
+  @container ftool (min-width: 1480px) {
     .btn.icon:has(.xl) { width: auto; padding-inline: 8px; }
     .btn.icon .xl { display: inline; }
   }
