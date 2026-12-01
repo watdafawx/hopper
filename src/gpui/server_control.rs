@@ -554,9 +554,8 @@ impl ServerControl {
             .unwrap_or_default()
     }
 
-    /// Asks first where it costs something: a kill always, a stop or
-    /// restart while players are on or when Hopper can't see who is. With
-    /// nobody on it just goes (the toast says so).
+    /// Asks first for every power action: the question names who is on (or
+    /// says nobody is) for a stop or restart.
     pub(crate) fn request(&mut self, action: PanelAction, window: &mut Window, cx: &mut Context<Self>) {
         crate::hero_drift::kick(1.6, 0.);
         let name = self.server_name(cx);

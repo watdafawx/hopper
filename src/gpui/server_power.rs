@@ -78,8 +78,7 @@ pub fn menu_items(store: &Entity<Store>, root: &PathBuf, cx: &App) -> Vec<(&'sta
     }
 }
 
-/// Asks when the page's buttons would (players on, or not known), then
-/// sends `action` to the server's panel.
+/// Asks as the page's buttons do, then sends `action` to the server's panel.
 pub fn request(store: Entity<Store>, root: PathBuf, action: PanelAction, window: &mut Window, cx: &mut App) {
     let s = store.read(cx);
     let Some(srv) = s.servers().iter().find(|x| x.root == root) else { return };
