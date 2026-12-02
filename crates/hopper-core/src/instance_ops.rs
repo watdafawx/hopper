@@ -1361,122 +1361,66 @@ pub struct PackMatch {
     pub file: Option<cf::File>,
 }
 
-/// Packs found on CurseForge or Modrinth: zips by file hash (CurseForge's
-/// fingerprint, Modrinth's sha1), then the rest (folders, repacked zips)
-/// by a search for their name that must match a project's name or slug,
+/// A pack neither site knows by its hash (a folder, a repacked zip), looked
+/// for by a search for its name that must match a project's name or slug,
 /// among projects of `class` (or mods: some data packs are published as
-/// mods, for Modrinth's datapack loader). The flag is false when a site
-/// didn't answer, so packs not found may be there after all.
-pub fn identify_packs(paths: &[PathBuf], class: u32) -> (std::collections::HashMap<PathBuf, PackMatch>, bool) {
-    let mut answered = true;
-    use std::collections::HashMap;
-    let mut by_fp: HashMap<u32, Vec<PathBuf>> = HashMap::new();
-    let mut by_sha: HashMap<String, Vec<PathBuf>> = HashMap::new();
-    // Packs added from GitHub or a link are known on this PC already.
-    let from_sources = crate::sources::packs::identify(paths);
-    for p in paths.iter().filter(|p| p.is_file() && !from_sources.contains_key(*p)) {
-        let Ok(bytes) = fs::read(p) else { continue };
-        by_fp.entry(cf::fingerprint(&bytes)).or_default().push(p.clone());
-        by_sha.entry(crate::modrinth::sha1(&bytes)).or_default().push(p.clone());
+/// mods, for Modrinth's datapack loader). `Err` when no search answered,
+/// so a miss then may be there after all. Hashes first: see
+/// [`crate::pack_ident`].
+pub fn pack_by_name(path: &Path, class: u32) -> anyhow::Result<Option<PackMatch>> {
+    let file = path.file_name().unwrap_or_default().to_string_lossy();
+    let name = pack_search_name(&file);
+    let want = squash(&name);
+    if want.len() < 4 {
+        return Ok(None);
     }
-    // Path → (CurseForge id, file) or (Modrinth id, file).
-    let mut cf_ids: HashMap<PathBuf, (u64, cf::File)> = HashMap::new();
-    let mut mr_ids: HashMap<PathBuf, (String, cf::File)> = HashMap::new();
-    if !by_fp.is_empty() {
-        match cf::match_fingerprints(&by_fp.keys().copied().collect::<Vec<_>>()) {
-            Ok(matches) => {
-                for m in matches {
-                    for p in by_fp.get(&(m.file.file_fingerprint as u32)).into_iter().flatten() {
-                        cf_ids.insert(p.clone(), (m.id, m.file.clone()));
-                    }
-                }
-            }
-            Err(_) => answered = false,
-        }
-    }
-    let by_sha_result = (!by_sha.is_empty())
-        .then(|| crate::modrinth::versions_by_sha1(&by_sha.keys().cloned().collect::<Vec<_>>()));
-    if matches!(by_sha_result, Some(Err(_))) {
-        answered = false;
-    }
-    if let Some(Ok(versions)) = by_sha_result {
-        for (sha, v) in versions {
-            for p in by_sha.get(&sha).into_iter().flatten() {
-                if !cf_ids.contains_key(p) {
-                    mr_ids.insert(p.clone(), (v.project_id.clone(), crate::modrinth::version_to_file(&v)));
-                }
-            }
-        }
-    }
-    let mut out: HashMap<PathBuf, PackMatch> = from_sources
-        .into_iter()
-        .map(|(p, (project, file))| (p, PackMatch { project, file: Some(file) }))
-        .collect();
-    let mut ids: Vec<u64> = cf_ids.values().map(|(id, _)| *id).collect();
-    ids.sort_unstable();
-    ids.dedup();
-    if !ids.is_empty()
-        && let Ok(mods) = cf::get_mods(&ids)
-    {
-        for (p, (id, f)) in &cf_ids {
-            if let Some(m) = mods.iter().find(|m| m.id == *id) {
-                out.insert(p.clone(), PackMatch { project: m.clone(), file: Some(f.clone()) });
-            }
-        }
-    }
-    let mut ids: Vec<String> = mr_ids.values().map(|(id, _)| id.clone()).collect();
-    ids.sort_unstable();
-    ids.dedup();
-    if !ids.is_empty()
-        && let Ok(projects) = crate::modrinth::projects(&ids)
-    {
-        for (p, (id, f)) in &mr_ids {
-            if let Some(pr) = projects.iter().find(|pr| pr.id == *id) {
-                let project = crate::modrinth::project_to_mod(pr, "");
-                out.insert(p.clone(), PackMatch { project, file: Some(f.clone()) });
-            }
-        }
-    }
-    let rest: Vec<&PathBuf> = paths.iter().filter(|p| !out.contains_key(*p)).collect();
-    for p in rest {
-        let file = p.file_name().unwrap_or_default().to_string_lossy();
-        let name = pack_search_name(&file);
-        let want = squash(&name);
-        if want.len() < 4 {
-            continue;
-        }
-        let same = |m: &cf::Mod| squash(&m.name) == want || squash(&m.slug) == want;
-        // A project named differently from its files ("The Brazilian
-        // Project [1.21.1-1.3.0].zip" of "The Brazilian Localization
-        // Project") is still the one when it published a file of exactly
-        // this name: a repacked copy of that file, so its hash misses.
-        let by_file = |v: &[cf::Mod]| {
-            v.iter().take(3).find_map(|m| {
-                let files = crate::source::files(m.id, "", cf::Loader::Any).ok()?;
-                let f = file_named(&files, &file)?;
-                Some(PackMatch { project: m.clone(), file: Some(f) })
+    let same = |m: &cf::Mod| squash(&m.name) == want || squash(&m.slug) == want;
+    // A project named differently from its files ("The Brazilian
+    // Project [1.21.1-1.3.0].zip" of "The Brazilian Localization
+    // Project") is still the one when it published a file of exactly
+    // this name: a repacked copy of that file, so its hash misses.
+    let by_file = |v: &[cf::Mod]| {
+        v.iter().take(3).find_map(|m| {
+            let files = crate::source::files(m.id, "", cf::Loader::Any).ok()?;
+            let f = file_named(&files, &file)?;
+            Some(PackMatch { project: m.clone(), file: Some(f) })
+        })
+    };
+    let look_in = |v: Vec<cf::Mod>| match v.iter().find(|m| same(m)) {
+        Some(m) => Some(PackMatch { project: m.clone(), file: None }),
+        None => by_file(&v),
+    };
+    // Both sites, the pack's class then mods, side by side; the first in
+    // that order that matches wins.
+    let tries = [(class, true), (class, false), (cf::CLASS_MODS, true), (cf::CLASS_MODS, false)];
+    let results: Vec<anyhow::Result<Option<PackMatch>>> = std::thread::scope(|sc| {
+        let handles: Vec<_> = tries
+            .iter()
+            .map(|&(class_id, curseforge)| {
+                let (name, look) = (&name, &look_in);
+                sc.spawn(move || {
+                    let s = cf::Search { class_id, text: name.clone(), ..Default::default() };
+                    let (v, _) = if curseforge { cf::search(&s)? } else { crate::modrinth::search(&s)? };
+                    Ok(look(v))
+                })
             })
-        };
-        let hit = [class, cf::CLASS_MODS].into_iter().find_map(|class_id| {
-            let s = cf::Search {
-                class_id,
-                text: name.clone(),
-                ..Default::default()
-            };
-            let look = |v: Vec<cf::Mod>| match v.iter().find(|m| same(m)) {
-                Some(m) => Some(PackMatch { project: m.clone(), file: None }),
-                None => by_file(&v),
-            };
-            cf::search(&s)
-                .ok()
-                .and_then(|(v, _)| look(v))
-                .or_else(|| crate::modrinth::search(&s).ok().and_then(|(v, _)| look(v)))
-        });
-        if let Some(m) = hit {
-            out.insert(p.clone(), m);
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("search failed")))).collect()
+    });
+    let answered = results.iter().any(|r| r.is_ok());
+    let mut last_err = None;
+    for r in results {
+        match r {
+            Ok(Some(m)) => return Ok(Some(m)),
+            Ok(None) => {}
+            Err(e) => last_err = Some(e),
         }
     }
-    (out, answered)
+    match last_err {
+        // One site answered and one didn't: the other may have it.
+        Some(e) if !answered || cf::api_key().is_some() => Err(e),
+        _ => Ok(None),
+    }
 }
 
 /// The file of `files` named `file` (switched off or not), ignoring case.

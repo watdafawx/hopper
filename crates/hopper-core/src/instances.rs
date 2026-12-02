@@ -180,6 +180,10 @@ pub struct Addon {
     /// (a GitHub release, a Maven repo, a link): its updates come from there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<crate::sources::ModSource>,
+    /// For showing only: a loose pack file being looked up on CurseForge
+    /// and Modrinth right now, so its row doesn't pass for an unknown file.
+    #[serde(skip)]
+    pub checking: bool,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -1471,6 +1475,7 @@ fn import_curseforge(root: &Path) -> Option<Imported> {
                 mr_version: String::new(),
                 mr_sha1: String::new(),
                 source: None,
+                checking: false,
                 requires: f
                     .map(|f| {
                         f.dependencies

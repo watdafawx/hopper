@@ -98,6 +98,7 @@ pub mod modindex;
 pub mod modpack;
 pub mod modrinth;
 pub mod modsides;
+pub mod pack_ident;
 pub mod packdiff;
 pub mod packs;
 pub mod pack_where;
