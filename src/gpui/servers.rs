@@ -2887,18 +2887,24 @@ impl Render for ServersView {
         let docked = self.mods_peek(cx);
         self.list_panel.fold_for(false);
         let open = self.list_panel.layout(self.store.read(cx).settings(), window);
-        self.list_panel.fold_for(docked.is_some() && !open.collapsed && win - open.width - widgets::DOCK.min < widgets::PAGE_MIN);
+        // Too narrow for the page to stay readable beside even the smallest
+        // dock (a small window at high zoom): the mod page floats over the
+        // page's right edge, and the list stays as it is.
+        let list_rail = self.list_panel.spec.rail.map_or(open.width, |(_, r)| r);
+        let overlay = docked.is_some() && widgets::dock_overlay(win, list_rail, widgets::PAGE_READABLE);
+        let tight = if overlay { win - open.width < widgets::PAGE_READABLE } else { win - open.width - widgets::DOCK.min < widgets::PAGE_MIN };
+        self.list_panel.fold_for(docked.is_some() && !open.collapsed && tight);
         let layout = self.list_panel.layout(self.store.read(cx).settings(), window);
         let collapsed = layout.collapsed;
         if let Some(p) = &docked
-            && p.read(cx).cap_dock(Some(win - layout.width - widgets::PAGE_MIN))
+            && p.read(cx).cap_dock(Some(if overlay { win } else { widgets::dock_cap(win, layout.width, widgets::PAGE_MIN) }))
         {
             p.update(cx, |_, cx| cx.notify());
         }
         // The Sync tab fits its rows to the room beside the list and a
         // docked mod page.
         let peek_w = docked.map_or(0.0, |p| p.read(cx).panel_width(window, cx));
-        let room = window.viewport_size().width / window.rem_size() - layout.width - peek_w;
+        let room = window.viewport_size().width / window.rem_size() - layout.width - if overlay { 0.0 } else { peek_w };
         self.sync.update(cx, |p, _| p.room = Some(room));
         self.detail_w = room;
         // The header, tabs and toolbars fit themselves to this in the same
@@ -2974,8 +2980,12 @@ impl Render for ServersView {
             a.room = Some(room);
             a.list_open = !collapsed;
         });
-        let peek = peek.map(|p| div().w(rems(peek_w)).flex_none().h_full().child(p));
+        let peek = peek.map(|p| {
+            let d = div().w(rems(peek_w)).flex_none().h_full().child(p);
+            if overlay { widgets::float_dock(d, peek_w, cx).into_any_element() } else { d.into_any_element() }
+        });
         h_flex()
+            .relative()
             .size_full()
             .items_stretch()
             // The docked peek's edge saves itself; re-lay out as it moves.
