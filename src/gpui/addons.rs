@@ -4669,6 +4669,8 @@ impl AddonsView {
                 // Narrow, the categories give the version chip room.
                 categories: if self.compact { &[] } else { store.categories(a) },
                 modrinth: !a.mr_project.is_empty(),
+                // Packs say which site named them; mods keep the quiet default.
+                curseforge: a.is_pack_class() && a.on_curseforge(),
                 crashed: self.crashed.get(&a.file_name.trim_end_matches(".disabled").to_lowercase()).map(String::as_str),
                 // One category fewer next to who changed it.
                 max_categories: if lock_line { Some(0) } else { (changed_by.is_some() || kept).then_some(1) },
