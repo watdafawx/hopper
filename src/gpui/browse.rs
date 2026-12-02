@@ -395,6 +395,9 @@ pub struct BrowseView {
     deps: HashMap<u64, Vec<(cf::Mod, u32)>>,
     /// What installing a project into an instance also downloads.
     plans: HashMap<PlanKey, Load<Rc<Plan>>>,
+    /// Loose packs (instance, project) whose files were looked up for an
+    /// Update offer already: asked once per panel session.
+    loose_checked: HashSet<(PathBuf, u64)>,
     /// What each plan's file needs, with versions, held against what the
     /// instance has. It follows the plan (a few ranged reads of the file),
     /// and a failed lookup leaves the card as the plan alone drew it.
@@ -648,6 +651,7 @@ impl BrowseView {
             warmed: None,
             deps: HashMap::new(),
             plans: HashMap::new(),
+            loose_checked: HashSet::new(),
             checks: HashMap::new(),
             author: None,
             categories: HashMap::new(),
@@ -2398,7 +2402,11 @@ impl BrowseView {
     fn want_plan(&mut self, m: &cf::Mod, cx: &mut Context<Self>) {
         let Some(inst) = self.target(cx) else { return };
         let Some(key) = self.plan_key(m, &inst) else { return };
-        if self.plans.contains_key(&key) || installed_as(&inst, m).is_some() {
+        if installed_as(&inst, m).is_some() {
+            self.want_loose_update(m, &inst, cx);
+            return;
+        }
+        if self.plans.contains_key(&key) {
             return;
         }
         self.plans.insert(key.clone(), Load::Loading);
@@ -2436,6 +2444,47 @@ impl BrowseView {
                 cx.notify();
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// A newer file for `m` when it's a pack in the instance's folders with
+    /// no record (the Packs tab's flow: the file's project is looked up, then
+    /// its versions). `None` while that isn't known, or for a recorded mod.
+    fn loose_update(&self, m: &cf::Mod, t: &Instance) -> Option<(hopper::instance_ops::PackFile, crate::pack_lookup::Found)> {
+        if m.id == 0 || hopper::browse::installed_addon(t, m).is_some() {
+            return None;
+        }
+        let files = hopper::browse::loose_files(t).files_of(m);
+        // The lookup may have found it on the other site: same project by slug or name.
+        crate::pack_lookup::update_among(&files, |p| hopper::browse::LooseProject::of(p).is(m))
+    }
+
+    /// Looks up the loose files of `m` and their versions, once, so the
+    /// panel can offer Update where the Packs tab would (it redraws as the
+    /// answers land).
+    fn want_loose_update(&mut self, m: &cf::Mod, t: &Instance, cx: &mut Context<Self>) {
+        if m.id == 0 || hopper::browse::installed_addon(t, m).is_some() {
+            return;
+        }
+        if !self.loose_checked.insert((t.root.clone(), m.id)) {
+            return;
+        }
+        let files: Vec<_> = hopper::browse::loose_files(t).files_of(m).iter().map(|p| crate::pack_lookup::file_at(p)).collect();
+        if files.is_empty() {
+            return;
+        }
+        let (class, inst) = (m.class_id.unwrap_or(self.class), t.clone());
+        cx.spawn(async move |this, cx| {
+            let work = cx
+                .background_spawn(async move {
+                    crate::pack_lookup::look_up(&files, class, &|_| {});
+                    crate::pack_lookup::check_versions(&files, &inst)
+                })
+                .await;
+            if work {
+                this.update(cx, |_, cx| cx.notify()).ok();
+            }
         })
         .detach();
     }
@@ -5488,6 +5537,21 @@ impl BrowseView {
         if let Some(f) = self.newest_update(m, t).cloned() {
             return Some(button(Some(f), "Update", cx));
         }
+        // A pack with no record here: Update replaces its file, as in the panel.
+        if let Some((p, f)) = self.loose_update(m, t) {
+            let (store, root) = (self.store.clone(), t.root.clone());
+            return Some(
+                site_primary(Button::new("sticky-install"), m.modrinth.is_some(), cx)
+                    .small()
+                    .icon(IconName::Download)
+                    .label("Update")
+                    .flex_none()
+                    .min_w(rems(6.5))
+                    .tooltip("A newer file is out; replaces the installed one")
+                    .on_click(move |_, _, cx| crate::pack_lookup::update(&store, root.clone(), &p, &f, None, cx))
+                    .into_any_element(),
+            );
+        }
         Some(
             widgets::chip(cx.theme().success)
                 .flex_none()
@@ -5599,7 +5663,9 @@ impl BrowseView {
             _ => (None, hopper::browse::PlanLoad::Missing),
         };
         let update = target.and_then(|t| self.newest_update(m, t).cloned());
-        let state = hopper::browse::peek_install_state(m, class, target, load, update.is_some());
+        // A pack with no record here: the Packs tab's update replaces its file.
+        let loose = target.and_then(|t| self.loose_update(m, t));
+        let state = hopper::browse::peek_install_state(m, class, target, load, update.is_some() || loose.is_some());
         let store = self.store.read(cx);
         let theme = cx.theme();
         let (pending, progress, fetch) = self.install_state(m.id, false, cx);
@@ -5751,10 +5817,16 @@ impl BrowseView {
                     .when(off, |b| b.disabled(true))
                     .on_click({
                         let file = file.clone();
-                        cx.listener(move |this, e: &ClickEvent, w, cx| this.install_click(m1.clone(), file.clone(), e, w, cx))
+                        let loose = loose.clone().filter(|_| file.is_none());
+                        let (store, root) = (self.store.clone(), target.map(|t| t.root.clone()));
+                        cx.listener(move |this, e: &ClickEvent, w, cx| match (&loose, &root) {
+                            // No record to update: replace the file, as the Packs tab does.
+                            (Some((p, f)), Some(root)) => crate::pack_lookup::update(&store, root.clone(), p, f, None, cx),
+                            _ => this.install_click(m1.clone(), file.clone(), e, w, cx),
+                        })
                     });
                     // "Install anyway" reads "Install anyway for me only".
-                    Some(if off { b.into_any_element() } else { self.install_with_menu(b, m, file, label, None, cx) })
+                    Some(if off || (loose.is_some() && file.is_none()) { b.into_any_element() } else { self.install_with_menu(b, m, file, label, None, cx) })
                 }
             });
 

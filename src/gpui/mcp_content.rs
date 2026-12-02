@@ -177,6 +177,21 @@ fn class_of(kind: &str) -> Result<u32, String> {
     }
 }
 
+/// A pack file's lookup result: the project it was found to be.
+fn lookup_json(m: &hopper::instance_ops::PackMatch) -> Value {
+    let p = &m.project;
+    json!({
+        "site": if p.modrinth.is_some() { "Modrinth" } else { "CurseForge" },
+        "id": p.id,
+        "modrinth_id": p.modrinth,
+        "name": p.name,
+        "slug": p.slug,
+        "page": p.page(),
+        "author": p.authors.first().map(|a| a.name.clone()),
+        "version": m.file.as_ref().map(|f| f.display_name.clone()),
+    })
+}
+
 fn list_packs(inst: &Instance, updates: &[hopper::install::Update], args: &Value) -> Reply {
     let class = class_of(args["kind"].as_str().unwrap_or(""))?;
     // The game's resource pack list (top wins first) and the shader in use.
@@ -207,6 +222,10 @@ fn list_packs(inst: &Instance, updates: &[hopper::install::Update], args: &Value
                                 && hopper::pack_where::row_key(&u.from) == hopper::pack_where::row_key(&file)
                         })
                     });
+                    // What the pack lookup (the Packs tab's) found this file to
+                    // be on CurseForge or Modrinth; nothing when it hasn't run
+                    // for it or neither site has it.
+                    let looked_up = hopper::pack_ident::cache().known_match(&p).map(|m| lookup_json(&m));
                     // A pack added from GitHub or a link: its source and newer version.
                     if let Some((r, installed, newer)) = sources::packs::update_of(&p) {
                         return json!({
@@ -220,6 +239,7 @@ fn list_packs(inst: &Instance, updates: &[hopper::install::Update], args: &Value
                             "version": installed.display_name,
                             "update_to": newer.as_ref().map(|f| f.display_name.clone()),
                             "what_changed": newer.as_ref().and_then(|f| f.source.as_ref()).map(|s| s.notes.clone()),
+                            "lookup": looked_up,
                         });
                     }
                     json!({
@@ -232,6 +252,7 @@ fn list_packs(inst: &Instance, updates: &[hopper::install::Update], args: &Value
                         "id": addon.map(|a| a.project_id),
                         "added_by_you": addon.map(|a| inst.pack.is_none() || !a.from_pack),
                         "update_to": upd.map(|u| u.file.file_name.clone()),
+                        "lookup": looked_up,
                     })
                 })
                 .collect();

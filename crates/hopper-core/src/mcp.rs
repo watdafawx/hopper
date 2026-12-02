@@ -190,7 +190,7 @@ fn data_tools() -> Value {
         },
         {
             "name": "list_packs",
-            "description": "An instance's resource packs, shaders or data packs in every place they load from (this instance, Paxi, Paxi optional, Global Packs, Open Loader, each world's datapacks), each with its file, Enabled (not switched off) and Active (in the game's resource pack list, or the shader Iris/Oculus uses), and the project and update Hopper knows for it.",
+            "description": "An instance's resource packs, shaders or data packs in every place they load from (this instance, Paxi, Paxi optional, Global Packs, Open Loader, each world's datapacks), each with its file, Enabled (not switched off) and Active (in the game's resource pack list, or the shader Iris/Oculus uses), and the project and update Hopper knows for it. `lookup` is what the Packs tab's lookup found the file to be (site CurseForge or Modrinth, project id, name, page, author, version); null when the file isn't looked up yet (open the Packs tab) or neither site has it.",
             "inputSchema": { "type": "object", "required": ["instance", "kind"], "properties": {
                 "instance": instance_arg(),
                 "kind": { "type": "string", "enum": ["resourcepacks", "shaders", "datapacks"] }

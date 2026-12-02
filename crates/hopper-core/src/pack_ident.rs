@@ -195,6 +195,12 @@ impl Cache {
     /// or that neither site has gives `None`. An old answer still counts:
     /// a file doesn't stop being a project because the answer is old.
     pub fn known_project(&self, path: &Path) -> Option<u64> {
+        self.known_match(path).map(|m| m.project.id)
+    }
+
+    /// [`Cache::known_project`] with the project itself (name, site, page),
+    /// and the file when it was found by its hash.
+    pub fn known_match(&self, path: &Path) -> Option<PackMatch> {
         let key = match stat(path) {
             Some((size, mtime)) => {
                 let k = path_key(path);
@@ -206,10 +212,10 @@ impl Cache {
             None => return None,
         };
         self.with(|d| match d.known.get(&key)?.hit.as_ref() {
-            Some(h) => Some(h.project.id),
-            None => d.known.get(&file_name_key(&key, path))?.hit.as_ref().map(|h| h.project.id),
+            Some(h) => Some(h.to_match()),
+            None => d.known.get(&file_name_key(&key, path))?.hit.as_ref().map(Hit::to_match),
         })
-        .filter(|id| *id != 0)
+        .filter(|m| m.project.id != 0)
     }
 
     fn save(&self) {
@@ -772,6 +778,9 @@ mod tests {
         run(&[a.clone(), mine.clone()], &sites, &cache);
         let calls = sites.calls.load(Ordering::SeqCst);
         assert_eq!(cache.known_project(&a), Some(1));
+        let m = cache.known_match(&a).expect("project kept");
+        assert_eq!((m.project.id, m.project.modrinth.is_none()), (1, true));
+        assert!(cache.known_match(&mine).is_none());
         assert_eq!(cache.known_project(&mine), None);
         assert_eq!(cache.known_project(&later), None);
         let off = d.join("a.zip.disabled");

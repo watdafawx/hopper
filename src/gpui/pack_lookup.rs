@@ -51,6 +51,30 @@ pub fn found_project(path: &std::path::Path, id: u64) -> Option<cf::Mod> {
         .find_map(|((p, _, _), f)| f.as_ref().filter(|f| *p == want && f.project.id == id).map(|f| f.project.clone()))
 }
 
+/// The pack file at `path`, read from disk without its description or icon:
+/// what the lookup and its update need.
+pub fn file_at(path: &std::path::Path) -> PackFile {
+    let md = std::fs::metadata(path).ok();
+    let modified = md
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs() as i64);
+    PackFile { path: path.to_path_buf(), size: md.as_ref().map_or(0, |m| m.len()), modified, ..Default::default() }
+}
+
+/// The file among `files` that the project `is_it` has a newer version for, with
+/// what the lookup found: what the peek's Update replaces, the same job as
+/// the Packs tab's row. `None` before the lookup and the version check have
+/// run for it (see [`look_up`], [`check_versions`]).
+pub fn update_among(files: &[PathBuf], is_it: impl Fn(&cf::Mod) -> bool) -> Option<(PackFile, Found)> {
+    files.iter().find_map(|path| {
+        let p = file_at(path);
+        let f = found(&p).flatten().filter(|f| is_it(&f.project) && f.version.update.is_some())?;
+        Some((p, f))
+    })
+}
+
 /// Packs looked up whose versions aren't checked yet, by key.
 static UNCHECKED: Mutex<Option<HashMap<Key, PackMatch>>> = Mutex::new(None);
 
@@ -253,4 +277,41 @@ pub fn update(store: &Entity<Store>, root: PathBuf, p: &PackFile, f: &Found, pla
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FOUND, Found, cf, file_at, key, update_among};
+    use hopper::instance_ops::PackVersion;
+    use std::collections::HashMap;
+
+    /// A file the lookup found with a newer version is offered by project;
+    /// another project's, or one with no newer file, isn't.
+    #[test]
+    fn update_among_finds_the_files_newer_version() {
+        let dir = std::env::temp_dir().join(format!("hopper-upd-among-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("A.zip.disabled"), dir.join("B.zip"));
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        let newer = cf::File { id: 5, file_name: "A2.zip".into(), ..Default::default() };
+        let mk = |id: u64, update: Option<cf::File>| Found {
+            project: cf::Mod { id, ..Default::default() },
+            version: PackVersion { installed: None, update },
+        };
+        {
+            let mut g = FOUND.lock().unwrap();
+            let map = g.get_or_insert_with(HashMap::new);
+            map.insert(key(&file_at(&a)), Some(mk(7, Some(newer))));
+            map.insert(key(&file_at(&b)), Some(mk(8, None)));
+        }
+        let files = [a.clone(), b.clone()];
+        let (p, f) = update_among(&files, |m| m.id == 7).expect("offer");
+        assert_eq!(p.path, a);
+        assert_eq!(f.version.update.map(|u| u.id), Some(5));
+        assert!(update_among(&files, |m| m.id == 8).is_none(), "no newer file");
+        assert!(update_among(&files, |m| m.id == 9).is_none(), "other project");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

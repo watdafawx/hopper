@@ -599,13 +599,64 @@ pub struct LooseFiles {
     pub projects: std::collections::HashSet<u64>,
     /// File names on disk, without `.disabled`.
     pub names: std::collections::HashSet<String>,
+    /// The project the lookup found each file to be (its id, slug and
+    /// name): the other site's copy of a project has another id.
+    pub by_project: HashMap<PathBuf, LooseProject>,
+    /// Every pack file, as it is on disk (maybe `.disabled`).
+    pub paths: Vec<PathBuf>,
+}
+
+/// A project the pack lookup found a file to be.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LooseProject {
+    pub id: u64,
+    pub slug: String,
+    pub name: String,
+}
+
+impl LooseProject {
+    pub fn of(m: &cf::Mod) -> Self {
+        Self { id: m.id, slug: m.slug.clone(), name: m.name.clone() }
+    }
+
+    /// Whether `m` is this project: the same id, or the same project on the
+    /// other site (matched by slug or name, as [`installed_addon`] does).
+    pub fn is(&self, m: &cf::Mod) -> bool {
+        let squash = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+        (m.id != 0 && self.id == m.id)
+            || (!m.slug.is_empty() && self.slug.eq_ignore_ascii_case(&m.slug))
+            || (!self.name.is_empty() && squash(&self.name) == squash(&m.name))
+    }
 }
 
 impl LooseFiles {
-    /// Whether one of the files is `m`: found to be it by the pack lookup,
-    /// or named as one of its files (the name the site gives the download).
+    /// The files that are `m`: the ones the lookup found to be it, or named
+    /// as one of its files. Several when a pack sits in more than one folder.
+    pub fn files_of(&self, m: &cf::Mod) -> Vec<PathBuf> {
+        let named: Vec<&str> = m
+            .latest_files
+            .iter()
+            .map(|f| f.file_name.as_str())
+            .chain(m.latest_files_indexes.iter().map(|f| f.filename.as_str()))
+            .filter(|n| !n.is_empty())
+            .collect();
+        self.paths
+            .iter()
+            .filter(|p| {
+                let on_disk = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = on_disk.strip_suffix(".disabled").unwrap_or(&on_disk);
+                self.by_project.get(*p).is_some_and(|l| l.is(m)) || named.contains(&name)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Whether one of the files is `m`: found to be it by the pack lookup
+    /// (on either site), or named as one of its files (the name the site
+    /// gives the download).
     pub fn has(&self, m: &cf::Mod) -> bool {
         (m.id != 0 && self.projects.contains(&m.id))
+            || self.by_project.values().any(|l| l.is(m))
             || (!self.names.is_empty()
                 && m.latest_files
                     .iter()
@@ -627,7 +678,7 @@ fn loose_dirs() -> impl Iterator<Item = &'static str> {
 
 /// Reads `inst`'s [`LooseFiles`], asking `project_of` which project each
 /// file is (`None`: not known).
-pub fn read_loose_files(inst: &Instance, project_of: impl Fn(&Path) -> Option<u64>) -> LooseFiles {
+pub fn read_loose_files(inst: &Instance, project_of: impl Fn(&Path) -> Option<LooseProject>) -> LooseFiles {
     let mut out = LooseFiles::default();
     // No folder (a test's bare instance): never the working directory's.
     if inst.root.as_os_str().is_empty() {
@@ -640,7 +691,11 @@ pub fn read_loose_files(inst: &Instance, project_of: impl Fn(&Path) -> Option<u6
             if name.to_ascii_lowercase().starts_with(".hopper-") {
                 continue;
             }
-            out.projects.extend(project_of(&p));
+            if let Some(l) = project_of(&p) {
+                out.projects.insert(l.id);
+                out.by_project.insert(p.clone(), l);
+            }
+            out.paths.push(p.clone());
             out.names.insert(name.strip_suffix(".disabled").unwrap_or(&name).to_string());
         }
     }
@@ -667,7 +722,7 @@ pub fn loose_files(inst: &Instance) -> std::sync::Arc<LooseFiles> {
     }
     // Read outside the lock: another instance's panel needn't wait.
     let cache = crate::pack_ident::cache();
-    let f = Arc::new(read_loose_files(inst, |p| cache.known_project(p)));
+    let f = Arc::new(read_loose_files(inst, |p| cache.known_match(p).map(|m| LooseProject::of(&m.project))));
     if let Ok(mut g) = MEMO.lock() {
         g.get_or_insert_with(HashMap::new).insert(inst.root.clone(), (Instant::now(), f.clone()));
     }
@@ -963,7 +1018,7 @@ mod tests {
         let inst = Instance { root: root.clone(), game_version: "1.21.1".into(), ..Default::default() };
         // The pack lookup knows the first file as project 42; nothing else.
         let loose = read_loose_files(&inst, |p| {
-            p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("Connected-Paths")).then_some(42)
+            p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("Connected-Paths")).then(|| LooseProject { id: 42, ..Default::default() })
         });
         let _ = std::fs::remove_dir_all(&root);
 
@@ -986,7 +1041,40 @@ mod tests {
         assert!(!loose.has(&named(7, "Something else.zip")));
         assert!(!loose.has(&named(0, "")));
         // A bare instance (no folder) never reads the working directory.
-        assert!(read_loose_files(&Instance::default(), |_| Some(42)).projects.is_empty());
+        assert!(read_loose_files(&Instance::default(), |_| Some(LooseProject { id: 42, ..Default::default() })).projects.is_empty());
+    }
+
+    /// The files a project is in the pack folders: found by the lookup or
+    /// named as one of its files, switched on or off; no others.
+    #[test]
+    fn loose_files_of_a_project() {
+        let root = std::env::temp_dir().join(format!("hopper-loose-of-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("resourcepacks")).unwrap();
+        for f in ["Found.zip.disabled", "Named.zip", "Other.zip"] {
+            std::fs::write(root.join("resourcepacks").join(f), b"x").unwrap();
+        }
+        let inst = Instance { root: root.clone(), ..Default::default() };
+        let loose = read_loose_files(&inst, |p| {
+            p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("Found")).then(|| LooseProject { id: 9, slug: "found-pack".into(), name: "Found Pack".into() })
+        });
+        let _ = std::fs::remove_dir_all(&root);
+        let m = |id: u64, file: &str| cf::Mod {
+            id,
+            latest_files_indexes: vec![cf::FileIndex { filename: file.into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let names = |v: Vec<PathBuf>| v.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(names(loose.files_of(&m(9, "x.zip"))), ["Found.zip.disabled"]);
+        assert_eq!(names(loose.files_of(&m(1, "Named.zip"))), ["Named.zip"]);
+        assert!(loose.files_of(&m(2, "Nope.zip")).is_empty());
+        assert!(loose.files_of(&m(0, "")).is_empty());
+        // The same project on the other site has another id: matched by slug or name.
+        let other = |slug: &str, name: &str| cf::Mod { id: 77, slug: slug.into(), name: name.into(), ..Default::default() };
+        assert_eq!(names(loose.files_of(&other("found-pack", "x"))), ["Found.zip.disabled"]);
+        assert_eq!(names(loose.files_of(&other("y", "Found  Pack!"))), ["Found.zip.disabled"]);
+        assert!(loose.has(&other("found-pack", "x")));
+        assert!(loose.files_of(&other("another", "Another")).is_empty());
     }
 
     /// The panel says Installed for a resource pack whose file is in the
