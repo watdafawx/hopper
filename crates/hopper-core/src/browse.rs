@@ -566,14 +566,109 @@ pub fn dependencies(f: &cf::File) -> Vec<(cf::Mod, u32)> {
 
 /// How `m` is installed in `inst`: the same project, or the same mod from the
 /// other site (matched by slug or name). Returns the source it came from.
+/// Resource packs and shaders count when their file sits in the instance's
+/// pack folders, also with no record of it (see [`LooseFiles`]).
 pub fn installed_as(inst: &Instance, m: &cf::Mod) -> Option<&'static str> {
-    installed_addon(inst, m).map(|a| {
-        if a.mr_project.is_empty() {
-            "CurseForge"
-        } else {
-            "Modrinth"
+    installed_addon(inst, m)
+        .map(|a| {
+            if a.mr_project.is_empty() {
+                "CurseForge"
+            } else {
+                "Modrinth"
+            }
+        })
+        .or_else(|| {
+            // Mods and modpacks are always recorded: skip the folder look.
+            let loose = !matches!(m.class_id, Some(cf::CLASS_MODS | cf::CLASS_MODPACKS));
+            (loose && loose_files(inst).has(m)).then(|| if m.modrinth.is_some() { "Modrinth" } else { "CurseForge" })
+        })
+}
+
+/// Pack files in an instance's pack folders: its own `resourcepacks` and
+/// `shaderpacks`, and the folders that load packs into every world (Paxi,
+/// OpenLoader, Global Packs). Those keep no record in the instance, so a
+/// pack dropped in by hand, by a friend's sync or by another launcher is
+/// only known by its file. A world's own `datapacks` don't count: a data
+/// pack in one world can still go into another.
+#[derive(Clone, Debug, Default)]
+pub struct LooseFiles {
+    /// Projects the pack lookup found the files to be (`pack_ident`).
+    pub projects: std::collections::HashSet<u64>,
+    /// File names on disk, without `.disabled`.
+    pub names: std::collections::HashSet<String>,
+}
+
+impl LooseFiles {
+    /// Whether one of the files is `m`: found to be it by the pack lookup,
+    /// or named as one of its files (the name the site gives the download).
+    pub fn has(&self, m: &cf::Mod) -> bool {
+        (m.id != 0 && self.projects.contains(&m.id))
+            || (!self.names.is_empty()
+                && m.latest_files
+                    .iter()
+                    .map(|f| f.file_name.as_str())
+                    .chain(m.latest_files_indexes.iter().map(|f| f.filename.as_str()))
+                    .any(|n| !n.is_empty() && self.names.contains(n)))
+    }
+}
+
+/// The pack folders [`LooseFiles`] reads, relative to the instance.
+fn loose_dirs() -> impl Iterator<Item = &'static str> {
+    ["resourcepacks", "shaderpacks"].into_iter().chain(
+        instance_ops::GLOBAL_RESOURCEPACK_DIRS
+            .iter()
+            .chain(instance_ops::GLOBAL_DATAPACK_DIRS)
+            .map(|(d, _, _)| *d),
+    )
+}
+
+/// Reads `inst`'s [`LooseFiles`], asking `project_of` which project each
+/// file is (`None`: not known).
+pub fn read_loose_files(inst: &Instance, project_of: impl Fn(&Path) -> Option<u64>) -> LooseFiles {
+    let mut out = LooseFiles::default();
+    // No folder (a test's bare instance): never the working directory's.
+    if inst.root.as_os_str().is_empty() {
+        return out;
+    }
+    for dir in loose_dirs() {
+        for p in instance_ops::datapacks(&inst.root.join(dir)) {
+            let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+            // Hopper's own working copies (backups, staging) aren't content.
+            if name.to_ascii_lowercase().starts_with(".hopper-") {
+                continue;
+            }
+            out.projects.extend(project_of(&p));
+            out.names.insert(name.strip_suffix(".disabled").unwrap_or(&name).to_string());
         }
-    })
+    }
+    out
+}
+
+/// `inst`'s [`LooseFiles`], with the projects the pack lookup remembers.
+/// Read again at most every two seconds: the panels ask this every frame,
+/// and a pack added or found meanwhile shows up a moment later.
+pub fn loose_files(inst: &Instance) -> std::sync::Arc<LooseFiles> {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    type Memo = HashMap<PathBuf, (Instant, Arc<LooseFiles>)>;
+    static MEMO: Mutex<Option<Memo>> = Mutex::new(None);
+    const FRESH: Duration = Duration::from_secs(2);
+    if inst.root.as_os_str().is_empty() {
+        return Arc::default();
+    }
+    if let Ok(g) = MEMO.lock()
+        && let Some((at, f)) = g.as_ref().and_then(|m| m.get(&inst.root))
+        && at.elapsed() < FRESH
+    {
+        return f.clone();
+    }
+    // Read outside the lock: another instance's panel needn't wait.
+    let cache = crate::pack_ident::cache();
+    let f = Arc::new(read_loose_files(inst, |p| cache.known_project(p)));
+    if let Ok(mut g) = MEMO.lock() {
+        g.get_or_insert_with(HashMap::new).insert(inst.root.clone(), (Instant::now(), f.clone()));
+    }
+    f
 }
 
 /// The entry that has `m` in `inst`: the same project, or the same mod from
@@ -842,6 +937,80 @@ mod tests {
         let has = Instance { addons: vec![Addon { project_id: 7, ..Default::default() }], ..atm.clone() };
         assert_eq!(st(mods, Some(&has), PlanLoad::Missing, false), PeekInstall::Installed { update: false });
         assert_eq!(st(mods, Some(&has), PlanLoad::Missing, true), PeekInstall::Installed { update: true });
+    }
+
+    /// A resource pack dropped into the folder by hand (no record in the
+    /// instance) is installed: found by the pack lookup, or named as one of
+    /// the project's files, switched on or off. Hopper's own copies, a
+    /// world's data packs and other projects don't count.
+    #[test]
+    fn loose_pack_files_count_as_installed() {
+        let root = std::env::temp_dir().join(format!("hopper-loose-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["resourcepacks", "shaderpacks", "config/paxi/datapacks", "saves/W/datapacks"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let put = |rel: &str| std::fs::write(root.join(rel), b"x").unwrap();
+        put("resourcepacks/Connected-Paths 1.21-1.21.3 v3.1.1.zip");
+        put("resourcepacks/Fresh Moves.zip.disabled");
+        put("resourcepacks/.hopper-old-Other.zip");
+        put("shaderpacks/ComplementaryReimagined_r5.4.zip");
+        put("config/paxi/datapacks/Terralith.zip");
+        put("saves/W/datapacks/Incendium.zip");
+        let inst = Instance { root: root.clone(), game_version: "1.21.1".into(), ..Default::default() };
+        // The pack lookup knows the first file as project 42; nothing else.
+        let loose = read_loose_files(&inst, |p| {
+            p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("Connected-Paths")).then_some(42)
+        });
+        let _ = std::fs::remove_dir_all(&root);
+
+        let named = |id: u64, file: &str| cf::Mod {
+            id,
+            class_id: Some(cf::CLASS_RESOURCE_PACKS),
+            latest_files_indexes: vec![cf::FileIndex { filename: file.into(), ..Default::default() }],
+            ..Default::default()
+        };
+        // By project, whatever the file is called now.
+        assert!(loose.has(&named(42, "Connected-Paths 1.21.4 v3.2.zip")));
+        // By file name: switched off, a shader, a pack in Paxi's folder.
+        assert!(loose.has(&named(1, "Fresh Moves.zip")));
+        assert!(loose.has(&named(2, "ComplementaryReimagined_r5.4.zip")));
+        assert!(loose.has(&named(3, "Terralith.zip")));
+        // Not content, a world's own data pack, or not there at all.
+        assert!(!loose.has(&named(4, ".hopper-old-Other.zip")));
+        assert!(!loose.has(&named(5, "Other.zip")));
+        assert!(!loose.has(&named(6, "Incendium.zip")));
+        assert!(!loose.has(&named(7, "Something else.zip")));
+        assert!(!loose.has(&named(0, "")));
+        // A bare instance (no folder) never reads the working directory.
+        assert!(read_loose_files(&Instance::default(), |_| Some(42)).projects.is_empty());
+    }
+
+    /// The panel says Installed for a resource pack whose file is in the
+    /// instance's folder though the instance has no record of it.
+    #[test]
+    fn peek_says_installed_for_an_unrecorded_pack_file() {
+        let root = std::env::temp_dir().join(format!("hopper-loose-peek-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("resourcepacks")).unwrap();
+        std::fs::write(root.join("resourcepacks/Connected-Paths v3.1.1.zip"), b"x").unwrap();
+        let inst = Instance { root: root.clone(), game_version: "1.21.1".into(), ..Default::default() };
+        let m = cf::Mod {
+            id: 999_001,
+            name: "Connected Paths".into(),
+            class_id: Some(cf::CLASS_RESOURCE_PACKS),
+            latest_files: vec![cf::File { file_name: "Connected-Paths v3.1.1.zip".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let packs = cf::CLASS_RESOURCE_PACKS;
+        let state = peek_install_state(&m, packs, Some(&inst), PlanLoad::Ready, false);
+        assert_eq!(installed_as(&inst, &m), Some("CurseForge"));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(state, PeekInstall::Installed { update: false });
+        // Another project with no file there still offers Install.
+        let other = cf::Mod { id: 999_002, name: "Connected Rocks".into(), ..m.clone() };
+        let other = cf::Mod { latest_files: vec![], ..other };
+        assert_eq!(peek_install_state(&other, packs, Some(&inst), PlanLoad::Ready, false), PeekInstall::Ready);
     }
 
     #[test]

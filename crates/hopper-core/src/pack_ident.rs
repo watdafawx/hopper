@@ -190,6 +190,28 @@ impl Cache {
         f(d)
     }
 
+    /// The project the file at `path` was found to be, from what's kept
+    /// only: no hashing, no asking. A file not looked up yet, changed since
+    /// or that neither site has gives `None`. An old answer still counts:
+    /// a file doesn't stop being a project because the answer is old.
+    pub fn known_project(&self, path: &Path) -> Option<u64> {
+        let key = match stat(path) {
+            Some((size, mtime)) => {
+                let k = path_key(path);
+                self.with(|d| {
+                    d.paths.get(&k).filter(|s| s.size == size && s.mtime == mtime).map(|s| content_key(&s.sha1, size))
+                })?
+            }
+            None if path.is_dir() => name_key(path),
+            None => return None,
+        };
+        self.with(|d| match d.known.get(&key)?.hit.as_ref() {
+            Some(h) => Some(h.project.id),
+            None => d.known.get(&file_name_key(&key, path))?.hit.as_ref().map(|h| h.project.id),
+        })
+        .filter(|id| *id != 0)
+    }
+
     fn save(&self) {
         let Some(file) = &self.file else { return };
         let bytes = self.with(|d| {
@@ -733,6 +755,31 @@ mod tests {
         let _ = a_sha;
         run(std::slice::from_ref(&a), &sites, &Cache::at(Some(file.clone())));
         assert!(sites.calls.load(Ordering::SeqCst) > calls);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// What's kept answers "which project is this file" with no hashing or
+    /// asking: switched off too; a miss, a file never looked up or one
+    /// changed since gives nothing.
+    #[test]
+    fn known_project_reads_only_whats_kept() {
+        let d = scratch("known");
+        let (a, _, a_fp) = write(&d, "a.zip", "alpha");
+        let (mine, _, _) = write(&d, "mine.zip", "mine");
+        let (later, _, _) = write(&d, "later.zip", "later");
+        let sites = Fake { cf: [(a_fp, 1)].into(), ..Default::default() };
+        let cache = Cache::at(None);
+        run(&[a.clone(), mine.clone()], &sites, &cache);
+        let calls = sites.calls.load(Ordering::SeqCst);
+        assert_eq!(cache.known_project(&a), Some(1));
+        assert_eq!(cache.known_project(&mine), None);
+        assert_eq!(cache.known_project(&later), None);
+        let off = d.join("a.zip.disabled");
+        std::fs::rename(&a, &off).unwrap();
+        assert_eq!(cache.known_project(&off), Some(1));
+        std::fs::write(&off, "alpha 2").unwrap();
+        assert_eq!(cache.known_project(&off), None);
+        assert_eq!(sites.calls.load(Ordering::SeqCst), calls, "nothing asked");
         let _ = std::fs::remove_dir_all(&d);
     }
 
