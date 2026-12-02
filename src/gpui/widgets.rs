@@ -570,6 +570,9 @@ pub struct ModTags<'a> {
     pub env_from: Option<hopper::modsides::From>,
     pub categories: &'a [String],
     pub modrinth: bool,
+    /// Identified on CurseForge. Only set where a CurseForge chip is wanted
+    /// (the pack tabs, where an unmarked row would look unidentified).
+    pub curseforge: bool,
     /// Named in the instance's last game crash: why.
     pub crashed: Option<&'a str>,
     /// Categories shown before the rest fold into "+n" (default 2). Fewer
@@ -746,6 +749,8 @@ pub fn mod_tags(t: ModTags, cx: &App) -> Div {
     let mut hidden: Vec<SharedString> = t.categories[shown..].iter().map(|c| c.clone().into()).collect();
     if t.modrinth {
         put("Modrinth", site_tag(true).into_any_element());
+    } else if t.curseforge {
+        put("CurseForge", site_tag(false).into_any_element());
     }
     if let Some(s) = t.source {
         put(s, chip(info).child(s).into_any_element());

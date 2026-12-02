@@ -205,6 +205,18 @@ impl Addon {
     pub fn shown_project(&self) -> u64 {
         if self.project_id != 0 { self.project_id } else { self.shown_as }
     }
+
+    /// Identified on CurseForge: a CurseForge project, no Modrinth one, and
+    /// not a GitHub / link source. A row like this has no chip of its own
+    /// on the pack tabs unless the view asks for one.
+    pub fn on_curseforge(&self) -> bool {
+        self.project_id != 0 && !crate::modrinth::is_mr(self.project_id) && self.mr_project.is_empty() && self.source.is_none()
+    }
+
+    /// Whether the pack tabs (resource packs, data packs, shaders) hold it.
+    pub fn is_pack_class(&self) -> bool {
+        matches!(self.class_id, crate::cf::CLASS_RESOURCE_PACKS | crate::cf::CLASS_DATAPACKS | crate::cf::CLASS_SHADERS)
+    }
 }
 
 pub fn folder_for_class(class_id: u32) -> &'static str {
@@ -1556,6 +1568,23 @@ impl Instance {
 
 #[cfg(test)]
 mod tests {
+    /// The pack tabs name CurseForge only for CurseForge-identified packs:
+    /// not for Modrinth ones (stored either way), unidentified or
+    /// link-sourced files.
+    #[test]
+    fn curseforge_chip_only_for_curseforge_packs() {
+        use super::Addon;
+        let cf = Addon { project_id: 12345, class_id: crate::cf::CLASS_SHADERS, ..Default::default() };
+        assert!(cf.on_curseforge() && cf.is_pack_class());
+        let mr_id = Addon { project_id: crate::modrinth::num_id("AABBCCDD"), ..cf.clone() };
+        assert!(!mr_id.on_curseforge());
+        let mr_field = Addon { mr_project: "AABBCCDD".into(), ..cf.clone() };
+        assert!(!mr_field.on_curseforge());
+        assert!(!Addon { project_id: 0, ..cf.clone() }.on_curseforge());
+        let jar = Addon { class_id: crate::cf::CLASS_MODS, ..cf };
+        assert!(jar.on_curseforge() && !jar.is_pack_class());
+    }
+
     /// A job's own steps take the lock again freely; another job on the same
     /// folder (however the path is spelled) waits until it's let go.
     #[test]
