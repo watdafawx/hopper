@@ -1357,7 +1357,7 @@ pub(crate) fn get_from_website(
         let (m, file) = hopper::undo::website_file(&r)?;
         let before = crate::store::Before::at(&at);
         let class = m.class_id.unwrap_or(hopper::cf::CLASS_MODS);
-        let place = hopper::browse::Placement { instances_root: &instances_root, target: Some(inst), dest: None };
+        let place = hopper::browse::Placement { instances_root: &instances_root, target: Some(inst), dest: None, only_here: false };
         let (changed, line) = hopper::browse::install_project(&m, Some(file), class, place, job)?;
         job.detail(line);
         Ok(crate::store::Msg::added(changed, &before, Some(m.id)))

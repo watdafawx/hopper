@@ -231,8 +231,33 @@ impl Engine {
     }
 
     /// Where the scanned disk differs from what this PC applied. Never sent.
+    /// Mods kept only here aren't compared: what the player does to them
+    /// never becomes a change, so they may differ from what was applied.
     pub fn drift(&self, disk: &Snapshot) -> Vec<Drift> {
-        local::drift(&self.applied, disk)
+        let mut d = local::drift(&self.applied, disk);
+        d.retain(|d| !self.kept_here.contains(&d.key));
+        d
+    }
+
+    /// "Share with friends" for mods that were kept only here: each one's
+    /// state on disk becomes this player's change, when it isn't what the
+    /// group has. Call after taking them out of `kept_here`. Returns how
+    /// many changes it made.
+    pub fn share_here(&mut self, disk: &Snapshot, keys: &[Key], batch: &str) -> usize {
+        let mut n = 0;
+        for key in keys {
+            let now = disk.values.get(key).cloned().unwrap_or_default();
+            // The group's value: the register's winner, or nothing.
+            let theirs = self.registers().get(key).map(|r| r.winner.now.clone()).unwrap_or_default();
+            if now == theirs {
+                self.applied.insert(key.clone(), now);
+                continue;
+            }
+            self.record(Edit { key: key.clone(), now: now.clone(), why: Why::Player, batch: batch.to_string() }, 0);
+            self.applied.insert(key.clone(), now);
+            n += 1;
+        }
+        n
     }
 
     /// Keys the group has that this disk lacks (the `missing` of this PC's
@@ -250,7 +275,7 @@ impl Engine {
             .collect();
         for step in self.lands() {
             let there = disk.values.get(&step.key).is_some_and(|v| *v != Value::Gone);
-            if matches!(step.key, Key::Mod(_)) && !step.to.is_away() && !there {
+            if matches!(step.key, Key::Mod(_)) && !step.to.is_away() && !there && !self.kept_here.contains(&step.key) {
                 keys.insert(step.key);
             }
         }
@@ -2027,5 +2052,27 @@ mod tests {
         }
         assert_eq!(a.posting.publishes, 100);
         assert_eq!(full, 2);
+    }
+
+    #[test]
+    fn a_mod_installed_for_me_only_differs_from_nothing_until_shared() {
+        let mut a = pc("a");
+        let mut b = pc("b");
+        let mut values = a.applied.clone();
+        values.insert(mk(9), file(91));
+        let disk = Snapshot { values, unreadable: false, ..Default::default() };
+        // Kept here: not a difference to fix, and nothing for friends.
+        a.kept_here.insert(mk(9));
+        assert!(a.drift(&disk).is_empty());
+        assert!(a.missing(&disk).is_empty());
+        assert!(!a.log.changes.values().any(|(c, _)| c.key == mk(9)));
+        // "Share with friends": it becomes this player's change and reaches b.
+        a.kept_here.remove(&mk(9));
+        assert_eq!(a.share_here(&disk, &[mk(9)], "a:share"), 1);
+        assert!(a.drift(&disk).is_empty());
+        send(&a, &mut b, T0);
+        assert!(b.lands().iter().any(|s| s.key == mk(9) && s.to == file(91)));
+        // Shared again: the group has it already, nothing new.
+        assert_eq!(a.share_here(&disk, &[mk(9)], "a:share2"), 0);
     }
 }

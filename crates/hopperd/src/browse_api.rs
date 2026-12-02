@@ -642,7 +642,7 @@ async fn install_into(State(app): State<Arc<App>>, headers: HeaderMap, method: M
         job.detail(format!("Adding {}", m.name));
         let root = inst.root.clone();
         let had: std::collections::HashSet<String> = inst.addons.iter().map(|a| a.file_name.clone()).collect();
-        let place = browse::Placement { instances_root: &root, target: Some(inst), dest };
+        let place = browse::Placement { instances_root: &root, target: Some(inst), dest, only_here: false };
         let (_, line) = browse::install_project(&m, file, class, place, job)?;
         log::info!("{}: {line}", e.name);
         // What a mod needed came along: its files, so the page can say so and

@@ -77,6 +77,32 @@ pub fn mark_here(inst: &mut Instance, keys: &[String]) {
     }
 }
 
+/// "Install for me only": marks the projects about to be installed (the
+/// mod and what it brings along, by project id and name). One already
+/// here is marked as it is now ([`mark_here`]), so updating it doesn't
+/// reach friends; a new one is marked as one friends don't have. Not saved.
+pub fn mark_projects(inst: &mut Instance, mods: &[(u64, String)]) {
+    for (id, name) in mods {
+        if *id == 0 {
+            continue;
+        }
+        match inst.addons.iter().find(|a| a.project_id == *id).map(groupkey::addon_key) {
+            Some(k) => mark_here(inst, &[k]),
+            None => {
+                inst.only_here.entry(format!("p:{id}")).or_insert(Kept { theirs: None, name: name.clone() });
+            }
+        }
+    }
+}
+
+/// "Share with friends": takes the marks off `keys` and leaves the mods as
+/// they are here, so the next change friends get is this PC's version
+/// (the opposite of [`sync_again`], which takes theirs). Returns the keys
+/// that were marked. Not saved.
+pub fn share(inst: &mut Instance, keys: &[String]) -> Vec<String> {
+    keys.iter().filter(|k| inst.only_here.remove(*k).is_some()).cloned().collect()
+}
+
 /// What "Sync again" does to a kept mod here, for the confirm ("turns
 /// on"). `None`: nothing changes.
 pub fn sync_again_does(a: Option<&Addon>, theirs: Option<&Entry>) -> Option<&'static str> {
@@ -261,6 +287,28 @@ mod tests {
         assert_eq!(inst.only_here["n:c.jar"].theirs, Some(Entry::Remove(Target::Named("c.jar".into()))));
         assert_eq!(inst.only_here["s:owner/d#d-#.jar"].theirs, None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_for_me_only_marks_new_and_present_mods_and_share_takes_it_off() {
+        let mut inst = inst_with(vec![addon(1, 10, true, false)]);
+        // Mod 2 is new with its dependency 3; mod 1 is here and gets updated.
+        mark_projects(&mut inst, &[(2, "Two".into()), (3, "Three".into()), (1, "M1".into()), (0, "nothing".into())]);
+        assert_eq!(inst.only_here["p:2"], Kept { theirs: None, name: "Two".into() });
+        assert_eq!(inst.only_here["p:3"].theirs, None);
+        // The one here is kept the way friends have it now.
+        assert_eq!(inst.only_here["p:1"].theirs, Some(Entry::CurseFile { file: 10, enabled: true }));
+        assert_eq!(inst.only_here.len(), 3);
+        // Once installed, it is a kept mod like any other.
+        inst.addons.push(addon(2, 20, true, false));
+        assert!(is_kept(&inst, &inst.addons[1]));
+        // The mark survives a restart (hopper.json).
+        let back: Instance = serde_json::from_str(&serde_json::to_string(&inst).unwrap()).unwrap();
+        assert_eq!(back.only_here, inst.only_here);
+        // "Share with friends" takes the mark off and keeps the mod.
+        assert_eq!(share(&mut inst, &["p:2".into(), "p:9".into()]), vec!["p:2".to_string()]);
+        assert!(!is_kept(&inst, &inst.addons[1]));
+        assert_eq!(inst.addons.len(), 2);
     }
 
     #[test]

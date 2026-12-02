@@ -2372,6 +2372,14 @@ impl AddonsView {
         ok
     }
 
+    /// "Share with friends" for files' mods kept only on this PC: they stay
+    /// as they are here and go to friends.
+    fn share_kept(&mut self, files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        let r = self.store.update(cx, |s, cx| s.share_kept(&root, &files, cx));
+        self.report(r, window, cx);
+    }
+
     /// "Sync with friends again" for files' mods.
     fn ask_sync_again(&mut self, files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
@@ -6023,6 +6031,14 @@ Change version", a.file_name).into()
                 ))
                 .when_some(keep, |m, kept| {
                     let (v, f) = (view.clone(), f_menu.clone());
+                    // Kept here: send this PC's version to friends, the
+                    // way back for "Install for me only".
+                    let m = m.when(kept, |m| {
+                        let (v, f) = (view.clone(), f_menu.clone());
+                        m.item(PopupMenuItem::new("Share with friends").icon(IconName::Share2).on_click(move |_, window, cx| {
+                            v.update(cx, |this, cx| this.share_kept(vec![f.clone()], window, cx))
+                        }))
+                    });
                     m.item(
                         PopupMenuItem::new(if kept { "Sync with friends again" } else { "Only on this PC" })
                             .icon(if kept { IconName::RefreshCw } else { IconName::Monitor })

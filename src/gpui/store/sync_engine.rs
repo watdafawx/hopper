@@ -1118,6 +1118,25 @@ impl Store {
         cx.notify();
     }
 
+    /// Mods that were kept only on this PC are shared again: how they are
+    /// on disk now becomes this player's change, where the group has them
+    /// another way. Nothing for an instance that isn't a group copy.
+    pub fn sync_share_kept(&mut self, root: &Path, keys: &[Key], cx: &mut Context<Self>) {
+        let Some(inst) = self.instance(root) else { return };
+        let snap = local::snapshot(inst);
+        let Some(slot) = self.sync.slots.values_mut().find(|s| s.root == root) else { return };
+        for k in keys {
+            slot.engine.kept_here.remove(k);
+        }
+        let batch = format!("{}:share:{}", slot.engine.me, unix_now());
+        slot.engine.share_here(&snap, keys, &batch);
+        slot.snap = snap;
+        slot.dirty = true;
+        Self::sync_save(slot);
+        self.sync_tick(cx);
+        cx.notify();
+    }
+
     /// "Use mine for everyone": the file this PC has of these mods, another
     /// one than the group's, becomes this player's change, so every PC gets
     /// it (a friend who never allowed a link's mod is asked first, as for

@@ -730,7 +730,7 @@ pub fn mod_tags(t: ModTags, cx: &App) -> Div {
                     .flex_none()
                     .child(chip(info).child("Only on this PC"))
                     .tooltip(|w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("Friends' changes skip it here, and yours stay here. Right-click to sync it again.")
+                        gpui_kit::component::tooltip::Tooltip::new("Friends' changes skip it here, and yours stay here. Right-click to share it with friends or sync it again.")
                             .build(w, cx)
                     })
                     .into_any_element(),

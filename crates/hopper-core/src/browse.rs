@@ -16,6 +16,9 @@ pub struct Placement<'a> {
     pub target: Option<Instance>,
     /// The folder data packs (or global resource packs) go into.
     pub dest: Option<PathBuf>,
+    /// "Install for me only": the mod and what it brings along stay out of
+    /// friends sync ([`crate::install::install_with`]). Mods only.
+    pub only_here: bool,
 }
 
 /// `true` for a modpack, which installs as a new instance.
@@ -108,7 +111,7 @@ pub fn install_project(
             })?,
         };
         let had: std::collections::HashSet<String> = inst.addons.iter().map(|a| a.file_name.clone()).collect();
-        let added = install::install(&mut inst, m, &f, job)?;
+        let added = install::install_with(&mut inst, m, &f, place.only_here, job)?;
         // The mods it needed came along without being asked for: say so once
         // it's done, with Undo for all of them together.
         let files: Vec<String> = inst.addons.iter().filter(|a| !had.contains(&a.file_name)).map(|a| a.file_name.clone()).collect();
@@ -172,7 +175,7 @@ pub fn install_same(
         let id = if a.mr_project.is_empty() { a.project_id } else { crate::modrinth::num_id(&a.mr_project) };
         let m = crate::source::get_mod(id)?;
         let class = if a.class_id == 0 { m.class_id.unwrap_or(cf::CLASS_MODS) } else { a.class_id };
-        let place = Placement { instances_root: Path::new(""), target: Some(into.clone()), dest: None };
+        let place = Placement { instances_root: Path::new(""), target: Some(into.clone()), dest: None, only_here: false };
         install_project(&m, None, class, place, job).map(|(_, line)| line)
     };
     match from_source() {

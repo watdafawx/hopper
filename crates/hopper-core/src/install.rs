@@ -592,9 +592,30 @@ pub fn install(
     file: &cf::File,
     job: &Job,
 ) -> anyhow::Result<Vec<String>> {
+    install_with(inst, m, file, false, job)
+}
+
+/// [`install`]; with `only_here` ("Install for me only" in a pack kept the
+/// same as friends) the mod and each mod it brings along are marked "Only
+/// on this PC" before a file lands, so friends sync never sends them.
+pub fn install_with(
+    inst: &mut Instance,
+    m: &cf::Mod,
+    file: &cf::File,
+    only_here: bool,
+    job: &Job,
+) -> anyhow::Result<Vec<String>> {
     let mut added = Vec::new();
     let is_mod = |m: &cf::Mod| m.class_id.unwrap_or(cf::CLASS_MODS) == cf::CLASS_MODS;
     let full = self::plan(inst, m, file, Some(job))?;
+    if only_here {
+        // Marked and saved first: every save that puts a file in then sees
+        // the mark, so not one of them becomes a change for friends.
+        let mods: Vec<(u64, String)> =
+            std::iter::once((m.id, m.name.clone())).chain(full.steps.iter().map(|(pm, _)| (pm.id, pm.name.clone()))).collect();
+        crate::onlyhere::mark_projects(inst, &mods);
+        inst.save()?;
+    }
     // A needed mod the instance has but the new file asks a newer version of
     // is updated first, as the install card said. A failed lookup (offline)
     // installs as before.
