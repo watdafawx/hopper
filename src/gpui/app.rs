@@ -1496,6 +1496,11 @@ impl AppView {
         // No tooltips under an open dialog: GPUI can leave one stuck over it.
         let dialog = window.has_active_dialog(cx);
         crate::sync_chip::dialog_state(dialog, window);
+        let rem: f32 = cx.theme().font_size.into();
+        let vw: f32 = window.viewport_size().width.into();
+        let room = (vw - 3. * 34. - 12.).max(0.);
+        let units = room / rem.max(1.);
+        let (compact, tight, tiny) = (units < 60., units < 50., units < 38.);
         // Who plays: the Microsoft sign-in when Hopper launches directly,
         // else the launcher's account.
         let store = self.store.read(cx);
@@ -1512,7 +1517,7 @@ impl AppView {
                 .clickable(cx)
                 .hover(move |s| s.bg(hover))
                 .when(!dialog, |d| d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx)))
-                .child(div().text_xs().font_semibold().child(name))
+                .when(!name.is_empty(), |r| r.child(div().text_xs().font_semibold().child(name)))
                 .child(face)
                 .on_click(cx.listener(|this, _, window, cx| {
                     crate::accounts::open(this.store.clone(), window, cx)
@@ -1531,11 +1536,16 @@ impl AppView {
             None
         };
         let account: AnyElement = match who {
-            Some((name, face, tip)) => chip("account", name, face, tip, cx),
+            Some((name, face, tip)) => {
+                // Narrow or zoomed in: the face alone (the name is its tooltip).
+                let name = if compact { String::new() } else { name };
+                chip("account", name, face, tip, cx)
+            }
             None => Button::new("title-sign-in")
                 .xsmall()
                 .outline()
-                .label("Sign in")
+                .when(tight, |b| b.icon(IconName::User).tooltip("Sign in"))
+                .when(!tight, |b| b.label("Sign in"))
                 .on_click(cx.listener(|this, _, window, cx| {
                     crate::dialogs::open_sign_in(this.store.clone(), window, cx)
                 }))
@@ -1550,21 +1560,30 @@ impl AppView {
         let theme = cx.theme();
         // The tools sit in an outlined track.
         let (line, radius) = (theme.border, theme.radius_lg);
+        // The kit's bar never shrinks below its content, so a wide bar pushes
+        // minimise / maximise / close off the window. Give the content exactly
+        // the room left of the three 34px buttons and the bar's left padding,
+        // and drop the least needed parts as the zoom grows or the window
+        // narrows: first the Ctrl K label and the account name, then the page
+        // names, last the version and the word "Hopper". `units` is that room
+        // in rems; a full bar needs about 58.
         TitleBar::new().h(px(42.)).child(
             h_flex()
-                .flex_1()
+                .w(px(room))
+                .flex_none()
+                .overflow_hidden()
                 .pr_2()
                 .gap_3p5()
                 .child(
                     h_flex()
                         .gap_2()
                         .child(widgets::logo().size_5())
-                        .child(div().text_sm().font_semibold().child("Hopper"))
+                        .when(!tiny, |r| r.child(div().text_sm().font_semibold().child("Hopper")))
                         // Interactive parts occlude the bar's drag area: otherwise Windows
                         // reads a press on them as a window drag and the click never comes.
-                        .child(div().occlude().child(version)),
+                        .when(!tiny, |r| r.child(div().occlude().child(version))),
                 )
-                .child(
+                .when(!tiny, |r| r.child(
                     h_flex()
                         .gap_0p5()
                         .occlude()
@@ -1586,7 +1605,7 @@ impl AppView {
                                 .disabled(!self.can_step(false, cx))
                                 .on_click(cx.listener(|this, _, window, cx| this.nav_step(false, window, cx))),
                         ),
-                )
+                ))
                 .child(
                     h_flex()
                         .h_full()
@@ -1617,7 +1636,8 @@ impl AppView {
                                     }
                                 })
                                 .child(Icon::new(p.icon()).small().when(active && !quiet, |i| i.text_color(accent)))
-                                .child(p.label())
+                                .when(!tight, |r| r.child(p.label()))
+                                .when(tight && !quiet && !dialog, |r| r.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(page.label()).build(w, cx)))
                                 .when(quiet && !dialog, |r| {
                                     r.tooltip(|w, cx| {
                                         gpui_kit::component::tooltip::Tooltip::new("Run a server for one of your packs").build(w, cx)
@@ -1647,7 +1667,7 @@ impl AppView {
                                     })
                                     .clickable(cx)
                                     .on_click(cx.listener(|this, _, _, cx| this.open_settings_at("cf-key", cx)))
-                                    .child("No CurseForge key"),
+                                    .child(if tight { Icon::new(IconName::TriangleAlert).small().into_any_element() } else { div().child("No CurseForge key").into_any_element() }),
                             )
                         })
                         // A download window is open (it may sit behind Hopper).
@@ -1666,7 +1686,7 @@ impl AppView {
                                         .ghost()
                                         .small()
                                         .icon(IconName::Search)
-                                        .label("Ctrl K")
+                                        .when(!compact, |b| b.label("Ctrl K"))
                                         .when(!dialog, |b| b.tooltip("Search or run a command (Ctrl+K)"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.toggle_palette(&CommandPalette, window, cx)
