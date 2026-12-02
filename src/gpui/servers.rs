@@ -2897,7 +2897,7 @@ impl Render for ServersView {
         let layout = self.list_panel.layout(self.store.read(cx).settings(), window);
         let collapsed = layout.collapsed;
         if let Some(p) = &docked
-            && p.read(cx).cap_dock(Some(if overlay { win } else { widgets::dock_cap(win, layout.width, widgets::PAGE_MIN) }))
+            && p.read(cx).cap_dock(Some(if overlay { widgets::dock_float_cap(win) } else { widgets::dock_cap(win, layout.width, widgets::PAGE_MIN) }))
         {
             p.update(cx, |_, cx| cx.notify());
         }

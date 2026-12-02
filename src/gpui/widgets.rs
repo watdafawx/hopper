@@ -3849,13 +3849,13 @@ pub const PAGE_MIN: f32 = 30.0;
 
 /// The narrowest a dock gets, in rem, when the window (or the zoom) leaves
 /// the page no more room: below its usual minimum, still wide enough for a
-/// title and a row of buttons.
-pub const DOCK_FLOOR: f32 = 18.0;
+/// title and a row of buttons (the project page's link pills need about 20).
+pub const DOCK_FLOOR: f32 = 20.0;
 
 /// The least a page keeps to stay readable beside a dock, in rem: a list
 /// row's name, its switch and a button. Under it the dock floats over the
 /// page instead of squeezing it (`dock_overlay`).
-pub const PAGE_READABLE: f32 = 16.0;
+pub const PAGE_READABLE: f32 = 15.0;
 
 /// True when a docked panel, even at its floor, would leave the page beside
 /// it less than `readable` (the window `win` wide, `used` taken by lists and
@@ -3869,6 +3869,12 @@ pub fn dock_overlay(win: f32, used: f32, readable: f32) -> bool {
 /// what's left, never under the floor.
 pub fn dock_cap(win: f32, used: f32, comfy: f32) -> f32 {
     (win - used - comfy).max(DOCK_FLOOR)
+}
+
+/// The most a floating dock takes of the window: 60%, so a strip of the page
+/// stays visible beside it (a click there closes the dock), never under the floor.
+pub fn dock_float_cap(win: f32) -> f32 {
+    (win * 0.6).max(DOCK_FLOOR)
 }
 
 /// A docked panel floating over the page's right edge, `width` rem wide:
@@ -3887,7 +3893,7 @@ mod dock_fit_tests {
     fn overlay_only_when_the_page_would_be_unreadable() {
         // Library's rail is 4.5 rem.
         assert!(dock_overlay(30., 4.5, PAGE_READABLE), "zoom 200 floats");
-        assert!(!dock_overlay(40., 4.5, PAGE_READABLE), "zoom 150 squeezes: page keeps 17.5 rem");
+        assert!(!dock_overlay(40., 4.5, PAGE_READABLE), "zoom 150 squeezes: page keeps 15.5 rem");
         assert!(!dock_overlay(60., 4.5, PAGE_READABLE));
     }
 

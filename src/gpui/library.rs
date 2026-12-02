@@ -3399,7 +3399,7 @@ impl Render for LibraryView {
             cx.notify();
         }
         let side = if squeeze { RAIL } else { side };
-        let dock_cap = Some(if overlay { win } else { widgets::dock_cap(win, side, PAGE_MIN) });
+        let dock_cap = Some(if overlay { widgets::dock_float_cap(win) } else { widgets::dock_cap(win, side, PAGE_MIN) });
         let peek_w = peek.as_ref().map_or(0.0, |p| {
             if p.read(cx).cap_dock(dock_cap) {
                 p.update(cx, |_, cx| cx.notify());

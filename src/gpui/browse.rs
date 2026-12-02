@@ -6809,7 +6809,7 @@ impl Render for BrowseView {
         if !no_filters {
             self.filters_open = false;
         }
-        if self.dock.cap_to(has_detail.then_some(if overlay { win } else { win - filters_w - RESULTS_MIN })) {
+        if self.dock.cap_to(has_detail.then_some(if overlay { widgets::dock_float_cap(win) } else { win - filters_w - RESULTS_MIN })) {
             cx.notify();
         }
         // What the results column really gets: the cards and the sort bar
