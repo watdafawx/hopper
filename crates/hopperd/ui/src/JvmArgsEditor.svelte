@@ -252,5 +252,5 @@
   .ins { color: var(--t-blue); white-space: nowrap; flex: none; }
   .det { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .foot { padding: 4px 8px 2px; border-top: 1px solid var(--line); margin-top: 4px; }
-  .count { color: #eab308; margin-top: 4px; }
+  .count { color: var(--t-gold); margin-top: 4px; }
 </style>

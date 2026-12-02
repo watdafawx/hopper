@@ -5444,7 +5444,7 @@ impl Store {
 
     /// What `project`'s newer versions need, when Hopper reverted it for
     /// that and the needed mod (or the loader) hasn't changed since.
-    pub fn update_needs(&self, root: &Path, project: u64) -> Option<&str> {
+    pub fn update_needs(&self, root: &Path, project: u64, offered: &str) -> Option<&str> {
         let key = root.to_string_lossy();
         let h = self
             .settings
@@ -5455,12 +5455,12 @@ impl Store {
         let still = inst.loader == h.have
             || inst.mods_dir().join(&h.have).is_file()
             || inst.addons.iter().any(|a| a.enabled && a.file_name.eq_ignore_ascii_case(&h.have));
-        still.then_some(h.needs.as_str())
+        h.applies(offered, still).then_some(h.needs.as_str())
     }
 
     /// Marks `project`'s updates with what they need (`have`: the needed
     /// mod's jar, or the loader, as it is now).
-    pub fn hold_update(&mut self, root: &Path, project: u64, needs: String, have: String, cx: &mut Context<Self>) {
+    pub fn hold_update(&mut self, root: &Path, project: u64, needs: String, have: String, offer: String, cx: &mut Context<Self>) {
         if project == 0 {
             return;
         }
@@ -5468,7 +5468,7 @@ impl Store {
         self.update_settings(
             |st| {
                 st.update_holds.retain(|h| !(h.instance == instance && h.project_id == project));
-                st.update_holds.push(hopper::settings::UpdateHold { instance, project_id: project, needs, have });
+                st.update_holds.push(hopper::settings::UpdateHold { instance, project_id: project, needs, have, offer });
             },
             cx,
         );

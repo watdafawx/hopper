@@ -2923,7 +2923,7 @@ impl AddonsView {
                 for (n, r) in store.update_breaks(&inst.root, u.project_id) {
                     issues.push(format!("stops {n} loading (it needs {r})"));
                 }
-                if let Some(n) = store.update_needs(&inst.root, u.project_id) {
+                if let Some(n) = store.update_needs(&inst.root, u.project_id, &u.file.file_name) {
                     issues.push(format!("needs {n}"));
                 }
                 // A version the user locked out is left out.
@@ -4375,7 +4375,7 @@ impl AddonsView {
         }
         let store = self.store.read(cx);
         if let Some(r) = &self.root {
-            if !store.update_breaks(r, a.project_id).is_empty() || store.update_needs(r, a.project_id).is_some() {
+            if !store.update_breaks(r, a.project_id).is_empty() || store.update_needs(r, a.project_id, &u.file.file_name).is_some() {
                 return None;
             }
             let busy = store.update_state(r, a.project_id).is_some();
@@ -4631,7 +4631,7 @@ impl AddonsView {
         };
         // Reverted because its newer versions need a newer mod: what they need.
         let needs: Option<String> = match (&self.root, update) {
-            (Some(r), Some(_)) => store.update_needs(r, a.project_id).map(str::to_string),
+            (Some(r), Some(u)) => store.update_needs(r, a.project_id, &u.file.file_name).map(str::to_string),
             _ => None,
         };
         // "breaks" / "needs" / Lock chips share the tag line: categories

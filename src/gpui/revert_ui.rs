@@ -122,9 +122,10 @@ pub fn offers(root: &Path, loader: &str, game: &str, addons: &[Addon], online: b
 /// newest older file that works (a task). Its updates are then marked with
 /// what they need. True when the kept copy is back.
 pub fn revert_instance(store: &Entity<Store>, root: &Path, offer: &Offer, window: &mut Window, cx: &mut App) -> bool {
-    let (pid, needs, have) = (offer.project_id, offer.needs.clone(), offer.have.clone());
+    // The jar that needed the other mod is the newer file the update would bring back.
+    let (pid, needs, have, offered) = (offer.project_id, offer.needs.clone(), offer.have.clone(), offer.file_name.clone());
     let r = root.to_path_buf();
-    let hold = move |store: &Entity<Store>, cx: &mut App| store.update(cx, |s, cx| s.hold_update(&r, pid, needs, have, cx));
+    let hold = move |store: &Entity<Store>, cx: &mut App| store.update(cx, |s, cx| s.hold_update(&r, pid, needs, have, offered, cx));
     match &offer.backup {
         Some(ch) => {
             let back = crate::crash_help::put_back_changed(store, root, ch, window, cx);

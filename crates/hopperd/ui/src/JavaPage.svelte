@@ -188,7 +188,7 @@
   .tok.on { background: var(--acc-dim); }
   .explain { gap: 8px; align-items: flex-start; margin-top: 8px; color: var(--muted); }
   .explain .mono { color: var(--text); font-weight: 500; }
-  .warnl { display: flex; gap: 6px; align-items: flex-start; color: #eab308; font-size: 13px; margin-top: 6px; }
+  .warnl { display: flex; gap: 6px; align-items: flex-start; color: var(--t-gold); font-size: 13px; margin-top: 6px; }
   .warnl :global(svg) { flex: none; margin-top: 2px; }
   .cmd { font-size: 11.5px; background: var(--term); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 10px 12px; color: var(--subtle); word-break: break-all; line-height: 1.5; }
   .start { border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 4px 12px 12px; }

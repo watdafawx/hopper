@@ -435,7 +435,7 @@
   .tabs button { padding: 7px 10px; font-size: 12.5px; color: var(--subtle); }
   .tabs button:hover:not(:disabled) { color: var(--text); }
   .tabs button:disabled { opacity: 0.45; cursor: default; }
-  .notice { display: flex; align-items: center; gap: 8px; padding: 7px 12px; background: #eab3081a; color: #eab308; border-bottom: 1px solid var(--line); }
+  .notice { display: flex; align-items: center; gap: 8px; padding: 7px 12px; background: #eab3081a; color: var(--t-gold); border-bottom: 1px solid var(--line); }
   .k { border-color: #0003; color: #1a1a1f; }
   .host { flex: 1; min-height: 300px; overflow: hidden; }
   .skels { flex: 1; padding: 8px 10px; display: flex; flex-direction: column; }

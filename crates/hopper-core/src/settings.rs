@@ -1466,6 +1466,18 @@ pub struct UpdateHold {
     /// The needed mod's jar when it was reverted; for the loader, the
     /// instance's loader ("neoforge-21.1.259").
     pub have: String,
+    /// The file the mark was checked against (the newer jar that needed it).
+    /// A different file offered later hasn't been checked, so no mark.
+    /// Empty in holds saved before this was recorded.
+    pub offer: String,
+}
+
+impl UpdateHold {
+    /// Whether the mark still holds for the offered `offered` file.
+    /// `have_now`: the needed mod's jar (or the loader) is as it was.
+    pub fn applies(&self, offered: &str, have_now: bool) -> bool {
+        have_now && (self.offer.is_empty() || self.offer.eq_ignore_ascii_case(offered))
+    }
 }
 
 /// The key a closed notice is remembered by: where it shows (an
@@ -1510,6 +1522,29 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The "needs X" mark on an update offer is only true for the file it
+    /// was checked against, and only while the needed mod is unchanged.
+    #[test]
+    fn update_hold_applies_only_to_its_offer() {
+        let hold = UpdateHold {
+            instance: "i".into(),
+            project_id: 7,
+            needs: "TMRV 19.70+".into(),
+            have: "tmrv-19.60.jar".into(),
+            offer: "mod-2.0.jar".into(),
+        };
+        assert!(hold.applies("mod-2.0.jar", true));
+        assert!(hold.applies("MOD-2.0.JAR", true), "file names compare ignoring case");
+        // The needed mod was updated: the mark is gone.
+        assert!(!hold.applies("mod-2.0.jar", false));
+        // A newer file is offered now: nobody checked what it needs.
+        assert!(!hold.applies("mod-2.1.jar", true));
+        // A hold saved before the offer was recorded keeps its old behaviour.
+        let old = UpdateHold { offer: String::new(), ..hold };
+        assert!(old.applies("mod-2.1.jar", true));
+        assert!(!old.applies("mod-2.1.jar", false));
+    }
 
     /// A new user shares nothing and records nothing until they turn it on;
     /// a saved file keeps whatever it says.

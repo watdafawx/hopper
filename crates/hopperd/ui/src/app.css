@@ -25,7 +25,7 @@
   color-scheme: dark;
   --ink-acc: light-dark(color-mix(in srgb, var(--acc) 50%, #000), color-mix(in srgb, var(--acc) 35%, var(--text)));
   --ink-green: light-dark(color-mix(in srgb, var(--green) 50%, #000), color-mix(in srgb, var(--green) 35%, var(--text)));
-  --ink-gold: light-dark(color-mix(in srgb, var(--gold) 50%, #000), color-mix(in srgb, var(--gold) 35%, var(--text)));
+  --ink-gold: light-dark(color-mix(in srgb, var(--gold) 50%, #000), color-mix(in srgb, var(--gold) 60%, #fff));
   --ink-blue: light-dark(color-mix(in srgb, var(--blue) 50%, #000), color-mix(in srgb, var(--blue) 35%, var(--text)));
   --ink-red: var(--red-text);
   --ink-violet: light-dark(color-mix(in srgb, var(--violet) 50%, #000), color-mix(in srgb, var(--violet) 35%, var(--text)));
@@ -37,7 +37,7 @@
   --t-green: light-dark(color-mix(in srgb, var(--green) 65%, #000), var(--green));
   --t-blue: light-dark(color-mix(in srgb, var(--blue) 65%, #000), var(--blue));
   --t-acc: light-dark(color-mix(in srgb, var(--acc) 65%, #000), var(--acc));
-  --t-gold: light-dark(color-mix(in srgb, var(--gold) 65%, #000), var(--gold));
+  --t-gold: var(--ink-gold);
   /* input.border, and the title bar / side bar edge (title_bar.border). */
   --input-line: #64646e; --side-line: #202024;
   /* widgets::alpha: hovered rows (foreground at 6%), selected rows (primary at 12%). */

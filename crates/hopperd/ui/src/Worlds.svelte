@@ -456,6 +456,6 @@
   .cb { display: flex; gap: 8px; align-items: center; }
   .cb input { accent-color: var(--acc); }
   .note { border: 1px solid var(--line); background: var(--base); border-radius: var(--radius-lg); padding: 8px 10px; color: var(--subtle); }
-  .warnbox { display: flex; gap: 8px; align-items: flex-start; border: 1px solid #eab30840; background: var(--gold-dim); border-radius: var(--radius-lg); padding: 8px 10px; color: #e6d27a; }
+  .warnbox { display: flex; gap: 8px; align-items: flex-start; border: 1px solid #eab30840; background: var(--gold-dim); border-radius: var(--radius-lg); padding: 8px 10px; color: var(--t-gold); }
   .end { margin-top: 6px; gap: 8px; }
 </style>
