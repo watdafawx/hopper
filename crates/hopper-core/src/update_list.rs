@@ -408,6 +408,26 @@ mod tests {
         l.ready().map(|v| v.iter().map(|u| u.project_id).collect()).unwrap_or_default()
     }
 
+    /// A queue of N updates where each one lands on its own: after item i,
+    /// only its offer is gone and the header / Update all count drops by one,
+    /// so no finished row falls back to an Update button.
+    #[test]
+    fn each_finished_update_leaves_only_its_own_offer() {
+        let addons: Vec<Addon> = (1..=7).map(|i| addon(i, &format!("m{i}.jar"))).collect();
+        let offers: Vec<Update> = (1..=7).map(|i| offer(i, &format!("m{i}.jar"), i * 10)).collect();
+        let mut l = UpdateList::saved(offers);
+        assert_eq!(counts(&addons, l.ready().unwrap())[0], 7);
+        for (n, done) in (1..=7u64).enumerate() {
+            assert!(l.drop_projects(&[done]));
+            let left = l.ready().unwrap();
+            assert_eq!(counts(&addons, left)[0], 6 - n);
+            assert!(left.iter().all(|u| u.project_id > done), "later items keep their offers");
+            // Dropping the same one again changes nothing.
+            assert!(!l.drop_projects(&[done]));
+        }
+        assert_eq!(l.ready().map(Vec::len), Some(0));
+    }
+
     #[test]
     fn old_offers_stay_while_checking() {
         let mut l = UpdateList::default();

@@ -119,6 +119,10 @@ pub enum Msg {
     /// Projects updated, download pages to fetch, and the project whose
     /// install or update asked for them (its button shows their progress).
     Updated(PathBuf, Vec<u64>, Vec<String>, Option<u64>),
+    /// One project's update is in place while the job still runs: its offer
+    /// leaves the update list now, so the row and the counts don't wait for
+    /// the later items of the queue (no reload: the job saves per batch).
+    UpdateDone(PathBuf, u64),
     /// Download pages for the download window, from a job that waits for
     /// them itself (instance, pages, the project that asked).
     Fetch(PathBuf, Vec<String>, Option<u64>),
@@ -1555,13 +1559,12 @@ impl Store {
 
     fn handle(&mut self, msg: Msg, cx: &mut Context<Self>) {
         match msg {
+            Msg::UpdateDone(root, pid) => {
+                self.drop_offers(&root, &[pid]);
+                self.save_updates(&root);
+            }
             Msg::Updated(root, done, pages, by) => {
-                if let Some(u) = self.updates.get_mut(&root) {
-                    u.drop_projects(&done);
-                }
-                if let Some((p, _)) = self.pack_offers.get_mut(&root) {
-                    p.retain(|u| !done.contains(&u.project_id));
-                }
+                self.drop_offers(&root, &done);
                 self.handle(Msg::InstanceChanged(root.clone()), cx);
                 self.save_updates(&root);
                 // Website-only files: the download window gets them, as the
@@ -3639,6 +3642,17 @@ impl Store {
     }
 
     /// Saves an instance's update list for the next start.
+    /// Takes installed projects off the instance's update offers (the
+    /// list, and the pack's own mods' list).
+    fn drop_offers(&mut self, root: &Path, done: &[u64]) {
+        if let Some(u) = self.updates.get_mut(root) {
+            u.drop_projects(done);
+        }
+        if let Some((p, _)) = self.pack_offers.get_mut(root) {
+            p.retain(|u| !done.contains(&u.project_id));
+        }
+    }
+
     fn save_updates(&self, root: &Path) {
         let list = self.updates.get(root).and_then(|u| u.ready()).map(Vec::as_slice);
         if let Some(l) = list {
@@ -3773,6 +3787,7 @@ impl Store {
         let queue = self.update_queue.clone();
         let recent = self.recent_updates.clone();
         let wake = self.wake.clone();
+        let tx = self.tx.clone();
         self.spawn_instance_job(&inst.root.clone(), format!("Updating {what} in {}", inst.name), move |job| {
             fresh(&mut inst);
             let jars_before = server_offer::jars_at(&inst.root);
@@ -3817,6 +3832,7 @@ impl Store {
                 // finished ones for the table to show as Updated.
                 let by_id: HashMap<u64, Update> = batch.iter().map(|u| (u.project_id, u.clone())).collect();
                 let (q2, r2, root2, wake2, done2) = (queue.clone(), recent.clone(), inst.root.clone(), wake.clone(), done.clone());
+                let (tx2, first) = (tx.clone(), done.lock().unwrap_or_else(|e| e.into_inner()).len());
                 let on = move |pid: u64, p: Option<f32>| match p {
                     Some(f) => {
                         if let Some(e) = q2.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&root2) {
@@ -3825,6 +3841,13 @@ impl Store {
                     }
                     None => {
                         done2.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
+                        // This one is done now, whatever the rest of the
+                        // queue still does: its button stops saying Updating
+                        // and its offer leaves the list right away.
+                        if let Some(e) = q2.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&root2) {
+                            e.finish(pid);
+                        }
+                        let _ = tx2.send(Msg::UpdateDone(root2.clone(), pid));
                         if let Some(u) = by_id.get(&pid) {
                             let mut r = r2.lock().unwrap_or_else(|e| e.into_inner());
                             let list = r.entry(root2.clone()).or_default();
@@ -3835,6 +3858,10 @@ impl Store {
                     }
                 };
                 pages.extend(install::apply_updates_with(&mut inst, &batch, job, &on).map_err(install::explain_locked)?);
+                // The batch is saved: show its files now (new version,
+                // website-only pages), not when the last queued one ends.
+                let ids: Vec<u64> = done.lock().unwrap_or_else(|e| e.into_inner())[first..].to_vec();
+                let _ = tx.send(Msg::Updated(inst.root.clone(), ids, std::mem::take(&mut pages), None));
             }
             let done = std::mem::take(&mut *done.lock().unwrap_or_else(|e| e.into_inner()));
             // One file: its name, so a pack with a second copy elsewhere
@@ -4049,12 +4076,7 @@ impl Store {
     /// while it waits its turn.
     pub fn update_state(&self, root: &Path, project_id: u64) -> Option<bool> {
         let q = self.update_queue.lock().unwrap_or_else(|e| e.into_inner());
-        let e = q.get(root)?;
-        if e.active.contains(&project_id) {
-            Some(true)
-        } else {
-            e.waiting.iter().any(|u| u.project_id == project_id).then_some(false)
-        }
+        q.get(root)?.state(project_id)
     }
 
     /// How far this project's update download is (0..=1), while it runs.
@@ -5706,6 +5728,24 @@ impl UpdateQueue {
     fn has(&self, project_id: u64) -> bool {
         self.active.contains(&project_id) || self.waiting.iter().any(|u| u.project_id == project_id)
     }
+
+    /// `Some(true)` while this project downloads, `Some(false)` while it
+    /// waits its turn, `None` when the queue doesn't hold it (not queued, or
+    /// already in place).
+    fn state(&self, project_id: u64) -> Option<bool> {
+        if self.active.contains(&project_id) {
+            Some(true)
+        } else {
+            self.waiting.iter().any(|u| u.project_id == project_id).then_some(false)
+        }
+    }
+
+    /// This project's file is in place: it leaves the queue on its own, not
+    /// with the batch it came in.
+    fn finish(&mut self, project_id: u64) {
+        self.active.retain(|p| *p != project_id);
+        self.progress.remove(&project_id);
+    }
 }
 
 /// Drops an update job's queue if the job stops early (error, cancel, bug),
@@ -5733,6 +5773,52 @@ fn warn_once(url: &str, step: &str, e: &anyhow::Error) {
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if seen.get_or_insert_with(Default::default).insert(format!("{step}|{url}")) {
         log::warn!("image {url}: {step} failed: {e:#}");
+    }
+}
+
+#[cfg(test)]
+mod update_queue_tests {
+    use super::UpdateQueue;
+
+    fn queue(active: &[u64], waiting: &[u64]) -> UpdateQueue {
+        let mut q = UpdateQueue { active: active.to_vec(), ..Default::default() };
+        for &p in waiting {
+            q.waiting.push(hopper::install::Update {
+                project_id: p,
+                name: String::new(),
+                from: String::new(),
+                file: Default::default(),
+            });
+        }
+        q
+    }
+
+    /// The owner's case: four running, three queued behind them. When one
+    /// of the four lands, only its row stops saying Updating; the others
+    /// keep Updating (active) or Queued (waiting).
+    #[test]
+    fn a_finished_item_leaves_the_queue_on_its_own() {
+        let mut q = queue(&[1, 2, 3, 4], &[5, 6, 7]);
+        q.progress.insert(1, 1.0);
+        q.progress.insert(2, 0.4);
+        assert_eq!(q.state(1), Some(true));
+        assert_eq!(q.state(5), Some(false));
+        q.finish(1);
+        assert_eq!(q.state(1), None);
+        assert!(q.progress.get(&1).is_none());
+        for p in [2, 3, 4] {
+            assert_eq!(q.state(p), Some(true), "{p} still downloads");
+        }
+        assert_eq!(q.progress.get(&2), Some(&0.4));
+        for p in [5, 6, 7] {
+            assert_eq!(q.state(p), Some(false), "{p} still queued");
+        }
+        // The whole first batch lands; the second one waits, then is next.
+        for p in [2, 3, 4] {
+            q.finish(p);
+        }
+        assert!((1..=4).all(|p| q.state(p).is_none() && !q.has(p)));
+        assert!((5..=7).all(|p| q.has(p)));
     }
 }
 

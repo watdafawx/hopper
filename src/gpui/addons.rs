@@ -4875,6 +4875,8 @@ Details").into()),
                             .when(!compact, |b| {
                                 b.label(match (updating, progress) {
                                     _ if fetch.is_some() => fetch.as_ref().map(|v| v.pill_label()).unwrap_or_default(),
+                                    // Downloaded, waiting for the rest of its batch to be put in place.
+                                    (Some(true), Some(p)) if p >= 1.0 => "Installing".to_string(),
                                     (Some(true), Some(p)) => format!("Updating {}%", (p * 100.0).floor() as u32),
                                     (Some(true), None) => "Updating".to_string(),
                                     (Some(false), _) => "Queued".to_string(),
