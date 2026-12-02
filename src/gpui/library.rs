@@ -264,6 +264,9 @@ use crate::widgets::PAGE_MIN;
 /// 5 the paired server as its state dot, 6 Play as its icon, 7 History
 /// into ⋯ (the page beside the mod peek at its widest).
 const HEADER_FIT_MAX: usize = 7;
+/// The least height (rem) a tab's content gets under the header; below it
+/// the page scrolls instead of squeezing the list to nothing.
+const DETAIL_CONTENT_MIN: f32 = 16.0;
 
 /// Header buttons folded into its ⋯ menu for room.
 #[derive(Clone, Copy)]
@@ -3213,8 +3216,15 @@ impl LibraryView {
         let pack_tabs = self.pack_tabs(&inst, cx);
         let body = self.tab_body(&inst, cx);
         let anim = format!("{}:{}", inst.root.display(), self.tab.label());
-        v_flex()
+        // The page scrolls when the header, tabs and notices leave the tab
+        // less than DETAIL_CONTENT_MIN (zoom 200 in a small window): a flex
+        // child with min_h_0 would otherwise get 0 px and the list vanish.
+        div()
+            .id("detail-scroll")
             .size_full()
+            .child(v_flex()
+            .w_full()
+            .min_h_full()
             .child(widgets::enter(
                 id("detail", &inst.root),
                 div().flex_none().child(header),
@@ -3224,7 +3234,7 @@ impl LibraryView {
             .child(
                 h_flex()
                     .flex_1()
-                    .min_h_0()
+                    .min_h(rems(DETAIL_CONTENT_MIN))
                     .pt_3()
                     .child(widgets::enter(
                         ElementId::Name(anim.into()),
@@ -3233,7 +3243,8 @@ impl LibraryView {
             )
             // Under the content, never over it: the list above only gets
             // shorter while a notice is up.
-            .children(dock)
+            .children(dock))
+            .overflow_y_scrollbar()
             .into_any_element()
     }
 }
