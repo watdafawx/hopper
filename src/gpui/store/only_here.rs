@@ -156,14 +156,6 @@ impl Store {
         inst.save().map_err(|e| format!("{e:#}"))
     }
 
-    /// "Install for me only": marks project `id` (about to be installed, or
-    /// updated when it's here) "Only on this PC". Saved at once.
-    pub fn keep_project_only_here(&mut self, root: &Path, id: u64, name: &str) -> Result<(), String> {
-        let inst = self.inst_mut(root).ok_or("That instance is gone.")?;
-        hopper::onlyhere::mark_projects(inst, &[(id, name.to_string())]);
-        inst.save().map_err(|e| format!("{e:#}"))
-    }
-
     /// "Share with friends": takes the marks off these files' mods and
     /// keeps them as they are here, so friends get this PC's version. In a
     /// group copy each one's state becomes the player's change at once;

@@ -371,7 +371,13 @@ fn place_file(
         s.prev_mr_project = o.prev_mr_project.clone();
     }
     let (source, folder) = (new.source.clone(), new.folder());
+    // A mod kept only on this PC stays kept when its file is replaced, even
+    // if the new file's key differs (it gained or lost a link).
+    let keys = old.as_ref().map(|o| (crate::groupkey::addon_key(o), crate::groupkey::addon_key(&new)));
     replace_addon(inst, old, new, dest)?;
+    if let Some((o, n)) = keys {
+        crate::onlyhere::rekey(inst, &o, &n);
+    }
     match source {
         Some(s) => set_aside_strays(inst, folder, &s.pattern),
         None => Ok(()),
@@ -599,6 +605,25 @@ pub fn install(
 /// same as friends) the mod and each mod it brings along are marked "Only
 /// on this PC" before a file lands, so friends sync never sends them.
 pub fn install_with(
+    inst: &mut Instance,
+    m: &cf::Mod,
+    file: &cf::File,
+    only_here: bool,
+    job: &Job,
+) -> anyhow::Result<Vec<String>> {
+    let before = (inst.only_here.clone(), inst.addons.iter().map(|a| a.file_name.clone()).collect::<Vec<_>>());
+    let r = install_inner(inst, m, file, only_here, job);
+    if r.is_err() && only_here {
+        // Failed or cancelled: what never arrived must not stay marked
+        // (a later install of it, or another mod's, would be hidden from
+        // friends for no reason). What did land stays kept.
+        crate::onlyhere::rollback_marks(inst, &before.0, &before.1);
+        let _ = inst.save();
+    }
+    r
+}
+
+fn install_inner(
     inst: &mut Instance,
     m: &cf::Mod,
     file: &cf::File,
@@ -2920,6 +2945,27 @@ mod pack_mark_tests {
             assert_eq!(inst.addons[0].file_name, name);
             none_added(&inst);
         }
+    }
+
+    /// A mod kept only on this PC stays kept when an update replaces its
+    /// file, also when the new file is known by another key (a link added
+    /// or dropped).
+    #[test]
+    fn update_keeps_only_here_mark() {
+        let mut inst = setup("kept");
+        inst.only_here.insert("p:324717".into(), crate::onlyhere::Kept::default());
+        let dest = inst.root.join("mods/jade-1.5.jar");
+        std::fs::write(&dest, b"new").unwrap();
+        super::place_file(&mut inst, &jade(), &file(300, "jade-1.5.jar"), true, &dest).unwrap();
+        assert!(inst.only_here.contains_key("p:324717"));
+        // Followed through a link before the update: the mark moves to the new key.
+        let mut inst = setup("kept2");
+        inst.addons[0].source = Some(crate::sources::ModSource { url: "o/j".into(), pattern: "jade-#.jar".into(), ..Default::default() });
+        inst.only_here.insert("s:o/j#jade-#.jar".into(), crate::onlyhere::Kept::default());
+        let dest = inst.root.join("mods/jade-1.5.jar");
+        std::fs::write(&dest, b"new").unwrap();
+        super::place_file(&mut inst, &jade(), &file(300, "jade-1.5.jar"), true, &dest).unwrap();
+        assert_eq!(inst.only_here.keys().collect::<Vec<_>>(), vec!["p:324717"]);
     }
 
     /// A website-only file: its pending entry says nothing about the pack,

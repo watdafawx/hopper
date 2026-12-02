@@ -95,6 +95,36 @@ pub fn mark_projects(inst: &mut Instance, mods: &[(u64, String)]) {
     }
 }
 
+/// An "Install for me only" that failed or was cancelled: puts the marks
+/// back the way they were (`before`), except for a mod whose file did land
+/// (a name not in `files_before`): that one is on this PC for good and
+/// stays kept, or it would reach friends. Not saved.
+pub fn rollback_marks(inst: &mut Instance, before: &std::collections::BTreeMap<String, Kept>, files_before: &[String]) {
+    let landed = |inst: &Instance, k: &str| inst.addons.iter().any(|a| groupkey::is_addon(a, k) && !files_before.contains(&a.file_name));
+    let keys: Vec<String> = inst.only_here.keys().chain(before.keys()).cloned().collect();
+    for k in keys {
+        if inst.only_here.get(&k) == before.get(&k) || landed(inst, &k) {
+            continue;
+        }
+        match before.get(&k) {
+            Some(b) => inst.only_here.insert(k, b.clone()),
+            None => inst.only_here.remove(&k),
+        };
+    }
+}
+
+/// A mod's file was replaced (an update, a version switch) and its key
+/// changed (it gained or lost a link): the mark follows it to the new key.
+/// Not saved.
+pub fn rekey(inst: &mut Instance, old: &str, new: &str) {
+    if old == new {
+        return;
+    }
+    if let Some(k) = inst.only_here.remove(old) {
+        inst.only_here.entry(new.to_string()).or_insert(k);
+    }
+}
+
 /// "Share with friends": takes the marks off `keys` and leaves the mods as
 /// they are here, so the next change friends get is this PC's version
 /// (the opposite of [`sync_again`], which takes theirs). Returns the keys
@@ -309,6 +339,33 @@ mod tests {
         assert_eq!(share(&mut inst, &["p:2".into(), "p:9".into()]), vec!["p:2".to_string()]);
         assert!(!is_kept(&inst, &inst.addons[1]));
         assert_eq!(inst.addons.len(), 2);
+    }
+
+    #[test]
+    fn a_failed_install_for_me_only_takes_its_marks_back_but_keeps_a_landed_mod() {
+        let mut inst = inst_with(vec![addon(1, 10, true, false)]);
+        inst.only_here.insert("p:9".into(), Kept { theirs: None, name: "Old".into() });
+        let before = inst.only_here.clone();
+        let files_before: Vec<String> = inst.addons.iter().map(|a| a.file_name.clone()).collect();
+        // Mods 2 (asked for), 3 (its dependency) and 1 (here) were marked.
+        mark_projects(&mut inst, &[(2, "Two".into()), (3, "Three".into()), (1, "M1".into())]);
+        // The dependency landed, then the download of mod 2 failed.
+        inst.addons.push(addon(3, 30, true, false));
+        rollback_marks(&mut inst, &before, &files_before);
+        assert!(!inst.only_here.contains_key("p:2"), "failed mod keeps its mark");
+        assert!(!inst.only_here.contains_key("p:1"), "mod here keeps a mark it didn't have");
+        assert!(inst.only_here.contains_key("p:3"), "a dependency that landed must stay kept");
+        assert_eq!(inst.only_here["p:9"].name, "Old");
+    }
+
+    #[test]
+    fn an_update_that_changes_a_mods_key_moves_its_mark() {
+        let mut inst = inst_with(vec![]);
+        inst.only_here.insert("s:u#p-#.jar".into(), Kept { theirs: None, name: "A".into() });
+        rekey(&mut inst, "s:u#p-#.jar", "p:5");
+        assert!(inst.only_here.contains_key("p:5") && inst.only_here.len() == 1);
+        rekey(&mut inst, "p:5", "p:5");
+        assert_eq!(inst.only_here.len(), 1);
     }
 
     #[test]

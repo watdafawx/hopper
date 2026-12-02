@@ -2558,19 +2558,9 @@ impl BrowseView {
             return;
         }
         let only_here = only_here && !pack && target.is_some();
-        // Marked before the job starts, so the row shows "Only on this PC"
-        // as soon as the file is there; the job marks what it brings along.
-        let target = match target {
-            Some(t) if only_here => {
-                let r = self.store.update(cx, |s, _| s.keep_project_only_here(&t.root, m.id, &m.name));
-                if let Err(e) = r {
-                    window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
-                    return;
-                }
-                self.target(cx)
-            }
-            t => t,
-        };
+        // The job marks the mod and what it brings along (saved before any
+        // file lands) and takes the marks back if the install fails, so
+        // nothing is marked here ahead of it.
         let dest = target
             .as_ref()
             .and_then(|t| self.dest_for_class(t, browsing, cx).map(|d| t.root.join(d)));
