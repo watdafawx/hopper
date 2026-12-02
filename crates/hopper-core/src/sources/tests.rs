@@ -1210,3 +1210,103 @@ fn a_mod_from_a_link_is_marked_under_the_key_friends_sync_knows_it_by() {
     assert_eq!(key, crate::groupkey::addon_key(&a));
     assert_eq!(addon_key_of(&r, 3), None);
 }
+
+/// A mod from CurseForge (project 77) in a pack shared with friends, its
+/// jar on disk, as friends have it.
+fn shared_cf_mod(root: &std::path::Path) -> Instance {
+    std::fs::write(root.join("mods/ae2-1.0.jar"), b"jar bytes").unwrap();
+    let inst = Instance {
+        name: "A".into(),
+        root: root.to_path_buf(),
+        game_version: "1.21.1".into(),
+        loader: "neoforge".into(),
+        addons: vec![Addon {
+            project_id: 77,
+            file_id: 5,
+            file_name: "ae2-1.0.jar".into(),
+            name: "AE2".into(),
+            enabled: true,
+            class_id: crate::cf::CLASS_MODS,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    inst.save().unwrap();
+    inst
+}
+
+fn ae2_link(digest: &str) -> Resolved {
+    let source = parse_link("https://github.com/AppliedEnergistics/Applied-Energistics-2").unwrap();
+    let cand = Candidate { file_name: "ae2-1.0.jar".into(), digest: digest.into(), ..Default::default() };
+    Resolved { source, name: "AE2".into(), candidates: vec![cand], pick: Some(0), ambiguous: false }
+}
+
+fn adoption_of(r: &Resolved) -> Adoption {
+    let mut source = r.source.clone();
+    source.pattern = pattern_of("ae2-1.0.jar");
+    Adoption { source, matched: Matched::Unknown, newest: None, name: "AE2".into() }
+}
+
+#[test]
+fn a_mod_followed_for_me_only_keeps_what_friends_have_and_is_marked_under_its_new_key() {
+    let root = scratch("follow-only-here");
+    let mut inst = shared_cf_mod(&root);
+    let r = ae2_link("");
+    let jobs = crate::jobs::Jobs::default();
+    follow_with(&mut inst, "ae2-1.0.jar", &r, 0, true, &jobs.start("t")).unwrap();
+    let key = addon_key_of(&r, 0).unwrap();
+    assert_eq!(crate::groupkey::addon_key(&inst.addons[0]), key);
+    // The mark moved to the key the followed mod has now; what friends have
+    // (the CurseForge file) is what it remembers.
+    assert!(!inst.only_here.contains_key("p:77"));
+    let kept = &inst.only_here[&key];
+    assert_eq!(kept.theirs, Some(crate::sharecode::Entry::CurseFile { file: 5, enabled: true }));
+    // Saved: friends sync reads the file, not this memory.
+    assert!(crate::instances::load(&root).unwrap().only_here.contains_key(&key));
+    // Not asked for: no mark.
+    let mut plain = shared_cf_mod(&scratch("follow-shared"));
+    follow_with(&mut plain, "ae2-1.0.jar", &r, 0, false, &jobs.start("t")).unwrap();
+    assert!(plain.only_here.is_empty());
+}
+
+#[test]
+fn a_follow_for_me_only_that_fails_leaves_the_mod_and_its_marks_as_they_were() {
+    let root = scratch("follow-only-here-fail");
+    let mut inst = shared_cf_mod(&root);
+    // The jar is not the file the source lists: the follow is refused.
+    let r = ae2_link(&"0".repeat(64));
+    let jobs = crate::jobs::Jobs::default();
+    assert!(follow_with(&mut inst, "ae2-1.0.jar", &r, 0, true, &jobs.start("t")).is_err());
+    assert!(inst.only_here.is_empty(), "the mark is taken back");
+    assert_eq!((inst.addons[0].project_id, inst.addons[0].source.is_none()), (77, true), "still the CurseForge mod");
+    let saved = crate::instances::load(&root).unwrap();
+    assert!(saved.only_here.is_empty() && saved.addons[0].source.is_none() && saved.addons[0].project_id == 77);
+}
+
+#[test]
+fn a_mod_already_kept_stays_kept_when_it_starts_following_a_source() {
+    let root = scratch("adopt-kept");
+    let mut inst = shared_cf_mod(&root);
+    crate::onlyhere::mark_here(&mut inst, &["p:77".to_string()]);
+    let r = ae2_link("");
+    adopt(&mut inst, "ae2-1.0.jar", &adoption_of(&r)).unwrap();
+    let key = addon_key_of(&r, 0).unwrap();
+    assert_eq!(inst.only_here.keys().collect::<Vec<_>>(), vec![&key], "the mark follows the key");
+    assert!(inst.only_here[&key].theirs.is_some());
+}
+
+#[test]
+fn a_mod_adopted_for_me_only_is_marked_and_saved() {
+    let root = scratch("adopt-only-here");
+    let mut inst = shared_cf_mod(&root);
+    let r = ae2_link("");
+    adopt_with(&mut inst, "ae2-1.0.jar", &adoption_of(&r), true).unwrap();
+    let key = addon_key_of(&r, 0).unwrap();
+    assert_eq!(inst.only_here[&key].theirs, Some(crate::sharecode::Entry::CurseFile { file: 5, enabled: true }));
+    assert!(crate::instances::load(&root).unwrap().only_here.contains_key(&key));
+    // A jar Hopper hadn't recorded yet is marked too (friends can't have it).
+    let mut bare = Instance { root: scratch("adopt-bare"), ..Default::default() };
+    std::fs::write(bare.root.join("mods/ae2-1.0.jar"), b"x").unwrap();
+    adopt_with(&mut bare, "ae2-1.0.jar", &adoption_of(&r), true).unwrap();
+    assert!(bare.only_here.contains_key(&key));
+}
