@@ -381,6 +381,24 @@ pub fn landing_dirs() -> Vec<PathBuf> {
     fetch_dir().into_iter().chain(downloads_dir()).collect()
 }
 
+/// The download pages of `pending` files that Hopper's download window
+/// should open by itself, because a group change brought them in and the
+/// player already said yes to the group's changes. Each page once per run
+/// of the app (`tried` holds the ones already opened): a page that didn't
+/// come waits for the player's Retry instead of opening again on every
+/// check. Files with no page are left to the "Download by hand" list.
+pub fn pages_to_fetch(pending: &[Pending], tried: &std::collections::HashSet<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in pending {
+        let url = p.url.trim();
+        if url.is_empty() || tried.contains(url) || out.iter().any(|u| u == url) {
+            continue;
+        }
+        out.push(url.to_string());
+    }
+    out
+}
+
 fn write_pending(root: &Path, pending: &[Pending]) -> anyhow::Result<()> {
     if pending.is_empty() {
         return clear_pending_at(root);
@@ -2513,6 +2531,36 @@ mod tests {
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].file_name, "c.jar");
         fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn pages_to_fetch_opens_each_page_once() {
+        let page = |name: &str, url: &str| Pending { name: name.into(), file_name: format!("{name}.jar"), url: url.into(), ..Default::default() };
+        let list = vec![
+            page("Ars 'n Spells", "https://www.curseforge.com/minecraft/mc-mods/ars-n-spells/download/1"),
+            page("Kaleidoscope Flora", "https://www.curseforge.com/minecraft/mc-mods/kflora/download/2"),
+            // Listed twice (two folders): one page.
+            page("Kaleidoscope Flora", " https://www.curseforge.com/minecraft/mc-mods/kflora/download/2 "),
+            // No page to open: stays a "Download by hand" row.
+            page("CC: Tweaked", ""),
+        ];
+        let mut tried = std::collections::HashSet::new();
+        let first = pages_to_fetch(&list, &tried);
+        assert_eq!(
+            first,
+            vec![
+                "https://www.curseforge.com/minecraft/mc-mods/ars-n-spells/download/1".to_string(),
+                "https://www.curseforge.com/minecraft/mc-mods/kflora/download/2".to_string(),
+            ]
+        );
+        // Opened once: a page that didn't come waits for Retry.
+        tried.extend(first);
+        assert!(pages_to_fetch(&list, &tried).is_empty());
+        // A new file the group adds later still opens.
+        let mut more = list.clone();
+        more.push(page("Jade", "https://www.curseforge.com/minecraft/mc-mods/jade/download/3"));
+        assert_eq!(pages_to_fetch(&more, &tried), vec!["https://www.curseforge.com/minecraft/mc-mods/jade/download/3".to_string()]);
+        assert!(pages_to_fetch(&[], &tried).is_empty());
     }
 
     #[test]
