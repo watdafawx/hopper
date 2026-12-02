@@ -369,6 +369,9 @@ const NAME_MAX: f32 = 40.0;
 /// Below this the name shows only a few letters, so the Update column goes
 /// too (about 12 characters of a name plus its end padding).
 const NAME_READ: f32 = 8.0;
+/// Below this the header's "Name" (with its sort arrow and the cell's end
+/// padding) doesn't fit, so the header shows nothing there.
+const NAME_LABEL_MIN: f32 = 4.0;
 /// The slim table's On column and the gap between its cells, in rem.
 const SLIM_ON: f32 = 3.0;
 const SLIM_GAP: f32 = 0.375;
@@ -3417,17 +3420,31 @@ impl AddonsView {
                 }
             }).into_any_element();
         let rail_el = rail_menu.unwrap_or(rail_el);
-        let search_el = div().flex_1().min_w(rems(match lv { 0..=4 => 12., 5 => 7., 6 | 7 => 4.5, _ => 3.5 })).max_w(rems(26.)).child(
-            widgets::search_input(&self.search)
-                .small()
-                .prefix(Icon::new(IconName::Search).small())
-                .cleanable(true),
-        ).into_any_element();
+        // Past the last level the bar wraps: the search box takes a line of
+        // its own, whole, instead of being cut to "Searc" at the bar's end.
+        let wrapped = lv >= BAR_FIT_MAX;
+        let search_el = div()
+            .map(|d| {
+                if wrapped {
+                    d.w_full().flex_none()
+                } else {
+                    d.flex_1().min_w(rems(match lv { 0..=4 => 12., 5 => 7., 6 | 7 => 4.5, _ => 3.5 })).max_w(rems(26.))
+                }
+            })
+            .child(
+                widgets::search_input(&self.search)
+                    .small()
+                    .prefix(Icon::new(IconName::Search).small())
+                    .cleanable(true),
+            )
+            .into_any_element();
+        let mut search_el = Some(search_el);
         let root = inst.root.clone();
         let key = widgets::fit_key([format!("{}{}{}{}{}", self.class, n_up, hint, (self.show == Show::All) as u8, n_pack).as_str()]);
         let bar = h_flex()
             .w_full()
             .map(|r| if lv >= 8 { r.gap_1p5() } else { r.gap_3() })
+            .when(wrapped, |r| r.flex_wrap().gap_y_1p5())
             .child({
                 // A click browses, as it always did. With mods from links on,
                 // the arrow and a right-click offer the other way to add;
@@ -3565,11 +3582,12 @@ impl AddonsView {
             })
             .child(div().w_px().h_5().flex_none().bg(cx.theme().border))
             .child(rail_el)
-            .child(search_el)
+            .children(if wrapped { None } else { search_el.take() })
             .child(self.sort_button(inst.pack.is_some(), lv >= 2, cx))
             .when(hint && lv < 2, |r| r.child(self.collapse_hint(cx)))
-            .child(div().flex_1())
-            .when(self.class == cf::CLASS_MODS, |r| r.child(self.profiles_button(inst, lv >= 1, cx)));
+            .when(!wrapped, |r| r.child(div().flex_1()))
+            .when(self.class == cf::CLASS_MODS, |r| r.child(self.profiles_button(inst, lv >= 1, cx)))
+            .children(search_el.take());
         // One line at any width: the bar gives way step by step (see
         // BAR_FIT_MAX) instead of wrapping under itself.
         div()
@@ -3844,7 +3862,13 @@ impl AddonsView {
             )
             .when(self.order_mode() && !self.where_mode(), |r| r.child(crate::datapacks::col_order()))
             .when(!slim, |r| r.child(div().w_10().flex_none()))
-            .child(head(SortCol::Name, "Name", self.name_cell()))
+            // With no room for the word (a zoomed-in page) the header leaves
+            // it out rather than show "Nar"; the Sort button still sorts by name.
+            .child(if self.name_w < NAME_LABEL_MIN {
+                self.name_cell().into_any_element()
+            } else {
+                head(SortCol::Name, "Name", self.name_cell()).into_any_element()
+            })
             .when(self.show_action(), |r| r.child(col_action(self.compact)))
             .children(self.spacer())
             .children(in_col_order(&self.col_order, {
@@ -6325,7 +6349,9 @@ Change version", a.file_name).into()
     /// cell would share the room with the spacer instead.
     pub(crate) fn name_cell(&self) -> Div {
         // Room between the tag line and the Update button.
-        let d = div().min_w_0().pr_4();
+        // Clipped, so a name squeezed to nothing (a zoomed-in page) is cut
+        // at its cell and never paints over the columns beside it.
+        let d = div().min_w_0().overflow_hidden().pr_4();
         if self.cols.cap { d.flex_shrink(1.).w(rems(NAME_MAX)) } else { d.flex_1() }
     }
 

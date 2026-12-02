@@ -1313,7 +1313,8 @@ impl WorldsView {
             body.child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().text_color(theme.muted_foreground).child(text))
+                    .flex_wrap()
+                    .child(widgets::notice_words(text).text_color(theme.muted_foreground))
                     .child(Button::new("pg-start").outline().small().label("Pre-generate…").disabled(busy).on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.ask_pregen(window, cx)

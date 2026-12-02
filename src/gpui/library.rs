@@ -257,6 +257,10 @@ const SIDEBAR_MIN: f32 = 14.0;
 const SIDEBAR_MAX: f32 = 36.0;
 const SIDEBAR_COLLAPSE: f32 = 10.0;
 const RAIL: f32 = 4.5;
+/// The narrowest page (rem) the instance list may leave on its own: the
+/// slim mods table needs about 12 rem before its name has any room, so below
+/// this the list folds to its rail (not saved), as it does for the dock.
+const LIST_PAGE_MIN: f32 = 16.0;
 use crate::widgets::PAGE_MIN;
 
 /// The header's levels for a narrow page (`widgets::Fit`): 1 "Update pack",
@@ -1527,7 +1531,7 @@ impl LibraryView {
                     .ghost()
                     .small()
                     .icon(IconName::PanelLeftOpen)
-                    .tooltip("Show instance list")
+                    .tooltip(if self.squeezed { "No room for the list at this size" } else { "Show instance list" })
                     .on_click(cx.listener(|this, _, _, cx| this.set_collapsed(false, cx))),
             )
             .child(
@@ -3381,7 +3385,9 @@ impl Render for LibraryView {
         // widest.
         let win = window.viewport_size().width / window.rem_size();
         let dock_min = if config_panel.is_some() || peek.is_some() || friends_shown { widgets::DOCK.min } else { 0.0 };
-        let squeeze = self.drag_width.is_none() && side > RAIL && dock_min > 0. && win - side - dock_min < PAGE_MIN;
+        let squeeze = self.drag_width.is_none()
+            && side > RAIL
+            && ((dock_min > 0. && win - side - dock_min < PAGE_MIN) || win - side < LIST_PAGE_MIN);
         if squeeze != self.squeezed {
             self.squeezed = squeeze;
             self.fold_snap = true;

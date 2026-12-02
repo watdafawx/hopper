@@ -1648,7 +1648,8 @@ impl Render for HostForm {
                                 .rounded(px(crate::theme::RADIUS))
                                 .bg(cx.theme().warning.opacity(0.08))
                                 .text_sm()
-                                .child(div().flex_1().min_w_0().child(warning))
+                                .flex_wrap()
+                                .child(widgets::notice_words(warning))
                                 .child(
                                     Button::new("host-build-newer")
                                         .outline()
@@ -1784,7 +1785,8 @@ impl Render for HostForm {
                     .bg(theme.warning.opacity(0.08))
                     .text_sm()
                     .items_start()
-                    .child(div().flex_1().min_w_0().child(msg))
+                    .flex_wrap()
+                    .child(widgets::notice_words(msg))
                     .when_some(suggest, |r, s| {
                         r.child(
                             Button::new("host-port-free")
