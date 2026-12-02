@@ -635,6 +635,10 @@ fn config(p: &Palette) -> Option<ThemeConfig> {
     // the buttons keep their own fill above. See `danger_text`.
     let bad_text = danger_text(p.danger, &[p.bg, p.panel, p.surface, p.raised, &pop], p.dark);
     let bad_text_f = on(&bad_text);
+    // Amber gets the same treatment: the palette value is a fill, and as text
+    // it is 2.2:1 to 3.7:1 on the light themes.
+    let warn_text = danger_text(p.warning, &[p.bg, p.panel, p.surface, p.raised, &pop], p.dark);
+    let warn_text_f = on(&warn_text);
     let mut colors: Vec<(&str, String)> = vec![
         ("background", p.bg.into()),
         ("foreground", p.fg.into()),
@@ -703,8 +707,8 @@ fn config(p: &Palette) -> Option<ThemeConfig> {
         ("button.danger.hover.background", bad_h),
         ("button.danger.active.background", bad_a),
         ("button.danger.foreground", bad_f.clone()),
-        ("warning.background", p.warning.into()),
-        ("warning.foreground", on(p.warning).into()),
+        ("warning.background", warn_text),
+        ("warning.foreground", warn_text_f.into()),
         ("danger.background", bad_text),
         ("danger.foreground", bad_text_f.into()),
         ("info.background", p.info.into()),
@@ -898,6 +902,25 @@ mod tests {
             }
         }
         assert!(low.is_empty(), "danger text under 4.5:1: {low:?}");
+    }
+
+    /// Amber as small text (warning lines, "needs attention" words) reads at
+    /// 4.5:1 on the page, cards and raised rows in every shipped theme.
+    #[::core::prelude::v1::test]
+    fn amber_text_reads_in_every_theme() {
+        let get = |v: Option<gpui_kit::SharedString>| v.map(|s| s.to_string()).unwrap_or_default();
+        let mut low = Vec::new();
+        for p in PALETTES {
+            let warn = get(config(p).expect("theme").colors.warning);
+            for bg in [p.bg, p.panel, p.surface, p.raised] {
+                let r = contrast(&warn, bg);
+                println!("{} {} on {bg}: {r:.2}", p.name, &warn[..7]);
+                if r < 4.5 {
+                    low.push(format!("{} on {bg} {r:.2}", p.name));
+                }
+            }
+        }
+        assert!(low.is_empty(), "amber text under 4.5:1: {low:?}");
     }
 
     #[::core::prelude::v1::test]
