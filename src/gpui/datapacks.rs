@@ -1187,16 +1187,7 @@ impl AddonsView {
                 .ok()
                 .flatten();
             let Some(packs) = packs.filter(|p| !p.is_empty()) else { return };
-            let p2 = packs.clone();
-            let urls = cx.background_spawn(async move { crate::pack_lookup::look_up(&p2, class) }).await;
-            this.update(cx, |this, cx| {
-                this.store.update(cx, |s, _| urls.iter().for_each(|u| s.want_image(u)));
-                this.merge_loose(cx);
-            })
-            .ok();
-            if cx.background_spawn(async move { crate::pack_lookup::check_versions(&packs, &inst) }).await {
-                this.update(cx, |this, cx| this.merge_loose(cx)).ok();
-            }
+            crate::pack_lookup::look_up_live(&this, cx, packs, class, inst, |this, cx| this.merge_loose(cx)).await;
         })
         .detach();
     }

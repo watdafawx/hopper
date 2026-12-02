@@ -653,6 +653,16 @@ pub fn projects(ids: &[String]) -> anyhow::Result<Vec<Project>> {
     Ok(out)
 }
 
+/// Projects by id as [`cf::Mod`]s, each with its owner as the author (two
+/// requests for up to a hundred: the projects, then their teams).
+pub fn projects_with_authors(ids: &[String]) -> anyhow::Result<Vec<cf::Mod>> {
+    let projects = projects(ids)?;
+    let teams: Vec<String> = projects.iter().map(|p| p.team.clone()).filter(|t| !t.is_empty()).collect();
+    // A project still shows without its author when the teams don't load.
+    let owners = team_owners(&teams).unwrap_or_default();
+    Ok(projects.iter().map(|p| project_to_mod(p, owners.get(&p.team).map_or("", String::as_str))).collect())
+}
+
 /// Owner (or first member) of each team, by team id.
 pub fn team_owners(team_ids: &[String]) -> anyhow::Result<HashMap<String, String>> {
     let mut out = HashMap::new();

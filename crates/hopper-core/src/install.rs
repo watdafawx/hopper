@@ -63,6 +63,7 @@ pub fn addon_from(m: &cf::Mod, f: &cf::File, from_pack: bool) -> Addon {
             .map(|m| m.sha1.clone())
             .unwrap_or_default(),
         source: f.source.as_ref().map(|s| s.source.clone()),
+        checking: false,
     }
 }
 
