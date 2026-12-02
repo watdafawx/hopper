@@ -1912,7 +1912,14 @@ pub fn notice_bar(color: Hsla, icon: IconName, cx: &App) -> Div {
 /// letter a line when a zoomed-in page leaves them no room. Half the row,
 /// not a fixed size, so it can't overflow a narrow box.
 pub fn notice_text(text: impl IntoElement) -> Div {
-    div().flex_1().min_w(relative(0.5)).text_sm().child(text)
+    notice_words(text).text_sm()
+}
+
+/// [`notice_text`] in the size its row already sets (a dialog's warning, a
+/// card's note): the words wrap by words beside a button, never narrower than
+/// half the row. Put `.flex_wrap()` on the row so the button can drop under.
+pub fn notice_words(text: impl IntoElement) -> Div {
+    div().flex_1().min_w(relative(0.5)).child(text)
 }
 
 /// A row of [`notice_text`] and its buttons: the buttons wrap under the

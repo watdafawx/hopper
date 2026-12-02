@@ -329,7 +329,8 @@ impl ServerSettings {
                 .rounded(px(crate::theme::RADIUS))
                 .bg(theme.warning.opacity(0.08))
                 .text_sm()
-                .child(div().flex_1().min_w_0().child(msg))
+                .flex_wrap()
+                .child(widgets::notice_words(msg))
                 .when_some(c.suggest, |r, s| {
                     r.child(
                         Button::new("settings-port-free")

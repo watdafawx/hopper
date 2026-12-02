@@ -683,7 +683,7 @@ impl RelaySetup {
     }
 
     fn who(&self, text: impl IntoElement, change: Option<AnyElement>) -> Div {
-        h_flex().gap_2().items_center().text_sm().child(div().flex_1().min_w_0().child(text)).children(change)
+        h_flex().gap_2().items_center().flex_wrap().text_sm().child(widgets::notice_words(text)).children(change)
     }
 
     fn err_note(&self, cx: &App) -> Option<Div> {

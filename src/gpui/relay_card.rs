@@ -272,8 +272,9 @@ fn note(text: impl Into<SharedString>, bad: bool, button: Option<AnyElement>, cx
         .py_2()
         .rounded(theme.radius)
         .text_xs()
+        .flex_wrap()
         .bg(if bad { theme.danger.opacity(widgets::alpha::TINT) } else { theme.foreground.opacity(widgets::alpha::HOVER) })
-        .child(div().flex_1().min_w_0().child(text.into()))
+        .child(widgets::notice_words(text.into()))
         .children(button.map(|b| div().flex_none().child(b)))
 }
 
