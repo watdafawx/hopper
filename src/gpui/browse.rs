@@ -398,6 +398,8 @@ pub struct BrowseView {
     /// Loose packs (instance, project) whose files were looked up for an
     /// Update offer already: asked once per panel session.
     loose_checked: HashSet<(PathBuf, u64)>,
+    /// (instance, pack type) whose pack folder was looked up on opening.
+    cold_checked: HashSet<(PathBuf, u32)>,
     /// What each plan's file needs, with versions, held against what the
     /// instance has. It follows the plan (a few ranged reads of the file),
     /// and a failed lookup leaves the card as the plan alone drew it.
@@ -652,6 +654,7 @@ impl BrowseView {
             deps: HashMap::new(),
             plans: HashMap::new(),
             loose_checked: HashSet::new(),
+            cold_checked: HashSet::new(),
             checks: HashMap::new(),
             author: None,
             categories: HashMap::new(),
@@ -2452,12 +2455,72 @@ impl BrowseView {
     /// no record (the Packs tab's flow: the file's project is looked up, then
     /// its versions). `None` while that isn't known, or for a recorded mod.
     fn loose_update(&self, m: &cf::Mod, t: &Instance) -> Option<(hopper::instance_ops::PackFile, crate::pack_lookup::Found)> {
-        if m.id == 0 || hopper::browse::installed_addon(t, m).is_some() {
+        // Mods and modpacks are always recorded; nothing loose to look at.
+        if m.id == 0
+            || matches!(m.class_id, Some(cf::CLASS_MODS | cf::CLASS_MODPACKS))
+            || hopper::browse::installed_addon(t, m).is_some()
+        {
             return None;
         }
         let files = hopper::browse::loose_files(t).files_of(m);
         // The lookup may have found it on the other site: same project by slug or name.
         crate::pack_lookup::update_among(&files, |p| hopper::browse::LooseProject::of(p).is(m))
+    }
+
+    /// The Update button for a pack with no record: replaces its file, as
+    /// the Packs tab does. One look for the list row, the peek's bar and the
+    /// page's bar.
+    fn loose_update_button(
+        &self,
+        id: ElementId,
+        m: &cf::Mod,
+        root: &Path,
+        p: hopper::instance_ops::PackFile,
+        f: crate::pack_lookup::Found,
+        cx: &App,
+    ) -> Button {
+        let (store, root) = (self.store.clone(), root.to_path_buf());
+        site_primary(Button::new(id), m.modrinth.is_some(), cx)
+            .small()
+            .icon(IconName::Download)
+            .label("Update")
+            .tooltip("A newer file is out; replaces the installed one")
+            .on_click(move |_, _, cx| {
+                // Not a click on the card: the page stays as it is.
+                cx.stop_propagation();
+                crate::pack_lookup::update(&store, root.clone(), &p, &f, None, cx)
+            })
+    }
+
+    /// Opening Browse on a pack type: looks up the instance's pack files
+    /// once (one batched lookup, then their versions), so rows offer Update
+    /// for packs with no record without the Packs tab having run. Rows only
+    /// read the answers; none asks the network.
+    fn want_cold_lookup(&mut self, cx: &mut Context<Self>) {
+        let class = self.class;
+        let Some(root) = self.target.clone() else { return };
+        if !matches!(class, cf::CLASS_RESOURCE_PACKS | cf::CLASS_SHADERS) || self.cold_checked.contains(&(root.clone(), class)) {
+            return;
+        }
+        // Not before the instance is known to the store: asked again next frame.
+        let Some(inst) = self.target(cx) else { return };
+        self.cold_checked.insert((root, class));
+        let files: Vec<_> = hopper::browse::loose_pack_paths(&inst, class).iter().map(|p| crate::pack_lookup::file_at(p)).collect();
+        if files.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let work = cx
+                .background_spawn(async move {
+                    crate::pack_lookup::look_up(&files, class, &|_| {});
+                    crate::pack_lookup::check_versions(&files, &inst)
+                })
+                .await;
+            if work {
+                this.update(cx, |_, cx| cx.notify()).ok();
+            }
+        })
+        .detach();
     }
 
     /// Looks up the loose files of `m` and their versions, once, so the
@@ -3248,6 +3311,11 @@ impl BrowseView {
                         .is_some_and(|b| b > a.file_id));
             newer.then(|| (t.root.clone(), listed))
         });
+        // A pack with no record here: what the Packs tab's lookup found for it
+        // (cached answers only; a row never asks the network).
+        let loose = target
+            .filter(|_| tracked && installed.is_some() && update.is_none() && have_pack.is_none())
+            .and_then(|t| self.loose_update(m, t).map(|u| (t.root.clone(), u)));
         // Installed here but turned off: updates keep it off.
         let off = target
             .filter(|_| tracked && installed.is_some())
@@ -3390,6 +3458,11 @@ impl BrowseView {
                     )
                 })
                 .child(split)
+                .into_any_element()
+        } else if let Some((root, (p, f))) = loose {
+            h_flex()
+                .gap_2()
+                .child(self.loose_update_button(id("update"), m, &root, p, f, cx))
                 .into_any_element()
         } else if let Some(src) = installed {
             let site = matches!(src, "Modrinth" | "CurseForge");
@@ -5539,16 +5612,10 @@ impl BrowseView {
         }
         // A pack with no record here: Update replaces its file, as in the panel.
         if let Some((p, f)) = self.loose_update(m, t) {
-            let (store, root) = (self.store.clone(), t.root.clone());
             return Some(
-                site_primary(Button::new("sticky-install"), m.modrinth.is_some(), cx)
-                    .small()
-                    .icon(IconName::Download)
-                    .label("Update")
+                self.loose_update_button("sticky-install".into(), m, &t.root, p, f, cx)
                     .flex_none()
                     .min_w(rems(6.5))
-                    .tooltip("A newer file is out; replaces the installed one")
-                    .on_click(move |_, _, cx| crate::pack_lookup::update(&store, root.clone(), &p, &f, None, cx))
                     .into_any_element(),
             );
         }
@@ -6664,6 +6731,7 @@ impl Render for BrowseView {
             return self.panel(target.as_ref(), window, cx).unwrap_or_else(|| div().into_any_element());
         }
         self.note_place();
+        self.want_cold_lookup(cx);
         if std::mem::take(&mut self.source_ui) {
             let modrinth = self.modrinth;
             cx.defer_in(window, move |this, window, cx| {

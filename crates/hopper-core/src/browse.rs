@@ -676,6 +676,28 @@ fn loose_dirs() -> impl Iterator<Item = &'static str> {
     )
 }
 
+/// The pack files Browse looks up when it opens for `class` (resource packs
+/// or shaders): that type's own folders and the global loaders' ones, with
+/// Hopper's working copies left out. Mods and the rest keep a record, so
+/// there is nothing to look up for them.
+pub fn loose_pack_paths(inst: &Instance, class: u32) -> Vec<PathBuf> {
+    if inst.root.as_os_str().is_empty() {
+        return Vec::new();
+    }
+    let dirs: Vec<&str> = match class {
+        cf::CLASS_RESOURCE_PACKS => ["resourcepacks"]
+            .into_iter()
+            .chain(instance_ops::GLOBAL_RESOURCEPACK_DIRS.iter().map(|(d, _, _)| *d))
+            .collect(),
+        cf::CLASS_SHADERS => vec!["shaderpacks"],
+        _ => return Vec::new(),
+    };
+    dirs.into_iter()
+        .flat_map(|d| instance_ops::datapacks(&inst.root.join(d)))
+        .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with(".hopper-")))
+        .collect()
+}
+
 /// Reads `inst`'s [`LooseFiles`], asking `project_of` which project each
 /// file is (`None`: not known).
 pub fn read_loose_files(inst: &Instance, project_of: impl Fn(&Path) -> Option<LooseProject>) -> LooseFiles {
@@ -1042,6 +1064,42 @@ mod tests {
         assert!(!loose.has(&named(0, "")));
         // A bare instance (no folder) never reads the working directory.
         assert!(read_loose_files(&Instance::default(), |_| Some(LooseProject { id: 42, ..Default::default() })).projects.is_empty());
+    }
+
+    /// What Browse looks up when it opens for a pack type: that type's
+    /// folders only (resource packs: the instance's and the global loaders'),
+    /// Hopper's own working copies left out, switched-off files included.
+    #[test]
+    fn loose_pack_paths_are_the_types_folders() {
+        let root = std::env::temp_dir().join(format!("hopper-loose-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (dir, file) in [
+            ("resourcepacks", "A.zip"),
+            ("resourcepacks", "B.zip.disabled"),
+            ("resourcepacks", ".hopper-staging.zip"),
+            ("config/paxi/resourcepacks", "P.zip"),
+            ("shaderpacks", "S.zip"),
+            ("config/paxi/datapacks", "D.zip"),
+        ] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join(file), b"x").unwrap();
+        }
+        let inst = Instance { root: root.clone(), ..Default::default() };
+        let names = |class: u32| {
+            let mut v: Vec<String> = loose_pack_paths(&inst, class)
+                .iter()
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        };
+        let (res, shaders, mods) = (names(cf::CLASS_RESOURCE_PACKS), names(cf::CLASS_SHADERS), names(cf::CLASS_MODS));
+        let none = loose_pack_paths(&Instance::default(), cf::CLASS_RESOURCE_PACKS);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(res, ["A.zip", "B.zip.disabled", "P.zip"]);
+        assert_eq!(shaders, ["S.zip"]);
+        assert!(mods.is_empty(), "mods are recorded: nothing to look up");
+        assert!(none.is_empty(), "a bare instance never reads the working directory");
     }
 
     /// The files a project is in the pack folders: found by the lookup or
