@@ -1037,6 +1037,14 @@ fn jar_path(inst: &Instance, file_name: &str) -> Option<std::path::PathBuf> {
 /// Makes the installed jar follow the source as planned, leaving the file
 /// alone. The mod keeps its history.
 pub fn adopt(inst: &mut Instance, file_name: &str, plan: &Adoption) -> anyhow::Result<()> {
+    adopt_with(inst, file_name, plan, false)
+}
+
+/// [`adopt`]; with `only_here` ("for me only" in a pack kept the same as
+/// friends) the mod is marked "Only on this PC" as friends have it, in the
+/// same save as the change, so friends sync never sends the new link. A mod
+/// already kept stays kept: its mark moves to the key it has now.
+pub fn adopt_with(inst: &mut Instance, file_name: &str, plan: &Adoption, only_here: bool) -> anyhow::Result<()> {
     let i = match inst.addons.iter().position(|a| a.file_name.eq_ignore_ascii_case(file_name)) {
         Some(i) => i,
         None => {
@@ -1052,6 +1060,10 @@ pub fn adopt(inst: &mut Instance, file_name: &str, plan: &Adoption) -> anyhow::R
         }
     };
     let id = src_id(&format!("{}|{}", plan.source.key(), plan.source.pattern));
+    let old_key = crate::groupkey::addon_key(&inst.addons[i]);
+    if only_here {
+        crate::onlyhere::mark_here(inst, std::slice::from_ref(&old_key));
+    }
     let a = &mut inst.addons[i];
     let mut src = plan.source.clone();
     let (prev, prev_mr) = match &a.source {
@@ -1073,6 +1085,8 @@ pub fn adopt(inst: &mut Instance, file_name: &str, plan: &Adoption) -> anyhow::R
     }
     a.source = Some(src.clone());
     remember(id, &src, &a.name.clone());
+    let new_key = crate::groupkey::addon_key(&inst.addons[i]);
+    crate::onlyhere::rekey(inst, &old_key, &new_key);
     inst.save()
 }
 
@@ -1248,6 +1262,33 @@ pub fn install_with(inst: &mut Instance, r: &Resolved, idx: usize, only_here: bo
 /// that file already). The mod keeps its history; "Stop following" puts
 /// its old project back.
 pub fn follow(inst: &mut Instance, file_name: &str, r: &Resolved, idx: usize, job: &Job) -> anyhow::Result<String> {
+    follow_inner(inst, file_name, r, idx, false, job)
+}
+
+/// [`follow`]; with `only_here` the mod is marked "Only on this PC" as
+/// friends have it and saved before the file changes. A failed or cancelled
+/// follow puts the mod and the marks back as they were (a file that did
+/// land stays, kept, [`crate::onlyhere::rollback_marks`]).
+pub fn follow_with(inst: &mut Instance, file_name: &str, r: &Resolved, idx: usize, only_here: bool, job: &Job) -> anyhow::Result<String> {
+    if !only_here {
+        return follow(inst, file_name, r, idx, job);
+    }
+    let files = inst.addons.iter().map(|a| a.file_name.clone()).collect::<Vec<_>>();
+    let (addons, marks) = (inst.addons.clone(), inst.only_here.clone());
+    let res = follow_inner(inst, file_name, r, idx, true, job);
+    if res.is_err() {
+        // The mod's link is changed in memory before the download; with the
+        // marks saved by now, saving them back must not save that too.
+        if inst.addons.iter().all(|a| files.contains(&a.file_name)) {
+            inst.addons = addons;
+        }
+        crate::onlyhere::rollback_marks(inst, &marks, &files);
+        let _ = inst.save();
+    }
+    res
+}
+
+fn follow_inner(inst: &mut Instance, file_name: &str, r: &Resolved, idx: usize, only_here: bool, job: &Job) -> anyhow::Result<String> {
     let c = r.candidates.get(idx).context("no such file")?.clone();
     let i = match inst.addons.iter().position(|a| a.file_name.eq_ignore_ascii_case(file_name)) {
         Some(i) => i,
@@ -1273,6 +1314,14 @@ pub fn follow(inst: &mut Instance, file_name: &str, r: &Resolved, idx: usize, jo
     let mut key_src = r.source.clone();
     key_src.pattern = pattern_of(&c.file_name);
     let id = src_id(&format!("{}|{}", key_src.key(), key_src.pattern));
+    // Following gives the mod a new key; a mark on the old one moves along.
+    let old_key = crate::groupkey::addon_key(&inst.addons[i]);
+    let new_key = format!("s:{}#{}", key_src.url, key_src.pattern);
+    if only_here {
+        // Saved before anything changes, so friends sync never sees the link.
+        crate::onlyhere::mark_here(inst, std::slice::from_ref(&old_key));
+        inst.save()?;
+    }
     {
         let a = &mut inst.addons[i];
         let mut src = key_src.clone();
@@ -1307,10 +1356,12 @@ pub fn follow(inst: &mut Instance, file_name: &str, r: &Resolved, idx: usize, jo
         }
         a.file_id = f.id;
         a.page = r2.source.page();
+        crate::onlyhere::rekey(inst, &old_key, &new_key);
         inst.save()?;
         return Ok(c.file_name);
     }
     crate::install::put_source_file(inst, &m, &f, job)?;
+    crate::onlyhere::rekey(inst, &old_key, &new_key);
     inst.save()?;
     Ok(f.file_name)
 }

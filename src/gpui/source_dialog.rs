@@ -238,15 +238,42 @@ impl SourceForm {
     }
 
     /// Whether "for me only" is offered, and who the pack is shared with:
-    /// adding a new mod (not following, not a pack file, not on a Hopper
-    /// Server) to an instance kept the same as friends. Same test as
-    /// Install's right-click in the browser ([`Store::synced_with`]).
+    /// adding a mod, or making one follow a source (not a pack file, not on
+    /// a Hopper Server), in an instance kept the same as friends. Same test
+    /// as Install's right-click in the browser ([`Store::synced_with`]).
+    /// A pack or shader from a link is left out on purpose: it isn't in
+    /// the mod list friends sync reads, so it never reaches them anyway.
+    /// A mod already kept only here has nothing left to choose.
     /// Who it is shared with, for the checkbox's words.
     fn offers_for_me(&self, cx: &App) -> Option<String> {
-        if self.follow.is_some() || self.pack.is_some() || self.remote {
+        if self.pack.is_some() || self.remote {
             return None;
         }
-        self.store.read(cx).synced_with(&self.root).map(|w| w.for_whom())
+        let store = self.store.read(cx);
+        if let Some((file, _)) = &self.follow {
+            let inst = store.instance(&self.root)?;
+            let a = inst.addons.iter().find(|a| a.file_name.eq_ignore_ascii_case(file))?;
+            if hopper::onlyhere::is_kept(inst, a) {
+                return None;
+            }
+        }
+        store.synced_with(&self.root).map(|w| w.for_whom())
+    }
+
+    /// The "for me only" checkbox, when offered: one place for adding and
+    /// following.
+    fn only_here_box(&self, cx: &mut Context<Self>) -> Option<Checkbox> {
+        let with = self.offers_for_me(cx)?;
+        Some(
+            Checkbox::new("src-only-here")
+                .small()
+                .label(format!("Add for me only: not shared with {with}"))
+                .checked(self.only_here)
+                .on_click(cx.listener(|this, v: &bool, _, cx| {
+                    this.only_here = *v;
+                    cx.notify();
+                })),
+        )
     }
 
     fn resolved(&self) -> Option<&Resolved> {
@@ -322,13 +349,14 @@ impl SourceForm {
         }
         if let (Stage::Adopt(a), Some((file, name))) = (&this.stage, this.follow.clone()) {
             let (a, store, root) = ((**a).clone(), this.store.clone(), this.root.clone());
+            let only_here = this.only_here && this.offers_for_me(cx).is_some();
             if let Err(e) = sources::trust(&a.source) {
                 window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
             }
             store.update(cx, |s, _| {
                 s.spawn_instance_job(&root.clone(), format!("{name} follows {}", a.source.publisher), move |job| {
                     let mut inst = hopper::instances::load(&root).ok_or_else(|| anyhow::anyhow!("the instance is gone"))?;
-                    sources::adopt(&mut inst, &file, &a)?;
+                    sources::adopt_with(&mut inst, &file, &a, only_here)?;
                     job.detail(match &a.newest {
                         Some(c) => format!("{name} follows {}. {} is out: it's in Updates.", a.source.publisher, c.version),
                         None => format!("{name} follows {}. It's up to date.", a.source.publisher),
@@ -359,12 +387,13 @@ impl SourceForm {
         let Some(inst) = this.store.read(cx).instance(&this.root).cloned() else { return true };
         let follow = this.follow.clone();
         let store = this.store.clone();
-        let only_here = this.only_here && follow.is_none() && this.offers_for_me(cx).is_some();
+        let only_here = this.only_here && this.offers_for_me(cx).is_some();
         if let Err(e) = sources::trust(&r.source) {
             window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
         }
         let file = r.candidates[i].file_name.clone();
         let what = match &follow {
+            Some((_, name)) if only_here => format!("Following {} for {name}, only on this PC", r.source.publisher),
             Some((_, name)) => format!("Following {} for {name}", r.source.publisher),
             None if only_here => format!("Adding {file}, only on this PC"),
             None => format!("Adding {file}"),
@@ -376,7 +405,7 @@ impl SourceForm {
                 crate::store::fresh(&mut inst);
                 let before = crate::store::Before::at(&inst.root);
                 let done = match &follow {
-                    Some((f, _)) => sources::follow(&mut inst, f, &r, i, job)?,
+                    Some((f, _)) => sources::follow_with(&mut inst, f, &r, i, only_here, job)?,
                     None => sources::install_with(&mut inst, &r, i, only_here, job)?,
                 };
                 job.detail(format!("{done} is in. Updates come from {}.", r.source.publisher));
@@ -575,6 +604,9 @@ impl Render for SourceForm {
                 if !self.trusted(&a.source) {
                     body = body.child(trust_note(&a.source.publisher, a.source.kind.label(), None, &theme));
                 }
+                if let Some(b) = self.only_here_box(cx) {
+                    body = body.child(b);
+                }
                 body = body.child(widgets::caption(
                     "Your jar stays as it is. Stop following puts the mod back to where it came from.",
                     cx,
@@ -661,17 +693,8 @@ impl Render for SourceForm {
                     body = body.child(trust_note(&r.source.publisher, r.source.kind.label(), by, &theme));
                 }
                 // The same choice as Install's "for me only" in the browser.
-                if let Some(with) = self.offers_for_me(cx).filter(|_| chosen.is_some()) {
-                    body = body.child(
-                        Checkbox::new("src-only-here")
-                            .small()
-                            .label(format!("Add for me only: not shared with {with}"))
-                            .checked(self.only_here)
-                            .on_click(cx.listener(|this, v: &bool, _, cx| {
-                                this.only_here = *v;
-                                cx.notify();
-                            })),
-                    );
+                if let Some(b) = self.only_here_box(cx).filter(|_| chosen.is_some()) {
+                    body = body.child(b);
                 }
 
             }
