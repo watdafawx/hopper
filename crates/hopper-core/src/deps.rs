@@ -990,8 +990,11 @@ fn loader_name(id: &str) -> &str {
 /// "[21.1.262,)" → "21.1.262 or newer"; other ranges as written.
 pub fn range_words(r: &str) -> String {
     let t = r.trim();
-    if let Some(v) = t.strip_prefix('[').and_then(|x| x.strip_suffix(",)")) {
-        return format!("{} or newer", v.trim());
+    // Mods write "[15.10, )" as often as "[15.10,)": match without spaces,
+    // else the card showed the raw range.
+    let tight: String = t.split_whitespace().collect();
+    if let Some(v) = tight.strip_prefix('[').and_then(|x| x.strip_suffix(",)")) {
+        return format!("{v} or newer");
     }
     if let Some(v) = t.strip_prefix(">=") {
         return format!("{} or newer", v.trim());
@@ -1438,6 +1441,16 @@ fn log_started(log: &Path) -> Option<std::time::SystemTime> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn range_words_ignores_spaces_in_open_ranges() {
+        // Jade Addons writes "[15.10, )"; the install card said "needs [15.10, )".
+        assert_eq!(range_words("[15.10, )"), "15.10 or newer");
+        assert_eq!(range_words("[15.10,)"), "15.10 or newer");
+        assert_eq!(range_words(" [ 21.1.262 , ) "), "21.1.262 or newer");
+        assert_eq!(range_words(">=1.2"), "1.2 or newer");
+        assert_eq!(range_words("[1.21, 1.22)"), "[1.21, 1.22)");
+    }
 
     fn jar(path: &Path, files: &[(&str, &str)]) {
         let raw: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (*n, b.as_bytes())).collect();
