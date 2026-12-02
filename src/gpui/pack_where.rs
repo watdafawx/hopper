@@ -228,23 +228,8 @@ impl AddonsView {
             if !ok || all.is_empty() {
                 return;
             }
-            let a2 = all.clone();
-            let urls = cx.background_spawn(async move { crate::pack_lookup::look_up(&a2, class) }).await;
-            this.update(cx, |this, cx| {
-                this.store.update(cx, |s, _| urls.iter().for_each(|u| s.want_image(u)));
-                if this.class == class {
-                    this.apply_where(cx);
-                }
-            })
-            .ok();
-            if cx.background_spawn(async move { crate::pack_lookup::check_versions(&all, &header) }).await {
-                this.update(cx, |this, cx| {
-                    if this.class == class {
-                        this.apply_where(cx);
-                    }
-                })
-                .ok();
-            }
+            // apply_where draws the sub-tab open now (none when it isn't a one-list view).
+            crate::pack_lookup::look_up_live(&this, cx, all, class, header, |this, cx| this.apply_where(cx)).await;
         })
         .detach();
     }

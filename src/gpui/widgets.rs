@@ -584,6 +584,10 @@ pub struct ModTags<'a> {
     /// The line's width in rem, when known: chips past it fold into "+n"
     /// instead of being cut off mid-word.
     pub room: Option<f32>,
+    /// What `added` says: "Your mod" (the default), "Your pack"...
+    pub yours: &'a str,
+    /// Being looked up on CurseForge and Modrinth now (a loose pack file).
+    pub checking: bool,
 }
 
 /// A chip's width in rem at `text_xs`, from its label: a little generous,
@@ -600,7 +604,7 @@ const MOD_TAG_CATEGORIES: usize = 2;
 /// group's words in quiet grey. Alone, the pill is just your half; a group's
 /// change with nothing of yours is plain text, quieter than a chip. Both
 /// halves are tags, so the pill is exactly a chip's height.
-pub fn your_mod_pill(added: bool, changed_by: Option<&str>, cx: &App) -> Div {
+pub fn your_mod_pill(added: bool, label: &str, changed_by: Option<&str>, cx: &App) -> Div {
     let theme = cx.theme();
     let yours = crate::theme::palette::YOURS;
     let radius = crate::theme::radius_sm();
@@ -621,7 +625,7 @@ pub fn your_mod_pill(added: bool, changed_by: Option<&str>, cx: &App) -> Div {
     let mut own = tag(yours.opacity(alpha::TINT), crate::theme::chip_ink(yours))
         .gap_1()
         .child(Icon::new(IconName::Plus).xsmall())
-        .child("Your mod");
+        .child(label.to_string());
     // The outer corners only, so the two halves read as one pill.
     own = if changed_by.is_some() {
         own.rounded_tl(radius).rounded_bl(radius).rounded_tr(px(0.)).rounded_br(px(0.))
@@ -693,13 +697,30 @@ pub fn mod_tags(t: ModTags, cx: &App) -> Div {
     // on the left, the group's quiet on the right. A group change alone
     // stays quieter than any chip.
     if t.added || t.changed_by.is_some() {
+        let yours = if t.yours.is_empty() { "Your mod" } else { t.yours };
         let label = match (t.added, t.changed_by) {
-            (true, Some(by)) => format!("Your mod, and {by}"),
-            (true, None) => "Your mod".to_string(),
+            (true, Some(by)) => format!("{yours}, and {by}"),
+            (true, None) => yours.to_string(),
             (false, Some(by)) => by.to_string(),
             (false, None) => String::new(),
         };
-        put(&label, your_mod_pill(t.added, t.changed_by, cx).into_any_element());
+        put(&label, your_mod_pill(t.added, yours, t.changed_by, cx).into_any_element());
+    }
+    // Quiet, a chip's height: the row fills in when the answer lands,
+    // without moving.
+    if t.checking {
+        let key = t.key.to_string();
+        put(
+            "Checking source…",
+            div()
+                .id(ElementId::Name(format!("checking:{key}").into()))
+                .flex_none()
+                .child(chip(muted).child("Checking source…"))
+                .tooltip(|w, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("Looking this file up on CurseForge and Modrinth").build(w, cx)
+                })
+                .into_any_element(),
+        );
     }
     if t.only_here {
         put(

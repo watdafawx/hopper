@@ -4647,6 +4647,12 @@ impl AddonsView {
                 // One marker: "Your mod" says it's new to the pack already.
                 new: flags.new && !flags.added,
                 added: flags.added,
+                yours: match self.class {
+                    cf::CLASS_RESOURCE_PACKS | cf::CLASS_DATAPACKS => "Your pack",
+                    cf::CLASS_SHADERS => "Your shader",
+                    _ => "Your mod",
+                },
+                checking: a.checking,
                 changed_by: changed_by.as_deref(),
                 only_here: kept,
                 env: resolved.as_ref().map_or("", |s| s.side.as_str()),

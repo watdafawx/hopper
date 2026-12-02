@@ -1,16 +1,20 @@
-//! Packs in loose folders (Paxi's resource packs, data packs) looked up on
-//! CurseForge and Modrinth, with the version each is and a newer one for
-//! the instance, kept for the session. The Resource packs and Data packs
-//! tabs share it.
+//! Packs in loose folders (Paxi's resource packs, shaders, data packs)
+//! looked up on CurseForge and Modrinth (see `hopper::pack_ident`, which
+//! remembers the answers on disk), with the version each is and a newer one
+//! for the instance. The Resource packs, Shaders and Data packs tabs share
+//! it; rows fill in batch by batch.
 
+use crate::addons::AddonsView;
 use crate::store::{Msg, Store};
 use gpui_kit::*;
 use hopper::cf;
 use hopper::instance_ops::{self, PackFile, PackMatch, PackVersion};
 use hopper::instances::Instance;
-use std::collections::HashMap;
+use hopper::pack_ident;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// What a pack file was found to be.
 #[derive(Clone)]
@@ -50,33 +54,151 @@ pub fn found_project(path: &std::path::Path, id: u64) -> Option<cf::Mod> {
 /// Packs looked up whose versions aren't checked yet, by key.
 static UNCHECKED: Mutex<Option<HashMap<Key, PackMatch>>> = Mutex::new(None);
 
+/// Packs being looked up right now (by any table), with a signal for when
+/// any of them is answered or let go.
+static CHECKING: Mutex<Option<HashSet<Key>>> = Mutex::new(None);
+static CHANGED: Condvar = Condvar::new();
+
+/// Whether `p` is being looked up now: its row says so rather than
+/// showing the bare file as if nobody knew it.
+pub fn checking(p: &PackFile) -> bool {
+    CHECKING.lock().ok().and_then(|g| g.as_ref().map(|s| s.contains(&key(p)))).unwrap_or(false)
+}
+
+/// The longest a table waits on packs another table is looking up.
+const WAIT_OTHERS: Duration = Duration::from_secs(120);
+
 /// Looks up the packs not looked up yet. Blocking: run it in the
-/// background, then [`check_versions`]. Returns the found projects'
-/// icons, to fetch.
-pub fn look_up(packs: &[PackFile], class: u32) -> Vec<String> {
-    let want: Vec<&PackFile> = packs.iter().filter(|p| found(p).is_none()).collect();
-    if want.is_empty() {
-        return Vec::new();
-    }
-    let paths: Vec<PathBuf> = want.iter().map(|p| p.path.clone()).collect();
-    let (hits, answered) = instance_ops::identify_packs(&paths, class);
-    let mut icons = Vec::new();
-    if let (Ok(mut g), Ok(mut u)) = (FOUND.lock(), UNCHECKED.lock()) {
-        let (map, unchecked) = (g.get_or_insert_with(HashMap::new), u.get_or_insert_with(HashMap::new));
-        for p in want {
-            let hit = hits.get(&p.path).map(|m| {
-                icons.extend(m.project.icon().map(str::to_string));
-                unchecked.insert(key(p), m.clone());
-                Found { project: m.project.clone(), version: PackVersion::default() }
-            });
-            // A miss is remembered only when both sites answered; else the
-            // pack is looked up again next time it's shown.
-            if hit.is_some() || answered {
-                map.insert(key(p), hit);
+/// background. `on_batch` runs as each batch of answers lands (cached ones
+/// first), with the found projects' icons to fetch. Packs another table is
+/// looking up already aren't asked twice: this waits for their answers.
+pub fn look_up(packs: &[PackFile], class: u32, on_batch: &(dyn Fn(Vec<String>) + Sync)) {
+    let (mine, others): (Vec<&PackFile>, Vec<&PackFile>) = {
+        let Ok(mut c) = CHECKING.lock() else { return };
+        let c = c.get_or_insert_with(HashSet::new);
+        let want: Vec<&PackFile> = packs.iter().filter(|p| found(p).is_none()).collect();
+        let (others, mine): (Vec<&PackFile>, Vec<&PackFile>) = want.into_iter().partition(|p| c.contains(&key(p)));
+        c.extend(mine.iter().map(|p| key(p)));
+        (mine, others)
+    };
+    if !mine.is_empty() {
+        // Drawn once now, so the rows say they're being checked.
+        on_batch(Vec::new());
+        let by_path: HashMap<PathBuf, Key> = mine.iter().map(|p| (p.path.clone(), key(p))).collect();
+        let paths: Vec<PathBuf> = mine.iter().map(|p| p.path.clone()).collect();
+        let emit = |batch: pack_ident::Batch| {
+            let mut icons = Vec::new();
+            if let (Ok(mut g), Ok(mut u), Ok(mut c)) = (FOUND.lock(), UNCHECKED.lock(), CHECKING.lock()) {
+                let (map, unchecked) = (g.get_or_insert_with(HashMap::new), u.get_or_insert_with(HashMap::new));
+                for (path, hit) in batch {
+                    let Some(k) = by_path.get(&path) else { continue };
+                    if let Some(m) = &hit {
+                        icons.extend(m.project.icon().map(str::to_string));
+                        unchecked.insert(k.clone(), m.clone());
+                    }
+                    map.insert(k.clone(), hit.map(|m| Found { project: m.project, version: PackVersion::default() }));
+                    if let Some(c) = c.as_mut() {
+                        c.remove(k);
+                    }
+                }
+            }
+            CHANGED.notify_all();
+            on_batch(icons);
+        };
+        let (answered, st) = pack_ident::identify(&paths, class, &pack_ident::Online, pack_ident::cache(), &emit);
+        log::info!(
+            "pack lookup: {} files ({} known, {} hashed in {} ms, {} hash requests, {} by name), first answers {:?} ms, all {} ms{}",
+            paths.len(),
+            st.from_cache,
+            st.hashed,
+            st.hash_ms,
+            st.requests,
+            st.by_name,
+            st.first_ms,
+            st.total_ms,
+            if answered { "" } else { "; a site didn't answer" }
+        );
+        // Those a site didn't answer for stop "checking"; they're looked up
+        // again next time they're shown.
+        if let Ok(mut c) = CHECKING.lock()
+            && let Some(c) = c.as_mut()
+        {
+            for k in by_path.values() {
+                c.remove(k);
             }
         }
+        CHANGED.notify_all();
+        on_batch(Vec::new());
     }
-    icons
+    if others.is_empty() {
+        return;
+    }
+    let keys: Vec<Key> = others.iter().map(|p| key(p)).collect();
+    let deadline = Instant::now() + WAIT_OTHERS;
+    let Ok(mut c) = CHECKING.lock() else { return };
+    loop {
+        let left = c.as_ref().map_or(0, |s| keys.iter().filter(|k| s.contains(*k)).count());
+        if left == 0 || Instant::now() >= deadline {
+            break;
+        }
+        let before = left;
+        let (g, _) = match CHANGED.wait_timeout(c, deadline.saturating_duration_since(Instant::now())) {
+            Ok(r) => r,
+            Err(_) => return,
+        };
+        c = g;
+        let now_left = c.as_ref().map_or(0, |s| keys.iter().filter(|k| s.contains(*k)).count());
+        if now_left < before {
+            // Redraw outside the lock: the table reads it.
+            drop(c);
+            on_batch(Vec::new());
+            c = match CHECKING.lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+        }
+    }
+    drop(c);
+    on_batch(Vec::new());
+}
+
+/// [`look_up`] for a table, off the UI thread: `redraw` runs on the view as
+/// each batch of answers lands (their icons fetched), and each batch's
+/// versions and updates are checked as soon as it lands, redrawing again.
+pub async fn look_up_live(
+    this: &WeakEntity<AddonsView>,
+    cx: &mut AsyncApp,
+    packs: Vec<PackFile>,
+    class: u32,
+    inst: Instance,
+    redraw: fn(&mut AddonsView, &mut Context<AddonsView>),
+) {
+    let (tx, rx) = async_channel::unbounded::<Vec<String>>();
+    let p2 = packs.clone();
+    let work = cx.background_spawn(async move {
+        look_up(&p2, class, &|icons| {
+            let _ = tx.send_blocking(icons);
+        });
+    });
+    while let Ok(mut icons) = rx.recv().await {
+        // Answers that landed meanwhile are drawn together.
+        while let Ok(more) = rx.try_recv() {
+            icons.extend(more);
+        }
+        this.update(cx, |this, cx| {
+            this.store.update(cx, |s, _| icons.iter().for_each(|u| s.want_image(u)));
+            redraw(this, cx);
+        })
+        .ok();
+        let (p3, i3, w) = (packs.clone(), inst.clone(), this.clone());
+        cx.spawn(async move |cx| {
+            if cx.background_spawn(async move { check_versions(&p3, &i3) }).await {
+                w.update(cx, |this, cx| redraw(this, cx)).ok();
+            }
+        })
+        .detach();
+    }
+    work.await;
 }
 
 /// Checks the found packs among `packs` for their version and a newer

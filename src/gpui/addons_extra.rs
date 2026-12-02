@@ -77,6 +77,7 @@ pub(crate) fn pack_addon(p: &PackFile, class: u32, from_pack: bool) -> (Addon, O
         ..Default::default()
     };
     let mut update = None;
+    a.checking = crate::pack_lookup::checking(p);
     if let Some(f) = crate::pack_lookup::found(p).flatten() {
         let m = &f.project;
         a.project_id = m.id;
@@ -294,18 +295,7 @@ impl AddonsView {
             let all: Vec<PackFile> = this
                 .update(cx, |this, _| this.globals.packs.values().flatten().cloned().collect())
                 .unwrap_or_default();
-            let all2 = all.clone();
-            let urls = cx
-                .background_spawn(async move { crate::pack_lookup::look_up(&all2, cf::CLASS_RESOURCE_PACKS) })
-                .await;
-            this.update(cx, |this, cx| {
-                this.store.update(cx, |s, _| urls.iter().for_each(|u| s.want_image(u)));
-                this.apply_global(cx);
-            })
-            .ok();
-            if cx.background_spawn(async move { crate::pack_lookup::check_versions(&all, &inst) }).await {
-                this.update(cx, |this, cx| this.apply_global(cx)).ok();
-            }
+            crate::pack_lookup::look_up_live(&this, cx, all, cf::CLASS_RESOURCE_PACKS, inst, |this, cx| this.apply_global(cx)).await;
         })
         .detach();
     }
@@ -458,18 +448,7 @@ impl AddonsView {
             if !ok {
                 return;
             }
-            let p2 = packs.clone();
-            let urls = cx
-                .background_spawn(async move { crate::pack_lookup::look_up(&p2, cf::CLASS_DATAPACKS) })
-                .await;
-            this.update(cx, |this, cx| {
-                this.store.update(cx, |s, _| urls.iter().for_each(|u| s.want_image(u)));
-                this.apply_global(cx);
-            })
-            .ok();
-            if cx.background_spawn(async move { crate::pack_lookup::check_versions(&packs, &inst) }).await {
-                this.update(cx, |this, cx| this.apply_global(cx)).ok();
-            }
+            crate::pack_lookup::look_up_live(&this, cx, packs, cf::CLASS_DATAPACKS, inst, |this, cx| this.apply_global(cx)).await;
         })
         .detach();
     }
