@@ -2430,9 +2430,12 @@ impl LibraryView {
         let _ = r_folder;
         let has_actions = pack_update.is_some() || sync_to.is_some();
         let divider_border = cx.theme().border;
+        // Wraps (and never grows past the row) so a narrow page shows every
+        // tool on a second line rather than clipping the last ones.
         let tab_tools = h_flex()
             .flex_none()
-            .flex_nowrap()
+            .max_w_full()
+            .flex_wrap()
             .items_center()
             .gap_1p5()
             .children(pack_update)
@@ -2645,15 +2648,18 @@ impl LibraryView {
     /// "More" menu. Tabs
     /// report where they were laid out; the underline is placed from that
     /// (one frame late the very first time).
-    fn tabs(&self, inst: &Instance, tools: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+    fn tabs(&self, inst: &Instance, tools: AnyElement, dialog: bool, cx: &mut Context<Self>) -> AnyElement {
         let news = self.logs_news(inst, cx).filter(|(key, _)| !self.store.read(cx).notice_hidden(key));
         let theme = cx.theme();
         let slot = |tab: InstTab| if tab.is_pack() { InstTab::ResourcePacks } else { tab };
         // Which bar tabs fit: the bar is measured against the room the page
-        // really has (side panels and the instance list taken out), and the
-        // last tabs fold into "More" one at a time until it fits.
-        let max = BAR.len() - 1;
-        let n_show = BAR.len() - self.tabs_fit.level().min(max);
+        // really has (side panels and the instance list taken out). As room
+        // runs out the other tabs shrink to icons, then the last tabs fold
+        // into "More" one at a time, and last the open tab shrinks to its
+        // icon (`widgets::TabLevel`).
+        let max = widgets::TabLevel::max(BAR.len());
+        let lv = widgets::TabLevel::at(self.tabs_fit.level(), BAR.len());
+        let n_show = BAR.len() - lv.folds;
         let mut shown: Vec<InstTab> = BAR[..n_show].to_vec();
         let mut folded: Vec<InstTab> = BAR[n_show..].to_vec();
         // The open tab always shows.
@@ -2678,11 +2684,16 @@ impl LibraryView {
                         + if c == cf::CLASS_MODS { self.addons.read(cx).loose_count() } else { 0 }
                 });
             let tab = *t;
+            // Labels go first: only the open tab keeps its words (and its
+            // count), the others are their icon with the label as tooltip.
+            let words = !lv.icons || (active && !lv.tiny);
+            let label = Self::bar_label(tab);
             h_flex()
                 .id(("inst-tab", i))
                 .flex_none()
                 .gap_2()
-                .px_2p5()
+                .when(lv.tiny, |d| d.px_1p5())
+                .when(!lv.tiny, |d| d.px_2p5())
                 .py_3()
                 .text_sm()
                 .font_weight(FontWeight::MEDIUM)
@@ -2694,9 +2705,10 @@ impl LibraryView {
                         .small()
                         .when(active, |i| i.text_color(theme.primary)),
                 )
-                .child(Self::bar_label(tab))
+                .when(words, |d| d.child(label))
+                .when(!words && !dialog, |d| d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx)))
                 .when_some(news.clone().filter(|_| tab == InstTab::Logs && !active), |d, (_, color)| d.child(widgets::tab_dot(color)))
-                .when_some(count, |d, n| d.child(div().text_xs().text_color(theme.muted_foreground).child(n.to_string())))
+                .when_some(count.filter(|_| words), |d, n| d.child(div().text_xs().text_color(theme.muted_foreground).child(n.to_string())))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let to = if tab.is_pack() { this.last_pack } else { tab };
                     this.set_tab(to, cx)
@@ -2744,23 +2756,14 @@ impl LibraryView {
         let more = (!folded.is_empty()).then(|| {
             let view = cx.entity();
             let list = folded.clone();
-            Button::new("inst-tabs-more")
-                .ghost()
-                .small()
-                .label(format!("More ({})", folded.len()))
-                .dropdown_caret(true)
-                // Right edges aligned, so it opens inside the window.
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                    list.iter().fold(menu, |m, t| {
-                        let (view, t) = (view.clone(), *t);
-                        m.item(PopupMenuItem::new(Self::bar_label(t)).icon(Self::bar_icon(t)).on_click(move |_, _, cx| {
-                            view.update(cx, |this, cx| {
-                                let to = if t.is_pack() { this.last_pack } else { t };
-                                this.set_tab(to, cx)
-                            });
-                        }))
-                    })
-                })
+            let items = folded.iter().map(|t| (Self::bar_label(*t).into(), Self::bar_icon(*t))).collect();
+            widgets::tabs_more_button("inst-tabs-more", items, lv.tiny, dialog, move |i, _, cx| {
+                let t = list[i];
+                view.update(cx, |this, cx| {
+                    let to = if t.is_pack() { this.last_pack } else { t };
+                    this.set_tab(to, cx)
+                });
+            })
         });
         let key = widgets::fit_key(BAR.iter().map(|t| Self::bar_label(*t)).chain([Self::bar_label(slot(self.tab))]));
         h_flex()
@@ -2768,14 +2771,17 @@ impl LibraryView {
             .w_full()
             .items_center()
             .justify_between()
-            .gap_3()
+            // When the tools no longer fit beside the tabs, they drop to
+            // their own line instead of squeezing the tabs to nothing.
+            .flex_wrap()
+            .gap_x_3()
             .px_6()
             .border_b_1()
             .border_color(theme.border)
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(rems(7.))
                     .child(self.tabs_fit.wrap(
                         "inst-tabs-fit",
                         h_flex()
@@ -2788,7 +2794,7 @@ impl LibraryView {
                                     .overflow_x_scroll()
                                     .child(div().relative().child(strip).children(underline)),
                             )
-                            .children(more),
+                            .children(more.map(|m| div().flex_none().child(m))),
                         max,
                         key,
                         cx.entity_id(),
@@ -2823,7 +2829,7 @@ impl LibraryView {
     }
 
     /// Resource packs · Shaders · Data packs, above a pack tab's list.
-    fn pack_tabs(&self, inst: &Instance, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn pack_tabs(&self, inst: &Instance, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.tab.is_pack() {
             return None;
         }
@@ -2848,25 +2854,20 @@ impl LibraryView {
             };
             [count(t), more].join(" ").trim().to_string()
         };
-        let muted = cx.theme().muted_foreground;
         let ix = PACKS.iter().position(|t| *t == self.tab).unwrap_or(0);
+        // The page's width less the `px_6` on both sides: past that the
+        // labels shrink to icons rather than the last tab being cut off.
+        let avail = widgets::page_room_px().map_or(f32::MAX, |room| room - 3. * f32::from(window.rem_size()));
+        let tabs = PACKS.iter().map(|t| widgets::FitTab { label: t.label().into(), icon: t.icon() }).collect();
+        // The count after the label as plain muted text, like the bar above it.
+        let counts: Vec<Option<SharedString>> = PACKS.iter().map(|t| Some(count(*t)).filter(|n| !n.is_empty()).map(Into::into)).collect();
         Some(
             div()
                 .flex_none()
                 .px_6()
                 .pt_3()
                 .child(
-                    gpui_kit::component::tab::TabBar::new("pack-tabs")
-                        .underline()
-                        .small()
-                        .selected_index(ix)
-                        // The count after the label as plain muted text, like the bar above it.
-                        .children(PACKS.iter().map(|t| {
-                            let n = count(*t);
-                            gpui_kit::component::tab::Tab::new()
-                                .label(t.label())
-                                .when(!n.is_empty(), |tab| tab.suffix(div().text_xs().text_color(muted).child(n)))
-                        }))
+                    widgets::fit_tabs_counted("pack-tabs", tabs, &counts, true, ix, avail, window, cx)
                         .on_click(cx.listener(|this, ix: &usize, _, cx| this.set_tab(PACKS[*ix], cx))),
                 )
                 .into_any_element(),
@@ -3212,8 +3213,8 @@ impl LibraryView {
         .filter_map(|c| crate::sync_chip::settled(c, window, cx))
         .collect();
         let (header, tab_tools) = self.header(&inst, cx);
-        let tabs = self.tabs(&inst, tab_tools, cx);
-        let pack_tabs = self.pack_tabs(&inst, cx);
+        let tabs = self.tabs(&inst, tab_tools, window.has_active_dialog(cx), cx);
+        let pack_tabs = self.pack_tabs(&inst, window, cx);
         let body = self.tab_body(&inst, cx);
         let anim = format!("{}:{}", inst.root.display(), self.tab.label());
         // The page scrolls when the header, tabs and notices leave the tab

@@ -1206,32 +1206,126 @@ fn tab_label_width(text: &str, window: &Window, cx: &App) -> f32 {
 /// The caller adds the padding and `.on_click`. Used by the mod peek's tab
 /// row and its compact bar.
 pub fn fit_tabs(id: impl Into<ElementId>, tabs: Vec<FitTab>, selected: usize, avail: f32, window: &Window, cx: &App) -> gpui_kit::component::tab::TabBar {
+    fit_tabs_counted(id, tabs, &[], false, selected, avail, window, cx)
+}
+
+/// [`fit_tabs`] for a row whose tabs have a count after the label (muted, in
+/// `counts`, one per tab or none) and, with `small`, the kit's small size
+/// (the Packs sub-tabs).
+#[allow(clippy::too_many_arguments)]
+pub fn fit_tabs_counted(
+    id: impl Into<ElementId>,
+    tabs: Vec<FitTab>,
+    counts: &[Option<SharedString>],
+    small: bool,
+    selected: usize,
+    avail: f32,
+    window: &Window,
+    cx: &App,
+) -> gpui_kit::component::tab::TabBar {
     use gpui_kit::component::tab::{Tab, TabBar};
-    let widths: Vec<f32> = tabs.iter().map(|t| tab_label_width(&t.label, window, cx)).collect();
+    let muted = cx.theme().muted_foreground;
+    let count = |i: usize| counts.get(i).cloned().flatten();
+    // The count's width is part of the tab's: it follows the label by a gap.
+    let widths: Vec<f32> = tabs
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let w = tab_label_width(&t.label, window, cx);
+            w + count(i).map_or(0., |c| TAB_ICON_GAP + tab_label_width(&c, window, cx))
+        })
+        .collect();
     let fit = tabs_fit(&widths, selected, avail);
-    let bar = TabBar::new(id).underline().selected_index(selected).menu(fit == TabsFit::Menu);
+    let bar = TabBar::new(id).underline().selected_index(selected).menu(fit == TabsFit::Menu).when(small, |b| b.small());
     bar.children(tabs.into_iter().enumerate().map(|(i, t)| {
+        let n = count(i);
+        let suffix = |n: SharedString| div().text_xs().text_color(muted).child(n);
         if fit == TabsFit::Full {
-            return Tab::new().label(t.label);
+            return Tab::new().label(t.label).when_some(n, |tab, n| tab.suffix(suffix(n)));
         }
-        let tip = t.label.clone();
+        let tip: SharedString = match &n {
+            Some(c) => format!("{} {c}", t.label).into(),
+            None => t.label.clone(),
+        };
         let icon = Icon::new(t.icon).small();
         // The open tab keeps its words; the rest shrink to their icon, with
         // the label as the tooltip and the accessible name.
         let inner = if i == selected {
-            h_flex().gap(px(TAB_ICON_GAP)).child(icon).child(t.label.clone()).into_any_element()
-        } else {
-            div()
-                .id(ElementId::Name(format!("fit-tab-tip:{i}").into()))
-                .w(px(TAB_ICON_W))
-                .flex()
-                .justify_center()
+            h_flex()
+                .gap(px(TAB_ICON_GAP))
                 .child(icon)
-                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+                .child(t.label.clone())
+                .when_some(n, |r, n| r.child(suffix(n)))
                 .into_any_element()
+        } else {
+            tab_icon_only(ElementId::Name(format!("fit-tab-tip:{i}").into()), t.icon, tip, false).into_any_element()
         };
         Tab::new().aria_label(t.label).child(inner)
     }))
+}
+
+/// How far a tab row that folds into a "More" menu has collapsed, from the
+/// level [`Fit`] picked (`TabLevel::at(level, n_tabs)`). The order follows
+/// the page's rule for a row that runs out of room: labels first (only the
+/// open tab keeps its words, the rest are icons with a tooltip), then tabs
+/// fold into "More" from the end, and last the open tab and "More" shrink
+/// to icons. Both the instance page's bar and the server page's use it, so
+/// a tab is never cut to its first letters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabLevel {
+    /// Tabs other than the open one are icons.
+    pub icons: bool,
+    /// How many tabs (from the end) are in "More".
+    pub folds: usize,
+    /// The open tab is an icon too, and "More" has no label.
+    pub tiny: bool,
+}
+
+impl TabLevel {
+    /// The highest level of a row of `n` tabs: all labels, icons, one fold
+    /// per tab but the open one, then tiny.
+    pub fn max(n: usize) -> usize {
+        n + 1
+    }
+
+    pub fn at(level: usize, n: usize) -> Self {
+        let l = level.min(Self::max(n));
+        TabLevel { icons: l >= 1, folds: l.saturating_sub(1).min(n.saturating_sub(1)), tiny: l >= Self::max(n) }
+    }
+}
+
+/// A tab that is only its icon (the label is its tooltip), the same size in
+/// every row that shrinks tabs. `dialog`: no tooltips under an open dialog,
+/// where GPUI can leave one stuck.
+pub fn tab_icon_only(id: ElementId, icon: IconName, label: SharedString, dialog: bool) -> Stateful<Div> {
+    div().id(id).flex().justify_center().w(px(TAB_ICON_W)).child(Icon::new(icon).small()).when(!dialog, move |d| {
+        d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(w, cx))
+    })
+}
+
+/// The "More" button of a tab row: what folded, as a menu that opens inside
+/// the window (right edges aligned). `tiny`: just the dots, with "More (n)"
+/// as the tooltip. `on_pick` gets the position in `items`.
+pub fn tabs_more_button(
+    id: &'static str,
+    items: Vec<(SharedString, IconName)>,
+    tiny: bool,
+    dialog: bool,
+    on_pick: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let on_pick = Rc::new(on_pick);
+    let name = format!("More ({})", items.len());
+    Button::new(id)
+        .ghost()
+        .small()
+        .when(tiny, |b| b.icon(IconName::Ellipsis).when(!dialog, |b| b.tooltip(name.clone())))
+        .when(!tiny, |b| b.label(name.clone()).dropdown_caret(true))
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            items.iter().enumerate().fold(menu, |m, (i, (label, icon))| {
+                let pick = on_pick.clone();
+                m.item(PopupMenuItem::new(label.clone()).icon(icon.clone()).on_click(move |_, window, cx| pick(i, window, cx)))
+            })
+        })
 }
 
 /// One option of a [`Segmented`] control. Built like gpui_kit's `Tab`
@@ -1809,6 +1903,22 @@ pub fn notice_bar(color: Hsla, icon: IconName, cx: &App) -> Div {
         .border_color(color.opacity(0.3))
         .bg(color.opacity(0.08))
         .child(Icon::new(icon).small().flex_none().text_color(color))
+}
+
+/// The words of a notice that has a button (or more) beside them. They
+/// take the room left and wrap by words, but never get narrower than half
+/// the row: a row too narrow for both wraps (see [`notice_row`]) and the
+/// button drops under the words, instead of the words being squeezed to one
+/// letter a line when a zoomed-in page leaves them no room. Half the row,
+/// not a fixed size, so it can't overflow a narrow box.
+pub fn notice_text(text: impl IntoElement) -> Div {
+    div().flex_1().min_w(relative(0.5)).text_sm().child(text)
+}
+
+/// A row of [`notice_text`] and its buttons: the buttons wrap under the
+/// words when the row is too narrow for both.
+pub fn notice_row() -> Div {
+    h_flex().flex_wrap().items_center().gap_x_3().gap_y_2()
 }
 
 /// What a closed notice leaves behind.
@@ -4620,7 +4730,7 @@ mod short_label_tests {
 
 #[cfg(test)]
 mod fit_tabs_tests {
-    use super::{TabsFit, tabs_fit};
+    use super::{TabLevel, TabsFit, tabs_fit};
 
     // Widths (px) of "Description", "Files 87", "Dependencies 0", "Comments 0", "Issues".
     const W: [f32; 5] = [80., 55., 100., 85., 45.];
@@ -4648,6 +4758,23 @@ mod fit_tabs_tests {
     fn menu_when_even_icons_do_not_fit() {
         assert_eq!(tabs_fit(&W, 0, 120.), TabsFit::Menu);
         assert_eq!(tabs_fit(&[], 0, 0.), TabsFit::Full);
+    }
+
+    #[test]
+    fn tab_levels_go_labels_then_icons_then_fold_then_tiny() {
+        // Eight tabs: level 0 is every label, 1 the icons, 2..=8 fold one
+        // more tab each (never the last one), 9 is the icon-only open tab.
+        let at = |l| TabLevel::at(l, 8);
+        assert_eq!(at(0), TabLevel { icons: false, folds: 0, tiny: false });
+        assert_eq!(at(1), TabLevel { icons: true, folds: 0, tiny: false });
+        assert_eq!(at(2), TabLevel { icons: true, folds: 1, tiny: false });
+        assert_eq!(at(8), TabLevel { icons: true, folds: 7, tiny: false });
+        assert_eq!(at(9), TabLevel { icons: true, folds: 7, tiny: true });
+        assert_eq!(TabLevel::max(8), 9);
+        // Past the top it stays there; one tab has icons, then tiny.
+        assert_eq!(at(40), at(9));
+        assert_eq!(TabLevel::at(1, 1), TabLevel { icons: true, folds: 0, tiny: false });
+        assert_eq!(TabLevel::at(2, 1), TabLevel { icons: true, folds: 0, tiny: true });
     }
 }
 

@@ -1325,7 +1325,8 @@ impl SyncPanel {
         Some(
             widgets::notice_bar(warning, IconName::TriangleAlert, cx)
                 .id("sync-carry-note")
-                .child(div().flex_1().min_w_0().text_sm().child(note))
+                .flex_wrap()
+                .child(widgets::notice_text(note))
                 .children(url.map(|u| {
                     Button::new("sync-carry-open")
                         .small()
