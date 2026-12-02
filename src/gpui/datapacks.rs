@@ -444,9 +444,8 @@ impl AddonsView {
         let info = cx.theme().info;
         let body = callout(info, cx)
             .child(
-                h_flex()
-                    .gap_3()
-                    .child(div().flex_1().min_w_0().text_sm().child(
+                widgets::notice_row()
+                    .child(widgets::notice_text(
                         "Paxi loads data packs into every world, new ones included. Without it, each world has its own.",
                     ))
                     .child(

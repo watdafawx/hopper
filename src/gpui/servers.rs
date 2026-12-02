@@ -2452,11 +2452,14 @@ impl ServersView {
                 let danger = cx.theme().danger;
                 let logs_dot = self.strip.read(cx).unseen_key().is_some_and(|k| !self.store.read(cx).notice_hidden(&k));
                 let online = pstats.as_ref().filter(|p| p.running).map(|p| p.online);
-                // Narrow: the last tabs fold into "More (N)", as the instance
-                // page's do. The open tab, and Logs & crashes while it has a
-                // crash to show, never fold.
-                let max = codes.len().saturating_sub(1);
-                let lt = self.tabs_fit.level().min(max);
+                // Narrow: the other tabs shrink to icons, then the last tabs
+                // fold into "More (N)", then the open tab is an icon too, as
+                // on the instance page (`widgets::TabLevel`). The open tab,
+                // and Logs & crashes while it has a crash to show, never fold.
+                let max = widgets::TabLevel::max(codes.len());
+                let lv = widgets::TabLevel::at(self.tabs_fit.level(), codes.len());
+                let lt = lv.folds;
+                let dialog = window.has_active_dialog(cx);
                 let labels: Vec<String> = codes
                     .iter()
                     .map(|&code| match code {
@@ -2486,10 +2489,22 @@ impl ServersView {
                     .underline()
                     .selected_index(shown_codes.iter().position(|c| *c == self.tab).unwrap_or(0))
                     .children(shown.iter().map(|(code, label)| {
+                        let dot = *code == TAB_LOGS && logs_dot && self.tab != TAB_LOGS;
+                        // Labels go first: only the open tab keeps its words.
+                        let open = *code == self.tab;
+                        if lv.icons && !(open && !lv.tiny) {
+                            let icon = widgets::tab_icon_only(
+                                ElementId::Name(format!("server-tab-icon:{code}").into()),
+                                tab_icon(*code),
+                                label.clone().into(),
+                                dialog,
+                            );
+                            return Tab::new().aria_label(label.clone()).child(icon).when(dot, |t| t.suffix(widgets::tab_dot(danger)));
+                        }
                         Tab::new()
                             .prefix(Icon::new(tab_icon(*code)).small())
                             .label(label.clone())
-                            .when(*code == TAB_LOGS && logs_dot && self.tab != TAB_LOGS, |t| t.suffix(widgets::tab_dot(danger)))
+                            .when(dot, |t| t.suffix(widgets::tab_dot(danger)))
                     }))
                     .on_click(cx.listener(move |this, ix: &usize, _, cx| {
                         if let Some(code) = shown_codes.get(*ix) {
@@ -2500,24 +2515,18 @@ impl ServersView {
                     let view = cx.entity();
                     let list: Vec<(usize, String)> =
                         folded.iter().map(|c| (*c, labels[codes.iter().position(|x| x == c).unwrap_or(0)].clone())).collect();
-                    Button::new("server-tabs-more")
-                        .ghost()
-                        .small()
-                        .label(format!("More ({})", list.len()))
-                        .dropdown_caret(true)
-                        // Right edges aligned, so it opens inside the window.
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                            list.iter().fold(menu, |m, (code, label)| {
-                                let (view, code) = (view.clone(), *code);
-                                m.item(PopupMenuItem::new(label.clone()).icon(tab_icon(code)).on_click(move |_, _, cx| {
-                                    view.update(cx, |this, cx| this.set_tab(code, cx));
-                                }))
-                            })
-                        })
+                    let items = list.iter().map(|(c, l)| (l.clone().into(), tab_icon(*c))).collect();
+                    widgets::tabs_more_button("server-tabs-more", items, lv.tiny, dialog, move |i, _, cx| {
+                        let code = list[i].0;
+                        view.update(cx, |this, cx| this.set_tab(code, cx));
+                    })
                 });
                 self.tabs_fit.wrap(
                     "server-tabs-fit",
-                    h_flex().gap_2().child(div().id("server-tabs-scroll").flex_1().min_w_0().overflow_x_scroll().child(bar)).children(more),
+                    h_flex()
+                        .gap_2()
+                        .child(div().id("server-tabs-scroll").flex_1().min_w_0().overflow_x_scroll().child(bar))
+                        .children(more.map(|m| div().flex_none().child(m))),
                     max,
                     key,
                     cx.entity_id(),
