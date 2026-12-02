@@ -382,6 +382,11 @@ pub(crate) fn note_save(old: Option<&Instance>, new: &Instance) {
     let Some(old) = old else { return };
     note_swaps(&old.addons, &new.addons, &new.root);
     let pack_still = old.pack == new.pack;
+    // A mod kept "Only on this PC" (marked before or by this save, as
+    // "Install for me only" does) is never a change for friends. Checked
+    // here and not when the edits are taken: the app's copy of the
+    // instance may not list a just-installed mod yet.
+    let kept = |a: &Addon| crate::onlyhere::is_kept(new, a) || crate::onlyhere::is_kept(old, a);
     // A group copy also keeps what the player did as sync records; a friend's
     // sync (another `Who`) stays out of it. History's Undo is the player's
     // too, and travels as an undo so friends follow it.
@@ -390,7 +395,7 @@ pub(crate) fn note_save(old: Option<&Instance>, new: &Instance) {
             &new.root,
             &old.addons,
             &new.addons,
-            |_| Some(batch.clone()),
+            |a| (!kept(a)).then(|| batch.clone()),
             crate::synccore::Why::undo_of_last(),
             pack_still,
         ),
@@ -398,7 +403,7 @@ pub(crate) fn note_save(old: Option<&Instance>, new: &Instance) {
             &new.root,
             &old.addons,
             &new.addons,
-            |a| tag_for_addon(&new.root, a).filter(|t| t.who.is_you()).map(|t| t.batch),
+            |a| tag_for_addon(&new.root, a).filter(|t| t.who.is_you() && !kept(a)).map(|t| t.batch),
             pack_still,
         ),
     }
@@ -588,6 +593,33 @@ mod tests {
         // A removal in Hopper still is one.
         let mut inst = inst;
         inst.addons.clear();
+        inst.save().unwrap();
+        assert_eq!(crate::synccore::local::take(&root).len(), 1);
+        crate::synccore::local::unwatch(&root);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_mod_kept_only_here_is_never_a_change_for_the_group() {
+        record_in_tests();
+        let root = instance("kept-quiet");
+        crate::synccore::local::watch(&root);
+        let mut inst = crate::instances::load(&root).unwrap();
+        // "Install for me only": marked first, then the file comes in.
+        crate::onlyhere::mark_projects(&mut inst, &[(7, "C".into())]);
+        inst.save().unwrap();
+        fs::write(root.join("mods/c.jar"), "c").unwrap();
+        inst.addons.push(Addon { file_name: "c.jar".into(), project_id: 7, enabled: true, name: "C".into(), ..Default::default() });
+        inst.save().unwrap();
+        assert!(crate::synccore::local::take(&root).is_empty());
+        // Turning it off or removing it stays here too.
+        inst.addons[2].enabled = false;
+        inst.save().unwrap();
+        inst.addons.pop();
+        inst.save().unwrap();
+        assert!(crate::synccore::local::take(&root).is_empty());
+        // A mod that isn't kept still is a change.
+        inst.addons.retain(|a| a.file_name != "b.jar");
         inst.save().unwrap();
         assert_eq!(crate::synccore::local::take(&root).len(), 1);
         crate::synccore::local::unwatch(&root);

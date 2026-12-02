@@ -368,7 +368,7 @@ fn install(store: &Entity<Store>, args: &Value, cx: &mut App) -> Reply {
         // Website-only files (the project or a dependency) go to the
         // download window, as from Browse; the task ends when they're in.
         let before = crate::store::Before::at(&inst.root);
-        let place = hopper::browse::Placement { instances_root: &instances_root, target: Some(inst), dest: None };
+        let place = hopper::browse::Placement { instances_root: &instances_root, target: Some(inst), dest: None, only_here: false };
         let (changed, line) = hopper::browse::install_project(&m, None, class, place, job)?;
         job.detail(line);
         Ok(Msg::added(changed, &before, Some(id)))

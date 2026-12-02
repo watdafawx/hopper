@@ -2474,6 +2474,68 @@ impl BrowseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.install_as(m, file, false, window, cx)
+    }
+
+    /// Whether Install offers "Install for me only" for `m` (right-click,
+    /// Shift-click): the target is a pack kept the same as friends (a group
+    /// copy, or shared with a friend), and `m` lands in its mods, resource
+    /// packs or shaders. Otherwise Install is the only action.
+    fn offers_for_me(&self, m: &cf::Mod, cx: &App) -> bool {
+        let class = m.class_id.unwrap_or(self.class);
+        if hopper::browse::is_modpack(m, self.class) || ![cf::CLASS_MODS, cf::CLASS_RESOURCE_PACKS, cf::CLASS_SHADERS].contains(&class) {
+            return false;
+        }
+        let Some(t) = self.target.as_ref() else { return false };
+        self.store.read(cx).synced_with(t).is_some()
+    }
+
+    /// Install's right-click menu where it offers "… for me only", with
+    /// the hint in its tooltip (`tip`: what it said before, if anything).
+    /// The button's own click reads Shift ([`Self::install_click`]).
+    fn install_with_menu(&self, b: Button, m: &cf::Mod, file: Option<cf::File>, label: &str, tip: Option<SharedString>, cx: &Context<Self>) -> AnyElement {
+        if !self.offers_for_me(m, cx) {
+            return match tip {
+                Some(t) => b.tooltip(t).into_any_element(),
+                None => b.into_any_element(),
+            };
+        }
+        let hint = match tip {
+            Some(t) => format!("{t}. Shift-click or right-click for more"),
+            None => "Shift-click or right-click for more".to_string(),
+        };
+        let (view, m, label) = (cx.entity(), m.clone(), label.to_string());
+        div()
+            .flex_none()
+            .context_menu(move |menu, _, _| {
+                let (v1, v2, m1, m2, f1, f2) = (view.clone(), view.clone(), m.clone(), m.clone(), file.clone(), file.clone());
+                menu.item(PopupMenuItem::new(label.clone()).icon(IconName::Download).on_click(move |_, window, cx| {
+                    v1.update(cx, |this, cx| this.install_as(m1.clone(), f1.clone(), false, window, cx))
+                }))
+                .item(PopupMenuItem::new(format!("{label} for me only")).icon(IconName::Monitor).on_click(move |_, window, cx| {
+                    v2.update(cx, |this, cx| this.install_as(m2.clone(), f2.clone(), true, window, cx))
+                }))
+            })
+            .child(b.tooltip(hint))
+            .into_any_element()
+    }
+
+    /// A click on Install: Shift makes it "for me only" where that's offered.
+    fn install_click(&mut self, m: cf::Mod, file: Option<cf::File>, e: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let only_here = e.modifiers().shift && self.offers_for_me(&m, cx);
+        self.install_as(m, file, only_here, window, cx)
+    }
+
+    /// Installs `m` (`file`, else the best one); `only_here`: "Install for
+    /// me only", kept out of friends sync with what it brings along.
+    fn install_as(
+        &mut self,
+        m: cf::Mod,
+        file: Option<cf::File>,
+        only_here: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let browsing = m.class_id.unwrap_or(self.class);
         let pack = hopper::browse::is_modpack(&m, browsing);
         let picked = file.as_ref().map(|f| f.id);
@@ -2495,10 +2557,25 @@ impl BrowseView {
             );
             return;
         }
+        let only_here = only_here && !pack && target.is_some();
+        // Marked before the job starts, so the row shows "Only on this PC"
+        // as soon as the file is there; the job marks what it brings along.
+        let target = match target {
+            Some(t) if only_here => {
+                let r = self.store.update(cx, |s, _| s.keep_project_only_here(&t.root, m.id, &m.name));
+                if let Err(e) = r {
+                    window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
+                    return;
+                }
+                self.target(cx)
+            }
+            t => t,
+        };
         let dest = target
             .as_ref()
             .and_then(|t| self.dest_for_class(t, browsing, cx).map(|d| t.root.join(d)));
         let title = match &target {
+            Some(t) if only_here => format!("Installing {} into {}, only on this PC", m.name, t.name),
             Some(t) if !pack => format!("Installing {} into {}", m.name, t.name),
             _ => format!("Installing {}", m.name),
         };
@@ -2519,6 +2596,7 @@ impl BrowseView {
                 instances_root: &root,
                 target,
                 dest,
+                only_here,
             };
             // Website-only files (the project or a dependency) land on the
             // instance's pending list; the download window gets their pages.
@@ -3319,8 +3397,8 @@ impl BrowseView {
                             }),
                     )
                 })
-                .child(
-                    install_button(
+                .child({
+                    let b = install_button(
                         site_primary(Button::new(id("install")), m.modrinth.is_some(), cx).small().icon(IconName::Download),
                         "Install",
                         pending,
@@ -3329,13 +3407,13 @@ impl BrowseView {
                         cx,
                     )
                     .when(!is_pack && target.is_none(), |b| b.disabled(true))
-                    .when(!extra.is_empty(), |b| b.tooltip(tip))
-                    .on_click(cx.listener(move |this, _, w, cx| {
+                    .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                         // Not a click on the card: no peek.
                         cx.stop_propagation();
-                        this.install(m1.clone(), None, w, cx)
-                    })),
-                )
+                        this.install_click(m1.clone(), None, e, w, cx)
+                    }));
+                    self.install_with_menu(b, m, None, "Install", (!extra.is_empty()).then_some(tip), cx)
+                })
                 // The newest file's notes, only on the hovered row so the
                 // list stays quiet; the space is kept so Install doesn't move.
                 .when(target.is_some(), |r| {
@@ -4457,9 +4535,15 @@ impl BrowseView {
                             .when(!can || locked || other_file, |b| b.disabled(true))
                             .when(other_file, |b| b.tooltip("Another version of it is installing"))
                             .when(locked, |b| b.tooltip("Locked: unlock it in the Mods tab to switch versions"))
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    this.install(m1.clone(), Some(f1.clone()), w, cx)
+                                .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                                    this.install_click(m1.clone(), Some(f1.clone()), e, w, cx)
                                 }));
+                            // A button that can't be clicked offers no menu either.
+                            let lead = if !can || locked || other_file {
+                                lead.into_any_element()
+                            } else {
+                                self.install_with_menu(lead, m, Some(f.clone()), &label, None, cx)
+                            };
                             widgets::split(lead, log_id, tint, gpui_kit::component::Size::XSmall, "Changelog", open_log, cx)
                                 .into_any_element()
                         };
@@ -5387,7 +5471,7 @@ impl BrowseView {
         let m1 = m.clone();
         let locked = installed.is_some_and(|a| a.locked);
         let button = |file: Option<cf::File>, label: &str, cx: &mut Context<Self>| {
-            install_button(
+            let b = install_button(
                 site_primary(Button::new("sticky-install"), m.modrinth.is_some(), cx).small().icon(IconName::Download),
                 label,
                 pending,
@@ -5398,8 +5482,11 @@ impl BrowseView {
             .flex_none()
             .min_w(rems(6.5))
             .when(locked, |b| b.disabled(true).tooltip("Locked: unlock it in the Mods tab to switch versions"))
-            .on_click(cx.listener(move |this, _, w, cx| this.install(m1.clone(), file.clone(), w, cx)))
-            .into_any_element()
+            .on_click({
+                let (m1, file) = (m1.clone(), file.clone());
+                cx.listener(move |this, e: &ClickEvent, w, cx| this.install_click(m1.clone(), file.clone(), e, w, cx))
+            });
+            if locked { b.into_any_element() } else { self.install_with_menu(b, m, file, label, None, cx) }
         };
         if installed_as(t, m).is_none() {
             // No file fits: the panel's own row says so; no button here.
@@ -5657,23 +5744,25 @@ impl BrowseView {
                     };
                     // Nothing to install while no file fits.
                     let off = matches!(s, hopper::browse::PeekInstall::NoFile { .. });
-                    Some(
-                        install_button(
-                            site_primary(Button::new("panel-install"), m.modrinth.is_some(), cx).icon(IconName::Download),
-                            label,
-                            pending,
-                            progress,
-                            fetch.as_ref(),
-                            cx,
-                        )
-                        .flex_none()
-                        // One width from "Install" to "Installing 100%": the header
-                        // doesn't jump as the percent grows.
-                        .min_w(rems(8.))
-                        .when(off, |b| b.disabled(true))
-                        .on_click(cx.listener(move |this, _, w, cx| this.install(m1.clone(), file.clone(), w, cx)))
-                        .into_any_element(),
+                    let b = install_button(
+                        site_primary(Button::new("panel-install"), m.modrinth.is_some(), cx).icon(IconName::Download),
+                        label,
+                        pending,
+                        progress,
+                        fetch.as_ref(),
+                        cx,
                     )
+                    .flex_none()
+                    // One width from "Install" to "Installing 100%": the header
+                    // doesn't jump as the percent grows.
+                    .min_w(rems(8.))
+                    .when(off, |b| b.disabled(true))
+                    .on_click({
+                        let file = file.clone();
+                        cx.listener(move |this, e: &ClickEvent, w, cx| this.install_click(m1.clone(), file.clone(), e, w, cx))
+                    });
+                    // "Install anyway" reads "Install anyway for me only".
+                    Some(if off { b.into_any_element() } else { self.install_with_menu(b, m, file, label, None, cx) })
                 }
             });
 

@@ -884,6 +884,7 @@ pub fn create_from_client_pack(
         instances_root: &stage,
         target: None,
         dest: None,
+        only_here: false,
     };
     // The throwaway install's own notes (files to download into it, "run
     // Update pack again") are about an instance the player never sees.
