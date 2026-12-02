@@ -95,6 +95,30 @@ pub fn mark_projects(inst: &mut Instance, mods: &[(u64, String)]) {
     }
 }
 
+/// "Install for me only" for a mod named by its key (a mod from a link:
+/// "s:<url>#<pattern>"): one already here is marked as it is now, a new one
+/// as one friends don't have. Not saved.
+pub fn mark_keyed(inst: &mut Instance, key: &str, name: &str) {
+    if inst.addons.iter().any(|a| groupkey::is_addon(a, key)) {
+        mark_here(inst, &[key.to_string()]);
+    } else {
+        inst.only_here.entry(key.to_string()).or_insert(Kept { theirs: None, name: name.to_string() });
+    }
+}
+
+/// Runs an install `f` that marks its mods first when `only_here`; if it
+/// fails or is cancelled the marks go back the way they were (what did land
+/// stays kept, [`rollback_marks`]). One place for every install path.
+pub fn guard<R>(inst: &mut Instance, only_here: bool, f: impl FnOnce(&mut Instance) -> anyhow::Result<R>) -> anyhow::Result<R> {
+    let before = (inst.only_here.clone(), inst.addons.iter().map(|a| a.file_name.clone()).collect::<Vec<_>>());
+    let r = f(inst);
+    if r.is_err() && only_here {
+        rollback_marks(inst, &before.0, &before.1);
+        let _ = inst.save();
+    }
+    r
+}
+
 /// An "Install for me only" that failed or was cancelled: puts the marks
 /// back the way they were (`before`), except for a mod whose file did land
 /// (a name not in `files_before`): that one is on this PC for good and
@@ -229,6 +253,45 @@ mod tests {
         let jobs = crate::jobs::Jobs::default();
         let j = jobs.start("t");
         (jobs, j)
+    }
+
+    #[test]
+    fn install_for_me_only_by_key_marks_new_and_present_and_a_failure_takes_it_back() {
+        let dir = std::env::temp_dir().join(format!("hopper-onlyhere-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut inst = inst_with(vec![addon(1, 10, true, false)]);
+        // The failure path saves; keep that out of the crate folder.
+        inst.root = dir.clone();
+        // A new mod from a link is marked as one friends don't have.
+        let r: anyhow::Result<()> = guard(&mut inst, true, |i| {
+            mark_keyed(i, "s:o/r#a#.jar", "A");
+            anyhow::bail!("cancelled")
+        });
+        assert!(r.is_err());
+        assert!(inst.only_here.is_empty(), "a cancelled install leaves no mark");
+        // Done: the mark stays, and the mod is kept.
+        let r = guard(&mut inst, true, |i| {
+            mark_keyed(i, "s:o/r#a#.jar", "A");
+            let mut a = addon(2, 20, true, false);
+            a.source = Some(crate::sources::ModSource { url: "o/r".into(), pattern: "a#.jar".into(), ..Default::default() });
+            i.addons.push(a);
+            Ok(())
+        });
+        assert!(r.is_ok());
+        assert_eq!(inst.only_here["s:o/r#a#.jar"], Kept { theirs: None, name: "A".into() });
+        assert!(is_kept(&inst, &inst.addons[1]));
+        // One already here is marked as it is now.
+        mark_keyed(&mut inst, "p:1", "M1");
+        assert_eq!(inst.only_here["p:1"].theirs, Some(Entry::CurseFile { file: 10, enabled: true }));
+        // Not asked for: a failure touches nothing.
+        let before = inst.only_here.clone();
+        let _ = guard(&mut inst, false, |i| -> anyhow::Result<()> {
+            i.only_here.clear();
+            anyhow::bail!("x")
+        });
+        assert!(inst.only_here.is_empty() && !before.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

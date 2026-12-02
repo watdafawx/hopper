@@ -1213,14 +1213,34 @@ fn project_and_file(inst: &Instance, r: &Resolved, idx: usize, id: u64, name: &s
 
 /// Installs file `idx` of a resolved link as a new mod. Returns its file name.
 pub fn install(inst: &mut Instance, r: &Resolved, idx: usize, job: &Job) -> anyhow::Result<String> {
+    install_with(inst, r, idx, false, job)
+}
+
+/// The mod's key once installed, as friends sync and "Only on this PC" know it.
+pub fn addon_key_of(r: &Resolved, idx: usize) -> Option<String> {
+    let c = r.candidates.get(idx)?;
+    Some(format!("s:{}#{}", r.source.url, pattern_of(&c.file_name)))
+}
+
+/// [`install`]; with `only_here` ("Install for me only" in a pack kept the
+/// same as friends) the mod is marked "Only on this PC" and saved before
+/// the file lands, so friends sync never sends it. A failed or cancelled
+/// install takes the mark back.
+pub fn install_with(inst: &mut Instance, r: &Resolved, idx: usize, only_here: bool, job: &Job) -> anyhow::Result<String> {
     let c = r.candidates.get(idx).context("no such file")?;
     let mut key_src = r.source.clone();
     key_src.pattern = pattern_of(&c.file_name);
     let id = src_id(&format!("{}|{}", key_src.key(), key_src.pattern));
-    let (m, f) = project_and_file(inst, r, idx, id, &r.name)?;
-    crate::install::put_source_file(inst, &m, &f, job)?;
-    inst.save()?;
-    Ok(f.file_name)
+    crate::onlyhere::guard(inst, only_here, |inst| {
+        if only_here && let Some(k) = addon_key_of(r, idx) {
+            crate::onlyhere::mark_keyed(inst, &k, &r.name);
+            inst.save()?;
+        }
+        let (m, f) = project_and_file(inst, r, idx, id, &r.name)?;
+        crate::install::put_source_file(inst, &m, &f, job)?;
+        inst.save()?;
+        Ok(f.file_name)
+    })
 }
 
 /// Makes an installed mod (`file_name`) follow a source and installs file

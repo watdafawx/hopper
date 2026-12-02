@@ -196,6 +196,7 @@ async fn needs(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, 
             "needs": rows,
             "updates": c.updates().count(),
             "problems": c.problems().count(),
+            "unchecked": c.unchecked(),
             "update_bytes": c.update_bytes(),
         }))
     })

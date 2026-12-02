@@ -611,16 +611,10 @@ pub fn install_with(
     only_here: bool,
     job: &Job,
 ) -> anyhow::Result<Vec<String>> {
-    let before = (inst.only_here.clone(), inst.addons.iter().map(|a| a.file_name.clone()).collect::<Vec<_>>());
-    let r = install_inner(inst, m, file, only_here, job);
-    if r.is_err() && only_here {
-        // Failed or cancelled: what never arrived must not stay marked
-        // (a later install of it, or another mod's, would be hidden from
-        // friends for no reason). What did land stays kept.
-        crate::onlyhere::rollback_marks(inst, &before.0, &before.1);
-        let _ = inst.save();
-    }
-    r
+    // Failed or cancelled: what never arrived must not stay marked (a later
+    // install of it, or another mod's, would be hidden from friends for no
+    // reason). What did land stays kept.
+    crate::onlyhere::guard(inst, only_here, |inst| install_inner(inst, m, file, only_here, job))
 }
 
 fn install_inner(

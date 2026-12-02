@@ -199,9 +199,27 @@ impl Check {
         self.needs.iter().filter(|n| n.blocks())
     }
 
+    /// Needed mods whose version couldn't be checked (the file can't be read
+    /// ahead, or its range isn't understood).
+    pub fn unchecked(&self) -> usize {
+        self.needs.iter().filter(|n| n.kind == Kind::Needs && n.status == Status::Unknown).count()
+    }
+
     /// Bytes the updates download.
     pub fn update_bytes(&self) -> u64 {
         self.updates().filter_map(|n| n.update.as_ref()).map(|u| u.1.file_length).sum()
+    }
+}
+
+/// The install card's line when nothing else downloads or updates and
+/// nothing is wrong, and whether it may show as good (green). Green says
+/// "Nothing else needed" only when every needed mod's version was read;
+/// with `unchecked` > 0 it says what it knows, in a neutral tone.
+pub fn calm_line(size: &str, unchecked: usize) -> (String, bool) {
+    if unchecked == 0 {
+        (format!("Nothing else needed · {size}"), true)
+    } else {
+        (format!("Nothing else to download · versions not checked · {size}"), false)
     }
 }
 
@@ -987,6 +1005,10 @@ versionRange = "[1.6.0,)"
         assert_eq!(n.status, Status::Unknown);
         assert_eq!(n.detail("1.21.1"), "version not checked · you have 1.6.0");
         assert!(n.chip().is_none());
+        // The card must not call that "Nothing else needed" in green.
+        assert_eq!(c.unchecked(), 1);
+        assert_eq!(calm_line("5 MB", c.unchecked()), ("Nothing else to download · versions not checked · 5 MB".to_string(), false));
+        assert_eq!(calm_line("5 MB", 0), ("Nothing else needed · 5 MB".to_string(), true));
         // A range Hopper can't read.
         let (m, f, jar) = flora("[NONE,)");
         let net = Fake { needs: HashMap::from([(100, Some(jar))]), newest: HashMap::new(), offline: false };

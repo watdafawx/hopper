@@ -5653,14 +5653,16 @@ impl BrowseView {
                 let n = p.extra().len();
                 let total: u64 = p.steps.iter().map(|(_, f)| f.file_length).sum::<u64>() + check.as_ref().map_or(0, |c| c.update_bytes());
                 let mods = |n: usize| if n == 1 { "1 required mod".to_string() } else { format!("{n} required mods") };
+                let unchecked = check.as_ref().map_or(0, |c| c.unchecked());
+                let (calm_text, verified) = hopper::depcheck::calm_line(&size(total), unchecked);
                 let text = match (n, updates) {
                     _ if problems > 0 => "Won't start as it is: see below".to_string(),
-                    (0, 0) => format!("Nothing else needed · {}", size(total)),
+                    (0, 0) => calm_text,
                     (n, 0) => format!("Also downloads {} · {} total", mods(n), size(total)),
                     (0, u) => format!("Updates {} · {} total", if u == 1 { "1 mod it needs".to_string() } else { format!("{u} mods it needs") }, size(total)),
                     (n, u) => format!("Also downloads {} and updates {u} · {} total", mods(n), size(total)),
                 };
-                let calm = n == 0 && updates == 0 && problems == 0;
+                let calm = n == 0 && updates == 0 && problems == 0 && verified;
                 // Wraps under its icon in a narrow panel instead of running
                 // on under the button.
                 h_flex()

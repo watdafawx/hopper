@@ -59,6 +59,7 @@
   let needs = $state(null);
   const problems = $derived(needs?.problems ?? 0);
   const updates = $derived(needs?.updates ?? 0);
+  const unchecked = $derived(needs?.unchecked ?? 0);
   const needOf = (id) => needs?.needs.find((n) => n.kind === 'needs' && n.id === String(id));
   const conflicts = $derived(needs?.needs.filter((n) => n.kind === 'conflict') ?? []);
   const toneClass = { ok: 'running', up: 'acc', bad: 'crashed', unk: '' };
@@ -484,6 +485,7 @@
               {:else if plan === 'loading' || plan === null}<span class="small muted row"><span class="spinner"></span>Checking what it needs</span>
               {:else if plan.error}<span class="small muted">{plan.error}</span>
               {:else if problems}<span class="small warn row"><TriangleAlert size={13} />Won't start as it is: see below</span>
+              {:else if !plan.extra.length && !updates && unchecked}<span class="small muted row"><Layers size={13} />Nothing else to download · versions not checked · {size(plan.total)}</span>
               {:else if !plan.extra.length && !updates}<span class="small ok row"><CircleCheck size={13} />Nothing else needed · {size(plan.total)}</span>
               {:else}<span class="small row" class:warn={updates} class:muted={!updates}><Layers size={13} />{#if !plan.extra.length}Updates {updates === 1 ? '1 mod it needs' : `${updates} mods it needs`}{:else}Also downloads {modsText(plan.extra.length)}{#if updates} and updates {updates}{/if}{/if} · {size(plan.total + (needs?.update_bytes ?? 0))} total</span>{/if}
             {/if}

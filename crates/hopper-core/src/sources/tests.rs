@@ -1195,3 +1195,18 @@ fn carry_report_says_why_sources_stayed_behind() {
     both.merge(CarryReport { sent: 2, attached: 2, ..Default::default() });
     assert_eq!((both.sent, both.attached, both.missed(), both.off), (11, 2, 9, true));
 }
+
+#[test]
+fn a_mod_from_a_link_is_marked_under_the_key_friends_sync_knows_it_by() {
+    // The mark is put on before the file lands, so its key must be the one
+    // the installed mod gets (`groupkey::addon_key`), or the mark is missed.
+    let src = parse_link("https://github.com/AppliedEnergistics/Applied-Energistics-2").unwrap();
+    let cand = Candidate { file_name: "appliedenergistics2-19.2.18.jar".into(), ..Default::default() };
+    let r = Resolved { source: src.clone(), name: "AE2".into(), candidates: vec![cand.clone()], pick: Some(0), ambiguous: false };
+    let key = addon_key_of(&r, 0).unwrap();
+    let mut installed = src;
+    installed.pattern = pattern_of(&cand.file_name);
+    let a = crate::instances::Addon { file_name: cand.file_name, source: Some(installed), ..Default::default() };
+    assert_eq!(key, crate::groupkey::addon_key(&a));
+    assert_eq!(addon_key_of(&r, 3), None);
+}

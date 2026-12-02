@@ -56,6 +56,8 @@ pub struct SourceForm {
     follow: Option<(String, String)>,
     link: Entity<InputState>,
     pre: bool,
+    /// "Add for me only": kept out of what friends get.
+    only_here: bool,
     stage: Stage,
     /// The file picked (index into the candidates).
     chosen: Option<usize>,
@@ -123,6 +125,7 @@ impl SourceForm {
             follow,
             link: link_in,
             pre: false,
+            only_here: false,
             stage: Stage::Idle,
             chosen: None,
             picking: false,
@@ -232,6 +235,18 @@ impl SourceForm {
             .ok();
         })
         .detach();
+    }
+
+    /// Whether "for me only" is offered, and who the pack is shared with:
+    /// adding a new mod (not following, not a pack file, not on a Hopper
+    /// Server) to an instance kept the same as friends. Same test as
+    /// Install's right-click in the browser ([`Store::synced_with`]).
+    /// Who it is shared with, for the checkbox's words.
+    fn offers_for_me(&self, cx: &App) -> Option<String> {
+        if self.follow.is_some() || self.pack.is_some() || self.remote {
+            return None;
+        }
+        self.store.read(cx).synced_with(&self.root).map(|w| w.for_whom())
     }
 
     fn resolved(&self) -> Option<&Resolved> {
@@ -344,12 +359,14 @@ impl SourceForm {
         let Some(inst) = this.store.read(cx).instance(&this.root).cloned() else { return true };
         let follow = this.follow.clone();
         let store = this.store.clone();
+        let only_here = this.only_here && follow.is_none() && this.offers_for_me(cx).is_some();
         if let Err(e) = sources::trust(&r.source) {
             window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
         }
         let file = r.candidates[i].file_name.clone();
         let what = match &follow {
             Some((_, name)) => format!("Following {} for {name}", r.source.publisher),
+            None if only_here => format!("Adding {file}, only on this PC"),
             None => format!("Adding {file}"),
         };
         store.update(cx, |s, _| {
@@ -360,7 +377,7 @@ impl SourceForm {
                 let before = crate::store::Before::at(&inst.root);
                 let done = match &follow {
                     Some((f, _)) => sources::follow(&mut inst, f, &r, i, job)?,
-                    None => sources::install(&mut inst, &r, i, job)?,
+                    None => sources::install_with(&mut inst, &r, i, only_here, job)?,
                 };
                 job.detail(format!("{done} is in. Updates come from {}.", r.source.publisher));
                 Ok(Msg::added(inst.root.clone(), &before, None))
@@ -642,6 +659,19 @@ impl Render for SourceForm {
                 if !self.trusted(&r.source) && chosen.is_some() {
                     let by = chosen.as_ref().map(|c| c.author.clone()).filter(|a| !a.is_empty());
                     body = body.child(trust_note(&r.source.publisher, r.source.kind.label(), by, &theme));
+                }
+                // The same choice as Install's "for me only" in the browser.
+                if let Some(with) = self.offers_for_me(cx).filter(|_| chosen.is_some()) {
+                    body = body.child(
+                        Checkbox::new("src-only-here")
+                            .small()
+                            .label(format!("Add for me only: not shared with {with}"))
+                            .checked(self.only_here)
+                            .on_click(cx.listener(|this, v: &bool, _, cx| {
+                                this.only_here = *v;
+                                cx.notify();
+                            })),
+                    );
                 }
 
             }
