@@ -261,18 +261,34 @@ pub fn is_svg_bytes(head: &[u8]) -> bool {
     head.starts_with("<svg") || (head.starts_with("<?xml") && head.contains("<svg"))
 }
 
+/// The files [`is_svg`] has looked at, and what it found.
+fn svg_seen() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, bool>> {
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, bool>>> = std::sync::OnceLock::new();
+    SEEN.get_or_init(Default::default)
+}
+
 /// Whether the cached file at `path` is an SVG. Looked at once per file.
+/// The first look opens the file, so the UI thread asks [`svg_known`] and
+/// leaves the look to a background thread.
 pub fn is_svg(path: &Path) -> bool {
-    use std::collections::HashMap;
     use std::io::Read;
-    use std::sync::{Mutex, OnceLock};
-    static SEEN: OnceLock<Mutex<HashMap<PathBuf, bool>>> = OnceLock::new();
-    let Ok(mut seen) = SEEN.get_or_init(Default::default).lock() else { return false };
-    *seen.entry(path.to_path_buf()).or_insert_with(|| {
-        let mut head = [0u8; 1024];
-        let n = std::fs::File::open(path).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
-        is_svg_bytes(&head[..n])
-    })
+    if let Some(known) = svg_known(path) {
+        return known;
+    }
+    // Read without the lock held: other threads keep asking meanwhile.
+    let mut head = [0u8; 1024];
+    let n = std::fs::File::open(path).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
+    let svg = is_svg_bytes(&head[..n]);
+    if let Ok(mut seen) = svg_seen().lock() {
+        seen.insert(path.to_path_buf(), svg);
+    }
+    svg
+}
+
+/// What [`is_svg`] found for `path`, without opening it: `None` when it
+/// hasn't looked yet.
+pub fn svg_known(path: &Path) -> Option<bool> {
+    svg_seen().lock().ok()?.get(path).copied()
 }
 
 /// The size an SVG draws at on its own, in pixels: its root `width` and
@@ -565,6 +581,23 @@ mod tests {
         assert!(!is_svg_bytes(b"\x89PNG\r\n\x1a\n"));
         assert!(!is_svg_bytes(b"<html><body><svg>"));
         assert!(!is_svg_bytes(b""));
+    }
+
+    #[test]
+    fn svg_known_answers_only_after_a_look() {
+        // The UI thread asks svg_known, which must never open a file: it
+        // answers once is_svg (run in the background) has looked.
+        let dir = std::env::temp_dir().join(format!("hopper-svgknown-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (svg, png) = (dir.join("a"), dir.join("b"));
+        std::fs::write(&svg, b"<svg width=\"16\"/>").unwrap();
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+        assert_eq!(svg_known(&svg), None);
+        assert!(is_svg(&svg));
+        assert!(!is_svg(&png));
+        assert_eq!(svg_known(&svg), Some(true));
+        assert_eq!(svg_known(&png), Some(false));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

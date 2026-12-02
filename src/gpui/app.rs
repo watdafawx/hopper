@@ -1824,6 +1824,7 @@ impl Render for AppView {
         let ring = theme.primary;
         v_flex()
             .id("app")
+            .children(crate::frame_log::first())
             .track_focus(&self.focus)
             // Esc is an action, which only reaches the app when something in it
             // has the keyboard. A click on a button or the bare page can leave

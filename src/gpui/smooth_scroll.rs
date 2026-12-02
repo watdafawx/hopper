@@ -10,8 +10,12 @@
 //! straight through, as does Ctrl + wheel (zoom). Off, or when Windows asks
 //! for less motion, every notch passes through as before.
 //!
-//! Frames are asked for only while a glide is under way, so an idle window
-//! draws nothing.
+//! A glide moves one step per frame the window draws: each step scrolls a
+//! list, which draws the next frame, whose paint asks for the next step.
+//! GPUI's own next-frame callbacks would do too, but it holds those to 30
+//! frames a second while the window isn't the focused one (a wheel scrolls
+//! whatever window is under the pointer), which made the glide stutter
+//! there. An idle window draws nothing.
 
 use gpui_kit::*;
 use std::cell::RefCell;
@@ -37,8 +41,10 @@ struct Glide {
     done: Point<f32>,
     start: Instant,
     modifiers: Modifiers,
-    /// A frame callback is queued.
+    /// A glide is under way.
     pumping: bool,
+    /// When the last step was scrolled.
+    last: Instant,
 }
 
 thread_local! {
@@ -48,8 +54,14 @@ thread_local! {
         start: Instant::now(),
         modifiers: Modifiers::default(),
         pumping: false,
+        last: Instant::now(),
     });
 }
+
+/// A glide that went this long without a frame is dropped: its step
+/// scrolled nothing (the pointer left the list), and finishing it later
+/// would jump whatever is under the pointer then.
+const STALL: Duration = Duration::from_millis(100);
 
 /// A notch's distance on top of what's still left to scroll. A notch the
 /// other way drops what's left of the old direction, so reversing feels
@@ -85,11 +97,15 @@ pub fn stepped_area() -> impl IntoElement {
 }
 
 /// An invisible element for the root view: while painted, it catches wheel
-/// notches for the whole window.
+/// notches for the whole window, and moves a glide under way one step once
+/// this frame is drawn.
 pub fn catcher() -> impl IntoElement {
     canvas(
         |_, _, _| STEPPED.with(|s| s.borrow_mut().clear()),
-        |_, _, window, _| {
+        |_, _, window, cx| {
+            if STATE.with(|g| g.borrow().pumping) {
+                window.defer(cx, step);
+            }
             // A notch is this many pixels per line, as the lists count it.
             let line = f32::from(window.line_height());
             window.on_mouse_event(move |e: &ScrollWheelEvent, phase, window, cx| {
@@ -106,19 +122,24 @@ pub fn catcher() -> impl IntoElement {
                     return;
                 }
                 cx.stop_propagation();
-                let start = STATE.with(|g| {
+                STATE.with(|g| {
                     let mut g = g.borrow_mut();
+                    // A glide that stalled is over: nothing of it is left.
+                    let going = g.pumping && g.last.elapsed() < STALL;
                     // Each notch starts a new glide over what's left plus it.
-                    let left = if g.pumping { point(g.total.x - g.done.x, g.total.y - g.done.y) } else { Point::default() };
+                    let left = if going { point(g.total.x - g.done.x, g.total.y - g.done.y) } else { Point::default() };
                     g.total = point(add(left.x, lines.x * line), add(left.y, lines.y * line));
                     g.done = Point::default();
                     g.start = Instant::now();
+                    g.last = g.start;
                     g.modifiers = e.modifiers;
-                    !std::mem::replace(&mut g.pumping, true)
+                    g.pumping = true;
                 });
-                if start {
-                    window.on_next_frame(frame);
-                }
+                // A step right after this event (also when a glide is under
+                // way: its last step may have scrolled nothing, so no frame
+                // is coming to ask for the next); the frame it draws asks for
+                // the next.
+                window.defer(cx, step);
             });
         },
     )
@@ -126,20 +147,30 @@ pub fn catcher() -> impl IntoElement {
     .size_0()
 }
 
-/// One frame of a glide: scrolls the part due by now where the mouse is,
-/// and asks for the next frame until the glide's time is up.
-fn frame(window: &mut Window, cx: &mut App) {
-    let (delta, modifiers, more) = STATE.with(|g| {
+/// One step of a glide: scrolls the part due by now where the mouse is. The
+/// frame that draws it asks for the next step until the glide's time is up.
+fn step(window: &mut Window, cx: &mut App) {
+    let Some((delta, modifiers)) = STATE.with(|g| {
         let mut g = g.borrow_mut();
+        // Over already: the event and a frame both asked for this step.
+        if !g.pumping {
+            return None;
+        }
+        if g.last.elapsed() >= STALL {
+            g.pumping = false;
+            return None;
+        }
+        g.last = Instant::now();
         let t = g.start.elapsed().as_secs_f32() / GLIDE.as_secs_f32();
         let p = ease(t);
         let at = point(g.total.x * p, g.total.y * p);
         let d = point(at.x - g.done.x, at.y - g.done.y);
         g.done = at;
-        let more = t < 1.;
-        g.pumping = more;
-        (d, g.modifiers, more)
-    });
+        g.pumping = t < 1.;
+        Some((d, g.modifiers))
+    }) else {
+        return;
+    };
     if delta.x != 0. || delta.y != 0. {
         window.dispatch_event(
             PlatformInput::ScrollWheel(ScrollWheelEvent {
@@ -150,9 +181,6 @@ fn frame(window: &mut Window, cx: &mut App) {
             }),
             cx,
         );
-    }
-    if more {
-        window.on_next_frame(frame);
     }
 }
 

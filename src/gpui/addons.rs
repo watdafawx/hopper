@@ -3998,6 +3998,7 @@ impl AddonsView {
             .enumerate()
             .map(|(k, row)| (start + k, row))
             .map(|(ix, row)| {
+                let _t = crate::frame_log::span("addons.row");
                 let el = self.render_row(row, &inst, &updates, &active_rp, &active_shader, now, cx);
                 let pid = match row {
                     Row::Addon(i) => inst.addons.get(*i).map(|a| a.project_id),

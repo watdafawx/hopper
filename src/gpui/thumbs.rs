@@ -218,13 +218,26 @@ impl Thumbs {
                 self.shown.insert(key.clone(), State::Loading);
                 let (view, me, path) = (window.current_view(), self.me.clone(), key.0.clone());
                 cx.spawn(async move |cx| {
-                    let decoded = cx.background_spawn(async move { decode(&path, width) }).await;
+                    // Whether it's an SVG is found out here too: the first
+                    // look opens the file, which can take milliseconds (a
+                    // hard disk, a virus scan), and a list scrolling new rows
+                    // in would wait for it every frame.
+                    let decoded = cx
+                        .background_spawn(async move { (!hopper::imgcache::is_svg(&path)).then(|| decode(&path, width)) })
+                        .await;
                     me.update(cx, |this, cx| {
                         let state = match decoded {
-                            Ok(img) => State::Ready(Arc::new(img), cat),
-                            Err(e) => {
+                            Some(Ok(img)) => State::Ready(Arc::new(img), cat),
+                            Some(Err(e)) => {
                                 log::debug!("icon {}: {e:#}", key.0.display());
                                 State::Failed
+                            }
+                            // An SVG: the next render hands it to GPUI
+                            // (`source_with`), which draws it itself.
+                            None => {
+                                this.shown.remove(&key);
+                                App::notify(cx, view);
+                                return;
                             }
                         };
                         this.shown.insert(key, state);
@@ -279,8 +292,10 @@ fn source_with(cache: Option<Entity<Thumbs>>, cat: Cat, path: &Path, want: Want)
         return plain();
     };
     // GIFs and SVGs aren't decoded here: the first plays, the second is
-    // drawn by GPUI itself (the decoder below only reads raster images).
-    if hopper::imgcache::maybe_animated(path) || hopper::imgcache::is_svg(path) {
+    // drawn by GPUI itself (the decoder below only reads raster images). A
+    // file not looked at yet goes to the loader, which finds out off the UI
+    // thread.
+    if hopper::imgcache::maybe_animated(path) || hopper::imgcache::svg_known(path) == Some(true) {
         return plain();
     }
     let path: PathBuf = path.to_path_buf();

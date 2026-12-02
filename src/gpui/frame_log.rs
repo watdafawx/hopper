@@ -17,6 +17,8 @@ static BOOT: OnceLock<Instant> = OnceLock::new();
 
 thread_local! {
     static START: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Milliseconds from START to the end of layout and to the start of paint.
+    static PHASES: Cell<(f64, f64)> = const { Cell::new((0., 0.)) };
     /// Time and count per span name since the last line was written.
     static SPANS: RefCell<Vec<(&'static str, f64, u32)>> = const { RefCell::new(Vec::new()) };
 }
@@ -75,6 +77,26 @@ pub fn start() {
     }
 }
 
+/// Milliseconds since the render began, 0 when no frame is being timed.
+fn since_start() -> f64 {
+    START.with(|s| s.get()).map_or(0., |t| t.elapsed().as_secs_f64() * 1000.)
+}
+
+/// The app view's first child: its prepaint marks the end of layout, its
+/// paint the start of paint (rows of a list are built in between).
+pub fn first() -> Option<AnyElement> {
+    file()?;
+    Some(
+        canvas(
+            |_, _, _| PHASES.with(|p| p.set((since_start(), 0.))),
+            |_, _, _, _| PHASES.with(|p| p.set((p.get().0, since_start()))),
+        )
+        .absolute()
+        .size_0()
+        .into_any_element(),
+    )
+}
+
 /// The app view's last child: its paint ends the frame's measure.
 pub fn end() -> Option<AnyElement> {
     file()?;
@@ -86,7 +108,8 @@ pub fn end() -> Option<AnyElement> {
                 if let Some(Ok(mut f)) = file().map(|f| f.lock()) {
                     let since = BOOT.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.;
                     let ms = t.elapsed().as_secs_f64() * 1000.;
-                    let _ = writeln!(f, "{since:.1} {ms:.3}{}", take_spans());
+                    let (lay, paint) = PHASES.with(|p| p.take());
+                    let _ = writeln!(f, "{since:.1} {ms:.3}{} @layout={lay:.2} @paint={paint:.2}", take_spans());
                 }
             },
         )
