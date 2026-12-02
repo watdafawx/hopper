@@ -6625,6 +6625,9 @@ const FILTERS_PANEL: widgets::PanelSpec = widgets::PanelSpec::new("browse.filter
 /// The least room the results keep beside an open project, in rem: a card
 /// (icon, title, two lines, Install) is cut short below it.
 const RESULTS_MIN: f32 = 34.;
+/// The least the results keep before the project panel floats over them
+/// instead (`widgets::dock_overlay`): where the cards stack (`card_level`).
+const RESULTS_READABLE: f32 = 24.;
 /// An invisible element that records where its parent's bottom edge is
 /// (window px) once laid out.
 fn measure_bottom(cell: &Rc<Cell<f32>>) -> impl IntoElement + use<> {
@@ -6790,7 +6793,11 @@ impl Render for BrowseView {
         // minimum, then the filters step aside till it closes, and the
         // Filters button brings them back over the list.
         let win = window.viewport_size().width / window.rem_size();
-        let no_filters = has_detail && win - filters_w - widgets::DOCK.min < RESULTS_MIN;
+        // Too narrow even for a smallest-size project panel and results that
+        // read as cards (a small window at high zoom): the panel floats over
+        // the results' right edge and takes nothing from them.
+        let overlay = has_detail && widgets::dock_overlay(win, 0., RESULTS_READABLE);
+        let no_filters = has_detail && win - filters_w - if overlay { 0. } else { widgets::DOCK.min } < RESULTS_MIN;
         let open_w = filters_w;
         let filters_w = if no_filters { 0. } else { filters_w };
         // Stepped aside, they stay a button away (drawn over the results).
@@ -6802,13 +6809,13 @@ impl Render for BrowseView {
         if !no_filters {
             self.filters_open = false;
         }
-        if self.dock.cap_to(has_detail.then_some(win - filters_w - RESULTS_MIN)) {
+        if self.dock.cap_to(has_detail.then_some(if overlay { widgets::dock_float_cap(win) } else { win - filters_w - RESULTS_MIN })) {
             cx.notify();
         }
         // What the results column really gets: the cards and the sort bar
         // fit themselves to it (redrawn when one of them steps a level).
         let panel_w = if has_detail { self.panel_width(window, cx) } else { 0. };
-        let room = win - filters_w - panel_w;
+        let room = win - filters_w - if overlay { 0. } else { panel_w };
         let steps = |r: f32| (card_level(r), sort_level(r), r < COUNT_SHORT);
         if steps(self.results_room.replace(room)) != steps(room) {
             cx.notify();
@@ -6820,7 +6827,8 @@ impl Render for BrowseView {
         // every frame. Outside a peek it's open only with a project or an
         // author picked.
         let detail = has_detail.then(|| {
-            AnyView::from(panel).cached(StyleRefinement::default().w(rems(panel_w)).flex_none().h_full())
+            let v = AnyView::from(panel).cached(StyleRefinement::default().w(rems(panel_w)).flex_none().h_full());
+            if overlay { widgets::float_dock(v, panel_w, cx).into_any_element() } else { v.into_any_element() }
         });
         // The filters column: in the row, or (stepped aside and asked for)
         // as a drawer over the results.

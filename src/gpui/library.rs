@@ -3384,7 +3384,12 @@ impl Render for LibraryView {
         // share alone left the page nothing at 960 px with the dock at its
         // widest.
         let win = window.viewport_size().width / window.rem_size();
-        let dock_min = if config_panel.is_some() || peek.is_some() || friends_shown { widgets::DOCK.min } else { 0.0 };
+        let docked = config_panel.is_some() || peek.is_some() || friends_shown;
+        // Too narrow (a small window at high zoom) for the page to stay
+        // readable beside even the smallest dock: the dock floats over the
+        // page's right edge instead, and the list folds only for its own sake.
+        let overlay = docked && widgets::dock_overlay(win, RAIL, widgets::PAGE_READABLE);
+        let dock_min = if docked && !overlay { widgets::DOCK.min } else { 0.0 };
         let squeeze = self.drag_width.is_none()
             && side > RAIL
             && ((dock_min > 0. && win - side - dock_min < PAGE_MIN) || win - side < LIST_PAGE_MIN);
@@ -3394,7 +3399,7 @@ impl Render for LibraryView {
             cx.notify();
         }
         let side = if squeeze { RAIL } else { side };
-        let dock_cap = Some(win - side - PAGE_MIN);
+        let dock_cap = Some(if overlay { widgets::dock_float_cap(win) } else { widgets::dock_cap(win, side, PAGE_MIN) });
         let peek_w = peek.as_ref().map_or(0.0, |p| {
             if p.read(cx).cap_dock(dock_cap) {
                 p.update(cx, |_, cx| cx.notify());
@@ -3416,7 +3421,8 @@ impl Render for LibraryView {
         } else {
             0.0
         };
-        self.detail_w = win - side - peek_w - config_w - friends_w;
+        // A floating dock takes nothing from the page.
+        self.detail_w = win - side - if overlay { 0.0 } else { peek_w + config_w + friends_w };
         // The page's header, tabs and toolbars fit themselves to this in
         // the same frame, so they keep up with a dragged edge. After the
         // dock cap and the list fold: that's the room the page really gets.
@@ -3460,8 +3466,16 @@ impl Render for LibraryView {
         let peek = peek.map(|p| {
             AnyView::from(p).cached(StyleRefinement::default().w(rems(peek_w)).flex_none().h_full())
         });
-        let friends_panel = friends_shown.then(|| self.dismissable(Dock::Friends, friends_w, self.friends.clone(), cx));
-        let config_panel = config_panel.map(|c| self.dismissable(Dock::Config, config_w, c, cx));
+        let place = |d: AnyElement, w: f32, cx: &App| if overlay { widgets::float_dock(d, w, cx).into_any_element() } else { d };
+        let friends_panel = friends_shown.then(|| {
+            let d = self.dismissable(Dock::Friends, friends_w, self.friends.clone(), cx).into_any_element();
+            place(d, friends_w, cx)
+        });
+        let config_panel = config_panel.map(|c| {
+            let d = self.dismissable(Dock::Config, config_w, c, cx).into_any_element();
+            place(d, config_w, cx)
+        });
+        let peek = peek.map(|p| place(p.into_any_element(), peek_w, cx));
         h_flex()
             .id("library")
             .relative()

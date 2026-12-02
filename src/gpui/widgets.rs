@@ -3712,7 +3712,10 @@ impl SidePanel {
         }
         let window_w = window.viewport_size().width / window.rem_size();
         let share = window_w * spec.share;
-        let cap = self.cap.get().map_or(share, |c| c.min(share)).max(spec.min);
+        // A dock may go below its usual minimum, down to DOCK_FLOOR, when the
+        // window is narrow or the zoom high; the page is never squeezed
+        // under its readable room for it (see `dock_overlay`).
+        let cap = self.cap.get().map_or(share, |c| c.min(share)).max(spec.min.min(DOCK_FLOOR));
         PanelLayout { width: w.clamp(spec.min, spec.max).min(cap), collapsed: false }
     }
 
@@ -3843,6 +3846,64 @@ pub const DOCK: PanelSpec = PanelSpec::new("dock", 32., 26., 64.).trailing().sha
 /// as they go. The dock gives way first, then the page's list folds to
 /// its rail.
 pub const PAGE_MIN: f32 = 30.0;
+
+/// The narrowest a dock gets, in rem, when the window (or the zoom) leaves
+/// the page no more room: below its usual minimum, still wide enough for a
+/// title and a row of buttons (the project page's link pills need about 20).
+pub const DOCK_FLOOR: f32 = 20.0;
+
+/// The least a page keeps to stay readable beside a dock, in rem: a list
+/// row's name, its switch and a button. Under it the dock floats over the
+/// page instead of squeezing it (`dock_overlay`).
+pub const PAGE_READABLE: f32 = 15.0;
+
+/// True when a docked panel, even at its floor, would leave the page beside
+/// it less than `readable` (the window `win` wide, `used` taken by lists and
+/// rails that stay; all rem, so it follows the zoom): the dock then floats
+/// over the page's right edge on a shadow and takes nothing from it.
+pub fn dock_overlay(win: f32, used: f32, readable: f32) -> bool {
+    win - used - DOCK_FLOOR < readable
+}
+
+/// The most a docked panel may take beside a page that wants `comfy` rem:
+/// what's left, never under the floor.
+pub fn dock_cap(win: f32, used: f32, comfy: f32) -> f32 {
+    (win - used - comfy).max(DOCK_FLOOR)
+}
+
+/// The most a floating dock takes of the window: 60%, so a strip of the page
+/// stays visible beside it (a click there closes the dock), never under the floor.
+pub fn dock_float_cap(win: f32) -> f32 {
+    (win * 0.6).max(DOCK_FLOOR)
+}
+
+/// A docked panel floating over the page's right edge, `width` rem wide:
+/// goes in the page's `relative` row in place of a flex child. Clicks on it
+/// don't reach the page.
+pub fn float_dock(panel: impl IntoElement, width: f32, cx: &App) -> Div {
+    div().absolute().top_0().bottom_0().right_0().w(rems(width)).occlude().shadow_lg().bg(cx.theme().sidebar).child(panel)
+}
+
+#[cfg(test)]
+mod dock_fit_tests {
+    use super::{DOCK_FLOOR, PAGE_MIN, PAGE_READABLE, dock_cap, dock_overlay};
+
+    // 960 px: 30 rem at zoom 200, 40 at 150, 60 at 100.
+    #[test]
+    fn overlay_only_when_the_page_would_be_unreadable() {
+        // Library's rail is 4.5 rem.
+        assert!(dock_overlay(30., 4.5, PAGE_READABLE), "zoom 200 floats");
+        assert!(!dock_overlay(40., 4.5, PAGE_READABLE), "zoom 150 squeezes: page keeps 15.5 rem");
+        assert!(!dock_overlay(60., 4.5, PAGE_READABLE));
+    }
+
+    #[test]
+    fn cap_never_under_the_floor() {
+        assert_eq!(dock_cap(60., 4.5, PAGE_MIN), 25.5);
+        assert_eq!(dock_cap(40., 4.5, PAGE_MIN), DOCK_FLOOR);
+        assert_eq!(dock_cap(30., 4.5, PAGE_MIN), DOCK_FLOOR);
+    }
+}
 
 /// How many app-level overlays that are not gpui dialogs are up (today the
 /// Ctrl+K palette). `window.has_active_dialog` can't see them, so a click in
