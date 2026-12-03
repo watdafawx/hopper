@@ -664,7 +664,12 @@ impl AddonsView {
                                     c.push_str(&format!("  ·  remove {}", older.join(", ")));
                                 }
                                 if !stays.is_empty() {
-                                    c.push_str(&format!("  ·  the modpack's copy {} stays", stays.join(", ")));
+                                    // No file names: they'd push "stays" out of a narrow window.
+                                    c.push_str(&if stays.len() == 1 {
+                                        "  ·  the modpack's copy stays".to_string()
+                                    } else {
+                                        format!("  ·  the modpack's {} copies stay", stays.len())
+                                    });
                                 }
                                 c
                             },
