@@ -923,6 +923,72 @@ pub fn claim_shipped_jars(inst: &mut Instance) -> bool {
     true
 }
 
+/// The (project, file) pairs the installed CurseForge pack's manifest lists:
+/// the instance's `manifest.json` (Hopper writes it at each install and
+/// update) when it is for the installed version, else the cached pack file.
+/// Never reaches the network. `None` when neither says, or for a Modrinth
+/// pack (it names its mods by file).
+pub fn manifest_files(inst: &Instance) -> Option<HashSet<(u64, u64)>> {
+    let pack = inst
+        .pack
+        .as_ref()
+        .filter(|p| p.project_id != 0 && p.file_id != 0 && p.mr_project.is_empty() && !crate::modrinth::is_mr(p.project_id))?;
+    let pairs = |m: &PackManifest| m.files.iter().filter(|f| f.project_id != 0 && f.file_id != 0).map(|f| (f.project_id, f.file_id)).collect::<HashSet<_>>();
+    let disk = fs::read(inst.root.join("manifest.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<PackManifest>(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok());
+    // A manifest.json left from another version (the CurseForge app moved the
+    // pack and Hopper kept its own) would name another version's files.
+    if let Some(m) = disk.filter(|m| !m.files.is_empty() && !m.version.is_empty() && m.version == pack.version) {
+        return Some(pairs(&m));
+    }
+    read_manifest(&cache_dir().join(format!("{}.zip", pack.file_id))).ok().map(|m| pairs(&m))
+}
+
+/// Rows recorded as the player's whose project and file are exactly what
+/// the installed pack's manifest lists become the pack's again (`from_pack`).
+///
+/// A friend's group sync can take a pack mod away and put it back as a plain
+/// mod (ATM10's CC: Tweaked 1.113.1 came back as "added by you"). Then the
+/// Mods tab warned that the mod was in twice and offered to remove the copy
+/// the pack lists, and nothing ever marked it as the pack's again, since the
+/// pack's own marks exist ([`PackMods::Marked`]) and the override check runs
+/// once per pack file. This runs on every load, so it follows the rows as
+/// they change. A row on another file than the manifest's (the player
+/// updated it), one from a link, a Modrinth one or one kept "only on this
+/// PC" stays the player's. Returns whether anything changed; the caller
+/// saves.
+pub fn remark_manifest_rows(inst: &mut Instance) -> bool {
+    let candidates: Vec<usize> = inst
+        .addons
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| {
+            !a.from_pack
+                && a.project_id != 0
+                && a.file_id != 0
+                && a.source.is_none()
+                && a.mr_project.is_empty()
+                && !crate::modrinth::is_mr(a.project_id)
+                && !crate::onlyhere::is_kept(inst, a)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if candidates.is_empty() {
+        return false;
+    }
+    let Some(listed) = manifest_files(inst) else { return false };
+    let mut changed = false;
+    for i in candidates {
+        let a = &mut inst.addons[i];
+        if listed.contains(&(a.project_id, a.file_id)) {
+            a.from_pack = true;
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Puts back the jars a CurseForge pack ships in its own `overrides/mods`
 /// that are gone from the instance, from the pack's file (downloaded again
 /// when Hopper doesn't keep it), and records each as the pack's. A file
@@ -4601,6 +4667,253 @@ mod override_jar_tests {
         inst.addons[1].shown_as = 0;
         let after = crate::install::duplicates(&inst).iter().map(|d| (d.name.clone(), d.files.clone(), d.all_from_pack)).collect::<Vec<_>>();
         assert_eq!(before, after);
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+/// ATM10's and TNP's CC: Tweaked, built small: fake jars that carry only a
+/// mod id, a version and a title, and an instance around them. Shared by the
+/// pack-mark, duplicate and group-sync tests.
+#[cfg(test)]
+pub(crate) mod cc_fixture {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    pub const MANIFEST_JAR: &str = "cc-tweaked-1.21.1-forge-1.113.1.jar";
+    pub const OVERRIDE_JAR: &str = "cc-tweaked-1.21.1-forge-1.120.2.jar";
+
+    /// A jar of one mod, as a NeoForge mod file.
+    pub fn jar(path: &Path, mod_id: &str, version: &str, title: &str) {
+        let mut z = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        z.start_file::<_, ()>("META-INF/neoforge.mods.toml", Default::default()).unwrap();
+        write!(z, "[[mods]]\nmodId=\"{mod_id}\"\nversion=\"{version}\"\ndisplayName=\"{title}\"\n").unwrap();
+        z.finish().unwrap();
+    }
+
+    /// Every file under the instance's `mods` folder with its sha256: the
+    /// proof that nothing was deleted, moved or written over.
+    pub fn hashes(root: &Path) -> BTreeMap<String, String> {
+        use sha2::Digest;
+        let mut out = BTreeMap::new();
+        for e in fs::read_dir(root.join("mods")).into_iter().flatten().flatten() {
+            if e.path().is_file() {
+                let h = sha2::Sha256::digest(fs::read(e.path()).unwrap());
+                out.insert(e.file_name().to_string_lossy().into_owned(), h.iter().map(|b| format!("{b:02x}")).collect());
+            }
+        }
+        out
+    }
+
+    pub fn scratch(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("hopper-cc-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("mods")).unwrap();
+        root
+    }
+
+    fn row(file: &str, name: &str, project: u64, file_id: u64, from_pack: bool) -> Addon {
+        Addon {
+            file_name: file.into(),
+            name: name.into(),
+            project_id: project,
+            file_id,
+            enabled: true,
+            from_pack,
+            class_id: cf::CLASS_MODS,
+            ..Default::default()
+        }
+    }
+
+    fn pack_files(root: &Path, version: &str, files: &[(u64, u64)], overrides: &[&str]) {
+        let list: Vec<String> = files.iter().map(|(p, f)| format!(r#"{{"projectID":{p},"fileID":{f},"required":true}}"#)).collect();
+        fs::write(
+            root.join("manifest.json"),
+            format!(
+                r#"{{"minecraft":{{"version":"1.21.1","modLoaders":[{{"id":"neoforge-21.1.1","primary":true}}]}},"name":"P","version":"{version}","files":[{}],"overrides":"overrides"}}"#,
+                list.join(",")
+            ),
+        )
+        .unwrap();
+        let o: Vec<String> = overrides.iter().map(|f| format!("\"mods\\\\{f}\"")).collect();
+        fs::write(root.join("minecraftinstance.json"), format!(r#"{{"modpackOverrides":[{}]}}"#, o.join(","))).unwrap();
+    }
+
+    fn instance(root: &Path, pack: PackRef, addons: Vec<Addon>) -> Instance {
+        Instance {
+            root: root.to_path_buf(),
+            name: "CC test".into(),
+            loader: "neoforge-21.1.1".into(),
+            game_version: "1.21.1".into(),
+            pack: Some(pack),
+            addons,
+            // hopper.json is newer than minecraftinstance.json: loading it
+            // never re-imports the CurseForge file over it.
+            imported_from_cf: i64::MAX,
+            format: crate::instances::FORMAT,
+            ..Default::default()
+        }
+    }
+
+    /// ATM10 8.5 after a friend's sync took CC: Tweaked 1.113.1 away and put
+    /// it back as a plain mod: the manifest's row is `from_pack: false`; the
+    /// pack's override jar 1.120.2 is already claimed (no project, shown as
+    /// 282001). Jade is a pack mod, mine.jar the player's own. Saved.
+    pub fn atm10_broken(name: &str) -> (Instance, PathBuf) {
+        let root = scratch(name);
+        let mods = root.join("mods");
+        jar(&mods.join(MANIFEST_JAR), "computercraft", "1.113.1", "CC: Tweaked");
+        jar(&mods.join(OVERRIDE_JAR), "computercraft", "1.120.2", "CC: Tweaked");
+        jar(&mods.join("jade.jar"), "jade", "15.0", "Jade");
+        jar(&mods.join("mine.jar"), "mine", "1", "Mine");
+        pack_files(&root, "8.5", &[(282001, 5714512), (324717, 3247170)], &[OVERRIDE_JAR]);
+        let mut cc = row(OVERRIDE_JAR, "CC: Tweaked", 0, 0, true);
+        cc.shown_as = 282001;
+        let inst = instance(
+            &root,
+            PackRef { project_id: 925200, file_id: 6000085, name: "All the Mods 10".into(), version: "8.5".into(), ..Default::default() },
+            vec![
+                row(MANIFEST_JAR, "CC: Tweaked", 282001, 5714512, false),
+                cc,
+                row("jade.jar", "Jade", 324717, 3247170, true),
+                row("mine.jar", "Mine", 77, 770, false),
+            ],
+        );
+        inst.save().unwrap();
+        (inst, root)
+    }
+
+    /// TNP Limitless 8 1.80.0: the manifest has no CC: Tweaked; the pack ships
+    /// 1.120.2 in its overrides, and CurseForge matched that jar by
+    /// fingerprint to "CC Tweaked Compat" (a stranger's re-upload, 1676502).
+    /// Saved.
+    pub fn tnp(name: &str) -> (Instance, PathBuf) {
+        let root = scratch(name);
+        let mods = root.join("mods");
+        jar(&mods.join(OVERRIDE_JAR), "computercraft", "1.120.2", "CC: Tweaked");
+        jar(&mods.join("jade.jar"), "jade", "15.0", "Jade");
+        pack_files(&root, "1.80.0", &[(324717, 3247170)], &[OVERRIDE_JAR]);
+        let mut cc = row(OVERRIDE_JAR, "CC Tweaked Compat", 1676502, 8778582, true);
+        cc.page = "https://www.curseforge.com/minecraft/mc-mods/cc-tweaked-compat".into();
+        cc.author = "someone-else".into();
+        cc.icon = "https://example.invalid/compat.png".into();
+        let inst = instance(
+            &root,
+            PackRef { project_id: 1000001, file_id: 7000080, name: "TNP Limitless 8".into(), version: "1.80.0".into(), ..Default::default() },
+            vec![cc, row("jade.jar", "Jade", 324717, 3247170, true)],
+        );
+        inst.save().unwrap();
+        (inst, root)
+    }
+}
+
+#[cfg(test)]
+mod manifest_mark_tests {
+    use super::cc_fixture::*;
+    use super::*;
+
+    #[test]
+    fn a_manifest_row_put_back_as_the_players_is_the_packs_again() {
+        let (mut inst, root) = atm10_broken("remark");
+        let before = hashes(&root);
+        // Before: the Mods tab's false note, with a copy the player could remove.
+        let d = crate::install::duplicates(&inst);
+        assert_eq!(d.len(), 1);
+        assert!(d[0].is_shown() && !d[0].all_from_pack, "{d:?}");
+
+        assert!(remark_manifest_rows(&mut inst));
+        let m = inst.addon_by_file(MANIFEST_JAR).unwrap();
+        assert!(m.from_pack, "the manifest's own file is the pack's");
+        assert_eq!((m.project_id, m.file_id), (282001, 5714512), "its identity is kept");
+        assert!(!inst.addon_by_file("mine.jar").unwrap().from_pack, "the player's own mod stays theirs");
+        // After: both copies are the pack's, so there is no note and no button.
+        let d = crate::install::duplicates(&inst);
+        assert_eq!(d.len(), 1);
+        assert!(d[0].all_from_pack && !d[0].is_shown(), "{d:?}");
+        assert_eq!(d[0].loads, "1.120.2");
+        // Nothing to do the second time.
+        assert!(!remark_manifest_rows(&mut inst));
+        assert_eq!(hashes(&root), before, "no jar was deleted or changed");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_row_on_another_file_or_kept_only_here_stays_the_players() {
+        let (mut inst, root) = atm10_broken("remark-other");
+        let before = hashes(&root);
+        // The player updated the pack's Jade to another file, and keeps CC:
+        // Tweaked 1.113.1 only on this PC.
+        let j = inst.addons.iter().position(|a| a.file_name == "jade.jar").unwrap();
+        inst.addons[j].from_pack = false;
+        inst.addons[j].file_id = 9999999;
+        let cc = inst.addons.iter().position(|a| a.file_name == MANIFEST_JAR).unwrap();
+        let key = crate::groupkey::addon_key(&inst.addons[cc]);
+        inst.only_here.insert(key, Default::default());
+        assert!(!remark_manifest_rows(&mut inst));
+        assert!(!inst.addons[j].from_pack && !inst.addons[cc].from_pack);
+        assert_eq!(hashes(&root), before);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_manifest_of_another_version_marks_nothing() {
+        let (mut inst, root) = atm10_broken("remark-stale");
+        // manifest.json is 8.5, the instance moved to 8.6 (no cached pack file).
+        inst.pack.as_mut().unwrap().version = "8.6".into();
+        inst.pack.as_mut().unwrap().file_id = 424299;
+        assert!(manifest_files(&inst).is_none());
+        assert!(!remark_manifest_rows(&mut inst));
+        assert!(!inst.addon_by_file(MANIFEST_JAR).unwrap().from_pack);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The real path: loading the instance re-marks the row, saves it quietly
+    /// (no change of the player's for a group), and does it again each time
+    /// the rows change, not once per pack file.
+    #[test]
+    fn loading_re_marks_every_time_the_rows_change_and_shares_nothing() {
+        crate::actor::record_in_tests();
+        let (_, root) = atm10_broken("remark-load");
+        let before = hashes(&root);
+        crate::synccore::local::watch(&root);
+        let inst = crate::instances::load(&root).unwrap();
+        assert!(inst.addon_by_file(MANIFEST_JAR).unwrap().from_pack);
+        assert!(crate::instances::load(&root).unwrap().addon_by_file(MANIFEST_JAR).unwrap().from_pack, "saved");
+        // A friend's sync removes it and puts it back as a plain mod again.
+        let mut again = crate::instances::load(&root).unwrap();
+        again.addons.iter_mut().filter(|a| a.file_name == MANIFEST_JAR).for_each(|a| a.from_pack = false);
+        {
+            let _q = crate::actor::quiet(&root);
+            again.save().unwrap();
+        }
+        let inst = crate::instances::load(&root).unwrap();
+        assert!(inst.addon_by_file(MANIFEST_JAR).unwrap().from_pack, "marked again on the next load");
+        assert!(crate::synccore::local::take(&root).is_empty(), "marking the pack's rows is no change to share");
+        // The watch is live: a real change of the player's is queued.
+        let mut mine = inst.clone();
+        mine.addons.iter_mut().filter(|a| a.file_name == "mine.jar").for_each(|a| a.enabled = false);
+        mine.save().unwrap();
+        assert_eq!(crate::synccore::local::take(&root).len(), 1, "the player's own switch is a change");
+        crate::synccore::local::unwatch(&root);
+        assert_eq!(hashes(&root), before, "no jar was deleted or changed");
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod manifest_mark_sync_tests {
+    use super::cc_fixture::*;
+    use super::*;
+
+    /// A group copy that applied the row as a plain file sees no difference
+    /// once it is the pack's again: no "This PC differs", nothing to send.
+    #[test]
+    fn re_marking_makes_no_sync_drift() {
+        let (mut inst, root) = atm10_broken("remark-drift");
+        let applied = crate::synccore::local::snapshot(&inst).values;
+        assert!(remark_manifest_rows(&mut inst));
+        let after = crate::synccore::local::snapshot(&inst);
+        assert_ne!(after.values, applied, "the row is now a pack state");
+        assert!(crate::synccore::local::drift(&applied, &after).is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 }
