@@ -74,6 +74,11 @@ pub const TITLE_MIN: f32 = 12.;
 /// the room more than the name does; the name ends in "…".
 pub const TITLE_FLOOR: f32 = 6.;
 
+/// The room in rem the actions' last level (Play as its icon alone, with
+/// its gap) needs: with less left after the art and the name column, the
+/// hero drops the art (see `render`) rather than cut Play off.
+pub const ACTIONS_LAST_MIN: f32 = 3.;
+
 /// Page room in rem under which the hero drops its art (see `render`).
 pub const NO_ART_ROOM: f32 = 20.;
 
@@ -150,8 +155,14 @@ pub fn render(h: Hero, cx: &App) -> AnyElement {
     // would flip the art on and off every frame.
     let rem: f32 = cx.theme().font_size.into();
     let tight = widgets::page_room_px().is_some_and(|room| room < NO_ART_ROOM * rem);
+    // At the actions' last level nothing is measured (they take what they
+    // are given), so `short_by` reads 0 even when the name column kept all
+    // the room and the actions, Play included, are squeezed to nothing: the
+    // probe's room before its floor says it. The probe's own room doesn't
+    // move with the art, so this doesn't flip the art on and off.
+    let starved = fit.as_ref().and_then(|f| f.actions.probe_rem()).is_some_and(|r| r < ACTIONS_LAST_MIN);
     let no_art = squeezed
-        && (tight || fit.as_ref().is_some_and(|f| f.actions.short_by() > keep - TITLE_MIN));
+        && (tight || starved || fit.as_ref().is_some_and(|f| f.actions.short_by() > keep - TITLE_MIN));
     let title_min = if no_art { TITLE_FLOOR } else { title_min };
     // Pills that don't fit fold into "+N", which names them on hover. The
     // sync chips come last and go first: their words shorten, they become
