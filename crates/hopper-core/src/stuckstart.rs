@@ -84,8 +84,48 @@ pub struct Progress {
     recent_set: HashSet<u64>,
     phase: Phase,
     partial: String,
+    /// The game's start (unix seconds) while the log's first line is still
+    /// to come and has to show it's this launch's ([`Progress::launch_log`]).
+    first_of: Option<i64>,
     /// The last line that counted as progress (message only).
     pub last_line: String,
+}
+
+/// How far after the game's process started its log's first line may be
+/// and still be the launch's own (the JVM writes it within seconds).
+const FIRST_LINE_SECS: std::ops::RangeInclusive<i64> = -120..=600;
+
+/// "00:02:37" from a log line's time, `[03Dec2026 00:02:37.150]` (NeoForge,
+/// Forge) or `[00:02:37]` (vanilla, Fabric): seconds into the day.
+fn time_of_day(line: &str) -> Option<i64> {
+    let stamp = line.strip_prefix('[')?.split(']').next()?;
+    let mut p = stamp.rsplit(' ').next()?.split(':');
+    let mut n = || -> Option<i64> { p.next()?.get(..2)?.parse().ok() };
+    let (h, m, s) = (n()?, n()?, n()?);
+    Some(h * 3600 + m * 60 + s)
+}
+
+/// Whether `first`, the first line of a log, was written by the launch
+/// that started at `started`: its time is just after the start. A log the
+/// game rolled over mid-run (at midnight, or by size) starts with whatever
+/// it was doing then, hours later.
+fn starts_launch(first: &str, started: i64) -> bool {
+    let Some(t) = time_of_day(first) else {
+        // No time to go by: every loader's first line comes from `main`.
+        return first.contains("[main/");
+    };
+    let start = (started + crate::hosting::schedule::utc_offset_secs()).rem_euclid(86_400);
+    // Across midnight: the smallest difference either way round.
+    let d = (t - start).rem_euclid(86_400);
+    let d = if d > 43_200 { d - 86_400 } else { d };
+    FIRST_LINE_SECS.contains(&d)
+}
+
+/// Lines a game writes only once it's loaded: joining a server or a world.
+fn past_loading(line: &str) -> bool {
+    line.contains("Connecting to ") && line.contains("ConnectScreen")
+        || line.contains("Starting integrated minecraft server")
+        || line.contains("[CHAT] ")
 }
 
 /// The message part of a log line: after the `[time] [thread/LEVEL] [logger]: `
@@ -114,8 +154,19 @@ impl Progress {
             recent_set: HashSet::new(),
             phase: Phase::Starting,
             partial: String::new(),
+            first_of: None,
             last_line: String::new(),
         }
+    }
+
+    /// The log is read from its first line for a game that started at
+    /// `started` (unix seconds). When Hopper only begins watching a game
+    /// that's been running a while (Hopper started or updated after it),
+    /// the log may have rolled over since and no longer hold the title
+    /// screen; a first line that isn't the launch's means the game got
+    /// past loading long ago, so it's never taken for a stuck start.
+    pub fn launch_log(&mut self, started: i64) {
+        self.first_of = Some(started);
     }
 
     /// Whether the start finished (the title screen, or the server's
@@ -147,11 +198,16 @@ impl Progress {
         if line.is_empty() {
             return;
         }
+        if let Some(started) = self.first_of.take()
+            && !starts_launch(line, started)
+        {
+            self.loaded = true;
+        }
         if self.server {
             if line.contains("]: Done (") || line.starts_with("Done (") {
                 self.loaded = true;
             }
-        } else if line.contains("Sound engine started") {
+        } else if line.contains("Sound engine started") || past_loading(line) {
             self.loaded = true;
         }
         let msg = message(line);
@@ -878,7 +934,13 @@ impl Games {
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .is_some_and(|t| t.as_secs() + 2 < started);
-            (started, Watch::new(&log, false, now, old))
+            let mut w = Watch::new(&log, false, now, old);
+            if !old {
+                // This run's log, read from its top: it must begin with
+                // the launch, else it rolled over after loading.
+                w.progress.launch_log(started as i64);
+            }
+            (started, w)
         });
         if *s != started {
             *s = started;
@@ -1089,6 +1151,87 @@ mod tests {
     fn client_title_screen_ends_the_watch() {
         let mut p = Progress::new(false, 0);
         feed_log(&mut p, &["[15:19:19] [Render thread/INFO] [mojang/SoundEngine]: Sound engine started"], 5);
+        assert!(p.loaded());
+    }
+
+    /// The local unix time of `h:m:s` today, as a game log on this PC writes it.
+    fn local(h: i64, m: i64, s: i64) -> i64 {
+        crate::time::local_secs(2026, 12, 2, h, m, s)
+    }
+
+    #[test]
+    fn rolled_over_log_is_past_loading() {
+        // ATM10, 2026-12-03: the game started 23:39:02 and reached the
+        // title screen at 23:41; its log rolled over at midnight, and
+        // Hopper (updated at 01:19) began watching it then. The new log
+        // has no title screen, and sitting in the server list read as a
+        // stuck start three times. Its real first lines:
+        let mut p = Progress::new(false, 0);
+        p.launch_log(local(23, 39, 2));
+        feed_log(
+            &mut p,
+            &[
+                "[03Dec2026 00:02:37.150] [Render thread/INFO] [AllTheLeaks/]: Listing events...",
+                "[03Dec2026 00:02:37.154] [Render thread/INFO] [AllTheLeaks/]: World join: 1",
+                "[03Dec2026 01:26:42.299] [Structurize IO Worker #0/WARN] [structurize/]: Finished discovering Client Structure packs",
+            ],
+            10,
+        );
+        assert!(p.loaded());
+        let mut w = Watch { progress: p, ..Watch::new(Path::new("nope.log"), false, 0, false) };
+        for t in (10..=600).step_by(5) {
+            assert!(w.check(t, Some(t as u64 * 190), StallSettings::default()).is_none(), "fired at {t}");
+        }
+    }
+
+    #[test]
+    fn launch_log_read_late_still_watches() {
+        // The same game's log read from the top before it rolled over: it
+        // begins with the launch, so a start that hangs is still seen.
+        let mut p = Progress::new(false, 0);
+        p.launch_log(local(23, 39, 2));
+        feed_log(
+            &mut p,
+            &[
+                "[02Dec2026 23:39:02.617] [main/INFO] [cpw.mods.modlauncher.Launcher/MODLAUNCHER]: ModLauncher running: args [--version, neoforge-21.1.265]",
+                "[02Dec2026 23:39:30.000] [modloading-worker-0/INFO] [x/]: constructing a",
+            ],
+            10,
+        );
+        assert!(!p.loaded());
+        assert_eq!(p.phase(), Phase::LoadingMods);
+        feed_log(&mut p, &["[02Dec2026 23:41:04.281] [Render thread/INFO] [net.minecraft.client.sounds.SoundEngine/SOUNDS]: Sound engine started"], 20);
+        assert!(p.loaded());
+    }
+
+    #[test]
+    fn launch_first_line_across_midnight_and_vanilla() {
+        // Started 23:59:58, first line at 00:00:01 (vanilla's short stamp).
+        assert!(starts_launch("[00:00:01] [Render thread/INFO]: Setting user: x", local(23, 59, 58)));
+        // Fabric's first line, a few seconds in.
+        assert!(starts_launch("[14:02:05] [main/INFO]: Loading Minecraft 1.21.1 with Fabric Loader 0.16.9", local(14, 2, 1)));
+        // An hour later: rolled over.
+        assert!(!starts_launch("[15:02:05] [Render thread/INFO]: x", local(14, 2, 1)));
+        // No time at all: only a `main` line counts as the launch's.
+        assert!(starts_launch("[main/INFO]: x", 0));
+        assert!(!starts_launch("[Render thread/INFO]: x", 0));
+    }
+
+    #[test]
+    fn joining_a_server_or_world_is_past_loading() {
+        for line in [
+            "[02Dec2026 23:43:53.349] [Render thread/INFO] [net.minecraft.client.gui.screens.ConnectScreen/]: Connecting to 192.168.50.3, 25570",
+            "[10:00:00] [Server thread/INFO]: Starting integrated minecraft server version 1.21.1",
+            "[10:00:00] [Render thread/INFO]: [System] [CHAT] Hello",
+        ] {
+            let mut p = Progress::new(false, 0);
+            feed_log(&mut p, &[line], 1);
+            assert!(p.loaded(), "{line}");
+        }
+        // A resource reload in game (F3+T) changes nothing once loaded.
+        let mut p = Progress::new(false, 0);
+        feed_log(&mut p, &["[15:19:19] [Render thread/INFO] [mojang/SoundEngine]: Sound engine started"], 5);
+        feed_log(&mut p, &["[16:00:00] [Render thread/INFO] [minecraft/ReloadableResourceManager]: Reloading ResourceManager: vanilla"], 6);
         assert!(p.loaded());
     }
 
