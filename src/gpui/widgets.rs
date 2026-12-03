@@ -4401,6 +4401,21 @@ impl Fit {
         short
     }
 
+    /// The room `room_probe` found, in rem, before it is floored at 0 (so
+    /// negative when what the region must keep leaves the row less than
+    /// nothing), against this frame's page room like [`Fit::short_by`].
+    /// At the row's last level nothing is measured any more (it takes what
+    /// it is given), so this is the only way to see it has no room left.
+    pub fn probe_rem(&self) -> Option<f32> {
+        let st = self.0.borrow();
+        let (raw, rem) = st.probe_raw?;
+        let raw = match (page_room(), st.offset_now()) {
+            (Some(page), Some(off)) => page - off,
+            _ => raw,
+        };
+        (rem > 0.).then(|| raw / rem)
+    }
+
     /// Wraps `row` (laid out at its natural width, never squeezed) in a box
     /// that takes whatever room its parent gives, clipped. `max` is the
     /// highest level the caller has; `key` changes when the row's content
@@ -4689,6 +4704,25 @@ mod fit_tests {
         // A jump of several levels at once too.
         assert_eq!(frame(&fit, 150.), (3, false));
         assert_eq!(frame(&fit, 900.), (0, false));
+    }
+
+    /// At its last level a row takes what it is given, so `short_by` can't
+    /// tell it has none left; `probe_rem` does, even below zero (the hero
+    /// drops its art on it, else Play is cut off).
+    #[test]
+    fn the_probes_room_before_its_floor_shows_a_row_with_none_left() {
+        let fit = Fit::default();
+        // A probe 16 rem wide at 16 px per rem that must leave 24 rem.
+        fit.0.borrow_mut().probe_raw = Some((16. * 16. - 24. * 16., 16.));
+        assert_eq!(fit.probe_rem(), Some(-8.));
+        assert_eq!(fit.short_by(), 0.);
+        // The page narrower by 2 rem than when the probe learned its offset.
+        set_page_room(500.);
+        fit.0.borrow_mut().offset = Some(500. - (16. * 16. - 24. * 16.));
+        set_page_room(500. - 32.);
+        assert_eq!(fit.probe_rem(), Some(-10.));
+        // Nothing measured yet: no opinion.
+        assert_eq!(Fit::default().probe_rem(), None);
     }
 
     #[test]

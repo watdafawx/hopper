@@ -3224,32 +3224,42 @@ impl LibraryView {
         // The page scrolls when the header, tabs and notices leave the tab
         // less than DETAIL_CONTENT_MIN (zoom 200 in a small window): a flex
         // child with min_h_0 would otherwise get 0 px and the list vanish.
-        div()
-            .id("detail-scroll")
+        // The notices sit under that scroll area, not in it: in a short
+        // window (zoom 150 at 700 px) they would be pushed below the fold
+        // and never seen unless the player scrolled for them.
+        v_flex()
             .size_full()
-            .child(v_flex()
-            .w_full()
-            .min_h_full()
-            .child(widgets::enter(
-                id("detail", &inst.root),
-                div().flex_none().child(header),
-            ))
-            .child(tabs)
-            .children(pack_tabs)
             .child(
-                h_flex()
+                div()
+                    .id("detail-scroll")
                     .flex_1()
-                    .min_h(rems(DETAIL_CONTENT_MIN))
-                    .pt_3()
-                    .child(widgets::enter(
-                        ElementId::Name(anim.into()),
-                        div().flex_1().min_w_0().size_full().child(body),
-                    )),
+                    .min_h_0()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_h_full()
+                            .child(widgets::enter(
+                                id("detail", &inst.root),
+                                div().flex_none().child(header),
+                            ))
+                            .child(tabs)
+                            .children(pack_tabs)
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_h(rems(DETAIL_CONTENT_MIN))
+                                    .pt_3()
+                                    .child(widgets::enter(
+                                        ElementId::Name(anim.into()),
+                                        div().flex_1().min_w_0().size_full().child(body),
+                                    )),
+                            ),
+                    )
+                    .overflow_y_scrollbar(),
             )
             // Under the content, never over it: the list above only gets
             // shorter while a notice is up.
-            .children(dock))
-            .overflow_y_scrollbar()
+            .children(dock)
             .into_any_element()
     }
 }
