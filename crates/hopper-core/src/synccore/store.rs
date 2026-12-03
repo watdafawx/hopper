@@ -43,6 +43,13 @@ struct Saved {
     /// from before this field has none).
     #[serde(default)]
     states: Vec<(MemberId, String, Vec<StateEntry>)>,
+    /// Copies the pack ships twice, and the pack version they were seen
+    /// under (`Engine::pack_keeps`). Saved so a restart never forgets one
+    /// whose twin was deleted by hand.
+    #[serde(default)]
+    pack_keeps: Vec<Key>,
+    #[serde(default)]
+    pack_keeps_at: Option<Value>,
 }
 
 /// The engine as bytes.
@@ -63,6 +70,8 @@ pub fn encode(e: &Engine) -> Vec<u8> {
         contact: e.contact,
         outdated: e.outdated.iter().cloned().collect(),
         states: e.states.iter().map(|(m, (h, l))| (m.clone(), h.clone(), l.clone())).collect(),
+        pack_keeps: e.pack_keeps.iter().cloned().collect(),
+        pack_keeps_at: e.pack_keeps_at.clone(),
     };
     serde_json::to_vec(&saved).expect("saved state is plain data")
 }
@@ -89,9 +98,10 @@ pub fn decode(bytes: &[u8], copy: &str) -> Option<Engine> {
         contact: s.contact,
         outdated: s.outdated.into_iter().collect(),
         states: s.states.into_iter().map(|(m, h, l)| (m, (h, l))).collect(),
+        pack_keeps: s.pack_keeps.into_iter().collect(),
+        pack_keeps_at: s.pack_keeps_at,
         // Set by the app on each start, so not saved.
         kept_here: BTreeSet::new(),
-        pack_keeps: BTreeSet::new(),
         game_running: false,
         edited_configs: Vec::new(),
         retry: BTreeMap::new(),

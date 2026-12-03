@@ -117,8 +117,13 @@ pub struct Engine {
     pub kept_here: BTreeSet<Key>,
     /// Pack mods the pack ships twice here, one copy in its own files
     /// ([`local::pack_twins`]): sync may turn them on or off, never remove
-    /// or swap them. Set by the app on each tick, so not saved.
+    /// or swap them. The app adds to it each tick and it is saved: a copy
+    /// deleted by hand, before or after a restart, keeps the other copy safe
+    /// from a friend's removal this PC already ignored once.
     pub pack_keeps: BTreeSet<Key>,
+    /// The pack version `pack_keeps` was gathered under: a pack update
+    /// starts the list again from what the new version ships.
+    pub pack_keeps_at: Option<Value>,
     /// Each friend's list of mods, with the state hash it was sent for. Kept
     /// apart from `members` so a status without the list doesn't drop it.
     pub states: BTreeMap<MemberId, (String, Vec<StateEntry>)>,
@@ -242,18 +247,29 @@ impl Engine {
     /// Sets the pack mods the pack ships twice here (`keys`, from
     /// [`local::pack_twins`]) and takes their state on disk as applied: sync
     /// never changes them but on or off, so the disk is what this PC has, and
-    /// a friend's old removal never reads as "This PC differs". Returns
-    /// whether `applied` moved (the caller saves).
+    /// a friend's old removal never reads as "This PC differs". The list
+    /// only grows while the pack version stays: with one copy deleted by
+    /// hand the pair isn't on disk any more, and the copy left must not be
+    /// removed by a friend's removal that waited (seen across a restart).
+    /// Returns whether anything to save moved (the caller saves).
     pub fn keep_pack_jars(&mut self, keys: BTreeSet<Key>, disk: &Snapshot) -> bool {
         let mut moved = false;
-        for key in &keys {
+        let pack = disk.values.get(&Key::Pack).cloned();
+        if self.pack_keeps_at != pack {
+            moved |= !self.pack_keeps.is_empty() || pack.is_some();
+            self.pack_keeps.clear();
+            self.pack_keeps_at = pack;
+        }
+        for key in keys {
+            moved |= self.pack_keeps.insert(key);
+        }
+        for key in &self.pack_keeps {
             let Some(v) = disk.values.get(key).filter(|v| matches!(v, Value::PackDefault | Value::PackOff)) else { continue };
             if self.applied.get(key) != Some(v) {
                 self.applied.insert(key.clone(), v.clone());
                 moved = true;
             }
         }
-        self.pack_keeps = keys;
         moved
     }
 
