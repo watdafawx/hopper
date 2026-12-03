@@ -46,9 +46,12 @@ impl Matcher {
     }
 
     pub fn has(&self, file_name: &str, project_id: u64) -> bool {
-        if !self.set.project_ids.is_empty() {
-            return project_id != 0 && self.set.project_ids.contains(&project_id);
+        if !self.set.project_ids.is_empty() && project_id != 0 {
+            return self.set.project_ids.contains(&project_id);
         }
+        // No project id: a jar the pack ships in its overrides (ATM10's
+        // cc-tweaked 1.120.2 beside the manifest's 1.113.1). Without a
+        // project to match, the server pack's jar names are all there is.
         let f = file_name.to_lowercase();
         self.set.jars.contains(&f) || self.stems.contains(&jar_stem(&f))
     }
@@ -625,6 +628,72 @@ fn parse_entries(cd: &[u8]) -> anyhow::Result<Vec<ZipEntry>> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// ATM10: the server pack carries a manifest (project ids) and its own
+    /// jar list; an override jar with no project id of its own (a newer
+    /// cc-tweaked than the manifest's) used to be called "left out".
+    #[test]
+    fn override_jar_without_a_project_matches_by_jar_name() {
+        let set = ServerPackSet {
+            jars: ["cc-tweaked-1.21.1-forge-1.113.1.jar".to_string(), "jei-1.21.1-neoforge-19.jar".to_string()].into(),
+            project_ids: HashSet::from([282001, 238222]),
+        };
+        let m = Matcher::new(set);
+        // Rows with a project keep going by project id alone.
+        assert!(m.has("cc-tweaked-1.21.1-forge-1.113.1.jar", 282001));
+        assert!(!m.has("cc-tweaked-1.21.1-forge-1.113.1.jar", 999));
+        // The override jar: no project, same mod, other version.
+        assert!(m.has("cc-tweaked-1.21.1-forge-1.120.2.jar", 0));
+        assert!(m.has("CC-Tweaked-1.21.1-forge-1.120.2.JAR", 0));
+        // A client jar nobody ships still counts as left out.
+        assert!(!m.has("some-client-mod-1.0.jar", 0));
+        // Project ids only, no jar names: nothing to compare, as before.
+        let ids_only = Matcher::new(ServerPackSet { project_ids: HashSet::from([282001]), ..Default::default() });
+        assert!(!ids_only.has("cc-tweaked-1.21.1-forge-1.120.2.jar", 0));
+        // Jar names only: unchanged.
+        let jars_only = Matcher::new(ServerPackSet { jars: ["a-1.0.jar".to_string()].into(), ..Default::default() });
+        assert!(jars_only.has("a-2.0.jar", 0) && jars_only.has("a-2.0.jar", 5) && !jars_only.has("b-1.jar", 0));
+    }
+
+    /// The same through [`annotate_with`]: the override jar stays on the
+    /// server list, a pack mod the author left out is still flagged.
+    #[test]
+    fn override_jar_is_not_flagged_as_left_out() {
+        use crate::instances::{Addon, Instance, PackRef};
+        let mut inst = Instance::default();
+        inst.pack = Some(PackRef { project_id: 1, file_id: 2, server_pack_file_id: 3, ..Default::default() });
+        let addon = |id: u64, file: &str| Addon {
+            project_id: id,
+            file_name: file.into(),
+            from_pack: true,
+            enabled: true,
+            class_id: cf::CLASS_MODS,
+            ..Default::default()
+        };
+        inst.addons = vec![
+            addon(282001, "cc-tweaked-1.21.1-forge-1.113.1.jar"),
+            addon(0, "cc-tweaked-1.21.1-forge-1.120.2.jar"),
+            addon(77, "client-thing-1.0.jar"),
+        ];
+        let mut mods: Vec<crate::model::ModInfo> = inst
+            .addons
+            .iter()
+            .map(|a| crate::model::ModInfo { file_name: a.file_name.clone(), ..Default::default() })
+            .collect();
+        let pack = |_: &PackRef| -> anyhow::Result<ServerPackSet> {
+            Ok(ServerPackSet {
+                jars: ["cc-tweaked-1.21.1-forge-1.113.1.jar".to_string()].into(),
+                project_ids: HashSet::from([282001]),
+            })
+        };
+        let none = |_: &[PathBuf]| HashMap::new();
+        let no_slugs = |_: &[(String, String)]| HashMap::new();
+        let no_jar = |_: &std::path::Path| -> Option<String> { None };
+        annotate_with(&mut mods, &inst, &HashSet::new(), &pack, &none, &no_slugs, &no_jar);
+        assert_eq!(mods[0].wont_sync, None);
+        assert_eq!(mods[1].wont_sync, None, "override jar sits beside the manifest copy");
+        assert!(mods[2].wont_sync.is_some());
+    }
 
     #[test]
     fn slug_from_page() {

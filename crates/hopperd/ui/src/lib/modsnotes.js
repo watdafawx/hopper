@@ -2,19 +2,32 @@
 // (addons_extra.rs): the same mod in twice and client-only mods turned on.
 // Pure, so the Mods tab and the page's notices on other tabs agree.
 
-/** Groups of copies of one mod (an old jar left beside the new one). */
-export function twiceOf(mods) {
-  const g = new Map();
-  for (const m of mods) if (m.source && m.project_id !== '0') g.set(m.project_id, [...(g.get(m.project_id) || []), m]);
-  return [...g.values()].filter((l) => l.length > 1);
+/**
+ * The mods in twice worth saying, as the server worked them out with the
+ * desktop's code (install::duplicates): which copy loads, and nothing at all
+ * for a mod the pack ships twice on purpose. Each is { name, note, files,
+ * loads, problem, removable }.
+ */
+export const twiceOf = (data) => (Array.isArray(data?.duplicates) ? data.duplicates : []);
+
+/** The copies the notice may offer to remove: never one the pack lists, never the one that loads. */
+export function olderOf(twice) {
+  const seen = new Set();
+  return twice
+    .flatMap((d) => (d.removable || []).map((file) => ({ file, name: `${d.name} (extra copy)` })))
+    .filter((m) => !seen.has(m.file) && seen.add(m.file));
 }
 
-/** Every copy but the newest (a turned-on one first), as desktop's "Keep newest". */
-export function olderOf(twice) {
-  return twice.flatMap((l) => {
-    const keep = [...l].sort((a, b) => Number(b.enabled) - Number(a.enabled) || (b.file_date || '').localeCompare(a.file_date || ''))[0];
-    return l.filter((m) => m !== keep);
-  });
+/** Fabric and Quilt: "N mods are in twice: the game won't start with both" (desktop's title). */
+export const stopTitle = (n) => `${n} mod${n === 1 ? ' is' : 's are'} in twice: the game won't start with both`;
+
+/** The quiet note, as desktop's: one mod gets its name and the version that loads, several get a count. */
+export function noteText(list) {
+  if (list.length === 1) {
+    const n = list[0].note || '';
+    return { title: `${list[0].name} is in twice`, subject: n.includes('. ') ? n.slice(n.indexOf('. ') + 2) : n };
+  }
+  return { title: `${list.length} mods are in twice`, subject: 'Only the highest version of each loads; the other copies do nothing.' };
 }
 
 /** Client-only mods that are turned on. */
