@@ -1256,7 +1256,7 @@ version=\"{version}\"
         inst.addons[1] = add("cc-tweaked-1.120.2.jar", 1676502, false);
         let rows = super::duplicate_rows(&inst, &None, false);
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["note"], "CC: Tweaked is in twice. Only 1.120.2 loads; the other copy does nothing.");
+        assert_eq!(rows[0]["note"], "CC: Tweaked is in twice. Only 1.120.2 loads; the modpack's own copy stays and does nothing.");
         assert_eq!(rows[0]["problem"], false);
         assert_eq!(rows[0]["removable"], serde_json::json!([]), "the other copy is the pack's");
         // The pack's copy loads and the player's is the dead one: it may go.
