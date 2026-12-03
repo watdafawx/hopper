@@ -18,6 +18,7 @@
 //! Nothing in here runs a jar. Only [`http_host::HttpHost`] talks to the
 //! sync service (phase 2); everything else works against the trait.
 
+pub mod announce;
 pub mod host;
 pub mod http_host;
 pub mod inbox;

@@ -514,6 +514,12 @@ impl Store {
     /// An event of the feed: a part of a friend's packet for one of the
     /// copies here. Taken in at once; what it changes lands on the next tick.
     pub(super) fn sync_receive(&mut self, e: Event, cx: &mut Context<Self>) {
+        // A group member's list of shared jars rides the same channel; it is
+        // not a sync packet (design/local-jar-sharing.md).
+        if hopper::jarshare::announce::is_list(&e.inst) {
+            self.jar_got_list(&e, cx);
+            return;
+        }
         let Some(copy) = parse_inst(&e.inst).map(str::to_string) else { return };
         if e.from == self.mailbox_id() {
             return;
@@ -1330,5 +1336,15 @@ mod tests {
         // The parts of one event belong to the same copy.
         assert_eq!(parse_inst(&format!("{a}#part-2")), parse_inst(&a));
         assert_eq!(parse_inst("not-a-sync-event"), None);
+    }
+
+    #[test]
+    fn a_jar_list_is_never_a_copy_of_ours() {
+        let inst = hopper::jarshare::announce::inst_for("g1");
+        assert!(hopper::jarshare::announce::is_list(&inst));
+        // No real copy id looks like it.
+        let copy = parse_inst(&inst).unwrap();
+        assert_ne!(copy, synccore::copy_id("g1", "inst"));
+        assert!(copy.starts_with('~'));
     }
 }

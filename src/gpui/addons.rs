@@ -4295,10 +4295,38 @@ impl AddonsView {
             .global_dir()
             .or_else(|| self.own_dir())
             .or_else(|| self.root.as_ref().map(|r| r.join(hopper::instances::folder_for_class(self.class))));
-        Rc::new(move |menu, _, _| {
+        // A loose jar is the usual jar on no mod site: it can be sent to a
+        // group like a tracked one (design/local-jar-sharing.md).
+        let jar_ctx = (mods && !self.remote && file.to_ascii_lowercase().ends_with(".jar")).then(|| self.root.clone().map(|r| (self.store.clone(), r))).flatten();
+        Rc::new(move |menu, _, cx| {
             let (v1, v2, f1, f2) = (view.clone(), view.clone(), file.clone(), file.clone());
             let dir = dir.clone();
-            menu.when(mods, |m| {
+            let (jar_item, jar_off) = match &jar_ctx {
+                Some((store, root)) => {
+                    let s = store.read(cx);
+                    let a = hopper::instances::Addon { file_name: file.clone(), enabled: true, ..Default::default() };
+                    let off = s.jar_unavailable(&a);
+                    let item = s.jar_can_share(&a).then(|| {
+                        let label = match (s.jar_shared_with(&a).is_empty(), s.jar_groups().as_slice()) {
+                            (false, _) => "Sharing with friends…".to_string(),
+                            (true, [g]) => format!("Share with {}", g.name),
+                            (true, _) => "Share with friends…".to_string(),
+                        };
+                        (store.clone(), root.clone(), label)
+                    });
+                    (item, off)
+                }
+                None => (None, None),
+            };
+            let f_share = file.clone();
+            menu.when_some(jar_item, |m, (store, root, label)| {
+                m.item(PopupMenuItem::new(label).icon(IconName::Share2).on_click(move |_, window, cx| {
+                    crate::jar_share_ui::open_share(store.clone(), root.clone(), f_share.clone(), window, cx)
+                }))
+                .separator()
+            })
+            .when_some(jar_off, |m, why| m.item(PopupMenuItem::new(why).icon(IconName::Share2).disabled(true)).separator())
+            .when(mods, |m| {
                 m.item(PopupMenuItem::new("Follow a source…").icon(IconName::Link).on_click(move |_, window, cx| {
                     let (store, root) = {
                         let this = v1.read(cx);
@@ -5997,6 +6025,13 @@ Change version", a.file_name).into()
                     };
                     Some((store.clone(), root.clone(), file.clone(), label))
                 });
+                // The sync service can't take files: say so instead of
+                // leaving the entry out (the friends' service may be older).
+                let jar_off = reset_cfg.as_ref().and_then(|(store, root, _, file, _)| {
+                    let s = store.read(cx);
+                    let a = s.instance(root)?.addon_by_file(file)?;
+                    s.jar_unavailable(a)
+                });
                 let menu = menu.when_some(update_now.clone(), |m, u| {
                     let v = view.clone();
                     m.item(
@@ -6061,6 +6096,7 @@ Change version", a.file_name).into()
                         crate::jar_share_ui::open_share(store.clone(), root.clone(), file.clone(), window, cx)
                     }))
                 })
+                .when_some(jar_off, |m, why| m.item(PopupMenuItem::new(why).icon(IconName::Share2).disabled(true)))
                 .when_some(reset_cfg.clone().and_then(|(s, r, _, f, share)| share.map(|sh| (s, r, f, sh))), |m, (store, root, file, (shared, group))| {
                     let v = view.clone();
                     m.item(

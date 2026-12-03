@@ -538,6 +538,12 @@ impl Mailbox {
         &self.account
     }
 
+    /// The service's address (no trailing slash), for the file routes that
+    /// share this account's token (`jarshare::http_host`).
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
     /// Whether the mailbox knows groups and taking shares back. Asked once.
     pub fn has_groups(&self) -> anyhow::Result<bool> {
         Ok(self.proto()? >= 2)

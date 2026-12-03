@@ -14,18 +14,21 @@ use gpui_kit::*;
 use hopper::instances::Addon;
 use hopper::jarshare::host::{BlobHost, Done, HostError, PutReq};
 use hopper::jarshare::inbox::{Consent, Inbox, Received};
+use hopper::jarshare::announce;
 use hopper::jarshare::install::{self, Got};
 use hopper::jarshare::offer::{self, Offer, Outbox, Sender, ShareError, SiteLookup};
 use hopper::jarshare::shape::LicenseKind;
 use hopper::jarshare::Caps;
+use hopper::mailbox::Event;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub mod fake;
+pub mod real;
 
 /// How often an offer that came by the service is looked for.
 const POLL_EVERY: Duration = Duration::from_secs(3);
@@ -58,6 +61,14 @@ pub trait JarService: Send + Sync {
     fn send(&self, offers: &[Offer]) -> Result<(), String>;
     /// Tells the groups these offers are taken back.
     fn withdraw(&self, offers: &[Offer]) -> Result<(), String>;
+    /// This PC's live offers as saved, handed over when the service is made
+    /// (the real service publishes the whole list each time).
+    fn adopt(&self, _live: &[Offer]) {}
+    /// Tells these groups again what this PC offers (a send or a withdraw
+    /// that didn't get through).
+    fn announce(&self, _groups: &[String]) -> Result<(), String> {
+        Ok(())
+    }
     /// "Ask Mia": a nudge she sees as a card. `false`: the service can't.
     fn can_ask(&self) -> bool {
         false
@@ -94,6 +105,47 @@ struct Saved {
     dismissed: BTreeSet<String>,
     /// "Ask Mia" sent, by `group/from/name`.
     asked: BTreeSet<String>,
+    /// Answers ("got it", "not now") the service hasn't heard yet.
+    owed: Vec<Owed>,
+    /// Groups whose list of offers didn't get through; sent again.
+    announce_due: BTreeSet<String>,
+}
+
+/// An answer to tell the service, kept until it has been told.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Owed {
+    group: String,
+    sha: String,
+    declined: bool,
+    at: u64,
+}
+
+/// Longest an answer is kept: the service forgets a jar after a week.
+const OWED_KEEP_SECS: u64 = 8 * 24 * 3600;
+
+impl Owed {
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({ "group": self.group, "sha": self.sha, "declined": self.declined, "at": self.at })
+    }
+
+    fn from_json(v: &serde_json::Value) -> Option<Owed> {
+        Some(Owed { group: v["group"].as_str()?.to_string(), sha: v["sha"].as_str()?.to_string(), declined: v["declined"].as_bool().unwrap_or(false), at: v["at"].as_u64().unwrap_or(0) })
+    }
+}
+
+/// What the service said about files, as the screens need it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Avail {
+    /// Not asked yet (or asking again after the account changed).
+    #[default]
+    Checking,
+    /// The service takes files.
+    Yes,
+    /// The service answered and doesn't have the file routes (an older
+    /// one, or the maintainer switched them off).
+    NeedsUpdate,
+    /// Couldn't ask.
+    Offline(String),
 }
 
 impl Saved {
@@ -103,6 +155,8 @@ impl Saved {
             "outbox": self.outbox,
             "dismissed": self.dismissed,
             "asked": self.asked,
+            "owed": self.owed.iter().map(Owed::to_json).collect::<Vec<_>>(),
+            "announce_due": self.announce_due,
         }))
     }
 
@@ -115,10 +169,11 @@ impl Saved {
             outbox: serde_json::from_value(part("outbox")).unwrap_or_default(),
             dismissed: serde_json::from_value(part("dismissed")).unwrap_or_default(),
             asked: serde_json::from_value(part("asked")).unwrap_or_default(),
+            owed: part("owed").as_array().map(|a| a.iter().filter_map(Owed::from_json).collect()).unwrap_or_default(),
+            announce_due: serde_json::from_value(part("announce_due")).unwrap_or_default(),
         }
     }
 }
-
 
 /// The state kept in the store.
 #[derive(Default)]
@@ -130,6 +185,22 @@ pub struct JarShare {
     getting: HashMap<String, Arc<AtomicU64>>,
     /// Sends running, by `root|file`.
     sharing: HashSet<String>,
+    /// `HOPPER_JARSHARE_FAKE` made the service; the real one isn't built.
+    fake: bool,
+    /// The mailbox account the real service is for.
+    real_for: Option<(String, String)>,
+    /// Counts services made, so a late answer for an old one is ignored.
+    generation: u64,
+    avail: Avail,
+    health_at: Option<Instant>,
+    health_busy: bool,
+    owed_at: Option<Instant>,
+    owed_busy: bool,
+    announce_at: Option<Instant>,
+    announce_busy: bool,
+    /// The newest event number read per (group, sender), so an older list
+    /// that comes late doesn't take a newer one back.
+    list_seq: HashMap<(String, String), u64>,
 }
 
 /// What the share dialog shows about one jar.
@@ -190,8 +261,15 @@ pub struct JarNotNow {
 /// Messages back from the threads.
 pub enum JarMsg {
     Polled(Vec<Incoming>),
-    Shared { slot: String, title: String, groups: Vec<String>, result: Result<Vec<Offer>, ShareFail> },
-    Stopped { title: String, sha: String, result: Result<(), String> },
+    /// Offers made, and the words for why the group wasn't told yet (the
+    /// file is on the service either way).
+    Shared { slot: String, title: String, groups: Vec<String>, result: Result<(Vec<Offer>, Option<String>), ShareFail> },
+    Stopped { title: String, sha: String, result: Result<(Vec<Offer>, Option<String>), String> },
+    /// The service's answer about files (`generation` of the service asked).
+    Health { generation: u64, result: Result<bool, String> },
+    /// Answers the service has now heard.
+    Owed(Vec<(String, String)>),
+    Announced { generation: u64, groups: Vec<String>, result: Result<(), String> },
     Got { key: String, root: PathBuf, from: String, title: String, result: Result<Got, install::GetError> },
     Asked { key: String, who: String, title: String, result: Result<(), String> },
 }
@@ -272,19 +350,54 @@ impl BlobHost for Counting<'_> {
 impl Store {
     // ---- The service ------------------------------------------------------
 
-    /// The real sync service for jars. It plugs in here once the relay has
-    /// the jar routes (design/local-jar-sharing.md, phase 2): a service
-    /// that talks to `hopper_mailbox.py` and knows the mailbox's groups.
-    /// Until then a normal run has no service, so no screen shows.
+    /// The real sync service for jars: the signed-in mailbox account's own
+    /// address and token for the file routes, and the group's offer list as
+    /// a group pack event (design/local-jar-sharing.md, phase 4). `None`
+    /// while friends are off or the account isn't ready.
     fn jar_service_real(&self) -> Option<Arc<dyn JarService>> {
-        None
+        let svc = real::RealService::new(self.mailbox()?)?;
+        svc.adopt(&self.jar.saved.outbox.live);
+        Some(svc)
     }
 
+    /// Makes (or drops, or remakes) the real service to match the mailbox
+    /// account. The made-up one (`HOPPER_JARSHARE_FAKE`) is left alone.
+    fn jar_ensure_service(&mut self) {
+        if self.jar.fake {
+            return;
+        }
+        let want = self.mailbox().map(|m| (m.account().id.clone(), m.account().token.clone())).filter(|(i, t)| !i.is_empty() && !t.is_empty());
+        if want == self.jar.real_for && (want.is_none() || self.jar.service.is_some()) {
+            return;
+        }
+        self.jar.generation += 1;
+        self.jar.real_for = want;
+        self.jar.avail = Avail::Checking;
+        self.jar.health_at = None;
+        self.jar.health_busy = false;
+        self.jar.owed_busy = false;
+        self.jar.announce_busy = false;
+        self.jar.service = self.jar_service_real();
+    }
 
     /// Whether files can be sent right now (the screens hide their buttons
-    /// and say the old words when not).
+    /// and say the old words when not). Read from what the service last
+    /// said about itself, never asked while drawing.
     pub fn jar_sharing(&self) -> bool {
-        self.jar.service.as_ref().is_some_and(|s| s.host().supports_jars().unwrap_or(false))
+        self.jar.service.is_some() && self.jar.avail == Avail::Yes
+    }
+
+    /// Why a jar on no mod site can't be shared though groups are there, in
+    /// words for the menu. `None` when it can, or when there is nothing to
+    /// say (friends off, still checking, or the service just unreachable).
+    pub fn jar_unavailable(&self, a: &Addon) -> Option<String> {
+        if self.jar.service.is_none() || !is_local_jar(a) || self.jar_groups().is_empty() {
+            return None;
+        }
+        match self.jar.avail {
+            Avail::NeedsUpdate => Some("Sharing a file isn't available yet: the sync service can't take files".to_string()),
+            _ => None,
+        }
     }
 
     /// Reads the saved books and starts looking for offers. Called once,
@@ -294,10 +407,6 @@ impl Store {
             return;
         }
         self.jar.started = true;
-        self.jar.service = self.jar_service_real().or_else(|| fake::from_env(&self.instances_for_fake()));
-        if self.jar.service.is_none() {
-            return;
-        }
         if let Some(p) = save_path() {
             self.jar.saved = std::fs::read(&p).map(|b| Saved::from_json(&b)).unwrap_or_default();
             self.jar.saved.inbox.recover();
@@ -305,6 +414,12 @@ impl Store {
         let now = now_secs();
         self.jar.saved.inbox.tidy(now);
         self.jar.saved.outbox.sweep(now);
+        self.jar.saved.owed.retain(|o| now.saturating_sub(o.at) < OWED_KEEP_SECS);
+        if let Some(svc) = fake::from_env(&self.instances_for_fake()) {
+            self.jar.fake = true;
+            self.jar.avail = if svc.host().supports_jars().unwrap_or(false) { Avail::Yes } else { Avail::NeedsUpdate };
+            self.jar.service = Some(svc);
+        }
         cx.spawn(async move |this, cx| {
             loop {
                 let ok = this.update(cx, |s, cx| s.jar_poll(cx)).is_ok();
@@ -337,8 +452,18 @@ impl Store {
     }
 
     fn jar_poll(&mut self, cx: &mut Context<Self>) {
+        let before = self.jar.avail.clone();
+        self.jar_ensure_service();
+        if before != self.jar.avail {
+            cx.notify();
+        }
         let Some(svc) = self.jar.service.clone() else { return };
-        self.spawn(move || Msg::Jar(Box::new(JarMsg::Polled(svc.poll()))));
+        if self.jar.fake {
+            self.spawn({
+                let svc = svc.clone();
+                move || Msg::Jar(Box::new(JarMsg::Polled(svc.poll())))
+            });
+        }
         let now = now_secs();
         let (a, b) = (self.jar.saved.inbox.rows.len(), self.jar.saved.outbox.live.len());
         self.jar.saved.inbox.tidy(now);
@@ -346,6 +471,140 @@ impl Store {
         if (a, b) != (self.jar.saved.inbox.rows.len(), self.jar.saved.outbox.live.len()) {
             self.jar_save();
             cx.notify();
+        }
+        if !self.jar.fake {
+            self.jar_check_health(&svc);
+            self.jar_pay_owed(&svc);
+            self.jar_announce_again(&svc);
+        }
+    }
+
+    /// Asks the service whether it takes files: often while it is unknown or
+    /// down, now and then once it said yes.
+    fn jar_check_health(&mut self, svc: &Arc<dyn JarService>) {
+        let every = match self.jar.avail {
+            Avail::Yes => Duration::from_secs(120),
+            Avail::NeedsUpdate => Duration::from_secs(60),
+            Avail::Checking | Avail::Offline(_) => Duration::from_secs(10),
+        };
+        if self.jar.health_busy || self.jar.health_at.is_some_and(|t| t.elapsed() < every) {
+            return;
+        }
+        self.jar.health_busy = true;
+        self.jar.health_at = Some(Instant::now());
+        let (svc, generation) = (svc.clone(), self.jar.generation);
+        self.spawn(move || {
+            let result = svc.host().supports_jars().map_err(|e| e.to_string());
+            Msg::Jar(Box::new(JarMsg::Health { generation, result }))
+        });
+    }
+
+    /// Tells the service the answers it hasn't heard ("got it", "not now").
+    fn jar_pay_owed(&mut self, svc: &Arc<dyn JarService>) {
+        if self.jar.owed_busy || self.jar.saved.owed.is_empty() || self.jar.avail != Avail::Yes {
+            return;
+        }
+        if self.jar.owed_at.is_some_and(|t| t.elapsed() < Duration::from_secs(15)) {
+            return;
+        }
+        let Some((me, _)) = svc.me() else { return };
+        self.jar.owed_busy = true;
+        self.jar.owed_at = Some(Instant::now());
+        let (svc, list) = (svc.clone(), self.jar.saved.owed.clone());
+        self.spawn(move || {
+            let mut settled = Vec::new();
+            for o in list {
+                let state = if o.declined { Done::Declined } else { Done::Got };
+                match svc.host().done(&me, &o.group, &o.sha, state) {
+                    // It heard, or it let go of the jar already (everyone
+                    // answered, it ran out, or it was taken back).
+                    Ok(()) | Err(HostError::NotFound | HostError::Gone | HostError::Unsupported | HostError::BadBytes) => settled.push((o.group, o.sha)),
+                    Err(e) => {
+                        log::info!("local jar: couldn't tell the service an answer yet: {e}");
+                        break;
+                    }
+                }
+            }
+            Msg::Jar(Box::new(JarMsg::Owed(settled)))
+        });
+    }
+
+    /// Sends the groups the list of offers again when a send or a withdraw
+    /// didn't get through.
+    fn jar_announce_again(&mut self, svc: &Arc<dyn JarService>) {
+        if self.jar.announce_busy || self.jar.saved.announce_due.is_empty() || self.jar.avail != Avail::Yes {
+            return;
+        }
+        if self.jar.announce_at.is_some_and(|t| t.elapsed() < Duration::from_secs(20)) {
+            return;
+        }
+        self.jar.announce_busy = true;
+        self.jar.announce_at = Some(Instant::now());
+        let (svc, generation, groups) = (svc.clone(), self.jar.generation, self.jar.saved.announce_due.iter().cloned().collect::<Vec<_>>());
+        self.spawn(move || {
+            let result = svc.announce(&groups);
+            Msg::Jar(Box::new(JarMsg::Announced { generation, groups, result }))
+        });
+    }
+
+    /// A group's list of offers arrived (the mailbox feed's pack event of a
+    /// member): new offers make cards, and a jar that is no longer on the
+    /// list is taken back. Offers are never read from anywhere else.
+    pub(super) fn jar_got_list(&mut self, e: &Event, cx: &mut Context<Self>) {
+        self.jar_ensure_service();
+        if self.jar.service.is_none() || e.from == self.mailbox_id() {
+            return;
+        }
+        let Some(group) = announce::group_of(&e.inst) else { return };
+        // The service says which groups an event came through; a list for a
+        // group it didn't come through isn't that group's.
+        if !e.groups.iter().any(|g| g == group) {
+            return;
+        }
+        let k = (group.to_string(), e.from.clone());
+        if self.jar.list_seq.get(&k).is_some_and(|s| *s > e.seq) {
+            return;
+        }
+        let offers = match announce::decode(&e.code, &e.from, &e.from_name, group) {
+            Ok(o) => o,
+            Err(why) => {
+                log::info!("local jar: a list of offers from {} wasn't read: {why}", e.from);
+                return;
+            }
+        };
+        self.jar.list_seq.insert(k, e.seq);
+        let live: HashSet<&str> = offers.iter().map(|o| o.sha256.as_str()).collect();
+        let gone: Vec<String> = self
+            .jar
+            .saved
+            .inbox
+            .rows
+            .values()
+            .filter(|r| r.offer.group == group && r.offer.from == e.from && !live.contains(r.offer.sha256.as_str()))
+            .map(|r| r.offer.sha256.clone())
+            .collect();
+        let mut changed = false;
+        for sha in gone {
+            changed |= self.jar.saved.inbox.withdrawn(group, &e.from, &sha);
+        }
+        if changed {
+            self.jar_save();
+            cx.notify();
+        }
+        for o in offers {
+            self.jar_receive(o, cx);
+        }
+    }
+
+    /// Remembers an answer to tell the service, and tries at once.
+    fn jar_owe(&mut self, group: &str, sha: &str, declined: bool) {
+        let (group, sha) = (group.to_string(), sha.to_string());
+        self.jar.saved.owed.retain(|o| !(o.group == group && o.sha == sha));
+        self.jar.saved.owed.push(Owed { group, sha, declined, at: now_secs() });
+        self.jar.owed_at = None;
+        self.jar_save();
+        if let Some(svc) = self.jar.service.clone() {
+            self.jar_pay_owed(&svc);
         }
     }
 
@@ -390,10 +649,25 @@ impl Store {
             .collect()
     }
 
+    /// The mod entry and path of the jar `file` of `root`: the instance's own
+    /// entry, or for a jar Hopper doesn't track (a loose file in the mods
+    /// folder, the usual jar on no site) one made from the file.
+    fn jar_addon(&self, root: &Path, file: &str) -> Option<(Addon, PathBuf)> {
+        let inst = self.instance(root)?;
+        if let Some(a) = inst.addon_by_file(file) {
+            return Some((a.clone(), inst.addon_path(a)));
+        }
+        if file.contains(['/', '\\']) || file.contains("..") || !file.to_ascii_lowercase().ends_with(".jar") {
+            return None;
+        }
+        let path = root.join("mods").join(file);
+        path.is_file().then(|| (Addon { file_name: file.to_string(), enabled: true, ..Default::default() }, path))
+    }
+
     /// [`Self::jar_shared_with`] for the jar `file` of `root`.
     pub fn jar_shared_with_file(&self, root: &Path, file: &str) -> Vec<(String, String, Offer)> {
-        match self.instance(root).and_then(|i| i.addon_by_file(file)) {
-            Some(a) => self.jar_shared_with(a),
+        match self.jar_addon(root, file) {
+            Some((a, _)) => self.jar_shared_with(&a),
             None => Vec::new(),
         }
     }
@@ -402,9 +676,8 @@ impl Store {
     /// the way the sender's checks will read it.
     pub fn jar_facts(&self, root: &Path, file: &str) -> Option<JarFacts> {
         let svc = self.jar.service.as_ref()?;
-        let inst = self.instance(root)?;
-        let a = inst.addon_by_file(file)?;
-        let bytes = std::fs::read(inst.addon_path(a)).ok()?;
+        let (a, path) = self.jar_addon(root, file)?;
+        let bytes = std::fs::read(path).ok()?;
         let info = hopper::jarshare::shape::inspect(&bytes).ok();
         let caps = svc.caps();
         let title = if a.name.trim().is_empty() { file.trim_end_matches(".jar").to_string() } else { a.name.clone() };
@@ -552,10 +825,16 @@ impl Store {
         // copy of isn't kept.
         let Some(root) = self.jar_root_for(&o.group, &o.from) else { return };
         let have = self.instance(&root).is_some_and(|i| install::have_by_hash(i, &o.sha256, o.size).is_some());
+        let (group, sha) = (o.group.clone(), o.sha256.clone());
         let got = self.jar.saved.inbox.receive(o, &me, now, have, &svc.caps());
         match got {
-            Received::Card(_) | Received::AlreadyHere => {
+            Received::Card(_) => {
                 self.jar_save();
+                cx.notify();
+            }
+            // Here byte for byte: no card, but the service waits to hear it.
+            Received::AlreadyHere => {
+                self.jar_owe(&group, &sha, false);
                 cx.notify();
             }
             Received::Rejected(why) => log::info!("local jar: an offer was thrown away: {why}"),
@@ -583,11 +862,25 @@ impl Store {
         let (key2, from, title) = (key.to_string(), row.offer.from_name.clone(), row.offer.title());
         let offer = row.offer.clone();
         self.spawn_instance_job(&root.clone(), format!("Getting {title} from {from}"), move |job| {
-            let mut own = Inbox::default();
-            own.rows.insert(key2.clone(), hopper::jarshare::inbox::Row { offer, state: Consent::Asking });
             let counting = Counting { inner: svc.host(), done };
             let cx = install::Ctx { host: &counting, me: &me, inst: &inst, sites: svc.sites(), job, now };
-            let result = install::get_it(&mut own, &key2, &cx);
+            // A line that dropped at once is tried again a couple of times;
+            // anything else (or a slow failure) shows on the card, which has
+            // "Try again".
+            let mut tries = 0;
+            let result = loop {
+                let mut own = Inbox::default();
+                own.rows.insert(key2.clone(), hopper::jarshare::inbox::Row { offer: offer.clone(), state: Consent::Asking });
+                let t0 = Instant::now();
+                let r = install::get_it(&mut own, &key2, &cx);
+                match &r {
+                    Err(install::GetError::Host(HostError::Offline(_))) if tries < 2 && t0.elapsed() < Duration::from_secs(30) && !job.is_cancelled() => {
+                        tries += 1;
+                        std::thread::sleep(Duration::from_secs(2 * tries));
+                    }
+                    _ => break r,
+                }
+            };
             Ok(Msg::Jar(Box::new(JarMsg::Got { key: key2, root: inst.root.clone(), from, title, result })))
         });
         cx.notify();
@@ -616,23 +909,23 @@ impl Store {
     /// "Not now": remembered for the jar; the service is told off the UI
     /// thread so it can let go of its copy.
     pub fn jar_not_now(&mut self, key: &str, cx: &mut Context<Self>) {
-        let Some(svc) = self.jar.service.clone() else { return };
-        let Some(o) = self.jar.saved.inbox.decline(key, now_secs()) else { return };
-        self.jar_save();
-        cx.notify();
-        if let Some((me, _)) = svc.me() {
-            self.spawn(move || {
-                if let Err(e) = svc.host().done(&me, &o.group, &o.sha256, Done::Declined) {
-                    log::info!("local jar: couldn't tell the service about a Not now: {e}");
-                }
-                Msg::Jar(Box::new(JarMsg::Polled(Vec::new())))
-            });
+        if self.jar.service.is_none() {
+            return;
         }
+        let Some(o) = self.jar.saved.inbox.decline(key, now_secs()) else { return };
+        cx.notify();
+        // Told to the service now, and again until it has heard.
+        self.jar_owe(&o.group, &o.sha256, true);
     }
 
     /// Takes "Not now" back: the card returns while the offer lives.
     pub fn jar_undo_not_now(&mut self, key: &str, cx: &mut Context<Self>) {
+        // A "Not now" the service hasn't heard yet is simply not sent.
+        let offer = self.jar.saved.inbox.row(key).map(|r| (r.offer.group.clone(), r.offer.sha256.clone()));
         if self.jar.saved.inbox.undo_decline(key, now_secs()) {
+            if let Some((g, s)) = offer {
+                self.jar.saved.owed.retain(|o| !(o.group == g && o.sha == s && o.declined));
+            }
             self.jar_save();
             cx.notify();
         }
@@ -652,16 +945,14 @@ impl Store {
     /// off the UI thread; the answer is a notice.
     pub fn jar_share(&mut self, root: &Path, file: &str, groups: Vec<String>, ack: bool, cx: &mut Context<Self>) {
         let Some(svc) = self.jar.service.clone() else { return };
-        let Some(inst) = self.instance(root) else { return };
-        let Some(a) = inst.addon_by_file(file) else { return };
-        let path = inst.addon_path(a);
+        let Some((a, path)) = self.jar_addon(root, file) else { return };
         let (title, disk_name) = (if a.name.trim().is_empty() { file.trim_end_matches(".jar").to_string() } else { a.name.clone() }, a.file_name.clone());
         let Some((id, name)) = svc.me() else { return };
         let slot = slot_of(root, file);
         if !self.jar.sharing.insert(slot.clone()) {
             return;
         }
-        let mut outbox = self.jar.saved.outbox.clone();
+        let outbox = self.jar.saved.outbox.clone();
         let (g2, t2) = (groups.clone(), title.clone());
         self.spawn(move || {
             let caps = svc.caps();
@@ -669,9 +960,25 @@ impl Store {
                 let mut p = offer::prepare(&path, svc.sites(), &caps).map_err(|e| ShareFail(e.to_string()))?;
                 p.file = offer::clean_file_name(&disk_name, &p.info);
                 let who = Sender { id: &id, name: &name };
-                let offers = offer::share(svc.host(), &mut outbox, &p, &who, &g2, ack, now_secs(), &caps).map_err(|e: ShareError| ShareFail(e.to_string()))?;
-                svc.send(&offers).map_err(ShareFail)?;
-                Ok(offers)
+                // A line that dropped at once is tried again a couple of
+                // times; a slow failure or any other answer is said as it is.
+                let mut tries = 0;
+                let offers = loop {
+                    let t0 = Instant::now();
+                    let mut attempt = outbox.clone();
+                    match offer::share(svc.host(), &mut attempt, &p, &who, &g2, ack, now_secs(), &caps) {
+                        Ok(o) => break o,
+                        Err(ShareError::Host(HostError::Offline(_))) if tries < 2 && t0.elapsed() < Duration::from_secs(30) => {
+                            tries += 1;
+                            std::thread::sleep(Duration::from_secs(2 * tries));
+                        }
+                        Err(e) => return Err(ShareFail(e.to_string())),
+                    }
+                };
+                // The file is on the service now. If the groups can't be told
+                // yet, the offers are kept and told again by themselves.
+                let told = if offers.is_empty() { None } else { svc.send(&offers).err() };
+                Ok((offers, told))
             })();
             Msg::Jar(Box::new(JarMsg::Shared { slot, title: t2, groups: g2, result }))
         });
@@ -686,7 +993,13 @@ impl Store {
         let mut outbox = self.jar.saved.outbox.clone();
         self.spawn(move || {
             let who = Sender { id: &id, name: &name };
-            let result = offer::stop_sharing(svc.host(), &mut outbox, &who, &sha).map_err(|e| e.to_string()).and_then(|gone| svc.withdraw(&gone));
+            // The file is deleted first; if the groups can't be told yet the
+            // list is sent again by itself (their copy of the card can't be
+            // fetched in the meantime: the service says it is gone).
+            let result = offer::stop_sharing(svc.host(), &mut outbox, &who, &sha).map_err(|e| e.to_string()).map(|gone| {
+                let told = svc.withdraw(&gone).err();
+                (gone, told)
+            });
             Msg::Jar(Box::new(JarMsg::Stopped { title, sha, result }))
         });
         cx.notify();
@@ -726,12 +1039,20 @@ impl Store {
             JarMsg::Shared { slot, title, groups, result } => {
                 self.jar.sharing.remove(&slot);
                 match result {
-                    Ok(offers) => {
+                    Ok((offers, told)) => {
                         if let Some(last) = offers.iter().map(|o| o.id.rsplit(':').next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0)).max() {
                             self.jar.saved.outbox.next = self.jar.saved.outbox.next.max(last);
                         }
                         self.jar.saved.outbox.live.extend(offers.iter().cloned());
+                        if told.is_some() {
+                            self.jar.saved.announce_due.extend(offers.iter().map(|o| o.group.clone()));
+                        }
                         self.jar_save();
+                        if let Some(why) = told {
+                            cx.emit(StoreEvent::Notice(format!("{title} is uploaded, but the group isn't told yet ({why}). Hopper keeps trying."), true));
+                            cx.notify();
+                            return;
+                        }
                         let names: Vec<String> = self.jar_groups().into_iter().filter(|g| groups.contains(&g.id)).map(|g| g.name).collect();
                         let to = if names.is_empty() { "the group".to_string() } else { names.join(" and ") };
                         let text = if offers.is_empty() { format!("{title} is already shared with {to}.") } else { format!("Shared {title} with {to}. They each choose whether to get it.") };
@@ -743,10 +1064,17 @@ impl Store {
             }
             JarMsg::Stopped { title, sha, result } => {
                 match result {
-                    Ok(()) => {
+                    Ok((gone, told)) => {
                         self.jar.saved.outbox.live.retain(|o| o.sha256 != sha);
+                        if told.is_some() {
+                            self.jar.saved.announce_due.extend(gone.iter().map(|o| o.group.clone()));
+                        }
                         self.jar_save();
-                        cx.emit(StoreEvent::Notice(format!("Stopped sharing {title}. Hopper deleted its copy."), false));
+                        let text = match told {
+                            None => format!("Stopped sharing {title}. Hopper deleted its copy."),
+                            Some(_) => format!("Stopped sharing {title}. Hopper deleted its copy; the group hears about it as soon as the sync service is back."),
+                        };
+                        cx.emit(StoreEvent::Notice(text, false));
                     }
                     Err(e) => cx.emit(StoreEvent::Notice(format!("Couldn't stop sharing {title}: {e}"), true)),
                 }
@@ -761,6 +1089,13 @@ impl Store {
                     Err(e) => self.jar.saved.inbox.finish_failed(&key, &e.says(&from), now),
                 }
                 self.jar_save();
+                // The sender hears "got it" (it counts toward letting go of
+                // its copy) once the jar is here, or isn't needed.
+                if matches!(result, Ok(_)) && !self.jar.fake {
+                    if let Some((group, sha)) = key.split_once('/') {
+                        self.jar_owe(group, sha, false);
+                    }
+                }
                 if let Ok(Got::OnSite(site)) = &result {
                     cx.emit(StoreEvent::Notice(format!("{title} is on {}, so Hopper doesn't need {from}'s file. Add it from there.", site.site()), false));
                 }
@@ -768,6 +1103,42 @@ impl Store {
                     self.handle(Msg::InstanceChanged(root), cx);
                 }
                 cx.notify();
+            }
+            JarMsg::Health { generation, result } => {
+                if generation != self.jar.generation {
+                    return;
+                }
+                self.jar.health_busy = false;
+                let before = self.jar.avail.clone();
+                self.jar.avail = match result {
+                    Ok(true) => Avail::Yes,
+                    Ok(false) => Avail::NeedsUpdate,
+                    // A blip doesn't hide what worked a minute ago.
+                    Err(_) if before == Avail::Yes => Avail::Yes,
+                    Err(why) => Avail::Offline(why),
+                };
+                if before != self.jar.avail {
+                    cx.notify();
+                }
+            }
+            JarMsg::Owed(settled) => {
+                self.jar.owed_busy = false;
+                if !settled.is_empty() {
+                    self.jar.saved.owed.retain(|o| !settled.iter().any(|(g, s)| *g == o.group && *s == o.sha));
+                    self.jar_save();
+                }
+            }
+            JarMsg::Announced { generation, groups, result } => {
+                if generation != self.jar.generation {
+                    return;
+                }
+                self.jar.announce_busy = false;
+                if result.is_ok() {
+                    for g in &groups {
+                        self.jar.saved.announce_due.remove(g);
+                    }
+                    self.jar_save();
+                }
             }
             JarMsg::Asked { key, who, title, result } => match result {
                 Ok(()) => {
@@ -807,6 +1178,22 @@ mod tests {
 
     fn addon(file: &str) -> Addon {
         Addon { file_name: file.into(), enabled: true, ..Default::default() }
+    }
+
+    #[core::prelude::v1::test]
+    fn answers_and_unsent_lists_survive_a_restart() {
+        let mut s = Saved::default();
+        s.owed.push(Owed { group: "g1".into(), sha: "ab".repeat(32), declined: true, at: 77 });
+        s.owed.push(Owed { group: "g2".into(), sha: "cd".repeat(32), declined: false, at: 78 });
+        s.announce_due.insert("g1".into());
+        let back = Saved::from_json(&s.to_json().unwrap());
+        assert_eq!(back.owed, s.owed);
+        assert_eq!(back.announce_due, s.announce_due);
+        // A file from before this existed reads as empty, and one with a
+        // broken entry keeps the good ones.
+        assert!(Saved::from_json(b"{}").owed.is_empty());
+        let odd = Saved::from_json(br#"{"owed":[{"nope":1},{"group":"g","sha":"s","declined":true,"at":5}]}"#);
+        assert_eq!(odd.owed.len(), 1);
     }
 
     #[core::prelude::v1::test]
