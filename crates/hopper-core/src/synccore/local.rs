@@ -346,6 +346,11 @@ pub fn key_of(a: &Addon) -> Key {
         super::link::key_text(src)
     } else if a.project_id != 0 && !(crate::modrinth::is_mr(a.project_id) && !a.mr_project.is_empty()) {
         format!("cf:{}", a.project_id)
+    } else if a.was_project != 0 && a.mr_project.is_empty() {
+        // A pack's jar Hopper took off a stranger's project (see
+        // modpack::fix_stranger_matches) keeps the key the group already
+        // knows it by, so no PC reads the new name as that mod gone.
+        format!("cf:{}", a.was_project)
     } else if !a.mr_project.is_empty() {
         format!("mr:{}", a.mr_project)
     } else {

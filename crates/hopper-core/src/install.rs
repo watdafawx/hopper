@@ -18,6 +18,7 @@ pub fn addon_from(m: &cf::Mod, f: &cf::File, from_pack: bool) -> Addon {
     Addon {
         project_id: m.id,
         shown_as: 0,
+        was_project: 0,
         file_id: f.id,
         file_name: f.file_name.clone(),
         name: m.name.clone(),
@@ -1884,6 +1885,9 @@ pub fn identify_jars(inst: &mut Instance, names: &[String], job: &Job) -> anyhow
     // is never a stranger's re-upload of a mod the pack already lists.
     if let Some(shipped) = crate::pack_where::shipped(inst) {
         crate::modpack::claim_override_jars(inst, &shipped, false);
+        // One with no entry in the pack that matched someone else's upload
+        // of another mod is named after itself and the mod it really is.
+        crate::modpack::fix_stranger_matches(inst, &shipped, &crate::modpack::find_real_project);
     }
     // A pack jar nothing knows is named after its own title.
     let dir = inst.mods_dir();

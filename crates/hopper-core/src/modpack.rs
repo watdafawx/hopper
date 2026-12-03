@@ -882,6 +882,153 @@ pub fn claim_override_jars(inst: &mut Instance, shipped: &HashSet<String>, add: 
     changed
 }
 
+/// Whether a project's name or slug is the jar's own mod: the same name as
+/// the jar's display name, or the mod id written as the slug or the name
+/// ("cc-tweaked" for "cctweaked"). Loose on purpose in this direction: a
+/// project that looks like the jar is never taken away from it.
+fn project_fits(name: &str, slug: &str, title: &str, ids: &[String]) -> bool {
+    let squash = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    let (n, t) = (crate::namematch::norm(name), crate::namematch::norm(title));
+    if !n.is_empty() && n == t {
+        return true;
+    }
+    ids.iter().map(|id| squash(id)).filter(|id| !id.is_empty()).any(|id| id == squash(slug) || id == squash(name))
+}
+
+/// The last part of a CurseForge or Modrinth page link: the project's slug.
+fn slug_of(page: &str) -> &str {
+    page.trim_end_matches('/').rsplit('/').next().unwrap_or_default()
+}
+
+/// A pack's own jar (from its overrides, no entry of its own in the
+/// manifest) that CurseForge matched by fingerprint to somebody else's
+/// project, when the jar says it is another mod, is named after itself and
+/// keeps no project.
+///
+/// TNP ships CC: Tweaked in its overrides, and its fingerprint matched "CC
+/// Tweaked Compat", a stranger's re-upload: the Mods tab showed that name,
+/// that author and offered that project's updates. Matching by fingerprint
+/// is usually right, so this only changes a row when all of these hold:
+///
+/// - the jar's own metadata reads (a mod id and a display name);
+/// - the matched project fits neither (other name, other slug: see
+///   [`project_fits`]) and no other row is on that project;
+/// - `find` turns up a project that does fit the jar (CurseForge by slug,
+///   Modrinth by the jar's hash: [`find_real_project`]).
+///
+/// Without that last one the row stays as it was: wrongly taking a correct
+/// match away is worse than keeping a stranger's name. The row then shows as
+/// the real project (`shown_as`, icon, page, author) and keeps the old
+/// project only as [`Addon::was_project`], so group sync still knows it by
+/// the key it had. Returns whether anything changed; the caller saves.
+pub fn fix_stranger_matches(
+    inst: &mut Instance,
+    shipped: &HashSet<String>,
+    find: &dyn Fn(&Path, &str, &[String]) -> Option<cf::Mod>,
+) -> bool {
+    let dir = inst.mods_dir();
+    // Projects the manifest lists are the pack's choice, never a stranger's.
+    let listed: HashSet<u64> = manifest_files(inst).map(|m| m.into_iter().map(|(p, _)| p).collect()).unwrap_or_default();
+    let mut changed = false;
+    for i in 0..inst.addons.len() {
+        let a = &inst.addons[i];
+        let base = a.file_name.trim_end_matches(".disabled").to_lowercase();
+        if a.folder() != "mods"
+            || !a.from_pack
+            || a.project_id == 0
+            || crate::modrinth::is_mr(a.project_id)
+            || !a.mr_project.is_empty()
+            || a.source.is_some()
+            || listed.contains(&a.project_id)
+            || !shipped.contains(&format!("mods/{base}"))
+            || inst.addons.iter().enumerate().any(|(j, o)| j != i && o.project_id == a.project_id)
+        {
+            continue;
+        }
+        let on = dir.join(&a.file_name);
+        let path = if on.is_file() { on } else { dir.join(format!("{}.disabled", a.file_name)) };
+        let (ids, title) = crate::deps::own_ids(&path);
+        if ids.is_empty() || title.trim().is_empty() || project_fits(&a.name, slug_of(&a.page), &title, &ids) {
+            continue;
+        }
+        let Some(real) = find(&path, &title, &ids).filter(|m| m.id != a.project_id && project_fits(&m.name, &m.slug, &title, &ids)) else {
+            continue;
+        };
+        let a = &mut inst.addons[i];
+        a.was_project = a.project_id;
+        a.project_id = 0;
+        a.file_id = 0;
+        // A Modrinth project has no number the row could show as.
+        a.shown_as = if crate::modrinth::is_mr(real.id) { 0 } else { real.id };
+        a.name = title.trim().to_string();
+        a.icon = real.icon().unwrap_or_default().to_string();
+        a.page = real.page();
+        a.author = real.author().to_string();
+        a.mr_version.clear();
+        a.mr_sha1.clear();
+        a.requires.clear();
+        a.release_type = 0;
+        a.file_date.clear();
+        changed = true;
+    }
+    changed
+}
+
+/// The project a jar really is, for [`fix_stranger_matches`]: CurseForge by
+/// the slug its name or mod id would have ("cc-tweaked"), then Modrinth by
+/// the file's hash. Reaches the network; `None` when nothing answers.
+pub fn find_real_project(path: &Path, title: &str, ids: &[String]) -> Option<cf::Mod> {
+    // Asked once per jar each run, found or not: a scan runs often.
+    static SEEN: Mutex<Option<HashMap<PathBuf, Option<cf::Mod>>>> = Mutex::new(None);
+    if let Some(hit) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(path) {
+        return hit.clone();
+    }
+    let got = find_real_project_now(path, title, ids);
+    SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(path.to_path_buf(), got.clone());
+    got
+}
+
+fn find_real_project_now(path: &Path, title: &str, ids: &[String]) -> Option<cf::Mod> {
+    let mut slugs: Vec<String> = vec![crate::namematch::norm(title).replace(' ', "-")];
+    slugs.extend(ids.iter().map(|id| id.replace('_', "-").to_ascii_lowercase()));
+    slugs.retain(|s| !s.is_empty());
+    slugs.dedup();
+    for slug in &slugs {
+        if let Ok(Some(m)) = cf::by_slug(Some(cf::CLASS_MODS), slug)
+            && project_fits(&m.name, &m.slug, title, ids)
+        {
+            return Some(m);
+        }
+    }
+    let hash = crate::modrinth::sha1(&fs::read(path).ok()?);
+    let v = crate::modrinth::versions_by_sha1(std::slice::from_ref(&hash)).ok()?.remove(&hash)?;
+    crate::modrinth::projects_with_authors(&[v.project_id]).ok()?.into_iter().next()
+}
+
+/// [`fix_stranger_matches`] for an instance already on disk, once per pack
+/// file each run (it asks CurseForge and Modrinth). Saves without a group
+/// sync record: the mod and its file stay as they are, only its name and
+/// link change. Returns whether it changed anything.
+pub fn recheck_override_matches(root: &Path) -> anyhow::Result<bool> {
+    static DONE: Mutex<Option<HashSet<(PathBuf, u64)>>> = Mutex::new(None);
+    let _edit = crate::instances::edit_lock(root);
+    let Some(mut inst) = crate::instances::load(root).filter(|i| i.unreadable.is_none()) else { return Ok(false) };
+    let Some(file_id) = inst.pack.as_ref().map(|p| p.file_id).filter(|f| *f != 0) else { return Ok(false) };
+    {
+        let mut g = DONE.lock().unwrap_or_else(|e| e.into_inner());
+        if !g.get_or_insert_with(HashSet::new).insert((root.to_path_buf(), file_id)) {
+            return Ok(false);
+        }
+    }
+    let Some(shipped) = crate::pack_where::shipped(&inst) else { return Ok(false) };
+    if !fix_stranger_matches(&mut inst, &shipped, &find_real_project) {
+        return Ok(false);
+    }
+    let _quiet = crate::actor::quiet(root);
+    inst.save()?;
+    Ok(true)
+}
+
 /// [`claim_override_jars`] for an instance made from a pack whose override
 /// list is known (CurseForge's record or the cached pack file), once per
 /// pack file: puts right what an older Hopper recorded, then notes in the
@@ -4914,6 +5061,160 @@ mod manifest_mark_sync_tests {
         let after = crate::synccore::local::snapshot(&inst);
         assert_ne!(after.values, applied, "the row is now a pack state");
         assert!(crate::synccore::local::drift(&applied, &after).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod stranger_match_tests {
+    use super::cc_fixture::*;
+    use super::*;
+    use std::cell::Cell;
+
+    fn cc_tweaked() -> cf::Mod {
+        cf::Mod {
+            id: 282001,
+            name: "CC: Tweaked".into(),
+            slug: "cc-tweaked".into(),
+            class_id: Some(cf::CLASS_MODS),
+            authors: vec![cf::Author { id: 1, name: "SquidDev".into(), url: String::new() }],
+            ..Default::default()
+        }
+    }
+
+    fn fix(inst: &mut Instance, find: &dyn Fn(&Path, &str, &[String]) -> Option<cf::Mod>) -> bool {
+        let s = shipped_of(inst);
+        fix_stranger_matches(inst, &s, find)
+    }
+
+    fn shipped_of(inst: &Instance) -> HashSet<String> {
+        crate::pack_where::shipped(inst).expect("the fixture lists its overrides")
+    }
+
+    #[test]
+    fn a_pack_jar_matched_to_a_strangers_reupload_is_named_after_itself() {
+        let (mut inst, root) = tnp("stranger");
+        let before = hashes(&root);
+        let key = crate::synccore::local::key_of(inst.addon_by_file(OVERRIDE_JAR).unwrap());
+        let group_key = crate::groupkey::addon_key(inst.addon_by_file(OVERRIDE_JAR).unwrap());
+        let applied = crate::synccore::local::snapshot(&inst).values;
+        let asked = Cell::new(0);
+        let find = |_: &Path, title: &str, ids: &[String]| {
+            asked.set(asked.get() + 1);
+            assert_eq!((title, ids), ("CC: Tweaked", &["computercraft".to_string()][..]));
+            Some(cc_tweaked())
+        };
+        assert!(fix(&mut inst, &find));
+        let a = inst.addon_by_file(OVERRIDE_JAR).unwrap();
+        assert_eq!((a.project_id, a.file_id, a.was_project, a.shown_as), (0, 0, 1676502, 282001));
+        assert_eq!(a.name, "CC: Tweaked");
+        assert_eq!(a.author, "SquidDev");
+        assert_eq!(a.page, "https://www.curseforge.com/minecraft/mc-mods/cc-tweaked");
+        assert!(a.from_pack && a.enabled, "still the pack's, still on");
+        // Group sync knows it by the same key: no drift, nothing to share.
+        assert_eq!(crate::synccore::local::key_of(a), key);
+        assert_eq!(crate::groupkey::addon_key(a), group_key);
+        let after = crate::synccore::local::snapshot(&inst);
+        assert_eq!(after.values, applied);
+        assert!(crate::synccore::local::drift(&applied, &after).is_empty());
+        // Nothing is asked or changed again.
+        assert!(!fix(&mut inst, &find));
+        assert_eq!(asked.get(), 1);
+        // No update can come from the stranger's project any more.
+        assert!(inst.addons.iter().all(|a| a.project_id != 1676502));
+        // Saved and read back.
+        inst.save().unwrap();
+        let back = crate::instances::load(&root).unwrap();
+        assert_eq!(back.addon_by_file(OVERRIDE_JAR).unwrap().was_project, 1676502);
+        assert_eq!(hashes(&root), before, "no jar was deleted or changed");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Without a project that fits the jar the stranger's stays: taking a
+    /// correct match away would be worse.
+    #[test]
+    fn without_proof_of_the_real_project_the_match_stays() {
+        let (mut inst, root) = tnp("stranger-none");
+        let before = hashes(&root);
+        let was = inst.addon_by_file(OVERRIDE_JAR).unwrap().clone();
+        assert!(!fix(&mut inst, &|_, _, _| None));
+        let other = cf::Mod { id: 5, name: "Some Other Mod".into(), slug: "some-other-mod".into(), ..Default::default() };
+        assert!(!fix(&mut inst, &|_, _, _| Some(other.clone())));
+        // The same stranger again is no proof either.
+        let same = cf::Mod { id: 1676502, name: "CC: Tweaked".into(), ..Default::default() };
+        assert!(!fix(&mut inst, &|_, _, _| Some(same.clone())));
+        let a = inst.addon_by_file(OVERRIDE_JAR).unwrap();
+        assert_eq!((a.project_id, a.file_id, a.name.as_str(), a.was_project), (was.project_id, was.file_id, was.name.as_str(), 0));
+        assert_eq!(hashes(&root), before);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A match whose name, slug or mod id fits the jar is never looked at,
+    /// as with `a_match_that_is_a_different_mod_keeps_its_project`.
+    #[test]
+    fn a_match_that_fits_the_jar_is_never_questioned() {
+        let (mut inst, root) = tnp("stranger-fits");
+        let mods = root.join("mods");
+        jar(&mods.join("zoomify.jar"), "zoomify", "1", "Zoomify");
+        jar(&mods.join("ae2.jar"), "ae2", "1", "Applied Energistics 2");
+        let mut z = inst.addons[0].clone();
+        (z.file_name, z.name, z.project_id, z.file_id, z.page) = ("zoomify.jar".into(), "Zoomify".into(), 99, 990, String::new());
+        let mut ae = z.clone();
+        (ae.file_name, ae.name, ae.project_id, ae.page) =
+            ("ae2.jar".into(), "AE2".into(), 223794, "https://www.curseforge.com/minecraft/mc-mods/ae2".into());
+        inst.addons.retain(|a| a.file_name != OVERRIDE_JAR);
+        inst.addons.extend([z, ae]);
+        let shipped: HashSet<String> = ["mods/zoomify.jar", "mods/ae2.jar"].into_iter().map(String::from).collect();
+        let before = hashes(&root);
+        let find = |_: &Path, _: &str, _: &[String]| -> Option<cf::Mod> { panic!("a fitting match is never looked up") };
+        assert!(!fix_stranger_matches(&mut inst, &shipped, &find));
+        assert_eq!(inst.addon_by_file("zoomify.jar").unwrap().project_id, 99);
+        assert_eq!(inst.addon_by_file("ae2.jar").unwrap().project_id, 223794);
+        assert_eq!(hashes(&root), before);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Only the pack's own override jars: not one the manifest lists, not
+    /// the player's, not one another row is on too.
+    #[test]
+    fn only_a_packs_unlisted_override_jar_is_looked_at() {
+        let find = |_: &Path, _: &str, _: &[String]| -> Option<cf::Mod> { panic!("not a candidate") };
+        // The player's own copy.
+        let (mut inst, root) = tnp("stranger-player");
+        inst.addons[0].from_pack = false;
+        assert!(!fix(&mut inst, &find));
+        let _ = fs::remove_dir_all(&root);
+        // The pack lists that project itself.
+        let (mut inst, root) = tnp("stranger-listed");
+        let m = r#"{"minecraft":{"version":"1.21.1","modLoaders":[]},"version":"1.80.0","files":[{"projectID":1676502,"fileID":8778582}]}"#;
+        fs::write(root.join("manifest.json"), m).unwrap();
+        assert!(!fix(&mut inst, &find));
+        let _ = fs::remove_dir_all(&root);
+        // Not in the pack's overrides.
+        let (mut inst, root) = tnp("stranger-unshipped");
+        assert!(!fix_stranger_matches(&mut inst, &HashSet::new(), &find));
+        // Another row is on the same project.
+        let mut twin = inst.addons[0].clone();
+        twin.file_name = "other.jar".into();
+        inst.addons.push(twin);
+        assert!(!fix(&mut inst, &find));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_modrinth_project_gives_the_name_and_page_but_no_number() {
+        let (mut inst, root) = tnp("stranger-mr");
+        let mr = cf::Mod {
+            id: crate::modrinth::num_id("gu7yAYhd"),
+            name: "CC: Tweaked".into(),
+            slug: "cc-tweaked".into(),
+            links: cf::Links { website_url: "https://modrinth.com/mod/cc-tweaked".into(), ..Default::default() },
+            ..Default::default()
+        };
+        assert!(fix(&mut inst, &|_, _, _| Some(mr.clone())));
+        let a = inst.addon_by_file(OVERRIDE_JAR).unwrap();
+        assert_eq!((a.project_id, a.shown_as, a.was_project), (0, 0, 1676502));
+        assert_eq!(a.page, "https://modrinth.com/mod/cc-tweaked");
         let _ = fs::remove_dir_all(&root);
     }
 }
