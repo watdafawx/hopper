@@ -299,7 +299,7 @@
   const gridCols = $derived(`22px 30px minmax(0, 1fr) ${foldUp ? 0 : actW}px ${cols.map((c) => COL_W[c]).join(' ')} ${foldDel ? 52 : 74}px`);
   // The notices about these live on the page (ModsNotices.svelte); the list's
   // window moves when they come or go.
-  const twice = $derived(twiceOf(mods));
+  const twice = $derived(twiceOf(data));
   const clientOn = $derived(clientOnOf(mods));
   const pickedMod = $derived(picked ? mods.find((m) => m.file === picked.file) || (picked.pid !== '0' && mods.find((m) => m.project_id === picked.pid)) || null : null);
   const peekOf = (m) => ({ file: m.file, pid: m.project_id || '0' });

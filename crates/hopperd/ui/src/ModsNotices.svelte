@@ -9,7 +9,7 @@
   import { onChange } from './lib/changes.svelte.js';
   import { removeMods } from './lib/modops.js';
   import { modsShared } from './lib/modsShared.svelte.js';
-  import { twiceOf, olderOf, clientOnOf, briefNames } from './lib/modsnotes.js';
+  import { twiceOf, olderOf, stopTitle, noteText, briefNames, clientOnOf } from './lib/modsnotes.js';
 
   let { server, openMods } = $props();
   const shared = modsShared();
@@ -38,23 +38,31 @@
 
   const data = $derived(tabOpen ? shared.list() : own);
   const mods = $derived(data?.mods || []);
-  const twice = $derived(twiceOf(mods));
-  const older = $derived(olderOf(twice));
+  const twice = $derived(twiceOf(data));
+  const stops = $derived(twice.filter((d) => d.problem));
+  const notes = $derived(twice.filter((d) => !d.problem));
+  const note = $derived(noteText(notes));
+  const olderStops = $derived(olderOf(stops));
+  const olderNotes = $derived(olderOf(notes));
   const clientOn = $derived(clientOnOf(mods));
   const chip = $derived(tabOpen ? shared.chip?.() : null);
 
-  async function keepNewest() {
+  // Only copies the server says may go: never one the pack lists.
+  async function removeExtra(list) {
     const reload = () => (shared?.reload ? shared.reload() : load());
-    if (await removeMods(base, older, alive, { onUndo: reload })) reload();
+    if (await removeMods(base, list, alive, { onUndo: reload })) reload();
   }
   const showClient = () => (shared?.show ? shared.show('client') : openMods('client'));
 </script>
 
-{#if twice.length}
-  <!-- A mod in twice stops Fabric and Quilt from loading; NeoForge and Forge load one. -->
-  <Notice id="mods-twice" tier={/^(fabric|quilt)/i.test(data?.loader || '') ? 'stop' : 'info'} title="{twice.length} mod{twice.length === 1 ? ' is' : 's are'} in twice" subject={briefNames(twice.map((l) => l[0].name))}>
-    {#snippet primary(fit)}<button class={mainClass(fit)} title="Removes the older copies. Undo from History." onclick={keepNewest}>Keep newest</button>{/snippet}
-  </Notice>
+<!-- Same wording and rule as the desktop (install::duplicates, worked out on the server): Fabric and Quilt won't start with both; NeoForge and Forge load the highest version, which is only a note, and nothing at all when every copy is the pack's. A copy the pack lists is never offered for removal. -->
+{#snippet stopBtn(fit)}<button class={mainClass(fit)} title="Removes the copy that does nothing. Undo from History." onclick={() => removeExtra(olderStops)}>Remove {olderStops.length === 1 ? 'other copy' : 'other copies'}</button>{/snippet}
+{#snippet noteBtn(fit)}<button class={mainClass(fit)} title="Removes the copy that does nothing. Undo from History." onclick={() => removeExtra(olderNotes)}>Remove {olderNotes.length === 1 ? 'other copy' : 'other copies'}</button>{/snippet}
+{#if stops.length}
+  <Notice id="mods-twice-stop" tier="stop" title={stopTitle(stops.length)} subject={briefNames(stops.map((d) => d.name))} primary={olderStops.length ? stopBtn : null} />
+{/if}
+{#if notes.length}
+  <Notice id="mods-twice" tier="info" title={note.title} subject={note.subject} primary={olderNotes.length ? noteBtn : null} />
 {/if}
 {#if clientOn && chip !== 'client'}
   <Notice id="mods-client-on" tier="choice" title="{clientOn} client-only mod{clientOn === 1 ? '' : 's'} on" subject="Servers usually don't need {clientOn === 1 ? 'it' : 'them'}, and some won't start with them" closeKey="hopper.client-on.{sid}.{clientOn}">

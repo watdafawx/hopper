@@ -450,10 +450,38 @@ async fn list(
             "categories_pending": cats_pending,
             "sides_pending": sides_pending,
             "mods": rows,
+            // The desktop's "in twice" notes, from the same code.
+            "duplicates": duplicate_rows(&inst, &pack, no_list),
         }))
     })
     .await?;
     Ok(Json(v))
+}
+
+/// [`install::duplicates`] for the web UI: the desktop's wording and its
+/// rule for what is worth saying (nothing when every copy came with the
+/// pack). `removable` lists the copies that may be offered for removal:
+/// never one the pack lists, and never the copy that loads.
+fn duplicate_rows(inst: &Instance, pack: &Option<PackMods>, no_list: bool) -> Vec<Value> {
+    install::duplicates(inst)
+        .into_iter()
+        .filter(|d| d.is_shown())
+        .map(|d| {
+            let packed = |f: &str| no_list || inst.addon_by_file(f).is_some_and(|a| pack_mod(pack, a));
+            // The copy that loads stays (when the game won't start with both,
+            // either may go), and never one the pack lists.
+            let mut removable: Vec<&String> = d.files.iter().enumerate().filter(|(i, f)| (*i > 0 || d.is_problem()) && !packed(f)).map(|(_, f)| f).collect();
+            // Both copies are the player's and neither loads (Fabric): one stays.
+            if removable.len() == d.files.len() {
+                removable.remove(0);
+            }
+            json!({
+                "name": d.name, "note": d.note(), "files": d.files, "loads": d.loads,
+                "problem": d.is_problem(), "all_from_pack": d.all_from_pack,
+                "removable": removable,
+            })
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -1182,6 +1210,71 @@ mod tests {
         assert_eq!(files, vec![("dh-3.2.0.jar", 1, false), ("jei.jar", 3, true)]);
         assert!(!hopper_core::server_mods::heal(&mut i));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ATM10's CC: Tweaked in twice: 1.113.1 from the manifest, another
+    /// version beside it. As the desktop: nothing when both are the pack's,
+    /// the loaded-version note when the player added one, and a copy the
+    /// pack lists is never offered for removal.
+    #[test]
+    fn duplicates_follow_the_desktop_and_never_offer_pack_copies() {
+        use hopper_core::instances::{Addon, Instance};
+        use std::io::Write;
+        let jar = |path: &std::path::Path, version: &str| {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+            z.start_file::<_, ()>("META-INF/neoforge.mods.toml", Default::default()).unwrap();
+            write!(z, "[[mods]]
+modId=\"computercraft\"
+version=\"{version}\"
+").unwrap();
+            z.finish().unwrap();
+        };
+        let root = std::env::temp_dir().join(format!("hopperd-dups-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mods = root.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        jar(&mods.join("cc-tweaked-1.113.1.jar"), "1.113.1");
+        jar(&mods.join("cc-tweaked-1.120.2.jar"), "1.120.2");
+        let add = |file: &str, project, from_pack| Addon {
+            file_name: file.into(),
+            name: "CC: Tweaked".into(),
+            project_id: project,
+            enabled: true,
+            from_pack,
+            ..Default::default()
+        };
+        let mut inst = Instance {
+            root: root.clone(),
+            loader: "neoforge-21.1.200".into(),
+            game_version: "1.21.1".into(),
+            addons: vec![add("cc-tweaked-1.113.1.jar", 282001, true), add("cc-tweaked-1.120.2.jar", 0, true)],
+            ..Default::default()
+        };
+        // Both from the pack: it ships it that way on purpose.
+        assert!(super::duplicate_rows(&inst, &None, false).is_empty());
+        // The newer one is the player's: the note, and the pack's copy stays.
+        inst.addons[1] = add("cc-tweaked-1.120.2.jar", 1676502, false);
+        let rows = super::duplicate_rows(&inst, &None, false);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["note"], "CC: Tweaked is in twice. Only 1.120.2 loads; the other copy does nothing.");
+        assert_eq!(rows[0]["problem"], false);
+        assert_eq!(rows[0]["removable"], serde_json::json!([]), "the other copy is the pack's");
+        // The pack's copy loads and the player's is the dead one: it may go.
+        jar(&mods.join("cc-tweaked-1.120.2.jar"), "1.100.0");
+        let rows = super::duplicate_rows(&inst, &None, false);
+        assert_eq!(rows[0]["loads"], "1.113.1");
+        assert_eq!(rows[0]["removable"], serde_json::json!(["cc-tweaked-1.120.2.jar"]));
+        // A pack whose list can't be had: nothing says what is the player's.
+        assert_eq!(super::duplicate_rows(&inst, &None, true)[0]["removable"], serde_json::json!([]));
+        // Fabric refuses the pair: a problem, still never the pack's copy.
+        inst.loader = "fabric-0.16.0".into();
+        let rows = super::duplicate_rows(&inst, &None, false);
+        assert_eq!(rows[0]["problem"], true);
+        assert_eq!(rows[0]["removable"], serde_json::json!(["cc-tweaked-1.120.2.jar"]), "the player's copy goes, the pack's stays");
+        // Neither is the pack's: one stays.
+        inst.addons[0] = add("cc-tweaked-1.113.1.jar", 5, false);
+        assert_eq!(super::duplicate_rows(&inst, &None, false)[0]["removable"].as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
