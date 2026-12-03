@@ -155,8 +155,10 @@ fn card_view(store: &Entity<Store>, c: JarCard, window: &mut Window, cx: &mut Ap
                             .id(id("details-toggle"))
                             .clickable(cx)
                             .rounded(theme.radius)
-                            .px_1()
-                            .text_color(theme.primary)
+                            // The primary orange on the light card measured 3.3:1; plain
+                            // text colour with an underline reads as a link and passes.
+                            .text_color(theme.foreground)
+                            .underline()
                             .child(if open { "Hide details" } else { "Details" })
                             .on_click(move |_, _, cx| {
                                 d.update(cx, |v, cx| {
@@ -353,7 +355,7 @@ pub fn open_share(store: Entity<Store>, root: PathBuf, file: String, window: &mu
             1 => format!("{} (1 person)", names[0]),
             n => format!("{} ({n} people)", names.join(", ")),
         };
-        let license = if facts.license.trim().is_empty() { "Nothing".to_string() } else { facts.license.trim().to_string() };
+        let license = if facts.license.trim().is_empty() { "It doesn't say".to_string() } else { facts.license.trim().to_string() };
 
         let field = |label: &str, value: String| {
             h_flex()
@@ -405,7 +407,8 @@ pub fn open_share(store: Entity<Store>, root: PathBuf, file: String, window: &mu
             }
             form = form.child(list);
         }
-        if needs_ack {
+        // Nothing left to share to (already shared everywhere): the tick would do nothing.
+        if needs_ack && !open.is_empty() {
             let p = pick.clone();
             form = form.child(
                 Checkbox::new("jar-ack")
