@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sharing a mod from your PC</title>
+<style>
+:root { --bg:#16181d; --panel:#1f2229; --card:#262a33; --line:#343a46; --fg:#e6e8ec; --mute:#9aa1ad; --orange:#f08a24; --green:#3fb950; --warn:#d29922; --info:#4ea1ff; --danger:#e5534b; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.45 "Segoe UI", system-ui, sans-serif; padding:24px 16px 48px; }
+h1 { font-size:20px; margin:0 0 4px; } h2 { font-size:16px; margin:0 0 4px; } h3 { font-size:12px; margin:16px 0 6px; color:var(--mute); text-transform:uppercase; letter-spacing:.06em; font-weight:600; }
+p { color:var(--mute); margin:0 0 10px; max-width:72ch; }
+.pickline { background:#3a2a14; border:1px solid #6a4a1c; color:#ffd9a8; border-radius:8px; padding:10px 14px; margin:12px 0 20px; max-width:90ch; }
+.grid { display:grid; gap:20px; grid-template-columns:repeat(auto-fit,minmax(360px,1fr)); }
+.board { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; }
+.board.pick { outline:2px solid var(--orange); }
+.tag { display:inline-block; font-size:11px; padding:1px 8px; border-radius:99px; background:#3a2a14; color:var(--orange); margin-left:6px; vertical-align:middle; }
+.tag.no { background:#2c2f38; color:var(--mute); }
+.win { background:#121419; border-radius:8px; padding:12px; position:relative; }
+.row { display:flex; align-items:flex-start; gap:8px; padding:6px 8px; border-radius:6px; }
+.row:hover { background:#1a1d24; }
+.ico { width:20px; height:20px; border-radius:4px; background:#5b7; flex:none; margin-top:1px; }
+.ico.q { background:#6b7280; }
+.name { font-weight:600; } .sub { color:var(--mute); font-size:12px; }
+.warn { color:var(--warn); font-size:12px; margin-top:2px; }
+.grow { flex:1; min-width:0; }
+.btn { font:inherit; font-size:12px; border-radius:6px; padding:3px 12px; border:1px solid var(--line); background:transparent; color:var(--fg); white-space:nowrap; }
+.btn.fill { background:var(--orange); border-color:var(--orange); color:#1b1206; font-weight:600; }
+.btn.go { background:var(--green); border-color:var(--green); color:#06210d; font-weight:600; }
+.btn.ghost { border-color:transparent; color:var(--mute); }
+.chip { font-size:11px; padding:1px 8px; border-radius:99px; background:#1d3a5a; color:var(--info); margin-left:6px; }
+.chip.warn { background:#3b3115; color:var(--warn); }
+.chip.ok { background:#16351f; color:var(--green); }
+.dlg { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; margin-top:6px; }
+.dlg .t { font-weight:600; margin-bottom:6px; }
+.dlg .btns { display:flex; gap:8px; justify-content:flex-end; margin-top:12px; }
+.field { display:flex; justify-content:space-between; gap:10px; padding:4px 0; border-bottom:1px solid #2d323d; font-size:13px; }
+.field span:first-child { color:var(--mute); }
+.check { display:flex; gap:8px; align-items:flex-start; margin-top:10px; font-size:13px; }
+.box { width:14px; height:14px; border:1px solid var(--mute); border-radius:3px; flex:none; margin-top:2px; }
+.box.on { background:var(--orange); border-color:var(--orange); }
+.bar { height:6px; background:#2d323d; border-radius:3px; overflow:hidden; margin-top:6px; }
+.bar i { display:block; height:100%; background:var(--orange); }
+.needs { border-left:3px solid var(--orange); background:#1b1e25; border-radius:6px; padding:10px 12px; margin-top:6px; }
+.cmp { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+.cmp > div > .lab { font-size:11px; color:var(--mute); margin-bottom:4px; }
+.pros { font-size:12px; color:var(--mute); margin:10px 0 0; padding-left:18px; }
+.pros li { margin:2px 0; }
+@media (max-width:760px) { .cmp { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<h1>Sharing a mod that isn't on any mod site</h1>
+<p>Mia has <b>Ancient Rings</b>, a mod on no site. Noah is in her group, <b>Survival crew</b>. Three ways to get the file from Mia to Noah. Each board shows the sender, the receiver and the left-out row, today and after.</p>
+<div class="pickline"><b>Pick: A.</b> It is the only option where nothing leaves Mia's PC until she says so, nothing lands on Noah's PC until he says so, and it reuses the "Needs you" cards and History people already know. B hides the safety question inside a small button on a warning row; C needs both friends online at once.</div>
+
+<div class="grid">
+
+<!-- ================= A ================= -->
+<section class="board pick">
+  <h2>A. A question for each side <span class="tag">pick</span></h2>
+  <p>Mia chooses to share. Noah gets a card in "Needs you" and decides.</p>
+
+  <h3>Left-out row, today</h3>
+  <div class="win"><div class="row"><div class="ico"></div><div class="grow"><div class="name">Survival crew pack</div><div class="sub">From Mia</div><div class="warn">Ancient Rings isn't on any mod site, so Hopper can't download it. Ask Mia to send it.</div></div></div></div>
+
+  <h3>Left-out row, after</h3>
+  <div class="cmp">
+    <div><div class="lab">Mia hasn't shared it</div><div class="win"><div class="row"><div class="ico"></div><div class="grow"><div class="name">Survival crew pack</div><div class="sub">From Mia</div><div class="warn">Ancient Rings isn't on any mod site. Mia hasn't shared it with the group yet.</div></div><button class="btn">Ask Mia</button></div></div></div>
+    <div><div class="lab">Mia shared it</div><div class="win"><div class="row"><div class="ico"></div><div class="grow"><div class="name">Survival crew pack</div><div class="sub">From Mia</div><div class="warn">Mia can send you Ancient Rings (1.2 MB).</div></div><button class="btn fill">Get it</button></div></div></div>
+  </div>
+
+  <h3>Sender: Mia's mod row, "Share with Survival crew"</h3>
+  <div class="win">
+    <div class="row"><div class="ico q"></div><div class="grow"><div class="name">Ancient Rings <span class="chip warn">Only on this PC</span></div><div class="sub">ancient-rings-1.4.jar · not on CurseForge or Modrinth</div></div><button class="btn">Share with Survival crew</button></div>
+    <div class="dlg">
+      <div class="t">Share Ancient Rings with Survival crew?</div>
+      <div class="field"><span>File</span><span>ancient-rings-1.4.jar · 1.2 MB</span></div>
+      <div class="field"><span>Asked</span><span>Noah, Ava (2 people)</span></div>
+      <div class="field"><span>The mod says</span><span>All Rights Reserved</span></div>
+      <div class="check"><div class="box on"></div><div>I'm allowed to share this file.</div></div>
+      <p style="margin:10px 0 0;font-size:12px">Hopper keeps a copy for up to 7 days so friends can get it, then deletes it. You can stop sharing any time.</p>
+      <div class="btns"><button class="btn">Cancel</button><button class="btn fill">Share</button></div>
+    </div>
+  </div>
+
+  <h3>Receiver: Noah's card</h3>
+  <div class="win">
+    <div class="needs">
+      <div class="t" style="font-weight:600">Mia wants to send you Ancient Rings <span class="sub">(1.2 MB)</span></div>
+      <div class="sub" style="margin:4px 0 8px">It isn't on CurseForge or Modrinth, so only Mia has it. Mods can run anything on your PC. Only accept it from someone you trust.</div>
+      <div class="sub" style="margin-bottom:8px">License it says: All Rights Reserved · <u>Details</u></div>
+      <div style="display:flex;gap:8px"><button class="btn fill">Get it</button><button class="btn">Not now</button></div>
+    </div>
+    <div class="needs" style="margin-top:10px;border-left-color:var(--info)">
+      <div class="t" style="font-weight:600">Getting Ancient Rings from Mia</div>
+      <div class="bar"><i style="width:62%"></i></div>
+    </div>
+    <div class="needs" style="margin-top:10px;border-left-color:var(--green)">
+      <div class="t" style="font-weight:600">Ancient Rings is in your mods <span class="chip ok">From Mia</span></div>
+      <div class="sub">Checked: it's the file Mia sent. You can undo this in History.</div>
+    </div>
+    <div class="needs" style="margin-top:10px;border-left-color:var(--danger)">
+      <div class="t" style="font-weight:600">Ancient Rings didn't come through</div>
+      <div class="sub">The file wasn't the one Mia sent, so Hopper threw it away. Ask Mia to share it again. <u>Try again</u></div>
+    </div>
+  </div>
+  <ul class="pros"><li>Consent on both sides, per file.</li><li>Works when Mia goes offline after sharing.</li><li>Same card, same History, same Undo as every other group change.</li></ul>
+</section>
+
+<!-- ================= B ================= -->
+<section class="board">
+  <h2>B. One button on the warning row <span class="tag no">not picked</span></h2>
+  <p>No cards. Mia shares from the row; Noah presses Get it on the row.</p>
+
+  <h3>Left-out row, today</h3>
+  <div class="win"><div class="row"><div class="ico"></div><div class="grow"><div class="name">Survival crew pack</div><div class="sub">From Mia</div><div class="warn">Ancient Rings isn't on any mod site, so Hopper can't download it. Ask Mia to send it.</div></div></div></div>
+
+  <h3>Left-out row, after</h3>
+  <div class="win"><div class="row"><div class="ico"></div><div class="grow"><div class="name">Survival crew pack</div><div class="sub">From Mia</div><div class="warn">Ancient Rings isn't on any mod site. Mia shared it with the group.</div></div><button class="btn go">Get it</button></div></div>
+
+  <h3>Sender</h3>
+  <div class="win"><div class="row"><div class="ico q"></div><div class="grow"><div class="name">Ancient Rings <span class="chip warn">Only on this PC</span></div><div class="sub">Everyone in Survival crew gets it, one tap on their side</div></div><span class="btn">Share ▾</span></div></div>
+
+  <h3>Receiver</h3>
+  <div class="win"><div class="row"><div class="ico"></div><div class="grow"><div class="name">Ancient Rings</div><div class="bar"><i style="width:40%"></i></div></div><button class="btn ghost">Cancel</button></div></div>
+
+  <ul class="pros"><li>Smallest build.</li><li>Why not: the only warning about running a stranger's code is a fine-print line. The license is never shown. A button on a warning row asks nothing of the sender.</li></ul>
+</section>
+
+<!-- ================= C ================= -->
+<section class="board">
+  <h2>C. Send to one person, live <span class="tag no">not picked</span></h2>
+  <p>Mia picks a friend and sends. The file goes straight through, nothing kept.</p>
+
+  <h3>Left-out row, today</h3>
+  <div class="win"><div class="row"><div class="ico"></div><div class="grow"><div class="name">Survival crew pack</div><div class="sub">From Mia</div><div class="warn">Ancient Rings isn't on any mod site, so Hopper can't download it. Ask Mia to send it.</div></div></div></div>
+
+  <h3>Left-out row, after</h3>
+  <div class="win"><div class="row"><div class="ico"></div><div class="grow"><div class="name">Survival crew pack</div><div class="sub">From Mia</div><div class="warn">Ancient Rings isn't on any mod site. Mia is offline. Try again when she's on.</div></div><button class="btn" disabled style="opacity:.5">Get it</button></div></div>
+
+  <h3>Sender</h3>
+  <div class="win"><div class="dlg" style="margin:0"><div class="t">Send Ancient Rings to…</div>
+    <div class="field"><span>Noah</span><span class="chip ok">online</span></div>
+    <div class="field"><span>Ava</span><span class="chip warn">offline</span></div>
+    <div class="sub" style="margin-top:8px">Both of you need Hopper open while it sends.</div>
+    <div class="btns"><button class="btn fill">Send to Noah</button></div></div></div>
+
+  <h3>Receiver</h3>
+  <div class="win"><div class="dlg" style="margin:0"><div class="t">Mia is sending you Ancient Rings (1.2 MB)</div>
+    <div class="btns"><button class="btn">Decline</button><button class="btn fill">Accept</button></div></div></div>
+
+  <ul class="pros"><li>Nothing stored anywhere, so nothing to host.</li><li>Why not: friends who play at different times can never get it, and each friend is a separate send. Needs a new live pipe on the sync service.</li></ul>
+</section>
+
+</div>
+</body>
+</html>
