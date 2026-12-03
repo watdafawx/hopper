@@ -213,13 +213,14 @@ impl Check {
 
 /// The install card's line when nothing else downloads or updates and
 /// nothing is wrong, and whether it may show as good (green). Green says
-/// "Nothing else needed" only when every needed mod's version was read;
-/// with `unchecked` > 0 it says what it knows, in a neutral tone.
-pub fn calm_line(size: &str, unchecked: usize) -> (String, bool) {
-    if unchecked == 0 {
-        (format!("Nothing else needed · {size}"), true)
-    } else {
-        (format!("Nothing else to download · versions not checked · {size}"), false)
+/// "Nothing else needed" only when the check ran and every needed mod's
+/// version was read. `unchecked` is None while there is no check result
+/// (still loading, failed, not run) and Some(n) with n needed mods unread
+/// once it ran; both say what is known, in a neutral tone.
+pub fn calm_line(size: &str, unchecked: Option<usize>) -> (String, bool) {
+    match unchecked {
+        Some(0) => (format!("Nothing else needed · {size}"), true),
+        _ => (format!("Nothing else to download · versions not checked · {size}"), false),
     }
 }
 
@@ -1007,8 +1008,10 @@ versionRange = "[1.6.0,)"
         assert!(n.chip().is_none());
         // The card must not call that "Nothing else needed" in green.
         assert_eq!(c.unchecked(), 1);
-        assert_eq!(calm_line("5 MB", c.unchecked()), ("Nothing else to download · versions not checked · 5 MB".to_string(), false));
-        assert_eq!(calm_line("5 MB", 0), ("Nothing else needed · 5 MB".to_string(), true));
+        assert_eq!(calm_line("5 MB", Some(c.unchecked())), ("Nothing else to download · versions not checked · 5 MB".to_string(), false));
+        assert_eq!(calm_line("5 MB", Some(0)), ("Nothing else needed · 5 MB".to_string(), true));
+        // No check result at all (loading, failed, not run) is never green.
+        assert_eq!(calm_line("5 MB", None), ("Nothing else to download · versions not checked · 5 MB".to_string(), false));
         // A range Hopper can't read.
         let (m, f, jar) = flora("[NONE,)");
         let net = Fake { needs: HashMap::from([(100, Some(jar))]), newest: HashMap::new(), offline: false };
