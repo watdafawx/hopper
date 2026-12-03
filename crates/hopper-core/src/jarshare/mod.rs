@@ -15,9 +15,11 @@
 //!   (size, sha256, jar shape) before anything lands, and lands through the
 //!   normal apply path ([`install::get_it`]) with a History row and Undo.
 //!
-//! Nothing in here runs a jar, and nothing here talks to the real relay.
+//! Nothing in here runs a jar. Only [`http_host::HttpHost`] talks to the
+//! sync service (phase 2); everything else works against the trait.
 
 pub mod host;
+pub mod http_host;
 pub mod inbox;
 pub mod install;
 pub mod offer;

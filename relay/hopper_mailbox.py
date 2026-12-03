@@ -12,7 +12,14 @@ everyone in it who said yes, and to anyone who joins later; whoever leaves
 gets a "revoke" for it. See design/friends-sync.md for the protocol.
 
 Only the loopback interface is used here; Cloudflare Tunnel publishes it as
-sync.kyuubi.dev. There is no file storage, no jar upload and no web UI.
+sync.kyuubi.dev. There is no web UI.
+
+One exception to "never jars": a player may choose to send a group a jar
+that is on no mod site (design/local-jar-sharing.md). Those bytes never go
+into the state file: they are streamed to a file named by their sha256 in a
+folder of their own, kept for the group the sender named for at most seven
+days, and deleted once every member has fetched or declined them. See the
+"shared jars" section.
 
 This runs on a public machine, so everything a stranger can send is bounded:
 body size, stored bytes per account, queue length, connections, long-polls,
@@ -26,6 +33,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
 import sys
@@ -119,6 +127,33 @@ V1_KINDS = ("recipe",)
 REVOKE_REASONS = ("unshared", "deleted")
 # These two matter most; a full queue drops everything else first.
 KEEP_KINDS = ("recipe", "revoke")
+# Shared jars (see the "shared jars" section). HOPPER_MAILBOX_JARS=0 is the
+# kill switch: the routes answer 501 `jars_off` and /v1/health says
+# `jars: false`, so desktops hide the Share button. Held files stay on disk
+# until they expire or are deleted by hand.
+JARS_ON = os.environ.get("HOPPER_MAILBOX_JARS", "1") != "0"
+# The folder for the bytes and the takedown list. Empty means next to the
+# state file (`jars/` and `jar-blocklist.txt`).
+JAR_DIR = os.environ.get("HOPPER_MAILBOX_JAR_DIR", "")
+JAR_BLOCKLIST = os.environ.get("HOPPER_MAILBOX_JAR_BLOCKLIST", "")
+JAR_MAX_BYTES = 25 * 1024 * 1024        # one jar (under Cloudflare's 100 MB request limit)
+JAR_MIN_BYTES = 22                      # the smallest zip there is (an empty one)
+JAR_SENDER_BYTES = 100 * 1024 * 1024    # what one sender may have held at once ...
+JAR_SENDER_COUNT = 30                   # ... and in how many jars
+JAR_SERVICE_BYTES = _env_int("HOPPER_MAILBOX_JAR_BYTES", 2 * 1024 * 1024 * 1024)
+JAR_SERVICE_COUNT = 2000
+JAR_MIN_FREE = _env_int("HOPPER_MAILBOX_JAR_MIN_FREE", 1024 * 1024 * 1024)   # disk left free
+JAR_HOLD_SECS = 7 * 24 * 3600
+JAR_UPLOADS_PER_HOUR = 10               # per account; failed ones count too
+JAR_UPLOADS_PER_HOUR_IP = 30            # per client address
+JAR_DOWNLOADS_PER_HOUR = 60             # per account
+JAR_TRANSFERS = 32                      # uploads and downloads at once, whole service
+JAR_TRANSFERS_PER_USER = 3
+# A transfer gets a minute plus the time its size takes at this rate (32 KB/s,
+# so 25 MB has about 14 minutes). Slower than that and it is cut off.
+JAR_MIN_RATE = 32 * 1024
+JAR_CHUNK = 64 * 1024
+JAR_PART_TTL = 3600                     # a half-written upload older than this is junk
 
 lock = threading.RLock()
 
@@ -130,6 +165,7 @@ def _fresh_state():
         "invites": {},    # code -> {owner, expires, inst}
         "events": {},     # id -> [event]; see make_event
         "groups": {},     # gid -> {name, owner, created, members, packs, follows}
+        "jars": {},       # sha256 -> {size, at, expires, holds}; see the shared jars section
         "seq": 0,
     }
 
@@ -235,6 +271,12 @@ def reset(path=None):
         _writer["added"] = 0
         _sender_bytes.clear()
         _closing.clear()
+        jar_limit.clear()
+        _jar_live["reserved"].clear()
+        _jar_live["slots"].clear()
+        _jar_live["slots_total"] = 0
+        _jar_blocked["key"] = None
+        _jar_blocked["set"] = frozenset()
 
 
 def load():
@@ -258,7 +300,7 @@ def load():
         s = json.loads(raw)
         if not isinstance(s, dict):
             raise ValueError("state is not an object")
-        for k in ("users", "friends", "invites", "events", "groups"):
+        for k in ("users", "friends", "invites", "events", "groups", "jars"):
             if k in s and not isinstance(s[k], dict):
                 raise ValueError(f"state.{k} is not an object")
         if "seq" in s and not isinstance(s["seq"], int):
@@ -298,6 +340,9 @@ def load():
         gone = prune_accounts()
         if gone:
             print(f"removed {gone} idle accounts with no friends or groups", file=sys.stderr)
+        # Half-written uploads from before the restart, and files no entry
+        # names, go now.
+        jar_sweep_files(start=True)
         # Everything just read is on disk already.
         _writer["durable_seq"] = state["seq"]
 
@@ -350,6 +395,9 @@ def prune_accounts():
             before = len(q)
             q[:] = [e for e in q if not event_expired(e, t)]
             changed += before - len(q)
+        if jar_sweep(t):
+            changed += 1
+        jar_sweep_files()
         if changed:
             mark_dirty()
         return len(drop)
@@ -925,6 +973,7 @@ def drop_member(gid, g, m, actor):
     and the packs they shared into it are taken back from the others."""
     was_joined = joined(g, m)
     del g["members"][m]
+    jar_forget_member(gid, m)
     if was_joined:
         for k, p in list(g["packs"].items()):
             if p["from"] == m:
@@ -946,6 +995,375 @@ def unfriend_groups(a, b):
             drop_member(gid, g, b, a)
         elif g["owner"] == b and a in g["members"]:
             drop_member(gid, g, a, b)
+
+
+# ── shared jars ──────────────────────────────────────────────────────
+#
+# A jar a player chose to send to a group (design/local-jar-sharing.md).
+# Everything about it is hostile until checked:
+#
+#  - the id is the sha256 of the bytes, 64 lower-case hex characters, and is
+#    the only thing that ever becomes a file name (no extension, no path);
+#  - the bytes are hashed as they arrive and kept only if they hash to that
+#    id, are exactly the length declared, and start like a zip; they are
+#    never opened, unpacked or run here, and are stored without any exec bit;
+#  - an upload is streamed to a temporary file in 64 KB pieces and renamed
+#    into place, so memory stays flat whatever the size;
+#  - only a joined member of the group named can fetch it, and only while a
+#    hold for that group is live (404 otherwise, the same as no such jar);
+#  - an upload is counted against the sender (bytes and count), the service
+#    (bytes, count, free disk), an hourly allowance and a limit on transfers
+#    at once, all before any byte is read;
+#  - a takedown is one line in the blocklist file: the jar is deleted at the
+#    next request and its upload is refused from then on.
+#
+# What is kept in the state file per jar is small:
+#   {size, at, expires, holds: {"<owner>/<gid>": {owner, group, pending}}}
+# `pending` is the group's other joined members when it was sent. A hold
+# ends when they have all said "got" or "declined", when the sender takes it
+# back or leaves the group, or when the group goes; a jar with no hold left,
+# or past `expires`, is deleted. Re-sending the same jar to the same group
+# starts its seven days again.
+#
+# Each check below is its own function so the tests can switch one off and
+# show that a test fails without it (JarMutationTest).
+
+_SHA = re.compile(r"[0-9a-f]{64}")
+_JAR_PATH = re.compile(r"/v1/jars/([^/]*)(?:/([a-z]+))?")
+_ZIP_MAGIC = b"PK\x03\x04"
+
+jar_limit = Limiter()
+# Bytes promised to uploads still arriving (per sender, and "" for the whole
+# service), and transfers going on now (per account).
+_jar_live = {"reserved": {}, "slots": {}, "slots_total": 0}
+_jar_blocked = {"key": None, "set": frozenset()}
+
+
+def jar_dir():
+    d = JAR_DIR or os.path.join(os.path.dirname(STATE) or ".", "jars")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    return d
+
+
+def jar_path(sha):
+    # Only ever called with an id that passed jar_bad_id.
+    return os.path.join(jar_dir(), sha)
+
+
+def jar_blocklist():
+    """The takedown list: one sha256 per line, `#` starts a comment. Read
+    again whenever the file changes, so a takedown needs no restart."""
+    path = JAR_BLOCKLIST or os.path.join(os.path.dirname(STATE) or ".", "jar-blocklist.txt")
+    try:
+        st = os.stat(path)
+    except OSError:
+        _jar_blocked["key"], _jar_blocked["set"] = None, frozenset()
+        return _jar_blocked["set"]
+    key = (path, st.st_mtime_ns, st.st_size)
+    if key != _jar_blocked["key"]:
+        out = set()
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    word = line.split("#", 1)[0].strip().lower()
+                    if _SHA.fullmatch(word):
+                        out.add(word)
+        except OSError as e:
+            print(f"jar blocklist unreadable: {e}", file=sys.stderr)
+            return _jar_blocked["set"]
+        _jar_blocked["key"], _jar_blocked["set"] = key, frozenset(out)
+    return _jar_blocked["set"]
+
+
+def _remove(path):
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        # Windows can't delete a file someone is still downloading; the
+        # hourly sweep takes it later (it has no entry any more).
+        pass
+
+
+def jar_drop(sha):
+    """Forgets a jar and deletes its bytes (holding the lock)."""
+    if state["jars"].pop(sha, None) is not None:
+        _remove(jar_path(sha))
+        return True
+    return False
+
+
+# -- the checks. Each returns None when the request may go on, else the
+# -- (status, body) to answer with.
+
+
+def jar_bad_id(sha):
+    """The id becomes a file name, so it is 64 lower-case hex characters and
+    nothing else."""
+    if not _SHA.fullmatch(sha or ""):
+        return 400, {"error": "not a jar id", "code": "bad_id"}
+    return None
+
+
+def jar_check_length(n):
+    """`n` is the declared Content-Length (None when there is none). A body
+    of unknown length is never read."""
+    if n is None:
+        return 411, {"error": "send the file's length", "code": "length_required"}
+    if n > JAR_MAX_BYTES:
+        return 413, {"error": "this file is too big to send", "code": "too_large"}
+    if n < JAR_MIN_BYTES:
+        return 400, {"error": "that is not a jar", "code": "not_a_jar"}
+    return None
+
+
+def jar_check_groups(uid, gids):
+    """The sender is a joined member of every group named."""
+    if not gids:
+        return 400, {"error": "name a group", "code": "no_group"}
+    for gid in gids:
+        if group_of(gid, uid) is None:
+            return 404, {"error": "no such group", "code": "not_found"}
+    return None
+
+
+def jar_blocked(sha):
+    return sha in jar_blocklist()
+
+
+def jar_check_blocked(sha):
+    if jar_blocked(sha):
+        return 451, {"error": "the sync service won't take this file", "code": "blocked"}
+    return None
+
+
+def jar_sender_use(uid):
+    """(bytes, jars) `uid` has held: a jar sent to two groups counts once."""
+    n = count = 0
+    for j in state["jars"].values():
+        if any(h["owner"] == uid for h in j["holds"].values()):
+            n += j["size"]
+            count += 1
+    return n, count
+
+
+def jar_check_room(uid, sha, n):
+    """Room for `n` more bytes from `uid`, counting uploads still arriving.
+    A jar the sender already holds costs them nothing again; one anybody
+    holds costs the service nothing again."""
+    j = state["jars"].get(sha)
+    mine = bool(j and any(h["owner"] == uid for h in j["holds"].values()))
+    res = _jar_live["reserved"]
+    if not mine:
+        used, count = jar_sender_use(uid)
+        if used + res.get(uid, 0) + n > JAR_SENDER_BYTES or count >= JAR_SENDER_COUNT:
+            return 409, {"error": "you already have too many files waiting to be picked up", "code": "sender_full"}
+    if j is None:
+        stored = sum(x["size"] for x in state["jars"].values()) + res.get("", 0)
+        if stored + n > JAR_SERVICE_BYTES or len(state["jars"]) >= JAR_SERVICE_COUNT:
+            return 503, {"error": "the sync service is full; try again later", "code": "busy"}
+        try:
+            free = shutil.disk_usage(jar_dir()).free
+        except OSError:
+            free = 0
+        if free - n < JAR_MIN_FREE:
+            return 503, {"error": "the sync service is full; try again later", "code": "busy"}
+    return None
+
+
+def jar_check_rate(uid, ip, upload):
+    """Takes a place in the hourly allowance (before the body is read, so a
+    crowd of slow uploads can't all see room). Failed tries count too."""
+    if upload:
+        if not jar_limit.take("u:" + uid, 3600, JAR_UPLOADS_PER_HOUR):
+            return 429, {"error": "you've sent a lot of files this hour; try again later", "code": "rate_limited"}
+        if not jar_limit.take("i:" + ip, 3600, JAR_UPLOADS_PER_HOUR_IP):
+            return 429, {"error": "too many files sent from here this hour; try again later", "code": "rate_limited"}
+    elif not jar_limit.take("d:" + uid, 3600, JAR_DOWNLOADS_PER_HOUR):
+        return 429, {"error": "too many downloads this hour; try again later", "code": "rate_limited"}
+    return None
+
+
+def jar_take_slot(uid):
+    """One of the transfers allowed at once; release with jar_free_slot."""
+    with lock:
+        if _jar_live["slots_total"] >= JAR_TRANSFERS:
+            return 503, {"error": "the sync service is busy; try again later", "code": "busy"}
+        if _jar_live["slots"].get(uid, 0) >= JAR_TRANSFERS_PER_USER:
+            return 429, {"error": "too many transfers at once", "code": "rate_limited"}
+        _jar_live["slots"][uid] = _jar_live["slots"].get(uid, 0) + 1
+        _jar_live["slots_total"] += 1
+    return None
+
+
+def jar_free_slot(uid):
+    with lock:
+        left = _jar_live["slots"].get(uid, 0) - 1
+        if left > 0:
+            _jar_live["slots"][uid] = left
+        else:
+            _jar_live["slots"].pop(uid, None)
+        _jar_live["slots_total"] = max(0, _jar_live["slots_total"] - 1)
+
+
+def jar_check_hash(sha, digest):
+    """The bytes are the ones the id names."""
+    if digest != sha:
+        return 400, {"error": "the file wasn't the one that was announced", "code": "bad_bytes"}
+    return None
+
+
+def jar_check_magic(head):
+    """A jar is a zip. Only the first four bytes are looked at; nothing here
+    opens it."""
+    if head[:4] != _ZIP_MAGIC:
+        return 415, {"error": "that is not a jar", "code": "not_a_jar"}
+    return None
+
+
+def jar_expired(j, t):
+    return j["expires"] <= t
+
+
+def jar_can_fetch(uid, gid, sha):
+    """The jar's entry, if `uid` is a joined member of `gid` and a hold for
+    `gid` is live; else None. Anything else is 404 to the asker."""
+    if group_of(gid, uid) is None:
+        return None
+    j = state["jars"].get(sha)
+    if not j or not any(h["group"] == gid for h in j["holds"].values()):
+        return None
+    return j
+
+
+def jar_hold_finished(h):
+    return not h["pending"]
+
+
+def jar_headers(handler, size, sha):
+    """Download headers: bytes to save, never a page to show or a type to
+    guess, never cached on the way."""
+    handler.send_header("Content-Type", "application/octet-stream")
+    handler.send_header("Content-Length", str(size))
+    handler.send_header("X-Content-Type-Options", "nosniff")
+    handler.send_header("Content-Disposition", 'attachment; filename="%s.jar"' % sha)
+    handler.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+    handler.send_header("Cache-Control", "private, no-store")
+
+
+# -- keeping the folder tidy (all holding the lock)
+
+
+def jar_sweep(t=None):
+    """Drops jars past their time and jars on the takedown list. True if
+    anything went."""
+    t = now() if t is None else t
+    blocked = jar_blocklist()
+    gone = [sha for sha, j in state["jars"].items() if jar_expired(j, t) or sha in blocked]
+    for sha in gone:
+        jar_drop(sha)
+    if gone:
+        mark_dirty()
+    return bool(gone)
+
+
+def jar_sweep_files(start=False):
+    """Deletes files in the jar folder that no entry names, and half-written
+    uploads (all of them at start, else those older than JAR_PART_TTL). An
+    entry whose file is missing is forgotten."""
+    try:
+        d = jar_dir()
+        names = os.listdir(d)
+    except OSError:
+        return
+    t = time.time()
+    for name in names:
+        p = os.path.join(d, name)
+        if name.startswith(".part-"):
+            try:
+                old = t - os.path.getmtime(p) > JAR_PART_TTL
+            except OSError:
+                continue
+            if start or old:
+                _remove(p)
+        elif _SHA.fullmatch(name) and name not in state["jars"]:
+            # Only names this code makes: anything else in the folder is
+            # somebody's, not ours to delete.
+            _remove(p)
+    have = set(names)
+    lost = [sha for sha in state["jars"] if sha not in have]
+    for sha in lost:
+        del state["jars"][sha]
+    if lost:
+        mark_dirty()
+
+
+def jar_forget_member(gid, m):
+    """`m` is out of group `gid`: what they sent it is taken back, and they
+    no longer count as someone who still has to answer."""
+    for sha, j in list(state["jars"].items()):
+        for k, h in list(j["holds"].items()):
+            if h["group"] != gid:
+                continue
+            if h["owner"] == m:
+                del j["holds"][k]
+            elif m in h["pending"]:
+                h["pending"].remove(m)
+                if jar_hold_finished(h):
+                    del j["holds"][k]
+        if not j["holds"]:
+            jar_drop(sha)
+
+
+def jar_forget_group(gid):
+    for sha, j in list(state["jars"].items()):
+        for k in [k for k, h in j["holds"].items() if h["group"] == gid]:
+            del j["holds"][k]
+        if not j["holds"]:
+            jar_drop(sha)
+
+
+def jar_deadline(n):
+    return 60 + n / JAR_MIN_RATE
+
+
+def jar_done(uid, sha, body):
+    """POST /v1/jars/<sha>/done {group, state: got | declined}."""
+    bad = jar_bad_id(sha)
+    if bad:
+        return 404, {"error": "not found"}
+    gid = text(body.get("group"), 64)
+    if body.get("state") not in ("got", "declined"):
+        return 400, {"error": "say got or declined", "code": "bad_state"}
+    jar_sweep()
+    if jar_can_fetch(uid, gid, sha) is None:
+        return 404, {"error": "not found", "code": "not_found"}
+    j = state["jars"][sha]
+    for k, h in list(j["holds"].items()):
+        if h["group"] == gid and uid in h["pending"]:
+            h["pending"].remove(uid)
+            if jar_hold_finished(h):
+                del j["holds"][k]
+    if not j["holds"]:
+        jar_drop(sha)
+    return 200, {"ok": True}
+
+
+def jar_withdraw(uid, sha):
+    """POST /v1/jars/<sha>/withdraw: the sender takes it back everywhere."""
+    if jar_bad_id(sha):
+        return 404, {"error": "not found"}
+    jar_sweep()
+    j = state["jars"].get(sha)
+    mine = [k for k, h in j["holds"].items() if h["owner"] == uid] if j else []
+    if not mine:
+        return 404, {"error": "not found", "code": "not_found"}
+    for k in mine:
+        del j["holds"][k]
+    if not j["holds"]:
+        jar_drop(sha)
+    return 200, {"ok": True}
 
 
 # ── the server ───────────────────────────────────────────────────────
@@ -1078,9 +1496,11 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(status, out)
 
     # -- framing: one request, one body, no ambiguity
-    def framing(self):
+    def framing(self, limit=None):
         """Checks how the body is delimited. Returns the declared length, or
-        None after answering an error (the connection then closes)."""
+        None after answering an error (the connection then closes). `limit`
+        is the biggest body taken (MAX_BODY unless the route says)."""
+        limit = MAX_BODY if limit is None else limit
         self._unread = False
         h = self.headers
         # Header names must be RFC tokens, and the parser must have had no
@@ -1108,7 +1528,7 @@ class Handler(BaseHTTPRequestHandler):
             return None
         n = int(v)
         self._unread = n > 0
-        if n > MAX_BODY:
+        if n > limit:
             self.fail(413, "body too large", "too_large")
             return None
         return n
@@ -1164,6 +1584,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.run(self._post)
 
+    def do_PUT(self):
+        self.run(self._put)
+
     def _get(self):
         n = self.framing()
         if n is None:
@@ -1173,7 +1596,11 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         q = parse_qs(u.query)
         if u.path == "/v1/health":
-            return self.send(200, {"ok": True, "service": "hopper-mailbox", "v": 2, "configs": True})
+            return self.send(200, {"ok": True, "service": "hopper-mailbox", "v": 2, "configs": True,
+                                   "jars": JARS_ON, "jar_max": JAR_MAX_BYTES})
+        jm = _JAR_PATH.fullmatch(u.path)
+        if jm and not jm.group(2):
+            return self.jar_get(jm.group(1), q)
         uid = self.auth()
         if not uid:
             return self.fail(401, "register or pair first")
@@ -1267,6 +1694,182 @@ class Handler(BaseHTTPRequestHandler):
                     wakers.pop(uid, None)
         # Writing to the socket happens without the lock.
         return self.send_json(status, None, raw=data)
+
+    # -- shared jars: the two routes that carry bytes
+    def jar_get(self, sha, q):
+        """GET /v1/jars/<sha256>?group=<gid>: the bytes, streamed, to a
+        joined member of a group the jar is held for."""
+        if not JARS_ON:
+            return self.fail(501, "the sync service doesn't take files now", "jars_off")
+        if jar_bad_id(sha):
+            return self.fail(404, "not found", "not_found")
+        uid = self.auth()
+        if not uid:
+            return self.fail(401, "register or pair first")
+        gid = text((q.get("group") or [""])[0], 64)
+        with lock:
+            jar_sweep()
+            j = jar_can_fetch(uid, gid, sha)
+        if j is None:
+            return self.fail(404, "not found", "not_found")
+        bad = jar_check_rate(uid, net_key(self.client_ip()), upload=False) or jar_take_slot(uid)
+        if bad:
+            return self.fail(bad[0], bad[1]["error"], bad[1].get("code"))
+        try:
+            with lock:
+                # Looked at again: it may have gone while this waited. The
+                # file is opened holding the lock, so a delete after this
+                # point can't swap what is sent.
+                j = jar_can_fetch(uid, gid, sha)
+                f = None
+                if j is not None:
+                    try:
+                        f = open(jar_path(sha), "rb")
+                    except FileNotFoundError:
+                        jar_drop(sha)
+                        mark_dirty()
+            if f is None:
+                return self.fail(404, "not found", "not_found")
+            with f:
+                size = os.fstat(f.fileno()).st_size
+                if size != j["size"]:
+                    # Never send something other than what was checked in.
+                    self.log_message("jar %s is %d bytes on disk, %d expected", sha, size, j["size"])
+                    return self.fail(404, "not found", "not_found")
+                self.deadline = time.monotonic() + jar_deadline(size)
+                self.connection.settimeout(SOCKET_TIMEOUT)
+                if getattr(self, "_unread", False):
+                    self.close_connection = True
+                self.send_response(200)
+                jar_headers(self, size, sha)
+                if self.close_connection:
+                    self.send_header("Connection", "close")
+                self.end_headers()
+                left = size
+                while left > 0:
+                    if time.monotonic() > self.deadline:
+                        raise TimeoutError("download took too long")
+                    chunk = f.read(min(JAR_CHUNK, left))
+                    if not chunk:
+                        # The file shrank under us: the answer can't be
+                        # finished, so the connection ends short.
+                        self.close_connection = True
+                        return
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        finally:
+            jar_free_slot(uid)
+
+    def _put(self):
+        """PUT /v1/jars/<sha256>?group=<gid>[&group=...]: the sender's jar,
+        streamed. Content-Length is required and is the jar's size."""
+        u = urlparse(self.path)
+        jm = _JAR_PATH.fullmatch(u.path)
+        n = self.framing(limit=float("inf"))
+        if n is None:
+            return
+        if not jm or jm.group(2):
+            # PUT means nothing anywhere else, as before jars.
+            return self.fail(501, "unsupported method")
+        if not JARS_ON:
+            return self.fail(501, "the sync service doesn't take files now", "jars_off")
+        sha = jm.group(1)
+        has_length = bool(self.headers.get_all("Content-Length"))
+        # Everything that can be known before the body is checked before it
+        # is read; a refusal closes the connection (the body stays unread).
+        bad = jar_bad_id(sha) or jar_check_length(n if has_length else None)
+        if bad:
+            # Whatever the client sends after a refused head is not read as
+            # another request.
+            self.close_connection = True
+            return self.fail(bad[0], bad[1]["error"], bad[1].get("code"))
+        uid = self.auth()
+        if not uid:
+            return self.fail(401, "register first")
+        gids = id_list(parse_qs(u.query).get("group"), MAX_GROUPS_PER_POST)
+        with lock:
+            jar_sweep()
+            bad = jar_check_groups(uid, gids) or jar_check_blocked(sha) or jar_check_room(uid, sha, n)
+        if bad:
+            return self.fail(bad[0], bad[1]["error"], bad[1].get("code"))
+        bad = jar_check_rate(uid, net_key(self.client_ip()), upload=True) or jar_take_slot(uid)
+        if bad:
+            return self.fail(bad[0], bad[1]["error"], bad[1].get("code"))
+        res = _jar_live["reserved"]
+        with lock:
+            res[uid] = res.get(uid, 0) + n
+            res[""] = res.get("", 0) + n
+        reserved = True
+        tmp = None
+        try:
+            self.deadline = time.monotonic() + jar_deadline(n)
+            tmp = os.path.join(jar_dir(), ".part-" + secrets.token_hex(12))
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+            h = hashlib.sha256()
+            head = b""
+            with os.fdopen(fd, "wb") as out:
+                left = n
+                while left > 0:
+                    chunk = self.rfile.read(min(JAR_CHUNK, left))
+                    if not chunk:
+                        raise ConnectionError("upload ended early")
+                    out.write(chunk)
+                    h.update(chunk)
+                    if len(head) < 4:
+                        head += chunk[:4 - len(head)]
+                    left -= len(chunk)
+                out.flush()
+                os.fsync(out.fileno())
+            self._unread = False
+            bad = jar_check_hash(sha, h.hexdigest()) or jar_check_magic(head)
+            if bad:
+                return self.fail(bad[0], bad[1]["error"], bad[1].get("code"))
+            with lock:
+                # The promise ends here; the room is counted again from what
+                # is true now (a member may have left, a takedown may have
+                # come, others may have filled the space meanwhile).
+                for k in (uid, ""):
+                    res[k] = res.get(k, 0) - n
+                    if res[k] <= 0:
+                        del res[k]
+                reserved = False
+                jar_sweep()
+                bad = jar_check_groups(uid, gids) or jar_check_blocked(sha) or jar_check_room(uid, sha, n)
+                if not bad:
+                    t = now()
+                    j = state["jars"].get(sha)
+                    if j is None:
+                        # Same id, same bytes: a file already there (left by a
+                        # crash) is simply replaced.
+                        os.replace(tmp, jar_path(sha))
+                        tmp = None
+                        j = state["jars"][sha] = {"size": n, "at": t, "expires": 0, "holds": {}}
+                    j["expires"] = t + JAR_HOLD_SECS
+                    for gid in gids:
+                        g = state["groups"][gid]
+                        j["holds"][uid + "/" + gid] = {
+                            "owner": uid,
+                            "group": gid,
+                            "pending": [m for m in joined_ids(g) if m != uid],
+                        }
+                    expires = j["expires"]
+                    mark_dirty()
+            if bad:
+                return self.fail(bad[0], bad[1]["error"], bad[1].get("code"))
+            # Answered only once the entry is on disk, like every change.
+            if not flush():
+                return self.fail(503, "could not save that; try again", "save_failed")
+            return self.send(200, {"ok": True, "sha256": sha, "size": n, "expires": expires})
+        finally:
+            if reserved:
+                with lock:
+                    for k in (uid, ""):
+                        res[k] = res.get(k, 0) - n
+                        if res[k] <= 0:
+                            res.pop(k, None)
+            if tmp:
+                _remove(tmp)
+            jar_free_slot(uid)
 
     def _post(self):
         n = self.framing()
@@ -1396,6 +1999,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.revoke(uid, body)
         if path == "/v1/groups":
             return self.new_group(uid, body)
+        jm = _JAR_PATH.fullmatch(path)
+        if jm and jm.group(2) in ("done", "withdraw"):
+            if not JARS_ON:
+                return 501, {"error": "the sync service doesn't take files now", "code": "jars_off"}
+            if jm.group(2) == "done":
+                return jar_done(uid, jm.group(1), body)
+            return jar_withdraw(uid, jm.group(1))
         parts = path.split("/")
         # /v1/groups/<gid> or /v1/groups/<gid>/<action>
         if len(parts) in (4, 5) and parts[1] == "v1" and parts[2] == "groups":
@@ -1619,6 +2229,7 @@ class Handler(BaseHTTPRequestHandler):
                 if m != uid:
                     drop_member(gid, g, m, uid)
             del state["groups"][gid]
+            jar_forget_group(gid)
             return 200, {"ok": True}
         if action == "accept":
             me = g["members"][uid]

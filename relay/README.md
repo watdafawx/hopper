@@ -1,7 +1,9 @@
 # Hopper mailbox
 
 Pairs Hopper desktops that can't reach each other directly and carries
-**share codes**, never jars. It runs on the Oracle VM and is published by a
+**share codes**. The one exception is a jar a player chooses to send their
+group because it is on no mod site; it is held for at most 7 days (see
+"Shared jars"). It runs on the Oracle VM and is published by a
 Cloudflare Tunnel as `https://sync.kyuubi.dev`.
 
 ## What it stores
@@ -72,7 +74,11 @@ All routes except `register` and `health` need
 | `POST /v1/groups/<id>/leave` | member (not the owner) |
 | `POST /v1/groups/<id>/in-step` | `{on}`: follow what other members follow |
 | `POST /v1/groups/<id>/follow` | `{from, inst}`: tell in-step members you followed a group pack |
-| `GET /v1/health` | `{ok:true, v:2, configs:true}` |
+| `GET /v1/health` | `{ok:true, v:2, configs:true, jars:true, jar_max}` |
+| `PUT /v1/jars/<sha256>?group=<id>[&group=...]` | the jar as the body, `Content-Length` = its size → `{ok, sha256, size, expires}` |
+| `GET /v1/jars/<sha256>?group=<id>` | the bytes (`application/octet-stream`, `nosniff`, attachment) |
+| `POST /v1/jars/<sha256>/done` | `{group, state: got \| declined}` |
+| `POST /v1/jars/<sha256>/withdraw` | the sender takes it back from every group |
 
 A group is invisible to anyone who isn't in it (404). Until you say yes to
 an invitation you see its name and its owner only; once in, other members
@@ -118,10 +124,50 @@ Block for 10 minutes). The relay counts sign-ups per address itself, but
 Cloudflare can stop a flood before it reaches the tunnel. Nothing here sets
 that rule up; it is a dashboard setting.
 
+## Shared jars
+
+A jar a player chose to send to a group (design/local-jar-sharing.md). The
+bytes never go in the state file: each is a file named by its sha256 (64
+lower-case hex characters, nothing else is ever a file name) in
+`/var/lib/hopper-mailbox/jars/`, mode 600; the state file keeps only its
+size, expiry and which groups hold it for whom. Everything about it is
+treated as hostile:
+
+| Guard | Rule | Answer |
+|---|---|---|
+| Length | `Content-Length` required (no chunked), checked before a byte is read; at most 25 MB, at least 22 bytes | `411` `length_required` / `413` `too_large` / `400` `bad_framing`, then closed |
+| Who | a token, and a joined member of every group named; fetch only by a joined member of a group the jar is held for | `401`; `404` `not_found` (the same as no such jar) |
+| Bytes | hashed while streamed to a temp file; kept only if the sha256 is the id and it starts like a zip. Never opened, unpacked or run. Knowing a hash gets you nothing: an upload under it must carry the bytes | `400` `bad_bytes` / `415` `not_a_jar` |
+| Per sender | 100 MB and 30 jars held at once (a jar sent to two groups counts once; uploads still arriving count) | `409` `sender_full` |
+| Service | 2 GB and 2000 jars in all, and 1 GB of disk left free | `503` `busy` |
+| Rate | 10 uploads an hour per account (failed ones count), 30 per address; 60 downloads an hour per account; 3 transfers at once per account, 32 for the service | `429` `rate_limited` / `503` `busy` |
+| Time | 60 s plus 32 KB/s of its size for a whole transfer (25 MB: about 14 minutes); a socket stalled for 30 s is closed | closed |
+| Life | 7 days from the last send; deleted once every member it was sent to said `got` or `declined`, the sender withdraws or leaves, or the group is deleted. A member who leaves stops counting | |
+| Takedown | `/var/lib/hopper-mailbox/jar-blocklist.txt`, one sha256 per line (`#` comments), re-read when it changes: the jar is deleted at the next request and refused from then on | `451` `blocked` |
+| Download headers | `application/octet-stream`, `X-Content-Type-Options: nosniff`, `Content-Disposition: attachment`, `Content-Security-Policy: default-src 'none'; sandbox`, `Cache-Control: private, no-store` | |
+
+Kill switch: `HOPPER_MAILBOX_JARS=0` (a drop-in, `systemctl edit
+hopper-mailbox`) turns the routes off (`501` `jars_off`, health says
+`jars:false`, desktops hide Share); held files stay until they expire or are
+deleted. Half-written uploads are deleted at start and hourly, and so are
+files in `jars/` that no entry names (only 64-hex names; anything else in
+the folder is left alone). `HOPPER_MAILBOX_JAR_DIR`,
+`HOPPER_MAILBOX_JAR_BLOCKLIST`, `HOPPER_MAILBOX_JAR_BYTES` and
+`HOPPER_MAILBOX_JAR_MIN_FREE` move or resize those (tests and local runs).
+
+**Takedown:**
+
+```bash
+echo "<sha256>  # why, date" | sudo -u hopper-mailbox tee -a /var/lib/hopper-mailbox/jar-blocklist.txt
+```
+
 ## Tests
 
-`python -B -m unittest relay/test_hopper_mailbox.py` (from the repo root)
-runs the mailbox on a loopback port with a temporary state file.
+`python -B -m unittest relay/test_hopper_mailbox.py relay/test_hopper_mailbox_jars.py`
+(from the repo root) runs the mailbox on a loopback port with a temporary
+state file. `JAR_MUTATE=1 python -B -m unittest
+relay.test_hopper_mailbox_jars.JarMutationTest` switches each jar check off
+in turn and fails unless some test catches it (a few minutes).
 
 ## Deploy
 
@@ -225,7 +271,7 @@ directory 700, both owned by `ubuntu` (the tunnel's user).
 
 ## Notes
 
-- No CurseForge keys, player tokens or jars go here.
+- No CurseForge keys or player tokens go here; jars only as above.
 - A token is a bearer credential; use TLS only (the tunnel provides it).
 - There is no admin UI. Reset the state file to clear test accounts.
 - The service believes `CF-Connecting-IP` only from a connection that
