@@ -631,7 +631,10 @@ impl AddonsView {
     fn dup_rows(&self, inst: &Instance, list: &[&hopper::install::Duplicate], loads: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         list.iter()
             .map(|d| {
-                let older = d.files[1..].to_vec();
+                // Only copies the player put there: the modpack's own copy
+                // stays, even the one that doesn't load.
+                let older = if loads { d.removable() } else { d.files[1..].to_vec() };
+                let stays: Vec<String> = d.files[1..].iter().filter(|f| !older.contains(f)).cloned().collect();
                 let what = d.name.clone();
                 let addon = inst.addons.iter().find(|a| a.file_name == d.files[0]);
                 let (pid, icon) = (
@@ -655,12 +658,29 @@ impl AddonsView {
                     )
                     .child(
                         widgets::caption(
-                            format!("{} {}  ·  remove {}", if loads { "loads" } else { "keep" }, d.files[0], older.join(", ")),
+                            {
+                                let mut c = format!("{} {}", if loads { "loads" } else { "keep" }, d.files[0]);
+                                if !older.is_empty() {
+                                    c.push_str(&format!("  ·  remove {}", older.join(", ")));
+                                }
+                                if !stays.is_empty() {
+                                    // No file names: they'd push "stays" out of a narrow window.
+                                    c.push_str(&if stays.len() == 1 {
+                                        "  ·  the modpack's copy stays".to_string()
+                                    } else {
+                                        format!("  ·  the modpack's {} copies stay", stays.len())
+                                    });
+                                }
+                                c
+                            },
                             cx,
                         )
                         .text_xs()
                         .whitespace_normal(),
                     );
+                if older.is_empty() {
+                    return widgets::detail_row(text, Vec::new()).into_any_element();
+                }
                 let keep = Button::new(SharedString::from(format!("keep-newest:{}", d.files[0])))
                     .xsmall()
                     .outline()

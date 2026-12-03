@@ -3701,6 +3701,19 @@ impl Store {
                 Msg::Archived(root2, Default::default())
             }
         });
+        // A pack's own jar that CurseForge matched to a stranger's re-upload
+        // of another mod gets its real name and page (once per pack file).
+        if inst.pack.is_some() {
+            let root3 = root.clone();
+            self.spawn(move || match hopper::modpack::recheck_override_matches(&root3) {
+                Ok(true) => Msg::InstanceChanged(root3),
+                Ok(false) => Msg::Nothing,
+                Err(e) => {
+                    log::warn!("pack jar names in {}: {e:#}", root3.display());
+                    Msg::Nothing
+                }
+            });
+        }
         // A look the player asked for (or that follows a change they made)
         // asks GitHub again; the automatic ones may use a recent answer.
         let check = if force { hopper::sources::Check::Manual } else { hopper::sources::Check::Auto };

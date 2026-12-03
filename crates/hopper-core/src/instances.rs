@@ -142,6 +142,14 @@ pub struct Addon {
     /// [`Addon::shown_project`].
     #[serde(skip_serializing_if = "is_zero")]
     pub shown_as: u64,
+    /// The project a fingerprint match gave this jar before Hopper found it
+    /// was a stranger's re-upload of another mod (see
+    /// [`crate::modpack::fix_stranger_matches`]). A group copy's records
+    /// still name the jar by that project, so they keep finding this jar,
+    /// and sync never reads the new name as the old one gone. 0 for nearly
+    /// every mod; nothing updates or shows from it.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub was_project: u64,
     /// Name on disk without `.disabled`.
     pub file_name: String,
     pub name: String,
@@ -1112,11 +1120,15 @@ pub fn load(root: &Path) -> Option<Instance> {
     // Jars the pack ships in its overrides are the pack's (an older Hopper
     // recorded them as the player's, or as a stranger's re-upload).
     let claimed = crate::time::timed(&format!("{}: checking the pack's own jars", root.display()), || crate::modpack::claim_shipped_jars(&mut inst));
-    if inst.addons.len() != before || claimed {
+    // Rows a friend's sync put back as plain mods, at the very file the
+    // pack's manifest lists, are the pack's again.
+    let remarked = crate::modpack::remark_manifest_rows(&mut inst);
+    if inst.addons.len() != before || claimed || remarked {
         // Jars that vanished outside Hopper are not this player's removal:
         // quiet, so a friend group never hears of it as a change to send. The
         // folder differing from the group shows as "This PC differs" instead.
-        let _quiet = (!gone.is_empty()).then(|| crate::actor::quiet(root));
+        // Marking the pack's own rows is no change of the player's either.
+        let _quiet = (!gone.is_empty() || claimed || remarked).then(|| crate::actor::quiet(root));
         let _ = inst.save();
     }
     // Teach the id registry this instance's Modrinth projects and versions.
@@ -1459,6 +1471,7 @@ fn import_curseforge(root: &Path) -> Option<Imported> {
             Addon {
                 project_id: a.addon_id,
                 shown_as: 0,
+                was_project: 0,
                 file_id: f.map_or(0, |f| f.id),
                 file_name: a
                     .file_name_on_disk

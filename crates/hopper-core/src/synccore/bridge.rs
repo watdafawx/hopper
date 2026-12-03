@@ -368,6 +368,8 @@ impl InstFetch<'_> {
                 Some(i) => install::set_enabled_later(inst, i, false),
                 None => Ok(()),
             },
+            // A copy the pack ships twice stays (see `keep_pack_twins`).
+            (_, Value::Gone | Value::PackRemoved) if super::local::pack_twins(inst).contains(&step.key) => Ok(()),
             (_, Value::Gone | Value::PackRemoved) => match at {
                 Some(i) => install::remove(inst, i),
                 None => Ok(()),
@@ -414,6 +416,24 @@ impl InstFetch<'_> {
             anyhow::bail!("Updating the pack needs you: pick what to keep in the update dialog")
         }
     }
+}
+
+/// Takes out of `plan` every step that would remove or swap a copy the
+/// instance's pack ships twice ([`super::local::pack_twins`]), read from the
+/// instance as it is now: the engine already leaves them out, this holds
+/// even when its list is a tick old. Returns how many it took out.
+pub fn keep_pack_twins(inst: &Instance, plan: &mut ApplyPlan) -> usize {
+    let keeps = super::local::pack_twins(inst);
+    if keeps.is_empty() {
+        return 0;
+    }
+    let before = plan.steps.len();
+    plan.steps.retain(|s| !super::engine::pack_keeps_out(&keeps, &s.key, &s.to));
+    let n = before - plan.steps.len();
+    if n > 0 {
+        log::info!("group sync: kept {n} mod(s) the modpack ships twice at {}", inst.root.display());
+    }
+    n
 }
 
 /// "neoforge" of "neoforge-21.1.256".
@@ -590,6 +610,87 @@ mod tests {
         assert_eq!(file.site(), "Modrinth");
         assert!(!file.detail().contains("No download source"), "{}", file.detail());
         assert_eq!(file.who.as_ref().map(|w| w.name.as_str()), Some("Bob"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// ATM10 on disk (option 1's state): the listed CC: Tweaked 1.113.1 and
+    /// the override 1.120.2 are a pair the pack ships. A friend's removal of
+    /// either, as a pack removal or as a plain jar's, leaves both files and
+    /// both rows; turning one off still works.
+    #[test]
+    fn a_friends_removal_of_a_copy_the_pack_ships_twice_leaves_file_and_row() {
+        use super::super::model::Dot;
+        use crate::modpack::cc_fixture::*;
+        let (_, root) = atm10_broken("bridge-twins");
+        let inst = instances::load(&root).unwrap();
+        let before = hashes(&root);
+        let manifest = Key::Mod("cf:282001".into());
+        let over = key_of(inst.addon_by_file(OVERRIDE_JAR).unwrap());
+        assert_eq!(super::super::local::pack_twins(&inst), [manifest.clone(), over.clone()].into_iter().collect());
+        let by = Dot { author: "mia".into(), n: 1 };
+        let step = |key: &Key, from: Value, to: Value| Step { key: key.clone(), from, to, by: by.clone(), name: "Mia".into(), why: Why::Player };
+        let plain = Value::File { file: "cf:5714512".into(), on: true };
+        let mut plan = ApplyPlan {
+            steps: vec![
+                step(&manifest, Value::PackDefault, Value::PackRemoved),
+                step(&manifest, plain.clone(), Value::Gone),
+                step(&over, Value::PackDefault, Value::Gone),
+                step(&manifest, Value::PackDefault, Value::File { file: "cf:9".into(), on: true }),
+                step(&Key::Mod("cf:324717".into()), Value::PackDefault, Value::PackOff),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(keep_pack_twins(&inst, &mut plan), 4);
+        assert_eq!(plan.steps.len(), 1, "only Jade's turn-off is left");
+        // The same steps straight at the installer (the engine's list a tick
+        // old, or no list): nothing is removed.
+        let jobs = crate::jobs::Jobs::default();
+        let job = jobs.start("t");
+        let fetch = InstFetch { root: root.clone(), job: &job, allow_sources: true, names: HashMap::new(), set_aside: HashMap::new(), found: HashMap::new(), group: "g".into(), adds: Default::default() };
+        fetch.apply_other(&step(&manifest, Value::PackDefault, Value::PackRemoved)).unwrap();
+        fetch.apply_other(&step(&over, Value::PackDefault, Value::Gone)).unwrap();
+        // And the whole plan through `apply::run` on the real folder.
+        let report = super::super::apply::run(&root, &plan, &fetch, &job);
+        assert!(report.results.iter().all(|r| r.outcome == Outcome::Done), "{report:?}");
+        let after = instances::load(&root).unwrap();
+        assert!(after.addon_by_file(MANIFEST_JAR).is_some_and(|a| a.from_pack), "the listed copy's row stays");
+        assert!(after.addon_by_file(OVERRIDE_JAR).is_some_and(|a| a.from_pack), "the override's row stays");
+        assert!(!after.addon_by_file("jade.jar").unwrap().enabled, "a turn-off still lands");
+        let mut expect = before.clone();
+        let jade = expect.remove("jade.jar").unwrap();
+        let now = hashes(&root);
+        assert_eq!(now.get("jade.jar.disabled"), Some(&jade), "Jade only renamed");
+        assert_eq!(now.into_iter().filter(|(k, _)| k != "jade.jar.disabled").collect::<std::collections::BTreeMap<_, _>>(), expect, "no other jar was touched");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The leader's PC (the one whose friend sync once broke the row): its
+    /// engine still has the listed copy as a plain jar from that time. Once
+    /// the pair is known nothing differs, nothing is shared, a removal is
+    /// refused, and three more passes change nothing.
+    #[test]
+    fn the_leader_shares_no_removal_of_a_copy_the_pack_ships_twice() {
+        use crate::modpack::cc_fixture::*;
+        let (_, root) = atm10_broken("bridge-leader");
+        let before = hashes(&root);
+        let inst = instances::load(&root).unwrap();
+        let snap = super::super::local::snapshot(&inst);
+        let mut e = super::super::Engine::new("pack", "lead", "Lead");
+        e.applied = snap.values.clone();
+        let manifest = Key::Mod("cf:282001".into());
+        e.applied.insert(manifest.clone(), Value::File { file: "cf:5714512".into(), on: true });
+        assert_ne!(e.applied.get(&manifest), snap.values.get(&manifest), "before: what was applied isn't what's on disk");
+        assert!(e.keep_pack_jars(super::super::local::pack_twins(&inst), &snap));
+        for _ in 0..3 {
+            assert!(e.drift(&snap).is_empty());
+            assert!(super::super::local::share_edits(&e.drift(&snap), "b").is_empty());
+            assert!(e.plan().steps.is_empty());
+            assert!(!e.keep_pack_jars(super::super::local::pack_twins(&inst), &snap), "nothing moves again");
+        }
+        let dot = e.record(super::super::Edit { key: manifest.clone(), now: Value::PackRemoved, why: Why::Player, batch: String::new() }, 0);
+        assert_eq!(dot.n, 0);
+        assert!(e.log.changes.is_empty(), "no record to send");
+        assert_eq!(hashes(&root), before);
         let _ = std::fs::remove_dir_all(&root);
     }
 

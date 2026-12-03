@@ -120,3 +120,86 @@ fn a_members_hand_added_jar_survives_a_pack_update_and_stays_theirs() {
     }
     assert_eq!(g.drift("B").len(), 1, "it is still B's to put back or share");
 }
+
+// ── a mod the pack ships twice (ATM10's CC: Tweaked) ─────────────────────
+//
+// ATM10 lists CC: Tweaked 1.113.1 (mod 4 here) and ships 1.120.2 in its
+// overrides (a jar of the pack's own, `src:` key). NeoForge loads the newer
+// one. A friend's removal of the listed copy deleted it on every PC.
+
+fn twins() -> Vec<Key> {
+    vec![m(4), Key::Mod("src:cc-tweaked-1.120.2.jar".into())]
+}
+
+fn atm10() -> Group {
+    let mut mods = base();
+    mods.push((Key::Pack, Value::Text("cf:925200/6000085".into())));
+    mods.push((m(4), Value::PackDefault));
+    mods.push((twins()[1].clone(), Value::PackDefault));
+    Group::with(&["A", "B"], &mods)
+}
+
+/// The follower: a removal of the pack's listed copy (or a plain file in
+/// its place) from a friend whose PC doesn't know the pair is ignored. The
+/// copy stays, and three more sync passes change nothing.
+#[test]
+fn a_friends_removal_of_a_copy_the_pack_ships_twice_is_ignored() {
+    let mut g = atm10();
+    g.pack_twins("B", &twins());
+    let files = (g.files_of("B", &m(4)), g.files_of("B", &twins()[1]));
+    g.edit("A", m(4), Value::PackRemoved);
+    g.settle();
+    assert_eq!(g.value("A", &m(4)), Value::PackRemoved, "A's own PC did what A did");
+    assert_eq!(g.value("B", &m(4)), Value::PackDefault, "B keeps the pack's copy");
+    assert_eq!(g.value("B", &twins()[1]), Value::PackDefault);
+    assert!(g.drift("B").is_empty(), "no \"This PC differs\" on B");
+    // A friend's broken state: the copy as a plain file of its own.
+    g.edit("A", m(4), f(41));
+    g.settle();
+    assert_eq!(g.value("B", &m(4)), Value::PackDefault, "no plain file in its place");
+    let hash = g.group_hash("B");
+    let records = g.records_by("B", "B");
+    for _ in 0..3 {
+        g.advance(60);
+        g.settle();
+        assert_eq!(g.value("B", &m(4)), Value::PackDefault);
+        assert_eq!(g.group_hash("B"), hash, "nothing moves on later passes");
+        assert_eq!(g.records_by("B", "B"), records, "B sends nothing back");
+    }
+    assert_eq!((g.files_of("B", &m(4)), g.files_of("B", &twins()[1])), files, "no file was touched");
+}
+
+/// The leader: removing the pack's listed copy here (by hand or with the
+/// old "Remove other copy") is no change for the group. Turning it off still is.
+#[test]
+fn removing_a_copy_the_pack_ships_twice_is_never_shared() {
+    let mut g = atm10();
+    g.pack_twins("A", &twins());
+    g.edit("A", m(4), Value::PackRemoved);
+    g.edit("A", twins()[1].clone(), Value::Gone);
+    g.settle();
+    assert_eq!(g.records_by("B", "A"), 0, "nothing of A's reached B");
+    assert_eq!(g.value("B", &m(4)), Value::PackDefault);
+    assert_eq!(g.value("B", &twins()[1]), Value::PackDefault);
+    assert!(g.drift("A").is_empty(), "no button on A offers to share it either");
+    // On or off is still the group's.
+    g.edit("A", m(4), Value::PackOff);
+    g.settle();
+    assert_eq!(g.value("B", &m(4)), Value::PackOff);
+}
+
+/// A pack update with both copies in it keeps both.
+#[test]
+fn a_pack_update_keeps_both_copies_of_a_mod_the_pack_ships_twice() {
+    let mut g = atm10();
+    g.pack_twins("A", &twins());
+    g.pack_twins("B", &twins());
+    g.pack_ships("cf:925200/6100000", &[m(4), twins()[1].clone()]);
+    g.update_pack("A", "cf:925200/6100000", KEEP);
+    g.settle();
+    assert_eq!(g.value("B", &Key::Pack), Value::Text("cf:925200/6100000".into()));
+    for who in ["A", "B"] {
+        assert_eq!(g.value(who, &m(4)), Value::PackDefault, "{who}");
+        assert_eq!(g.value(who, &twins()[1]), Value::PackDefault, "{who}");
+    }
+}

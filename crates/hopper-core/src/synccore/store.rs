@@ -91,6 +91,7 @@ pub fn decode(bytes: &[u8], copy: &str) -> Option<Engine> {
         states: s.states.into_iter().map(|(m, h, l)| (m, (h, l))).collect(),
         // Set by the app on each start, so not saved.
         kept_here: BTreeSet::new(),
+        pack_keeps: BTreeSet::new(),
         game_running: false,
         edited_configs: Vec::new(),
         retry: BTreeMap::new(),

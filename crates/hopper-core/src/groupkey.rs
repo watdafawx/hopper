@@ -36,6 +36,9 @@ pub fn addon_key(a: &Addon) -> String {
     match &a.source {
         Some(s) => format!("s:{}#{}", s.url, s.pattern),
         None if a.project_id != 0 => format!("p:{}", a.project_id),
+        // Taken off a stranger's project (modpack::fix_stranger_matches):
+        // still the key a group already has it by.
+        None if a.was_project != 0 => format!("p:{}", a.was_project),
         None => format!("n:{}", a.file_name.trim_end_matches(".disabled").to_lowercase()),
     }
 }
