@@ -78,6 +78,9 @@ struct Slot {
     unsent: usize,
     /// The friends this copy posts to, as the last tick saw them.
     to: Vec<String>,
+    /// Mods the pack ships twice here, as any tick this run saw them: one
+    /// the player removed by hand stays out of what is shared.
+    pack_keeps: BTreeSet<Key>,
 }
 
 /// What one friend changed while this PC was away.
@@ -222,13 +225,14 @@ impl Store {
             let snap = local::snapshot(inst);
             let root = inst.root.clone();
             let kept = only_here_keys(inst);
+            let twins = local::pack_twins(inst);
             let jars: Vec<(String, (Key, String))> = inst.addons.iter().map(|a| (a.file_name.trim_end_matches(".disabled").to_lowercase(), (local::key_of(a), local::file_of(a)))).collect();
             let playing = self.running(&root).is_some();
             if !self.sync.slots.contains_key(&local_id) {
                 let engine = self.sync_open(&copy, &me, &my_name, &snap);
                 local::watch(&root);
                 let jars = Self::sync_dir().map(|dir| synccore::store::load_jars(&dir, &copy)).unwrap_or_default();
-                let mut slot = Slot { engine, root: root.clone(), group: group.clone(), dirty: true, posting: false, applying: false, snap: snap.clone(), jars, jars_dirty: false, known: HashSet::new(), said: HashSet::new(), shrink: 0, pack_mode: None, newer: BTreeSet::new(), hidden: HashMap::new(), away: Vec::new(), unsent: 0, to: Vec::new() };
+                let mut slot = Slot { engine, root: root.clone(), group: group.clone(), dirty: true, posting: false, applying: false, snap: snap.clone(), jars, jars_dirty: false, known: HashSet::new(), said: HashSet::new(), shrink: 0, pack_mode: None, newer: BTreeSet::new(), hidden: HashMap::new(), away: Vec::new(), unsent: 0, to: Vec::new(), pack_keeps: BTreeSet::new() };
                 // A swap the last run stopped in the middle is finished now.
                 match apply::recover(&root) {
                     Ok(Some(report)) => slot.engine.applied(&report),
@@ -265,6 +269,11 @@ impl Store {
                 slot.engine.touch(now);
             }
             slot.engine.game_running = playing;
+            // Copies the pack ships twice: never removed or shared as removed.
+            slot.pack_keeps.extend(twins);
+            if slot.engine.keep_pack_jars(slot.pack_keeps.clone(), &snap) {
+                slot.dirty = true;
+            }
             // What the player did here since the last tick.
             // Not while an apply runs: what it writes is the friend's, and the
             // register moves only when it is done. Edits wait their turn.
@@ -671,6 +680,10 @@ impl Store {
                 let Some(inst) = hopper::instances::load(&root) else {
                     return failed(&plan, "the instance couldn't be read");
                 };
+                // A copy the pack ships twice is never removed, even when the
+                // engine's list of them is a tick old.
+                let mut plan = plan.clone();
+                bridge::keep_pack_twins(&inst, &mut plan);
                 let fetch = bridge::InstFetch::prepare(&inst, &plan, allow, &group, job);
                 let report = apply::run(&root, &plan, &fetch, job);
                 if let Err(e) = fetch.finish(&plan, &report) {

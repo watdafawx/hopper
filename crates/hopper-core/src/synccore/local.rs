@@ -13,7 +13,7 @@
 
 use super::model::{Edit, Key, Value, Why};
 use crate::instances::Addon;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -430,6 +430,39 @@ pub fn snapshot(inst: &crate::instances::Instance) -> Snapshot {
         None => {}
     }
     Snapshot { values, unreadable: false, legacy }
+}
+
+/// Mods the instance's pack ships twice: a jar from the pack's own files
+/// (its overrides) that is the same mod as an entry of the pack's list, the
+/// pair Hopper links when it claims the jar (`shown_as`, see
+/// [`crate::modpack::claim_override_jars`]). ATM10 lists CC: Tweaked 1.113.1
+/// and ships 1.120.2 in its overrides; NeoForge loads the newer one.
+///
+/// Both copies' keys: group sync never removes either or shares their
+/// removal ([`super::Engine::pack_keeps`]). An entry counts as the pack's
+/// when marked so or when it is on exactly the file the manifest lists (a
+/// friend's sync once put it back as a plain mod). Cheap: reads the
+/// manifest only for such an entry not marked as the pack's.
+pub fn pack_twins(inst: &crate::instances::Instance) -> BTreeSet<Key> {
+    let mut out = BTreeSet::new();
+    if inst.pack.is_none() {
+        return out;
+    }
+    let mut listed: Option<Option<std::collections::HashSet<(u64, u64)>>> = None;
+    for o in inst.addons.iter().filter(|a| a.from_pack && a.project_id == 0 && a.shown_as != 0 && a.folder() == "mods") {
+        for m in inst.addons.iter().filter(|m| m.project_id == o.shown_as && m.folder() == "mods" && m.source.is_none()) {
+            let packs = m.from_pack
+                || listed
+                    .get_or_insert_with(|| crate::modpack::manifest_files(inst))
+                    .as_ref()
+                    .is_some_and(|l| l.contains(&(m.project_id, m.file_id)));
+            if packs {
+                out.insert(key_of(o));
+                out.insert(key_of(m));
+            }
+        }
+    }
+    out
 }
 
 /// What a Modrinth mod's key and file were called before they carried the

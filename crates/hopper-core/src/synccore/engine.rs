@@ -115,6 +115,10 @@ pub struct Engine {
     /// Mods this PC keeps only here ("Only on this PC"): never compared
     /// with a friend's. Set by the app on each tick, so not saved.
     pub kept_here: BTreeSet<Key>,
+    /// Pack mods the pack ships twice here, one copy in its own files
+    /// ([`local::pack_twins`]): sync may turn them on or off, never remove
+    /// or swap them. Set by the app on each tick, so not saved.
+    pub pack_keeps: BTreeSet<Key>,
     /// Each friend's list of mods, with the state hash it was sent for. Kept
     /// apart from `members` so a status without the list doesn't drop it.
     pub states: BTreeMap<MemberId, (String, Vec<StateEntry>)>,
@@ -202,6 +206,11 @@ impl Engine {
     /// last contact before it (0: the caller doesn't know, this engine's own
     /// last contact stands in; still 0 for a PC that never had contact).
     pub fn record(&mut self, edit: Edit, online_at: u64) -> Dot {
+        // A pack's copy of a mod the pack ships twice is never removed for
+        // the group: its removal is no change to send. (`n` 0: no record.)
+        if pack_keeps_out(&self.pack_keeps, &edit.key, &edit.now) {
+            return Dot { author: self.me.clone(), n: 0 };
+        }
         let n = self.next_n();
         let lamport = self.log.changes.values().map(|(c, _)| c.lamport).max().unwrap_or(0) + 1;
         // What this PC had, not what the group agrees: a held change must
@@ -230,12 +239,31 @@ impl Engine {
         dot
     }
 
+    /// Sets the pack mods the pack ships twice here (`keys`, from
+    /// [`local::pack_twins`]) and takes their state on disk as applied: sync
+    /// never changes them but on or off, so the disk is what this PC has, and
+    /// a friend's old removal never reads as "This PC differs". Returns
+    /// whether `applied` moved (the caller saves).
+    pub fn keep_pack_jars(&mut self, keys: BTreeSet<Key>, disk: &Snapshot) -> bool {
+        let mut moved = false;
+        for key in &keys {
+            let Some(v) = disk.values.get(key).filter(|v| matches!(v, Value::PackDefault | Value::PackOff)) else { continue };
+            if self.applied.get(key) != Some(v) {
+                self.applied.insert(key.clone(), v.clone());
+                moved = true;
+            }
+        }
+        self.pack_keeps = keys;
+        moved
+    }
+
     /// Where the scanned disk differs from what this PC applied. Never sent.
     /// Mods kept only here aren't compared: what the player does to them
     /// never becomes a change, so they may differ from what was applied.
     pub fn drift(&self, disk: &Snapshot) -> Vec<Drift> {
         let mut d = local::drift(&self.applied, disk);
-        d.retain(|d| !self.kept_here.contains(&d.key));
+        // Nor copies the pack ships twice: no button may share their removal.
+        d.retain(|d| !self.kept_here.contains(&d.key) && !self.pack_keeps.contains(&d.key));
         d
     }
 
@@ -692,6 +720,11 @@ impl Engine {
             }
             let from = self.applied.get(key).cloned().unwrap_or_default();
             if from == w.now || (*key == Key::Loader && !loader_follows(&from, &w.now)) {
+                continue;
+            }
+            // A friend's removal of a copy the pack ships twice here: both
+            // stay (the pack loads the newer one either way).
+            if pack_keeps_out(&self.pack_keeps, key, &w.now) {
                 continue;
             }
             steps.push(Step {
@@ -1258,6 +1291,13 @@ fn loader_follows(from: &Value, to: &Value) -> bool {
         (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
         _ => true,
     }
+}
+
+/// Whether `now` for `key` is what group sync never does to a copy the pack
+/// ships twice ([`Engine::pack_keeps`]): anything but the pack's own file on
+/// or off (a removal, or a plain file in its place).
+pub fn pack_keeps_out(keeps: &BTreeSet<Key>, key: &Key, now: &Value) -> bool {
+    keeps.contains(key) && !matches!(now, Value::PackDefault | Value::PackOff)
 }
 
 fn loader_label(v: &Value) -> String {

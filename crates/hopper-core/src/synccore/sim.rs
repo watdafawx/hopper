@@ -439,6 +439,14 @@ impl Group {
         pc.only_here.insert(key.clone());
         pc.engine.kept_here.insert(key.clone());
     }
+    /// This PC's pack ships these mods twice (the app's
+    /// `local::pack_twins`): sync never removes them here, nor shares
+    /// their removal.
+    pub fn pack_twins(&mut self, who: &str, keys: &[Key]) {
+        let pc = self.pc_mut(who);
+        let snap = pc.snapshot();
+        pc.engine.keep_pack_jars(keys.iter().cloned().collect(), &snap);
+    }
     pub fn allow_source(&mut self, who: &str, key: &Key) {
         self.pc_mut(who).engine.allow_source(key);
     }

@@ -1609,6 +1609,10 @@ pub struct Duplicate {
     /// pack ships it that way on purpose.
     #[serde(default)]
     pub all_from_pack: bool,
+    /// The copies the modpack put there (of `files`). Never offered for
+    /// removal: the pack ships them, and group sync keeps them too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pack_files: Vec<String>,
 }
 
 impl Duplicate {
@@ -1630,15 +1634,25 @@ impl Duplicate {
     }
 
     /// "CC: Tweaked is in twice. Only 1.120.2 loads; the other copy does
-    /// nothing."
+    /// nothing." When a copy that doesn't load is the modpack's, it says the
+    /// pack keeps it.
     pub fn note(&self) -> String {
         let others = self.files.len().saturating_sub(1);
         let which = if self.loads.is_empty() { "The newest one".to_string() } else { format!("Only {}", self.loads) };
+        if !self.pack_files.is_empty() && self.removable().len() < others {
+            return format!("{} is in twice. {which} loads; the modpack's own copy stays and does nothing.", self.name);
+        }
         format!(
             "{} is in twice. {which} loads; the other cop{} does nothing.",
             self.name,
             if others == 1 { "y" } else { "ies" }
         )
+    }
+
+    /// The copies a "Remove other copy" button may take away: the ones that
+    /// don't load (all but the first) and aren't the modpack's.
+    pub fn removable(&self) -> Vec<String> {
+        self.files.iter().skip(1).filter(|f| !self.pack_files.contains(f)).cloned().collect()
     }
 }
 
@@ -1755,6 +1769,7 @@ pub fn duplicates(inst: &Instance) -> Vec<Duplicate> {
             fate,
             loads,
             all_from_pack: m.iter().all(|&i| packed[i]),
+            pack_files: m.iter().filter(|&&i| packed[i]).map(|&i| jars[i].0.clone()).collect(),
         });
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -2785,8 +2800,37 @@ mod duplicate_tests {
         // The highest version first (what loads), though the other file is newer.
         assert_eq!(d[0].files, ["cc-tweaked-1.120.2.jar", "cc-tweaked-1.113.1.jar"]);
         assert_eq!(d[0].loads, "1.120.2");
-        assert_eq!(d[0].note(), "CC: Tweaked is in twice. Only 1.120.2 loads; the other copy does nothing.");
+        // The copy that doesn't load is the pack's own: it stays (group sync
+        // and "Remove other copy" leave it alone), and the note says so.
+        assert_eq!(d[0].note(), "CC: Tweaked is in twice. Only 1.120.2 loads; the modpack's own copy stays and does nothing.");
+        assert!(d[0].removable().is_empty());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The player put a newer CC: Tweaked beside the pack's: theirs loads, and
+    /// the pack's copy that doesn't is never offered for removal.
+    #[test]
+    fn the_packs_copy_that_doesnt_load_is_never_offered_for_removal() {
+        let (mut inst, root) = cc_tweaked("pack-loses", "neoforge-21.1.200", "1.21.1", true);
+        jar_v(&root.join("mods").join("cc-tweaked-1.125.0.jar"), "computercraft", "1.125.0");
+        let mut mine = inst.addons[0].clone();
+        (mine.file_name, mine.from_pack) = ("cc-tweaked-1.125.0.jar".into(), false);
+        inst.addons.push(mine);
+        let d = super::duplicates(&inst);
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert!(d[0].is_note() && !d[0].all_from_pack);
+        assert_eq!(d[0].loads, "1.125.0");
+        assert_eq!(d[0].files[0], "cc-tweaked-1.125.0.jar");
+        assert!(d[0].removable().is_empty(), "both other copies are the pack's: {d:?}");
+        assert_eq!(d[0].note(), "CC: Tweaked is in twice. Only 1.125.0 loads; the modpack's own copy stays and does nothing.");
+        // The player's own old copy beside the pack's newer one is still theirs to remove.
+        let (mut inst, root2) = cc_tweaked("player-loses", "neoforge-21.1.200", "1.21.1", false);
+        inst.addons[0].from_pack = false;
+        let d = super::duplicates(&inst);
+        assert_eq!(d[0].removable(), ["cc-tweaked-1.113.1.jar"]);
+        assert!(d[0].note().ends_with("Only 1.120.2 loads; the other copy does nothing."), "{}", d[0].note());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&root2);
     }
 
     #[test]
