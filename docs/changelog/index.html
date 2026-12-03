@@ -67,6 +67,10 @@ h1{font-size:clamp(30px,5vw,46px);line-height:1.1;font-weight:800;letter-spacing
 .ft dt{color:var(--dim);font:500 12px "IBM Plex Mono",ui-monospace,Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;padding-top:3px}
 .ft dd{color:#d4d4d8;font-size:15px;min-width:0}
 .shots{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+/* On a very narrow phone (a 320 px screen, or a 420 px window at 150% zoom) a
+   260 px track no longer fits the card: it used to keep its 260 px width and push
+   the page sideways, where it was cut off. One full-width shot instead. */
+@media (max-width:340px){.shots{grid-template-columns:minmax(0,1fr)}}
 .cshot{display:flex;flex-direction:column;gap:6px;min-width:0}
 .cshot img{width:100%;height:auto;border:1px solid var(--line);border-radius:10px}
 .cshot a{cursor:zoom-in}
