@@ -73,7 +73,11 @@ h1{font-size:clamp(30px,5vw,46px);line-height:1.1;font-weight:800;letter-spacing
 .cshot figcaption{font-size:13px;color:var(--mut)}
 .files{display:flex;flex-wrap:wrap;gap:6px;list-style:none}
 .files li{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:1px 8px;font:500 12px "IBM Plex Mono",ui-monospace,Consolas,monospace;color:var(--mut);overflow-wrap:anywhere}
-.tested{margin:8px 0 0 18px;display:grid;gap:4px;font-size:14.5px;color:var(--mut)}
+.tested{margin:8px 0 0 18px;display:grid;gap:4px;font-size:14.5px;color:var(--mut);min-width:0}
+/* Test names, paths and version strings have no spaces in them; on a phone a long one
+   would widen the page, so let the text break instead of pushing the layout out. */
+main{overflow-wrap:anywhere}
+.tested li,.ft dd,.lede,.cshot figcaption{min-width:0}
 footer{padding:40px 0 56px;color:var(--dim);font-size:14px}
 footer .wrap{max-width:1180px;display:flex;gap:20px;flex-wrap:wrap;align-items:center}
 footer .r{margin-left:auto;display:flex;gap:18px}
