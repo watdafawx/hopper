@@ -100,7 +100,7 @@ pub struct Reason {
 }
 
 static CHANNEL_MISMATCH: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)mismatched mod channel list|channels? .{0,300}?\brejected their|mismatching network versions|incompatible network (?:versions|channels)|failed to negotiate network|channel negotiation failed|missing mods?:|mod mismatch")
+    re(r"(?i)mismatched mod channel list|channels? .{0,300}?\brejected their|mismatching network versions|incompatible network (?:versions|channels)|failed to negotiate network|channel negotiation failed|missing mods:|mod mismatch")
 });
 static REGISTRY: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)registry remapping failed|missing registr(?:y entries|ies)|unknown registry entries|registry sync packet with unknown entries|registries? (?:don't|do not) match")
@@ -260,8 +260,10 @@ pub fn classify(msg: &str) -> Option<Reason> {
 static DISCONNECT: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)(?:client disconnected with reason|disconnected from server(?: with reason)?|connection lost|lost connection|failed to connect to the server|couldn't connect to server|disconnect reason)\s*[:\-]?\s*(.*)$")
 });
-/// The server the game last tried: `Connecting to host, 25565`.
-static CONNECTING: LazyLock<Regex> = LazyLock::new(|| re(r"Connecting to ([^\s,]+),? ?(\d+)?"));
+/// The server the game last tried: `Connecting to host, 25565`. Only the
+/// connect screen's line: Simple Voice Chat logs "Connecting to voice chat
+/// server: '…'" too, and that isn't the game server.
+static CONNECTING: LazyLock<Regex> = LazyLock::new(|| re(r"ConnectScreen[^:]*: Connecting to ([^\s,]+),? ?(\d+)?"));
 /// Reasons that are a normal end of play.
 fn normal(reason: &str) -> bool {
     let r = reason.trim().trim_matches(|c: char| c == '"' || c == '\'' || c == '.').to_ascii_lowercase();
@@ -635,6 +637,28 @@ mod tests {
             vec![("Alex", JoinKind::Mods), ("Steve", JoinKind::GameVersion), ("Notch", JoinKind::Registry), ("Herobrine", JoinKind::Mods)]
         );
         assert!(r[0].mods.contains(&"create".to_string()), "{:?}", r[0].mods);
+    }
+
+    #[test]
+    fn a_mods_unrelated_missing_mod_warning_is_not_a_join_problem() {
+        // Structurize warns that a structure pack needs a mod; the game was
+        // never refused by a server. Seen in an ATM10 log with Simple Voice
+        // Chat connecting after the connect screen.
+        let log = "[03Dec2026 01:36:00.000] [Render thread/INFO] [net.minecraft.client.gui.screens.ConnectScreen/]: Connecting to 192.168.50.3, 25570\n\
+[03Dec2026 01:36:30.000] [Render thread/INFO] [voicechat/]: [voicechat] Connecting to voice chat server: '192.168.50.3:24454'\n\
+[03Dec2026 01:37:02.376] [Structurize IO Worker #0/WARN] [structurize/]: Missing Mod: byg for Pack: Corrupted\n\
+[03Dec2026 01:37:02.377] [Structurize IO Worker #0/WARN] [structurize/]: Missing Mod: quark for Pack: FairyTale\n";
+        assert_eq!(in_log(log), None);
+    }
+
+    #[test]
+    fn voice_chat_connecting_line_is_not_the_server() {
+        let log = "[10:00:00] [Render thread/INFO] [net.minecraft.client.gui.screens.ConnectScreen/]: Connecting to play.example.net, 25565\n\
+[10:00:05] [Render thread/INFO] [voicechat/]: [voicechat] Connecting to voice chat server: '1.2.3.4:24454'\n\
+[10:00:09] [Render thread/ERROR] [net.neoforged.neoforge.network/]: Mismatched mod channel list: create:main\n";
+        let p = in_log(log).expect("a real mismatch still shows");
+        assert_eq!(p.kind, JoinKind::Mods);
+        assert_eq!(p.target, "play.example.net");
     }
 
     #[test]
