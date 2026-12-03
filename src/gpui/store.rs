@@ -21,6 +21,7 @@ mod config_sync;
 mod disk_sync;
 mod friends;
 mod group_needs;
+mod jar_share;
 mod only_here;
 mod node_heads;
 mod panel_events;
@@ -34,6 +35,7 @@ mod sync_modes;
 pub use friends::{FollowReq, FollowTarget, Invite, RecipeApplied, SyncStatus, follow_pack, redeem};
 pub use only_here::{LockedChange, and_list, removal_reaches};
 pub use group_needs::Ask;
+pub use jar_share::{CardState, JarCard, JarDone, JarNotNow, JarService, size_text};
 pub use server_offer::{Before, ServerOffer};
 pub use server_mods::{RemoteLoose, remote as on_hopper_server, remote_config_files, remote_config_reset, remote_remove, remote_undo_remove};
 
@@ -78,6 +80,8 @@ pub enum Msg {
     Added(Box<Msg>, Option<HashSet<String>>),
     /// A group copy's jars were read for required mods the pack lacks.
     GroupNeeds(Box<group_needs::Scanned>),
+    /// A shared jar's thread answered (`jar_share`).
+    Jar(Box<jar_share::JarMsg>),
     /// A group copy was checked against its mods folder, or made to match.
     /// A server's mods were synced while it ran (when it had started):
     /// its pages offer a restart. Then as [`Msg::ServersChanged`].
@@ -760,6 +764,8 @@ pub struct Store {
     pub sync_chip_preview: Option<String>,
     /// Required mods the group copies' packs lack (`group_needs`).
     group_needs: group_needs::State,
+    /// Sharing a jar that is on no mod site (`jar_share`).
+    jar: jar_share::JarShare,
     /// Members' copies that came before this PC's copy of the pack was
     /// set up, by sender and pack; the newest of each.
     group_strays: HashMap<(String, String), hopper::mailbox::Event>,
@@ -1119,6 +1125,7 @@ impl Store {
             mailbox_checked: None,
             sync_chip_preview: None,
             group_needs: Default::default(),
+            jar: Default::default(),
             group_strays: Default::default(),
             cfg: Default::default(),
             server_files_got: Default::default(),
@@ -1159,6 +1166,7 @@ impl Store {
             store.check_self_update();
         }
         store._self_update_watch = Self::self_update_watch(cx);
+        store.jar_start(cx);
         if store.settings.peer_sync {
             store.start_peers();
             store.start_mailbox(cx);
@@ -1583,6 +1591,7 @@ impl Store {
                 }
             }
             Msg::GroupNeeds(s) => self.on_group_needs(*s, cx),
+            Msg::Jar(m) => self.on_jar_msg(*m, cx),
             Msg::Fetch(root, pages, by) => self.fetch_pages(&root, pages, by),
             Msg::Reidentified(root) => {
                 self.handle(Msg::InstanceChanged(root.clone()), cx);

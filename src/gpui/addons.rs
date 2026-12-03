@@ -5982,6 +5982,21 @@ Change version", a.file_name).into()
                 let page = page.clone();
                 let (v6, v7) = (view.clone(), view.clone());
                 let upd = update_file.clone();
+                // "Share with <group>" for a jar that is on no mod site.
+                let jar_item = reset_cfg.as_ref().and_then(|(store, root, _, file, _)| {
+                    let s = store.read(cx);
+                    let a = s.instance(root)?.addon_by_file(file)?;
+                    if !s.jar_can_share(a) {
+                        return None;
+                    }
+                    let groups = s.jar_groups();
+                    let label = match (s.jar_shared_with(a).is_empty(), groups.as_slice()) {
+                        (false, _) => "Sharing with friends…".to_string(),
+                        (true, [g]) => format!("Share with {}", g.name),
+                        (true, _) => "Share with friends…".to_string(),
+                    };
+                    Some((store.clone(), root.clone(), file.clone(), label))
+                });
                 let menu = menu.when_some(update_now.clone(), |m, u| {
                     let v = view.clone();
                     m.item(
@@ -6039,6 +6054,13 @@ Change version", a.file_name).into()
                             v1.update(cx, |this, cx| this.show_in_folder(&f1, cx))
                         }),
                 )
+                .when_some(jar_item, |m, (store, root, file, label)| {
+                    // A jar on no mod site: send the file itself to the group
+                    // (design/local-jar-sharing.md).
+                    m.item(PopupMenuItem::new(label).icon(IconName::Share2).on_click(move |_, window, cx| {
+                        crate::jar_share_ui::open_share(store.clone(), root.clone(), file.clone(), window, cx)
+                    }))
+                })
                 .when_some(reset_cfg.clone().and_then(|(s, r, _, f, share)| share.map(|sh| (s, r, f, sh))), |m, (store, root, file, (shared, group))| {
                     let v = view.clone();
                     m.item(

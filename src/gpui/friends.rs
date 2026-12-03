@@ -1291,6 +1291,9 @@ impl FriendsPanel {
             None => sub,
         };
         let stale = follows.is_empty() && e.at > 0 && now().saturating_sub(e.at) > STALE_SECS;
+        // Hand-added jars: a line each with what can be done, when files can
+        // be sent (design/local-jar-sharing.md); else the one old line.
+        let jar_lines = crate::jar_share_ui::left_out_rows(&self.store, &e.from, &sender, &e.left_out, shown.as_ref().map(|f| f.0.as_path()), cx);
         let row_id = SharedString::from(format!("their:{key}"));
         let view = cx.entity();
         let name_el = widgets::mod_link(
@@ -1388,7 +1391,8 @@ impl FriendsPanel {
                     .when_some(changed, |c, t| c.child(widgets::caption(t, cx).text_xs().truncate().pl(rems(1.625))))
                     .when_some(group.as_ref(), |c, g| c.child(status_line(&g.1, pulled.as_deref(), true, cx)))
                     .when_some(copy_note, |c, t| c.child(warn_line(t, cx)))
-                    .when(missing > 0, |c| c.child(warn_line(hand_added_line(&e.left_out, &sender), cx))),
+                    .when(missing > 0 && jar_lines.is_none(), |c| c.child(warn_line(hand_added_line(&e.left_out, &sender), cx)))
+                    .children(jar_lines.into_iter().flatten()),
             )
             .child(action)
             .children(hide)

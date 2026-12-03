@@ -55,6 +55,24 @@ pub fn pull_button(store: &Entity<Store>, root: &Path, pulling: bool, in_step: b
 /// the sync core doesn't say, a required mod the pack lacks, puts a notice
 /// ([`group_status_bar`]) in the popover, with its button.
 pub fn group_chip(store: &Entity<Store>, root: &Path, cx: &mut App) -> Option<crate::sync_chip::Chip> {
+    // Jars a friend offered (design/local-jar-sharing.md) ride in the same
+    // popover; a copy with no group status shows them on a chip of its own.
+    let jars = crate::jar_share_ui::section(store, root, cx);
+    let Some(mut chip) = group_status_chip(store, root, cx) else { return crate::jar_share_ui::only_chip(store, root, cx) };
+    if let Some(jars) = jars {
+        let waiting = crate::jar_share_ui::waiting(store, root, cx);
+        // A calm chip turns to "Needs you" while a jar waits for an answer.
+        if waiting > 0 && matches!(chip.look.tone, hopper::groupstatus::Tone::Good | hopper::groupstatus::Tone::Quiet) {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            chip.look = hopper::syncchip::group_look(&hopper::syncchip::SyncState::NeedsYou { cards: waiting }, now).look;
+        }
+        chip.sections.push(jars);
+        chip.width = Some(chip.width.map_or(27.5, |w| w.max(27.5)));
+    }
+    Some(chip)
+}
+
+fn group_status_chip(store: &Entity<Store>, root: &Path, cx: &mut App) -> Option<crate::sync_chip::Chip> {
     use crate::sync_chip::{Action, Chip, Section};
     let s = store.read(cx);
     let status = s.group_status(root)?;
