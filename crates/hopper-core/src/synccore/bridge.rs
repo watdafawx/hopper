@@ -420,10 +420,13 @@ impl InstFetch<'_> {
 
 /// Takes out of `plan` every step that would remove or swap a copy the
 /// instance's pack ships twice ([`super::local::pack_twins`]), read from the
-/// instance as it is now: the engine already leaves them out, this holds
-/// even when its list is a tick old. Returns how many it took out.
-pub fn keep_pack_twins(inst: &Instance, plan: &mut ApplyPlan) -> usize {
-    let keeps = super::local::pack_twins(inst);
+/// instance as it is now, and every one the engine knows (`known`, its
+/// saved `pack_keeps`: one whose twin was deleted by hand is no pair on
+/// disk). The engine already leaves them out; this holds even when its list
+/// is a tick old. Returns how many it took out.
+pub fn keep_pack_twins(inst: &Instance, known: &std::collections::BTreeSet<Key>, plan: &mut ApplyPlan) -> usize {
+    let mut keeps = super::local::pack_twins(inst);
+    keeps.extend(known.iter().cloned());
     if keeps.is_empty() {
         return 0;
     }
@@ -640,7 +643,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        assert_eq!(keep_pack_twins(&inst, &mut plan), 4);
+        assert_eq!(keep_pack_twins(&inst, &Default::default(), &mut plan), 4);
         assert_eq!(plan.steps.len(), 1, "only Jade's turn-off is left");
         // The same steps straight at the installer (the engine's list a tick
         // old, or no list): nothing is removed.
@@ -692,6 +695,231 @@ mod tests {
         assert!(e.log.changes.is_empty(), "no record to send");
         assert_eq!(hashes(&root), before);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Mia's removal of both CC: Tweaked copies, as an older Hopper (or one
+    /// whose copy has only one of them) records and posts it to `to`.
+    fn mias_removal(copy: &str, snap: &super::super::Snapshot, keys: &[(Key, Value)], to: &str) -> super::super::wire::Packet {
+        use super::super::wire::{Packet, WIRE_VERSION};
+        let mut mia = super::super::Engine::new(copy, "mia", "Mia");
+        mia.applied = snap.values.clone();
+        mia.new_member(to);
+        for (key, now) in keys {
+            let dot = mia.record(super::super::Edit { key: key.clone(), now: now.clone(), why: Why::Player, batch: String::new() }, 0);
+            assert!(dot.n > 0, "Mia's Hopper records the removal");
+        }
+        let out = mia.outbox(&[to.to_string()], snap, 0).into_iter().next().expect("Mia posts");
+        let mut copies = std::collections::BTreeMap::new();
+        copies.insert(copy.to_string(), (out.body.clone(), out.status.clone(), out.hash.clone()));
+        Packet { version: WIRE_VERSION, from: "mia".into(), group: "g".into(), copies }
+    }
+
+    /// What `Store::sync_apply` does with a plan on the real folder: the
+    /// apply-time guard, the installer, the records, then the engine.
+    fn apply_like_the_app(root: &Path, e: &mut super::super::Engine, plan: &ApplyPlan) -> ApplyReport {
+        let inst = instances::load(root).unwrap();
+        let mut plan = plan.clone();
+        keep_pack_twins(&inst, &e.pack_keeps, &mut plan);
+        let jobs = crate::jobs::Jobs::default();
+        let job = jobs.start("t");
+        let fetch = InstFetch::prepare(&inst, &plan, true, "g", &job);
+        let report = super::super::apply::run(root, &plan, &fetch, &job);
+        fetch.finish(&plan, &report).unwrap();
+        e.applied(&report);
+        report
+    }
+
+    /// GAP A, follower side. Run 1 saved the engine (its list of the pack's
+    /// twins is not saved). Hopper closes; Mia's removal of both CC: Tweaked
+    /// copies is waiting. Run 2 loads the engine from disk and takes Mia's
+    /// event in before any tick names the twins (the app's "early" events).
+    /// The first plan of the fresh engine does name the removals, so the
+    /// proof is that the apply path itself drops them: both jars keep their
+    /// hashes and both rows stay the pack's, through three more passes.
+    #[test]
+    fn after_a_restart_a_friends_waiting_removal_of_a_copy_the_pack_ships_twice_leaves_both_jars() {
+        use crate::modpack::cc_fixture::*;
+        let (_, root) = atm10_broken("bridge-restart-follower");
+        let data = root.with_file_name(format!("{}-data", root.file_name().unwrap().to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&data);
+        let before = hashes(&root);
+        let inst = instances::load(&root).unwrap();
+        let snap = super::super::local::snapshot(&inst);
+        let manifest = Key::Mod("cf:282001".into());
+        let over = key_of(inst.addon_by_file(OVERRIDE_JAR).unwrap());
+        // Run 1: the engine as the app sets it up and saves it.
+        let mut run1 = super::super::Engine::new("copy", "lead", "Lead");
+        run1.applied = snap.values.clone();
+        run1.new_member("mia");
+        run1.set_trust("mia", super::super::Trust::Auto);
+        run1.keep_pack_jars(super::super::local::pack_twins(&inst), &snap);
+        assert!(!run1.pack_keeps.is_empty());
+        super::super::store::save(&data, &run1).unwrap();
+        drop(run1);
+        // Run 2: fresh from disk, nothing set by a tick yet.
+        let mut e = super::super::store::load(&data, "copy").unwrap().expect("saved engine reads back");
+        assert_eq!(e.pack_keeps, super::super::local::pack_twins(&inst), "the twins are saved");
+        // A state file from before they were saved has none: the window.
+        e.pack_keeps.clear();
+        e.pack_keeps_at = None;
+        let packet = mias_removal("copy", &snap, &[(manifest.clone(), Value::PackRemoved), (over.clone(), Value::PackRemoved)], "lead");
+        e.receive(packet, super::super::Arrival { seq: 1, at: 100 });
+        let raw = e.plan();
+        let removals: Vec<&Key> = raw.steps.iter().filter(|s| matches!(s.to, Value::Gone | Value::PackRemoved)).map(|s| &s.key).collect();
+        assert!(removals.contains(&&manifest) && removals.contains(&&over), "the fresh engine plans both removals: {raw:?}");
+        // The worst order: that plan goes straight to the apply path.
+        let report = apply_like_the_app(&root, &mut e, &raw);
+        assert!(report.results.iter().all(|r| r.key != manifest && r.key != over), "the guard took both steps out: {report:?}");
+        assert_eq!(hashes(&root), before, "no jar deleted, moved or written over");
+        let after = instances::load(&root).unwrap();
+        assert!(after.addon_by_file(MANIFEST_JAR).is_some(), "the listed copy's row stays");
+        assert!(after.addon_by_file(OVERRIDE_JAR).is_some_and(|a| a.from_pack), "the override's row stays the pack's");
+        // Each step straight at the installer, without the plan guard: still nothing.
+        let jobs = crate::jobs::Jobs::default();
+        let job = jobs.start("t");
+        let fetch = InstFetch::prepare(&after, &raw, true, "g", &job);
+        for s in &raw.steps {
+            fetch.apply_other(s).unwrap();
+        }
+        assert_eq!(hashes(&root), before, "the installer's own guard keeps both");
+        // The app's first tick names the twins; from then on nothing is planned.
+        for _ in 0..3 {
+            let inst = instances::load(&root).unwrap();
+            let snap = super::super::local::snapshot(&inst);
+            e.keep_pack_jars(super::super::local::pack_twins(&inst), &snap);
+            assert!(e.plan().steps.iter().all(|s| s.key != manifest && s.key != over), "{:?}", e.plan());
+            assert!(e.drift(&snap).is_empty(), "no \"This PC differs\"");
+            let outs = e.outbox(&["mia".to_string()], &snap, 0);
+            assert!(outs.iter().all(|o| match &o.body {
+                super::super::wire::Body::Tail(c) | super::super::wire::Body::Checkpoint(c) => c.iter().all(|c| c.dot.author != "lead"),
+            }), "this PC shares nothing of its own");
+            let plan = e.plan();
+            apply_like_the_app(&root, &mut e, &plan);
+            assert_eq!(hashes(&root), before);
+        }
+        super::super::local::unwatch(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// GAP A, leader side. The saved engine still holds the listed copy as a
+    /// plain jar (the old broken row), and the player removed CC: Tweaked by
+    /// hand in run 1 (not recorded: the twins were known). After a restart
+    /// the fresh engine's first pass, in the app's order, makes no record,
+    /// no drift and nothing to post.
+    #[test]
+    fn after_a_restart_the_leader_shares_no_removal_of_a_copy_the_pack_ships_twice() {
+        use crate::modpack::cc_fixture::*;
+        let (_, root) = atm10_broken("bridge-restart-leader");
+        let data = root.with_file_name(format!("{}-data", root.file_name().unwrap().to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&data);
+        let before = hashes(&root);
+        let inst = instances::load(&root).unwrap();
+        let snap = super::super::local::snapshot(&inst);
+        let manifest = Key::Mod("cf:282001".into());
+        let over = key_of(inst.addon_by_file(OVERRIDE_JAR).unwrap());
+        let mut run1 = super::super::Engine::new("copy", "lead", "Lead");
+        run1.applied = snap.values.clone();
+        run1.applied.insert(manifest.clone(), Value::File { file: "cf:5714512".into(), on: true });
+        run1.new_member("mia");
+        run1.keep_pack_jars(super::super::local::pack_twins(&inst), &snap);
+        for k in [&manifest, &over] {
+            assert_eq!(run1.record(super::super::Edit { key: k.clone(), now: Value::PackRemoved, why: Why::Player, batch: String::new() }, 0).n, 0);
+        }
+        super::super::store::save(&data, &run1).unwrap();
+        drop(run1);
+        let mut e = super::super::store::load(&data, "copy").unwrap().unwrap();
+        // The worst case: a state file from before the twins were saved.
+        e.pack_keeps.clear();
+        e.pack_keeps_at = None;
+        assert!(e.log.changes.is_empty(), "run 1 recorded nothing");
+        // The tick's order: twins first, then the player's edits, then post.
+        e.keep_pack_jars(super::super::local::pack_twins(&inst), &snap);
+        for k in [&manifest, &over] {
+            assert_eq!(e.record(super::super::Edit { key: k.clone(), now: Value::PackRemoved, why: Why::Player, batch: String::new() }, 0).n, 0);
+        }
+        for _ in 0..3 {
+            assert!(e.drift(&snap).is_empty());
+            assert!(super::super::local::share_edits(&e.drift(&snap), "b").is_empty());
+            assert!(e.log.changes.is_empty(), "no record to send");
+            let outs = e.outbox(&["mia".to_string()], &snap, 0);
+            assert!(outs.iter().all(|o| match &o.body {
+                super::super::wire::Body::Tail(c) | super::super::wire::Body::Checkpoint(c) => c.is_empty(),
+            }), "nothing posted but the status");
+            assert!(e.plan().steps.is_empty());
+        }
+        assert_eq!(hashes(&root), before);
+        super::super::local::unwatch(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// One copy gone by hand while Hopper was closed (or in a run before):
+    /// after the restart the pair isn't on disk any more, but a friend's
+    /// waiting removal must still never delete the copy that is left.
+    #[test]
+    fn after_a_restart_with_one_copy_deleted_by_hand_a_friends_removal_leaves_the_other() {
+        use crate::modpack::cc_fixture::*;
+        for (gone, left) in [(MANIFEST_JAR, OVERRIDE_JAR), (OVERRIDE_JAR, MANIFEST_JAR)] {
+            let (_, root) = atm10_broken(&format!("bridge-restart-one-gone-{}", gone.len()));
+            let data = root.with_file_name(format!("{}-data", root.file_name().unwrap().to_string_lossy()));
+            let _ = std::fs::remove_dir_all(&data);
+            let inst = instances::load(&root).unwrap();
+            let snap = super::super::local::snapshot(&inst);
+            let manifest = Key::Mod("cf:282001".into());
+            let over = key_of(inst.addon_by_file(OVERRIDE_JAR).unwrap());
+            // Run 1: the pair is known; Mia's removal of both comes in and is ignored.
+            let mut run1 = super::super::Engine::new("copy", "lead", "Lead");
+            run1.applied = snap.values.clone();
+            run1.new_member("mia");
+            run1.keep_pack_jars(super::super::local::pack_twins(&inst), &snap);
+            let packet = mias_removal("copy", &snap, &[(manifest.clone(), Value::PackRemoved), (over.clone(), Value::PackRemoved)], "lead");
+            run1.receive(packet, super::super::Arrival { seq: 1, at: 100 });
+            assert!(run1.plan().steps.is_empty(), "run 1 applies nothing");
+            super::super::store::save(&data, &run1).unwrap();
+            drop(run1);
+            // Closed: one copy deleted by hand. Run 2 reads the saved engine.
+            std::fs::remove_file(root.join("mods").join(gone)).unwrap();
+            let before = hashes(&root);
+            let mut e = super::super::store::load(&data, "copy").unwrap().unwrap();
+            let inst = instances::load(&root).unwrap();
+            let snap = super::super::local::snapshot(&inst);
+            e.keep_pack_jars(super::super::local::pack_twins(&inst), &snap);
+            for _ in 0..3 {
+                let plan = e.plan();
+                apply_like_the_app(&root, &mut e, &plan);
+                assert!(hashes(&root).contains_key(left), "the last copy of CC: Tweaked ({left}) was deleted: {plan:?}");
+                assert_eq!(hashes(&root), before);
+                // The copy deleted by hand is no change to share either.
+                let edit = super::super::Edit { key: if gone == MANIFEST_JAR { manifest.clone() } else { over.clone() }, now: Value::PackRemoved, why: Why::Player, batch: String::new() };
+                assert_eq!(e.record(edit, 0).n, 0);
+                assert!(e.drift(&snap).is_empty(), "no \"This PC differs\" for the copy deleted by hand");
+                let snap2 = super::super::local::snapshot(&instances::load(&root).unwrap());
+                e.keep_pack_jars(super::super::local::pack_twins(&instances::load(&root).unwrap()), &snap2);
+                super::super::store::save(&data, &e).unwrap();
+                e = super::super::store::load(&data, "copy").unwrap().unwrap();
+            }
+            super::super::local::unwatch(&root);
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::remove_dir_all(&data);
+        }
+    }
+
+    /// The pair's list belongs to the pack version: an update starts it
+    /// again from what the new version ships.
+    #[test]
+    fn a_pack_update_starts_the_list_of_copies_the_pack_ships_twice_again() {
+        let mut e = super::super::Engine::new("copy", "lead", "Lead");
+        let a = Key::Mod("cf:1".into());
+        let snap = |pack: &str| super::super::Snapshot {
+            values: [(Key::Pack, Value::Text(pack.into())), (a.clone(), Value::PackDefault)].into_iter().collect(),
+            ..Default::default()
+        };
+        assert!(e.keep_pack_jars([a.clone()].into_iter().collect(), &snap("cf:9/1")));
+        assert!(!e.keep_pack_jars(Default::default(), &snap("cf:9/1")), "sticky under the same version");
+        assert!(e.pack_keeps.contains(&a));
+        assert!(e.keep_pack_jars(Default::default(), &snap("cf:9/2")));
+        assert!(e.pack_keeps.is_empty(), "a new pack version starts again");
     }
 
     #[test]

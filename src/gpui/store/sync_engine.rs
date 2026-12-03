@@ -78,9 +78,6 @@ struct Slot {
     unsent: usize,
     /// The friends this copy posts to, as the last tick saw them.
     to: Vec<String>,
-    /// Mods the pack ships twice here, as any tick this run saw them: one
-    /// the player removed by hand stays out of what is shared.
-    pack_keeps: BTreeSet<Key>,
 }
 
 /// What one friend changed while this PC was away.
@@ -232,7 +229,7 @@ impl Store {
                 let engine = self.sync_open(&copy, &me, &my_name, &snap);
                 local::watch(&root);
                 let jars = Self::sync_dir().map(|dir| synccore::store::load_jars(&dir, &copy)).unwrap_or_default();
-                let mut slot = Slot { engine, root: root.clone(), group: group.clone(), dirty: true, posting: false, applying: false, snap: snap.clone(), jars, jars_dirty: false, known: HashSet::new(), said: HashSet::new(), shrink: 0, pack_mode: None, newer: BTreeSet::new(), hidden: HashMap::new(), away: Vec::new(), unsent: 0, to: Vec::new(), pack_keeps: BTreeSet::new() };
+                let mut slot = Slot { engine, root: root.clone(), group: group.clone(), dirty: true, posting: false, applying: false, snap: snap.clone(), jars, jars_dirty: false, known: HashSet::new(), said: HashSet::new(), shrink: 0, pack_mode: None, newer: BTreeSet::new(), hidden: HashMap::new(), away: Vec::new(), unsent: 0, to: Vec::new() };
                 // A swap the last run stopped in the middle is finished now.
                 match apply::recover(&root) {
                     Ok(Some(report)) => slot.engine.applied(&report),
@@ -270,8 +267,8 @@ impl Store {
             }
             slot.engine.game_running = playing;
             // Copies the pack ships twice: never removed or shared as removed.
-            slot.pack_keeps.extend(twins);
-            if slot.engine.keep_pack_jars(slot.pack_keeps.clone(), &snap) {
+            // The engine keeps the list (saved) while the pack version stays.
+            if slot.engine.keep_pack_jars(twins, &snap) {
                 slot.dirty = true;
             }
             // What the player did here since the last tick.
@@ -661,6 +658,7 @@ impl Store {
         }
         slot.applying = true;
         let (root, copy) = (slot.root.clone(), slot.engine.copy.clone());
+        let pack_keeps = slot.engine.pack_keeps.clone();
         let allow = self.settings.allow_sources;
         let name = self.instance(&root).map(|i| i.name.clone()).unwrap_or_default();
         let who: Vec<String> = {
@@ -683,7 +681,7 @@ impl Store {
                 // A copy the pack ships twice is never removed, even when the
                 // engine's list of them is a tick old.
                 let mut plan = plan.clone();
-                bridge::keep_pack_twins(&inst, &mut plan);
+                bridge::keep_pack_twins(&inst, &pack_keeps, &mut plan);
                 let fetch = bridge::InstFetch::prepare(&inst, &plan, allow, &group, job);
                 let report = apply::run(&root, &plan, &fetch, job);
                 if let Err(e) = fetch.finish(&plan, &report) {
