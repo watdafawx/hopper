@@ -2826,7 +2826,8 @@ impl AddonsView {
         cx.notify();
     }
 
-    fn run_updates(&mut self, updates: Vec<Update>, cx: &mut Context<Self>) {
+    /// `only_here`: "Update for me only" (see [`Store::run_updates_with`]).
+    fn run_updates(&mut self, updates: Vec<Update>, only_here: bool, cx: &mut Context<Self>) {
         if let Some(dir) = self.global_dir() {
             return self.update_global(dir, updates, cx);
         }
@@ -2850,7 +2851,7 @@ impl AddonsView {
         let store = self.store.read(cx);
         // A running update job takes these into its batch; behind any other
         // job they wait their turn.
-        store.run_updates(root, updates);
+        store.run_updates_with(root, updates, only_here);
         cx.notify();
     }
 
@@ -3039,9 +3040,14 @@ impl AddonsView {
     /// ("Updated Sodium 0.5.1 to 0.5.2.") and offers Undo, whichever button
     /// was pressed.
     fn run_updates_toasted(&mut self, updates: Vec<Update>, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_updates_as(updates, false, window, cx);
+    }
+
+    /// [`Self::run_updates_toasted`]; `only_here` is "Update for me only".
+    fn run_updates_as(&mut self, updates: Vec<Update>, only_here: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
         let watch = UpdateWatch::capture(self.store.read(cx), &root, &updates, self.global_dir().is_some());
-        self.run_updates(updates, cx);
+        self.run_updates(updates, only_here, cx);
         self.pull_recent(cx);
         watch.start(&self.store, window, cx);
     }
@@ -4808,6 +4814,22 @@ Details").into()),
         // A newer file of a mod the pack ships (a Hopper Server's): its own
         // Update only, after a confirm.
         let pack_only = update.is_some() && !self.table.updates.contains(a) && self.table.pack_ups.contains(a);
+        // "Update for me only": a plain update of a mod in a pack kept the
+        // same as friends, one not already kept here (that stays here as it
+        // is). Locked, breaking, held and website-only ones keep their own
+        // steps and don't offer it.
+        let for_me_update = update
+            .filter(|_| {
+                keep_menu == Some(false)
+                    && !vlocked
+                    && !breaking
+                    && !pack_only
+                    && updating.is_none()
+                    && !from_web
+                    && !done
+                    && [cf::CLASS_MODS, cf::CLASS_RESOURCE_PACKS, cf::CLASS_SHADERS].contains(&self.class)
+            })
+            .cloned();
         // A drag across switches or Update buttons: what letting go does.
         let sweep = self.pick.sweeping();
         let swept = self.swept.contains(&file);
@@ -4863,6 +4885,7 @@ Details").into()),
             let (pid, file) = (u.project_id, u.file.clone());
             let view = cx.entity();
             let f_sweep = a.file_name.clone();
+            let (for_me_click, for_me_btn, for_me_ctx, view_ctx) = (for_me_update.clone(), for_me_update.clone(), for_me_update.clone(), view.clone());
             let can_run = updating.is_none() && !from_web;
             // Its new file waits for the website but no window is on it (Hopper
             // restarted, or the player picked it by hand): a click starts one.
@@ -4882,9 +4905,9 @@ Details").into()),
             // Drag-updates pass over a locked or breaking update, and over
             // the pack's own mods (each asks first).
             let sweepable = can_run && !vlocked && breaks.is_empty() && !pack_only;
-            let split = widgets::split(
+            let lead = {
                 // Pressed and dragged across rows: their Update buttons too.
-                drag_pick::handle(div().id(id("update-sweep")).flex_1().flex(), cx, move |this, _, cx| {
+                let lead = drag_pick::handle(div().id(id("update-sweep")).flex_1().flex(), cx, move |this, _, cx| {
                     if sweepable {
                         this.sweep_down(&f_sweep, Sweep::Action, true, cx)
                     }
@@ -4926,7 +4949,8 @@ Details").into()),
                                 })
                             })
                             .loading(updating == Some(true))
-                            .tooltip(if let Some(t) = fetch_tip {
+                            .tooltip({
+                              let base = if let Some(t) = fetch_tip {
                                 t
                             } else if from_web && updating.is_none() {
                                 "The author only allows downloads from CurseForge's website. Click to get it through Hopper's download window; a file you download yourself is picked up from Downloads too".to_string()
@@ -4947,6 +4971,14 @@ Details").into()),
 It stays disabled after updating: turn it on in the On column.")
                             } else {
                                 tip
+                            };
+                              // Where Update can be kept off friends: the way
+                              // there, as in the browser's Install.
+                              if for_me_btn.is_some() {
+                                  format!("{base}\nShift-click or right-click for more")
+                              } else {
+                                  base
+                              }
                             })
                             .disabled(!can_run && fetch.is_none() && web_url.is_none())
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -4975,9 +5007,37 @@ It stays disabled after updating: turn it on in the On column.")
                                     return;
                                 }
                                 this.settle.clicked();
-                                this.run_updates_toasted(vec![u.clone()], window, cx);
+                                // Shift: kept off friends, where that's offered.
+                                let only_here = for_me_click.is_some() && window.modifiers().shift;
+                                this.run_updates_as(vec![u.clone()], only_here, window, cx);
                             })),
-                )),
+                ));
+                // Right-click: the same two choices, as in the browser's Install.
+                match for_me_ctx {
+                    Some(u) => {
+                        let (view, u2) = (view_ctx.clone(), u.clone());
+                        lead.context_menu(move |menu, _, _| {
+                            let (v1, v2, u1, u2) = (view.clone(), view.clone(), u.clone(), u2.clone());
+                            menu.item(PopupMenuItem::new("Update").icon(IconName::Download).on_click(move |_, window, cx| {
+                                v1.update(cx, |this, cx| {
+                                    this.settle.clicked();
+                                    this.run_updates_as(vec![u1.clone()], false, window, cx);
+                                })
+                            }))
+                            .item(PopupMenuItem::new("Update for me only").icon(IconName::Monitor).on_click(move |_, window, cx| {
+                                v2.update(cx, |this, cx| {
+                                    this.settle.clicked();
+                                    this.run_updates_as(vec![u2.clone()], true, window, cx);
+                                })
+                            }))
+                        })
+                        .into_any_element()
+                    }
+                    None => lead.into_any_element(),
+                }
+            };
+            let split = widgets::split(
+                lead,
                 id("changes"),
                 widgets::Tint::Outline,
                 gpui_kit::component::Size::Small,
@@ -5058,6 +5118,7 @@ It stays disabled after updating: turn it on in the On column.")
             update
                 .filter(|_| !self.cols.action && !vlocked && !breaking && updating.is_none() && !from_web && !done)
                 .cloned(),
+            for_me_update.clone().filter(|_| keep_menu == Some(false)),
         );
         // A pack in a ranked group: Move up / Move down after the rest.
         let menu_fn: Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu> = match order_menu {
@@ -5901,6 +5962,9 @@ Change version", a.file_name).into()
         // The update to offer here while the Update column is folded away
         // (`Cols::action`).
         update_now: Option<Update>,
+        // "Update for me only", when this mod's update can be kept off
+        // friends (`Self::update_for_me`).
+        for_me: Option<Update>,
     ) -> Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu> {
             // A source-tracked mod isn't on either site.
             let followed = src_menu.as_ref().is_some_and(|s| s.source.is_some());
@@ -5930,8 +5994,22 @@ Change version", a.file_name).into()
                                 })
                             }),
                     )
-                    .separator()
                 });
+                // Beside "Update to ..." when that is shown, else alone.
+                let menu = menu.when_some(for_me.clone(), |m, u| {
+                    let v = view.clone();
+                    m.item(
+                        PopupMenuItem::new(format!("Update to {} for me only", u.versions().1))
+                            .icon(IconName::Monitor)
+                            .on_click(move |_, window, cx| {
+                                v.update(cx, |this, cx| {
+                                    this.settle.clicked();
+                                    this.run_updates_as(vec![u.clone()], true, window, cx);
+                                })
+                            }),
+                    )
+                });
+                let menu = menu.when(update_now.is_some() || for_me.is_some(), |m| m.separator());
                 let menu = menu.when(has_site, |m| {
                     m.item(
                         PopupMenuItem::new("Open in Browse")

@@ -298,6 +298,7 @@ fn change_tools() -> Value {
                 "link": { "type": "string" },
                 "asset": { "type": "string", "description": "The file to take when the release has several (from look_up_source); default Hopper's pick. For a branch folder that holds several packs, the folder's name" },
                 "prerelease": { "type": "boolean" },
+                "only_here": { "type": "boolean", "description": "For a mod in a pack kept the same as friends (a group, a friend it's shared with): keep it only on this PC, out of what friends get. Ignored elsewhere; default false" },
                 "kind": { "type": "string", "enum": ["resourcepacks", "shaders"], "description": "Add a pack instead of a mod: a folder on a GitHub branch (github.com/owner/repo/tree/branch[/folder]), a release's .zip or a link to a .zip" },
                 "location": { "type": "string", "description": "Packs: where it goes, a location key or name from list_packs (default this instance)" }
             } }
@@ -309,7 +310,8 @@ fn change_tools() -> Value {
                 "instance": instance_arg(),
                 "file": { "type": "string", "description": "The jar's file name" },
                 "link": { "type": "string" },
-                "prerelease": { "type": "boolean" }
+                "prerelease": { "type": "boolean" },
+                "only_here": { "type": "boolean", "description": "For a mod in a pack kept the same as friends (a group, a friend it's shared with): keep it only on this PC, out of what friends get. Ignored elsewhere; default false" }
             } }
         },
         {

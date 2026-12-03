@@ -367,17 +367,25 @@ fn change_source(store: &Entity<Store>, name: &str, inst: Instance, args: Value,
                         source_gate(true, sources::trusted(&a.source), &a.source.publisher)?;
                         let root = inst.root.clone();
                         let label = a.name.clone();
+                        // Asked for, and only where the pack is kept the
+                        // same as friends (as the dialog's box is).
+                        let only_here = args["only_here"].as_bool().unwrap_or(false) && store.read(cx).synced_with(&root).is_some();
                         let out = json!({
                             "file": file,
                             "source": source_json(&a.source),
                             "matched": matched_json(&a.matched),
                             "update": a.newest.as_ref().map(candidate_json),
-                            "done": "Following in Hopper (a task). The jar stays as it is.",
+                            "done": if only_here {
+                                "Following in Hopper (a task), only on this PC. The jar stays as it is."
+                            } else {
+                                "Following in Hopper (a task). The jar stays as it is."
+                            },
+                            "only_here": only_here,
                         });
                         store.update(cx, |s, _| {
                             s.spawn_instance_job(&root.clone(), format!("{label} follows {}", a.source.publisher), move |job| {
                                 let mut inst = hopper::instances::load(&root).ok_or_else(|| anyhow::anyhow!("the instance is gone"))?;
-                                sources::adopt(&mut inst, &file, &a)?;
+                                sources::adopt_with(&mut inst, &file, &a, only_here)?;
                                 job.detail(match &a.newest {
                                     Some(c) => format!("{label} follows {}. {} is out: it's in Updates.", a.source.publisher, c.version),
                                     None => format!("{label} follows {}. It's up to date.", a.source.publisher),
@@ -424,11 +432,14 @@ fn change_source(store: &Entity<Store>, name: &str, inst: Instance, args: Value,
                     let file = r.candidates[idx].file_name.clone();
                     let root = inst.root.clone();
                     let publisher = r.source.publisher.clone();
+                    // Asked for, and only where the pack is kept the same as friends.
+                    let only_here = args["only_here"].as_bool().unwrap_or(false) && store.read(cx).synced_with(&root).is_some();
+                    let title = if only_here { format!("Adding {file}, only on this PC") } else { format!("Adding {file}") };
                     store.update(cx, |s, _| {
-                        s.spawn_instance_job(&root, format!("Adding {file}"), move |job| {
+                        s.spawn_instance_job(&root, title, move |job| {
                             let mut inst = inst;
                             crate::store::fresh(&mut inst);
-                            let done = sources::install(&mut inst, &r, idx, job)?;
+                            let done = sources::install_with(&mut inst, &r, idx, only_here, job)?;
                             job.detail(format!("{done} is in. Updates come from {publisher}."));
                             Ok(Msg::InstanceChanged(inst.root.clone()))
                         });

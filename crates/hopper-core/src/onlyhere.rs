@@ -95,6 +95,19 @@ pub fn mark_projects(inst: &mut Instance, mods: &[(u64, String)]) {
     }
 }
 
+/// "Update for me only": marks the mods these updates replace, as they are
+/// now (before the new file lands), so the update stays on this PC and
+/// friends keep the version they have. A mod already kept stays as it is.
+/// Not saved.
+pub fn mark_updates<'a>(inst: &mut Instance, updates: impl IntoIterator<Item = &'a crate::install::Update>) {
+    let keys: Vec<String> = updates
+        .into_iter()
+        .filter_map(|u| inst.addons.iter().find(|a| a.project_id == u.project_id))
+        .map(groupkey::addon_key)
+        .collect();
+    mark_here(inst, &keys);
+}
+
 /// "Install for me only" for a mod named by its key (a mod from a link:
 /// "s:<url>#<pattern>"): one already here is marked as it is now, a new one
 /// as one friends don't have. Not saved.
@@ -419,6 +432,34 @@ mod tests {
         assert!(!inst.only_here.contains_key("p:1"), "mod here keeps a mark it didn't have");
         assert!(inst.only_here.contains_key("p:3"), "a dependency that landed must stay kept");
         assert_eq!(inst.only_here["p:9"].name, "Old");
+    }
+
+    #[test]
+    fn update_for_me_only_keeps_friends_on_the_old_file_and_a_skipped_update_gives_the_mark_back() {
+        let up = |p: u64| crate::install::Update { project_id: p, name: format!("M{p}"), from: format!("m{p}-{}0.jar", p), file: Default::default() };
+        let mut inst = inst_with(vec![addon(1, 10, true, false), addon(2, 20, true, false), addon(3, 30, true, true)]);
+        // Mod 3 is kept already, with its own note.
+        inst.only_here.insert("p:3".into(), Kept { theirs: None, name: "Old".into() });
+        let marks = inst.only_here.clone();
+        let files: Vec<String> = inst.addons.iter().map(|a| a.file_name.clone()).collect();
+        // Updates for 1, 2, 3 and a mod that isn't here (9).
+        mark_updates(&mut inst, [&up(1), &up(2), &up(3), &up(9)]);
+        // Friends keep the file they have; a mod not here gets no mark.
+        assert_eq!(inst.only_here["p:1"].theirs, Some(Entry::CurseFile { file: 10, enabled: true }));
+        assert_eq!(inst.only_here["p:2"].theirs, Some(Entry::CurseFile { file: 20, enabled: true }));
+        assert_eq!(inst.only_here["p:3"].name, "Old", "a kept mod stays as it was");
+        assert_eq!(inst.only_here.len(), 3);
+        // Update 1 landed (a new file), update 2 was skipped.
+        inst.addons[0].file_name = "m1-11.jar".into();
+        inst.addons[0].file_id = 11;
+        rollback_marks(&mut inst, &marks, &files);
+        assert_eq!(inst.only_here["p:1"].theirs, Some(Entry::CurseFile { file: 10, enabled: true }), "the landed update stays kept, as friends have it");
+        assert!(!inst.only_here.contains_key("p:2"), "a skipped update gives its mark back");
+        assert!(inst.only_here.contains_key("p:3"));
+        // Nothing for me only: no marks at all.
+        let mut plain = inst_with(vec![addon(1, 10, true, false)]);
+        mark_updates(&mut plain, std::iter::empty());
+        assert!(plain.only_here.is_empty());
     }
 
     #[test]
