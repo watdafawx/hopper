@@ -32,11 +32,24 @@ Sharing side:
 - In a group copy (the new sync core), a jar with no project is keyed
   `src:<file name>` (`synccore/local.rs:357`) and "Add for everyone" turns a
   jar only this PC has into a `File` record (`local.rs:104-120`). A receiver
-  can resolve that key to nothing. **Unverified**: what `bridge::prepare` and
-  `apply::run` do with a `src:` key that has no link (the rewrite note only
-  lists "Blocked: by hand" for a CurseForge 403, `apply.rs:50-73`). Check this
-  first in phase 1; the answer decides whether the group path today shows a
-  confusing failed step or a clean "ask Mia".
+  can resolve that key to nothing. **Settled in phase 1 (code read, not run
+  on a live group):** a `src:<file>` jar with no link goes through three
+  steps today. (1) The gate marks the change `Risk::NewSource`
+  (`synccore/gate.rs`; the engine test at `engine.rs:1613` pins it), so the
+  receiver sees the card "Mia added a mod from a link. Allow it before it
+  installs." with [Allow and install] / [Not now] (`cards.rs:292`). The
+  wording is wrong for a jar that has no link. (2) After "Allow", `bridge::prepare`
+  (`bridge.rs:143-147`) cannot make a download of it: `LinkRef::parse` gives
+  nothing and `project_of` is `None` for a `src:` key, so the step is
+  `Err("this mod's file isn't one Hopper can look up")`. (3) `apply::run`
+  fails only that step (`apply.rs:5, 206`): the other steps still land, the
+  jar is never placed, nothing is journalled for it, and the failure reaches
+  the player as that sentence. So today the group path is **a misleading
+  "from a link" card followed by a failed step**, not a clean "ask Mia".
+  Phase 1 does not change this (the engine and the wire stay as they are);
+  the UI phase should either hide the engine's card for a `src:` jar that has
+  an offer and show the jar card instead, or reword `NewSource` for `src:`
+  keys. Nothing here uploads, so the failure is also harmless.
 
 Receiving side:
 
@@ -303,6 +316,43 @@ checked on screen on a throwaway instance and a scratch relay (never
 
 Each phase needs the mock-checked screens measured on screenshots as the
 design checklist says.
+
+### Phase 1 as built (`crates/hopper-core/src/jarshare/`)
+
+Built as a **separate module**, not as `Value::Jar` in the sync engine. The
+group engine, the wire and the gate are untouched, so nothing here can change
+what an existing group does. The offer travels beside the sync events; the
+UI phase decides which channel carries it (a relay blob route plus an offer
+message), against the `host::BlobHost` interface below.
+
+| File | What it holds |
+|---|---|
+| `shape.rs` | `inspect(bytes)`: a zip with mod metadata (`META-INF/neoforge.mods.toml`, `mods.toml`, `fabric.mod.json`, `quilt.mod.json`, old `mcmod.info`), no `..` or absolute entry names; reads mod id, name, version, license (and the player's reading of it: open / reserved / unknown). Never unpacks to disk, never runs anything. |
+| `host.rs` | `BlobHost` trait (put, get, ack/done, withdraw, quota) and `MemoryHost`, a fake with the relay's rules (blob id = sha256, host re-hashes, 25 MB per jar, 100 MB per sender, 7 days, group-only, 10 uploads an hour, takedown list, whole-service cap, "old relay" answer). The real client is phase 2. |
+| `offer.rs` | `prepare_bytes` (shape check, then the site fingerprint check), `share` (per jar, per group; the licence tick; caps), `stop_sharing`, the `Outbox`, the `Offer` that travels. |
+| `inbox.rs` | The receiver's cards and their consent state: `Asking` -> `Getting` -> `Got` / `OnSite` / `Failed`, `Declined` (remembered for the jar, not only the offer; undoable while the offer lives), withdrawn, expired, replay list (bounded). `begin_get` is the only way to a download. |
+| `install.rs` | `get_it`: stage, check size and sha256 and jar shape, then place through `synccore::apply::run`, claimed under the sender (`actor::begin` + `claim`) so History says "Mia added ..." and Undo removes it. A name clash gets a number; the other file stays. A failed swap leaves the folder as it was. |
+
+Decisions kept:
+
+- A jar a site knows (CurseForge fingerprint, Modrinth sha1) is never
+  uploaded; the offer is a reference and the receiver gets it from the site.
+- The jar's own licence decides whether the tick is needed, not the offer's
+  claim; an offer that says "open" for a reserved jar is refused on arrival
+  and again before install.
+- Always ask: there is no setting that skips the card.
+- Offers older than the hold time, withdrawn ones and replays make no card.
+
+Left-out rows: `leftout::jar_rows` / `jar_line` / `lines_with_jars` word the
+new states ("Mia can send you X (2 KB).", "X isn't on any mod site. Mia
+hasn't shared it yet.", the old line when sharing is unavailable). The old
+`lines`, `lines_for` and `no_source_line` are unchanged for the UI that
+exists.
+
+Not done in phase 1 (for later phases): the relay route and real client,
+persisting the inbox/outbox to disk, the cards and buttons, the "Ask Mia"
+nudge, a persisted "From Mia" marker on the mod row, the engine card for a
+`src:` jar (see "Current behaviour"), Hopper Server parity.
 
 ## Risks
 

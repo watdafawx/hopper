@@ -79,6 +79,7 @@ pub mod launchers;
 pub mod locked;
 pub mod mailbox;
 pub mod jar_changes;
+pub mod jarshare;
 pub mod loader_changes;
 pub mod loader_installer;
 pub mod launch_native;

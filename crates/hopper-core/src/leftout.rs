@@ -279,6 +279,112 @@ pub fn lookup(entries: &[Entry]) -> HashMap<String, String> {
     out
 }
 
+/// How one jar the sharer added by hand stands now that it can be sent
+/// (design/local-jar-sharing.md, "Left-out row, today and after").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JarState {
+    /// The sharer offered it and the card waits: [Get it].
+    CanGet { key: String, size: u64 },
+    /// A "Get it" is running.
+    Getting { key: String },
+    /// "Get it" didn't land; the words for the player. [Get it] again.
+    Failed { key: String, why: String },
+    /// The player said "Not now": [Undo].
+    Declined { key: String },
+    /// The sharer hasn't offered it: [Ask Mia].
+    NotShared,
+    /// Sending files isn't available (an old sync service, or no group):
+    /// the old "Ask Mia to send it" wording.
+    NoService,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JarRow {
+    pub name: String,
+    pub state: JarState,
+}
+
+/// The state of each jar `f` says is on no mod site, as the inbox knows it.
+/// Only offers from the sharer of this follow count (a jar offered by
+/// another friend isn't "Mia's"). A jar that is here has no row
+/// ([`drop_here`]); `sharing` is false when the sync service can't send
+/// files.
+pub fn jar_rows(f: &FollowedRecipe, inbox: &crate::jarshare::inbox::Inbox, now: u64, sharing: bool) -> Vec<JarRow> {
+    use crate::jarshare::inbox::Consent;
+    let mut f = f.clone();
+    tidy(&mut f);
+    f.left_out
+        .iter()
+        .map(|name| {
+            let offer = inbox
+                .named(name)
+                .into_iter()
+                .filter(|r| r.offer.from == f.peer_id && (f.group.is_empty() || r.offer.group == f.group) && r.offer.expires_at > now)
+                .find(|r| !matches!(r.state, Consent::Withdrawn | Consent::Expired | Consent::Got { .. } | Consent::OnSite { .. }));
+            let state = match offer {
+                Some(r) => {
+                    let key = r.offer.key();
+                    match &r.state {
+                        Consent::Asking => JarState::CanGet { key, size: r.offer.size },
+                        Consent::Getting { .. } => JarState::Getting { key },
+                        Consent::Failed { why, .. } => JarState::Failed { key, why: why.clone() },
+                        Consent::Declined { .. } => JarState::Declined { key },
+                        // Filtered out above.
+                        _ => JarState::NotShared,
+                    }
+                }
+                None if sharing => JarState::NotShared,
+                None => JarState::NoService,
+            };
+            JarRow { name: name.clone(), state }
+        })
+        .collect()
+}
+
+/// The words for one jar row; `who` is the sharer's name. The button the
+/// state asks for is the caller's ([`JarState`]).
+pub fn jar_line(row: &JarRow, who: &str) -> String {
+    let name = &row.name;
+    match &row.state {
+        JarState::CanGet { size, .. } => format!("{who} can send you {name} ({}).", size_text(*size)),
+        JarState::Getting { .. } => format!("Getting {name} from {who}..."),
+        JarState::Failed { why, .. } => why.clone(),
+        JarState::Declined { .. } => format!("You said not now to {name} from {who}."),
+        JarState::NotShared => format!("{name} isn't on any mod site. {who} hasn't shared it yet."),
+        JarState::NoService => no_source_line(std::slice::from_ref(name), who),
+    }
+}
+
+/// "1.2 MB", "340 KB".
+fn size_text(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{} KB", bytes.div_ceil(1024).max(1))
+    }
+}
+
+/// [`lines`] for a follow whose hand-added jars can be sent: the failed
+/// downloads' line as before, then one line per jar ([`jar_line`]). A jar
+/// that is here isn't listed.
+pub fn lines_with_jars(f: &FollowedRecipe, inst: Option<&Instance>, inbox: &crate::jarshare::inbox::Inbox, now: u64, sharing: bool, who: &str) -> Vec<String> {
+    let mut f = f.clone();
+    if let Some(inst) = inst {
+        drop_here(&mut f, inst);
+    }
+    let failed: Vec<String> = {
+        let mut g = f.clone();
+        tidy(&mut g);
+        g.failed.iter().map(Failed::says).filter(|n| !n.is_empty()).collect()
+    };
+    let mut out = Vec::new();
+    if !failed.is_empty() {
+        out.push(failed_line(&failed));
+    }
+    out.extend(jar_rows(&f, inbox, now, sharing).iter().map(|r| jar_line(r, who)));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,6 +426,92 @@ mod tests {
         // The failed download is never said to be on no site, nor asked for.
         let failed = &lines(&f, "Mia")[0];
         assert!(!failed.contains("mod site") && !failed.contains("Ask"), "{failed}");
+    }
+
+    // ---- jars the sharer can send (jarshare) ----
+
+    fn sha(n: u8) -> String {
+        format!("{n:02x}").repeat(32)
+    }
+
+    fn jar_follow() -> FollowedRecipe {
+        FollowedRecipe { peer_id: "mia".into(), peer_name: "Mia".into(), group: "crew".into(), left_out: vec!["Ancient Rings".into()], ..Default::default() }
+    }
+
+    fn inbox_with(offer: crate::jarshare::offer::Offer) -> crate::jarshare::inbox::Inbox {
+        let mut i = crate::jarshare::inbox::Inbox::default();
+        i.receive(offer, "noah", 100, false, &crate::jarshare::Caps::default());
+        i
+    }
+
+    #[test]
+    fn a_jar_the_sharer_offered_is_one_get_it_away() {
+        let i = inbox_with(crate::jarshare::inbox::test_offer("mia", "crew", &sha(1), 1));
+        let rows = jar_rows(&jar_follow(), &i, 101, true);
+        assert_eq!(rows, vec![JarRow { name: "Ancient Rings".into(), state: JarState::CanGet { key: format!("crew/{}", sha(1)), size: 1200 } }]);
+        assert_eq!(jar_line(&rows[0], "Mia"), "Mia can send you Ancient Rings (2 KB).");
+    }
+
+    #[test]
+    fn a_jar_nobody_offered_says_the_sharer_hasnt_shared_it() {
+        let i = crate::jarshare::inbox::Inbox::default();
+        let rows = jar_rows(&jar_follow(), &i, 101, true);
+        assert_eq!(rows[0].state, JarState::NotShared);
+        assert_eq!(jar_line(&rows[0], "Mia"), "Ancient Rings isn't on any mod site. Mia hasn't shared it yet.");
+        // No sharing at all (old service): the old wording.
+        let rows = jar_rows(&jar_follow(), &i, 101, false);
+        assert_eq!(rows[0].state, JarState::NoService);
+        assert_eq!(jar_line(&rows[0], "Mia"), no_source_line(&["Ancient Rings".to_string()], "Mia"));
+    }
+
+    #[test]
+    fn only_the_followed_sharers_offer_counts() {
+        // Kit offered a jar of the same name: it isn't Mia's.
+        let i = inbox_with(crate::jarshare::inbox::test_offer("kit", "crew", &sha(1), 1));
+        assert_eq!(jar_rows(&jar_follow(), &i, 101, true)[0].state, JarState::NotShared);
+        // Mia offered it into another group: not this follow's group.
+        let i = inbox_with(crate::jarshare::inbox::test_offer("mia", "pals", &sha(1), 1));
+        assert_eq!(jar_rows(&jar_follow(), &i, 101, true)[0].state, JarState::NotShared);
+    }
+
+    #[test]
+    fn not_now_failed_and_withdrawn_jars_read_right() {
+        let key = format!("crew/{}", sha(1));
+        let mut i = inbox_with(crate::jarshare::inbox::test_offer("mia", "crew", &sha(1), 1));
+        i.decline(&key, 102);
+        assert_eq!(jar_rows(&jar_follow(), &i, 103, true)[0].state, JarState::Declined { key: key.clone() });
+        assert_eq!(jar_line(&jar_rows(&jar_follow(), &i, 103, true)[0], "Mia"), "You said not now to Ancient Rings from Mia.");
+        // A withdrawn offer is as good as never made.
+        let mut i = inbox_with(crate::jarshare::inbox::test_offer("mia", "crew", &sha(1), 1));
+        assert!(i.withdrawn("crew", "mia", &sha(1)));
+        assert_eq!(jar_rows(&jar_follow(), &i, 103, true)[0].state, JarState::NotShared);
+        // A failed get shows the words and a way to try again.
+        let mut i = inbox_with(crate::jarshare::inbox::test_offer("mia", "crew", &sha(1), 1));
+        i.begin_get(&key, 102).unwrap();
+        assert_eq!(jar_rows(&jar_follow(), &i, 103, true)[0].state, JarState::Getting { key: key.clone() });
+        i.finish_failed(&key, "Couldn't reach the service.", 104);
+        let r = &jar_rows(&jar_follow(), &i, 105, true)[0];
+        assert_eq!(r.state, JarState::Failed { key, why: "Couldn't reach the service.".into() });
+        assert_eq!(jar_line(r, "Mia"), "Couldn't reach the service.");
+    }
+
+    #[test]
+    fn an_expired_offer_is_not_offered() {
+        let i = inbox_with(crate::jarshare::inbox::test_offer("mia", "crew", &sha(1), 1));
+        let late = i.row(&format!("crew/{}", sha(1))).unwrap().offer.expires_at + 1;
+        assert_eq!(jar_rows(&jar_follow(), &i, late, true)[0].state, JarState::NotShared);
+    }
+
+    #[test]
+    fn a_jar_that_is_here_has_no_line() {
+        let mut inst = Instance::default();
+        inst.addons.push(addon(0, 0, "Ancient Rings"));
+        let i = inbox_with(crate::jarshare::inbox::test_offer("mia", "crew", &sha(1), 1));
+        let lines = lines_with_jars(&jar_follow(), Some(&inst), &i, 101, true, "Mia");
+        assert!(lines.is_empty(), "{lines:?}");
+        // Not here: the line stays.
+        let lines = lines_with_jars(&jar_follow(), None, &i, 101, true, "Mia");
+        assert_eq!(lines, vec!["Mia can send you Ancient Rings (2 KB).".to_string()]);
     }
 
     #[test]

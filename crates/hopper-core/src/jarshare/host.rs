@@ -1,0 +1,529 @@
+//! The blob protocol: what the sync service must do for a shared jar, as a
+//! trait, and an in-memory fake that obeys the same rules for tests.
+//!
+//! The real service is `relay/hopper_mailbox.py` (phase 2, by hand deploy).
+//! Nothing here talks to it. The wire sketch the trait follows:
+//!
+//! ```text
+//! GET  /v1/health                    { jars: true } on a relay that has this
+//! POST /v1/jars                      body = the bytes; id = sha256; groups[]
+//! GET  /v1/jars/<sha256>?group=<g>   a joined member of <g>, streamed
+//! POST /v1/jars/<sha256>/done        { group, state: got | declined }
+//! POST /v1/jars/<sha256>/withdraw    the sender only
+//! ```
+
+use super::{Caps, UPLOADS_PER_HOUR};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
+
+/// Why the host said no, in words a player can read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostError {
+    /// An old relay: no jar routes. The desktop hides Share.
+    Unsupported,
+    TooBig,
+    /// The sender has too much held already.
+    SenderQuota,
+    /// The whole service is full.
+    ServiceFull,
+    /// Too many uploads this hour.
+    Rate,
+    /// The host refuses this file (its takedown list).
+    Blocked,
+    /// The bytes weren't the size or the sha256 said.
+    BadBytes,
+    /// No such jar for this member and group. The same answer a group a
+    /// member isn't in gives, so nobody learns what exists.
+    NotFound,
+    /// It was here: it expired, was withdrawn or was fetched by everyone.
+    Gone,
+    /// The network or the service failed.
+    Offline(String),
+}
+
+impl std::fmt::Display for HostError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HostError::Unsupported => write!(f, "The sync service needs an update before it can send files."),
+            HostError::TooBig => write!(f, "This file is too big to send."),
+            HostError::SenderQuota => write!(f, "You already have too many files waiting to be picked up. Wait for friends to get them, or stop sharing one."),
+            HostError::ServiceFull => write!(f, "The sync service is full right now. Try again later."),
+            HostError::Rate => write!(f, "You've sent a lot of files this hour. Try again later."),
+            HostError::Blocked => write!(f, "The sync service won't take this file."),
+            HostError::BadBytes => write!(f, "The file wasn't the one that was announced."),
+            HostError::NotFound => write!(f, "This file isn't available any more."),
+            HostError::Gone => write!(f, "This file isn't kept any more."),
+            HostError::Offline(e) => write!(f, "Couldn't reach the sync service: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for HostError {}
+
+/// What the sender tells the host about an upload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PutReq {
+    /// The blob's id: the sha256 of the bytes.
+    pub sha256: String,
+    pub size: u64,
+    /// The groups that may fetch it (the sender is in all of them).
+    pub groups: Vec<String>,
+}
+
+/// How a recipient answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Done {
+    Got,
+    Declined,
+}
+
+/// The service's side of a shared jar. `me` is the signed-in member's id.
+pub trait BlobHost {
+    /// Whether this relay has the jar routes (`/v1/health` `jars: true`).
+    fn supports_jars(&self) -> Result<bool, HostError>;
+    /// Uploads the bytes. The host checks the size and the sha256 itself.
+    fn put(&self, me: &str, req: &PutReq, body: &mut dyn Read) -> Result<(), HostError>;
+    /// Streams the bytes to `out`; returns how many. Only a joined member of
+    /// `group`, while the jar is held for that group.
+    fn get(&self, me: &str, group: &str, sha256: &str, out: &mut dyn Write) -> Result<u64, HostError>;
+    /// "I got it" / "not now". The host deletes the jar once every recipient
+    /// has answered.
+    fn done(&self, me: &str, group: &str, sha256: &str, state: Done) -> Result<(), HostError>;
+    /// The sender takes the jar back, from every group they offered it to.
+    fn withdraw(&self, me: &str, sha256: &str) -> Result<(), HostError>;
+}
+
+/// One group's hold on a jar.
+#[derive(Clone, Debug)]
+struct Hold {
+    owner: String,
+    /// Members who haven't answered yet.
+    pending: BTreeSet<String>,
+}
+
+struct Blob {
+    bytes: Vec<u8>,
+    expires: u64,
+    holds: BTreeMap<String, Hold>,
+}
+
+#[derive(Default)]
+struct State {
+    now: u64,
+    members: BTreeMap<String, BTreeSet<String>>,
+    blobs: BTreeMap<String, Blob>,
+    uploads: Vec<(String, u64)>,
+    blocked: BTreeSet<String>,
+}
+
+/// The service, in memory. Same rules as the design's guards: group-only,
+/// content-addressed, per-jar / per-sender / service caps, an hourly upload
+/// limit, seven days, a takedown list.
+pub struct MemoryHost {
+    st: RefCell<State>,
+    caps: Caps,
+    service_cap: u64,
+    jars: bool,
+}
+
+impl MemoryHost {
+    pub fn new(caps: Caps) -> MemoryHost {
+        MemoryHost { st: RefCell::new(State::default()), caps, service_cap: 2 * 1024 * 1024 * 1024, jars: true }
+    }
+
+    /// A host that doesn't have the jar routes yet.
+    pub fn old_relay(mut self) -> MemoryHost {
+        self.jars = false;
+        self
+    }
+
+    pub fn with_service_cap(mut self, bytes: u64) -> MemoryHost {
+        self.service_cap = bytes;
+        self
+    }
+
+    pub fn set_now(&self, now: u64) {
+        self.st.borrow_mut().now = now;
+    }
+
+    pub fn advance(&self, secs: u64) {
+        self.st.borrow_mut().now += secs;
+    }
+
+    pub fn join(&self, group: &str, member: &str) {
+        self.st.borrow_mut().members.entry(group.into()).or_default().insert(member.into());
+    }
+
+    /// A member leaves (or is removed from) a group: their pending jars go,
+    /// and what they offered to that group is taken back.
+    pub fn leave(&self, group: &str, member: &str) {
+        let mut st = self.st.borrow_mut();
+        if let Some(m) = st.members.get_mut(group) {
+            m.remove(member);
+        }
+        for b in st.blobs.values_mut() {
+            if let Some(h) = b.holds.get_mut(group) {
+                if h.owner == member {
+                    b.holds.remove(group);
+                } else {
+                    h.pending.remove(member);
+                }
+            }
+        }
+        prune(&mut st);
+    }
+
+    /// The takedown list: this hash is refused and removed.
+    pub fn block(&self, sha256: &str) {
+        let mut st = self.st.borrow_mut();
+        st.blocked.insert(sha256.into());
+        st.blobs.remove(sha256);
+    }
+
+    /// Whether a copy is held (after dropping the expired ones).
+    pub fn holds(&self, sha256: &str) -> bool {
+        let mut st = self.st.borrow_mut();
+        sweep(&mut st);
+        st.blobs.contains_key(sha256)
+    }
+
+    /// Bytes held in all.
+    pub fn stored(&self) -> u64 {
+        let mut st = self.st.borrow_mut();
+        sweep(&mut st);
+        st.blobs.values().map(|b| b.bytes.len() as u64).sum()
+    }
+
+    /// The bytes one sender has held (a jar offered to two groups counts once).
+    fn held_by(st: &State, member: &str) -> u64 {
+        st.blobs.values().filter(|b| b.holds.values().any(|h| h.owner == member)).map(|b| b.bytes.len() as u64).sum()
+    }
+}
+
+fn sweep(st: &mut State) {
+    let now = st.now;
+    st.blobs.retain(|_, b| b.expires > now);
+    st.uploads.retain(|(_, at)| at + 3600 > now);
+}
+
+/// Drops jars no group holds any more, and answered ones.
+fn prune(st: &mut State) {
+    st.blobs.retain(|_, b| !b.holds.is_empty() && b.holds.values().any(|h| !h.pending.is_empty()));
+}
+
+impl BlobHost for MemoryHost {
+    fn supports_jars(&self) -> Result<bool, HostError> {
+        Ok(self.jars)
+    }
+
+    fn put(&self, me: &str, req: &PutReq, body: &mut dyn Read) -> Result<(), HostError> {
+        if !self.jars {
+            return Err(HostError::Unsupported);
+        }
+        let mut st = self.st.borrow_mut();
+        sweep(&mut st);
+        if !super::is_sha256(&req.sha256) || req.groups.is_empty() {
+            return Err(HostError::BadBytes);
+        }
+        if st.blocked.contains(&req.sha256) {
+            return Err(HostError::Blocked);
+        }
+        if req.size > self.caps.per_jar {
+            return Err(HostError::TooBig);
+        }
+        // Only a member of every group named.
+        if req.groups.iter().any(|g| !st.members.get(g).is_some_and(|m| m.contains(me))) {
+            return Err(HostError::NotFound);
+        }
+        if st.uploads.iter().filter(|(m, _)| m == me).count() >= UPLOADS_PER_HOUR {
+            return Err(HostError::Rate);
+        }
+        // Read at most one byte past the cap: a longer body is refused
+        // without being kept whole.
+        let mut bytes = Vec::new();
+        body.take(self.caps.per_jar + 1).read_to_end(&mut bytes).map_err(|e| HostError::Offline(e.to_string()))?;
+        if bytes.len() as u64 > self.caps.per_jar {
+            return Err(HostError::TooBig);
+        }
+        if bytes.len() as u64 != req.size || crate::javadl::sha256_hex(&bytes) != req.sha256 {
+            return Err(HostError::BadBytes);
+        }
+        let have = st.blobs.contains_key(&req.sha256);
+        let mine = have && st.blobs[&req.sha256].holds.values().any(|h| h.owner == me);
+        if !mine && Self::held_by(&st, me) + req.size > self.caps.per_sender {
+            return Err(HostError::SenderQuota);
+        }
+        let stored: u64 = st.blobs.values().map(|b| b.bytes.len() as u64).sum();
+        if !have && stored + req.size > self.service_cap {
+            return Err(HostError::ServiceFull);
+        }
+        let now = st.now;
+        let recipients: BTreeMap<String, BTreeSet<String>> = req
+            .groups
+            .iter()
+            .map(|g| (g.clone(), st.members[g].iter().filter(|m| m.as_str() != me).cloned().collect()))
+            .collect();
+        st.uploads.push((me.to_string(), now));
+        let expires = now + self.caps.hold_secs;
+        // Content-addressed: the same jar to two groups is one copy.
+        let blob = st.blobs.entry(req.sha256.clone()).or_insert_with(|| Blob { bytes, expires, holds: BTreeMap::new() });
+        blob.expires = expires;
+        for (g, pending) in recipients {
+            blob.holds.insert(g, Hold { owner: me.to_string(), pending });
+        }
+        Ok(())
+    }
+
+    fn get(&self, me: &str, group: &str, sha256: &str, out: &mut dyn Write) -> Result<u64, HostError> {
+        let mut st = self.st.borrow_mut();
+        sweep(&mut st);
+        // Not a member: the same answer as a group that doesn't exist. A jar
+        // that was here and is gone looks the same (the real service may
+        // say `Gone`; the receiver words both alike).
+        if !st.members.get(group).is_some_and(|m| m.contains(me)) {
+            return Err(HostError::NotFound);
+        }
+        let Some(b) = st.blobs.get(sha256) else { return Err(HostError::NotFound) };
+        if !b.holds.contains_key(group) {
+            return Err(HostError::NotFound);
+        }
+        out.write_all(&b.bytes).map_err(|e| HostError::Offline(e.to_string()))?;
+        Ok(b.bytes.len() as u64)
+    }
+
+    fn done(&self, me: &str, group: &str, sha256: &str, _state: Done) -> Result<(), HostError> {
+        let mut st = self.st.borrow_mut();
+        sweep(&mut st);
+        if !st.members.get(group).is_some_and(|m| m.contains(me)) {
+            return Err(HostError::NotFound);
+        }
+        if let Some(h) = st.blobs.get_mut(sha256).and_then(|b| b.holds.get_mut(group)) {
+            h.pending.remove(me);
+        }
+        prune(&mut st);
+        Ok(())
+    }
+
+    fn withdraw(&self, me: &str, sha256: &str) -> Result<(), HostError> {
+        let mut st = self.st.borrow_mut();
+        sweep(&mut st);
+        let Some(b) = st.blobs.get_mut(sha256) else { return Err(HostError::NotFound) };
+        let before = b.holds.len();
+        b.holds.retain(|_, h| h.owner != me);
+        if b.holds.len() == before {
+            return Err(HostError::NotFound);
+        }
+        prune(&mut st);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sha(b: &[u8]) -> String {
+        crate::javadl::sha256_hex(b)
+    }
+
+    fn req(b: &[u8], groups: &[&str]) -> PutReq {
+        PutReq { sha256: sha(b), size: b.len() as u64, groups: groups.iter().map(|g| g.to_string()).collect() }
+    }
+
+    fn host() -> MemoryHost {
+        let h = MemoryHost::new(Caps { per_jar: 1000, per_sender: 2500, hold_secs: 7 * 86400 });
+        for m in ["mia", "noah", "kit"] {
+            h.join("crew", m);
+        }
+        h.join("other", "mia");
+        h.join("other", "zed");
+        h
+    }
+
+    fn fetch(h: &MemoryHost, me: &str, g: &str, b: &[u8]) -> Result<Vec<u8>, HostError> {
+        let mut out = Vec::new();
+        h.get(me, g, &sha(b), &mut out).map(|_| out)
+    }
+
+    #[test]
+    fn a_member_of_the_named_group_gets_the_bytes() {
+        let h = host();
+        let b = vec![7u8; 300];
+        h.put("mia", &req(&b, &["crew"]), &mut &b[..]).unwrap();
+        assert_eq!(fetch(&h, "noah", "crew", &b).unwrap(), b);
+    }
+
+    #[test]
+    fn only_members_of_the_named_group_can_fetch() {
+        let h = host();
+        let b = vec![1u8; 100];
+        h.put("mia", &req(&b, &["crew"]), &mut &b[..]).unwrap();
+        // A stranger, and a member of another group asking under their own.
+        assert_eq!(fetch(&h, "zed", "crew", &b), Err(HostError::NotFound));
+        assert_eq!(fetch(&h, "zed", "other", &b), Err(HostError::NotFound));
+        // A member of a group the jar was never offered to.
+        h.join("other", "kit");
+        assert_eq!(fetch(&h, "kit", "other", &b), Err(HostError::NotFound));
+        // The id alone is no key: wrong hash, same group.
+        let mut out = Vec::new();
+        assert_eq!(h.get("noah", "crew", &sha(b"nope"), &mut out), Err(HostError::NotFound));
+    }
+
+    #[test]
+    fn a_member_who_left_gets_nothing() {
+        let h = host();
+        let b = vec![2u8; 100];
+        h.put("mia", &req(&b, &["crew"]), &mut &b[..]).unwrap();
+        h.leave("crew", "noah");
+        assert_eq!(fetch(&h, "noah", "crew", &b), Err(HostError::NotFound));
+        assert!(fetch(&h, "kit", "crew", &b).is_ok());
+    }
+
+    #[test]
+    fn the_sender_cannot_offer_to_a_group_they_are_not_in() {
+        let h = host();
+        let b = vec![3u8; 10];
+        assert_eq!(h.put("zed", &req(&b, &["crew"]), &mut &b[..]), Err(HostError::NotFound));
+        assert!(!h.holds(&sha(&b)));
+    }
+
+    #[test]
+    fn a_jar_over_the_cap_is_refused_even_if_the_size_lies() {
+        let h = host();
+        let big = vec![0u8; 1001];
+        assert_eq!(h.put("mia", &req(&big, &["crew"]), &mut &big[..]), Err(HostError::TooBig));
+        // Declares small, sends big: not kept.
+        let r = PutReq { sha256: sha(&big), size: 10, groups: vec!["crew".into()] };
+        assert_eq!(h.put("mia", &r, &mut &big[..]), Err(HostError::TooBig));
+        assert_eq!(h.stored(), 0);
+    }
+
+    #[test]
+    fn bytes_that_do_not_match_their_hash_are_refused() {
+        let h = host();
+        let b = vec![5u8; 50];
+        let mut r = req(&b, &["crew"]);
+        r.sha256 = sha(b"something else");
+        assert_eq!(h.put("mia", &r, &mut &b[..]), Err(HostError::BadBytes));
+        let mut r = req(&b, &["crew"]);
+        r.size = 49;
+        assert_eq!(h.put("mia", &r, &mut &b[..]), Err(HostError::BadBytes));
+        assert!(!h.holds(&sha(&b)));
+    }
+
+    #[test]
+    fn one_sender_may_not_hold_more_than_the_cap() {
+        let h = host();
+        for i in 0..2u8 {
+            let b = vec![i; 1000];
+            h.put("mia", &req(&b, &["crew"]), &mut &b[..]).unwrap();
+        }
+        let b = vec![9u8; 1000];
+        assert_eq!(h.put("mia", &req(&b, &["crew"]), &mut &b[..]), Err(HostError::SenderQuota));
+        // Another sender is not affected; the same jar again is not new bytes.
+        h.put("noah", &req(&b, &["crew"]), &mut &b[..]).unwrap();
+        let again = vec![0u8; 1000];
+        h.put("mia", &req(&again, &["crew", "other"]), &mut &again[..]).unwrap();
+        assert_eq!(h.stored(), 3000);
+    }
+
+    #[test]
+    fn the_same_jar_to_two_groups_is_one_copy() {
+        let h = host();
+        let b = vec![4u8; 400];
+        h.put("mia", &req(&b, &["crew", "other"]), &mut &b[..]).unwrap();
+        assert_eq!(h.stored(), 400);
+        assert!(fetch(&h, "zed", "other", &b).is_ok());
+        assert!(fetch(&h, "noah", "crew", &b).is_ok());
+    }
+
+    #[test]
+    fn a_jar_lives_seven_days() {
+        let h = host();
+        h.set_now(1_000);
+        let b = vec![6u8; 100];
+        h.put("mia", &req(&b, &["crew"]), &mut &b[..]).unwrap();
+        h.advance(7 * 86400 - 1);
+        assert!(fetch(&h, "noah", "crew", &b).is_ok());
+        h.advance(1);
+        assert_eq!(fetch(&h, "noah", "crew", &b), Err(HostError::NotFound));
+        assert!(!h.holds(&sha(&b)));
+    }
+
+    #[test]
+    fn it_goes_when_every_recipient_has_answered() {
+        let h = host();
+        let b = vec![8u8; 100];
+        h.put("mia", &req(&b, &["crew"]), &mut &b[..]).unwrap();
+        h.done("noah", "crew", &sha(&b), Done::Got).unwrap();
+        assert!(h.holds(&sha(&b)));
+        h.done("kit", "crew", &sha(&b), Done::Declined).unwrap();
+        assert!(!h.holds(&sha(&b)));
+        assert_eq!(fetch(&h, "noah", "crew", &b), Err(HostError::NotFound));
+    }
+
+    #[test]
+    fn the_sender_can_take_it_back_and_nobody_else_can() {
+        let h = host();
+        let b = vec![10u8; 100];
+        h.put("mia", &req(&b, &["crew"]), &mut &b[..]).unwrap();
+        assert_eq!(h.withdraw("noah", &sha(&b)), Err(HostError::NotFound));
+        assert!(h.holds(&sha(&b)));
+        h.withdraw("mia", &sha(&b)).unwrap();
+        assert!(!h.holds(&sha(&b)));
+        assert_eq!(fetch(&h, "noah", "crew", &b), Err(HostError::NotFound));
+    }
+
+    #[test]
+    fn a_sender_who_leaves_the_group_takes_the_jar_with_them() {
+        let h = host();
+        let b = vec![11u8; 100];
+        h.put("mia", &req(&b, &["crew"]), &mut &b[..]).unwrap();
+        h.leave("crew", "mia");
+        assert!(!h.holds(&sha(&b)));
+    }
+
+    #[test]
+    fn the_takedown_list_removes_and_refuses() {
+        let h = host();
+        let b = vec![12u8; 100];
+        h.put("mia", &req(&b, &["crew"]), &mut &b[..]).unwrap();
+        h.block(&sha(&b));
+        assert!(!h.holds(&sha(&b)));
+        assert_eq!(h.put("mia", &req(&b, &["crew"]), &mut &b[..]), Err(HostError::Blocked));
+    }
+
+    #[test]
+    fn ten_uploads_an_hour_then_wait() {
+        let h = MemoryHost::new(Caps { per_jar: 1000, per_sender: 1_000_000, hold_secs: 86400 });
+        h.join("crew", "mia");
+        h.join("crew", "noah");
+        for i in 0..UPLOADS_PER_HOUR as u8 {
+            let b = vec![i; 10];
+            h.put("mia", &req(&b, &["crew"]), &mut &b[..]).unwrap();
+        }
+        let b = vec![200u8; 10];
+        assert_eq!(h.put("mia", &req(&b, &["crew"]), &mut &b[..]), Err(HostError::Rate));
+        h.advance(3601);
+        assert!(h.put("mia", &req(&b, &["crew"]), &mut &b[..]).is_ok());
+    }
+
+    #[test]
+    fn the_whole_service_has_a_cap() {
+        let h = host().with_service_cap(500);
+        h.join("crew", "zed");
+        let a = vec![1u8; 300];
+        let b = vec![2u8; 300];
+        h.put("mia", &req(&a, &["crew"]), &mut &a[..]).unwrap();
+        assert_eq!(h.put("noah", &req(&b, &["crew"]), &mut &b[..]), Err(HostError::ServiceFull));
+    }
+
+    #[test]
+    fn an_old_relay_says_so() {
+        let h = host().old_relay();
+        assert_eq!(h.supports_jars(), Ok(false));
+        let b = vec![1u8; 10];
+        assert_eq!(h.put("mia", &req(&b, &["crew"]), &mut &b[..]), Err(HostError::Unsupported));
+    }
+}
