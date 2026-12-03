@@ -48,6 +48,7 @@ mod hopper_versions;
 mod inst_settings;
 mod join_help;
 mod group_needs;
+mod jar_share_ui;
 mod group_pack;
 mod java_form;
 mod window_form;

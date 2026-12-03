@@ -523,6 +523,18 @@ impl PeersView {
             self.store.read(cx).instance(std::path::Path::new(&f.root)),
             if f.peer_name.is_empty() { "them" } else { &f.peer_name },
         );
+        // Hand-added jars of the pack: a line each, with its button, when
+        // files can be sent (design/local-jar-sharing.md). The failed
+        // downloads keep their own line.
+        let who = if f.peer_name.is_empty() { "them".to_string() } else { f.peer_name.clone() };
+        let jar_lines = crate::jar_share_ui::left_out_rows(&self.store, &f.peer_id, &who, &f.left_out, Some(std::path::Path::new(&f.root)), cx);
+        let missing = if jar_lines.is_some() {
+            let mut g = f.clone();
+            g.left_out.clear();
+            hopper::leftout::lines_for(&g, self.store.read(cx).instance(std::path::Path::new(&f.root)), &who)
+        } else {
+            missing
+        };
         let theme = cx.theme();
         let changed = f.seen != f.code;
         Some(
@@ -582,6 +594,7 @@ impl PeersView {
                 // What's missing, by why: a download that failed is Hopper's
                 // to get again, a jar on no mod site is the friend's to send.
                 .children(missing.into_iter().map(|line| widgets::fine_print(line, cx).text_xs()))
+                .children(jar_lines.into_iter().flatten())
                 .into_any_element(),
         )
     }
