@@ -221,6 +221,11 @@ html:not(.js) .ppane{display:block}
   section{padding-top:72px}
   footer .r{margin-left:0}
 }
+/* The server button's label is longer than a 320 px phone can hold on one line
+   (white-space:nowrap), which pushed the whole page sideways; let it wrap there. */
+@media (max-width:380px){
+  .cta .btn{white-space:normal;max-width:100%;justify-content:center;text-align:center}
+}
 </style>
 </head>
 <body>
