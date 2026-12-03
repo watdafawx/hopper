@@ -5786,7 +5786,8 @@ impl BrowseView {
                 let n = p.extra().len();
                 let total: u64 = p.steps.iter().map(|(_, f)| f.file_length).sum::<u64>() + check.as_ref().map_or(0, |c| c.update_bytes());
                 let mods = |n: usize| if n == 1 { "1 required mod".to_string() } else { format!("{n} required mods") };
-                let unchecked = check.as_ref().map_or(0, |c| c.unchecked());
+                // None until the check has a result: loading or failed is not "all good".
+                let unchecked = check.as_ref().map(|c| c.unchecked());
                 let (calm_text, verified) = hopper::depcheck::calm_line(&size(total), unchecked);
                 let text = match (n, updates) {
                     _ if problems > 0 => "Won't start as it is: see below".to_string(),
