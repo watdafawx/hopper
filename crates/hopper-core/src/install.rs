@@ -1394,6 +1394,39 @@ pub fn apply_updates_with(
     Ok(pages)
 }
 
+/// [`apply_updates_with`], where the projects in `for_me` ("Update for me
+/// only" in a pack kept the same as friends) are marked "Only on this PC"
+/// as friends have them, and saved before any new file lands, so friends
+/// sync never sends the update. Once it's done, a mod whose update didn't
+/// land gives its mark back; one that did stays kept (its mark follows the
+/// new file's key, see [`place_file`]).
+pub fn apply_updates_marking(
+    inst: &mut Instance,
+    updates: &[Update],
+    for_me: &std::collections::HashSet<u64>,
+    job: &Job,
+    on: &(dyn Fn(u64, Option<f32>) + Sync),
+) -> anyhow::Result<Vec<String>> {
+    if !updates.iter().any(|u| for_me.contains(&u.project_id)) {
+        return apply_updates_with(inst, updates, job, on);
+    }
+    // Start from what's on disk: a change that finished meanwhile may have
+    // moved the folder on, and the marks must be saved on top of it.
+    let (marks, files) = {
+        let _edit = crate::instances::edit_lock(&inst.root);
+        crate::instances::reload(inst);
+        let before = (inst.only_here.clone(), inst.addons.iter().map(|a| a.file_name.clone()).collect::<Vec<_>>());
+        crate::onlyhere::mark_updates(inst, updates.iter().filter(|u| for_me.contains(&u.project_id)));
+        inst.save()?;
+        before
+    };
+    let r = apply_updates_with(inst, updates, job, on);
+    let _edit = crate::instances::edit_lock(&inst.root);
+    crate::onlyhere::rollback_marks(inst, &marks, &files);
+    let _ = inst.save();
+    r
+}
+
 /// An update's download, ready to go in: the project, the update, whether
 /// it's a pack mod, and what [`fetch_file`] got.
 type Download<'a> = (cf::Mod, &'a Update, bool, anyhow::Result<Fetched>);

@@ -3754,6 +3754,16 @@ impl Store {
     }
 
     pub fn run_updates(&self, root: &Path, updates: Vec<Update>) {
+        self.run_updates_with(root, updates, false);
+    }
+
+    /// [`Self::run_updates`]; with `only_here` ("Update for me only" in a
+    /// pack kept the same as friends) these mods are marked "Only on this
+    /// PC" before their new file lands, so friends keep the version they
+    /// have. Only where the pack is kept the same ([`Store::synced_with`]);
+    /// anywhere else the plain update runs.
+    pub fn run_updates_with(&self, root: &Path, updates: Vec<Update>, only_here: bool) {
+        let only_here = only_here && self.synced_with(root).is_some();
         // A locked mod stays on its version, whichever button asked.
         let Some(inst) = self.instance(root) else { return };
         let updates: Vec<Update> = updates
@@ -3774,6 +3784,9 @@ impl Store {
         if let Some(e) = q.get_mut(root) {
             for u in updates {
                 if !e.has(u.project_id) {
+                    if only_here {
+                        e.for_me.insert(u.project_id);
+                    }
                     e.waiting.push(u);
                 }
             }
@@ -3782,13 +3795,19 @@ impl Store {
         let Some(mut inst) = self.instance(root).cloned() else {
             return;
         };
-        q.insert(root.to_path_buf(), UpdateQueue { active: Vec::new(), waiting: updates, progress: HashMap::new() });
+        let for_me = if only_here { updates.iter().map(|u| u.project_id).collect() } else { HashSet::new() };
+        q.insert(root.to_path_buf(), UpdateQueue { active: Vec::new(), waiting: updates, progress: HashMap::new(), for_me });
         drop(q);
         let queue = self.update_queue.clone();
         let recent = self.recent_updates.clone();
         let wake = self.wake.clone();
         let tx = self.tx.clone();
-        self.spawn_instance_job(&inst.root.clone(), format!("Updating {what} in {}", inst.name), move |job| {
+        let title = if only_here {
+            format!("Updating {what} in {}, only on this PC", inst.name)
+        } else {
+            format!("Updating {what} in {}", inst.name)
+        };
+        self.spawn_instance_job(&inst.root.clone(), title, move |job| {
             fresh(&mut inst);
             let jars_before = server_offer::jars_at(&inst.root);
             // No snapshot first: backups are the player's to make. The
@@ -3816,7 +3835,7 @@ impl Store {
             };
             // Batch after batch until nothing more was queued meanwhile.
             loop {
-                let batch = {
+                let (batch, for_me) = {
                     let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
                     let e = q.entry(inst.root.clone()).or_default();
                     if e.waiting.is_empty() {
@@ -3825,7 +3844,7 @@ impl Store {
                         break;
                     }
                     e.active = e.waiting.iter().map(|u| u.project_id).collect();
-                    std::mem::take(&mut e.waiting)
+                    (std::mem::take(&mut e.waiting), std::mem::take(&mut e.for_me))
                 };
                 job.detail(format!("Downloading {} file{}", batch.len(), if batch.len() == 1 { "" } else { "s" }));
                 // Each mod's progress for its Update button, and the
@@ -3857,7 +3876,7 @@ impl Store {
                         wake2();
                     }
                 };
-                pages.extend(install::apply_updates_with(&mut inst, &batch, job, &on).map_err(install::explain_locked)?);
+                pages.extend(install::apply_updates_marking(&mut inst, &batch, &for_me, job, &on).map_err(install::explain_locked)?);
                 // The batch is saved: show its files now (new version,
                 // website-only pages), not when the last queued one ends.
                 let ids: Vec<u64> = done.lock().unwrap_or_else(|e| e.into_inner())[first..].to_vec();
@@ -5722,6 +5741,9 @@ struct UpdateQueue {
     waiting: Vec<Update>,
     /// How far each active download is, 0..=1.
     progress: HashMap<u64, f32>,
+    /// The projects asked for "Update for me only": marked "Only on this PC"
+    /// as their batch starts.
+    for_me: HashSet<u64>,
 }
 
 impl UpdateQueue {

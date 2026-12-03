@@ -267,7 +267,7 @@ impl SourceForm {
         Some(
             Checkbox::new("src-only-here")
                 .small()
-                .label(format!("Add for me only: not shared with {with}"))
+                .label(format!("{} for me only: not shared with {with}", if self.follow.is_some() { "Follow" } else { "Add" }))
                 .checked(self.only_here)
                 .on_click(cx.listener(|this, v: &bool, _, cx| {
                     this.only_here = *v;
@@ -300,16 +300,22 @@ impl SourceForm {
         }
     }
 
-    fn footer(&self) -> DialogFooter {
+    fn footer(&self, cx: &App) -> DialogFooter {
         let trusted = match &self.stage {
             Stage::Adopt(a) => self.trusted(&a.source),
             _ => self.resolved().is_none_or(|r| self.trusted(&r.source)),
         };
-        let action = match (&self.follow, trusted) {
-            (Some(_), true) => "Follow",
-            (Some(_), false) => "Trust and follow",
-            (None, true) => "Add",
-            (None, false) => "Trust and add",
+        // The button says what the ticked box makes it.
+        let for_me = self.only_here && self.offers_for_me(cx).is_some();
+        let action = match (&self.follow, trusted, for_me) {
+            (Some(_), true, false) => "Follow",
+            (Some(_), false, false) => "Trust and follow",
+            (Some(_), true, true) => "Follow for me only",
+            (Some(_), false, true) => "Trust and follow for me only",
+            (None, true, false) => "Add",
+            (None, false, false) => "Trust and add",
+            (None, true, true) => "Add for me only",
+            (None, false, true) => "Trust and add for me only",
         };
         if matches!(self.stage, Stage::Idle | Stage::Failed(_)) {
             return DialogFooter::new()
@@ -721,7 +727,7 @@ fn open_with(
         let f2 = form.clone();
         let (title, foot) = {
             let f = form.read(cx);
-            (f.title(), f.footer())
+            (f.title(), f.footer(cx))
         };
         dialog
             .title(title)
@@ -951,9 +957,26 @@ pub struct FindForm {
     remote: bool,
     /// The panel couldn't list them: why.
     failed: Option<String>,
+    /// "Follow for me only": kept out of what friends get.
+    only_here: bool,
 }
 
 impl FindForm {
+    /// Who the pack is shared with, when "for me only" is offered: the
+    /// mods are on this PC and the pack is kept the same as friends
+    /// ([`Store::synced_with`]), as for one mod's Follow.
+    fn offers_for_me(&self, cx: &App) -> Option<String> {
+        if self.remote {
+            return None;
+        }
+        self.store.read(cx).synced_with(&self.root).map(|w| w.for_whom())
+    }
+
+    /// Whether the ticked box makes the batch "for me only".
+    fn for_me(&self, cx: &App) -> bool {
+        self.only_here && self.offers_for_me(cx).is_some()
+    }
+
     fn new(store: Entity<Store>, root: PathBuf, cx: &mut Context<Self>) -> Self {
         let remote = crate::store::on_hopper_server(&root).is_some();
         if remote {
@@ -987,7 +1010,7 @@ impl FindForm {
             })
             .detach();
         }
-        FindForm { store, root, rows: None, remote, failed: None }
+        FindForm { store, root, rows: None, remote, failed: None, only_here: false }
     }
 
     fn picked(&self) -> Vec<(String, String)> {
@@ -1011,8 +1034,10 @@ impl FindForm {
             return true;
         }
         let n = picked.len();
+        let only_here = this.for_me(cx);
         store.update(cx, |s, _| {
-            s.spawn_instance_job(&root.clone(), format!("Finding sources for {}", hopper::words::count(n, "mod")), move |job| {
+            let title = format!("Finding sources for {}{}", hopper::words::count(n, "mod"), if only_here { ", only on this PC" } else { "" });
+            s.spawn_instance_job(&root.clone(), title, move |job| {
                 let mut inst = hopper::instances::load(&root).ok_or_else(|| anyhow::anyhow!("the instance is gone"))?;
                 let mut done = 0;
                 for (i, (file, link)) in picked.iter().enumerate() {
@@ -1024,7 +1049,7 @@ impl FindForm {
                     match sources::plan_adopt(&inst, file, link, false) {
                         Ok(a) => {
                             sources::trust(&a.source)?;
-                            sources::adopt(&mut inst, file, &a)?;
+                            sources::adopt_with(&mut inst, file, &a, only_here)?;
                             done += 1;
                         }
                         Err(e) => job.note(format!("{file}: {e:#}")),
@@ -1058,6 +1083,17 @@ impl Render for FindForm {
             return v_flex().child(widgets::caption("Every mod here is from CurseForge, Modrinth or a source already.", cx));
         }
         let with = rows.iter().filter(|(u, _)| u.link.is_some()).count();
+        // The same choice as one mod's Follow: the pack is kept the same as friends.
+        let for_me = self.offers_for_me(cx).map(|who| {
+            Checkbox::new("find-only-here")
+                .small()
+                .label(format!("Follow for me only: not shared with {who}"))
+                .checked(self.only_here)
+                .on_click(cx.listener(|this, v: &bool, _, cx| {
+                    this.only_here = *v;
+                    cx.notify();
+                }))
+        });
         v_flex()
             .gap_2()
             .child(div().text_sm().text_color(theme.muted_foreground).child(
@@ -1110,6 +1146,7 @@ impl Render for FindForm {
                     });
                 widgets::row_hover(row, cx).into_any_element()
             })))
+            .children(for_me)
     }
 }
 
@@ -1119,13 +1156,21 @@ pub fn open_find(store: Entity<Store>, root: PathBuf, window: &mut Window, cx: &
         let form = cx.new(|cx| FindForm::new(store.clone(), root.clone(), cx));
         window.open_dialog(cx, move |dialog, window, cx| {
             let f2 = form.clone();
-            let n = form.read(cx).picked().len();
+            let (n, for_me) = (form.read(cx).picked().len(), form.read(cx).for_me(cx));
             dialog
                 .title("Find sources for unknown mods")
                 .w(rems(38.).to_pixels(window.rem_size()))
                 .margin_top(rems(widgets::DIALOG_TOP).to_pixels(window.rem_size()))
                 .child(form.clone())
-                .footer(footer(if n == 1 { "Follow 1 source" } else { "Follow sources" }, n > 0))
+                .footer(footer(
+                    match (n == 1, for_me) {
+                        (true, false) => "Follow 1 source",
+                        (false, false) => "Follow sources",
+                        (true, true) => "Follow 1 source for me only",
+                        (false, true) => "Follow for me only",
+                    },
+                    n > 0,
+                ))
                 .on_ok(move |_, _, cx| FindForm::ok(&f2, cx))
         });
     });
