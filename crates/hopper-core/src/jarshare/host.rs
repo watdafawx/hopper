@@ -54,8 +54,22 @@ impl std::fmt::Display for HostError {
             HostError::BadBytes => write!(f, "The file wasn't the one that was announced."),
             HostError::NotFound => write!(f, "This file isn't available any more."),
             HostError::Gone => write!(f, "This file isn't kept any more."),
-            HostError::Offline(e) => write!(f, "Couldn't reach the sync service: {e}"),
+            // The raw cause (an OS error text, an HTTP status) stays in the
+            // variant for logs and tests; players get one plain sentence.
+            HostError::Offline(_) => write!(f, "Couldn't reach the sync service. Check your connection and try again."),
         }
+    }
+}
+
+#[cfg(test)]
+mod offline_text_tests {
+    use super::HostError;
+
+    #[test]
+    fn offline_text_hides_the_raw_cause() {
+        let shown = HostError::Offline("os error 10061: connection refused".into()).to_string();
+        assert!(!shown.contains("os error") && !shown.contains("refused"), "{shown}");
+        assert!(shown.starts_with("Couldn't reach the sync service"));
     }
 }
 
