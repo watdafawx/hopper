@@ -958,6 +958,7 @@ impl Render for ConfigsTab {
             let label = filters.iter().find(|(f, _)| *f == self.filter).map_or(String::new(), |(_, l)| l.clone());
             let view_e = cx.entity();
             div()
+                .flex_none()
                 .w(rems(8.5))
                 .child(widgets::picker(
                     "cfg-filter",
@@ -981,7 +982,10 @@ impl Render for ConfigsTab {
         let sides: Vec<(Option<Side>, &str)> = vec![(None, "All"), (Some(Side::Client), "This PC"), (Some(Side::Common), "Both"), (Some(Side::Server), "Server decides")];
         let side_label = sides.iter().find(|(s, _)| *s == self.side).map_or("All", |(_, l)| l);
         let view_e = cx.entity();
-        let side_pick = div().w(rems(if lv >= 4 { 8.5 } else { 11. })).child(widgets::picker(
+        // flex_none: a picker keeps its own width; when the bar wraps, the
+        // pair moves to the next line together instead of one drawing over
+        // the other.
+        let side_pick = div().flex_none().w(rems(if lv >= 4 { 8.5 } else { 11. })).child(widgets::picker(
             "cfg-side",
             format!("Side: {side_label}"),
             sides.iter().map(|(s, l)| (l.to_string(), *s == self.side)).collect(),
@@ -1023,8 +1027,7 @@ impl Render for ConfigsTab {
                     })),
             )
             .child(div().flex_1())
-            .child(chips)
-            .child(side_pick)
+            .child(h_flex().flex_none().gap_2().child(chips).child(side_pick))
             .when_some(linked.clone(), |d, s| {
                 d.child(
                     widgets::toggle_chip_fit("cfg-compare", "Compare with server", short("Compare with server", "Compare"), IconName::GitCompare, self.compare_on, cx)
