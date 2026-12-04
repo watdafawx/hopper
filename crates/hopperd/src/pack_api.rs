@@ -558,8 +558,12 @@ async fn changelog(
         let advice = hopper_core::richtext::advice(md.iter().map(String::as_str));
         Ok(json!({
             "advice": advice,
-            "entries": shown.iter().map(|e| json!({
+            // "lines" and "short" are what the web UI folds a long changelog by,
+            // read here so it counts exactly as Hopper desktop does.
+            "entries": shown.iter().zip(&md).map(|(e, md)| json!({
                 "name": e.name, "date": e.date, "release": e.release,
+                "lines": hopper_core::changelog_trim::text_lines(md),
+                "short": hopper_core::changelog_trim::is_short(md),
                 "server_files": all.iter().find(|f| f.display_name == e.name).is_some_and(|f| f.has_server_files()),
                 "blocks": crate::browse_api::blocks_json(&e.blocks),
             })).collect::<Vec<_>>(),

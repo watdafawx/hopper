@@ -19,6 +19,8 @@
   import { paintDown, paintOver } from './lib/dragpick.svelte.js';
   import BrowseRich from './BrowseRich.svelte';
   import VersionCard from './lib/VersionCard.svelte';
+  import FoldRow from './lib/FoldRow.svelte';
+  import { modeOf, builds, cutLines, previewBlocks } from './lib/changelogTrim.js';
   import BrowsePack from './BrowsePack.svelte';
   import { dialog } from './lib/dialog.svelte.js';
   import { rightClear } from './lib/rightclear.js';
@@ -46,6 +48,8 @@
 
   // ---- What's new ----
   let log = $state(null);
+  // Long changelogs fold (the newest previews), as in Hopper desktop: which are opened.
+  let foldOpen = $state({});
   async function loadLog() {
     try {
       log = await api(`${base}/pack/changelog?file=${encodeURIComponent(fileId)}`);
@@ -532,10 +536,13 @@
                   {#each log.advice as a, i (i)}<div>{a}</div>{/each}
                 </div>
               {/if}
-              {#each log.entries as e (e.name)}
+              {#each log.entries as e, i (e.name)}
                 <VersionCard name={e.name} release={e.release} date={ago(e.date)}>
                   {#snippet chips()}{#if e.server_files}<span class="chip lan" title="This version has a server pack"><Server size={11} />Server files</span>{/if}{/snippet}
-                  <div class="notesbody small"><BrowseRich blocks={e.blocks} empty="No changelog for this version." /></div>
+                  {@const mode = modeOf(i === 0, e.lines ?? 0, e.short ?? true)}
+                  {#if mode === 'folded'}<FoldRow {mode} open={!!foldOpen[e.name]} lines={e.lines} onclick={() => (foldOpen[e.name] = !foldOpen[e.name])} />{/if}
+                  {#if builds(mode, foldOpen[e.name])}<div class="notesbody small"><BrowseRich blocks={cutLines(mode, foldOpen[e.name]) ? previewBlocks(e.blocks, cutLines(mode, foldOpen[e.name])) : e.blocks} empty="No changelog for this version." /></div>{/if}
+                  {#if mode === 'preview'}<FoldRow {mode} open={!!foldOpen[e.name]} lines={e.lines} onclick={() => (foldOpen[e.name] = !foldOpen[e.name])} />{/if}
                 </VersionCard>
               {/each}
             {/if}

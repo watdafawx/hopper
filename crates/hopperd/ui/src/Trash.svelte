@@ -5,6 +5,8 @@
   import { bytes } from './lib/format.js';
   import { say } from './lib/toast.svelte.js';
   import { confirmIt } from './lib/dialog.svelte.js';
+  import { windowRows } from './lib/windowing.js';
+  import { untrack } from 'svelte';
 
   let { server, close } = $props();
   // The live feed hands over a new `server` object every second; effects
@@ -62,6 +64,22 @@
     }
   }
 
+  // After a big delete the trash holds thousands of rows: a long list builds only the rows
+  // on screen (lib/windowing.js), measured from the first row, as Hopper desktop does.
+  let box = $state(null);
+  let viewH = $state(600);
+  let scrolled = $state(0);
+  let rowH = $state(52);
+  const win = $derived(windowRows(items.length, rowH, scrolled, viewH));
+  const rows = $derived(win ? items.slice(win.start, win.end) : items);
+  $effect(() => {
+    rows;
+    untrack(() => {
+      const h = box?.querySelector('.it')?.getBoundingClientRect().height;
+      if (win && h && Math.abs(h - rowH) > 0.01) rowH = h;
+    });
+  });
+
   const when = (t) => new Date(t * 1000).toLocaleString();
 
   $effect(() => {
@@ -80,8 +98,9 @@
     <span class="sp"></span>
     <button class="btn sm bad" disabled={!items.length} onclick={() => purge([])}><Trash2 size={13} />Empty trash</button>
   </div>
-  <div class="list">
-    {#each items as i (i.id)}
+  <div class="list" class:windowed={!!win} bind:this={box} bind:clientHeight={viewH} onscroll={() => win && (scrolled = box.scrollTop)}>
+    {#if win}<div style:height="{win.top}px"></div>{/if}
+    {#each rows as i (i.id)}
       <div class="row it row-hover">
         {#if i.dir}<Folder size={15} color="var(--acc)" />{:else if i.kind === 'saved-over'}<FileClock size={15} color="var(--blue)" />{:else}<File size={15} color="var(--muted)" />{/if}
         <div class="nmw">
@@ -98,6 +117,7 @@
         <div class="empty-state"><span class="es-ic"><Trash2 size={18} /></span><b>The trash is empty</b><p>Deleted files and the version before each save land here for 30 days.</p></div>
       {/if}
     {/each}
+    {#if win}<div style:height="{win.bottom}px"></div>{/if}
   </div>
 </div>
 
@@ -105,6 +125,8 @@
   .wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; border: 1px solid var(--line); border-radius: var(--radius-lg); overflow: hidden; background: var(--base); }
   .ftool { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   .list { flex: 1; overflow: auto; }
+  /* The spacers change as it scrolls; the rows stay where they are. */
+  .list.windowed { overflow-anchor: none; }
   .it { padding: 8px 12px; border-bottom: 1px solid var(--line); }
   .nmw { flex: 1; min-width: 0; }
   .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -9,6 +9,8 @@
   import Changelog from './lib/Changelog.svelte';
   import VersionCard from './lib/VersionCard.svelte';
   import FilesChanges from './lib/FilesChanges.svelte';
+  import FoldRow from './lib/FoldRow.svelte';
+  import { cardInfo, builds, cutLines, preview } from './lib/changelogTrim.js';
   import { dialog as question } from './lib/dialog.svelte.js';
   import { installVersion, resetConfig, setLocked } from './lib/modops.js';
   import { isShown } from './lib/shown.js';
@@ -19,6 +21,8 @@
   let busy = $state('');
   let open = $state({});
   let earlierOpen = $state({});
+  // Long changelogs fold (the newest previews), as in Hopper desktop: which are opened.
+  let foldOpen = $state({});
   // "Other versions" cards: what a file's own changelog repeats of older releases.
   let otherEarlier = $state({});
 
@@ -33,6 +37,8 @@
     for (const e of info?.entries || []) if (!e.same_as && !e.markdown?.trim() && e.file_id) m[e.file_id] = n++;
     return m;
   });
+  // How each card shows its changelog, read once per set of entries, not on every render.
+  const cards = $derived((info?.entries || []).map((e, i) => (e.same_as ? { lines: 0, mode: 'whole' } : cardInfo(i === 0, e.markdown || ''))));
   const stem = (f) => (f || '').replace(/\.jar(\.disabled)?$/i, '');
 
   async function load() {
@@ -40,6 +46,7 @@
     error = '';
     open = {};
     earlierOpen = {};
+    foldOpen = {};
     otherEarlier = {};
     if (!mod.source) return;
     try {
@@ -88,8 +95,8 @@
   });
 </script>
 
-{#snippet log(md)}
-  {#if md?.trim()}<div class="notes"><Changelog markdown={md} /></div>{:else}<Changelog markdown="" />{/if}
+{#snippet log(md, cut = false)}
+  {#if md?.trim()}<div class="notes" class:cut><Changelog markdown={md} /></div>{:else}<Changelog markdown="" />{/if}
 {/snippet}
 
 {#snippet body()}
@@ -125,8 +132,13 @@
         {/snippet}
         {#if e.same_as}<div class="small muted"><i>Same notes as {e.same_as}</i></div>
         {:else if !e.markdown?.trim() && e.file_id}<FilesChanges {base} file={mod.file} project={info.project_id} version={e.file_id} enabled={info.files_changes} scan={scanning[e.file_id] < 5} offer={scanning[e.file_id] === 0} />
-        {:else}{@render log(e.markdown)}{/if}
-        {#if e.earlier_count && !e.same_as}
+        {:else}
+          {@const c = cards[i]}
+          {#if c.mode === 'folded'}<FoldRow mode={c.mode} open={!!foldOpen[e.name]} lines={c.lines} onclick={() => (foldOpen[e.name] = !foldOpen[e.name])} />{/if}
+          {#if builds(c.mode, foldOpen[e.name])}{@render log(cutLines(c.mode, foldOpen[e.name]) ? preview(e.markdown, cutLines(c.mode, foldOpen[e.name])) : e.markdown, !!cutLines(c.mode, foldOpen[e.name]))}{/if}
+          {#if c.mode === 'preview'}<FoldRow mode={c.mode} open={!!foldOpen[e.name]} lines={c.lines} onclick={() => (foldOpen[e.name] = !foldOpen[e.name])} />{/if}
+        {/if}
+        {#if e.earlier_count && !e.same_as && builds(cards[i].mode, foldOpen[e.name])}
           <button class="row ohead small muted" onclick={() => (earlierOpen[e.name] = !earlierOpen[e.name])}>{#if earlierOpen[e.name]}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}Earlier versions ({e.earlier_count})</button>
           {#if earlierOpen[e.name]}<div class="notes"><Changelog markdown={e.earlier} /></div>{/if}
         {/if}
@@ -186,6 +198,8 @@
   .lbl { padding-top: 4px; }
   .locknote { gap: 8px; background: var(--raise); border-radius: var(--radius-lg); padding: 8px 10px; }
   .notes { background: var(--base); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; max-height: 320px; overflow: auto; overflow-wrap: anywhere; }
+  /* A preview is already cut between lines: no inner scroll box to cut it again. */
+  .notes.cut { max-height: none; overflow: visible; }
   .icon { padding: 3px 5px; }
   .busy { display: flex; align-items: center; gap: 8px; color: var(--t-gold); }
   .spinner.blue { color: var(--t-blue); }
