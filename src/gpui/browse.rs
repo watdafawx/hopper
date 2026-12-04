@@ -2612,10 +2612,7 @@ impl BrowseView {
                 None => b.into_any_element(),
             };
         }
-        let hint = match tip {
-            Some(t) => format!("{t}. Shift-click or right-click for more"),
-            None => "Shift-click or right-click for more".to_string(),
-        };
+        let hint = widgets::for_me_tip(tip.as_deref(), label);
         let (view, m, label) = (cx.entity(), m.clone(), label.to_string());
         div()
             .flex_none()

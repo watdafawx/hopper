@@ -287,6 +287,32 @@ pub fn fit_label(b: Button, label: &str, icon_only: bool) -> Button {
     if icon_only { b.tooltip(label.to_string()) } else { b.label(label.to_string()) }
 }
 
+/// A button's tooltip where it also offers "… for me only": `tip` (what
+/// it already said, if anything), then a line saying what the extra does.
+/// `label` is the button's own label, so the line names the same action
+/// ("Update to 1.2" reads "to update for me only"). Shift-click takes the
+/// extra, right-click opens the menu that lists it.
+pub fn for_me_tip(tip: Option<&str>, label: &str) -> SharedString {
+    let action = match label.split(' ').next() {
+        Some("Install") => "install",
+        Some("Update") => "update",
+        Some("Roll") => "roll back",
+        Some("Switch") => "switch",
+        // Every button that offers the extra says one of the above; the
+        // rest read as the same choice.
+        _ => "install",
+    };
+    let extra = if label.contains("anyway") {
+        format!("Shift-click or right-click to {action} anyway for me only.")
+    } else {
+        format!("Shift-click or right-click to {action} for me only.")
+    };
+    match tip.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => format!("{t}\n{extra}").into(),
+        None => extra.into(),
+    }
+}
+
 /// [`toggle_chip`] with its label shortened to `short` (the whole label
 /// in its tooltip), or to just `icon` when `short` is None: how a toggle
 /// gives way on a narrow page (`Fit`) and still says what it does.
@@ -4062,7 +4088,34 @@ impl Anchored {
 
 #[cfg(test)]
 mod tests {
-    use super::{badge_metrics, count_badge_width, job_label, rail_badge_extra};
+    use super::{badge_metrics, count_badge_width, for_me_tip, job_label, rail_badge_extra};
+
+    #[test]
+    fn for_me_tip_names_the_extra_in_the_buttons_own_words() {
+        assert_eq!(
+            for_me_tip(Some("Install"), "Install").as_ref(),
+            "Install\nShift-click or right-click to install for me only."
+        );
+        assert_eq!(
+            for_me_tip(None, "Update to 1.2").as_ref(),
+            "Shift-click or right-click to update for me only."
+        );
+        // A file row's own words carry through, and a tip stays above.
+        assert_eq!(
+            for_me_tip(Some("+2 deps"), "Roll back to 1.20.1").as_ref(),
+            "+2 deps\nShift-click or right-click to roll back for me only."
+        );
+        // The menu says "Install anyway for me only"; the tip says the same.
+        assert_eq!(
+            for_me_tip(Some("Locked."), "Install anyway").as_ref(),
+            "Locked.\nShift-click or right-click to install anyway for me only."
+        );
+        // No tip: no blank line above.
+        assert_eq!(
+            for_me_tip(Some("  "), "Switch").as_ref(),
+            "Shift-click or right-click to switch for me only."
+        );
+    }
 
     #[test]
     fn rail_badge_makes_room_as_digits_grow() {
