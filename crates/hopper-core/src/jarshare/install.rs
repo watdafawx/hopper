@@ -745,6 +745,88 @@ mod tests {
         assert!(!s.left_over());
     }
 
+    /// A group copy's engine that applied an empty instance, then looks at
+    /// the instance as it is now.
+    fn engine_before(s: &Scratch) -> crate::synccore::Engine {
+        let mut e = crate::synccore::Engine::new("copy", "noah", "Noah");
+        e.applied = crate::synccore::local::snapshot(&s.inst()).values;
+        e
+    }
+
+    /// Receiving a shared jar: the group copy's compare sees nothing that
+    /// differs. Before the fix the jar was a file nobody applied, and the
+    /// copy read "added outside Hopper, only here" (live test, 2026-12-04).
+    #[test]
+    fn a_received_jar_is_not_a_difference_from_the_group() {
+        let s = Scratch::new("recv-diff");
+        let mut w = world();
+        let mut e = engine_before(&s);
+        get(&mut w, &s, &FakeSites::default()).unwrap();
+        let snap = crate::synccore::local::snapshot(&s.inst());
+        // The bug: without the group's jar list the file is "only here".
+        assert_eq!(e.drift(&snap).len(), 1, "the jar reads as a difference until it is taken as the group's");
+        let files = super::super::group_files(&w.inbox, &Outbox::default(), "crew");
+        assert_eq!(files, vec!["ancient-rings-1.2.jar".to_string()]);
+        assert!(e.adopt_jars(&files, &snap));
+        assert!(e.drift(&snap).is_empty(), "{:?}", e.drift(&snap));
+        assert!(e.missing(&snap).is_empty());
+        // Said once: the second tick moves nothing.
+        assert!(!e.adopt_jars(&files, &snap));
+    }
+
+    /// The sender's own copy: a jar it shares with the group is the group's.
+    #[test]
+    fn a_jar_the_sender_shares_is_not_a_difference_from_the_group() {
+        let s = Scratch::new("send-diff");
+        let mut e = engine_before(&s);
+        let w = world();
+        // Mia's loose jar sits in her mods folder.
+        std::fs::write(s.0.join("mods/ancient-rings-1.2.jar"), &w.bytes).unwrap();
+        let mut inst = s.inst();
+        inst.addons.push(Addon { file_name: "ancient-rings-1.2.jar".into(), name: "Rings".into(), enabled: true, ..Default::default() });
+        let snap = crate::synccore::local::snapshot(&inst);
+        assert_eq!(e.drift(&snap).len(), 1, "before: her own jar is 'only here'");
+        let outbox = Outbox { next: 1, live: vec![w.offer.clone()] };
+        let files = super::super::group_files(&Inbox::default(), &outbox, "crew");
+        assert!(e.adopt_jars(&files, &snap));
+        assert!(e.drift(&snap).is_empty());
+        // Another group's jar list says nothing about this copy.
+        assert!(super::super::group_files(&Inbox::default(), &outbox, "other").is_empty());
+    }
+
+    #[test]
+    fn a_jar_that_was_not_shared_still_reads_as_added_outside_hopper() {
+        let s = Scratch::new("other-diff");
+        let mut w = world();
+        let mut e = engine_before(&s);
+        get(&mut w, &s, &FakeSites::default()).unwrap();
+        std::fs::write(s.0.join("mods/mine.jar"), b"x").unwrap();
+        let mut inst = s.inst();
+        inst.addons.push(Addon { file_name: "mine.jar".into(), name: "Mine".into(), enabled: true, ..Default::default() });
+        let snap = crate::synccore::local::snapshot(&inst);
+        let files = super::super::group_files(&w.inbox, &Outbox::default(), "crew");
+        e.adopt_jars(&files, &snap);
+        let d = e.drift(&snap);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].key, crate::synccore::Key::Mod("src:mine.jar".into()));
+    }
+
+    /// A jar taken out later (Undo, or by hand) is the player's change like
+    /// any other mod: adopting never brings back a jar that isn't on disk.
+    #[test]
+    fn adopting_never_invents_a_jar_that_is_not_on_disk() {
+        let s = Scratch::new("gone-diff");
+        let mut w = world();
+        let mut e = engine_before(&s);
+        get(&mut w, &s, &FakeSites::default()).unwrap();
+        let files = super::super::group_files(&w.inbox, &Outbox::default(), "crew");
+        let mut inst = s.inst();
+        inst.addons.clear();
+        let snap = crate::synccore::local::snapshot(&inst);
+        assert!(!e.adopt_jars(&files, &snap));
+        assert!(e.applied.keys().all(|k| !matches!(k, crate::synccore::Key::Mod(m) if m.starts_with("src:"))));
+    }
+
     #[test]
     fn free_names_count_up() {
         let s = Scratch::new("names");

@@ -802,8 +802,15 @@ impl Store {
         let f = hopper::settings::FollowedRecipe { peer_id: from.to_string(), left_out: names.to_vec(), ..Default::default() };
         match root {
             Some(r) => self.jar_rows(&f, r),
-            None => hopper::leftout::jar_rows(&f, &self.jar.saved.inbox, now_secs(), self.jar_sharing()),
+            // No copy of the group yet: what was offered waits for it.
+            None => hopper::leftout::without_copy(hopper::leftout::jar_rows(&f, &self.jar.saved.inbox, now_secs(), self.jar_sharing())),
         }
+    }
+
+    /// The jars of `group` that are the group's through jar sharing here (got
+    /// from it, or shared with it): its copy takes them as applied.
+    pub(super) fn jar_group_files(&self, group: &str) -> Vec<String> {
+        hopper::jarshare::group_files(&self.jar.saved.inbox, &self.jar.saved.outbox, group)
     }
 
     /// The group `from` is in with this PC (the one an "Ask" goes to).
@@ -821,10 +828,11 @@ impl Store {
     fn jar_receive(&mut self, o: Offer, cx: &mut Context<Self>) {
         let (Some(svc), now) = (self.jar.service.clone(), now_secs()) else { return };
         let Some((me, _)) = svc.me() else { return };
-        // The offer needs a copy to land in; one for a group this PC has no
-        // copy of isn't kept.
-        let Some(root) = self.jar_root_for(&o.group, &o.from) else { return };
-        let have = self.instance(&root).is_some_and(|i| install::have_by_hash(i, &o.sha256, o.size).is_some());
+        // An offer for a group this PC has no copy of yet is kept: its card
+        // shows once there is a copy to put the jar in (until then the group
+        // page says to get the pack first).
+        let root = self.jar_root_for(&o.group, &o.from);
+        let have = root.as_ref().and_then(|r| self.instance(r)).is_some_and(|i| install::have_by_hash(i, &o.sha256, o.size).is_some());
         let (group, sha) = (o.group.clone(), o.sha256.clone());
         let got = self.jar.saved.inbox.receive(o, &me, now, have, &svc.caps());
         match got {

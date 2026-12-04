@@ -273,6 +273,32 @@ impl Engine {
         moved
     }
 
+    /// Takes the jars this PC shared with the group, or got from it, through
+    /// jar sharing (`files`, by name, see `jarshare::group_files`) as applied:
+    /// such a jar is on no mod site, so it has no record in the group's log,
+    /// but it is the group's all the same. Without this, the scan sees a jar
+    /// nobody applied and reads it as "added outside Hopper, only here".
+    /// Only a jar that is on disk and not applied yet moves; one the player
+    /// took out or turned off later is the player's change as for any mod.
+    /// Returns whether anything to save moved (the caller saves).
+    pub fn adopt_jars(&mut self, files: &[String], disk: &Snapshot) -> bool {
+        if disk.unreadable || files.is_empty() {
+            return false;
+        }
+        let mut moved = false;
+        for (key, value) in &disk.values {
+            let (Key::Mod(id), Value::File { file, .. }) = (key, value) else { continue };
+            if !id.starts_with("src:") || !files.iter().any(|f| f.eq_ignore_ascii_case(file)) {
+                continue;
+            }
+            if self.applied.get(key).is_none_or(|v| *v == Value::Gone) {
+                self.applied.insert(key.clone(), value.clone());
+                moved = true;
+            }
+        }
+        moved
+    }
+
     /// Where the scanned disk differs from what this PC applied. Never sent.
     /// Mods kept only here aren't compared: what the player does to them
     /// never becomes a change, so they may differ from what was applied.

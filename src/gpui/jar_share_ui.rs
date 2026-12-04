@@ -302,6 +302,23 @@ fn not_now_view(store: &Entity<Store>, n: JarNotNow, cx: &App) -> AnyElement {
 
 // ---- The sender: "Share with ..." ------------------------------------------------------------
 
+/// The "Asked" row of the share dialog: who will be asked, or, once the jar
+/// is out, who it was sent to. Never "no one yet" for a jar that is already
+/// out (live test 2026-12-04: it said so after the friend had it).
+fn who_line(sent: bool, names: &[String]) -> (&'static str, String) {
+    let people = match names.len() {
+        0 => None,
+        1 => Some(format!("{} (1 person)", names[0])),
+        n => Some(format!("{} ({n} people)", names.join(", "))),
+    };
+    match (sent, people) {
+        (false, None) => ("Asked", "no one yet".to_string()),
+        (false, Some(p)) => ("Asked", p),
+        (true, None) => ("Sent to", "no one in the group now".to_string()),
+        (true, Some(p)) => ("Sent to", p),
+    }
+}
+
 /// What the share dialog has ticked.
 #[derive(Default)]
 struct Pick {
@@ -350,11 +367,24 @@ pub fn open_share(store: Entity<Store>, root: PathBuf, file: String, window: &mu
                 }
             }
         }
-        let asked = match names.len() {
-            0 => "no one yet".to_string(),
-            1 => format!("{} (1 person)", names[0]),
-            n => format!("{} ({n} people)", names.join(", ")),
+        // Once the jar is out to every group there is nobody left to ask:
+        // say who it was sent to (the service tells the sender nothing about
+        // who got it, so nothing is claimed about answers).
+        let sent = open.is_empty() && !shared.is_empty();
+        let sent_names: Vec<String> = if sent {
+            let mut v: Vec<String> = Vec::new();
+            for g in groups.iter().filter(|g| shared_ids.contains(&g.id.as_str())) {
+                for (_, n) in &g.members {
+                    if !v.contains(n) {
+                        v.push(n.clone());
+                    }
+                }
+            }
+            v
+        } else {
+            Vec::new()
         };
+        let (asked_label, asked) = who_line(sent, if sent { &sent_names } else { &names });
         let license = if facts.license.trim().is_empty() { "It doesn't say".to_string() } else { facts.license.trim().to_string() };
 
         let field = |label: &str, value: String| {
@@ -376,7 +406,7 @@ pub fn open_share(store: Entity<Store>, root: PathBuf, file: String, window: &mu
             .child(
                 v_flex()
                     .child(field("File", format!("{} · {}", facts.file, size_text(facts.size))))
-                    .when(!many, |d| d.child(field("Asked", asked.clone())))
+                    .when(!many, |d| d.child(field(asked_label, asked.clone())))
                     .child(field("The mod says", license)),
             );
         if many {
@@ -558,7 +588,7 @@ fn jar_row(store: &Entity<Store>, ix: usize, row: hopper::leftout::JarRow, from:
                 )
             }
         }
-        JarState::NotShared | JarState::NoService => None,
+        JarState::NotShared | JarState::NoService | JarState::NeedsCopy => None,
     };
     h_flex()
         .w_full()
@@ -570,4 +600,23 @@ fn jar_row(store: &Entity<Store>, ix: usize, row: hopper::leftout::JarRow, from:
         .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).child(text))
         .children(button)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::who_line;
+
+    fn n(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_jar_that_is_out_never_says_no_one_yet() {
+        assert_eq!(who_line(false, &[]), ("Asked", "no one yet".to_string()));
+        assert_eq!(who_line(false, &n(&["Noah"])), ("Asked", "Noah (1 person)".to_string()));
+        assert_eq!(who_line(true, &n(&["Noah", "Kit"])), ("Sent to", "Noah, Kit (2 people)".to_string()));
+        let (label, text) = who_line(true, &[]);
+        assert_eq!(label, "Sent to");
+        assert!(!text.contains("no one yet"));
+    }
 }

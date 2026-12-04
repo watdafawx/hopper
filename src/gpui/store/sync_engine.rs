@@ -253,6 +253,7 @@ impl Store {
             let allow_sources = self.settings.allow_sources;
             let push_wait = self.settings.push_by_hand && !self.push_now.contains(&local_id);
             let busy = self.follow_busy(&root);
+            let jar_files = self.jar_group_files(&group);
             let Some(slot) = self.sync.slots.get_mut(&local_id) else { continue };
             slot.group = group.clone();
             slot.snap = snap.clone();
@@ -269,6 +270,12 @@ impl Store {
             // Copies the pack ships twice: never removed or shared as removed.
             // The engine keeps the list (saved) while the pack version stays.
             if slot.engine.keep_pack_jars(twins, &snap) {
+                slot.dirty = true;
+            }
+            // Jars got from the group or shared with it (jar sharing) are the
+            // group's: with no record of theirs they would read as added
+            // outside Hopper.
+            if slot.engine.adopt_jars(&jar_files, &snap) {
                 slot.dirty = true;
             }
             // What the player did here since the last tick.

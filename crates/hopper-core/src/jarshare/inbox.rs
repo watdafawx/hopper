@@ -231,10 +231,11 @@ impl Inbox {
     }
 
     /// The sender took the jar back (or left the group). Only the sender's
-    /// own word counts. A jar already here stays here.
+    /// own word counts. A jar already here stays here. A "Not now" the
+    /// sender's withdrawal outlives has nothing left to undo, so it goes too.
     pub fn withdrawn(&mut self, group: &str, from: &str, sha256: &str) -> bool {
         let Some(r) = self.rows.get_mut(&format!("{group}/{sha256}")) else { return false };
-        if r.offer.from != from || !matches!(r.state, Consent::Asking | Consent::Getting { .. } | Consent::Failed { .. }) {
+        if r.offer.from != from || !matches!(r.state, Consent::Asking | Consent::Declined { .. } | Consent::Getting { .. } | Consent::Failed { .. }) {
             return false;
         }
         r.state = Consent::Withdrawn;
@@ -483,6 +484,23 @@ mod tests {
         assert_eq!(i.begin_get(&k, 230).unwrap_err(), Blocked::Withdrawn);
         assert!(i.cards(230).is_empty());
         // A fresh offer of it later asks again.
+        assert!(matches!(i.receive(test_offer("mia", "crew", &sha(1), 5), "noah", 231, false, &caps()), Received::Card(_)));
+    }
+
+    /// Live test 2026-12-04: Noah said "Not now", Mia stopped sharing, and
+    /// Noah still had "You said not now ... Undo" for a file that was gone.
+    #[test]
+    fn a_not_now_goes_when_the_sender_withdraws() {
+        let (mut i, k) = inbox_with(test_offer("mia", "crew", &sha(1), 1));
+        assert!(i.decline(&k, 210).is_some());
+        assert!(matches!(i.row(&k).unwrap().state, Consent::Declined { .. }));
+        assert!(!i.withdrawn("crew", "kit", &sha(1)), "only the sender's word counts");
+        assert!(matches!(i.row(&k).unwrap().state, Consent::Declined { .. }));
+        assert!(i.withdrawn("crew", "mia", &sha(1)));
+        assert_eq!(i.row(&k).unwrap().state, Consent::Withdrawn);
+        assert!(!i.undo_decline(&k, 230), "nothing to undo");
+        assert!(i.cards(230).is_empty());
+        // A fresh offer of the jar later asks again.
         assert!(matches!(i.receive(test_offer("mia", "crew", &sha(1), 5), "noah", 231, false, &caps()), Received::Card(_)));
     }
 

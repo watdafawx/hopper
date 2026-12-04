@@ -296,6 +296,23 @@ pub enum JarState {
     /// Sending files isn't available (an old sync service, or no group):
     /// the old "Ask Mia to send it" wording.
     NoService,
+    /// The sharer offered it, but this PC has no copy of the group to put it
+    /// in yet. No button: the pack comes first, then the card shows.
+    NeedsCopy,
+}
+
+/// The rows of a page that has no copy of the group: whatever the sharer
+/// offered (or this PC answered) waits for the copy, so nothing there has a
+/// button that would do nothing.
+pub fn without_copy(rows: Vec<JarRow>) -> Vec<JarRow> {
+    rows.into_iter()
+        .map(|mut r| {
+            if matches!(r.state, JarState::CanGet { .. } | JarState::Getting { .. } | JarState::Failed { .. } | JarState::Declined { .. }) {
+                r.state = JarState::NeedsCopy;
+            }
+            r
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -352,6 +369,7 @@ pub fn jar_line(row: &JarRow, who: &str) -> String {
         JarState::Declined { .. } => format!("You said not now to {name} from {who}."),
         JarState::NotShared => format!("{name} isn't on any mod site. {who} hasn't shared it yet."),
         JarState::NoService => no_source_line(std::slice::from_ref(name), who),
+        JarState::NeedsCopy => format!("{who} shared {name}. Get the group's pack first, then it appears here."),
     }
 }
 
@@ -450,6 +468,19 @@ mod tests {
         let rows = jar_rows(&jar_follow(), &i, 101, true);
         assert_eq!(rows, vec![JarRow { name: "Ancient Rings".into(), state: JarState::CanGet { key: format!("crew/{}", sha(1)), size: 1200 } }]);
         assert_eq!(jar_line(&rows[0], "Mia"), "Mia can send you Ancient Rings (2 KB).");
+    }
+
+    /// Live test 2026-12-04: a member with no copy of the group saw
+    /// "hasn't shared it yet" (or nothing) for a jar the sharer had offered.
+    #[test]
+    fn an_offer_waits_for_a_copy_and_says_so() {
+        let i = inbox_with(crate::jarshare::inbox::test_offer("mia", "crew", &sha(1), 1));
+        let rows = without_copy(jar_rows(&jar_follow(), &i, 101, true));
+        assert_eq!(rows[0].state, JarState::NeedsCopy);
+        assert_eq!(jar_line(&rows[0], "Mia"), "Mia shared Ancient Rings. Get the group's pack first, then it appears here.");
+        // A jar nobody offered keeps its own line.
+        let none = without_copy(jar_rows(&jar_follow(), &crate::jarshare::inbox::Inbox::default(), 101, true));
+        assert_eq!(none[0].state, JarState::NotShared);
     }
 
     #[test]

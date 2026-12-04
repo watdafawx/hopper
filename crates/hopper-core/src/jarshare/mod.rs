@@ -67,3 +67,19 @@ pub(crate) fn weakened(_check: &str) -> bool {
 pub fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
+
+/// The file names of the jars that are this group's through jar sharing on
+/// this PC: the ones it got from the group and the ones it shares with it.
+/// A group copy takes them as applied (`Engine::adopt_jars`), so they are
+/// never read as "added outside Hopper".
+pub fn group_files(inbox: &inbox::Inbox, outbox: &offer::Outbox, group: &str) -> Vec<String> {
+    let got = inbox.rows.values().filter(|r| r.offer.group == group).filter_map(|r| match &r.state {
+        inbox::Consent::Got { file, .. } => Some(file.clone()),
+        _ => None,
+    });
+    let shared = outbox.live.iter().filter(|o| o.group == group).map(|o| o.file.clone());
+    let mut out: Vec<String> = got.chain(shared).collect();
+    out.sort();
+    out.dedup();
+    out
+}
