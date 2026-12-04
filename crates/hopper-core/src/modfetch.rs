@@ -97,10 +97,10 @@ pub fn fetch(url: &str, dest: &Path, expect: &Expect) -> anyhow::Result<()> {
 }
 
 /// The links of the jars in `jars` that can be downloaded from a public
-/// host, by path. Modrinth is asked by sha1 (an exact file match, and no
-/// key needed), CurseForge by the instance's file ids (a file its author
-/// keeps to the website has no link), and a GitHub release by the tag it
-/// came from. Lookups that fail leave the jar to be uploaded.
+/// host, by path. CurseForge is asked first for a jar the instance records
+/// as a CurseForge file (by its file id; a file its author keeps to the
+/// website has no link), then Modrinth by sha1 (an exact file match, no
+/// key needed) for the rest, and a GitHub release by the tag it came from. Lookups that fail leave the jar to be uploaded.
 pub fn links(inst: &Instance, jars: &[PathBuf]) -> HashMap<PathBuf, Link> {
     let mut out = HashMap::new();
     let mut want: Vec<(PathBuf, String, u64)> = Vec::new();
@@ -111,31 +111,15 @@ pub fn links(inst: &Instance, jars: &[PathBuf]) -> HashMap<PathBuf, Link> {
     if want.is_empty() {
         return out;
     }
-    let hashes: Vec<String> = want.iter().map(|w| w.1.clone()).collect();
-    match crate::modrinth::versions_by_sha1(&hashes) {
-        Ok(found) => {
-            for (path, sha1, size) in &want {
-                let file = found.get(sha1).and_then(|v| v.files.iter().find(|f| f.hashes.get("sha1") == Some(sha1)));
-                if let Some(f) = file.filter(|f| allowed(&f.url)) {
-                    out.insert(path.clone(), Link { url: f.url.clone(), sha1: sha1.clone(), size: *size, from: "Modrinth" });
-                }
-            }
-        }
-        Err(e) => log::info!("server download links: Modrinth lookup failed: {e:#}"),
-    }
-    // The rest, by what the instance knows of each jar.
+    // What the instance knows of each jar. A jar it records as a CurseForge
+    // file is fetched from CurseForge first: that is where the player got
+    // it, and the lookup is one call by file id.
     let addon = |p: &Path| {
         let name = p.file_name().unwrap_or_default().to_string_lossy();
         let name = name.strip_suffix(".disabled").unwrap_or(&name).to_string();
         inst.addons.iter().find(|a| a.file_name.eq_ignore_ascii_case(&name))
     };
-    let rest: Vec<&(PathBuf, String, u64)> = want.iter().filter(|w| !out.contains_key(&w.0)).collect();
-    let cf_ids: Vec<u64> = rest
-        .iter()
-        .filter_map(|w| addon(&w.0))
-        .filter(|a| a.file_id != 0 && !crate::modrinth::is_mr(a.project_id))
-        .map(|a| a.file_id)
-        .collect();
+    let cf_ids: Vec<u64> = want.iter().filter_map(|w| addon(&w.0)).filter(|a| is_cf_file(a)).map(|a| a.file_id).collect();
     let cf_files: HashMap<u64, crate::cf::File> = if cf_ids.is_empty() || crate::cf::api_key().is_none() {
         HashMap::new()
     } else {
@@ -147,24 +131,53 @@ pub fn links(inst: &Instance, jars: &[PathBuf]) -> HashMap<PathBuf, Link> {
             }
         }
     };
+    for (path, sha1, size) in &want {
+        let Some(a) = addon(path).filter(|a| is_cf_file(a)) else { continue };
+        let url = cf_files.get(&a.file_id).and_then(|f| f.download_url.clone()).filter(|u| !u.is_empty());
+        if let Some(u) = url.filter(|u| allowed(u)) {
+            out.insert(path.clone(), Link { url: u.replace(' ', "%20"), sha1: sha1.clone(), size: *size, from: "CurseForge" });
+        }
+    }
+    // The rest by hash on Modrinth (an exact file match, no key needed).
+    // Jars CurseForge already gave a link for are not asked about, so the
+    // lookup is small for a CurseForge pack.
+    let rest: Vec<&(PathBuf, String, u64)> = want.iter().filter(|w| !out.contains_key(&w.0)).collect();
+    if !rest.is_empty() {
+        let hashes: Vec<String> = rest.iter().map(|w| w.1.clone()).collect();
+        match crate::modrinth::versions_by_sha1(&hashes) {
+            Ok(found) => {
+                for (path, sha1, size) in &rest {
+                    let file = found.get(sha1).and_then(|v| v.files.iter().find(|f| f.hashes.get("sha1") == Some(sha1)));
+                    if let Some(f) = file.filter(|f| allowed(&f.url)) {
+                        out.insert(path.clone(), Link { url: f.url.clone(), sha1: sha1.clone(), size: *size, from: "Modrinth" });
+                    }
+                }
+            }
+            Err(e) => log::info!("server download links: Modrinth lookup failed: {e:#}"),
+        }
+    }
+    // Then what the instance knows of the others: a GitHub release or a link.
+    let rest: Vec<&(PathBuf, String, u64)> = want.iter().filter(|w| !out.contains_key(&w.0)).collect();
     for (path, sha1, size) in rest {
         let Some(a) = addon(path) else { continue };
-        let url = if let Some(u) = cf_files.get(&a.file_id).and_then(|f| f.download_url.clone()).filter(|u| !u.is_empty()) {
-            Some((u, "CurseForge"))
-        } else {
-            a.source.as_ref().and_then(|s| match s.kind {
-                crate::sources::Kind::GitHub if !s.seen.is_empty() => {
-                    Some((format!("https://github.com/{}/releases/download/{}/{}", s.url, s.seen, a.file_name), "GitHub"))
-                }
-                crate::sources::Kind::Url => Some((s.url.clone(), "the mod's link")),
-                _ => None,
-            })
-        };
+        let url = a.source.as_ref().and_then(|s| match s.kind {
+            crate::sources::Kind::GitHub if !s.seen.is_empty() => {
+                Some((format!("https://github.com/{}/releases/download/{}/{}", s.url, s.seen, a.file_name), "GitHub"))
+            }
+            crate::sources::Kind::Url => Some((s.url.clone(), "the mod's link")),
+            _ => None,
+        });
         if let Some((url, from)) = url.filter(|(u, _)| allowed(u)) {
             out.insert(path.clone(), Link { url: url.replace(' ', "%20"), sha1: sha1.clone(), size: *size, from });
         }
     }
     out
+}
+
+/// The instance records this jar as a CurseForge file (an id, and not a
+/// Modrinth project).
+fn is_cf_file(a: &crate::instances::Addon) -> bool {
+    a.file_id != 0 && !crate::modrinth::is_mr(a.project_id)
 }
 
 /// The Modrinth CDN URL for the exact file with `sha1` among `found`, when
@@ -199,6 +212,17 @@ pub fn modrinth_mirror(sha1: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_curseforge_jar_is_fetched_from_curseforge_not_modrinth() {
+        let cf = crate::instances::Addon { project_id: 238222, file_id: 5123, ..Default::default() };
+        assert!(is_cf_file(&cf));
+        // A Modrinth project (high bit set) or a jar with no file id is not a CurseForge file.
+        let mr = crate::instances::Addon { project_id: 1 << 63 | 7, file_id: 5123, ..Default::default() };
+        assert!(!is_cf_file(&mr));
+        let loose = crate::instances::Addon { project_id: 238222, file_id: 0, ..Default::default() };
+        assert!(!is_cf_file(&loose));
+    }
 
     #[test]
     fn only_https_to_the_mod_hosts() {

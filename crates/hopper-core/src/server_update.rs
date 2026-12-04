@@ -288,6 +288,22 @@ fn op_path(op: &crate::model::SyncOp) -> &Path {
     }
 }
 
+/// Each operation's place among the operations of its own kind: (index,
+/// count). A mod update is a copy of the new jar and a removal of the old
+/// one, so counting every operation together said "74 files" for a sync of
+/// 38 mods; "29 of 37" counts the copies alone.
+pub fn kind_places(ops: &[crate::model::SyncOp]) -> Vec<(usize, usize)> {
+    let kind = |op: &crate::model::SyncOp| std::mem::discriminant(op);
+    let mut seen: std::collections::HashMap<_, usize> = std::collections::HashMap::new();
+    let mut at: Vec<usize> = Vec::with_capacity(ops.len());
+    for op in ops {
+        let n = seen.entry(kind(op)).or_insert(0);
+        at.push(*n);
+        *n += 1;
+    }
+    ops.iter().zip(at).map(|(op, i)| (i, seen[&kind(op)])).collect()
+}
+
 /// What a running server sync is doing, in a player's words:
 /// "Uploading mods to the server · 3 of 7 files". `from`: a Hopper Server
 /// is downloading the file itself.
@@ -598,13 +614,15 @@ pub fn update_server(
     };
     let who = owners(&diff);
     let watch = std::sync::Mutex::new(Watch::default());
+    let places = kind_places(&ops);
     let results = crate::sync::execute_links(ops, &server.root, &links, &|s| {
         job.progress(s.done as usize, s.total as usize);
         let Some(op) = s.op else {
             job.item(None);
             return;
         };
-        job.detail(step_line(op, remote, s.from, s.index, s.count));
+        let (at, of) = places.get(s.index).copied().unwrap_or((s.index, s.count));
+        job.detail(step_line(op, remote, s.from, at, of));
         let (name, icon, project) = mod_of(&diff, &who, op_path(op));
         let info = match op {
             crate::model::SyncOp::Copy { .. } => watch.lock().unwrap_or_else(|e| e.into_inner()).step(&s, op),
@@ -746,6 +764,16 @@ mod tests {
         r.uploaded_bytes = 3 * 1024 * 1024;
         r.failed = vec!["Couldn't upload JEI (jei-9.jar): disk full".into()];
         assert_eq!(r.summary(), "Added Jade · Hopper Server downloaded 5 files itself, 2 uploaded (3 MB) · 1 file failed");
+    }
+
+    #[test]
+    fn a_step_counts_among_its_own_kind() {
+        use crate::model::SyncOp;
+        let copy = |n: &str| SyncOp::Copy { src: n.into(), dst: n.into() };
+        let del = |n: &str| SyncOp::Delete { path: n.into() };
+        // Two updates (copy new + delete old each) and one removal.
+        let ops = vec![copy("a2"), del("a1"), copy("b2"), del("b1"), del("c")];
+        assert_eq!(kind_places(&ops), vec![(0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]);
     }
 
     #[test]
