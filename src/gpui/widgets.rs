@@ -4587,6 +4587,27 @@ impl Fit {
     }
 }
 
+/// An invisible element filling its parent that tells `view` how wide the
+/// parent really is (px, kept in `seen`), and redraws `view` when that moves.
+/// For a list whose rows fold parts away by the room they have: the room is
+/// the list's box, which doesn't depend on what the rows show, so the fold
+/// can't flicker between two levels (unlike a row measured against its own
+/// width, see [`Fit`]). The parent must be `relative()`.
+pub fn width_probe(seen: Rc<std::cell::Cell<f32>>, view: EntityId) -> impl IntoElement {
+    canvas(
+        move |bounds, _, cx| {
+            let w = f32::from(bounds.size.width);
+            if (seen.get() - w).abs() > 0.5 {
+                seen.set(w);
+                notify_after_frame(view, cx);
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// A notify from inside a frame (prepaint) marks the view dirty but not the
 /// cached parts it draws through, and the dirty marks are cleared when the
 /// frame ends, so the next frame can reuse a part still showing the old

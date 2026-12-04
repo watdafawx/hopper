@@ -11,6 +11,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
@@ -98,8 +99,108 @@ struct Item {
     size: u64,
 }
 
+/// What a backup row folds away as its list gets narrower (beside the
+/// "Inside the backup" panel, at a big zoom), in this order. Every level
+/// keeps the row two lines high, so a long list's rows stay one height.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct RowFit {
+    /// "Restore" has its word, else it's an icon.
+    restore_word: bool,
+    /// The size sits before the buttons, else it joins the second line.
+    size_beside: bool,
+    /// The off-site copies chip has its words, else it's an icon.
+    copies_words: bool,
+    /// "Everything" / "Worlds only" and the kind chips, else the icon in
+    /// front says which (tooltip) and the kind joins the second line.
+    chips: bool,
+    /// Download and Delete sit behind a ⋯ menu.
+    menu: bool,
+}
+
+const ROW_LEVELS: [RowFit; 5] = [
+    RowFit { restore_word: true, size_beside: true, copies_words: true, chips: true, menu: false },
+    RowFit { restore_word: false, size_beside: true, copies_words: true, chips: true, menu: false },
+    RowFit { restore_word: false, size_beside: false, copies_words: false, chips: true, menu: false },
+    RowFit { restore_word: false, size_beside: false, copies_words: false, chips: false, menu: false },
+    RowFit { restore_word: false, size_beside: false, copies_words: false, chips: false, menu: true },
+];
+
+/// The text of a backup row, as lengths, to work out how wide it needs to be.
+#[derive(Clone, Copy, Default, Debug)]
+struct RowParts {
+    /// Characters of the time ("31 min ago", "2026-11-12 14:30").
+    time: usize,
+    /// Characters of the kind chip ("scheduled"); 0 for none.
+    kind: usize,
+    zip: bool,
+    /// Characters of the copies chip; 0 for none.
+    copies: usize,
+    /// Characters of the size ("19 KB").
+    size: usize,
+}
+
+/// Whether a page `room` rem wide (None: not known yet) is too narrow for
+/// the open backup's contents beside the list: the side panel takes up to
+/// 380 px or half the page, and what is left must still hold the most
+/// folded row with a long date, with a margin for the page's padding.
+fn stacked_at(room: Option<f32>, rem: f32) -> bool {
+    let Some(room) = room else { return false };
+    let panel = 380. / rem;
+    let beside = room - panel.min(room * 0.5) - 1.5;
+    let narrowest = RowParts { time: 16, kind: 0, zip: false, copies: 0, size: 8 };
+    beside < row_need(ROW_LEVELS.len() - 1, &narrowest)
+}
+
+/// Room a row needs at `level` (rem), counted generously: a row that
+/// turns out narrower only has a little more room than it needs.
+fn row_need(level: usize, p: &RowParts) -> f32 {
+    let f = ROW_LEVELS[level.min(ROW_LEVELS.len() - 1)];
+    // Measured on screen (text_sm: 0.4 rem a character; an icon button 1.4
+    // rem; "Restore" with its icon 4.9), with a tenth to spare.
+    const GAP: f32 = 0.75;
+    const BUTTON: f32 = 2.0;
+    const RESTORE_WORD: f32 = 5.4;
+    const CH: f32 = 0.45;
+    let chip = |chars: usize| chars as f32 * 0.32 + 1.0;
+    let mut line = p.time as f32 * CH;
+    if f.chips {
+        line += 0.5 + chip(11);
+        if p.kind > 0 {
+            line += 0.5 + chip(p.kind);
+        }
+        if p.zip {
+            line += 0.5 + chip(3);
+        }
+    }
+    // Row padding, the icon in front, and at least a little of the second line.
+    let mut need = 1.5 + 1.0 + GAP + line.max(5.0);
+    if p.copies > 0 {
+        need += GAP + if f.copies_words { chip(p.copies) + 1.0 } else { 2.0 };
+    }
+    if f.size_beside {
+        need += GAP + p.size as f32 * CH;
+    }
+    // Download and Delete, or the one ⋯ that holds both; then Restore.
+    need += if f.menu { GAP + BUTTON } else { 2. * (GAP + BUTTON) };
+    need += GAP + if f.restore_word { RESTORE_WORD } else { BUTTON };
+    // The list's scrollbar and a margin.
+    need + 1.0
+}
+
+/// The first level whose row fits `room` rem (the last when none does);
+/// 0 when the room isn't known yet.
+fn row_level(room: f32, p: &RowParts) -> usize {
+    if room <= 0. {
+        return 0;
+    }
+    (0..ROW_LEVELS.len()).find(|&l| row_need(l, p) <= room).unwrap_or(ROW_LEVELS.len() - 1)
+}
+
 pub struct BackupsTab {
     store: Entity<Store>,
+    /// How wide the backups list is now (px), measured as it's drawn: the
+    /// rows fold by it.
+    list_w: std::rc::Rc<std::cell::Cell<f32>>,
     target: Option<Target>,
     data: Load<Data>,
     note: Entity<InputState>,
@@ -274,6 +375,7 @@ impl BackupsTab {
         let keep_inputs = ["12", "0", "0"].map(|ph| cx.new(|cx| InputState::new(window, cx).placeholder(ph)));
         Self {
             store,
+            list_w: Default::default(),
             target: None,
             data: Load::Waiting,
             note,
@@ -690,9 +792,9 @@ impl BackupsTab {
         });
     }
 
-    /// Where one backup's off-site copies stand, as a chip: none when it
-    /// isn't copied anywhere (or is an old zip, which isn't copied).
-    fn copies_chip(&self, b: &Backup, i: usize, cx: &App) -> Option<AnyElement> {
+    /// The icon, colour and words of a backup's copies chip; none when it
+    /// isn't copied anywhere (or is an old zip, which isn't).
+    fn copies_state(&self, b: &Backup, cx: &App) -> Option<(IconName, Hsla, String)> {
         let theme = cx.theme();
         let d = self.data.ready()?;
         let on: Vec<&Place> = d.places.iter().filter(|p| p.on && p.enabled).collect();
@@ -701,13 +803,21 @@ impl BackupsTab {
         }
         let done = on.iter().filter(|p| p.done.contains(&b.name)).count();
         let failing = on.iter().any(|p| !p.last_error.is_empty() && !p.done.contains(&b.name));
-        let (icon, color, text) = if done == on.len() {
+        Some(if done == on.len() {
             (IconName::Check, theme.success, if on.len() == 1 { "Copied".to_string() } else { format!("{} copies", on.len()) })
         } else if failing {
             (IconName::TriangleAlert, theme.danger, format!("{done} of {}", on.len()))
         } else {
             (IconName::RefreshCw, theme.warning, format!("{done} of {}", on.len()))
-        };
+        })
+    }
+
+    /// Where one backup's off-site copies stand, as a chip: none when it
+    /// isn't copied anywhere (or is an old zip, which isn't copied).
+    fn copies_chip(&self, b: &Backup, i: usize, words: bool, cx: &App) -> Option<AnyElement> {
+        let (icon, color, text) = self.copies_state(b, cx)?;
+        let d = self.data.ready()?;
+        let on: Vec<&Place> = d.places.iter().filter(|p| p.on && p.enabled).collect();
         let names = on
             .iter()
             .map(|p| {
@@ -729,7 +839,7 @@ impl BackupsTab {
                 .id(("copies", i))
                 .flex_none()
                 .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(names.clone()).build(w, cx))
-                .child(widgets::chip(color).child(h_flex().gap_1().items_center().child(Icon::new(icon).xsmall()).child(text)))
+                .child(widgets::chip(color).child(h_flex().gap_1().items_center().child(Icon::new(icon).xsmall()).when(words, |r| r.child(text))))
                 .into_any_element(),
         )
     }
@@ -893,6 +1003,20 @@ impl BackupsTab {
             .into_any_element()
     }
 
+    /// What of row `b` the list's width lets it show (see [`RowFit`]).
+    fn row_fit(&self, b: &Backup, cx: &App) -> RowFit {
+        let rem: f32 = cx.theme().font_size.into();
+        let copies = self.copies_state(b, cx).map_or(0, |(_, _, t)| t.chars().count());
+        let parts = RowParts {
+            time: when(b.at).chars().count(),
+            kind: if !b.kind.is_empty() && b.kind != "manual" { b.kind.chars().count() } else { 0 },
+            zip: b.zip,
+            copies,
+            size: bytes(b.size).chars().count(),
+        };
+        ROW_LEVELS[row_level(self.list_w.get() / rem, &parts)]
+    }
+
     /// One backup of the list (row `i`), read from the loaded data.
     fn backup_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
@@ -903,7 +1027,22 @@ impl BackupsTab {
         // Several picked show as picked; else the one open does.
         let sel = if many { self.sel.contains(&b.name) } else { open.as_deref() == Some(b.name.as_str()) };
         let (b1, b2, b3, b4) = (b.clone(), b.clone(), b.clone(), b.clone());
-        let copies = self.copies_chip(b, i, cx);
+        let fit = self.row_fit(b, cx);
+        let copies = self.copies_chip(b, i, fit.copies_words, cx);
+        let mode = if b.full { "Everything" } else { "Worlds only" };
+        let kind = (!b.kind.is_empty() && b.kind != "manual").then(|| b.kind.clone());
+        let size = bytes(b.size);
+        // The second line: the note (or file name); with no room for the
+        // chips or the size beside the buttons, they join it here.
+        let mut second = Vec::new();
+        if !fit.chips {
+            second.extend(kind.clone());
+        }
+        if !fit.size_beside {
+            second.push(size.clone());
+        }
+        second.push(if b.note.is_empty() { b.name.clone() } else { b.note.clone() });
+        let (v1, v2) = (cx.entity(), cx.entity());
         let row = h_flex()
             .id(("backup", i))
             .gap_3()
@@ -922,23 +1061,36 @@ impl BackupsTab {
                 }
             }))
             .child(
-                Icon::new(if b.full { IconName::Database } else { IconName::Archive })
-                    .text_color(theme.muted_foreground),
+                div()
+                    .id(("mode", i))
+                    .flex_none()
+                    // Without its chip the icon says which it is.
+                    .when(!fit.chips, |d| {
+                        d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(mode).build(w, cx))
+                    })
+                    .child(
+                        Icon::new(if b.full { IconName::Database } else { IconName::Archive }).text_color(theme.muted_foreground),
+                    ),
             )
             .child(
+                // The words take what the buttons leave; nothing in here can
+                // spill over them (a part that doesn't fit is cut, not drawn
+                // on top).
                 v_flex()
                     .flex_1()
                     .min_w_0()
+                    .overflow_hidden()
                     .child(
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(div().text_sm().child(when(b.at)))
-                            .child(widgets::chip(theme.muted_foreground).child(if b.full { "Everything" } else { "Worlds only" }))
-                            .when(!b.kind.is_empty() && b.kind != "manual", |r| {
-                                r.child(widgets::chip(theme.muted_foreground).child(b.kind.clone()))
+                            .child(div().flex_none().text_sm().whitespace_nowrap().child(when(b.at)))
+                            .when(fit.chips, |r| {
+                                r.child(widgets::chip(theme.muted_foreground).child(mode)).children(
+                                    kind.clone().map(|k| widgets::chip(theme.muted_foreground).child(k)),
+                                )
                             })
-                            .when(b.zip, |r| {
+                            .when(fit.chips && b.zip, |r| {
                                 r.child(
                                     div()
                                         .id(("zip", i))
@@ -950,41 +1102,64 @@ impl BackupsTab {
                                 )
                             }),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .truncate()
-                            .text_color(theme.muted_foreground)
-                            .child(if b.note.is_empty() { b.name.clone() } else { b.note.clone() }),
-                    ),
+                    .child(div().text_xs().truncate().text_color(theme.muted_foreground).child(second.join(" · "))),
             )
             .children(copies)
-            .child(div().text_sm().text_color(theme.muted_foreground).child(bytes(b.size)))
-            .child(
-                Button::new(("download", i))
-                    .ghost()
-                    .small()
-                    .icon(IconName::Download)
-                    .tooltip("Download as a zip")
-                    .on_click(cx.listener(move |t, _, w, cx| t.download(b4.clone(), w, cx))),
-            )
+            .when(fit.size_beside, |r| r.child(div().flex_none().text_sm().whitespace_nowrap().text_color(theme.muted_foreground).child(size)))
+            .when(!fit.menu, |r| {
+                r.child(
+                    Button::new(("download", i))
+                        .ghost()
+                        .small()
+                        .icon(IconName::Download)
+                        .tooltip("Download as a zip")
+                        .on_click(cx.listener(move |t, _, w, cx| t.download(b4.clone(), w, cx))),
+                )
+            })
             .child(
                 Button::new(("restore-all", i))
                     .outline()
                     .small()
                     .icon(IconName::RotateCcw)
-                    .label("Restore")
+                    .when(fit.restore_word, |b| b.label("Restore"))
+                    .when(!fit.restore_word, |b| b.tooltip("Restore"))
                     .disabled(busy)
                     .on_click(cx.listener(move |t, _, w, cx| t.ask_restore(b2.clone(), vec![], w, cx))),
             )
-            .child(
-                Button::new(("delete", i))
-                    .ghost()
-                    .small()
-                    .icon(IconName::Trash)
-                    .tooltip("Delete")
-                    .on_click(cx.listener(move |t, _, w, cx| t.ask_delete(b3.clone(), w, cx))),
-            );
+            .map(|r| {
+                if fit.menu {
+                    // Download and Delete, folded into one button.
+                    let (bm1, bm2) = (b.clone(), b.clone());
+                    r.child(
+                        Button::new(("more", i))
+                            .ghost()
+                            .small()
+                            .icon(IconName::Ellipsis)
+                            .tooltip("More")
+                            .dropdown_menu(move |menu, _, _| {
+                                let (v1, v2) = (v1.clone(), v2.clone());
+                                let (bm1, bm2) = (bm1.clone(), bm2.clone());
+                                menu.item(PopupMenuItem::new("Download as a zip").icon(IconName::Download).on_click(move |_, w, cx| {
+                                    let b = bm1.clone();
+                                    v1.update(cx, |t, cx| t.download(b, w, cx))
+                                }))
+                                .item(PopupMenuItem::new("Delete").icon(IconName::Trash).on_click(move |_, w, cx| {
+                                    let b = bm2.clone();
+                                    v2.update(cx, |t, cx| t.ask_delete(b, w, cx))
+                                }))
+                            }),
+                    )
+                } else {
+                    r.child(
+                        Button::new(("delete", i))
+                            .ghost()
+                            .small()
+                            .icon(IconName::Trash)
+                            .tooltip("Delete")
+                            .on_click(cx.listener(move |t, _, w, cx| t.ask_delete(b3.clone(), w, cx))),
+                    )
+                }
+            });
         if sel { widgets::row_selected(row, cx).into_any_element() } else { widgets::row_hover(row, cx).into_any_element() }
     }
 
@@ -1076,6 +1251,7 @@ impl BackupsTab {
                 cx.notify();
             }))
             .child(v_flex().id("backup-list").size_full().overflow_y_scrollbar().child(self.backup_rows(cx)))
+            .child(widgets::width_probe(self.list_w.clone(), cx.entity_id()))
             .children(bar)
             .into_any_element()
     }
@@ -1115,6 +1291,9 @@ impl BackupsTab {
             .child(div().flex_1().min_w_0().truncate().text_sm().child(it.path.clone()))
             .child(
                 div()
+                    // The count and size stay on one line (the name gives way, not this).
+                    .flex_none()
+                    .whitespace_nowrap()
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(format!("{} · {}", if it.files == 1 { "1 file".into() } else { format!("{} files", it.files) }, bytes(it.size))),
@@ -1134,7 +1313,15 @@ impl BackupsTab {
         .into_any_element()
     }
 
-    fn entries(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Whether the open backup's contents go under the list instead of
+    /// beside it: the list beside them would be too narrow for even its
+    /// most folded row (a date, Restore, ⋯), which would cut the date off.
+    fn stacked(&self, cx: &App) -> bool {
+        let rem: f32 = cx.theme().font_size.into();
+        stacked_at(widgets::page_room_px().map(|px| px / rem), rem)
+    }
+
+    fn entries(&mut self, stacked: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let b = self.open.clone()?;
         let theme = cx.theme().clone();
         let busy = self.busy.is_some();
@@ -1175,12 +1362,17 @@ impl BackupsTab {
         let since = self.since_view(&b.name, cx);
         Some(
             v_flex()
-                .w(px(380.))
-                .h_full()
+                .map(|d| {
+                    if stacked {
+                        // Under the list, which then has the whole width.
+                        d.w_full().h(relative(0.45)).pt_2().border_t_1()
+                    } else {
+                        // Never more than half the page: the list beside it folds its rows to what is left.
+                        d.w(px(380.)).max_w(relative(0.5)).h_full().pl_3().border_l_1()
+                    }
+                })
                 .flex_none()
                 .gap_2()
-                .pl_3()
-                .border_l_1()
                 .border_color(theme.border)
                 .child(
                     h_flex()
@@ -1318,13 +1510,20 @@ impl Render for BackupsTab {
         let header = self.header(cx);
         let rules = self.rules(cx);
         let list = self.list(window, cx);
-        let entries = self.entries(cx);
-        v_flex()
-            .size_full()
-            .gap_3()
-            .child(header)
-            .children(rules)
-            .child(h_flex().flex_1().min_h_0().items_start().child(div().flex_1().min_w_0().h_full().child(list)).children(entries))
+        let stacked = self.open.is_some() && self.stacked(cx);
+        let entries = self.entries(stacked, cx);
+        let body = if stacked {
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .gap_2()
+                .child(div().flex_1().min_h_0().min_w_0().w_full().child(list))
+                .children(entries)
+                .into_any_element()
+        } else {
+            h_flex().flex_1().min_h_0().items_start().child(div().flex_1().min_w_0().h_full().child(list)).children(entries).into_any_element()
+        };
+        v_flex().size_full().gap_3().child(header).children(rules).child(body)
     }
 }
 
@@ -1337,4 +1536,90 @@ fn since_row(mark: &str, color: Hsla, path: &str, what: &str, mono: &SharedStrin
         .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).child(path.to_string()))
         .child(div().flex_none().text_color(muted).child(what.to_string()))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ROW_LEVELS, RowParts, row_level, row_need, stacked_at};
+
+    fn worst() -> RowParts {
+        RowParts { time: 16, kind: 9, zip: true, copies: 8, size: 9 }
+    }
+
+    #[test]
+    fn a_wide_row_shows_everything() {
+        assert_eq!(row_level(200., &worst()), 0);
+        assert_eq!(row_level(200., &RowParts { time: 10, size: 5, ..Default::default() }), 0);
+    }
+
+    #[test]
+    fn an_unknown_width_shows_everything() {
+        assert_eq!(row_level(0., &worst()), 0);
+    }
+
+    #[test]
+    fn each_level_needs_less_than_the_one_before() {
+        for p in [worst(), RowParts { time: 10, size: 5, ..Default::default() }] {
+            let needs: Vec<f32> = (0..ROW_LEVELS.len()).map(|l| row_need(l, &p)).collect();
+            assert!(needs.windows(2).all(|w| w[1] < w[0] || (w[0] - w[1]).abs() < 0.01), "{needs:?}");
+        }
+    }
+
+    #[test]
+    fn a_narrower_row_folds_one_part_at_a_time() {
+        let p = worst();
+        let mut last = 0;
+        let mut w = 120.;
+        while w > 0.5 {
+            let l = row_level(w, &p);
+            // Never more than the next level, and never back up as it narrows.
+            assert!(l >= last && l <= last + 1, "{w}: {l} after {last}");
+            last = l;
+            w -= 0.25;
+        }
+        assert_eq!(last, ROW_LEVELS.len() - 1);
+    }
+
+    #[test]
+    fn the_fit_found_really_fits_unless_nothing_does() {
+        let p = worst();
+        for w in [20., 28., 34., 40., 60.] {
+            let l = row_level(w, &p);
+            assert!(row_need(l, &p) <= w || l == ROW_LEVELS.len() - 1, "{w} -> {l}");
+        }
+    }
+
+    #[test]
+    fn the_last_level_keeps_everything_reachable() {
+        let f = ROW_LEVELS[ROW_LEVELS.len() - 1];
+        // Download and Delete moved into the menu, not dropped.
+        assert!(f.menu && !f.restore_word && !f.chips);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_wide_page_keeps_the_contents_beside_the_list() {
+        // 960 px window at 100 % zoom: the detail pane is about 49 rem.
+        assert!(!stacked_at(Some(49.), 14.));
+        assert!(!stacked_at(None, 14.));
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_narrow_page_puts_the_contents_under_the_list() {
+        // The same window at 150 % zoom: about 32 rem of 21 px.
+        assert!(stacked_at(Some(32.), 21.));
+        assert!(stacked_at(Some(24.), 14.));
+    }
+
+    #[::core::prelude::v1::test]
+    fn beside_the_list_has_room_for_the_most_folded_row() {
+        let narrowest = RowParts { time: 16, kind: 0, zip: false, copies: 0, size: 8 };
+        for rem in [14., 21., 28.] {
+            for room in (20..80).map(|r| r as f32) {
+                if !stacked_at(Some(room), rem) {
+                    let beside = room - (380. / rem).min(room * 0.5) - 1.5;
+                    assert!(beside >= row_need(ROW_LEVELS.len() - 1, &narrowest), "room {room} rem {rem}");
+                }
+            }
+        }
+    }
 }
