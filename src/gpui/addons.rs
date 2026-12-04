@@ -5003,9 +5003,9 @@ It stays disabled after updating: turn it on in the On column.")
                               // Where Update can be kept off friends: the way
                               // there, as in the browser's Install.
                               if for_me_btn.is_some() {
-                                  format!("{base}\nShift-click or right-click for more")
+                                  widgets::for_me_tip(Some(&base), "Update")
                               } else {
-                                  base
+                                  base.into()
                               }
                             })
                             .disabled(!can_run && fetch.is_none() && web_url.is_none())
