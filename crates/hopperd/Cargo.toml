@@ -1,6 +1,6 @@
 [package]
 name = "hopperd"
-version = "0.84.22"
+version = "0.84.23"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
