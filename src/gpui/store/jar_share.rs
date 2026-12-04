@@ -12,12 +12,13 @@
 use super::{Msg, Store, StoreEvent};
 use gpui_kit::*;
 use hopper::instances::Addon;
-use hopper::jarshare::host::{BlobHost, Done, HostError, PutReq};
+use hopper::jarshare::host::{BlobHost, Done, HostError, MemberAnswer, PutReq};
 use hopper::jarshare::inbox::{Consent, Inbox, Received};
 use hopper::jarshare::announce;
 use hopper::jarshare::install::{self, Got};
 use hopper::jarshare::offer::{self, Offer, Outbox, Sender, ShareError, SiteLookup};
 use hopper::jarshare::shape::LicenseKind;
+use hopper::jarshare::status::{self, Row};
 use hopper::jarshare::Caps;
 use hopper::mailbox::Event;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -34,6 +35,16 @@ pub mod real;
 const POLL_EVERY: Duration = Duration::from_secs(3);
 /// How long a finished card ("Ancient Rings is in your mods") stays up.
 const DONE_SHOWN_SECS: u64 = 24 * 3600;
+/// How soon a jar just sent, or one whose answers just changed, is looked at
+/// again. Each look that finds nothing new doubles the wait, up to
+/// [`STATUS_MAX_WAIT`]: a jar nobody has answered costs a dozen small reads
+/// an hour, not one every few seconds.
+const STATUS_FIRST_WAIT: u64 = 15;
+const STATUS_MAX_WAIT: u64 = 300;
+/// The most jars looked at in one round (the service allows 600 reads an hour).
+const STATUS_PER_ROUND: usize = 8;
+/// An opened dialog looks again if the last look is older than this.
+const STATUS_NUDGE_AFTER: u64 = 10;
 
 /// What the sync service must do for shared jars, beyond the blob routes
 /// of [`BlobHost`]: carry the offer to the group, and bring theirs back.
@@ -201,6 +212,53 @@ pub struct JarShare {
     /// The newest event number read per (group, sender), so an older list
     /// that comes late doesn't take a newer one back.
     list_seq: HashMap<(String, String), u64>,
+    /// The service tells a sender who answered (its health says so).
+    status_ok: bool,
+    /// What is known of the jars this PC sent, by (group, sha256). Not saved:
+    /// the service keeps the answers a day and they are read again at start.
+    watch: HashMap<(String, String), Watch>,
+    status_busy: bool,
+}
+
+/// What one jar this PC sent has heard back, and when to look again.
+#[derive(Clone, Debug)]
+struct Watch {
+    /// `None` until a look found them (or after the service stopped knowing).
+    rows: Option<Vec<MemberAnswer>>,
+    next_at: Instant,
+    checked_at: Option<Instant>,
+    wait: u64,
+    /// Everyone answered: no more looks.
+    all_in: bool,
+}
+
+impl Watch {
+    fn new() -> Watch {
+        Watch { rows: None, next_at: Instant::now(), checked_at: None, wait: STATUS_FIRST_WAIT, all_in: false }
+    }
+}
+
+/// How a look changes what is known of a jar and when the next one is.
+fn after_look(w: &mut Watch, got: Result<Vec<MemberAnswer>, HostError>, at: Instant) {
+    w.checked_at = Some(at);
+    match got {
+        Ok(rows) => {
+            let changed = w.rows.as_ref() != Some(&rows);
+            w.wait = if changed { STATUS_FIRST_WAIT } else { (w.wait * 2).min(STATUS_MAX_WAIT) };
+            w.all_in = !rows.is_empty() && rows.iter().all(|m| m.state != hopper::jarshare::host::Answer::Pending);
+            w.rows = Some(rows);
+        }
+        // The service doesn't know this jar (any more): the old words, and
+        // a slow second look in case it was a blip.
+        Err(HostError::NotFound | HostError::Gone) => {
+            w.rows = None;
+            w.wait = STATUS_MAX_WAIT;
+        }
+        // Couldn't ask (offline, too many reads): what was known stays, the
+        // wait grows.
+        Err(_) => w.wait = (w.wait * 2).min(STATUS_MAX_WAIT),
+    }
+    w.next_at = at + Duration::from_secs(w.wait);
 }
 
 /// What the share dialog shows about one jar.
@@ -250,6 +308,15 @@ pub struct JarDone {
     pub file: String,
 }
 
+/// A jar this PC sent, for the group chip: who answered how.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JarSent {
+    pub key: String,
+    pub title: String,
+    pub group: String,
+    pub rows: Vec<Row>,
+}
+
 /// A "Not now" that can still be taken back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JarNotNow {
@@ -266,7 +333,10 @@ pub enum JarMsg {
     Shared { slot: String, title: String, groups: Vec<String>, result: Result<(Vec<Offer>, Option<String>), ShareFail> },
     Stopped { title: String, sha: String, result: Result<(Vec<Offer>, Option<String>), String> },
     /// The service's answer about files (`generation` of the service asked).
-    Health { generation: u64, result: Result<bool, String> },
+    Health { generation: u64, result: Result<bool, String>, status: bool },
+    /// Who answered the jars this PC sent (`generation` of the service asked):
+    /// (group, sha256, what the service said).
+    Status { generation: u64, looks: Vec<(String, String, Result<Vec<MemberAnswer>, HostError>)> },
     /// Answers the service has now heard.
     Owed(Vec<(String, String)>),
     Announced { generation: u64, groups: Vec<String>, result: Result<(), String> },
@@ -329,6 +399,14 @@ impl BlobHost for Counting<'_> {
         self.inner.supports_jars()
     }
 
+    fn supports_status(&self) -> Result<bool, HostError> {
+        self.inner.supports_status()
+    }
+
+    fn status(&self, me: &str, group: &str, sha256: &str) -> Result<Vec<MemberAnswer>, HostError> {
+        self.inner.status(me, group, sha256)
+    }
+
     fn put(&self, me: &str, req: &PutReq, body: &mut dyn Read) -> Result<(), HostError> {
         self.inner.put(me, req, body)
     }
@@ -375,6 +453,9 @@ impl Store {
         self.jar.avail = Avail::Checking;
         self.jar.health_at = None;
         self.jar.health_busy = false;
+        self.jar.status_ok = false;
+        self.jar.status_busy = false;
+        self.jar.watch.clear();
         self.jar.owed_busy = false;
         self.jar.announce_busy = false;
         self.jar.service = self.jar_service_real();
@@ -418,6 +499,7 @@ impl Store {
         if let Some(svc) = fake::from_env(&self.instances_for_fake()) {
             self.jar.fake = true;
             self.jar.avail = if svc.host().supports_jars().unwrap_or(false) { Avail::Yes } else { Avail::NeedsUpdate };
+            self.jar.status_ok = svc.host().supports_status().unwrap_or(false);
             self.jar.service = Some(svc);
         }
         cx.spawn(async move |this, cx| {
@@ -477,6 +559,79 @@ impl Store {
             self.jar_pay_owed(&svc);
             self.jar_announce_again(&svc);
         }
+        self.jar_look_at_answers(&svc);
+        self.jar_reoffer(cx);
+    }
+
+    /// Asks the service who answered the jars this PC sent, for the ones that
+    /// are due: a new one at once, then a little later each time nothing new
+    /// was found (see [`after_look`]). Nothing runs without a live offer, on
+    /// a service that can't say, or while one round is still out.
+    fn jar_look_at_answers(&mut self, svc: &Arc<dyn JarService>) {
+        if self.jar.status_busy || !self.jar.status_ok || self.jar.avail != Avail::Yes {
+            return;
+        }
+        let now = now_secs();
+        let live: Vec<(String, String)> = self.jar.saved.outbox.live.iter().filter(|o| o.expires_at > now).map(|o| (o.group.clone(), o.sha256.clone())).collect();
+        self.jar.watch.retain(|k, _| live.contains(k));
+        for k in live {
+            self.jar.watch.entry(k).or_insert_with(Watch::new);
+        }
+        let at = Instant::now();
+        let mut due: Vec<(Instant, (String, String))> = self.jar.watch.iter().filter(|(_, w)| !w.all_in && w.next_at <= at).map(|(k, w)| (w.next_at, k.clone())).collect();
+        if due.is_empty() {
+            return;
+        }
+        due.sort();
+        due.truncate(STATUS_PER_ROUND);
+        let Some((me, _)) = svc.me() else { return };
+        self.jar.status_busy = true;
+        let (svc, generation) = (svc.clone(), self.jar.generation);
+        self.spawn(move || {
+            let mut looks = Vec::new();
+            for (_, (group, sha)) in due {
+                let got = svc.host().status(&me, &group, &sha);
+                // Offline or too many reads: the rest waits for the next round.
+                let stop = matches!(got, Err(HostError::Offline(_) | HostError::Rate));
+                looks.push((group, sha, got));
+                if stop {
+                    break;
+                }
+            }
+            Msg::Jar(Box::new(JarMsg::Status { generation, looks }))
+        });
+    }
+
+    /// Brings the card back for a jar the player took out of the mods folder
+    /// while the sender still offers it (`hopper::leftout::reoffer_taken_out`).
+    fn jar_reoffer(&mut self, cx: &mut Context<Self>) {
+        let now = now_secs();
+        let mut groups = BTreeSet::new();
+        let mut back = false;
+        for (key, _, group) in self.jar.saved.inbox.got_and_offered(now) {
+            if !groups.insert(group.clone()) {
+                continue;
+            }
+            let from = self.jar.saved.inbox.row(&key).map(|r| r.offer.from.clone()).unwrap_or_default();
+            let Some(dir) = self.jar_root_for(&group, &from).and_then(|r| self.instance(&r).map(|i| i.mods_dir())) else { continue };
+            back |= !hopper::leftout::reoffer_taken_out(&mut self.jar.saved.inbox, &dir, &group, now).is_empty();
+        }
+        if back {
+            self.jar_save();
+            cx.notify();
+        }
+    }
+
+    /// The share dialog was opened: look again soon, so what it shows is
+    /// fresh (never more than one look every few seconds per jar).
+    pub fn jar_status_nudge(&mut self) {
+        let at = Instant::now();
+        for w in self.jar.watch.values_mut() {
+            if !w.all_in && w.checked_at.is_none_or(|c| c.elapsed() >= Duration::from_secs(STATUS_NUDGE_AFTER)) {
+                w.next_at = at;
+                w.wait = STATUS_FIRST_WAIT;
+            }
+        }
     }
 
     /// Asks the service whether it takes files: often while it is unknown or
@@ -495,7 +650,9 @@ impl Store {
         let (svc, generation) = (svc.clone(), self.jar.generation);
         self.spawn(move || {
             let result = svc.host().supports_jars().map_err(|e| e.to_string());
-            Msg::Jar(Box::new(JarMsg::Health { generation, result }))
+            // The status route is asked about only where the files are.
+            let status = matches!(result, Ok(true)) && svc.host().supports_status().unwrap_or(false);
+            Msg::Jar(Box::new(JarMsg::Health { generation, result, status }))
         });
     }
 
@@ -587,6 +744,11 @@ impl Store {
         for sha in gone {
             changed |= self.jar.saved.inbox.withdrawn(group, &e.from, &sha);
         }
+        // What this sender still offers: a jar the player later takes out of
+        // the mods folder gets its card back while it is here.
+        let live_before = self.jar.saved.inbox.live.clone();
+        self.jar.saved.inbox.note_list(group, &e.from, offers.iter().map(|o| o.sha256.as_str()));
+        changed |= live_before != self.jar.saved.inbox.live;
         if changed {
             self.jar_save();
             cx.notify();
@@ -624,6 +786,38 @@ impl Store {
                 id: g.id.clone(),
                 name: g.name.clone(),
                 members: g.members.iter().filter(|m| m.joined && m.id != me).map(|m| (m.id.clone(), m.name.clone())).collect(),
+            })
+            .collect()
+    }
+
+    /// Who answered the jar this PC sent to `group`, with the names the
+    /// player knows. `None` when that isn't known: the service can't say (an
+    /// older one), or hasn't been asked yet, or doesn't have the jar any more.
+    pub fn jar_answers(&self, group: &str, sha: &str) -> Option<Vec<Row>> {
+        if !self.jar.status_ok {
+            return None;
+        }
+        let rows = self.jar.watch.get(&(group.to_string(), sha.to_string()))?.rows.as_ref()?;
+        let known = self.jar_groups().into_iter().find(|g| g.id == group).map(|g| g.members).unwrap_or_default();
+        Some(status::rows(rows, &known))
+    }
+
+    /// The jars this PC sent to the groups copied at `root`, with who
+    /// answered how, for the group chip. Only the ones the service has said
+    /// something about.
+    pub fn jar_sent(&self, root: &Path) -> Vec<JarSent> {
+        let now = now_secs();
+        let groups = self.jar_groups();
+        self.jar
+            .saved
+            .outbox
+            .live
+            .iter()
+            .filter(|o| o.expires_at > now && self.jar_offer_here(o, root))
+            .filter_map(|o| {
+                let rows = self.jar_answers(&o.group, &o.sha256).filter(|r| !r.is_empty())?;
+                let group = groups.iter().find(|g| g.id == o.group).map_or_else(String::new, |g| g.name.clone());
+                Some(JarSent { key: o.key(), title: o.title(), group, rows })
             })
             .collect()
     }
@@ -1024,8 +1218,12 @@ impl Store {
             JarMsg::Polled(items) => {
                 for i in items {
                     match i {
-                        Incoming::Offer(o) => self.jar_receive(o, cx),
+                        Incoming::Offer(o) => {
+                            self.jar.saved.inbox.live.insert(o.key(), o.from.clone());
+                            self.jar_receive(o, cx)
+                        }
                         Incoming::Withdrawn { group, from, sha256 } => {
+                            self.jar.saved.inbox.note_gone(&group, &from, &sha256);
                             if self.jar.saved.inbox.withdrawn(&group, &from, &sha256) {
                                 self.jar_save();
                                 cx.notify();
@@ -1102,11 +1300,15 @@ impl Store {
                 }
                 cx.notify();
             }
-            JarMsg::Health { generation, result } => {
+            JarMsg::Health { generation, result, status } => {
                 if generation != self.jar.generation {
                     return;
                 }
                 self.jar.health_busy = false;
+                // A blip keeps what was known; an answer settles it.
+                if result.is_ok() {
+                    self.jar.status_ok = status;
+                }
                 let before = self.jar.avail.clone();
                 self.jar.avail = match result {
                     Ok(true) => Avail::Yes,
@@ -1116,6 +1318,31 @@ impl Store {
                     Err(why) => Avail::Offline(why),
                 };
                 if before != self.jar.avail {
+                    cx.notify();
+                }
+            }
+            JarMsg::Status { generation, looks } => {
+                if generation != self.jar.generation {
+                    return;
+                }
+                self.jar.status_busy = false;
+                let at = Instant::now();
+                let mut changed = false;
+                for (group, sha, got) in looks {
+                    if matches!(got, Err(HostError::Unsupported)) {
+                        // The route went away (an older relay behind the same
+                        // address): the old words, and no more looks.
+                        self.jar.status_ok = false;
+                        changed = true;
+                        continue;
+                    }
+                    if let Some(w) = self.jar.watch.get_mut(&(group, sha)) {
+                        let before = w.rows.clone();
+                        after_look(w, got, at);
+                        changed |= before != w.rows;
+                    }
+                }
+                if changed {
                     cx.notify();
                 }
             }
@@ -1176,6 +1403,56 @@ mod tests {
 
     fn addon(file: &str) -> Addon {
         Addon { file_name: file.into(), enabled: true, ..Default::default() }
+    }
+
+    fn answer(id: &str, state: hopper::jarshare::host::Answer) -> MemberAnswer {
+        MemberAnswer { id: id.into(), name: id.into(), state }
+    }
+
+    #[core::prelude::v1::test]
+    fn looks_back_off_when_nothing_changes_and_reset_when_something_does() {
+        use hopper::jarshare::host::Answer::*;
+        let at = Instant::now();
+        let mut w = Watch::new();
+        after_look(&mut w, Ok(vec![answer("ava", Pending)]), at);
+        // The first look is news: the next one is soon.
+        assert_eq!(w.wait, STATUS_FIRST_WAIT);
+        after_look(&mut w, Ok(vec![answer("ava", Pending)]), at);
+        assert_eq!(w.wait, STATUS_FIRST_WAIT * 2);
+        for _ in 0..10 {
+            after_look(&mut w, Ok(vec![answer("ava", Pending)]), at);
+        }
+        // Never hot, never past the cap.
+        assert_eq!(w.wait, STATUS_MAX_WAIT);
+        // An answer is news again.
+        after_look(&mut w, Ok(vec![answer("ava", Got)]), at);
+        assert_eq!(w.wait, STATUS_FIRST_WAIT);
+        assert!(w.all_in);
+    }
+
+    #[core::prelude::v1::test]
+    fn a_service_that_forgot_the_jar_gives_back_the_old_words_and_looks_slowly() {
+        use hopper::jarshare::host::Answer::*;
+        let at = Instant::now();
+        let mut w = Watch::new();
+        after_look(&mut w, Ok(vec![answer("ava", Pending)]), at);
+        after_look(&mut w, Err(HostError::NotFound), at);
+        assert!(w.rows.is_none(), "no rows means the dialog says 'Sent to ...' as before");
+        assert_eq!(w.wait, STATUS_MAX_WAIT);
+        assert!(w.next_at >= at + Duration::from_secs(STATUS_MAX_WAIT));
+    }
+
+    #[core::prelude::v1::test]
+    fn a_failed_look_keeps_what_was_known_and_waits_longer() {
+        use hopper::jarshare::host::Answer::*;
+        let at = Instant::now();
+        let mut w = Watch::new();
+        after_look(&mut w, Ok(vec![answer("ava", Got), answer("kit", Pending)]), at);
+        let before = w.wait;
+        after_look(&mut w, Err(HostError::Offline("down".into())), at);
+        assert_eq!(w.rows.as_ref().map(|r| r.len()), Some(2));
+        assert_eq!(w.wait, before * 2);
+        assert!(!w.all_in);
     }
 
     #[core::prelude::v1::test]

@@ -25,6 +25,7 @@ pub mod inbox;
 pub mod install;
 pub mod offer;
 pub mod shape;
+pub mod status;
 
 /// The biggest jar that is shared (under Cloudflare's request limit).
 pub const MAX_JAR_BYTES: u64 = 25 * 1024 * 1024;

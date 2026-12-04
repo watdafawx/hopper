@@ -390,6 +390,23 @@ fn received_here(inst: &Instance, file: &str, size: u64) -> bool {
     [file.to_string(), format!("{file}.disabled")].iter().any(|n| std::fs::metadata(dir.join(n)).is_ok_and(|m| m.len() == size))
 }
 
+/// Puts the card back for every jar this PC got from `group` that the player
+/// has since taken out of `mods_dir` (the copy's mods folder), while the sender still offers
+/// it (their newest list has it and it hasn't run out). Without this the
+/// group row said "hasn't shared it yet" about a jar the sender still offers.
+/// A file that is there under any size (the player updated it) or switched
+/// off is not "taken out". Returns the keys of the cards that came back.
+pub fn reoffer_taken_out(inbox: &mut crate::jarshare::inbox::Inbox, mods_dir: &std::path::Path, group: &str, now: u64) -> Vec<String> {
+    let dir = mods_dir;
+    let gone: Vec<String> = inbox
+        .got_and_offered(now)
+        .into_iter()
+        .filter(|(key, file, g)| g == group && !key.is_empty() && [file.clone(), format!("{file}.disabled")].iter().all(|n| !dir.join(n).exists()))
+        .map(|(key, _, _)| key)
+        .collect();
+    gone.into_iter().filter(|k| inbox.reoffer(k, now)).collect()
+}
+
 /// Takes off every jar the followed sharer sent through jar sharing and that
 /// is in `inst` now. [`drop_here`] only knows what the folder scan found by
 /// name; right after "Get it" the scan may not have caught up, and a jar
@@ -657,6 +674,60 @@ mod tests {
         assert_eq!(lines_with_jars(&jar_follow(), Some(&gone), &i, 105, true, "Mia").len(), 1);
         let other = copy_with("other", &[("ancient-rings.jar", 5)]);
         assert_eq!(lines_with_jars(&jar_follow(), Some(&other), &i, 105, true, "Mia").len(), 1);
+    }
+
+    /// A player who deleted a jar they got saw "Mia hasn't shared it yet",
+    /// though Mia still offers it: the card comes back instead.
+    #[test]
+    fn a_jar_taken_out_while_the_sender_still_offers_it_gets_its_card_back() {
+        let (mut i, key) = got_inbox();
+        let gone = copy_with("reoffer-gone", &[]);
+        // Before this PC has read the sender's list nothing is known to be
+        // offered, so nothing comes back.
+        assert!(reoffer_taken_out(&mut i, &gone.mods_dir(), "crew", 105).is_empty());
+        i.note_list("crew", "mia", [sha(1).as_str()]);
+        // Still in the folder, switched off, or updated to another size: not taken out.
+        for (tag, files) in [("here", vec![("ancient-rings.jar", 1200)]), ("off", vec![("ancient-rings.jar.disabled", 1200)]), ("updated", vec![("ancient-rings.jar", 5)])] {
+            let inst = copy_with(&format!("reoffer-{tag}"), &files);
+            assert!(reoffer_taken_out(&mut i, &inst.mods_dir(), "crew", 105).is_empty(), "{tag}");
+        }
+        // Another group's copy isn't this one's.
+        assert!(reoffer_taken_out(&mut i, &gone.mods_dir(), "pals", 105).is_empty());
+        assert_eq!(i.cards(106).len(), 0);
+        // Taken out: the consent card is back, and the row says Get it, not "hasn't shared it yet".
+        assert_eq!(reoffer_taken_out(&mut i, &gone.mods_dir(), "crew", 105), vec![key.clone()]);
+        assert_eq!(jar_rows(&jar_follow(), &i, 106, true)[0].state, JarState::CanGet { key: key.clone(), size: 1200 });
+        assert_eq!(i.cards(106).len(), 1);
+        // The player still has to say yes: it is an ordinary asking card.
+        assert!(i.begin_get(&key, 107).is_ok());
+        // Done once: a second pass finds nothing more to do.
+        assert!(reoffer_taken_out(&mut i, &gone.mods_dir(), "crew", 108).is_empty());
+    }
+
+    #[test]
+    fn a_jar_the_sender_took_back_or_that_ran_out_is_not_offered_again() {
+        let gone = copy_with("reoffer-back", &[]);
+        // The sender's newest list no longer carries it.
+        let (mut i, _) = got_inbox();
+        i.note_list("crew", "mia", [sha(1).as_str()]);
+        i.note_list("crew", "mia", std::iter::empty());
+        assert!(reoffer_taken_out(&mut i, &gone.mods_dir(), "crew", 105).is_empty());
+        // One jar taken back by name.
+        let (mut i, _) = got_inbox();
+        i.note_list("crew", "mia", [sha(1).as_str()]);
+        i.note_gone("crew", "kit", &sha(1));
+        assert_eq!(reoffer_taken_out(&mut i.clone(), &gone.mods_dir(), "crew", 105).len(), 1, "someone else's word doesn't count");
+        i.note_gone("crew", "mia", &sha(1));
+        assert!(reoffer_taken_out(&mut i, &gone.mods_dir(), "crew", 105).is_empty());
+        // The offer ran out.
+        let (mut i, key) = got_inbox();
+        i.note_list("crew", "mia", [sha(1).as_str()]);
+        let late = i.row(&key).unwrap().offer.expires_at + 1;
+        assert!(reoffer_taken_out(&mut i, &gone.mods_dir(), "crew", late).is_empty());
+        // A list from someone else about the same jar doesn't keep Mia's offer alive.
+        let (mut i, _) = got_inbox();
+        i.note_list("crew", "kit", [sha(1).as_str()]);
+        assert!(reoffer_taken_out(&mut i, &gone.mods_dir(), "crew", 105).is_empty());
     }
 
     #[test]

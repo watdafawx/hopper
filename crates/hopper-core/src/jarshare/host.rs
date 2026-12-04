@@ -5,7 +5,8 @@
 //! Nothing here talks to it. The wire sketch the trait follows:
 //!
 //! ```text
-//! GET  /v1/health                    { jars: true } on a relay that has this
+//! GET  /v1/health                    { jars: true, jar_status: true } on a relay that has these
+//! GET  /v1/jars/<sha256>/status?group=<g>   the sender only: who answered how
 //! POST /v1/jars                      body = the bytes; id = sha256; groups[]
 //! GET  /v1/jars/<sha256>?group=<g>   a joined member of <g>, streamed
 //! POST /v1/jars/<sha256>/done        { group, state: got | declined }
@@ -92,10 +93,40 @@ pub enum Done {
     Declined,
 }
 
+/// How one member answered a jar the asker sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Got,
+    Declined,
+    /// Hasn't said yet.
+    Pending,
+}
+
+/// One member's line in the sender's status.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberAnswer {
+    pub id: String,
+    /// The name the service has for them (the app prefers the group's own).
+    pub name: String,
+    pub state: Answer,
+}
+
 /// The service's side of a shared jar. `me` is the signed-in member's id.
 pub trait BlobHost {
     /// Whether this relay has the jar routes (`/v1/health` `jars: true`).
     fn supports_jars(&self) -> Result<bool, HostError>;
+    /// Whether this relay tells a sender who answered (`/v1/health`
+    /// `jar_status: true`). A relay without it still shares jars.
+    fn supports_status(&self) -> Result<bool, HostError> {
+        Ok(false)
+    }
+    /// Who answered the jar `me` sent to `group`. Only the sender gets an
+    /// answer; anyone else, a wrong group or a wrong hash is `NotFound`, the
+    /// same as for a jar that isn't there. The service keeps the answers a
+    /// day after the jar is gone.
+    fn status(&self, _me: &str, _group: &str, _sha256: &str) -> Result<Vec<MemberAnswer>, HostError> {
+        Err(HostError::Unsupported)
+    }
     /// Uploads the bytes. The host checks the size and the sha256 itself.
     fn put(&self, me: &str, req: &PutReq, body: &mut dyn Read) -> Result<(), HostError>;
     /// Streams the bytes to `out`; returns how many. Only a joined member of
@@ -122,6 +153,18 @@ struct Blob {
     holds: BTreeMap<String, Hold>,
 }
 
+/// What the sender can read back about one jar sent to one group.
+struct Note {
+    /// Who was asked, in the order they were.
+    asked: Vec<String>,
+    answers: BTreeMap<String, Answer>,
+    /// When everyone had answered (0 while someone hasn't).
+    done_at: u64,
+}
+
+/// How long the answers outlive the jar.
+const NOTE_KEEP_SECS: u64 = 24 * 3600;
+
 #[derive(Default)]
 struct State {
     now: u64,
@@ -129,6 +172,9 @@ struct State {
     blobs: BTreeMap<String, Blob>,
     uploads: Vec<(String, u64)>,
     blocked: BTreeSet<String>,
+    /// (sender, group, sha256) -> the answers so far.
+    notes: BTreeMap<(String, String, String), Note>,
+    names: BTreeMap<String, String>,
 }
 
 /// The service, in memory. Same rules as the design's guards: group-only,
@@ -139,17 +185,30 @@ pub struct MemoryHost {
     caps: Caps,
     service_cap: u64,
     jars: bool,
+    status: bool,
 }
 
 impl MemoryHost {
     pub fn new(caps: Caps) -> MemoryHost {
-        MemoryHost { st: RefCell::new(State::default()), caps, service_cap: 2 * 1024 * 1024 * 1024, jars: true }
+        MemoryHost { st: RefCell::new(State::default()), caps, service_cap: 2 * 1024 * 1024 * 1024, jars: true, status: true }
     }
 
     /// A host that doesn't have the jar routes yet.
     pub fn old_relay(mut self) -> MemoryHost {
         self.jars = false;
         self
+    }
+
+    /// A host with the jar routes but not the status one (the relay of
+    /// 0.98.0 to 0.98.4).
+    pub fn without_status(mut self) -> MemoryHost {
+        self.status = false;
+        self
+    }
+
+    /// The name the service shows for a member.
+    pub fn name(&self, member: &str, name: &str) {
+        self.st.borrow_mut().names.insert(member.into(), name.into());
     }
 
     pub fn with_service_cap(mut self, bytes: u64) -> MemoryHost {
@@ -176,6 +235,8 @@ impl MemoryHost {
         if let Some(m) = st.members.get_mut(group) {
             m.remove(member);
         }
+        // What they sent to the group is taken back, notes and all.
+        st.notes.retain(|(o, g, _), _| !(o == member && g == group));
         for b in st.blobs.values_mut() {
             if let Some(h) = b.holds.get_mut(group) {
                 if h.owner == member {
@@ -219,10 +280,33 @@ fn sweep(st: &mut State) {
     let now = st.now;
     st.blobs.retain(|_, b| b.expires > now);
     st.uploads.retain(|(_, at)| at + 3600 > now);
+    // A note whose hold is gone unanswered (taken back, expired, the sender
+    // left) goes with it; an answered one stays a day.
+    let blobs = &st.blobs;
+    st.notes.retain(|(owner, group, sha), n| {
+        if n.done_at > 0 {
+            n.done_at + NOTE_KEEP_SECS > now
+        } else {
+            blobs.get(sha).and_then(|b| b.holds.get(group)).is_some_and(|h| &h.owner == owner)
+        }
+    });
 }
 
-/// Drops jars no group holds any more, and answered ones.
+/// Drops jars no group holds any more, and answered ones. A hold nobody is
+/// waiting on any more starts the clock on its note first.
 fn prune(st: &mut State) {
+    let now = st.now;
+    for (sha, b) in &st.blobs {
+        for (group, h) in &b.holds {
+            if h.pending.is_empty() {
+                if let Some(n) = st.notes.get_mut(&(h.owner.clone(), group.clone(), sha.clone())) {
+                    if n.done_at == 0 {
+                        n.done_at = now.max(1);
+                    }
+                }
+            }
+        }
+    }
     st.blobs.retain(|_, b| !b.holds.is_empty() && b.holds.values().any(|h| !h.pending.is_empty()));
 }
 
@@ -283,8 +367,13 @@ impl BlobHost for MemoryHost {
         // Content-addressed: the same jar to two groups is one copy.
         let blob = st.blobs.entry(req.sha256.clone()).or_insert_with(|| Blob { bytes, expires, holds: BTreeMap::new() });
         blob.expires = expires;
+        for (g, pending) in &recipients {
+            blob.holds.insert(g.clone(), Hold { owner: me.to_string(), pending: pending.clone() });
+        }
+        // A send starts the note again (a re-send asks everyone again).
         for (g, pending) in recipients {
-            blob.holds.insert(g, Hold { owner: me.to_string(), pending });
+            let note = Note { asked: pending.into_iter().collect(), answers: BTreeMap::new(), done_at: 0 };
+            st.notes.insert((me.to_string(), g, req.sha256.clone()), note);
         }
         Ok(())
     }
@@ -306,11 +395,20 @@ impl BlobHost for MemoryHost {
         Ok(b.bytes.len() as u64)
     }
 
-    fn done(&self, me: &str, group: &str, sha256: &str, _state: Done) -> Result<(), HostError> {
+    fn done(&self, me: &str, group: &str, sha256: &str, state: Done) -> Result<(), HostError> {
         let mut st = self.st.borrow_mut();
         sweep(&mut st);
         if !st.members.get(group).is_some_and(|m| m.contains(me)) {
             return Err(HostError::NotFound);
+        }
+        let owner = st.blobs.get(sha256).and_then(|b| b.holds.get(group)).map(|h| h.owner.clone());
+        if let Some(owner) = owner {
+            // The last word counts, but only from someone who was asked.
+            if let Some(n) = st.notes.get_mut(&(owner, group.to_string(), sha256.to_string())) {
+                if n.asked.iter().any(|a| a == me) {
+                    n.answers.insert(me.to_string(), if state == Done::Got { Answer::Got } else { Answer::Declined });
+                }
+            }
         }
         if let Some(h) = st.blobs.get_mut(sha256).and_then(|b| b.holds.get_mut(group)) {
             h.pending.remove(me);
@@ -328,8 +426,44 @@ impl BlobHost for MemoryHost {
         if b.holds.len() == before {
             return Err(HostError::NotFound);
         }
+        st.notes.retain(|(o, _, s), _| !(o == me && s == sha256));
         prune(&mut st);
         Ok(())
+    }
+
+    fn supports_status(&self) -> Result<bool, HostError> {
+        Ok(self.jars && self.status)
+    }
+
+    fn status(&self, me: &str, group: &str, sha256: &str) -> Result<Vec<MemberAnswer>, HostError> {
+        if !self.jars || !self.status {
+            return Err(HostError::Unsupported);
+        }
+        let mut st = self.st.borrow_mut();
+        sweep(&mut st);
+        // Not in the group, not the sender, or no such jar: one answer.
+        let joined = st.members.get(group);
+        if !joined.is_some_and(|m| m.contains(me)) {
+            return Err(HostError::NotFound);
+        }
+        let own = st.notes.get(&(me.to_string(), group.to_string(), sha256.to_string()));
+        // Test switch: reading any sender's note of the group (the check
+        // that only the sender reads, off).
+        let found = if super::weakened("status_sender") { own.or_else(|| st.notes.iter().find(|((_, g, s), _)| g == group && s == sha256).map(|(_, n)| n)) } else { own };
+        let Some(n) = found else {
+            return Err(HostError::NotFound);
+        };
+        Ok(n
+            .asked
+            .iter()
+            // Someone who left isn't asked any more.
+            .filter(|m| m.as_str() != me && joined.is_some_and(|j| j.contains(*m)))
+            .map(|m| MemberAnswer {
+                id: m.clone(),
+                name: st.names.get(m).cloned().unwrap_or_else(|| m.clone()),
+                state: n.answers.get(m).copied().unwrap_or(Answer::Pending),
+            })
+            .collect())
     }
 }
 
@@ -539,5 +673,93 @@ mod tests {
         assert_eq!(h.supports_jars(), Ok(false));
         let b = vec![1u8; 10];
         assert_eq!(h.put("mia", &req(&b, &["crew"]), &mut &b[..]), Err(HostError::Unsupported));
+    }
+
+    fn state_of(h: &MemoryHost, me: &str, g: &str, b: &[u8]) -> Result<Vec<(String, Answer)>, HostError> {
+        h.status(me, g, &sha(b)).map(|v| v.into_iter().map(|m| (m.id, m.state)).collect())
+    }
+
+    #[test]
+    fn the_sender_reads_who_answered_how() {
+        let h = host();
+        h.name("noah", "Noah");
+        let b = vec![20u8; 100];
+        h.put("mia", &req(&b, &["crew"]), &mut &b[..]).unwrap();
+        // Nobody has said anything yet; names come from the service.
+        let first = h.status("mia", "crew", &sha(&b)).unwrap();
+        assert_eq!(first.iter().map(|m| (m.id.as_str(), m.state)).collect::<Vec<_>>(), [("kit", Answer::Pending), ("noah", Answer::Pending)]);
+        assert_eq!(first[1].name, "Noah");
+        h.done("noah", "crew", &sha(&b), Done::Got).unwrap();
+        assert_eq!(state_of(&h, "mia", "crew", &b).unwrap(), [("kit".into(), Answer::Pending), ("noah".into(), Answer::Got)]);
+        h.done("kit", "crew", &sha(&b), Done::Declined).unwrap();
+        // The jar is gone from the service; the answers are not.
+        assert!(!h.holds(&sha(&b)));
+        assert_eq!(state_of(&h, "mia", "crew", &b).unwrap(), [("kit".into(), Answer::Declined), ("noah".into(), Answer::Got)]);
+    }
+
+    #[test]
+    fn only_the_sender_can_read_the_answers() {
+        let h = host();
+        let b = vec![21u8; 100];
+        h.put("mia", &req(&b, &["crew"]), &mut &b[..]).unwrap();
+        // A recipient, a stranger, a member of another group asking under it
+        // or under the right one, the wrong group, the wrong hash: all the
+        // answer a jar that isn't there gives.
+        assert_eq!(state_of(&h, "noah", "crew", &b), Err(HostError::NotFound));
+        assert_eq!(state_of(&h, "zed", "crew", &b), Err(HostError::NotFound));
+        assert_eq!(state_of(&h, "zed", "other", &b), Err(HostError::NotFound));
+        assert_eq!(state_of(&h, "mia", "other", &b), Err(HostError::NotFound));
+        assert_eq!(state_of(&h, "mia", "nope", &b), Err(HostError::NotFound));
+        assert_eq!(h.status("mia", "crew", &sha(b"another jar")), Err(HostError::NotFound));
+        assert!(state_of(&h, "mia", "crew", &b).is_ok());
+        // Another sender reads only their own jar's note.
+        let c = vec![25u8; 100];
+        h.put("noah", &req(&c, &["crew"]), &mut &c[..]).unwrap();
+        assert_eq!(h.status("noah", "crew", &sha(&c)).unwrap().iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["kit", "mia"]);
+        assert_eq!(state_of(&h, "kit", "crew", &b), Err(HostError::NotFound));
+    }
+
+    #[test]
+    fn answers_go_with_a_withdrawn_jar_and_a_day_after_a_finished_one() {
+        let h = host();
+        h.set_now(10_000);
+        let b = vec![22u8; 100];
+        h.put("mia", &req(&b, &["crew"]), &mut &b[..]).unwrap();
+        h.withdraw("mia", &sha(&b)).unwrap();
+        assert_eq!(state_of(&h, "mia", "crew", &b), Err(HostError::NotFound));
+        h.put("mia", &req(&b, &["crew"]), &mut &b[..]).unwrap();
+        h.done("noah", "crew", &sha(&b), Done::Got).unwrap();
+        h.done("kit", "crew", &sha(&b), Done::Got).unwrap();
+        h.advance(86400 - 1);
+        assert!(state_of(&h, "mia", "crew", &b).is_ok());
+        h.advance(1);
+        assert_eq!(state_of(&h, "mia", "crew", &b), Err(HostError::NotFound));
+    }
+
+    #[test]
+    fn a_leaver_is_not_listed_and_a_new_send_asks_everyone_again() {
+        let h = host();
+        let b = vec![23u8; 100];
+        h.put("mia", &req(&b, &["crew"]), &mut &b[..]).unwrap();
+        h.done("noah", "crew", &sha(&b), Done::Got).unwrap();
+        h.leave("crew", "kit");
+        assert_eq!(state_of(&h, "mia", "crew", &b).unwrap(), [("noah".into(), Answer::Got)]);
+        // Sending again starts over.
+        h.put("mia", &req(&b, &["crew"]), &mut &b[..]).unwrap();
+        assert_eq!(state_of(&h, "mia", "crew", &b).unwrap(), [("noah".into(), Answer::Pending)]);
+        // The sender leaving takes the note too.
+        h.leave("crew", "mia");
+        assert_eq!(state_of(&h, "mia", "crew", &b), Err(HostError::NotFound));
+    }
+
+    #[test]
+    fn a_relay_without_the_route_says_so() {
+        let b = vec![24u8; 10];
+        let h = host().without_status();
+        assert_eq!(h.supports_status(), Ok(false));
+        h.put("mia", &req(&b, &["crew"]), &mut &b[..]).unwrap();
+        assert_eq!(h.status("mia", "crew", &sha(&b)), Err(HostError::Unsupported));
+        assert_eq!(host().old_relay().supports_status(), Ok(false));
+        assert_eq!(host().supports_status(), Ok(true));
     }
 }

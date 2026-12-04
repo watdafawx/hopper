@@ -15,7 +15,9 @@ use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use hopper::jarshare::host::Answer;
 use hopper::jarshare::shape::LicenseKind;
+use hopper::jarshare::status::{self, Row};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -40,10 +42,12 @@ fn counts(store: &Entity<Store>, root: &Path, cx: &App) -> (usize, usize, usize)
 /// sync core, and it is the chip's only section for a copy that isn't one.
 pub fn section(store: &Entity<Store>, root: &Path, cx: &App) -> Option<Section> {
     let (cards, done, not_now) = counts(store, root, cx);
-    if cards + done + not_now == 0 {
+    let sent = sent_count(store, root, cx);
+    if cards + done + not_now + sent == 0 {
         return None;
     }
     let title = match cards {
+        0 if sent > 0 && done + not_now == 0 => "Mods you shared".to_string(),
         0 => "Shared mods".to_string(),
         1 => "1 shared mod waits for your answer".to_string(),
         n => format!("{n} shared mods wait for your answer"),
@@ -52,6 +56,12 @@ pub fn section(store: &Entity<Store>, root: &Path, cx: &App) -> Option<Section> 
     let (st, rt) = (store.clone(), root.to_path_buf());
     let body: Body = Rc::new(move |window, cx| body_view(&st, &rt, window, cx));
     Some(Section { title: title.into(), line: line.into(), progress: None, body: Some(body), actions: Vec::new() })
+}
+
+/// How many of the jars this PC sent have answers to show at `root`.
+fn sent_count(store: &Entity<Store>, root: &Path, cx: &App) -> usize {
+    let s = store.read(cx);
+    if s.jar_sharing() { s.jar_sent(root).len() } else { 0 }
 }
 
 /// How many cards need an answer (for the chip's count).
@@ -71,9 +81,9 @@ pub fn only_chip(store: &Entity<Store>, root: &Path, cx: &App) -> Option<Chip> {
 }
 
 fn body_view(store: &Entity<Store>, root: &Path, window: &mut Window, cx: &mut App) -> AnyElement {
-    let (cards, done, not_now) = {
+    let (cards, done, not_now, sent) = {
         let s = store.read(cx);
-        (s.jar_cards(root), s.jar_done(root), s.jar_not_now_list(root))
+        (s.jar_cards(root), s.jar_done(root), s.jar_not_now_list(root), if s.jar_sharing() { s.jar_sent(root) } else { Vec::new() })
     };
     let mut list = v_flex().w_full().gap_2();
     for c in cards {
@@ -84,6 +94,20 @@ fn body_view(store: &Entity<Store>, root: &Path, window: &mut Window, cx: &mut A
     }
     for n in not_now {
         list = list.child(not_now_view(store, n, cx));
+    }
+    // What the friends did with the jars this PC sent: one short line each.
+    for s in sent {
+        let theme = cx.theme();
+        let where_to = if s.group.is_empty() { String::new() } else { format!(" ({})", s.group) };
+        list = list.child(
+            v_flex()
+                .id(ElementId::Name(format!("jar-sent:{}", s.key).into()))
+                .w_full()
+                .gap_0p5()
+                .text_sm()
+                .child(div().font_semibold().child(format!("{}{where_to}", s.title)))
+                .child(div().text_color(theme.muted_foreground).child(status::summary(&s.rows))),
+        );
     }
     list.into_any_element()
 }
@@ -319,6 +343,31 @@ fn who_line(sent: bool, names: &[String]) -> (&'static str, String) {
     }
 }
 
+/// One line per member under a "Shared with" row: who got it, who said not
+/// now, who hasn't answered. Indented to sit under the group's name.
+fn answer_lines(rows: &[Row], ix: usize, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let mut list = v_flex().w_full().gap_1().pl_6().text_sm();
+    for (n, r) in rows.iter().enumerate() {
+        let (icon, tint) = match r.state {
+            Answer::Got => (IconName::CircleCheck, theme.success),
+            Answer::Declined => (IconName::CircleX, theme.warning),
+            Answer::Pending => (IconName::Clock, theme.muted_foreground),
+        };
+        list = list.child(
+            h_flex()
+                .id(ElementId::Name(format!("jar-answer:{ix}:{n}").into()))
+                .w_full()
+                .items_center()
+                .gap_2()
+                .child(Icon::new(icon).small().flex_none().text_color(tint))
+                .child(div().min_w_0().flex_1().truncate().child(r.name.clone()))
+                .child(div().flex_none().text_color(tint).child(status::word(r.state))),
+        );
+    }
+    list.into_any_element()
+}
+
 /// What the share dialog has ticked.
 #[derive(Default)]
 struct Pick {
@@ -332,6 +381,8 @@ pub fn open_share(store: Entity<Store>, root: PathBuf, file: String, window: &mu
         store.update(cx, |_, cx| cx.emit(StoreEvent::Notice("Hopper couldn't read that file.".into(), true)));
         return;
     };
+    // Ask the service about the answers now rather than at the next slow look.
+    store.update(cx, |s, _| s.jar_status_nudge());
     let pick = cx.new(|_| Pick::default());
     // One group needs no choosing: it is the one asked.
     let groups = store.read(cx).jar_groups();
@@ -385,6 +436,10 @@ pub fn open_share(store: Entity<Store>, root: PathBuf, file: String, window: &mu
             Vec::new()
         };
         let (asked_label, asked) = who_line(sent, if sent { &sent_names } else { &names });
+        // The service told who answered: the lines under "Shared with" say it
+        // by name, so the "Sent to" row would only repeat it. An older service
+        // says nothing, and then the row stays.
+        let answers_known = sent && shared.iter().all(|(g, _, o)| store.read(cx).jar_answers(g, &o.sha256).is_some_and(|r| !r.is_empty()));
         let license = if facts.license.trim().is_empty() { "It doesn't say".to_string() } else { facts.license.trim().to_string() };
 
         let field = |label: &str, value: String| {
@@ -406,7 +461,7 @@ pub fn open_share(store: Entity<Store>, root: PathBuf, file: String, window: &mu
             .child(
                 v_flex()
                     .child(field("File", format!("{} · {}", facts.file, size_text(facts.size))))
-                    .when(!many, |d| d.child(field(asked_label, asked.clone())))
+                    .when(!many && !answers_known, |d| d.child(field(asked_label, asked.clone())))
                     .child(field("The mod says", license)),
             );
         if many {
@@ -472,7 +527,7 @@ pub fn open_share(store: Entity<Store>, root: PathBuf, file: String, window: &mu
         ));
         for (ix, (gid, gname, offer)) in shared.iter().enumerate() {
             let (st, sha, title) = (store.clone(), offer.sha256.clone(), facts.title.clone());
-            let _ = gid;
+            let answers = store.read(cx).jar_answers(gid, &offer.sha256).filter(|r| !r.is_empty());
             form = form.child(
                 h_flex()
                     .w_full()
@@ -492,6 +547,9 @@ pub fn open_share(store: Entity<Store>, root: PathBuf, file: String, window: &mu
                             }),
                     ),
             );
+            if let Some(rows) = answers {
+                form = form.child(answer_lines(&rows, ix, cx));
+            }
         }
 
         let title = if many {

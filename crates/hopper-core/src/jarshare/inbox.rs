@@ -98,6 +98,12 @@ pub struct Inbox {
     pub rows: BTreeMap<String, Row>,
     /// Offer ids taken in, oldest first.
     pub seen: Vec<String>,
+    /// The offers each sender's newest list still carries: row key -> the
+    /// sender. A jar that is here already has no card, so this is how a
+    /// deleted one tells "the sender still offers it" from "they took it
+    /// back" ([`Inbox::reoffer`]).
+    #[serde(default)]
+    pub live: BTreeMap<String, String>,
 }
 
 /// Checks an offer the way the receiver must: it came over the wire.
@@ -242,6 +248,51 @@ impl Inbox {
         true
     }
 
+    /// `from`'s newest list for `group` arrived: these are the jars it still
+    /// offers (an older list's jars that aren't in it are no longer).
+    pub fn note_list<'a>(&mut self, group: &str, from: &str, shas: impl IntoIterator<Item = &'a str>) {
+        let prefix = format!("{group}/");
+        self.live.retain(|k, f| !(k.starts_with(&prefix) && f == from));
+        for sha in shas {
+            self.live.insert(format!("{group}/{sha}"), from.to_string());
+        }
+    }
+
+    /// `from` took one jar back.
+    pub fn note_gone(&mut self, group: &str, from: &str, sha256: &str) {
+        let key = format!("{group}/{sha256}");
+        if self.live.get(&key).is_some_and(|f| f == from) {
+            self.live.remove(&key);
+        }
+    }
+
+    /// The jars got from a sender who still offers them, and whose offer
+    /// hasn't run out: `(key, file placed, group)`. The caller says which of
+    /// them the player has since taken out of the mods folder.
+    pub fn got_and_offered(&self, now: u64) -> Vec<(String, String, String)> {
+        self.rows
+            .iter()
+            .filter(|(k, r)| r.offer.expires_at > now && (self.live.get(*k).is_some_and(|f| *f == r.offer.from) || super::weakened("reoffer_live")))
+            .filter_map(|(k, r)| match &r.state {
+                Consent::Got { file, .. } => Some((k.clone(), file.clone(), r.offer.group.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The player took a jar they got out of the mods folder, and the sender
+    /// still offers it: the card comes back, like any offer, and the
+    /// player's own "Get it" is still the only way to a download. False when
+    /// the row isn't a got one or its offer ran out.
+    pub fn reoffer(&mut self, key: &str, now: u64) -> bool {
+        let Some(r) = self.rows.get_mut(key) else { return false };
+        if !matches!(r.state, Consent::Got { .. }) || r.offer.expires_at <= now {
+            return false;
+        }
+        r.state = Consent::Asking;
+        true
+    }
+
     /// Marks what ran out as expired and drops old finished rows.
     pub fn tidy(&mut self, now: u64) {
         for r in self.rows.values_mut() {
@@ -250,6 +301,8 @@ impl Inbox {
             }
         }
         self.rows.retain(|_, r| !(r.offer.expires_at + KEEP_AFTER_SECS < now && !matches!(r.state, Consent::Getting { .. })));
+        let rows = &self.rows;
+        self.live.retain(|k, _| rows.contains_key(k));
     }
 
     /// "Get it": the only way into a download. Allowed for an asking card or

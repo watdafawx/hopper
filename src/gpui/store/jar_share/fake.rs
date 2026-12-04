@@ -6,6 +6,9 @@
 //!   group. Dropping one in while the app runs makes a new card; deleting
 //!   one withdraws the offer. A name with `tampered` in it arrives changed,
 //!   so the check fails.
+//! - A file `<data>/jar-fake/answers/mia` (or `ava`) holding `got` or
+//!   `declined` makes that friend answer every jar this PC sent, so the
+//!   sender's "who answered" lines can be shown in each state.
 //! - `HOPPER_JARSHARE_FAKE` is `1` (the first instance is the group's copy
 //!   here) or the folder name of the instance that is.
 //! - `HOPPER_JARSHARE_SLOW_MS` slows each 64 KB of a download, so a bar can
@@ -15,7 +18,7 @@
 
 use super::{Incoming, JarGroup, JarService};
 use hopper::instances::Instance;
-use hopper::jarshare::host::{BlobHost, Done, HostError, MemoryHost, PutReq};
+use hopper::jarshare::host::{BlobHost, Done, HostError, MemberAnswer, MemoryHost, PutReq};
 use hopper::jarshare::offer::{self, Offer, Outbox, Sender, SiteLookup, SiteRef};
 use hopper::jarshare::{shape, Caps};
 use std::collections::{HashMap, HashSet};
@@ -55,6 +58,14 @@ impl FakeHost {
 impl BlobHost for FakeHost {
     fn supports_jars(&self) -> Result<bool, HostError> {
         self.run(|h| h.supports_jars())
+    }
+
+    fn supports_status(&self) -> Result<bool, HostError> {
+        self.run(|h| h.supports_status())
+    }
+
+    fn status(&self, me: &str, group: &str, sha256: &str) -> Result<Vec<MemberAnswer>, HostError> {
+        self.run(|h| h.status(me, group, sha256))
     }
 
     fn put(&self, me: &str, req: &PutReq, body: &mut dyn Read) -> Result<(), HostError> {
@@ -141,6 +152,27 @@ impl FakeService {
     }
 }
 
+impl FakeService {
+    /// Mia and Ava answer the jars this PC sent, the way a file says: a file
+    /// `answers/mia` (or `answers/ava`) holding `got` or `declined`. No file,
+    /// no answer. Lets the sender's screens be shown in every state.
+    fn answer_for_friends(&self) {
+        let sent: Vec<Offer> = self.sent.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for who in ["mia", "ava"] {
+            let said = std::fs::read_to_string(self.dir.join("answers").join(who)).unwrap_or_default();
+            let state = match said.trim() {
+                "got" => Done::Got,
+                "declined" => Done::Declined,
+                _ => continue,
+            };
+            for o in &sent {
+                // A jar already answered (or taken back) says no: nothing to do.
+                let _ = self.host.done(who, &o.group, &o.sha256, state);
+            }
+        }
+    }
+}
+
 impl JarService for FakeService {
     fn host(&self) -> &dyn BlobHost {
         &self.host
@@ -194,6 +226,7 @@ impl JarService for FakeService {
 
     fn poll(&self) -> Vec<Incoming> {
         let mut out = Vec::new();
+        self.answer_for_friends();
         let folder = self.dir.join("from-mia");
         let caps = Caps::default();
         let mut here = HashSet::new();

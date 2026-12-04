@@ -36,7 +36,7 @@ JAR_CONSTS = [
     "JARS_ON", "JAR_DIR", "JAR_BLOCKLIST", "JAR_MAX_BYTES", "JAR_SENDER_BYTES", "JAR_SENDER_COUNT",
     "JAR_SERVICE_BYTES", "JAR_SERVICE_COUNT", "JAR_MIN_FREE", "JAR_HOLD_SECS", "JAR_UPLOADS_PER_HOUR",
     "JAR_UPLOADS_PER_HOUR_IP", "JAR_DOWNLOADS_PER_HOUR", "JAR_TRANSFERS", "JAR_TRANSFERS_PER_USER",
-    "JAR_MIN_RATE", "JAR_PART_TTL", "now",
+    "JAR_MIN_RATE", "JAR_PART_TTL", "JAR_STATUS_PER_HOUR", "JAR_ANSWER_KEEP_SECS", "JAR_ANSWERS_PER_OWNER", "now",
 ]
 
 
@@ -527,6 +527,255 @@ class JarTest(JarBase):
         self.assertLessEqual(peaks["16 MB"], peaks["8 MB"] + 1024 * 1024, peaks)
 
 
+class JarStatusTest(JarBase):
+    """GET /v1/jars/<sha>/status: who has answered, for the sender only."""
+
+    def status(self, who, h, group=None):
+        """(status, json body) of the status read."""
+        q = "" if group is None else "?group=%s" % group
+        req = urllib.request.Request("%s/v1/jars/%s/status%s" % (self.relay.url, h, q))
+        if who is not None:
+            req.add_header("Authorization", "Bearer " + who.token)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def states(self, who, h, group):
+        st, body = self.status(who, h, group)
+        self.assertEqual(st, 200, body)
+        return {m["name"]: m["state"] for m in body["members"]}
+
+    def answer(self, who, h, group, state):
+        self.assertEqual(who.post("/v1/jars/%s/done" % h, {"group": group, "state": state}), {"ok": True})
+
+    def test_health_says_status_is_there(self):
+        self.assertTrue(self.mia.get("/v1/health")["jar_status"])
+        mb.JARS_ON = False
+        self.assertFalse(self.mia.get("/v1/health")["jar_status"])
+
+    def test_the_sender_sees_each_member_pending_got_or_declined(self):
+        jar = make_jar()
+        h = sha(jar)
+        self.ok_put(self.mia, jar, [self.crew])
+        self.assertEqual(self.states(self.mia, h, self.crew), {"hopper-test-noah": "pending", "hopper-test-kit": "pending"})
+        self.answer(self.noah, h, self.crew, "got")
+        self.assertEqual(self.states(self.mia, h, self.crew), {"hopper-test-noah": "got", "hopper-test-kit": "pending"})
+        self.answer(self.kit, h, self.crew, "declined")
+        self.assertEqual(self.states(self.mia, h, self.crew), {"hopper-test-noah": "got", "hopper-test-kit": "declined"})
+
+    def test_it_says_names_and_answers_and_nothing_else(self):
+        jar = make_jar()
+        h = sha(jar)
+        self.ok_put(self.mia, jar, [self.crew])
+        st, body = self.status(self.mia, h, self.crew)
+        self.assertEqual(sorted(body), ["at", "members", "ok"])
+        for m in body["members"]:
+            self.assertEqual(sorted(m), ["id", "name", "state"])
+        ids = {m["id"] for m in body["members"]}
+        self.assertEqual(ids, {self.noah.id, self.kit.id})
+        blob = json.dumps(body)
+        for secret in (self.noah.token, self.kit.token, self.mia.token, h):
+            self.assertNotIn(secret, blob)
+
+    def test_the_last_answer_is_still_there_after_the_jar_is_deleted_for_a_day(self):
+        jar = make_jar()
+        h = sha(jar)
+        base = int(time.time())
+        mb.now = lambda: base
+        self.ok_put(self.mia, jar, [self.crew])
+        self.answer(self.noah, h, self.crew, "got")
+        mb.now = lambda: base + 100
+        self.answer(self.kit, h, self.crew, "declined")
+        self.assertFalse(self.held(h))
+        self.assertEqual(self.get(self.noah, h, self.crew)[0], 404)
+        self.assertEqual(self.states(self.mia, h, self.crew), {"hopper-test-noah": "got", "hopper-test-kit": "declined"})
+        mb.now = lambda: base + 100 + 86400 - 1
+        self.assertEqual(self.status(self.mia, h, self.crew)[0], 200)
+        mb.now = lambda: base + 100 + 86400
+        self.assertEqual(self.status(self.mia, h, self.crew)[0], 404)
+        self.assertEqual(mb.state["jar_answers"], {})
+
+    def test_only_the_sender_can_read_it(self):
+        jar = make_jar()
+        h = sha(jar)
+        self.ok_put(self.mia, jar, [self.crew])
+        nothing = self.status(self.mia, "0" * 64, self.crew)
+        self.assertEqual(nothing, (404, {"error": "not found", "code": "not_found"}))
+        # A member who was asked is not the sender.
+        self.assertEqual(self.status(self.noah, h, self.crew), nothing)
+        # Nor is a member who sent the same jar to the same group: each sender
+        # reads their own answers only.
+        self.ok_put(self.noah, jar, [self.crew])
+        self.answer(self.mia, h, self.crew, "got")
+        self.assertEqual(self.states(self.noah, h, self.crew), {"hopper-test-mia": "got", "hopper-test-kit": "pending"})
+        self.assertEqual(self.states(self.mia, h, self.crew), {"hopper-test-noah": "pending", "hopper-test-kit": "pending"})
+        # A stranger, and one who asks under a group of their own.
+        self.assertEqual(self.status(self.zed, h, self.crew), nothing)
+        self.assertEqual(self.status(self.zed, h, self.other), nothing)
+
+    def test_the_wrong_group_or_none_gets_nothing(self):
+        jar = make_jar()
+        h = sha(jar)
+        self.ok_put(self.mia, jar, [self.crew])
+        nothing = self.status(self.mia, "0" * 64, self.crew)
+        # Mia is in both groups, but the jar was only sent to Crew.
+        self.assertEqual(self.status(self.mia, h, self.other), nothing)
+        self.assertEqual(self.status(self.mia, h, "0" * 32), nothing)
+        self.assertEqual(self.status(self.mia, h, ""), nothing)
+        self.assertEqual(self.status(self.mia, h, None), nothing)
+
+    def test_a_bad_id_and_no_token_are_refused(self):
+        h = sha(make_jar())
+        for bad in ("zz", "%2e%2e", h.upper(), h[:63], "g" * 64):
+            st, body = self.status(self.mia, bad, self.crew)
+            self.assertEqual((st, body.get("code")), (400, "bad_id"), bad)
+        self.assertEqual(self.status(None, h, self.crew)[0], 401)
+
+    def test_a_member_who_is_not_joined_yet_or_any_more_gets_nothing(self):
+        jar = make_jar()
+        h = sha(jar)
+        # Noah sends to Crew; the note outlives the jar by a day, so this is
+        # the membership check on its own: once he is out, it is 404.
+        self.ok_put(self.noah, jar, [self.crew])
+        self.answer(self.mia, h, self.crew, "got")
+        self.answer(self.kit, h, self.crew, "got")
+        self.assertFalse(self.held(h))
+        self.assertEqual(self.status(self.noah, h, self.crew)[0], 200)
+        self.noah.post("/v1/groups/%s/leave" % self.crew)
+        self.assertIn(h and "%s/%s/%s" % (self.noah.id, self.crew, h), mb.state["jar_answers"])
+        self.assertEqual(self.status(self.noah, h, self.crew)[0], 404)
+
+    def test_a_change_of_mind_counts_while_the_jar_is_held(self):
+        jar = make_jar()
+        h = sha(jar)
+        self.ok_put(self.mia, jar, [self.crew])
+        self.answer(self.noah, h, self.crew, "declined")
+        self.assertEqual(self.states(self.mia, h, self.crew)["hopper-test-noah"], "declined")
+        # Kit hasn't answered, so the jar is still held; Noah takes it back.
+        self.answer(self.noah, h, self.crew, "got")
+        self.assertEqual(self.states(self.mia, h, self.crew)["hopper-test-noah"], "got")
+
+    def test_a_member_who_left_is_not_listed_and_a_late_joiner_is_not_asked(self):
+        jar = make_jar()
+        h = sha(jar)
+        self.ok_put(self.mia, jar, [self.crew])
+        self.kit.post("/v1/groups/%s/leave" % self.crew)
+        self.assertEqual(self.states(self.mia, h, self.crew), {"hopper-test-noah": "pending"})
+        lee = Client(self.relay, "hopper-test-lee")
+        self.mia.befriend(lee)
+        self.mia.post("/v1/groups/%s" % self.crew, {"add": [lee.id]})
+        lee.post("/v1/groups/%s/accept" % self.crew)
+        # Lee wasn't asked when it was sent, and saying so changes nothing.
+        lee.post("/v1/jars/%s/done" % h, {"group": self.crew, "state": "got"})
+        self.assertEqual(self.states(self.mia, h, self.crew), {"hopper-test-noah": "pending"})
+        # Everyone who was asked has now answered or left.
+        self.answer(self.noah, h, self.crew, "got")
+        self.assertEqual(self.states(self.mia, h, self.crew), {"hopper-test-noah": "got"})
+
+    def test_a_resend_asks_again_from_the_start(self):
+        jar = make_jar()
+        h = sha(jar)
+        self.ok_put(self.mia, jar, [self.crew])
+        self.answer(self.noah, h, self.crew, "declined")
+        self.ok_put(self.mia, jar, [self.crew])
+        self.assertEqual(self.states(self.mia, h, self.crew), {"hopper-test-noah": "pending", "hopper-test-kit": "pending"})
+
+    def test_taking_it_back_or_the_group_going_ends_it(self):
+        jar = make_jar()
+        h = sha(jar)
+        self.ok_put(self.mia, jar, [self.crew, self.other])
+        self.answer(self.noah, h, self.crew, "got")
+        self.mia.post("/v1/jars/%s/withdraw" % h)
+        self.assertEqual(self.status(self.mia, h, self.crew)[0], 404)
+        self.assertEqual(self.status(self.mia, h, self.other)[0], 404)
+        self.assertEqual(mb.state["jar_answers"], {})
+        solo = self.group(self.mia, [self.zed], "Solo")
+        self.ok_put(self.mia, jar, [solo])
+        self.assertEqual(self.status(self.mia, h, solo)[0], 200)
+        self.mia.post("/v1/groups/%s/delete" % solo)
+        self.assertEqual(self.status(self.mia, h, solo)[0], 404)
+        self.assertEqual(mb.state["jar_answers"], {})
+
+    def test_an_unanswered_jar_ends_with_its_seven_days(self):
+        jar = make_jar()
+        h = sha(jar)
+        base = int(time.time())
+        mb.now = lambda: base
+        self.ok_put(self.mia, jar, [self.crew])
+        mb.now = lambda: base + 7 * 86400 - 1
+        self.assertEqual(self.status(self.mia, h, self.crew)[0], 200)
+        mb.now = lambda: base + 7 * 86400
+        self.assertEqual(self.status(self.mia, h, self.crew)[0], 404)
+        self.assertEqual(mb.state["jar_answers"], {})
+
+    def test_status_reads_are_limited_per_account_and_misses_count(self):
+        mb.JAR_STATUS_PER_HOUR = 3
+        jar = make_jar()
+        h = sha(jar)
+        self.ok_put(self.mia, jar, [self.crew])
+        self.assertEqual(self.status(self.mia, h, self.crew)[0], 200)
+        self.assertEqual(self.status(self.mia, "0" * 64, self.crew)[0], 404)
+        self.assertEqual(self.status(self.mia, h, self.crew)[0], 200)
+        self.assertEqual(self.status(self.mia, h, self.crew)[0], 429)
+        # Someone else's allowance is their own.
+        self.assertEqual(self.status(self.noah, h, self.crew)[0], 404)
+
+    def test_the_kill_switch_turns_status_off(self):
+        jar = make_jar()
+        self.ok_put(self.mia, jar, [self.crew])
+        mb.JARS_ON = False
+        st, body = self.status(self.mia, sha(jar), self.crew)
+        self.assertEqual((st, body.get("code")), (501, "jars_off"))
+
+    def test_notes_survive_a_restart_and_a_jar_sent_before_them_just_has_none(self):
+        jar = make_jar()
+        h = sha(jar)
+        old = make_jar(seed=5)
+        self.ok_put(self.mia, jar, [self.crew])
+        self.ok_put(self.mia, old, [self.crew])
+        self.answer(self.noah, h, self.crew, "got")
+        # A jar that was held before this existed has a hold and no note: it
+        # still works for everyone, the sender just has no answers to read.
+        del mb.state["jar_answers"]["%s/%s/%s" % (self.mia.id, self.crew, sha(old))]
+        mb.mark_dirty()
+        self.relay.srv.shutdown()
+        mb.stop_writer()
+        mb.state["jar_answers"] = {}
+        mb.load()
+        st, body = mb.jar_status_view(self.mia.id, self.crew, h)
+        self.assertEqual(st, 200)
+        self.assertEqual({m["name"]: m["state"] for m in body["members"]}, {"hopper-test-noah": "got", "hopper-test-kit": "pending"})
+        self.assertEqual(mb.jar_status_view(self.mia.id, self.crew, sha(old))[0], 404)
+        self.assertTrue(self.held(sha(old)))
+
+    def test_one_sender_keeps_only_so_many_notes_the_answered_ones_go_first(self):
+        mb.JAR_ANSWERS_PER_OWNER = 2
+        a, b, c = make_jar(seed=11), make_jar(seed=12), make_jar(seed=13)
+        self.ok_put(self.mia, a, [self.crew])
+        self.answer(self.noah, sha(a), self.crew, "got")
+        self.answer(self.kit, sha(a), self.crew, "got")
+        self.ok_put(self.mia, b, [self.crew])
+        self.ok_put(self.mia, c, [self.crew])
+        self.assertEqual(self.status(self.mia, sha(a), self.crew)[0], 404)
+        self.assertEqual(self.status(self.mia, sha(b), self.crew)[0], 200)
+        self.assertEqual(self.status(self.mia, sha(c), self.crew)[0], 200)
+        self.assertEqual(len(mb.state["jar_answers"]), 2)
+
+    def test_the_old_routes_answer_exactly_as_before(self):
+        # An older desktop never asks for status; what it does is unchanged.
+        jar = make_jar()
+        h = sha(jar)
+        self.ok_put(self.mia, jar, [self.crew])
+        self.assertEqual(self.get(self.noah, h, self.crew)[0], 200)
+        self.assertEqual(self.noah.post("/v1/jars/%s/done" % h, {"group": self.crew, "state": "got"}), {"ok": True})
+        pending = mb.state["jars"][h]["holds"]["%s/%s" % (self.mia.id, self.crew)]["pending"]
+        self.assertEqual(pending, [self.kit.id])
+        self.assertEqual(self.mia.post("/v1/jars/%s/withdraw" % h), {"ok": True})
+        self.assertFalse(self.held(h))
+
+
 # Each check switched off: what "off" means for it.
 GUARD_STUBS = {
     "jar_bad_id": lambda sha: None,
@@ -544,6 +793,14 @@ GUARD_STUBS = {
     "jar_headers": lambda handler, size, sha: handler.send_header("Content-Length", str(size)),
     "jar_forget_member": lambda gid, m: None,
     "jar_forget_group": lambda gid: None,
+    # Who answered (JarStatusTest): each of these switched off must fail a test.
+    "jar_status_member": lambda uid, gid: mb.state["groups"].get(gid),
+    "jar_status_record": lambda uid, gid, sha: next((n for k, n in mb.state["jar_answers"].items() if k.endswith("/" + sha)), None),
+    "jar_check_status_rate": lambda uid: None,
+    "jar_answers_start": lambda owner, gid, sha, members, t: None,
+    "jar_answer_note": lambda owner, gid, sha, uid, answer: None,
+    "jar_answer_finish": lambda owner, gid, sha: None,
+    "jar_answers_sweep": lambda t: False,
 }
 
 
@@ -556,7 +813,8 @@ class JarMutationTest(unittest.TestCase):
             real = getattr(mb, name)
             setattr(mb, name, stub)
             try:
-                res = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(loader.loadTestsFromTestCase(JarTest))
+                suite = unittest.TestSuite([loader.loadTestsFromTestCase(JarTest), loader.loadTestsFromTestCase(JarStatusTest)])
+                res = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(suite)
             finally:
                 setattr(mb, name, real)
             failed = sorted(t.id().rsplit(".", 1)[1] for t, _ in res.failures + res.errors)

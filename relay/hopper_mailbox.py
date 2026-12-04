@@ -154,6 +154,12 @@ JAR_TRANSFERS_PER_USER = 3
 JAR_MIN_RATE = 32 * 1024
 JAR_CHUNK = 64 * 1024
 JAR_PART_TTL = 3600                     # a half-written upload older than this is junk
+# Who answered (GET /v1/jars/<sha256>/status, sender only): a small note per
+# jar and group, kept after the jar itself is deleted so the sender can still
+# read the last answer, then dropped.
+JAR_STATUS_PER_HOUR = 600               # per account; a desktop asks every few minutes at most
+JAR_ANSWER_KEEP_SECS = 24 * 3600        # after the last member answered
+JAR_ANSWERS_PER_OWNER = 100             # notes one sender may have; the oldest go first
 
 lock = threading.RLock()
 
@@ -166,6 +172,7 @@ def _fresh_state():
         "events": {},     # id -> [event]; see make_event
         "groups": {},     # gid -> {name, owner, created, members, packs, follows}
         "jars": {},       # sha256 -> {size, at, expires, holds}; see the shared jars section
+        "jar_answers": {},  # "<owner>/<gid>/<sha256>" -> {members, answers, at, done_at}; ditto
         "seq": 0,
     }
 
@@ -300,7 +307,7 @@ def load():
         s = json.loads(raw)
         if not isinstance(s, dict):
             raise ValueError("state is not an object")
-        for k in ("users", "friends", "invites", "events", "groups", "jars"):
+        for k in ("users", "friends", "invites", "events", "groups", "jars", "jar_answers"):
             if k in s and not isinstance(s[k], dict):
                 raise ValueError(f"state.{k} is not an object")
         if "seq" in s and not isinstance(s["seq"], int):
@@ -1241,6 +1248,104 @@ def jar_hold_finished(h):
     return not h["pending"]
 
 
+# -- who answered. A note per (sender, group, jar) says who was asked and what
+# -- each said; only the sender can read it (GET /v1/jars/<sha>/status). It is
+# -- made when the jar is sent, kept while the hold is live and for a day after
+# -- the last member answered (the jar itself is deleted then), and is never
+# -- needed to fetch or delete anything: dropping it loses a status, no more.
+
+
+def jar_answer_key(owner, gid, sha):
+    return "%s/%s/%s" % (owner, gid, sha)
+
+
+def jar_answers_start(owner, gid, sha, members, t):
+    """The note for a jar just sent to `gid` (a re-send starts it again)."""
+    notes = state["jar_answers"]
+    notes[jar_answer_key(owner, gid, sha)] = {"members": list(members), "answers": {}, "at": t, "done_at": 0}
+    mine = [(k, n) for k, n in notes.items() if k.startswith(owner + "/")]
+    extra = len(mine) - JAR_ANSWERS_PER_OWNER
+    if extra > 0:
+        # Answered ones go first, then the oldest.
+        mine.sort(key=lambda kn: (kn[1]["done_at"] == 0, kn[1]["at"]))
+        for k, _ in mine[:extra]:
+            del notes[k]
+
+
+def jar_answer_note(owner, gid, sha, uid, answer):
+    """`uid` said got / declined. The last word counts (a "not now" taken back
+    and then a "got it"), but only for someone who was asked."""
+    n = state["jar_answers"].get(jar_answer_key(owner, gid, sha))
+    if n and uid in n["members"]:
+        n["answers"][uid] = answer
+
+
+def jar_answer_finish(owner, gid, sha):
+    """Everyone answered (or left): the clock for dropping the note starts."""
+    n = state["jar_answers"].get(jar_answer_key(owner, gid, sha))
+    if n and not n["done_at"]:
+        n["done_at"] = now()
+
+
+def jar_answers_sweep(t):
+    """Drops notes whose hold is gone without being answered (taken back,
+    expired, the sender left) and answered ones a day old. True if any went."""
+    notes = state["jar_answers"]
+    gone = []
+    for k, n in notes.items():
+        parts = k.split("/")
+        if len(parts) != 3:
+            gone.append(k)
+        elif n["done_at"]:
+            if n["done_at"] + JAR_ANSWER_KEEP_SECS <= t:
+                gone.append(k)
+        else:
+            j = state["jars"].get(parts[2])
+            if not j or (parts[0] + "/" + parts[1]) not in j["holds"]:
+                gone.append(k)
+    for k in gone:
+        del notes[k]
+    return bool(gone)
+
+
+def jar_status_member(uid, gid):
+    """The group, if `uid` is a joined member of it. Anyone else gets the
+    same 404 as for a jar that isn't there."""
+    return group_of(gid, uid)
+
+
+def jar_status_record(uid, gid, sha):
+    """The note of a jar `uid` sent to `gid`. It is looked up under the
+    asker's own id, so only the sender ever finds one."""
+    return state["jar_answers"].get(jar_answer_key(uid, gid, sha))
+
+
+def jar_check_status_rate(uid):
+    """A place in the hourly allowance of status reads. Misses count too, so
+    nobody can probe for jars for free."""
+    if not jar_limit.take("s:" + uid, 3600, JAR_STATUS_PER_HOUR):
+        return 429, {"error": "too many checks this hour; try again later", "code": "rate_limited"}
+    return None
+
+
+def jar_status_view(uid, gid, sha):
+    """(status, body) for GET /v1/jars/<sha>/status?group=<gid> (holding the
+    lock). Names and answers of the group's joined members, nothing else: no
+    bytes, no tokens, no presence."""
+    g = jar_status_member(uid, gid)
+    n = jar_status_record(uid, gid, sha) if g is not None else None
+    if g is None or n is None:
+        return 404, {"error": "not found", "code": "not_found"}
+    out = []
+    for m in n["members"]:
+        # Someone who left is no longer asked, so they aren't listed.
+        if m == uid or m not in state["users"] or not joined(g, m):
+            continue
+        a = n["answers"].get(m)
+        out.append({"id": m, "name": state["users"][m].get("name", ""), "state": a if a in ("got", "declined") else "pending"})
+    return 200, {"ok": True, "members": out, "at": n["at"]}
+
+
 def jar_headers(handler, size, sha):
     """Download headers: bytes to save, never a page to show or a type to
     guess, never cached on the way."""
@@ -1263,9 +1368,10 @@ def jar_sweep(t=None):
     gone = [sha for sha, j in state["jars"].items() if jar_expired(j, t) or sha in blocked]
     for sha in gone:
         jar_drop(sha)
-    if gone:
+    swept = jar_answers_sweep(t)
+    if gone or swept:
         mark_dirty()
-    return bool(gone)
+    return bool(gone or swept)
 
 
 def jar_sweep_files(start=False):
@@ -1311,6 +1417,7 @@ def jar_forget_member(gid, m):
             elif m in h["pending"]:
                 h["pending"].remove(m)
                 if jar_hold_finished(h):
+                    jar_answer_finish(h["owner"], gid, sha)
                     del j["holds"][k]
         if not j["holds"]:
             jar_drop(sha)
@@ -1322,6 +1429,10 @@ def jar_forget_group(gid):
             del j["holds"][k]
         if not j["holds"]:
             jar_drop(sha)
+    # The group is gone, so nobody has anything left to read about it.
+    notes = state["jar_answers"]
+    for k in [k for k in notes if k.split("/")[1:2] == [gid]]:
+        del notes[k]
 
 
 def jar_deadline(n):
@@ -1341,9 +1452,13 @@ def jar_done(uid, sha, body):
         return 404, {"error": "not found", "code": "not_found"}
     j = state["jars"][sha]
     for k, h in list(j["holds"].items()):
-        if h["group"] == gid and uid in h["pending"]:
+        if h["group"] != gid:
+            continue
+        jar_answer_note(h["owner"], gid, sha, uid, body["state"])
+        if uid in h["pending"]:
             h["pending"].remove(uid)
             if jar_hold_finished(h):
+                jar_answer_finish(h["owner"], gid, sha)
                 del j["holds"][k]
     if not j["holds"]:
         jar_drop(sha)
@@ -1597,10 +1712,12 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         if u.path == "/v1/health":
             return self.send(200, {"ok": True, "service": "hopper-mailbox", "v": 2, "configs": True,
-                                   "jars": JARS_ON, "jar_max": JAR_MAX_BYTES})
+                                   "jars": JARS_ON, "jar_max": JAR_MAX_BYTES, "jar_status": JARS_ON})
         jm = _JAR_PATH.fullmatch(u.path)
         if jm and not jm.group(2):
             return self.jar_get(jm.group(1), q)
+        if jm and jm.group(2) == "status":
+            return self.jar_status_get(jm.group(1), q)
         uid = self.auth()
         if not uid:
             return self.fail(401, "register or pair first")
@@ -1760,6 +1877,29 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             jar_free_slot(uid)
 
+    def jar_status_get(self, sha, q):
+        """GET /v1/jars/<sha256>/status?group=<gid>: who has answered, for the
+        member who sent that jar to that group. Anyone else, and a jar or
+        group that isn't there, gets the 404 a missing jar gets."""
+        if not JARS_ON:
+            return self.fail(501, "the sync service doesn't take files now", "jars_off")
+        bad = jar_bad_id(sha)
+        if bad:
+            return self.fail(bad[0], bad[1]["error"], bad[1].get("code"))
+        uid = self.auth()
+        if not uid:
+            return self.fail(401, "register or pair first")
+        bad = jar_check_status_rate(uid)
+        if bad:
+            return self.fail(bad[0], bad[1]["error"], bad[1].get("code"))
+        gid = text((q.get("group") or [""])[0], 64)
+        with lock:
+            jar_sweep()
+            status, body = jar_status_view(uid, gid, sha)
+            data = self.encode(body)
+        # Writing to the socket happens without the lock.
+        return self.send_json(status, None, raw=data)
+
     def _put(self):
         """PUT /v1/jars/<sha256>?group=<gid>[&group=...]: the sender's jar,
         streamed. Content-Length is required and is the jar's size."""
@@ -1847,11 +1987,13 @@ class Handler(BaseHTTPRequestHandler):
                     j["expires"] = t + JAR_HOLD_SECS
                     for gid in gids:
                         g = state["groups"][gid]
+                        asked = [m for m in joined_ids(g) if m != uid]
                         j["holds"][uid + "/" + gid] = {
                             "owner": uid,
                             "group": gid,
-                            "pending": [m for m in joined_ids(g) if m != uid],
+                            "pending": list(asked),
                         }
+                        jar_answers_start(uid, gid, sha, asked, t)
                     expires = j["expires"]
                     mark_dirty()
             if bad:

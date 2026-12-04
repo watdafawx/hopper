@@ -2,7 +2,8 @@
 //! (`relay/hopper_mailbox.py`, "shared jars").
 //!
 //! ```text
-//! GET  /v1/health                          { jars: true, jar_max } on a relay that has them
+//! GET  /v1/health                          { jars: true, jar_max, jar_status } on a relay that has them
+//! GET  /v1/jars/<sha256>/status?group=<g>  the sender only: { members: [{id, name, state}] }
 //! PUT  /v1/jars/<sha256>?group=<g>[&...]   body = the jar, Content-Length = its size
 //! GET  /v1/jars/<sha256>?group=<g>         the bytes, streamed
 //! POST /v1/jars/<sha256>/done              { group, state: got | declined }
@@ -15,7 +16,7 @@
 //! and the receiver checks size, hash and shape again before anything lands
 //! (`install::get_it`).
 
-use super::host::{BlobHost, Done, HostError, PutReq};
+use super::host::{Answer, BlobHost, Done, HostError, MemberAnswer, PutReq};
 use super::{is_sha256, MAX_JAR_BYTES};
 use std::io::{self, Read, Write};
 use std::time::Duration;
@@ -144,19 +145,60 @@ impl Read for Exact<'_> {
     }
 }
 
-impl BlobHost for HttpHost {
-    fn supports_jars(&self) -> Result<bool, HostError> {
+impl HttpHost {
+    fn health(&self) -> Result<serde_json::Value, HostError> {
         let mut resp = self.agent.get(format!("{}/v1/health", self.base)).call().map_err(offline)?;
         if resp.status().as_u16() >= 300 {
             return Err(HostError::Offline(format!("the sync service answered {}", resp.status().as_u16())));
         }
+        resp.body_mut().with_config().limit(64 * 1024).read_json().map_err(|e| HostError::Offline(e.to_string()))
+    }
+}
+
+impl BlobHost for HttpHost {
+    fn supports_jars(&self) -> Result<bool, HostError> {
+        Ok(self.health()?["jars"].as_bool() == Some(true))
+    }
+
+    fn supports_status(&self) -> Result<bool, HostError> {
+        let v = self.health()?;
+        Ok(v["jars"].as_bool() == Some(true) && v["jar_status"].as_bool() == Some(true))
+    }
+
+    fn status(&self, _me: &str, group: &str, sha256: &str) -> Result<Vec<MemberAnswer>, HostError> {
+        if !is_sha256(sha256) {
+            return Err(HostError::NotFound);
+        }
+        let mut resp = self
+            .agent
+            .get(self.url(sha256, "/status", &[group]))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .call()
+            .map_err(offline)?;
+        if resp.status().as_u16() >= 300 {
+            return ok_or_error(resp).map(|_| Vec::new());
+        }
         let v: serde_json::Value = resp
             .body_mut()
             .with_config()
-            .limit(64 * 1024)
+            .limit(256 * 1024)
             .read_json()
             .map_err(|e| HostError::Offline(e.to_string()))?;
-        Ok(v["jars"].as_bool() == Some(true))
+        // An answer this side doesn't know is "hasn't answered", never a
+        // made-up "got it".
+        let list = v["members"].as_array().ok_or_else(|| HostError::Offline("the sync service sent no member list".into()))?;
+        Ok(list
+            .iter()
+            .filter_map(|m| {
+                let id = m["id"].as_str()?.to_string();
+                let state = match m["state"].as_str() {
+                    Some("got") => Answer::Got,
+                    Some("declined") => Answer::Declined,
+                    _ => Answer::Pending,
+                };
+                Some(MemberAnswer { id, name: m["name"].as_str().unwrap_or("").to_string(), state })
+            })
+            .collect())
     }
 
     fn put(&self, _me: &str, req: &PutReq, body: &mut dyn Read) -> Result<(), HostError> {
@@ -435,6 +477,60 @@ mod tests {
         assert_eq!(new.host().supports_jars(), Ok(true));
         let off = Fake::json(200, serde_json::json!({"ok": true, "v": 2, "jars": false}));
         assert_eq!(off.host().supports_jars(), Ok(false));
+    }
+
+    #[test]
+    fn a_relay_says_whether_it_has_the_status_route() {
+        let old = Fake::json(200, serde_json::json!({"ok": true, "v": 2, "jars": true}));
+        assert_eq!(old.host().supports_status(), Ok(false));
+        let new = Fake::json(200, serde_json::json!({"ok": true, "v": 2, "jars": true, "jar_status": true}));
+        assert_eq!(new.host().supports_status(), Ok(true));
+        // Switched off with the jars.
+        let off = Fake::json(200, serde_json::json!({"ok": true, "v": 2, "jars": false, "jar_status": true}));
+        assert_eq!(off.host().supports_status(), Ok(false));
+    }
+
+    #[test]
+    fn a_status_read_is_a_get_with_the_token_and_the_group() {
+        let body = serde_json::json!({"ok": true, "at": 1, "members": [
+            {"id": "a1", "name": "Ava", "state": "got"},
+            {"id": "n1", "name": "Noah", "state": "declined"},
+            {"id": "k1", "name": "Kit", "state": "pending"},
+            {"id": "z1", "name": "Zed", "state": "something new"},
+        ]});
+        let f = Fake::json(200, body);
+        let h = "b".repeat(64);
+        let got = f.host().status("mia", "crew 1", &h).unwrap();
+        let s = &f.seen()[0];
+        assert_eq!((s.method.as_str(), s.url.as_str()), ("GET", format!("/v1/jars/{h}/status?group=crew%201").as_str()));
+        assert_eq!(s.auth, "Bearer tok-0123456789abcdefghij");
+        let states: Vec<(&str, Answer)> = got.iter().map(|m| (m.name.as_str(), m.state)).collect();
+        // An answer this side doesn't know is "hasn't answered", not "got it".
+        assert_eq!(states, [("Ava", Answer::Got), ("Noah", Answer::Declined), ("Kit", Answer::Pending), ("Zed", Answer::Pending)]);
+    }
+
+    #[test]
+    fn a_status_read_with_a_bad_id_never_leaves_the_pc() {
+        let f = Fake::json(200, serde_json::json!({"ok": true, "members": []}));
+        assert_eq!(f.host().status("mia", "crew", "../state.json"), Err(HostError::NotFound));
+        assert!(f.seen().is_empty());
+    }
+
+    #[test]
+    fn a_status_answer_that_is_an_error_or_not_a_list_is_not_trusted() {
+        let h = "c".repeat(64);
+        // The relay's 404 (not the sender, not there) and an old relay's 404/501.
+        let nf = Fake::json(404, serde_json::json!({"error": "not found", "code": "not_found"}));
+        assert_eq!(nf.host().status("mia", "crew", &h), Err(HostError::NotFound));
+        let off = Fake::json(501, serde_json::json!({"error": "off", "code": "jars_off"}));
+        assert_eq!(off.host().status("mia", "crew", &h), Err(HostError::Unsupported));
+        let rate = Fake::json(429, serde_json::json!({"error": "slow", "code": "rate_limited"}));
+        assert_eq!(rate.host().status("mia", "crew", &h), Err(HostError::Rate));
+        // A tunnel's page, or a 200 with no list, is "can't tell", not "nobody".
+        let page = Fake::new(200, b"<html>hi</html>".to_vec(), vec![]);
+        assert!(matches!(page.host().status("mia", "crew", &h), Err(HostError::Offline(_))));
+        let none = Fake::json(200, serde_json::json!({"ok": true}));
+        assert!(matches!(none.host().status("mia", "crew", &h), Err(HostError::Offline(_))));
     }
 
     #[test]

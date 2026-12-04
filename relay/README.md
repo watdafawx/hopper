@@ -74,11 +74,12 @@ All routes except `register` and `health` need
 | `POST /v1/groups/<id>/leave` | member (not the owner) |
 | `POST /v1/groups/<id>/in-step` | `{on}`: follow what other members follow |
 | `POST /v1/groups/<id>/follow` | `{from, inst}`: tell in-step members you followed a group pack |
-| `GET /v1/health` | `{ok:true, v:2, configs:true, jars:true, jar_max}` |
+| `GET /v1/health` | `{ok:true, v:2, configs:true, jars:true, jar_max, jar_status:true}` |
 | `PUT /v1/jars/<sha256>?group=<id>[&group=...]` | the jar as the body, `Content-Length` = its size → `{ok, sha256, size, expires}` |
 | `GET /v1/jars/<sha256>?group=<id>` | the bytes (`application/octet-stream`, `nosniff`, attachment) |
 | `POST /v1/jars/<sha256>/done` | `{group, state: got \| declined}` |
 | `POST /v1/jars/<sha256>/withdraw` | the sender takes it back from every group |
+| `GET /v1/jars/<sha256>/status?group=<id>` | the sender only: `{ok, members: [{id, name, state: got \| declined \| pending}], at}`; anyone else, or no such jar or group: `404` |
 
 A group is invisible to anyone who isn't in it (404). Until you say yes to
 an invitation you see its name and its owner only; once in, other members
@@ -140,7 +141,7 @@ treated as hostile:
 | Bytes | hashed while streamed to a temp file; kept only if the sha256 is the id and it starts like a zip. Never opened, unpacked or run. Knowing a hash gets you nothing: an upload under it must carry the bytes | `400` `bad_bytes` / `415` `not_a_jar` |
 | Per sender | 100 MB and 30 jars held at once (a jar sent to two groups counts once; uploads still arriving count) | `409` `sender_full` |
 | Service | 2 GB and 2000 jars in all, and 1 GB of disk left free | `503` `busy` |
-| Rate | 10 uploads an hour per account (failed ones count), 30 per address; 60 downloads an hour per account; 3 transfers at once per account, 32 for the service | `429` `rate_limited` / `503` `busy` |
+| Rate | 10 uploads an hour per account (failed ones count), 30 per address; 60 downloads an hour per account; 600 status reads an hour per account (misses count); 3 transfers at once per account, 32 for the service | `429` `rate_limited` / `503` `busy` |
 | Time | 60 s plus 32 KB/s of its size for a whole transfer (25 MB: about 14 minutes); a socket stalled for 30 s is closed | closed |
 | Life | 7 days from the last send; deleted once every member it was sent to said `got` or `declined`, the sender withdraws or leaves, or the group is deleted. A member who leaves stops counting | |
 | Takedown | `/var/lib/hopper-mailbox/jar-blocklist.txt`, one sha256 per line (`#` comments), re-read when it changes: the jar is deleted at the next request and refused from then on | `451` `blocked` |
@@ -154,6 +155,26 @@ files in `jars/` that no entry names (only 64-hex names; anything else in
 the folder is left alone). `HOPPER_MAILBOX_JAR_DIR`,
 `HOPPER_MAILBOX_JAR_BLOCKLIST`, `HOPPER_MAILBOX_JAR_BYTES` and
 `HOPPER_MAILBOX_JAR_MIN_FREE` move or resize those (tests and local runs).
+
+**Who answered** (`GET /v1/jars/<sha256>/status?group=<id>`): only the member
+who sent the jar to that group can read it; everyone else, a wrong group, a
+jar that was never sent there and a bad hash all get the same `404`
+`not_found` as no such jar. It names each member of the group once (id and the
+name the group shows) as `got`, `declined` or `pending`. It never returns
+bytes, tokens or the hash of anyone else's jar. The answers are small notes in
+the state file (`jar_answers`), kept for 24 hours after the hold ends (everyone
+answered, withdrawn, expired) and at most 100 per sender, so the sender still
+sees who answered after the jar itself is gone. A member who leaves drops out
+of the list. Old desktops never call it, and the new key is ignored by the
+previous relay code.
+
+**Deploy and rollback (jar status).** Deploy order: this relay first, then the
+desktop that reads it. A desktop that finds `jar_status` missing from
+`/v1/health` keeps the old "Sent to X (n people)" wording, and old desktops
+keep working against the new relay, so the order is safe either way round.
+Rollback: put the previous `hopper_mailbox.py` back and restart
+`hopper-mailbox`; the extra `jar_answers` key in `state.json` is ignored and
+harmless (it can stay or be deleted). Nothing else changes on disk.
 
 **Takedown:**
 
