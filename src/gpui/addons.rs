@@ -367,8 +367,11 @@ const BAR_MENU_GAP: f32 = 14.0;
 const NAME_MIN: f32 = 16.0;
 const NAME_MAX: f32 = 40.0;
 /// Below this the name shows only a few letters, so the Update column goes
-/// too (about 12 characters of a name plus its end padding).
-const NAME_READ: f32 = 8.0;
+/// too. The cell's end padding and the sync arrows take about 2.5 rem of
+/// it: measured at zoom 125 in a 960 px window with the list open, a cell of
+/// "8" rem showed 4 letters ("Ae2…", "Bota…"), so 12 is what keeps about
+/// 12 characters of a name.
+const NAME_READ: f32 = 12.0;
 /// Below this the header's "Name" (with its sort arrow and the cell's end
 /// padding) doesn't fit, so the header shows nothing there.
 const NAME_LABEL_MIN: f32 = 4.0;

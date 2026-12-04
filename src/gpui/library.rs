@@ -258,9 +258,11 @@ const SIDEBAR_MAX: f32 = 36.0;
 const SIDEBAR_COLLAPSE: f32 = 10.0;
 const RAIL: f32 = 4.5;
 /// The narrowest page (rem) the instance list may leave on its own: the
-/// slim mods table needs about 12 rem before its name has any room, so below
-/// this the list folds to its rail (not saved), as it does for the dock.
-const LIST_PAGE_MIN: f32 = 16.0;
+/// slim mods table needs about 12 rem before its name has any room, and the
+/// hero's title and facts about 8 more: at 16 rem (zoom 175 in the smallest
+/// window) names read "Ae2…" and the facts "Mi…". Below this the list folds
+/// to its rail (not saved), as it does for the dock.
+const LIST_PAGE_MIN: f32 = 20.0;
 use crate::widgets::PAGE_MIN;
 
 /// The header's levels for a narrow page (`widgets::Fit`): 1 "Update pack",
