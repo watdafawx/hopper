@@ -77,7 +77,7 @@
 </div>
 
 <style>
-  .rich { color: #d4d4da; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+  .rich { color: var(--text); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
   .rich p { margin: 0 0 8px; }
   .h { color: var(--text); font-weight: 650; margin: 14px 0 6px; }
   .h1 { font-size: 18px; } .h2 { font-size: 16px; } .h3 { font-size: 14.5px; } .h4 { font-size: 13.5px; }
