@@ -2,6 +2,7 @@
 //! files, with a choice per file where both you and the pack changed it.
 
 use crate::widgets::Clickable as _;
+use crate::lazy_rows;
 use crate::store::Store;
 use crate::widgets;
 use gpui_kit::assets::IconName;
@@ -1576,44 +1577,23 @@ impl UpdatePreview {
                 continue;
             }
             let more = rows.len().saturating_sub(LIST_CAP);
-            for (rel, chip, diffable) in rows.into_iter().take(LIST_CAP) {
-                let diff = self.diffs.get(&rel).cloned();
-                let r1 = rel.clone();
-                out = out.child(
-                    v_flex().child(
-                        h_flex()
-                            .id(SharedString::from(format!("frow:{rel}")))
-                            .hover(|s| widgets::row_hover(s, cx))
-                            .gap_2()
-                            .pl_6()
-                            .pr_2()
-                            .py_0p5()
-                            .border_b_1()
-                            .border_color(border.opacity(0.5))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .truncate()
-                                    .child(rel.strip_prefix(folder.as_str()).unwrap_or(&rel).to_string()),
-                            )
-                            .children(chip.map(|(l, c)| widgets::chip(c).xsmall().child(l)))
-                            .when(diffable, |r| {
-                                r.child(
-                                    h_flex().w(rems(6.5)).flex_none().justify_end().child(
-                                        Button::new(SharedString::from(format!("{id}-diff:{rel}")))
-                                            .xsmall()
-                                            .ghost()
-                                            .label(if diff.is_some() { "Hide changes" } else { "Changes" })
-                                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_diff(r1.clone(), cx))),
-                                    ),
-                                )
-                            }),
-                    )
-                    .when_some(diff, |c, d| c.child(Self::diff_block(d, cx).mx_2())),
-                );
-            }
+            let mut rows = rows;
+            rows.truncate(LIST_CAP);
+            // Only the rows in view are built (a big folder has hundreds).
+            let kinds: Vec<lazy_rows::Kind> = rows
+                .iter()
+                .enumerate()
+                .map(|(i, (rel, chip, diffable))| {
+                    if self.diffs.contains_key(rel) { lazy_rows::kind(i) } else { u32::from(*diffable) * 2 + u32::from(chip.is_some()) }
+                })
+                .collect();
+            let (rows, id2, f2) = (std::rc::Rc::new(rows), id.to_string(), folder.clone());
+            out = out.child(lazy_rows::lazy_rows(
+                std::rc::Rc::new(kinds),
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    rows[range].iter().map(|r| this.file_row(&id2, &f2, r, cx)).collect()
+                }),
+            ));
             if more > 0 {
                 out = out.child(
                     widgets::caption(format!("…{more} more in {folder}: search to narrow"), cx)
@@ -1624,6 +1604,49 @@ impl UpdatePreview {
             }
         }
         out.into_any_element()
+    }
+
+    /// One file of [`Self::file_tree`]: its path under `folder`, its chip,
+    /// "Changes" when it has a diff, and the diff when open.
+    fn file_row(&self, id: &str, folder: &str, row: &(String, Option<(&'static str, Hsla)>, bool), cx: &mut Context<Self>) -> AnyElement {
+        let (rel, chip, diffable) = row;
+        let border = cx.theme().border;
+        let diff = self.diffs.get(rel).cloned();
+        let r1 = rel.clone();
+        v_flex()
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("frow:{rel}")))
+                    .hover(|s| widgets::row_hover(s, cx))
+                    .gap_2()
+                    .pl_6()
+                    .pr_2()
+                    .py_0p5()
+                    .border_b_1()
+                    .border_color(border.opacity(0.5))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .truncate()
+                            .child(rel.strip_prefix(folder).unwrap_or(rel).to_string()),
+                    )
+                    .children(chip.map(|(l, c)| widgets::chip(c).xsmall().child(l)))
+                    .when(*diffable, |r| {
+                        r.child(
+                            h_flex().w(rems(6.5)).flex_none().justify_end().child(
+                                Button::new(SharedString::from(format!("{id}-diff:{rel}")))
+                                    .xsmall()
+                                    .ghost()
+                                    .label(if diff.is_some() { "Hide changes" } else { "Changes" })
+                                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_diff(r1.clone(), cx))),
+                            ),
+                        )
+                    }),
+            )
+            .when_some(diff, |c, d| c.child(Self::diff_block(d, cx).mx_2()))
+            .into_any_element()
     }
 
     /// A dropped mod one of yours needs: a warning, and a button to keep it.
@@ -1732,26 +1755,42 @@ impl UpdatePreview {
         let theme = cx.theme();
         let border = theme.border;
         let more = rows.len().saturating_sub(LIST_CAP);
+        let mut rows = rows;
+        rows.truncate(LIST_CAP);
+        // Only the rows in view are built.
+        let kinds = std::rc::Rc::new(vec![0; rows.len()]);
+        let (rows, id) = (std::rc::Rc::new(rows), id.to_string());
         v_flex()
             .rounded(theme.radius)
             .border_1()
             .border_color(border)
-            .children(rows.into_iter().take(LIST_CAP).map(|(m, (label, color), detail)| {
-                h_flex()
-                    .id(SharedString::from(format!("mrow:{id}:{}:{}:{}", m.name, m.from, m.to)))
-                    .hover(|s| widgets::row_hover(s, cx))
-                    .gap_3()
-                    .px_2()
-                    .py_0p5()
-                    .border_b_1()
-                    .border_color(border.opacity(0.5))
-                    .child(self.mod_cell(format!("{id}:{}:{}:{}", m.name, m.from, m.to), &m.name, &m.icon, m.project, &m.folder, cx))
-                    .child(widgets::caption(detail, cx).text_xs().flex_1().min_w_0().truncate())
-                    .child(widgets::chip(color).xsmall().child(label))
-            }))
+            .child(lazy_rows::lazy_rows(
+                kinds,
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    rows[range].iter().map(|r| this.mod_row(&id, r, cx)).collect()
+                }),
+            ))
             .when(more > 0, |c| {
                 c.child(widgets::caption(format!("…{more} more: search to narrow"), cx).text_xs().px_2().py_1())
             })
+            .into_any_element()
+    }
+
+    /// One mod of [`Self::mod_rows`].
+    fn mod_row(&self, id: &str, row: &(hopper::packdiff::ModChange, (&'static str, Hsla), String), cx: &mut Context<Self>) -> AnyElement {
+        let (m, (label, color), detail) = row;
+        let border = cx.theme().border;
+        h_flex()
+            .id(SharedString::from(format!("mrow:{id}:{}:{}:{}", m.name, m.from, m.to)))
+            .hover(|s| widgets::row_hover(s, cx))
+            .gap_3()
+            .px_2()
+            .py_0p5()
+            .border_b_1()
+            .border_color(border.opacity(0.5))
+            .child(self.mod_cell(format!("{id}:{}:{}:{}", m.name, m.from, m.to), &m.name, &m.icon, m.project, &m.folder, cx))
+            .child(widgets::caption(detail.clone(), cx).text_xs().flex_1().min_w_0().truncate())
+            .child(widgets::chip(*color).xsmall().child(*label))
             .into_any_element()
     }
 
@@ -2186,7 +2225,6 @@ impl UpdatePreview {
                     labels: [&'static str; 2],
                     all: [&'static str; 2],
                     rows: &[hopper::packdiff::OffMod],
-                    this: &Self,
                     cx: &mut Context<Self>| {
             let keys: Vec<String> = rows.iter().map(|m| m.key.clone()).collect();
             let (k1, k2) = (keys.clone(), keys);
@@ -2221,66 +2259,24 @@ impl UpdatePreview {
                         ),
                 )
                 .child(widgets::caption(note, cx).text_xs())
-                .children(rows.iter().map(|m| {
-                    let on = this.turn_on.contains(&m.key);
-                    let key = m.key.clone();
-                    let detail = if m.from.is_empty() || m.from == m.to {
-                        m.to.clone()
-                    } else {
-                        format!("{}  →  {}", m.from, m.to)
-                    };
-                    let detail = if m.key.starts_with("u:") {
-                        format!(
-                            "yours {}  ·  pack's {}{}",
-                            m.from,
-                            m.to,
-                            if m.pack_newer { " (newer)" } else { " (older)" }
-                        )
-                    } else {
-                        detail
-                    };
-                    // Pressed and dragged down the list: the same choice on each row.
-                    let view = cx.entity();
-                    let set = {
-                        let key = key.clone();
-                        std::rc::Rc::new(move |v: usize, _: &mut Window, cx: &mut App| {
-                            let key = key.clone();
-                            view.update(cx, |this, cx| {
-                                let changed = if v == 1 { this.turn_on.insert(key) } else { this.turn_on.remove(&key) };
-                                if changed {
-                                    cx.notify();
-                                }
-                            })
-                        })
-                    };
-                    let paint = &this.paint;
-                    let opt = |ix: usize, label: &'static str| {
-                        let set = set.clone();
-                        crate::drag_pick::paint_option(widgets::SegItem::new().label(label), paint, title, ix, move |v, w, cx| set(v, w, cx))
-                    };
-                    let row_set = set.clone();
-                    crate::drag_pick::paint_row(h_flex().id(SharedString::from(format!("lrow:{}", m.key))), paint, title, move |v, w, cx| row_set(v, w, cx))
-                        .hover(|s| widgets::row_hover(s, cx))
-                        .gap_3()
-                        .py_0p5()
-                        .child(this.mod_cell(format!("cell:{}", m.key), &m.name, &m.icon, m.project, "", cx))
-                        .child(widgets::caption(detail, cx).text_xs().flex_1().min_w_0())
-                        .child(
-                            widgets::Segmented::new(SharedString::from(format!("pick:{}", m.key)))
-                                .xsmall()
-                                .selected_index(usize::from(on))
-                                .child(opt(0, labels[0]))
-                                .child(opt(1, labels[1]))
-                                .on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                                    if *ix == 1 {
-                                        this.turn_on.insert(key.clone());
-                                    } else {
-                                        this.turn_on.remove(&key);
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                }))
+                .child({
+                    // Only the rows in view are built. The list's gap between
+                    // rows is room under each, and the last row has none.
+                    let last = rows.len().saturating_sub(1);
+                    let kinds = std::rc::Rc::new((0..rows.len()).map(|i| if i == last { lazy_rows::kind(i) } else { 0 }).collect::<Vec<_>>());
+                    let rows = std::rc::Rc::new(rows.to_vec());
+                    lazy_rows::lazy_rows(
+                        kinds,
+                        cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                            range
+                                .map(|i| {
+                                    let row = this.choice_row(title, labels, &rows[i], cx);
+                                    if i < last { row.pb_1() } else { row }.into_any_element()
+                                })
+                                .collect()
+                        }),
+                    )
+                })
                 .into_any_element()
         };
         let mut out = v_flex().gap_4();
@@ -2291,7 +2287,6 @@ impl UpdatePreview {
                 ["Keep off", "Turn on"],
                 ["Keep all off", "Turn all on"],
                 &plan.off,
-                self,
                 cx,
             ));
         }
@@ -2302,7 +2297,6 @@ impl UpdatePreview {
                 ["Keep mine", "Use the pack's"],
                 ["Keep all mine", "Use all the pack's"],
                 &plan.updated,
-                self,
                 cx,
             ));
         }
@@ -2313,128 +2307,227 @@ impl UpdatePreview {
                 ["Leave out", "Add back"],
                 ["Leave all out", "Add all back"],
                 &plan.removed,
-                self,
                 cx,
             ));
         }
         Some(out.into_any_element())
     }
 
+    /// One mod of a [`Self::your_choices`] list: keep your choice or take
+    /// the pack's (`labels`), drag-pickable down the list.
+    fn choice_row(&self, title: &'static str, labels: [&'static str; 2], m: &hopper::packdiff::OffMod, cx: &mut Context<Self>) -> Stateful<Div> {
+        let on = self.turn_on.contains(&m.key);
+        let key = m.key.clone();
+        let detail = if m.from.is_empty() || m.from == m.to {
+            m.to.clone()
+        } else {
+            format!("{}  →  {}", m.from, m.to)
+        };
+        let detail = if m.key.starts_with("u:") {
+            format!(
+                "yours {}  ·  pack's {}{}",
+                m.from,
+                m.to,
+                if m.pack_newer { " (newer)" } else { " (older)" }
+            )
+        } else {
+            detail
+        };
+        // Pressed and dragged down the list: the same choice on each row.
+        let view = cx.entity();
+        let set = {
+            let key = key.clone();
+            std::rc::Rc::new(move |v: usize, _: &mut Window, cx: &mut App| {
+                let key = key.clone();
+                view.update(cx, |this, cx| {
+                    let changed = if v == 1 { this.turn_on.insert(key) } else { this.turn_on.remove(&key) };
+                    if changed {
+                        cx.notify();
+                    }
+                })
+            })
+        };
+        let paint = &self.paint;
+        let opt = |ix: usize, label: &'static str| {
+            let set = set.clone();
+            crate::drag_pick::paint_option(widgets::SegItem::new().label(label), paint, title, ix, move |v, w, cx| set(v, w, cx))
+        };
+        let row_set = set.clone();
+        crate::drag_pick::paint_row(h_flex().id(SharedString::from(format!("lrow:{}", m.key))), paint, title, move |v, w, cx| row_set(v, w, cx))
+            .hover(|s| widgets::row_hover(s, cx))
+            .gap_3()
+            .py_0p5()
+            .child(self.mod_cell(format!("cell:{}", m.key), &m.name, &m.icon, m.project, "", cx))
+            .child(widgets::caption(detail, cx).text_xs().flex_1().min_w_0())
+            .child(
+                widgets::Segmented::new(SharedString::from(format!("pick:{}", m.key)))
+                    .xsmall()
+                    .selected_index(usize::from(on))
+                    .child(opt(0, labels[0]))
+                    .child(opt(1, labels[1]))
+                    .on_click(cx.listener(move |this, ix: &usize, _, cx| {
+                        if *ix == 1 {
+                            this.turn_on.insert(key.clone());
+                        } else {
+                            this.turn_on.remove(&key);
+                        }
+                        cx.notify();
+                    })),
+            )
+    }
+
     fn conflicts(&self, rows: Vec<String>, cx: &mut Context<Self>) -> AnyElement {
+        // Only the rows in view are built: without the installed version
+        // every differing file is listed, often hundreds. A row with its
+        // settings or diff open has a height of its own; the rest share one
+        // (with or without the settings button, to be safe).
         let plan = match &self.plan {
-            Some(Ok(p)) => Some(p.clone()),
+            Some(Ok(p)) => Some(p),
             _ => None,
         };
+        let last = rows.len().saturating_sub(1);
+        let kinds: Vec<lazy_rows::Kind> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, rel)| {
+                // The last row has no gap under it: a height of its own too.
+                if i == last || self.settings_open.contains(rel) || self.diffs.contains_key(rel) {
+                    lazy_rows::kind(i)
+                } else {
+                    u32::from(plan.is_some_and(|p| p.settings.get(rel).is_some_and(|s| !s.is_empty())))
+                }
+            })
+            .collect();
+        let rows = std::rc::Rc::new(rows);
         v_flex()
             .pl(rems(1.25))
-            .gap_1()
-            .children(rows.into_iter().map(|rel| {
-                let can_both = plan.as_ref().is_some_and(|p| p.can_both(&rel));
-                let settings = plan.as_ref().and_then(|p| p.settings.get(&rel).cloned()).unwrap_or_default();
-                let pick = if self.both.contains(&rel) { 2 } else { usize::from(self.take.contains(&rel)) };
-                let diff = self.diffs.get(&rel).cloned();
-                let (r1, r2, r3) = (rel.clone(), rel.clone(), rel.clone());
-                // Pressed and dragged down the list: the same side on each file.
-                let view = cx.entity();
-                let set = {
-                    let rel = rel.clone();
-                    std::rc::Rc::new(move |v: usize, _: &mut Window, cx: &mut App| {
-                        let rel = rel.clone();
-                        view.update(cx, |this, cx| {
-                            let ok = v != 2 || matches!(&this.plan, Some(Ok(p)) if p.can_both(&rel));
-                            if ok && this.set_pick(&rel, v) {
-                                this.bulk = Bulk::Review;
-                                cx.notify();
-                            }
+            .child(lazy_rows::lazy_rows(
+                std::rc::Rc::new(kinds),
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    range
+                        .map(|i| {
+                            let row = this.conflict_row(&rows[i], cx);
+                            // The list's gap between rows, as room under each.
+                            if i < last { row.pb_1() } else { row }.into_any_element()
                         })
-                    })
-                };
-                let paint = &self.paint;
-                let opt = |ix: usize, label: &'static str| {
-                    let set = set.clone();
-                    crate::drag_pick::paint_option(widgets::SegItem::new().label(label), paint, "conflicts", ix, move |v, w, cx| set(v, w, cx))
-                };
-                let row_set = set.clone();
-                let n_set = settings.len();
-                let mine_n = settings.iter().filter(|d| d.changed_by_you).count();
-                let open_set = self.settings_open.contains(&rel);
-                let theme = cx.theme().clone();
-                let owner = plan.as_ref().and_then(|p| p.owners.get(&rel).cloned());
-                v_flex()
+                        .collect()
+                }),
+            ))
+            .into_any_element()
+    }
+
+    /// One file of [`Self::conflicts`]: Mine / Pack's (/ Both), its
+    /// settings that differ and its diff when open.
+    fn conflict_row(&self, rel: &str, cx: &mut Context<Self>) -> Div {
+        let plan = match &self.plan {
+            Some(Ok(p)) => Some(p),
+            _ => None,
+        };
+        let rel = rel.to_string();
+        let can_both = plan.as_ref().is_some_and(|p| p.can_both(&rel));
+        let settings = plan.as_ref().and_then(|p| p.settings.get(&rel).cloned()).unwrap_or_default();
+        let pick = if self.both.contains(&rel) { 2 } else { usize::from(self.take.contains(&rel)) };
+        let diff = self.diffs.get(&rel).cloned();
+        let (r1, r2, r3) = (rel.clone(), rel.clone(), rel.clone());
+        // Pressed and dragged down the list: the same side on each file.
+        let view = cx.entity();
+        let set = {
+            let rel = rel.clone();
+            std::rc::Rc::new(move |v: usize, _: &mut Window, cx: &mut App| {
+                let rel = rel.clone();
+                view.update(cx, |this, cx| {
+                    let ok = v != 2 || matches!(&this.plan, Some(Ok(p)) if p.can_both(&rel));
+                    if ok && this.set_pick(&rel, v) {
+                        this.bulk = Bulk::Review;
+                        cx.notify();
+                    }
+                })
+            })
+        };
+        let paint = &self.paint;
+        let opt = |ix: usize, label: &'static str| {
+            let set = set.clone();
+            crate::drag_pick::paint_option(widgets::SegItem::new().label(label), paint, "conflicts", ix, move |v, w, cx| set(v, w, cx))
+        };
+        let row_set = set.clone();
+        let n_set = settings.len();
+        let mine_n = settings.iter().filter(|d| d.changed_by_you).count();
+        let open_set = self.settings_open.contains(&rel);
+        let theme = cx.theme().clone();
+        let owner = plan.as_ref().and_then(|p| p.owners.get(&rel).cloned());
+        v_flex()
+            .child(
+                crate::drag_pick::paint_row(h_flex().id(SharedString::from(format!("crow:{rel}"))), paint, "conflicts", move |v, w, cx| row_set(v, w, cx))
+                    .hover(|s| widgets::row_hover(s, cx))
+                    .gap_2()
+                    .py_0p5()
+                    .child(self.owner_icon(&rel, owner, cx))
                     .child(
-                        crate::drag_pick::paint_row(h_flex().id(SharedString::from(format!("crow:{rel}"))), paint, "conflicts", move |v, w, cx| row_set(v, w, cx))
-                            .hover(|s| widgets::row_hover(s, cx))
-                            .gap_2()
-                            .py_0p5()
-                            .child(self.owner_icon(&rel, owner, cx))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_sm()
-                                    .truncate()
-                                    .child(rel.clone()),
-                            )
-                            .when(n_set > 0, |d| {
-                                d.child(
-                                    Button::new(SharedString::from(format!("sets:{rel}")))
-                                        .xsmall()
-                                        .ghost()
-                                        .label(if mine_n > 0 { format!("{mine_n} of yours · {n_set} differ") } else { format!("{} differ", hopper::words::count(n_set, "setting")) })
-                                        .tooltip("The settings where yours and the pack's differ")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if !this.settings_open.remove(&r3) {
-                                                this.settings_open.insert(r3.clone());
-                                            }
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                            .child(
-                                Button::new(SharedString::from(format!("diff:{rel}")))
-                                    .xsmall()
-                                    .ghost()
-                                    .label(if diff.is_some() { "Hide changes" } else { "Changes" })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.toggle_diff(r1.clone(), cx)
-                                    })),
-                            )
-                            .child(
-                                widgets::Segmented::new(SharedString::from(format!("pick:{rel}")))
-                                    .xsmall()
-                                    .selected_index(pick)
-                                    .child(opt(0, "Mine"))
-                                    .child(opt(1, "Pack's"))
-                                    .when(can_both, |t| t.child(opt(2, "Both")))
-                                    .on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                                        this.set_pick(&r2, *ix);
-                                        this.bulk = Bulk::Review;
-                                        cx.notify();
-                                    })),
-                            ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .truncate()
+                            .child(rel.clone()),
                     )
-                    .when(open_set, |c| {
-                        c.child(
-                            v_flex()
-                                .pl_3()
-                                .pb_1()
-                                .gap_0p5()
-                                .when(can_both, |d| d.child(widgets::caption("Both: the pack's new file, with the settings you changed put back in.", cx).text_xs()))
-                                .children(settings.iter().take(200).map(|s| {
-                                    h_flex()
-                                        .gap_2()
-                                        .text_xs()
-                                        .child(div().w(rems(14.)).flex_none().truncate().child(s.label.clone()))
-                                        .child(div().font_family("Consolas").text_color(theme.muted_foreground).truncate().max_w(rems(12.)).child(format!("yours {}", s.yours)))
-                                        .child(Icon::new(IconName::ArrowRight).xsmall().text_color(theme.muted_foreground))
-                                        .child(div().font_family("Consolas").truncate().max_w(rems(12.)).child(format!("pack's {}", s.pack)))
-                                        .when(s.changed_by_you, |d| d.child(widgets::chip(theme.primary).child("you changed it")))
+                    .when(n_set > 0, |d| {
+                        d.child(
+                            Button::new(SharedString::from(format!("sets:{rel}")))
+                                .xsmall()
+                                .ghost()
+                                .label(if mine_n > 0 { format!("{mine_n} of yours · {n_set} differ") } else { format!("{} differ", hopper::words::count(n_set, "setting")) })
+                                .tooltip("The settings where yours and the pack's differ")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !this.settings_open.remove(&r3) {
+                                        this.settings_open.insert(r3.clone());
+                                    }
+                                    cx.notify();
                                 })),
                         )
                     })
-                    .when_some(diff, |c, d| c.child(Self::diff_block(d, cx)))
-            }))
-            .into_any_element()
+                    .child(
+                        Button::new(SharedString::from(format!("diff:{rel}")))
+                            .xsmall()
+                            .ghost()
+                            .label(if diff.is_some() { "Hide changes" } else { "Changes" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_diff(r1.clone(), cx)
+                            })),
+                    )
+                    .child(
+                        widgets::Segmented::new(SharedString::from(format!("pick:{rel}")))
+                            .xsmall()
+                            .selected_index(pick)
+                            .child(opt(0, "Mine"))
+                            .child(opt(1, "Pack's"))
+                            .when(can_both, |t| t.child(opt(2, "Both")))
+                            .on_click(cx.listener(move |this, ix: &usize, _, cx| {
+                                this.set_pick(&r2, *ix);
+                                this.bulk = Bulk::Review;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(open_set, |c| {
+                c.child(
+                    v_flex()
+                        .pl_3()
+                        .pb_1()
+                        .gap_0p5()
+                        .when(can_both, |d| d.child(widgets::caption("Both: the pack's new file, with the settings you changed put back in.", cx).text_xs()))
+                        .children(settings.iter().take(200).map(|s| {
+                            h_flex()
+                                .gap_2()
+                                .text_xs()
+                                .child(div().w(rems(14.)).flex_none().truncate().child(s.label.clone()))
+                                .child(div().font_family("Consolas").text_color(theme.muted_foreground).truncate().max_w(rems(12.)).child(format!("yours {}", s.yours)))
+                                .child(Icon::new(IconName::ArrowRight).xsmall().text_color(theme.muted_foreground))
+                                .child(div().font_family("Consolas").truncate().max_w(rems(12.)).child(format!("pack's {}", s.pack)))
+                                .when(s.changed_by_you, |d| d.child(widgets::chip(theme.primary).child("you changed it")))
+                        })),
+                )
+            })
+            .when_some(diff, |c, d| c.child(Self::diff_block(d, cx)))
     }
 
     /// The icon of the mod a conflicting file belongs to, in front of its
@@ -2560,7 +2653,6 @@ impl Render for UpdatePreview {
                 .child(e.clone())
                 .into_any_element(),
             Some(Ok(plan)) => {
-                let plan = plan.clone();
                 let server_mode = self.server.is_some();
                 let theme = cx.theme();
                 let mc_change = self.mc_change.clone();
@@ -2804,6 +2896,13 @@ fn job_button(id: &'static str, icon: IconName, j: Option<&hopper::jobs::JobStat
 /// Previews updating an instance's modpack to `file`, then updates it.
 pub fn open(store: Entity<Store>, root: PathBuf, file: cf::File, window: &mut Window, cx: &mut App) {
     show(store, root, file, None, window, cx)
+}
+
+/// The dialog over a made-up plan (`--dialog update-sample`), on the
+/// What's new tab (empty without a pack): nothing is downloaded.
+pub fn open_sample(store: Entity<Store>, root: PathBuf, plan: UpdatePlan, window: &mut Window, cx: &mut App) {
+    let file = plan.file.clone();
+    show(store, root, file, Some(Ok(plan)), window, cx);
 }
 
 /// Moves an instance's modpack to a picked version (an update or a roll

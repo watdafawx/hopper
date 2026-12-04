@@ -358,6 +358,60 @@ pub fn settle_unedited(files: &mut [FileChange], mut kind: impl FnMut(&str) -> E
 }
 
 impl UpdatePlan {
+    /// A made-up plan of a big quick update, for the desktop's dialog
+    /// preview (`--dialog update-sample`): `files` pack files written (a
+    /// fifth replaced, the rest new, most of them in config/), `conflicts`
+    /// files that differ and 39 mods updated. Nothing points at a real zip,
+    /// so a file's "Changes" shows no text.
+    pub fn sample(files: usize, conflicts: usize) -> UpdatePlan {
+        let folder = |i: usize| match i % 50 {
+            0 => "defaultconfigs",
+            1 => "kubejs/data",
+            2 => "local",
+            _ => "config",
+        };
+        let mut list: Vec<FileChange> = (0..files)
+            .map(|i| FileChange {
+                rel: format!("{}/sample-mod-{:04}/settings-{i:04}.toml", folder(i), i / 7),
+                action: if i % 5 == 0 { FileAction::Update } else { FileAction::Add },
+            })
+            .collect();
+        list.extend((0..conflicts).map(|i| FileChange { rel: format!("config/edited-{i:04}.toml"), action: FileAction::Conflict }));
+        UpdatePlan {
+            file: cf::File { display_name: "Sample Pack 2.0".into(), file_name: "Sample-Pack-2.0.zip".into(), ..Default::default() },
+            mods: (0..39)
+                .map(|i| ModChange {
+                    name: format!("Sample mod {i:02}"),
+                    from: format!("samplemod{i:02}-1.0.jar"),
+                    to: format!("samplemod{i:02}-1.1.jar"),
+                    action: ModAction::Update,
+                    ..Default::default()
+                })
+                .collect(),
+            files: list,
+            kept_mods: 0,
+            off: Vec::new(),
+            removed: Vec::new(),
+            updated: Vec::new(),
+            still_off: Vec::new(),
+            off_old: HashMap::new(),
+            base_known: false,
+            compared: false,
+            needed: Vec::new(),
+            your_mods: Vec::new(),
+            your_files: Vec::new(),
+            mod_made: 0,
+            new_zip: PathBuf::new(),
+            prefixes: Vec::new(),
+            same: Vec::new(),
+            merged: HashMap::new(),
+            settings: HashMap::new(),
+            settings_merged: HashMap::new(),
+            quiet: Vec::new(),
+            owners: HashMap::new(),
+        }
+    }
+
     pub fn count(&self, action: FileAction) -> usize {
         self.files.iter().filter(|f| f.action == action).count()
     }
@@ -1755,6 +1809,21 @@ mod tests {
 
     fn h(s: &str) -> String {
         sha1_of(s.as_bytes())
+    }
+
+    #[test]
+    fn sample_plan_has_the_asked_for_files() {
+        let p = UpdatePlan::sample(1035, 12);
+        assert_eq!(p.files.len(), 1047);
+        assert_eq!(p.count(FileAction::Update), 207);
+        assert_eq!(p.count(FileAction::Add), 828);
+        assert_eq!(p.count(FileAction::Conflict), 12);
+        assert_eq!(p.mods.len(), 39);
+        // Most land in config/, like a real pack's.
+        assert!(p.files.iter().filter(|f| f.rel.starts_with("config/")).count() > 900);
+        // No two files share a path.
+        let paths: std::collections::HashSet<_> = p.files.iter().map(|f| &f.rel).collect();
+        assert_eq!(paths.len(), p.files.len());
     }
 
     #[test]

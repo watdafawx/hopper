@@ -872,6 +872,17 @@ impl AppView {
                 }
                 // `--dialog relay-host-key --state first|how|changed|changed-ticked|signed-in`
                 "relay-host-key" => crate::relay_setup::open_preview(&state, window, cx),
+                // A big made-up pack update on the first instance, to check the
+                // dialog's long lists: `--state 1035` (files written) or
+                // `--state 1035:400` (and files that differ).
+                "update-sample" => {
+                    let root = this.store.read(cx).instances().first().map(|i| i.root.clone());
+                    let (files, conflicts) = state.split_once(':').unwrap_or((state.as_str(), "0"));
+                    if let Some(r) = root {
+                        let plan = hopper::packdiff::UpdatePlan::sample(files.parse().unwrap_or(1035), conflicts.parse().unwrap_or(0));
+                        crate::pack_update::open_sample(this.store.clone(), r, plan, window, cx);
+                    }
+                }
                 "redeem" => crate::dialogs::open_redeem(this.store.clone(), window, cx),
                 "accounts" => crate::accounts::open(this.store.clone(), window, cx),
                 _ => {}

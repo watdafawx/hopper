@@ -54,6 +54,7 @@ mod java_form;
 mod window_form;
 mod launchers_list;
 mod library;
+mod lazy_rows;
 mod line_select;
 mod link_open;
 mod logos;
