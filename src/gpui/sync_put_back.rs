@@ -49,28 +49,44 @@ fn unix_now() -> u64 {
 }
 
 /// The dialog's rows, from a plan: what each change does, and what stays.
+/// A friend's week can be hundreds of rows, so a long list builds only the
+/// rows in view.
 pub fn plan_view(plan: &UndoPlan, env: &crate::sync_cards::Env, cx: &App) -> AnyElement {
-    let theme = cx.theme().clone();
-    let mut list = v_flex().w_full().gap_1();
-    for (ix, r) in plan.rows.iter().enumerate() {
-        let info = (env.info)(&r.file, cx);
-        let peek = env.peek.clone();
-        let name = if info.name.is_empty() { crate::sync_cards::name_of_file(&r.file) } else { info.name.clone() };
-        list = list.child(
-            h_flex()
-                .id(("undo-row", ix))
-                .w_full()
-                .gap_2()
-                .p_1()
-                .items_center()
-                .text_sm()
-                .rounded(theme.radius)
-                .hover(|d| widgets::row_hover(d, cx))
-                .child(h_flex().flex_none().max_w(rems(14.)).overflow_hidden().child(widgets::mod_link(format!("undo-mod:{ix}"), name, info.icon.as_deref(), info.project, move |p, w, cx| peek(p, w, cx), cx).font_semibold()))
-                .child(div().min_w_0().flex_1().truncate().text_color(theme.muted_foreground).child(r.says.clone())),
-        );
+    if !crate::lazy_rows::is_long(plan.rows.len()) {
+        return v_flex().w_full().gap_1().children(plan.rows.iter().enumerate().map(|(ix, r)| plan_row(ix, r, env, cx))).into_any_element();
     }
-    list.into_any_element()
+    let (rows, env) = (Rc::new(plan.rows.clone()), env.clone());
+    let last = rows.len() - 1;
+    crate::lazy_rows::lazy_rows(Rc::new(crate::lazy_rows::gap_kinds(rows.len(), |_| 0)), move |range, _, cx| {
+        range
+            .map(|ix| {
+                // The list's gap, as room under each row.
+                let row = plan_row(ix, &rows[ix], &env, cx);
+                if ix < last { div().pb_1().child(row).into_any_element() } else { row }
+            })
+            .collect()
+    })
+    .into_any_element()
+}
+
+/// One row of [`plan_view`].
+fn plan_row(ix: usize, r: &hopper::synccore::cards::UndoRow, env: &crate::sync_cards::Env, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let info = (env.info)(&r.file, cx);
+    let peek = env.peek.clone();
+    let name = if info.name.is_empty() { crate::sync_cards::name_of_file(&r.file) } else { info.name.clone() };
+    h_flex()
+        .id(("undo-row", ix))
+        .w_full()
+        .gap_2()
+        .p_1()
+        .items_center()
+        .text_sm()
+        .rounded(theme.radius)
+        .hover(|d| widgets::row_hover(d, cx))
+        .child(h_flex().flex_none().max_w(rems(14.)).overflow_hidden().child(widgets::mod_link(format!("undo-mod:{ix}"), name, info.icon.as_deref(), info.project, move |p, w, cx| peek(p, w, cx), cx).font_semibold()))
+        .child(div().min_w_0().flex_1().truncate().text_color(theme.muted_foreground).child(r.says.clone()))
+        .into_any_element()
 }
 
 /// What the plan leaves alone, in grey; outside the scrolling rows so it is

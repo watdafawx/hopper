@@ -1047,12 +1047,15 @@ impl BackupsView {
         let picked = Rc::new(std::cell::Cell::new(g.closest));
         let pid = f.src.as_ref().map_or(0, |r| r.project_id);
         let icon = f.src.as_ref().and_then(|r| r.addon.as_ref()).map(|a| a.icon.clone()).unwrap_or_default();
+        // A mod can have hundreds of files: shared, so each frame of the
+        // dialog doesn't copy them.
+        let (choices, closest) = (Rc::new(g.choices.clone()), g.closest);
         window.open_dialog(cx, move |dialog, window, cx| {
             let theme = cx.theme().clone();
             let now = picked.get();
             let label = |file: &hopper::cf::File| hopper::undo::version_of(&file.file_name);
-            let ok_label = format!("Roll back to {}", g.choices.get(now).map(label).unwrap_or_default());
-            let (view2, f2, files, p2) = (view.clone(), f.clone(), g.choices.clone(), picked.clone());
+            let ok_label = format!("Roll back to {}", choices.get(now).map(label).unwrap_or_default());
+            let (view2, f2, files, p2) = (view.clone(), f.clone(), choices.clone(), picked.clone());
             let title = view.update(cx, |v, cx| {
                 h_flex()
                     .gap_1p5()
@@ -1075,32 +1078,7 @@ impl BackupsView {
                                 .rounded(theme.radius)
                                 .border_1()
                                 .border_color(theme.border)
-                                .children(g.choices.iter().enumerate().map(|(i, file)| {
-                                    let p = picked.clone();
-                                    let hint = if i == g.closest {
-                                        "closest".to_string()
-                                    } else if i == 0 {
-                                        "newest".to_string()
-                                    } else {
-                                        String::new()
-                                    };
-                                    let date = hopper::time::date_of(&file.file_date);
-                                    let row = h_flex()
-                                        .id(("pick", i))
-                                        .gap_2()
-                                        .px_3()
-                                        .py_1p5()
-                                        .text_sm()
-                                        .clickable(cx)
-                                        .hover(|s| widgets::row_hover(s, cx))
-                                        .on_click(move |_, window, _| {
-                                            p.set(i);
-                                            window.refresh();
-                                        })
-                                        .child(div().flex_1().min_w_0().truncate().child(label(file)))
-                                        .child(widgets::caption([hint, date].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "), cx).text_xs());
-                                    if i == now { widgets::row_selected(row, cx) } else { row }
-                                })),
+                                .child(roll_back_rows(choices.clone(), closest, picked.clone(), cx)),
                         ),
                 )
                 .footer(
@@ -1454,4 +1432,48 @@ pub(crate) fn undone(store: &Entity<crate::store::Store>, root: &std::path::Path
         s.reload_instance(root, cx);
         s.identify_jars(root, jars);
     });
+}
+
+/// The versions to roll back to, one row each (the one picked marked). A mod
+/// can have hundreds, so a long list builds only the rows in view.
+fn roll_back_rows(choices: Rc<Vec<hopper::cf::File>>, closest: usize, picked: Rc<std::cell::Cell<usize>>, cx: &App) -> AnyElement {
+    let now = picked.get();
+    if !crate::lazy_rows::is_long(choices.len()) {
+        return v_flex().children((0..choices.len()).map(|i| roll_back_row(&choices, i, closest, now, &picked, cx))).into_any_element();
+    }
+    // The picked row's bar is painted inside it: every row has one height.
+    let kinds = vec![0; choices.len()];
+    crate::lazy_rows::lazy_rows(Rc::new(kinds), move |range, _, cx| {
+        range.map(|i| roll_back_row(&choices, i, closest, now, &picked, cx)).collect()
+    })
+    .into_any_element()
+}
+
+/// One row of [`roll_back_rows`].
+fn roll_back_row(choices: &[hopper::cf::File], i: usize, closest: usize, now: usize, picked: &Rc<std::cell::Cell<usize>>, cx: &App) -> AnyElement {
+    let file = &choices[i];
+    let p = picked.clone();
+    let hint = if i == closest {
+        "closest".to_string()
+    } else if i == 0 {
+        "newest".to_string()
+    } else {
+        String::new()
+    };
+    let date = hopper::time::date_of(&file.file_date);
+    let row = h_flex()
+        .id(("pick", i))
+        .gap_2()
+        .px_3()
+        .py_1p5()
+        .text_sm()
+        .clickable(cx)
+        .hover(|s| widgets::row_hover(s, cx))
+        .on_click(move |_, window, _| {
+            p.set(i);
+            window.refresh();
+        })
+        .child(div().flex_1().min_w_0().truncate().child(hopper::undo::version_of(&file.file_name)))
+        .child(widgets::caption([hint, date].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "), cx).text_xs());
+    if i == now { widgets::row_selected(row, cx) } else { row }.into_any_element()
 }

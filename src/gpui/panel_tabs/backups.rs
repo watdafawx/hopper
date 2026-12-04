@@ -893,10 +893,130 @@ impl BackupsTab {
             .into_any_element()
     }
 
-    fn list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let _ = window;
+    /// One backup of the list (row `i`), read from the loaded data.
+    fn backup_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let busy = self.busy.is_some();
+        let open = self.open.as_ref().map(|o| o.name.clone());
+        let many = self.sel.many();
+        let Some(b) = self.data.ready().and_then(|d| d.backups.get(i)) else { return div().into_any_element() };
+        // Several picked show as picked; else the one open does.
+        let sel = if many { self.sel.contains(&b.name) } else { open.as_deref() == Some(b.name.as_str()) };
+        let (b1, b2, b3, b4) = (b.clone(), b.clone(), b.clone(), b.clone());
+        let copies = self.copies_chip(b, i, cx);
+        let row = h_flex()
+            .id(("backup", i))
+            .gap_3()
+            .items_center()
+            .px_3()
+            .py_2()
+            .rounded(theme.radius)
+            .clickable(cx)
+            // A click opens it; Ctrl and Shift pick several.
+            .on_click(cx.listener(move |t, e: &ClickEvent, _, cx| {
+                let order = t.order();
+                if t.sel.click(&b1.name, e.modifiers(), &order) {
+                    t.browse(b1.clone(), cx)
+                } else {
+                    cx.notify()
+                }
+            }))
+            .child(
+                Icon::new(if b.full { IconName::Database } else { IconName::Archive })
+                    .text_color(theme.muted_foreground),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().text_sm().child(when(b.at)))
+                            .child(widgets::chip(theme.muted_foreground).child(if b.full { "Everything" } else { "Worlds only" }))
+                            .when(!b.kind.is_empty() && b.kind != "manual", |r| {
+                                r.child(widgets::chip(theme.muted_foreground).child(b.kind.clone()))
+                            })
+                            .when(b.zip, |r| {
+                                r.child(
+                                    div()
+                                        .id(("zip", i))
+                                        .flex_none()
+                                        .tooltip(|w, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new("Made by an older Hopper Server: a full zip").build(w, cx)
+                                        })
+                                        .child(widgets::chip(theme.muted_foreground).child("zip")),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .truncate()
+                            .text_color(theme.muted_foreground)
+                            .child(if b.note.is_empty() { b.name.clone() } else { b.note.clone() }),
+                    ),
+            )
+            .children(copies)
+            .child(div().text_sm().text_color(theme.muted_foreground).child(bytes(b.size)))
+            .child(
+                Button::new(("download", i))
+                    .ghost()
+                    .small()
+                    .icon(IconName::Download)
+                    .tooltip("Download as a zip")
+                    .on_click(cx.listener(move |t, _, w, cx| t.download(b4.clone(), w, cx))),
+            )
+            .child(
+                Button::new(("restore-all", i))
+                    .outline()
+                    .small()
+                    .icon(IconName::RotateCcw)
+                    .label("Restore")
+                    .disabled(busy)
+                    .on_click(cx.listener(move |t, _, w, cx| t.ask_restore(b2.clone(), vec![], w, cx))),
+            )
+            .child(
+                Button::new(("delete", i))
+                    .ghost()
+                    .small()
+                    .icon(IconName::Trash)
+                    .tooltip("Delete")
+                    .on_click(cx.listener(move |t, _, w, cx| t.ask_delete(b3.clone(), w, cx))),
+            );
+        if sel { widgets::row_selected(row, cx).into_any_element() } else { widgets::row_hover(row, cx).into_any_element() }
+    }
+
+    /// The backups, one under another with the list's gap. Hundreds of
+    /// scheduled backups are normal, so a long list builds only the rows in view.
+    fn backup_rows(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(d) = self.data.ready() else { return div().into_any_element() };
+        let n = d.backups.len();
+        if !crate::lazy_rows::is_long(n) {
+            return v_flex().gap_1().children((0..n).map(|i| self.backup_row(i, cx))).into_any_element();
+        }
+        // The copies chip, the "zip" chip and the kind chip set a row's height.
+        let copies = d.places.iter().any(|p| p.on && p.enabled);
+        let kinds = crate::lazy_rows::gap_kinds(n, |i| {
+            let b = &d.backups[i];
+            crate::lazy_rows::Kind::from(copies && !b.zip)
+                | crate::lazy_rows::Kind::from(b.zip) << 1
+                | crate::lazy_rows::Kind::from(!b.kind.is_empty() && b.kind != "manual") << 2
+        });
+        let last = n - 1;
+        crate::lazy_rows::lazy_rows(
+            std::rc::Rc::new(kinds),
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                // The list's gap, as room under each row.
+                range.map(|i| if i < last { div().pb_1().child(this.backup_row(i, cx)).into_any_element() } else { this.backup_row(i, cx) }).collect()
+            }),
+        )
+        .into_any_element()
+    }
+
+    fn list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let _ = window;
         let Some(d) = self.data.ready() else {
             return load_state(&self.data, cx).unwrap_or_else(|| div().into_any_element());
         };
@@ -904,101 +1024,7 @@ impl BackupsTab {
             return widgets::empty_state(IconName::Archive, "No backups yet", Some("Back up worlds or Back up everything makes the first one.".into()), cx)
                 .into_any_element();
         }
-        let open = self.open.as_ref().map(|o| o.name.clone());
         let many = self.sel.many();
-        let rows: Vec<AnyElement> = d
-            .backups
-            .iter()
-            .enumerate()
-            .map(|(i, b)| {
-                // Several picked show as picked; else the one open does.
-                let sel = if many { self.sel.contains(&b.name) } else { open.as_deref() == Some(b.name.as_str()) };
-                let (b1, b2, b3, b4) = (b.clone(), b.clone(), b.clone(), b.clone());
-                let copies = self.copies_chip(b, i, cx);
-                let row = h_flex()
-                    .id(("backup", i))
-                    .gap_3()
-                    .items_center()
-                    .px_3()
-                    .py_2()
-                    .rounded(theme.radius)
-                    .clickable(cx)
-                    // A click opens it; Ctrl and Shift pick several.
-                    .on_click(cx.listener(move |t, e: &ClickEvent, _, cx| {
-                        let order = t.order();
-                        if t.sel.click(&b1.name, e.modifiers(), &order) {
-                            t.browse(b1.clone(), cx)
-                        } else {
-                            cx.notify()
-                        }
-                    }))
-                    .child(
-                        Icon::new(if b.full { IconName::Database } else { IconName::Archive })
-                            .text_color(theme.muted_foreground),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(div().text_sm().child(when(b.at)))
-                                    .child(widgets::chip(theme.muted_foreground).child(if b.full { "Everything" } else { "Worlds only" }))
-                                    .when(!b.kind.is_empty() && b.kind != "manual", |r| {
-                                        r.child(widgets::chip(theme.muted_foreground).child(b.kind.clone()))
-                                    })
-                                    .when(b.zip, |r| {
-                                        r.child(
-                                            div()
-                                                .id(("zip", i))
-                                                .flex_none()
-                                                .tooltip(|w, cx| {
-                                                    gpui_kit::component::tooltip::Tooltip::new("Made by an older Hopper Server: a full zip").build(w, cx)
-                                                })
-                                                .child(widgets::chip(theme.muted_foreground).child("zip")),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .truncate()
-                                    .text_color(theme.muted_foreground)
-                                    .child(if b.note.is_empty() { b.name.clone() } else { b.note.clone() }),
-                            ),
-                    )
-                    .children(copies)
-                    .child(div().text_sm().text_color(theme.muted_foreground).child(bytes(b.size)))
-                    .child(
-                        Button::new(("download", i))
-                            .ghost()
-                            .small()
-                            .icon(IconName::Download)
-                            .tooltip("Download as a zip")
-                            .on_click(cx.listener(move |t, _, w, cx| t.download(b4.clone(), w, cx))),
-                    )
-                    .child(
-                        Button::new(("restore-all", i))
-                            .outline()
-                            .small()
-                            .icon(IconName::RotateCcw)
-                            .label("Restore")
-                            .disabled(busy)
-                            .on_click(cx.listener(move |t, _, w, cx| t.ask_restore(b2.clone(), vec![], w, cx))),
-                    )
-                    .child(
-                        Button::new(("delete", i))
-                            .ghost()
-                            .small()
-                            .icon(IconName::Trash)
-                            .tooltip("Delete")
-                            .on_click(cx.listener(move |t, _, w, cx| t.ask_delete(b3.clone(), w, cx))),
-                    );
-                if sel { widgets::row_selected(row, cx).into_any_element() } else { widgets::row_hover(row, cx).into_any_element() }
-            })
-            .collect();
         let bar = many.then(|| {
             let view = cx.entity();
             let v2 = view.clone();
@@ -1049,9 +1075,63 @@ impl BackupsTab {
                 }
                 cx.notify();
             }))
-            .child(v_flex().id("backup-list").size_full().gap_1().overflow_y_scrollbar().children(rows))
+            .child(v_flex().id("backup-list").size_full().overflow_y_scrollbar().child(self.backup_rows(cx)))
             .children(bar)
             .into_any_element()
+    }
+
+    /// One item of the open backup (row `i`).
+    fn item_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(it) = self.items.ready().and_then(|l| l.get(i)) else { return div().into_any_element() };
+        let (path, p2) = (it.path.clone(), it.path.clone());
+        let ticked = self.picked.contains(&it.path);
+        let row = h_flex()
+            .id(("pick-row", i))
+            .gap_2()
+            .items_center()
+            .px_2()
+            .py_1()
+            .rounded(theme.radius)
+            .clickable(cx)
+            // A tick list: a click ticks or unticks the row,
+            // Shift ticks the rows from the last one to here.
+            .on_click(cx.listener(move |t, e: &ClickEvent, _, cx| {
+                let order = t.item_order();
+                t.picked.click(&p2, tick_click(e.modifiers()), &order);
+                cx.notify();
+            }))
+            .child(
+                Checkbox::new(("pick", i))
+                    .checked(ticked)
+                    .on_click(cx.listener(move |t, _: &bool, window, cx| {
+                        // The row's own click would tick it a second time.
+                        cx.stop_propagation();
+                        let order = t.item_order();
+                        t.picked.click(&path, tick_click(window.modifiers()), &order);
+                        cx.notify();
+                    })),
+            )
+            .child(div().flex_1().min_w_0().truncate().text_sm().child(it.path.clone()))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{} · {}", if it.files == 1 { "1 file".into() } else { format!("{} files", it.files) }, bytes(it.size))),
+            );
+        if ticked { widgets::row_selected(row, cx) } else { row.hover(|s| widgets::row_hover(s, cx)) }.into_any_element()
+    }
+
+    /// The open backup's items, one under another; a long list builds only the rows in view.
+    fn item_rows(&self, n: usize, cx: &mut Context<Self>) -> AnyElement {
+        if !crate::lazy_rows::is_long(n) {
+            return v_flex().children((0..n).map(|i| self.item_row(i, cx))).into_any_element();
+        }
+        crate::lazy_rows::lazy_rows(
+            std::rc::Rc::new(vec![0; n]),
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| range.map(|i| this.item_row(i, cx)).collect()),
+        )
+        .into_any_element()
     }
 
     fn entries(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1062,48 +1142,11 @@ impl BackupsTab {
         let body = match load_state(&self.items, cx) {
             Some(el) => el,
             None => {
-                let items = self.items.ready().cloned().unwrap_or_default();
+                let items = self.items.ready().map(Vec::as_slice).unwrap_or_default();
                 if items.is_empty() {
                     widgets::empty_state(IconName::FolderOpen, "Nothing in this backup", None, cx).into_any_element()
                 } else {
-                    let rows = items.into_iter().enumerate().map(|(i, it)| {
-                        let (path, p2) = (it.path.clone(), it.path.clone());
-                        let ticked = self.picked.contains(&it.path);
-                        let row = h_flex()
-                            .id(("pick-row", i))
-                            .gap_2()
-                            .items_center()
-                            .px_2()
-                            .py_1()
-                            .rounded(theme.radius)
-                            .clickable(cx)
-                            // A tick list: a click ticks or unticks the row,
-                            // Shift ticks the rows from the last one to here.
-                            .on_click(cx.listener(move |t, e: &ClickEvent, _, cx| {
-                                let order = t.item_order();
-                                t.picked.click(&p2, tick_click(e.modifiers()), &order);
-                                cx.notify();
-                            }))
-                            .child(
-                                Checkbox::new(("pick", i))
-                                    .checked(ticked)
-                                    .on_click(cx.listener(move |t, _: &bool, window, cx| {
-                                        // The row's own click would tick it a second time.
-                                        cx.stop_propagation();
-                                        let order = t.item_order();
-                                        t.picked.click(&path, tick_click(window.modifiers()), &order);
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(div().flex_1().min_w_0().truncate().text_sm().child(it.path.clone()))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("{} · {}", if it.files == 1 { "1 file".into() } else { format!("{} files", it.files) }, bytes(it.size))),
-                            );
-                        if ticked { widgets::row_selected(row, cx) } else { row.hover(|s| widgets::row_hover(s, cx)) }
-                    });
+                    let rows = self.item_rows(items.len(), cx);
                     v_flex()
                         .id("backup-entries")
                         .flex_1()
@@ -1123,7 +1166,7 @@ impl BackupsTab {
                             cx.stop_propagation();
                             cx.notify();
                         }))
-                        .children(rows)
+                        .child(rows)
                         .into_any_element()
                 }
             }
@@ -1204,7 +1247,7 @@ impl BackupsTab {
             return Some(widgets::caption("Same as now.", cx).text_xs().into_any_element());
         }
         // Changed, then removed (put back), then added.
-        let mut lines: Vec<(&str, Hsla, &str, &str)> = c.changed.iter().map(|p| ("~", theme.warning, p.as_str(), "changed")).collect();
+        let mut lines: Vec<(&'static str, Hsla, &str, &'static str)> = c.changed.iter().map(|p| ("~", theme.warning, p.as_str(), "changed")).collect();
         lines.extend(c.removed.iter().map(|p| ("−", theme.danger, p.as_str(), "removed")));
         lines.extend(c.added.iter().map(|p| ("+", theme.success, p.as_str(), "added")));
         let more = lines.len().saturating_sub(SHOWN);
@@ -1212,14 +1255,25 @@ impl BackupsTab {
             lines.truncate(SHOWN);
         }
         let mono = theme.mono_font_family.clone();
-        let rows = lines.into_iter().map(|(mark, color, path, what)| {
-            h_flex()
-                .gap_2()
-                .text_xs()
-                .child(div().w(rems(0.75)).flex_none().text_color(color).child(mark))
-                .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).child(path.to_string()))
-                .child(div().flex_none().text_color(theme.muted_foreground).child(what))
-        });
+        let muted = theme.muted_foreground;
+        // "Show all" can list thousands of files: a long list builds only
+        // the lines in view.
+        let rows = if crate::lazy_rows::is_long(lines.len()) {
+            let lines: std::rc::Rc<Vec<(&'static str, Hsla, String, &'static str)>> =
+                std::rc::Rc::new(lines.into_iter().map(|(m, c, p, w)| (m, c, p.to_string(), w)).collect());
+            // The column has no gap between lines: they all share a height.
+            crate::lazy_rows::lazy_rows(std::rc::Rc::new(vec![0; lines.len()]), move |range, _, _| {
+                range
+                    .map(|i| {
+                        let (mark, color, path, what) = &lines[i];
+                        since_row(mark, *color, path, what, &mono, muted)
+                    })
+                    .collect()
+            })
+            .into_any_element()
+        } else {
+            v_flex().children(lines.into_iter().map(|(mark, color, path, what)| since_row(mark, color, path, what, &mono, muted))).into_any_element()
+        };
         Some(
             v_flex()
                 .gap_1()
@@ -1233,7 +1287,7 @@ impl BackupsTab {
                         .when(!c.removed.is_empty(), |r| r.child(widgets::chip(theme.danger).child(format!("−{} removed", c.removed.len())))),
                 )
                 // Many changes scroll here, so the files below stay in view.
-                .child(v_flex().id("since-lines").max_h(px(220.)).overflow_y_scrollbar().children(rows))
+                .child(v_flex().id("since-lines").max_h(px(220.)).overflow_y_scrollbar().child(rows))
                 .when(more > 0, |col| {
                     col.child(
                         div()
@@ -1272,4 +1326,15 @@ impl Render for BackupsTab {
             .children(rules)
             .child(h_flex().flex_1().min_h_0().items_start().child(div().flex_1().min_w_0().h_full().child(list)).children(entries))
     }
+}
+
+/// One line of what changed since an open backup: a mark, the path, what happened.
+fn since_row(mark: &str, color: Hsla, path: &str, what: &str, mono: &SharedString, muted: Hsla) -> AnyElement {
+    h_flex()
+        .gap_2()
+        .text_xs()
+        .child(div().w(rems(0.75)).flex_none().text_color(color).child(mark.to_string()))
+        .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).child(path.to_string()))
+        .child(div().flex_none().text_color(muted).child(what.to_string()))
+        .into_any_element()
 }

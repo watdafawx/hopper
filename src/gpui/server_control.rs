@@ -1903,32 +1903,6 @@ impl ServerControl {
                 .gap_4()
                 .children(sets.iter().enumerate().map(|(si, set)| {
                     let set_id = set.id.clone();
-                    let files = set.files.iter().enumerate().map(|(fi, f)| {
-                        let (set_id, file) = (set.id.clone(), f.clone());
-                        h_flex()
-                            .id(("backup-file", si * 10_000 + fi))
-                            .gap_2()
-                            .px_3()
-                            .py_1p5()
-                            .rounded(theme.radius)
-                            .hover(|s| s.bg(theme.list_hover))
-                            .child(div().flex_1().min_w_0().text_sm().truncate().child(f.clone()))
-                            .child(
-                                Button::new(("restore", si * 10_000 + fi))
-                                    .xsmall()
-                                    .outline()
-                                    .label("Restore")
-                                    .disabled(running)
-                                    .tooltip(if running {
-                                        "Stop the server first"
-                                    } else {
-                                        "Replace the server's files with this backup"
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.ask_restore(set_id.clone(), file.clone(), window, cx)
-                                    })),
-                            )
-                    });
                     v_flex()
                         .gap_1()
                         .child(
@@ -1948,7 +1922,7 @@ impl ServerControl {
                                         })),
                                 ),
                         )
-                        .children(files)
+                        .child(self.panel_backup_files(si, set.files.len(), running, cx))
                 }))
                 .into_any_element(),
         };
@@ -1978,6 +1952,61 @@ impl ServerControl {
             .children(mod_body)
             .child(body)
             .into_any_element()
+    }
+
+    /// One backup file of panel backup set `si` (row `fi`), with its Restore button.
+    fn panel_backup_file(&self, si: usize, fi: usize, running: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some((set_id, f)) = self.backups.as_ref().and_then(|b| b.as_ref().ok()).and_then(|sets| sets.get(si)).and_then(|set| Some((set.id.clone(), set.files.get(fi)?.clone()))) else {
+            return div().into_any_element();
+        };
+        let file = f.clone();
+        h_flex()
+            .id(("backup-file", si * 10_000 + fi))
+            .gap_2()
+            .px_3()
+            .py_1p5()
+            .rounded(theme.radius)
+            .hover(|s| s.bg(theme.list_hover))
+            .child(div().flex_1().min_w_0().text_sm().truncate().child(f.clone()))
+            .child(
+                Button::new(("restore", si * 10_000 + fi))
+                    .xsmall()
+                    .outline()
+                    .label("Restore")
+                    .disabled(running)
+                    .tooltip(if running {
+                        "Stop the server first"
+                    } else {
+                        "Replace the server's files with this backup"
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.ask_restore(set_id.clone(), file.clone(), window, cx)
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// The files of panel backup set `si`, one under another with a gap
+    /// between. A schedule makes hundreds, so a long list builds only the rows in view.
+    fn panel_backup_files(&self, si: usize, n: usize, running: bool, cx: &mut Context<Self>) -> AnyElement {
+        if !crate::lazy_rows::is_long(n) {
+            return v_flex().gap_1().children((0..n).map(|fi| self.panel_backup_file(si, fi, running, cx))).into_any_element();
+        }
+        let last = n - 1;
+        crate::lazy_rows::lazy_rows(
+            std::rc::Rc::new(crate::lazy_rows::gap_kinds(n, |_| 0)),
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                // The list's gap, as room under each row.
+                range
+                    .map(|fi| {
+                        let row = this.panel_backup_file(si, fi, running, cx);
+                        if fi < last { div().pb_1().child(row).into_any_element() } else { row }
+                    })
+                    .collect()
+            }),
+        )
+        .into_any_element()
     }
 
     /// Sends one console command and refreshes.

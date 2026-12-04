@@ -24,7 +24,23 @@ pub fn kind(own: usize) -> Kind {
     1000 + own as Kind
 }
 
-type RenderRows = Box<dyn Fn(Range<usize>, &mut Window, &mut App) -> Vec<AnyElement>>;
+/// Lists with fewer rows than this are built whole, as before: they cost
+/// nothing, and every row stays reachable with Tab (rows out of view in a
+/// [`lazy_rows`] list aren't built, so they can't take focus).
+pub const LONG: usize = 60;
+
+/// Whether a list of `n` rows is long enough to be worth [`lazy_rows`].
+pub fn is_long(n: usize) -> bool {
+    n >= LONG
+}
+
+/// Kinds for a list whose rows have a gap under each but the last: the
+/// rows share `base(i)`, the last one has a height of its own.
+pub fn gap_kinds(n: usize, base: impl Fn(usize) -> Kind) -> Vec<Kind> {
+    (0..n).map(|i| if i + 1 == n { kind(i) } else { base(i) }).collect()
+}
+
+type RenderRows =Box<dyn Fn(Range<usize>, &mut Window, &mut App) -> Vec<AnyElement>>;
 
 /// The list: `kinds[i]` is row i's kind, `render` builds the rows of a
 /// range (in order, one element per row).
@@ -164,7 +180,7 @@ impl Element for LazyRows {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, kind, shown, tops};
+    use super::{Kind, gap_kinds, is_long, kind, shown, tops};
     use gpui_kit::{Pixels, px};
 
     fn tops20(kinds: &[Kind]) -> Vec<Pixels> {
@@ -197,6 +213,24 @@ mod tests {
         assert_eq!(shown(&t, px(200.), px(900.)), 0..0);
         assert_eq!(shown(&t, px(50.), px(50.)), 0..0);
         assert_eq!(shown(&[px(0.)], px(0.), px(100.)), 0..0);
+    }
+
+    #[test]
+    fn short_lists_are_built_whole() {
+        assert!(!is_long(0));
+        assert!(!is_long(59));
+        assert!(is_long(60));
+    }
+
+    #[test]
+    fn the_last_row_has_a_kind_of_its_own() {
+        assert_eq!(gap_kinds(4, |i| (i % 2) as Kind), vec![0, 1, 0, kind(3)]);
+        assert_eq!(gap_kinds(1, |_| 0), vec![kind(0)]);
+        assert!(gap_kinds(0, |_| 0).is_empty());
+        // The gap under every row but the last: tops add the gap into the
+        // shared kind's height, the last is shorter by it.
+        let t = tops(&gap_kinds(3, |_| 0), |k| if k == 0 { px(24.) } else { px(20.) });
+        assert_eq!(t, vec![px(0.), px(24.), px(48.), px(68.)]);
     }
 
     #[test]

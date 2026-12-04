@@ -3,6 +3,7 @@
 //! instance at one moment, made by the user or on a schedule, to compare
 //! with now and restore).
 
+use crate::lazy_rows;
 use crate::widgets::Clickable as _;
 use crate::store::{Msg, Store};
 use crate::widgets;
@@ -26,6 +27,10 @@ enum Mode {
 
 /// Changes listed under an open snapshot before "Show all".
 const SHOWN: usize = 6;
+
+/// One change under an open snapshot: (mark, color, text, and for a mod
+/// its project and icon).
+type ChangeLine = (&'static str, Hsla, String, Option<(u64, String)>);
 
 pub struct BackupsView {
     pub(crate) store: Entity<Store>,
@@ -748,6 +753,42 @@ impl BackupsView {
             .into_any_element()
     }
 
+    /// The lines of [`Self::changes_view`], one under another. "Show all"
+    /// can make them hundreds, so a long list builds only the lines in view.
+    fn change_lines(&self, id: &str, lines: Vec<ChangeLine>, cx: &mut Context<Self>) -> AnyElement {
+        if !lazy_rows::is_long(lines.len()) {
+            return v_flex()
+                .gap_1()
+                .children(lines.iter().enumerate().map(|(k, line)| self.change_line(id, k, line, false, cx)))
+                .into_any_element();
+        }
+        // A mod's line (its icon sets the height) and a file's line differ.
+        let kinds = lazy_rows::gap_kinds(lines.len(), |k| lazy_rows::Kind::from(lines[k].3.is_some()));
+        let (id, lines) = (id.to_string(), std::rc::Rc::new(lines));
+        let last = lines.len() - 1;
+        lazy_rows::lazy_rows(
+            std::rc::Rc::new(kinds),
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                range.map(|k| this.change_line(&id, k, &lines[k], k < last, cx)).collect()
+            }),
+        )
+        .into_any_element()
+    }
+
+    /// One line of [`Self::change_lines`]; `gap` leaves the list's gap under it.
+    fn change_line(&self, id: &str, k: usize, line: &ChangeLine, gap: bool, cx: &mut Context<Self>) -> AnyElement {
+        let (mark, color, text, project) = line.clone();
+        let row = h_flex().gap_2().text_xs().child(div().w(rems(0.75)).flex_none().text_color(color).child(mark));
+        let row = match project {
+            // A mod: its icon, and its page on click.
+            Some((pid, icon)) => row.child(self.mod_cell(ElementId::Name(format!("snap-mod:{id}:{k}").into()), text, pid, &icon, true, cx).flex_1()),
+            None => row.child(div().flex_1().min_w_0().truncate().child(text)),
+        };
+        // Inside the column's own `gap_1` the gap is the column's; a lazy
+        // row has no column around it, so the room is its own.
+        if gap { row.pb_1() } else { row }.into_any_element()
+    }
+
     /// An open snapshot's changes since, against now.
     fn changes_view(&self, i: usize, id: &str, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
@@ -765,7 +806,7 @@ impl BackupsView {
         let show_all = self.all.contains(id);
         // One line per change: (mark, color, text, and for a mod its
         // project and icon).
-        let mut lines: Vec<(&str, Hsla, String, Option<(u64, String)>)> = c
+        let mut lines: Vec<ChangeLine> = c
             .mods
             .iter()
             .map(|m| {
@@ -810,17 +851,7 @@ impl BackupsView {
                     })
                     .when(c.meta, |r| r.child(widgets::chip(theme.muted_foreground).child("hopper.json"))),
             )
-            .children(lines.into_iter().enumerate().map(|(k, (mark, color, text, project))| {
-                let row = h_flex().gap_2().text_xs().child(div().w(rems(0.75)).flex_none().text_color(color).child(mark));
-                match project {
-                    // A mod: its icon, and its page on click.
-                    Some((pid, icon)) => row.child(
-                        self.mod_cell(ElementId::Name(format!("snap-mod:{id}:{k}").into()), text, pid, &icon, true, cx)
-                            .flex_1(),
-                    ),
-                    None => row.child(div().flex_1().min_w_0().truncate().child(text)),
-                }
-            }))
+            .child(self.change_lines(&id, lines, cx))
             .when(more > 0, |c| {
                 c.child(
                     div()

@@ -484,7 +484,7 @@ impl Render for VersionsView {
         // dialog's title and this header, so every version can be reached.
         let total_h = dialog_room(window).max(window.rem_size() * 16.);
         let store = self.store.read(cx);
-        let theme = cx.theme();
+        let theme = &cx.theme().clone();
         let icon = store.image(&self.icon).map(Path::to_path_buf);
         let installed_mode = self.installed_file != 0;
         let line = match (&self.server, &self.to) {
@@ -729,123 +729,14 @@ impl Render for VersionsView {
                             };
                             c.child(self.earlier_row(e.name.clone(), &t, cx))
                         })
-                });
+                }).collect::<Vec<_>>();
                 let clean = self
                     .mode_root()
                     .is_some_and(|r| self.store.read(cx).settings().clean_update(r));
-                let other_cards = others.into_iter().map(|f| {
-                    let older = installed_mode && have.newer_than(&f.age());
-                    let open = self.others.get(&f.id);
-                    let view = cx.entity();
-                    let block = self.server_block(&f, cx);
-                    let (f1, f2) = (f.clone(), f.clone());
-                    let body: Option<AnyElement> = open.map(|r| match r {
-                        None => h_flex()
-                            .gap_2()
-                            .child(Spinner::new().xsmall())
-                            .child(widgets::caption("Loading the changelog", cx))
-                            .into_any_element(),
-                        Some(Ok(t)) => v_flex()
-                            .gap_2()
-                            .child(self.changelog_for(
-                                ElementId::Name(format!("other-cl:{}", f.id).into()),
-                                t.newer.clone().into(),
-                                Some(&f),
-                                &files_shown,
-                                cx,
-                            ))
-                            .when(t.earlier_count > 0, |c| c.child(self.earlier_row(format!("other:{}", f.id), t, cx)))
-                            .into_any_element(),
-                        Some(Err(e)) => div()
-                            .text_sm()
-                            .text_color(theme.danger)
-                            .child(e.clone())
-                            .into_any_element(),
-                    });
-                    v_flex()
-                        .gap_2()
-                        .px_4()
-                        .py_3()
-                        .rounded(theme.radius_lg)
-                        .bg(theme.muted)
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    h_flex()
-                                        .id(ElementId::Name(format!("other:{}", f.id).into()))
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_2()
-                                        .clickable(cx)
-                                        .child(
-                                            Icon::new(if open.is_some() {
-                                                IconName::ChevronDown
-                                            } else {
-                                                IconName::ChevronRight
-                                            })
-                                            .small()
-                                            .text_color(theme.muted_foreground),
-                                        )
-                                        .child(div().text_sm().font_medium().truncate().child(f.display_name.clone()))
-                                        .child(widgets::chip(theme.muted_foreground).child(f.release_name()))
-                                        .when(self.pack && f.has_server_files(), |r| {
-                                            r.child(widgets::server_files_chip(format!("srv-other-{}", f.id), cx))
-                                        })
-                                        .when(server_mode && f.id == inst_on, |r| {
-                                            r.child(widgets::chip(theme.muted_foreground).child("Your instance"))
-                                        })
-                                        .when(server_mode && !f.has_server_files(), |r| {
-                                            r.child(no_server_chip(format!("nosrv-other-{}", f.id), cx))
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.open_other(f1.clone(), cx)
-                                        })),
-                                )
-                                .child(widgets::caption(hopper::time::relative(&f.file_date), cx).text_xs().flex_none())
-                                // A server always shows the preview first.
-                                .when(self.pack && installed_mode && clean && !server_mode && self.root.is_some(), |r| {
-                                    // A clean update skips the preview; this
-                                    // is the way to it for one switch.
-                                    let (store, root, f3) = (self.store.clone(), self.root.clone().unwrap(), f.clone());
-                                    r.child(
-                                        Button::new(SharedString::from(format!("other-compare:{}", f.id)))
-                                            .xsmall()
-                                            .ghost()
-                                            .flex_none()
-                                            .icon(IconName::GitCompare)
-                                            .label("Compare first")
-                                            .tooltip("See what changes before switching, and which of your edits stay")
-                                            .disabled(locked)
-                                            .on_click(move |_, window, cx| {
-                                                window.close_dialog(cx);
-                                                crate::pack_update::open(store.clone(), root.clone(), f3.clone(), window, cx)
-                                            }),
-                                    )
-                                })
-                                .when(can_install, |r| {
-                                    r.child(
-                                        Button::new(SharedString::from(format!("other-install:{}", f.id)))
-                                            .xsmall()
-                                            .outline()
-                                            .flex_none()
-                                            .label(if !installed_mode {
-                                                format!("Install {}", version_label(&f))
-                                            } else if older {
-                                                format!("Roll back to {}", version_label(&f))
-                                            } else {
-                                                format!("Update to {}", version_label(&f))
-                                            })
-                                            .disabled(locked || block.is_some())
-                                            .when_some(block, |b, t| b.tooltip(t))
-                                            .on_click(move |_, window, cx| {
-                                                VersionsView::install(&view, f2.clone(), window, cx)
-                                            }),
-                                    )
-                                }),
-                        )
-                        .children(body)
-                });
+                // Long lists build only the cards in view; an open card
+                // (its changelog wraps) is built whole and splits the list.
+                let k = OtherCtx { installed_mode, have: have.clone(), server_mode, inst_on, clean, locked, can_install, files_shown: files_shown.clone() };
+                let other_cards = self.other_cards(others, k, cx);
                 let view = cx.entity();
                 // The target has no server pack yet while other versions of
                 // this pack do: someone hosting from it should know before
@@ -997,6 +888,193 @@ pub(crate) fn version_label(f: &cf::File) -> String {
     match v.char_indices().nth(24) {
         Some((i, _)) => format!("{}…", &v[..i]),
         None => v,
+    }
+}
+
+/// What the "Other versions" cards share with the list around them.
+#[derive(Clone)]
+struct OtherCtx {
+    installed_mode: bool,
+    have: Age,
+    server_mode: bool,
+    inst_on: u64,
+    clean: bool,
+    locked: bool,
+    can_install: bool,
+    files_shown: HashMap<u64, bool>,
+}
+
+impl VersionsView {
+    /// The "Other versions" cards, as children of the list's column. A
+    /// run of closed cards is built lazily when long (a pack has hundreds);
+    /// an open one has a changelog that wraps, so it is built whole and
+    /// splits the runs around it.
+    fn other_cards(&self, others: Vec<cf::File>, k: OtherCtx, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        let mut run: Vec<cf::File> = Vec::new();
+        for f in others {
+            if self.others.contains_key(&f.id) {
+                if !run.is_empty() {
+                    out.push(self.other_run(std::mem::take(&mut run), &k, cx));
+                }
+                out.push(self.other_card(f, &k, cx).into_any_element());
+            } else {
+                run.push(f);
+            }
+        }
+        if !run.is_empty() {
+            out.push(self.other_run(run, &k, cx));
+        }
+        out
+    }
+
+    /// Closed cards one under another, with the list's gap between them.
+    fn other_run(&self, run: Vec<cf::File>, k: &OtherCtx, cx: &mut Context<Self>) -> AnyElement {
+        if !crate::lazy_rows::is_long(run.len()) {
+            return v_flex().gap_3().children(run.into_iter().map(|f| self.other_card(f, k, cx))).into_any_element();
+        }
+        // Cards differ in height by the chips on their title line.
+        let pack = self.pack;
+        let kinds = crate::lazy_rows::gap_kinds(run.len(), |i| {
+            let f = &run[i];
+            crate::lazy_rows::Kind::from(pack && f.has_server_files())
+                | crate::lazy_rows::Kind::from(k.server_mode && f.id == k.inst_on) << 1
+                | crate::lazy_rows::Kind::from(k.server_mode && !f.has_server_files()) << 2
+        });
+        let last = run.len() - 1;
+        let (run, k) = (std::rc::Rc::new(run), k.clone());
+        crate::lazy_rows::lazy_rows(
+            std::rc::Rc::new(kinds),
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|i| {
+                        // The column's gap, as room under each card (outside its background).
+                        let card = this.other_card(run[i].clone(), &k, cx);
+                        if i < last { div().pb_3().child(card) } else { div().child(card) }.into_any_element()
+                    })
+                    .collect()
+            }),
+        )
+        .into_any_element()
+    }
+
+    /// One of the "Other versions": its title line with the buttons, and
+    /// its changelog when open.
+    fn other_card(&self, f: cf::File, k: &OtherCtx, cx: &mut Context<Self>) -> Div {
+        let OtherCtx { installed_mode, server_mode, inst_on, clean, locked, can_install, .. } = *k;
+        let (have, files_shown) = (&k.have, &k.files_shown);
+        let theme = cx.theme().clone();
+        let older = installed_mode && have.newer_than(&f.age());
+        let open = self.others.get(&f.id);
+        let view = cx.entity();
+        let block = self.server_block(&f, cx);
+        let (f1, f2) = (f.clone(), f.clone());
+        let body: Option<AnyElement> = open.map(|r| match r {
+            None => h_flex()
+                .gap_2()
+                .child(Spinner::new().xsmall())
+                .child(widgets::caption("Loading the changelog", cx))
+                .into_any_element(),
+            Some(Ok(t)) => v_flex()
+                .gap_2()
+                .child(self.changelog_for(
+                    ElementId::Name(format!("other-cl:{}", f.id).into()),
+                    t.newer.clone().into(),
+                    Some(&f),
+                    &files_shown,
+                    cx,
+                ))
+                .when(t.earlier_count > 0, |c| c.child(self.earlier_row(format!("other:{}", f.id), t, cx)))
+                .into_any_element(),
+            Some(Err(e)) => div()
+                .text_sm()
+                .text_color(theme.danger)
+                .child(e.clone())
+                .into_any_element(),
+        });
+        v_flex()
+            .gap_2()
+            .px_4()
+            .py_3()
+            .rounded(theme.radius_lg)
+            .bg(theme.muted)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .id(ElementId::Name(format!("other:{}", f.id).into()))
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .clickable(cx)
+                            .child(
+                                Icon::new(if open.is_some() {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .small()
+                                .text_color(theme.muted_foreground),
+                            )
+                            .child(div().text_sm().font_medium().truncate().child(f.display_name.clone()))
+                            .child(widgets::chip(theme.muted_foreground).child(f.release_name()))
+                            .when(self.pack && f.has_server_files(), |r| {
+                                r.child(widgets::server_files_chip(format!("srv-other-{}", f.id), cx))
+                            })
+                            .when(server_mode && f.id == inst_on, |r| {
+                                r.child(widgets::chip(theme.muted_foreground).child("Your instance"))
+                            })
+                            .when(server_mode && !f.has_server_files(), |r| {
+                                r.child(no_server_chip(format!("nosrv-other-{}", f.id), cx))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_other(f1.clone(), cx)
+                            })),
+                    )
+                    .child(widgets::caption(hopper::time::relative(&f.file_date), cx).text_xs().flex_none())
+                    // A server always shows the preview first.
+                    .when(self.pack && installed_mode && clean && !server_mode && self.root.is_some(), |r| {
+                        // A clean update skips the preview; this
+                        // is the way to it for one switch.
+                        let (store, root, f3) = (self.store.clone(), self.root.clone().unwrap(), f.clone());
+                        r.child(
+                            Button::new(SharedString::from(format!("other-compare:{}", f.id)))
+                                .xsmall()
+                                .ghost()
+                                .flex_none()
+                                .icon(IconName::GitCompare)
+                                .label("Compare first")
+                                .tooltip("See what changes before switching, and which of your edits stay")
+                                .disabled(locked)
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    crate::pack_update::open(store.clone(), root.clone(), f3.clone(), window, cx)
+                                }),
+                        )
+                    })
+                    .when(can_install, |r| {
+                        r.child(
+                            Button::new(SharedString::from(format!("other-install:{}", f.id)))
+                                .xsmall()
+                                .outline()
+                                .flex_none()
+                                .label(if !installed_mode {
+                                    format!("Install {}", version_label(&f))
+                                } else if older {
+                                    format!("Roll back to {}", version_label(&f))
+                                } else {
+                                    format!("Update to {}", version_label(&f))
+                                })
+                                .disabled(locked || block.is_some())
+                                .when_some(block, |b, t| b.tooltip(t))
+                                .on_click(move |_, window, cx| {
+                                    VersionsView::install(&view, f2.clone(), window, cx)
+                                }),
+                        )
+                    }),
+            )
+            .children(body)
     }
 }
 

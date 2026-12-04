@@ -1337,9 +1337,77 @@ impl FilesTab {
         ))
     }
 
+    /// One thing in the trash (row `i`).
+    fn trash_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(it) = self.trash.ready().and_then(|l| l.get(i)).cloned() else { return div().into_any_element() };
+        let (icon, color) = if it.dir {
+            (IconName::Folder, theme.primary)
+        } else if it.kind == "saved-over" {
+            (IconName::FileClock, theme.info)
+        } else {
+            (IconName::File, theme.muted_foreground)
+        };
+        let what = if it.kind == "saved-over" { "Version before a save" } else { "Deleted" };
+        let detail = format!("{what} · {} · {}", when(it.at), bytes(it.size));
+        let (i1, id, key) = (it.clone(), it.id.clone(), it.id.clone());
+        let picked = self.trash_sel.contains(&it.id);
+        h_flex()
+            .id(("trash", i))
+            .px_3()
+            .py_1p5()
+            .gap_3()
+            .rounded(theme.radius)
+            .clickable(cx)
+            .when(picked, |r| widgets::row_selected(r, cx))
+            .when(!picked, |r| r.hover(|s| widgets::row_hover(s, cx)))
+            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                let order = this.trash_order();
+                this.trash_sel.click(&key, e.modifiers(), &order);
+                cx.notify();
+            }))
+            .child(Icon::new(icon).small().flex_none().text_color(color))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_sm().truncate().child(it.path.clone()))
+                    .child(widgets::caption(detail, cx)),
+            )
+            .child(
+                Button::new(("restore", i))
+                    .small()
+                    .outline()
+                    .icon(IconName::RotateCcw)
+                    .label("Restore")
+                    .on_click(cx.listener(move |this, _, _, cx| this.restore(i1.clone(), cx))),
+            )
+            .child(
+                Button::new(("purge", i))
+                    .small()
+                    .ghost()
+                    .icon(IconName::Trash)
+                    .tooltip("Delete for good")
+                    .on_click(cx.listener(move |this, _, window, cx| this.purge(vec![id.clone()], window, cx))),
+            )
+            .into_any_element()
+    }
+
+    /// The trash's rows, one under another. Thirty days of deleted files can
+    /// be hundreds, so a long list builds only the rows in view.
+    fn trash_rows(&self, n: usize, cx: &mut Context<Self>) -> AnyElement {
+        if !crate::lazy_rows::is_long(n) {
+            return v_flex().children((0..n).map(|i| self.trash_row(i, cx))).into_any_element();
+        }
+        crate::lazy_rows::lazy_rows(
+            Rc::new(vec![0; n]),
+            cx.processor(move |this, range: Range<usize>, _, cx| range.map(|i| this.trash_row(i, cx)).collect()),
+        )
+        .into_any_element()
+    }
+
     fn trash_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let items = self.trash.ready().cloned().unwrap_or_default();
+        let n = self.trash.ready().map_or(0, Vec::len);
         let head = h_flex()
             .gap_2()
             .pb_2()
@@ -1352,12 +1420,12 @@ impl FilesTab {
                     .outline()
                     .icon(IconName::Trash)
                     .label("Empty trash")
-                    .disabled(items.is_empty())
+                    .disabled(n == 0)
                     .on_click(cx.listener(|this, _, window, cx| this.purge(Vec::new(), window, cx))),
             );
         let body = if let Some(el) = super::load_state(&self.trash, cx) {
             el
-        } else if items.is_empty() {
+        } else if n == 0 {
             widgets::empty_state(IconName::Trash, "The trash is empty", None, cx).into_any_element()
         } else {
             v_flex()
@@ -1365,57 +1433,7 @@ impl FilesTab {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scrollbar()
-                .children(items.into_iter().enumerate().map(|(i, it)| {
-                    let (icon, color) = if it.dir {
-                        (IconName::Folder, theme.primary)
-                    } else if it.kind == "saved-over" {
-                        (IconName::FileClock, theme.info)
-                    } else {
-                        (IconName::File, theme.muted_foreground)
-                    };
-                    let what = if it.kind == "saved-over" { "Version before a save" } else { "Deleted" };
-                    let detail = format!("{what} · {} · {}", when(it.at), bytes(it.size));
-                    let (i1, id, key) = (it.clone(), it.id.clone(), it.id.clone());
-                    let picked = self.trash_sel.contains(&it.id);
-                    h_flex()
-                        .id(("trash", i))
-                        .px_3()
-                        .py_1p5()
-                        .gap_3()
-                        .rounded(theme.radius)
-                        .clickable(cx)
-                        .when(picked, |r| widgets::row_selected(r, cx))
-                        .when(!picked, |r| r.hover(|s| widgets::row_hover(s, cx)))
-                        .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                            let order = this.trash_order();
-                            this.trash_sel.click(&key, e.modifiers(), &order);
-                            cx.notify();
-                        }))
-                        .child(Icon::new(icon).small().flex_none().text_color(color))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().text_sm().truncate().child(it.path.clone()))
-                                .child(widgets::caption(detail, cx)),
-                        )
-                        .child(
-                            Button::new(("restore", i))
-                                .small()
-                                .outline()
-                                .icon(IconName::RotateCcw)
-                                .label("Restore")
-                                .on_click(cx.listener(move |this, _, _, cx| this.restore(i1.clone(), cx))),
-                        )
-                        .child(
-                            Button::new(("purge", i))
-                                .small()
-                                .ghost()
-                                .icon(IconName::Trash)
-                                .tooltip("Delete for good")
-                                .on_click(cx.listener(move |this, _, window, cx| this.purge(vec![id.clone()], window, cx))),
-                        )
-                }))
+                .child(self.trash_rows(n, cx))
                 .into_any_element()
         };
         v_flex()
