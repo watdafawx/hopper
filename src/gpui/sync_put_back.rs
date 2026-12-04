@@ -8,7 +8,6 @@ use crate::widgets::{self, SegItem, Segmented};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
 use hopper::synccore::cards::{UndoPlan, undo_button};
@@ -164,7 +163,7 @@ pub fn open_with(
         body = body.child(if plan.rows.is_empty() {
             div().text_sm().text_color(theme.muted_foreground).child(format!("{name} changed nothing in this time that can be put back.")).into_any_element()
         } else {
-            div().w_full().max_h(rems(18.)).id("put-back-rows").overflow_y_scrollbar().child(plan_view(&plan, &env, cx)).into_any_element()
+            div().w_full().max_h(rems(18.)).id("put-back-rows").overflow_y_scroll().child(plan_view(&plan, &env, cx)).into_any_element()
         });
         if let Some(n) = left_note(&plan, cx) {
             body = body.child(n);

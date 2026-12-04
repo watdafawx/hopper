@@ -1287,7 +1287,7 @@ impl BackupsTab {
                         .when(!c.removed.is_empty(), |r| r.child(widgets::chip(theme.danger).child(format!("−{} removed", c.removed.len())))),
                 )
                 // Many changes scroll here, so the files below stay in view.
-                .child(v_flex().id("since-lines").max_h(px(220.)).overflow_y_scrollbar().child(rows))
+                .child(v_flex().id("since-lines").max_h(px(220.)).overflow_y_scroll().child(rows))
                 .when(more > 0, |col| {
                     col.child(
                         div()

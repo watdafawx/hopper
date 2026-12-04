@@ -1051,7 +1051,6 @@ impl BackupsView {
         // dialog doesn't copy them.
         let (choices, closest) = (Rc::new(g.choices.clone()), g.closest);
         window.open_dialog(cx, move |dialog, window, cx| {
-            let theme = cx.theme().clone();
             let now = picked.get();
             let label = |file: &hopper::cf::File| hopper::undo::version_of(&file.file_name);
             let ok_label = format!("Roll back to {}", choices.get(now).map(label).unwrap_or_default());
@@ -1070,16 +1069,7 @@ impl BackupsView {
                     v_flex()
                         .gap_3()
                         .child(div().text_sm().child(format!("{}. Pick another for this instance:", g)))
-                        .child(
-                            v_flex()
-                                .id("pick-list")
-                                .max_h(rems(18.))
-                                .overflow_y_scroll()
-                                .rounded(theme.radius)
-                                .border_1()
-                                .border_color(theme.border)
-                                .child(roll_back_rows(choices.clone(), closest, picked.clone(), cx)),
-                        ),
+                        .child(roll_back_list(choices.clone(), closest, picked.clone(), cx)),
                 )
                 .footer(
                     DialogFooter::new()
@@ -1431,6 +1421,43 @@ pub(crate) fn undone(store: &Entity<crate::store::Store>, root: &std::path::Path
         // undo, when the instance was saved (`actor::undoing`).
         s.reload_instance(root, cx);
         s.identify_jars(root, jars);
+    });
+}
+
+/// The roll-back dialog's scrolling list of versions.
+fn roll_back_list(choices: Rc<Vec<hopper::cf::File>>, closest: usize, picked: Rc<std::cell::Cell<usize>>, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    v_flex()
+        .id("pick-list")
+        .max_h(rems(18.))
+        .overflow_y_scroll()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .child(roll_back_rows(choices, closest, picked, cx))
+}
+
+/// `--dialog roll-back-sample --state 300`: the pick list of a roll back
+/// with `n` made-up versions, to check a long list on screen. Nothing is
+/// rolled back.
+pub(crate) fn open_roll_back_sample(n: usize, window: &mut Window, cx: &mut App) {
+    let choices: Vec<hopper::cf::File> = (0..n)
+        .map(|k| hopper::cf::File {
+            id: 6_000_000 - k as u64,
+            file_name: format!("samplemod-1.21.1-neoforge-{}.{}.{}.jar", 4 - k / 100, (99 - k % 100) / 10, k % 10),
+            file_date: format!("2026-{:02}-{:02}T10:00:00Z", 12 - (k / 28) % 12, 1 + k % 28),
+            ..Default::default()
+        })
+        .collect();
+    let (choices, closest) = (Rc::new(choices), n / 2);
+    let picked = Rc::new(std::cell::Cell::new(closest));
+    window.open_dialog(cx, move |dialog, window, cx| {
+        dialog
+            .title("Roll back")
+            .w(rems(30.).to_pixels(window.rem_size()))
+            .margin_top(rems(crate::widgets::DIALOG_TOP).to_pixels(window.rem_size()))
+            .child(roll_back_list(choices.clone(), closest, picked.clone(), cx))
+            .footer(DialogFooter::new().child(DialogClose::new().child(Button::new("pick-cancel").ghost().label("Cancel"))))
     });
 }
 
