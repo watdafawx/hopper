@@ -3572,11 +3572,7 @@ impl Render for SyncPanel {
             // No servers at all is a different page from "none picked".
             let none = self.store.read(cx).servers().is_empty();
             let store = self.store.clone();
-            return v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .child(if none {
+            return widgets::empty_centered("sync-no-server-empty", if none {
                     widgets::empty_state(
                         IconName::Server,
                         "No servers yet",
@@ -3611,20 +3607,17 @@ impl Render for SyncPanel {
                 .map(|s| s.name.clone())
                 .unwrap_or_default();
             let pick = self.pair_picker(&root, "Pair a pack…".into(), None, cx);
-            return v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .child(
-                    widgets::empty_state(
-                        IconName::Link,
-                        format!("{name} has no paired pack"),
-                        Some("Pick the instance this server runs, to compare and sync their mods.".into()),
-                        cx,
-                    )
-                    .child(div().w_64().child(pick)),
+            return widgets::empty_centered(
+                "sync-no-pack-empty",
+                widgets::empty_state(
+                    IconName::Link,
+                    format!("{name} has no paired pack"),
+                    Some("Pick the instance this server runs, to compare and sync their mods.".into()),
+                    cx,
                 )
-                .into_any_element();
+                .child(div().w_64().child(pick)),
+            )
+            .into_any_element();
         };
         self.share_client_mods(cx);
         let side = self.in_instance;

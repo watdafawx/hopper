@@ -2964,10 +2964,8 @@ impl LibraryView {
         // No servers yet: host one from this pack instead.
         if no_servers {
             let (store, root) = (self.store.clone(), self.selected.clone());
-            return v_flex()
-                .size_full()
-                .justify_center()
-                .child(
+            return widgets::empty_centered(
+                "lib-no-servers-empty",
                     widgets::empty_state(
                         IconName::HardDrive,
                         "No servers yet",
@@ -2988,10 +2986,8 @@ impl LibraryView {
                 )
                 .into_any_element();
         }
-        v_flex()
-            .size_full()
-            .justify_center()
-            .child(
+        widgets::empty_centered(
+            "lib-no-server-paired-empty",
                 widgets::empty_state(
                     IconName::HardDrive,
                     "No server paired",

@@ -552,6 +552,19 @@ pub fn empty_top(state: impl IntoElement) -> Div {
     v_flex().w_full().flex_1().min_h_0().items_center().pt(rems(EMPTY_TOP)).child(state)
 }
 
+/// An empty page's message centred in the space it has. When the space is
+/// shorter than the message (a narrow window at a big zoom) the message
+/// scrolls instead of growing up over the tabs above it: a plain
+/// `justify_center` column spills out of both ends.
+pub fn empty_centered(id: impl Into<ElementId>, state: impl IntoElement) -> Stateful<Div> {
+    v_flex()
+        .id(id)
+        .size_full()
+        .min_h_0()
+        .overflow_y_scroll()
+        .child(v_flex().w_full().min_h_full().flex_none().items_center().justify_center().child(state))
+}
+
 /// `n` placeholder rows of `height` while a list loads.
 pub fn skeleton_rows(n: usize, height: Rems, cx: &App) -> Div {
     let theme = cx.theme();

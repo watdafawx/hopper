@@ -850,10 +850,9 @@ impl FriendsPanel {
     /// Friends is off: what it is, and a button to turn it on.
     fn off(&self, cx: &mut Context<Self>) -> AnyElement {
         let err = self.store.read(cx).peer_error();
-        v_flex()
-            .size_full()
-            .justify_center()
-            .child(
+        widgets::empty_centered(
+            "friends-off-empty",
+            {
                 widgets::empty_state(
                     IconName::Users,
                     "Friends is off",
@@ -867,9 +866,10 @@ impl FriendsPanel {
                         .label("Turn on friends")
                         .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.set_peer_sync(true, cx)))),
                 )
-                .when_some(err, |c, e| c.child(div().text_sm().text_color(cx.theme().danger).child(e))),
-            )
-            .into_any_element()
+                .when_some(err, |c, e| c.child(div().text_sm().text_color(cx.theme().danger).child(e)))
+            },
+        )
+        .into_any_element()
     }
 
     /// The live invite's code and countdown, or the Invite button. In the

@@ -188,6 +188,30 @@ pub struct ConfigsTab {
 /// narrowest search.
 const BAR_FIT_MAX: usize = 5;
 
+/// The least the config editor beside the mod list needs, in rem: its
+/// header's "Open in my editor" button and the search above the settings.
+const EDITOR_MIN: f32 = 15.0;
+
+/// The mod list's width in rem on a page `room` rem wide (None: not known yet).
+fn list_width(room: Option<f32>) -> f32 {
+    room.map_or(17., |r| (r - EDITOR_MIN).clamp(6.5, 17.))
+}
+
+#[cfg(test)]
+mod list_width_tests {
+    use super::list_width;
+
+    #[test]
+    fn list_gives_way_before_the_editor() {
+        assert_eq!(list_width(None), 17.);
+        assert_eq!(list_width(Some(60.)), 17.);
+        // Zoom 200 in a 960 px window: 25.5 rem page.
+        assert_eq!(list_width(Some(25.5)), 10.5);
+        // Never under 6.5 rem, however narrow the page.
+        assert_eq!(list_width(Some(12.)), 6.5);
+    }
+}
+
 /// One line of the mod list.
 #[derive(Clone)]
 enum Item {
@@ -972,9 +996,12 @@ impl Render for ConfigsTab {
             2 | 3 => Some(mid),
             _ => None,
         };
+        // At the last level nothing is left to fold, so the controls go on a
+        // second line instead of running past the page's edge.
         let bar = h_flex()
             .w_full()
             .gap_2()
+            .when(lv >= BAR_FIT_MAX, |d| d.flex_wrap().gap_y_1())
             .child(div().flex_none().w(rems(match lv {
                 0 => 24.,
                 1..=4 => 16.,
@@ -1055,6 +1082,10 @@ impl Render for ConfigsTab {
             }
         };
 
+        // The mod list takes 17 rem on a roomy page, but leaves the editor
+        // beside it EDITOR_MIN: it was cut off at the right edge at zoom 150
+        // and 200 in a 960 px window.
+        let list_w = list_width(widgets::page_room_px().map(|px| px / f32::from(window.rem_size())));
         v_flex()
             .size_full()
             .when(running, |d| {
@@ -1081,7 +1112,7 @@ impl Render for ConfigsTab {
                     .min_h_0()
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(div().id("cfg-mods").w(rems(17.)).flex_none().h_full().border_r_1().border_color(theme.border).child(list))
+                    .child(div().id("cfg-mods").w(rems(list_w)).flex_none().h_full().border_r_1().border_color(theme.border).child(list))
                     .child(div().flex_1().min_w_0().h_full().child(right)),
             )
             .into_any_element()
