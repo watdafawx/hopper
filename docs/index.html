@@ -226,6 +226,22 @@ html:not(.js) .ppane{display:block}
 @media (max-width:380px){
   .cta .btn{white-space:normal;max-width:100%;justify-content:center;text-align:center}
 }
+/* Below a 280 px layout (a phone at high zoom) the nav's Download button, the
+   footer's link row and the download card's button are wider than the page, and
+   long words (a URL, a file path) set the width of their card. Let the rows wrap
+   and long words break, instead of pushing the page sideways. */
+@media (max-width:279px){
+  body{overflow-wrap:anywhere}
+  .btn{white-space:normal;max-width:100%}
+  .pill b{flex:none}
+  .dl .btn{justify-content:center;text-align:center}
+  nav .wrap{flex-wrap:wrap;height:auto;min-height:64px;padding-top:8px;padding-bottom:8px;row-gap:6px}
+  footer .r{flex-wrap:wrap;gap:8px 18px}
+  .strip{grid-template-columns:1fr}
+  .grid,.gallery,.steps,.dl,.faq,.spot{grid-template-columns:minmax(0,1fr)}
+  .grid>*,.gallery>*,.steps>*,.dl>*,.faq>*,.hack>*,.spot>*{min-width:0}
+  .ptabs{flex-wrap:wrap;row-gap:0}
+}
 </style>
 </head>
 <body>
