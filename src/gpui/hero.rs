@@ -224,8 +224,15 @@ pub fn render(h: Hero, cx: &App) -> AnyElement {
             f.pills
                 .wrap(
                     "hero-pills",
+                    // Wraps for the last level, where nothing folds any more
+                    // (a chip that needs the player never does): the row cuts
+                    // its last pill in half otherwise. Before it the row keeps
+                    // its natural width, so this never wraps while measuring.
                     h_flex()
                         .gap_1p5()
+                        .flex_wrap()
+                        .gap_y_1()
+                        .min_w_0()
                         .children(h.pills.into_iter().take(n - hidden_plain))
                         .children(chip_els)
                         .when(hidden > 0, |r| r.child(crate::sync_chip::more_pill(hidden, rest.join(", "), cx))),
