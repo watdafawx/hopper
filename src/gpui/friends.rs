@@ -1293,7 +1293,10 @@ impl FriendsPanel {
         let stale = follows.is_empty() && e.at > 0 && now().saturating_sub(e.at) > STALE_SECS;
         // Hand-added jars: a line each with what can be done, when files can
         // be sent (design/local-jar-sharing.md); else the one old line.
-        let jar_lines = crate::jar_share_ui::left_out_rows(&self.store, &e.from, &sender, &e.left_out, shown.as_ref().map(|f| f.0.as_path()), cx);
+        let (jar_lines, old_names) = match crate::jar_share_ui::left_out_rows(&self.store, &e.from, &sender, &e.left_out, shown.as_ref().map(|f| f.0.as_path()), cx) {
+            crate::jar_share_ui::LeftOutShown::Rows(rows) => (rows, Vec::new()),
+            crate::jar_share_ui::LeftOutShown::Old(names) => (Vec::new(), names),
+        };
         let row_id = SharedString::from(format!("their:{key}"));
         let view = cx.entity();
         let name_el = widgets::mod_link(
@@ -1361,7 +1364,6 @@ impl FriendsPanel {
                 .on_click(cx.listener(move |this, _, _, cx| this.store.update(cx, |s, cx| s.hide_friend_pack(&e, cx))));
             widgets::reveal_on_hover(row_id.clone(), SharedString::from(format!("hide-at:{key}")), b, window, cx)
         });
-        let missing = e.left_out.len();
         h_flex()
             .id(row_id.clone())
             .group(row_id)
@@ -1391,8 +1393,8 @@ impl FriendsPanel {
                     .when_some(changed, |c, t| c.child(widgets::caption(t, cx).text_xs().truncate().pl(rems(1.625))))
                     .when_some(group.as_ref(), |c, g| c.child(status_line(&g.1, pulled.as_deref(), true, cx)))
                     .when_some(copy_note, |c, t| c.child(warn_line(t, cx)))
-                    .when(missing > 0 && jar_lines.is_none(), |c| c.child(warn_line(hand_added_line(&e.left_out, &sender), cx)))
-                    .children(jar_lines.into_iter().flatten()),
+                    .when(!old_names.is_empty(), |c| c.child(warn_line(hand_added_line(&old_names, &sender), cx)))
+                    .children(jar_lines),
             )
             .child(action)
             .children(hide)

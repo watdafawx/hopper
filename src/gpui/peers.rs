@@ -527,7 +527,10 @@ impl PeersView {
         // files can be sent (design/local-jar-sharing.md). The failed
         // downloads keep their own line.
         let who = if f.peer_name.is_empty() { "them".to_string() } else { f.peer_name.clone() };
-        let jar_lines = crate::jar_share_ui::left_out_rows(&self.store, &f.peer_id, &who, &f.left_out, Some(std::path::Path::new(&f.root)), cx);
+        let jar_lines = match crate::jar_share_ui::left_out_rows(&self.store, &f.peer_id, &who, &f.left_out, Some(std::path::Path::new(&f.root)), cx) {
+            crate::jar_share_ui::LeftOutShown::Rows(rows) => Some(rows),
+            crate::jar_share_ui::LeftOutShown::Old(_) => None,
+        };
         let missing = if jar_lines.is_some() {
             let mut g = f.clone();
             g.left_out.clear();
