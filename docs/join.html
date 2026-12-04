@@ -30,6 +30,20 @@ a.btn{border:1px solid var(--line);color:var(--fg)}
 a.btn:hover{background:var(--panel2)}
 :focus-visible{outline:2px solid var(--acc2);outline-offset:2px}
 ol{color:var(--mut);font-size:14px;padding-left:20px}
+/* Below a 280 px layout (a phone at high zoom) the heading beside the icon is
+   wider on its own than the card, so the page scrolls sideways. Stack the icon
+   above the text, let long words break and give the address a line of its own
+   above Copy, instead of pushing the page wider. */
+@media (max-width:279px){
+  body{overflow-wrap:anywhere;padding-left:12px;padding-right:12px}
+  .card{padding:16px}
+  ol{padding-left:16px}
+  .top{flex-wrap:wrap}
+  .top>div{min-width:0}
+  .addr{flex-wrap:wrap}
+  .addr code{flex:1 0 100%}
+  a.btn,button{max-width:100%}
+}
 </style>
 </head>
 <body>
