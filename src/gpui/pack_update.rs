@@ -208,6 +208,9 @@ pub struct UpdatePreview {
     tab: usize,
     /// Changelogs of the versions the update brings, newest first.
     log: Option<Result<Vec<LogEntry>, String>>,
+    /// Versions whose long changelog is open (the newest is always open;
+    /// see `versions::folds`).
+    log_open: HashSet<String>,
 }
 
 /// One version's changelog in "What's new".
@@ -275,6 +278,7 @@ impl UpdatePreview {
             _search_sub: sub,
             tab: 0,
             log: None,
+            log_open: HashSet::new(),
         }
     }
 
@@ -406,19 +410,38 @@ impl UpdatePreview {
                                 .children(notes.into_iter().map(|n| div().child(n))),
                         )
                     })
-                    .children(entries.iter().map(|e| {
+                    .children(entries.iter().enumerate().map(|(i, e)| {
                         let view = view.clone();
+                        // Long changelogs fold (the newest previews), as in
+                        // Versions and changelogs: a dozen open ones lag.
+                        use crate::versions::Shown;
+                        let mode = Shown::of(i == 0, &e.md);
+                        let open = self.log_open.contains(&e.name);
+                        let key = e.name.clone();
+                        let toggle = cx.listener(move |this, _, _, cx| {
+                            if !this.log_open.remove(&key) {
+                                this.log_open.insert(key.clone());
+                            }
+                            cx.notify();
+                        });
+                        let row = (mode != Shown::Whole).then(|| crate::versions::fold_row(e.name.clone(), mode, open, hopper::changelog_trim::text_lines(&e.md), toggle, cx));
+                        let (above, below) = if mode == Shown::Preview { (None, row) } else { (row, None) };
                         // The card every changelog dialog uses.
                         crate::versions::version_card(false, false, cx)
                             .child(crate::versions::version_title(e.name.clone(), e.release, cx))
                             .child(h_flex().child(crate::versions::version_date(&e.date, cx)))
-                            .child(crate::versions::changelog_view(
-                                ElementId::Name(format!("upd-log:{}", e.name).into()),
-                                e.md.clone(),
-                                &self.store,
-                                move |url, window, cx| view.update(cx, |this, cx| this.open_log_link(url, window, cx)),
-                                cx,
-                            ))
+                            .children(above)
+                            .when(mode.builds(open), |c| {
+                                c.child(crate::versions::changelog_view_cut(
+                                    ElementId::Name(format!("upd-log:{}", e.name).into()),
+                                    e.md.clone(),
+                                    mode.cut(open),
+                                    &self.store,
+                                    move |url, window, cx| view.update(cx, |this, cx| this.open_log_link(url, window, cx)),
+                                    cx,
+                                ))
+                            })
+                            .children(below)
                     }))
                     .into_any_element()
             }

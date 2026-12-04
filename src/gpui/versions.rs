@@ -50,9 +50,57 @@ pub struct VersionsView {
     others: HashMap<u64, Option<Result<hopper::changelog_trim::Trimmed, String>>>,
     /// Cards whose "Earlier versions" row is open, by file name.
     earlier_open: std::collections::HashSet<String>,
+    /// Cards whose long changelog is open, by file name. Only the newest
+    /// card's is open at first: a long changelog is built, laid out and
+    /// painted on every frame of a scroll, so a dozen of them lagged.
+    cl_open: std::collections::HashSet<String>,
+    /// What each card's text works out to (visible, same as a newer card, how
+    /// it shows). Reading a changelog this way costs a pass over its text per
+    /// card, so it's done once per set of entries, not on every frame.
+    card_info: Vec<CardInfo>,
     /// Server mode: the pack's versions for a server paired with it, which
     /// updates from the pack's server packs.
     server: Option<ServerMode>,
+}
+
+/// The facts about one card's changelog that need a pass over its text.
+#[derive(Clone)]
+struct CardInfo {
+    /// Which entry this was read from (name and text length), to see when
+    /// the entries changed under it.
+    name: String,
+    md_len: usize,
+    /// The text has something to read.
+    visible: bool,
+    /// The name of a newer card with the same notes.
+    same: Option<String>,
+    mode: Shown,
+    lines: usize,
+}
+
+impl CardInfo {
+    fn read(entries: &[(ChangelogEntry, SharedString)]) -> Vec<CardInfo> {
+        use hopper::changelog_trim as t;
+        entries
+            .iter()
+            .enumerate()
+            .map(|(i, (e, md))| {
+                let same = t::same_notes(md, entries[..i].iter().map(|(n, m)| (n.name.as_str(), m.as_ref())));
+                CardInfo {
+                    name: e.name.clone(),
+                    md_len: md.len(),
+                    visible: t::has_visible_text(md),
+                    mode: if same.is_some() { Shown::Whole } else { Shown::of(i == 0, md) },
+                    same,
+                    lines: t::text_lines(md),
+                }
+            })
+            .collect()
+    }
+
+    fn matches(info: &[CardInfo], entries: &[(ChangelogEntry, SharedString)]) -> bool {
+        info.len() == entries.len() && info.iter().zip(entries).all(|(i, (e, md))| i.name == e.name && i.md_len == md.len())
+    }
 }
 
 /// A server whose pack's versions are shown. `installed_file` is then the
@@ -131,7 +179,10 @@ impl VersionsView {
                         }
                         if let Some(focus) = this.focus.take() {
                             let in_entries = entries.iter().any(|e| e.name == focus.display_name);
-                            if !in_entries {
+                            if in_entries {
+                                // The one they asked for opens, long or not.
+                                this.cl_open.insert(focus.display_name.clone());
+                            } else {
                                 let target = match all.iter().find(|f| f.id == focus.id) {
                                     Some(f) => f.clone(),
                                     None => {
@@ -333,6 +384,7 @@ impl VersionsView {
                 c.child(self.changelog(
                     ElementId::Name(format!("earlier-cl:{key}").into()),
                     t.earlier.clone().into(),
+                    None,
                     cx,
                 ))
             })
@@ -360,19 +412,20 @@ impl VersionsView {
 
     /// A version's changelog; with none (a mod's version), the notice or the
     /// files' changes in its place.
-    fn changelog_for(&self, id: ElementId, md: SharedString, file: Option<&cf::File>, shown: &HashMap<u64, bool>, cx: &App) -> AnyElement {
+    fn changelog_for(&self, id: ElementId, md: SharedString, file: Option<&cf::File>, shown: &HashMap<u64, bool>, cut: Option<usize>, cx: &App) -> AnyElement {
         if let Some(f) = file.filter(|_| !self.pack && !hopper::changelog_trim::has_visible_text(&md)) {
             let ctx = self.files_ctx(f, cx);
             return files_changes::card(&ctx, shown.get(&f.id).copied().unwrap_or(false), id, cx);
         }
-        self.changelog(id, md, cx)
+        self.changelog(id, md, cut, cx)
     }
 
-    fn changelog(&self, id: ElementId, md: SharedString, cx: &App) -> AnyElement {
+    fn changelog(&self, id: ElementId, md: SharedString, cut: Option<usize>, cx: &App) -> AnyElement {
         let (store, root) = (self.store.clone(), self.root.clone());
-        changelog_view(
+        changelog_view_cut(
             id,
             md,
+            cut,
             &self.store,
             move |url, window, cx| match &root {
                 Some(root) => open_link(&store, root, url, window, cx),
@@ -381,6 +434,79 @@ impl VersionsView {
             cx,
         )
     }
+}
+
+/// How a card in a list of versions shows its changelog. Every line of every
+/// changelog on the page is built, laid out and painted on every frame of a
+/// scroll, off screen too, so a dozen long ones made the dialog crawl. A
+/// card's cost is therefore bounded: short text is shown whole; a long one
+/// folds behind a "Show changelog" row (every card but the newest), or
+/// shows its first lines over a "Show all" row (the newest).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Shown {
+    Whole,
+    /// Nothing but a row, until opened.
+    Folded,
+    /// The first lines and a row to show the rest.
+    Preview,
+}
+
+impl Shown {
+    /// How a changelog shows by default: `first` is the newest card.
+    pub(crate) fn of(first: bool, md: &str) -> Shown {
+        use hopper::changelog_trim as t;
+        if !t::has_visible_text(md) {
+            Shown::Whole
+        } else if first {
+            if t::text_lines(md) > t::CLIP_OVER { Shown::Preview } else { Shown::Whole }
+        } else if t::is_short(md) {
+            Shown::Whole
+        } else {
+            Shown::Folded
+        }
+    }
+
+    /// Whether the changelog text is built at all, `open` being the card's
+    /// toggle.
+    pub(crate) fn builds(self, open: bool) -> bool {
+        self != Shown::Folded || open
+    }
+
+    /// How many lines of it to build: the preview's while it is shut.
+    pub(crate) fn cut(self, open: bool) -> Option<usize> {
+        (self == Shown::Preview && !open).then_some(hopper::changelog_trim::PREVIEW_LINES)
+    }
+}
+
+/// The row that opens and closes a long changelog: "Show changelog · 60
+/// lines" / "Hide changelog" on a folded one, "Show all 60 lines" / "Show
+/// fewer lines" under a preview. `id` names the card.
+pub(crate) fn fold_row(
+    id: String,
+    shown: Shown,
+    open: bool,
+    lines: usize,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let lines = hopper::words::count(lines, "line");
+    let label = match (shown, open) {
+        (Shown::Preview, false) => format!("Show all {lines}"),
+        (Shown::Preview, true) => "Show fewer lines".to_string(),
+        (_, false) => format!("Show changelog · {lines}"),
+        (_, true) => "Hide changelog".to_string(),
+    };
+    h_flex()
+        .id(ElementId::Name(format!("fold:{id}").into()))
+        .gap_1()
+        .clickable(cx)
+        .child(
+            Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+                .small()
+                .text_color(cx.theme().muted_foreground),
+        )
+        .child(widgets::caption(label, cx))
+        .on_click(on_click)
 }
 
 /// The top of a versions / changelog dialog: the mod's icon and name over a
@@ -436,6 +562,19 @@ pub(crate) fn changelog_view(
     on_link: impl Fn(&str, &mut Window, &mut App) + Send + Sync + 'static,
     cx: &App,
 ) -> AnyElement {
+    changelog_view_cut(id, md, None, store, on_link, cx)
+}
+
+/// [`changelog_view`] of only the first `cut` lines (a preview), cut from
+/// the text as shown, so a translation previews too.
+pub(crate) fn changelog_view_cut(
+    id: ElementId,
+    md: SharedString,
+    cut: Option<usize>,
+    store: &Entity<Store>,
+    on_link: impl Fn(&str, &mut Window, &mut App) + Send + Sync + 'static,
+    cx: &App,
+) -> AnyElement {
     if !hopper::changelog_trim::has_visible_text(&md) {
         return widgets::caption(hopper::changelog_trim::NO_CHANGELOG, cx)
             .italic()
@@ -443,6 +582,10 @@ pub(crate) fn changelog_view(
     }
     let (id, md) = match store.read(cx).translations().shown(&md) {
         Some(en) => (ElementId::Name(format!("{id}:en").into()), en),
+        None => (id, md),
+    };
+    let (id, md) = match cut {
+        Some(n) => (ElementId::Name(format!("{id}:cut").into()), SharedString::from(hopper::changelog_trim::preview(&md, n))),
         None => (id, md),
     };
     // The list around it scrolls; the text must not catch the wheel.
@@ -456,12 +599,17 @@ impl Render for VersionsView {
         // Versions with no changelog: compare their files when the setting is
         // on (a few per open dialog), else the card offers to.
         let mut files_shown: HashMap<u64, bool> = HashMap::new();
+        if let Some(Ok(entries)) = &self.entries
+            && !CardInfo::matches(&self.card_info, entries)
+        {
+            self.card_info = CardInfo::read(entries);
+        }
         if !self.pack {
             let mut used = 0;
             let mut want: Vec<cf::File> = Vec::new();
             if let Some(Ok(entries)) = &self.entries {
-                for (e, md) in entries {
-                    if !hopper::changelog_trim::has_visible_text(md)
+                for (i, (e, _)) in entries.iter().enumerate() {
+                    if !self.card_info[i].visible
                         && let Some(f) = self.all.iter().find(|f| f.display_name == e.name)
                     {
                         want.push(f.clone());
@@ -606,9 +754,28 @@ impl Render for VersionsView {
                 let cards = entries.iter().enumerate().map(|(i, (e, md))| {
                     let target = i == 0 && !e.installed;
                     // The same text as a newer card: say so, don't repeat it.
-                    let same = hopper::changelog_trim::same_notes(md, entries[..i].iter().map(|(n, m)| (n.name.as_str(), m.as_ref())));
+                    // A long changelog folds, or previews if it is the newest,
+                    // until opened (or it is the one asked for).
+                    let CardInfo { same, mode, lines, .. } = self.card_info[i].clone();
                     let is_same = same.is_some();
-                    let file = self.all.iter().find(|f| f.display_name == e.name).cloned();
+                    let open = self.cl_open.contains(&e.name);
+                    let toggle = |cx: &Context<Self>| {
+                        let key = e.name.clone();
+                        fold_row(
+                            e.name.clone(),
+                            mode,
+                            open,
+                            lines,
+                            cx.listener(move |this, _, _, cx| {
+                                if !this.cl_open.remove(&key) {
+                                    this.cl_open.insert(key.clone());
+                                }
+                                cx.notify();
+                            }),
+                            cx,
+                        )
+                    };
+                    let file =self.all.iter().find(|f| f.display_name == e.name).cloned();
                     let view = cx.entity();
                     // The installed one: the same file again, to get back
                     // what it ships (a pack's configs, a mod's jar).
@@ -707,21 +874,26 @@ impl Render for VersionsView {
                                     )
                                 }),
                         )
-                        .child(match same {
-                            Some(n) => widgets::caption(format!("Same notes as {n}"), cx)
-                                .italic()
-                                .into_any_element(),
-                            None => self.changelog_for(
-                                ElementId::Name(format!("cl:{}", e.name).into()),
-                                md.clone(),
-                                file.as_ref(),
-                                &files_shown,
-                                cx,
-                            ),
+                        .when(mode == Shown::Folded, |c| c.child(toggle(cx)))
+                        .when(mode.builds(open), |c| {
+                            c.child(match same {
+                                Some(n) => widgets::caption(format!("Same notes as {n}"), cx)
+                                    .italic()
+                                    .into_any_element(),
+                                None => self.changelog_for(
+                                    ElementId::Name(format!("cl:{}", e.name).into()),
+                                    md.clone(),
+                                    file.as_ref(),
+                                    &files_shown,
+                                    mode.cut(open),
+                                    cx,
+                                ),
+                            })
                         })
+                        .when(mode == Shown::Preview, |c| c.child(toggle(cx)))
                         // What the installed version already had, cut from
                         // this card; still there behind a click.
-                        .when(e.earlier_count > 0 && !is_same, |c| {
+                        .when(e.earlier_count > 0 && !is_same && mode.builds(open), |c| {
                             let t = hopper::changelog_trim::Trimmed {
                                 earlier: e.earlier.clone(),
                                 earlier_count: e.earlier_count,
@@ -982,6 +1154,7 @@ impl VersionsView {
                     t.newer.clone().into(),
                     Some(&f),
                     &files_shown,
+                    None,
                     cx,
                 ))
                 .when(t.earlier_count > 0, |c| c.child(self.earlier_row(format!("other:{}", f.id), t, cx)))
@@ -1153,6 +1326,8 @@ pub fn open_browse(
             all: Vec::new(),
             others: HashMap::new(),
             earlier_open: Default::default(),
+            cl_open: Default::default(),
+            card_info: Vec::new(),
             server: None,
         };
         v.load_browse(file, all_files, class, cx);
@@ -1242,6 +1417,8 @@ fn show(
             all: Vec::new(),
             others: HashMap::new(),
             earlier_open: Default::default(),
+            cl_open: Default::default(),
+            card_info: Vec::new(),
             server,
         };
         v.load(update, cx);
@@ -1250,6 +1427,123 @@ fn show(
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
             .title(title)
+            .w(rems(46.).to_pixels(window.rem_size()))
+            .margin_top(rems(DIALOG_TOP).to_pixels(window.rem_size()))
+            .child(view.clone())
+    });
+}
+
+/// A made-up changelog of about `lines` source lines, in the shape of a big
+/// mod's release notes (Just Enough Items): bullets with issue links, long
+/// bullets that wrap, and nested "cherry picked" lines. Version `v` makes
+/// its own text, so no two cards are the same notes.
+pub fn sample_changelog(v: usize, lines: usize) -> String {
+    const VERBS: [&str; 8] = ["Fix", "Add", "Speed up", "Rename", "Remove", "Rework", "Show", "Keep"];
+    const THINGS: [&str; 10] = [
+        "the recipe book overlay", "the ingredient list", "the bookmark panel", "the search box", "the cheat mode button",
+        "the fluid tooltips", "the tag lookup", "the config screen", "the creative tab sorting", "the gui scale handling",
+    ];
+    const WHEN: [&str; 8] = [
+        "while another mod's overlay is up", "after a resource reload", "when the world is still loading",
+        "on a server with a long mod list", "in a very small window", "with the narrator on", "when a recipe has no output",
+        "after switching dimensions",
+    ];
+    // A small mixer so every version and line picks different words.
+    let pick = |seed: usize, n: usize| (seed.wrapping_mul(2654435761).rotate_left(7) ^ (seed >> 3)) % n;
+    let mut out = String::from("## Changes\n\n");
+    let (mut n, mut i) = (0, 0);
+    while n < lines {
+        i += 1;
+        let s = v * 1000 + i;
+        let issue = 1000 + v * 97 + i;
+        let (verb, thing, when) = (VERBS[pick(s, 8)], THINGS[pick(s + 1, 10)], WHEN[pick(s + 2, 8)]);
+        let sha = format!("{:07x}{:07x}", s.wrapping_mul(7919) & 0xfff_ffff, (s * 31) & 0xfff_ffff);
+        match i % 4 {
+            0 => {
+                out.push_str(&format!("- {verb} {thing} {when} (see [#{issue}](https://github.com/example/mod/issues/{issue}) for the log), and keep the search box focused afterwards.\n"));
+                n += 1;
+            }
+            1 => {
+                out.push_str(&format!("- {verb} {thing}: hide recipes from [Example Mod](https://www.curseforge.com/minecraft/mc-mods/example-mod) (#{issue})\n  - (cherry picked from commit {sha})\n"));
+                n += 2;
+            }
+            2 => {
+                out.push_str(&format!("- {verb} `{}` {when} and migrate old files\n  - (cherry picked from commit {sha})\n  - Also covers the **{}** list, which kept the old name\n", thing.replace(' ', "_"), THINGS[pick(s + 5, 10)]));
+                n += 3;
+            }
+            _ => {
+                out.push_str(&format!("- {verb} {thing} {when} by building the lookup in the background, so a big pack no longer stalls for a second ([#{issue}](https://github.com/example/mod/issues/{issue}))\n"));
+                n += 1;
+            }
+        }
+    }
+    out
+}
+
+/// A made-up Versions and changelogs dialog for `versions` newer files with
+/// `lines`-line changelogs on the first instance, to check how it scrolls:
+/// `--dialog versions-sample --state 12:60`. Nothing is downloaded.
+pub fn open_sample(store: Entity<Store>, versions: usize, lines: usize, window: &mut Window, cx: &mut App) {
+    let Some(root) = store.read(cx).instances().first().map(|i| i.root.clone()) else {
+        return;
+    };
+    let mk = |k: usize| cf::File {
+        id: 5_000_000 + k as u64,
+        mod_id: 238222,
+        display_name: format!("jei-1.21.1-neoforge-19.21.{k}.{}", 100 + k),
+        file_name: format!("jei-1.21.1-neoforge-19.21.{k}.{}.jar", 100 + k),
+        release_type: if k % 5 == 3 { 2 } else { 1 },
+        file_date: format!("2026-{:02}-{:02}T10:00:00Z", 1 + k / 3, 1 + (k * 7) % 27),
+        download_url: Some("https://example.invalid/x.jar".into()),
+        game_versions: vec!["1.21.1".into(), "NeoForge".into()],
+        ..Default::default()
+    };
+    // Newest first; the installed one is the oldest.
+    let files: Vec<cf::File> = (0..=versions).rev().map(mk).collect();
+    let entries: Vec<(ChangelogEntry, SharedString)> = files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let e = ChangelogEntry {
+                name: f.display_name.clone(),
+                date: f.file_date.clone(),
+                release: f.release_name(),
+                blocks: Vec::new(),
+                earlier: String::new(),
+                earlier_count: 0,
+                installed: i == versions,
+            };
+            (e, sample_changelog(i, lines).into())
+        })
+        .collect();
+    let view = cx.new(|cx| {
+        let tick = store.read(cx).tr_tick().clone();
+        cx.observe(&tick, |_, _, cx| cx.notify()).detach();
+        VersionsView {
+            store: store.clone(),
+            root: Some(root),
+            project_id: 238222,
+            pack: false,
+            name: "Just Enough Items (JEI)".into(),
+            icon: String::new(),
+            from: files[versions].display_name.clone(),
+            installed_file: files[versions].id,
+            locked: false,
+            to: files.first().map(|f| f.file_name.clone()),
+            focus: None,
+            on_install: None,
+            entries: Some(Ok(entries)),
+            all: files,
+            others: HashMap::new(),
+            earlier_open: Default::default(),
+            cl_open: Default::default(),
+            card_info: Vec::new(),
+            server: None,
+        }
+    });
+    window.open_dialog(cx, move |dialog, window, _| {
+        dialog
+            .title("Versions and changelogs")
             .w(rems(46.).to_pixels(window.rem_size()))
             .margin_top(rems(DIALOG_TOP).to_pixels(window.rem_size()))
             .child(view.clone())
@@ -1618,4 +1912,92 @@ fn no_server_chip(id: String, cx: &App) -> AnyElement {
             gpui_kit::component::tooltip::Tooltip::new("The author didn't publish a server pack for this version").build(w, cx)
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CardInfo, Shown, sample_changelog};
+
+    #[test]
+    fn the_newest_card_never_folds_and_older_long_ones_do() {
+        let long = sample_changelog(1, 60);
+        // The newest shows a preview of a long changelog, the others fold.
+        assert_eq!(Shown::of(true, &long), Shown::Preview);
+        assert_eq!(Shown::of(false, &long), Shown::Folded);
+        // A medium changelog is whole on the newest card, folded on the rest.
+        let medium = sample_changelog(1, 25);
+        assert_eq!(Shown::of(true, &medium), Shown::Whole);
+        assert_eq!(Shown::of(false, &medium), Shown::Folded);
+        // Short text is cheap: whole everywhere.
+        assert_eq!(Shown::of(false, "- Fix a crash\n- Add an option"), Shown::Whole);
+        // Nothing to read: the card shows its notice or the files' changes.
+        assert_eq!(Shown::of(false, ""), Shown::Whole);
+        assert_eq!(Shown::of(true, "<p>&nbsp;</p>"), Shown::Whole);
+    }
+
+    #[test]
+    fn a_folded_card_builds_nothing_until_opened_and_a_preview_is_cut() {
+        assert!(!Shown::Folded.builds(false));
+        assert!(Shown::Folded.builds(true));
+        assert!(Shown::Preview.builds(false) && Shown::Whole.builds(false));
+        assert_eq!(Shown::Preview.cut(false), Some(hopper::changelog_trim::PREVIEW_LINES));
+        assert_eq!(Shown::Preview.cut(true), None);
+        assert_eq!(Shown::Folded.cut(true), None);
+        assert_eq!(Shown::Whole.cut(false), None);
+    }
+
+    #[test]
+    fn the_sample_changelog_has_about_the_lines_asked_for() {
+        for n in [20, 60, 200] {
+            let md = sample_changelog(3, n);
+            let lines = md.lines().filter(|l| l.starts_with(['-', ' '])).count();
+            assert!((n..n + 3).contains(&lines), "{n}: {lines}");
+        }
+        assert!(sample_changelog(1, 30).contains("](https://github.com/"));
+        assert!(sample_changelog(1, 30).contains("cherry picked from commit"));
+    }
+
+    #[test]
+    fn every_version_of_the_sample_reads_differently() {
+        // Shared sentences would let the text shaper's cache hide the cost
+        // of long changelogs in a measurement.
+        let a: Vec<String> = sample_changelog(1, 60).lines().map(String::from).collect();
+        let b: std::collections::HashSet<String> = sample_changelog(2, 60).lines().map(String::from).collect();
+        let shared = a.iter().filter(|l| b.contains(*l)).count();
+        assert!(shared * 4 < a.len(), "{shared} of {} lines shared", a.len());
+    }
+
+    #[test]
+    fn card_info_is_read_once_and_notices_changed_entries() {
+        let entry = |name: &str| hopper::install::ChangelogEntry {
+            name: name.into(),
+            date: String::new(),
+            release: "Release",
+            blocks: Vec::new(),
+            earlier: String::new(),
+            earlier_count: 0,
+            installed: false,
+        };
+        let long = sample_changelog(1, 60);
+        let entries = vec![
+            (entry("new"), long.clone().into()),
+            (entry("old"), long.clone().into()),
+            (entry("older"), sample_changelog(2, 60).into()),
+            (entry("blank"), "".into()),
+        ];
+        let info = CardInfo::read(&entries);
+        assert_eq!(info[0].mode, Shown::Preview);
+        // The same text as the newer card: noted, and shown whole (as a line).
+        assert_eq!(info[1].same.as_deref(), Some("new"));
+        assert_eq!(info[1].mode, Shown::Whole);
+        assert_eq!(info[2].mode, Shown::Folded);
+        assert!(info[2].lines > 50);
+        assert!(!info[3].visible);
+        assert!(CardInfo::matches(&info, &entries));
+        // A different set of entries is read again.
+        assert!(!CardInfo::matches(&info, &entries[..3]));
+        let mut changed = entries.clone();
+        changed[2].1 = sample_changelog(3, 20).into();
+        assert!(!CardInfo::matches(&info, &changed));
+    }
 }

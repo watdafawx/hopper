@@ -285,6 +285,61 @@ pub fn has_visible_text(raw: &str) -> bool {
     !visible_text(raw).is_empty()
 }
 
+/// Lines of a changelog that are more than markup ("---", "#"): what the
+/// reader would count.
+pub fn text_lines(raw: &str) -> usize {
+    visible_text(raw).lines().count()
+}
+
+/// A changelog this short is shown whole in a list of versions; a longer
+/// one (most of a big mod's) folds behind a "Show changelog" row unless it
+/// is the newest, since every line of every card is built and painted on
+/// every frame of a scroll.
+pub const SHORT_LINES: usize = 6;
+/// The same for the characters: a few very long lines are not short.
+pub const SHORT_CHARS: usize = 600;
+
+/// Whether a changelog is short enough to show whole (see [`SHORT_LINES`]).
+pub fn is_short(raw: &str) -> bool {
+    text_lines(raw) <= SHORT_LINES && raw.len() <= SHORT_CHARS
+}
+
+/// The newest version's changelog is shown whole up to this many lines; a
+/// longer one shows its first [`PREVIEW_LINES`] and a "Show all" row.
+pub const CLIP_OVER: usize = 30;
+pub const PREVIEW_LINES: usize = 20;
+
+/// The start of a markdown changelog: about `max` lines, cut where a new
+/// top-level line begins (an indented line belongs to the bullet above it,
+/// so "(cherry picked from commit ...)" never loses its bullet) and never
+/// inside a code fence (one still open at the cut is closed).
+pub fn preview(md: &str, max: usize) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let (mut count, mut fence) = (0, false);
+    for line in md.lines() {
+        let t = line.trim_start();
+        let blank = t.is_empty();
+        if !blank && count >= max && !fence && t.len() == line.len() {
+            break;
+        }
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fence = !fence;
+        }
+        if !blank {
+            count += 1;
+        }
+        out.push(line);
+    }
+    while out.last().is_some_and(|l| l.trim().is_empty()) {
+        out.pop();
+    }
+    let mut s = out.join("\n");
+    if fence {
+        s.push_str("\n```");
+    }
+    s
+}
+
 /// The name of the first of `earlier` (name, notes) that reads the same as
 /// `notes`. `None` when `notes` has nothing to read: an empty version is
 /// never "the same" as another empty one.
@@ -299,6 +354,42 @@ pub fn same_notes<'a>(notes: &str, earlier: impl IntoIterator<Item = (&'a str, &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_few_short_lines_are_short_and_a_long_changelog_is_not() {
+        assert!(is_short(""));
+        assert!(is_short("- Fix a crash\n- Add an option"));
+        // Rules and blank lines don't count towards the lines (a heading does).
+        assert!(is_short("## Changes\n\n---\n\n- a\n- b\n- c\n- d\n- e"));
+        assert_eq!(text_lines("- a\n\n- b\n---\n"), 2);
+        let seven: String = (0..7).map(|i| format!("- line {i}\n")).collect();
+        assert!(!is_short(&seven));
+        // Few lines, but a wall of text.
+        assert!(!is_short(&"word ".repeat(150)));
+    }
+
+    #[test]
+    fn a_preview_cuts_between_top_level_lines_and_keeps_nested_ones() {
+        let md = "## Changes\n\n- one\n  - (cherry picked from commit a1)\n- two\n  - (cherry picked from commit b2)\n  - more\n- three\n- four";
+        // 4 lines asked for: "## Changes", "- one", its nested line and "- two"
+        // are 4; two's nested lines still belong to it.
+        assert_eq!(
+            preview(md, 4),
+            "## Changes\n\n- one\n  - (cherry picked from commit a1)\n- two\n  - (cherry picked from commit b2)\n  - more"
+        );
+        // Short enough: all of it, without trailing blank lines.
+        assert_eq!(preview("- a\n- b\n\n\n", 10), "- a\n- b");
+        assert_eq!(preview("", 5), "");
+    }
+
+    #[test]
+    fn a_preview_never_stops_inside_a_code_fence() {
+        let md = "- a\n- b\n```\nline 1\nline 2\n\nline 3\n```\n- c";
+        // The cut falls in the fence: it runs to the closing fence.
+        assert_eq!(preview(md, 3), "- a\n- b\n```\nline 1\nline 2\n\nline 3\n```");
+        // A fence left open (text that ends inside one) is closed.
+        assert_eq!(preview("- a\n```\nx\ny", 2), "- a\n```\nx\ny\n```");
+    }
 
     #[test]
     fn empty_looking_changelogs_have_no_text() {

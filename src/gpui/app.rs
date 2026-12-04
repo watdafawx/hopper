@@ -883,6 +883,12 @@ impl AppView {
                         crate::pack_update::open_sample(this.store.clone(), r, plan, window, cx);
                     }
                 }
+                // Made-up versions with long changelogs, to check how the
+                // dialog scrolls: `--state 12:60` (versions : lines each).
+                "versions-sample" => {
+                    let (n, lines) = state.split_once(':').unwrap_or((state.as_str(), "60"));
+                    crate::versions::open_sample(this.store.clone(), n.parse().unwrap_or(12), lines.parse().unwrap_or(60), window, cx);
+                }
                 "redeem" => crate::dialogs::open_redeem(this.store.clone(), window, cx),
                 "accounts" => crate::accounts::open(this.store.clone(), window, cx),
                 _ => {}
