@@ -1482,8 +1482,9 @@ pub fn sample_changelog(v: usize, lines: usize) -> String {
 
 /// A made-up Versions and changelogs dialog for `versions` newer files with
 /// `lines`-line changelogs on the first instance, to check how it scrolls:
-/// `--dialog versions-sample --state 12:60`. Nothing is downloaded.
-pub fn open_sample(store: Entity<Store>, versions: usize, lines: usize, window: &mut Window, cx: &mut App) {
+/// `--dialog versions-sample --state 12:60`; a third number adds that many older
+/// files with no card (the "Other versions" list). Nothing is downloaded.
+pub fn open_sample(store: Entity<Store>, versions: usize, lines: usize, others: usize, window: &mut Window, cx: &mut App) {
     let Some(root) = store.read(cx).instances().first().map(|i| i.root.clone()) else {
         return;
     };
@@ -1499,8 +1500,17 @@ pub fn open_sample(store: Entity<Store>, versions: usize, lines: usize, window: 
         ..Default::default()
     };
     // Newest first; the installed one is the oldest.
-    let files: Vec<cf::File> = (0..=versions).rev().map(mk).collect();
-    let entries: Vec<(ChangelogEntry, SharedString)> = files
+    let mut files: Vec<cf::File> = (0..=versions).rev().map(mk).collect();
+    // Older files with no changelog card: they fill "Other versions".
+    let shown = files.len();
+    files.extend((0..others).map(|j| cf::File {
+        id: 4_000_000 - j as u64,
+        display_name: format!("jei-1.20.1-forge-15.20.{}.{}", 99 - j % 90, j),
+        file_name: format!("jei-1.20.1-forge-15.20.{}.{}.jar", 99 - j % 90, j),
+        file_date: format!("2025-{:02}-{:02}T10:00:00Z", 1 + (j / 28) % 12, 1 + j % 28),
+        ..mk(0)
+    }));
+    let entries: Vec<(ChangelogEntry, SharedString)> = files[..shown]
         .iter()
         .enumerate()
         .map(|(i, f)| {

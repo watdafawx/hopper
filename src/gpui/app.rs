@@ -884,11 +884,16 @@ impl AppView {
                     }
                 }
                 // Made-up versions with long changelogs, to check how the
-                // dialog scrolls: `--state 12:60` (versions : lines each).
+                // dialog scrolls: `--state 12:60` (versions : lines each), and
+                // `--state 12:60:150` adds 150 older files to "Other versions".
                 "versions-sample" => {
-                    let (n, lines) = state.split_once(':').unwrap_or((state.as_str(), "60"));
-                    crate::versions::open_sample(this.store.clone(), n.parse().unwrap_or(12), lines.parse().unwrap_or(60), window, cx);
+                    let mut parts = state.split(':');
+                    let mut num = |default: usize| parts.next().and_then(|p| p.parse().ok()).unwrap_or(default);
+                    let (n, lines, others) = (num(12), num(60), num(0));
+                    crate::versions::open_sample(this.store.clone(), n, lines, others, window, cx);
                 }
+                // The roll-back pick list with `--state 300` made-up versions.
+                "roll-back-sample" => crate::history_view::open_roll_back_sample(state.parse().unwrap_or(300), window, cx),
                 "redeem" => crate::dialogs::open_redeem(this.store.clone(), window, cx),
                 "accounts" => crate::accounts::open(this.store.clone(), window, cx),
                 _ => {}
