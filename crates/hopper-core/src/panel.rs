@@ -1372,8 +1372,24 @@ mod tests {
         let (url, hits) = counting_panel();
         // The counter works: a client made by hand reaches it.
         let _ = crate::hopperd::Client::new(&url, "t", "").server_infos();
-        assert!(hits.load(Ordering::SeqCst) >= 1);
-        hits.store(0, Ordering::SeqCst);
+        // The listener counts on its own thread, so wait until the count
+        // shows (and stops moving: the client may retry a dropped connection)
+        // before taking it as the baseline. Resetting it to 0 instead would
+        // lose a late count and fail the check at the end.
+        let t0 = std::time::Instant::now();
+        let mut seen = 0;
+        let mut still = 0;
+        while t0.elapsed() < std::time::Duration::from_secs(10) {
+            let now = hits.load(Ordering::SeqCst);
+            still = if now == seen && now >= 1 { still + 1 } else { 0 };
+            seen = now;
+            if still >= 5 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(seen >= 1, "the counting panel never saw the hand-made client");
+        let baseline = seen;
 
         let hp = HopperPanel { id: "test-off-hd".into(), name: "vm".into(), url: url.clone(), off: true, ..Default::default() };
         let op = OtherPanel { id: "test-off-cr".into(), url: url.clone(), off: true, ..Default::default() };
@@ -1396,8 +1412,10 @@ mod tests {
         // is refused by the id alone.
         assert!(crate::hopperd::Client::for_panel(&HopperPanel { off: false, ..hp.clone() }).is_none());
         assert!(open(&OtherPanel { off: false, ..op.clone() }).is_none());
+        // Nothing to wait on for "no call ever came": a short settle for a
+        // stray connection to be counted.
         std::thread::sleep(std::time::Duration::from_millis(100));
-        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert_eq!(hits.load(Ordering::SeqCst), baseline);
 
         // On again: nothing else to do before it can be asked.
         s.hopper_panels[0].off = false;
