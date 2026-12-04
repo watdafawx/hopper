@@ -93,12 +93,18 @@ pub fn name_room(title: &str, facts: &[String]) -> f32 {
     title.max(facts).clamp(TITLE_MIN, 28.)
 }
 
+/// How much a main fact shrinks next to a quiet one's 1 (see [`fact`]).
+const FACT_SHRINK: f32 = 0.002;
+
 /// One fact under a hero's title: a colored icon and its text. When the
 /// name column is at its least (the actions took the rest), a fact that
-/// runs out of room ends in "…" instead of being cut mid-word.
+/// runs out of room ends in "…" instead of being cut mid-word. It gives way
+/// after the quiet facts ([`soft_fact`], shrink 1): with the shrink this
+/// small they are used up first, so "Minecraft 1.21.1" keeps its version
+/// while a size or an author goes.
 pub fn fact(icon: IconName, color: Hsla, text: impl Into<SharedString>) -> Div {
     h_flex()
-        .flex_shrink(1.)
+        .flex_shrink(FACT_SHRINK)
         .min_w_0()
         .gap_1p5()
         .child(Icon::new(icon).xsmall().text_color(color).flex_none())
@@ -107,11 +113,13 @@ pub fn fact(icon: IconName, color: Hsla, text: impl Into<SharedString>) -> Div {
 
 /// A quieter fact (author, downloads, address): icon and text both muted.
 /// Last in the row, it ellipsizes when the row runs out of room instead of
-/// being cut mid-word.
+/// being cut mid-word; a row too short for even that drops it whole (the
+/// clip keeps its icon from standing alone).
 pub fn soft_fact(icon: IconName, text: impl Into<SharedString>, cx: &App) -> Div {
     h_flex()
         .flex_shrink(1.)
         .min_w_0()
+        .overflow_hidden()
         .gap_1p5()
         .text_color(cx.theme().muted_foreground)
         .child(Icon::new(icon).xsmall().flex_none())
