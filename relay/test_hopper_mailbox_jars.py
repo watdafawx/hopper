@@ -128,6 +128,33 @@ class JarBase(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, e.headers, e.read()
 
+    def get_in_chunks(self, who, h, group, chunk=64 * 1024):
+        """GET a jar 64 KB at a time and hand back (length, sha256), never
+        the bytes, so the test's own client adds a flat amount of memory and
+        not a copy of the jar."""
+        c = http.client.HTTPConnection("127.0.0.1", self.relay.port, timeout=10)
+        try:
+            c.putrequest("GET", "/v1/jars/%s?group=%s" % (h, group))
+            if who is not None:
+                c.putheader("Authorization", "Bearer " + who.token)
+            c.endheaders()
+            r = c.getresponse()
+            if r.status != 200:
+                return r.status, r.read()
+            buf = bytearray(chunk)
+            view = memoryview(buf)
+            d = hashlib.sha256()
+            total = 0
+            while True:
+                got = r.readinto(view)
+                if not got:
+                    break
+                d.update(view[:got])
+                total += got
+            return r.status, (total, d.hexdigest())
+        finally:
+            c.close()
+
     def ok_put(self, who, data, groups):
         st, body, _ = self.put(who, data, groups)
         self.assertEqual(st, 200, body)
@@ -475,22 +502,29 @@ class JarTest(JarBase):
         self.assertEqual(sorted(os.listdir(d)), sorted(["README", h]))
 
     def test_an_upload_streams_in_flat_memory(self):
-        big = make_jar(8 * 1024 * 1024, 7)
+        # Both ends run in this process, so tracemalloc sees the test client
+        # too. Its copy of a jar is loaded before the measurement starts, and
+        # the measured round only sends that buffer and reads the download 64
+        # KB at a time: what is left is the server's own peak, and it must
+        # not grow with the jar.
+        small = make_jar(8 * 1024 * 1024, 7)
+        big = make_jar(16 * 1024 * 1024, 8)
+        peaks = {}
         tracemalloc.start()
         try:
-            tracemalloc.reset_peak()
-            base = tracemalloc.get_traced_memory()[0]
-            # The client's own copy of the bytes exists before this point.
-            self.ok_put(self.mia, big, [self.crew])
-            st, _, body = self.get(self.noah, sha(big), self.crew)
-            peak = tracemalloc.get_traced_memory()[1] - base
+            for name, jar in (("8 MB", small), ("16 MB", big)):
+                tracemalloc.reset_peak()
+                base = tracemalloc.get_traced_memory()[0]
+                self.ok_put(self.mia, jar, [self.crew])
+                st, tail = self.get_in_chunks(self.noah, sha(jar), self.crew)
+                peaks[name] = tracemalloc.get_traced_memory()[1] - base
+                self.assertEqual(st, 200)
+                # The download really was the whole jar, read but not kept.
+                self.assertEqual(tail, (len(jar), sha(jar)))
         finally:
             tracemalloc.stop()
-        self.assertEqual(st, 200)
-        # The download itself is read whole by this test's client (8 MB); the
-        # server's part of the peak must be small next to it.
-        self.assertLess(peak, len(big) + 3 * 1024 * 1024, peak)
-        del body
+        self.assertLess(peaks["8 MB"], 3 * 1024 * 1024, peaks)
+        self.assertLessEqual(peaks["16 MB"], peaks["8 MB"] + 1024 * 1024, peaks)
 
 
 # Each check switched off: what "off" means for it.
