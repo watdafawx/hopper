@@ -631,7 +631,8 @@
   /* One card per backup, as desktop's snapshot rows: click to open its files. */
   .bk { border: 1px solid var(--line); border-radius: var(--radius-lg); margin-bottom: 8px; }
   .bk .b { padding: 10px 12px; border: 0; cursor: pointer; border-radius: var(--radius-lg); user-select: none; }
-  .b { display: flex; align-items: center; gap: 10px; padding: 9px 2px; border-bottom: 1px solid var(--line); }
+  /* Wraps rather than overflows: on a phone the buttons drop under the name. */
+  .b { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 9px 2px; border-bottom: 1px solid var(--line); }
   .b:last-child { border-bottom: 0; }
   .b :global(.chev) { flex: none; color: var(--subtle); }
   .nm { font-weight: 600; }
@@ -644,7 +645,7 @@
   .mbf:last-child { border-bottom: 1px solid var(--line); }
   /* The shared loading row, at a backup card's height. */
   .skel { height: 56px; padding: 0 12px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: var(--radius-lg); }
-  .nmw { flex: 1; min-width: 0; }
+  .nmw { flex: 1 1 9rem; min-width: 0; }
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .pad { padding: 10px 0; }
   .grow { flex: 1; }
