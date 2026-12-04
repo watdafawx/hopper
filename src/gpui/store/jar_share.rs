@@ -786,25 +786,15 @@ impl Store {
         self.jar.saved.asked.contains(&format!("{group}/{from}/{}", name.to_ascii_lowercase()))
     }
 
-    /// The left-out rows of a follow, with what the inbox knows. Without a
-    /// service they read as before ([`hopper::leftout::JarState::NoService`]).
-    pub fn jar_rows(&self, f: &hopper::settings::FollowedRecipe, root: &Path) -> Vec<hopper::leftout::JarRow> {
-        let mut f = f.clone();
-        if let Some(inst) = self.instance(root) {
-            hopper::leftout::drop_here(&mut f, inst);
-        }
-        hopper::leftout::jar_rows(&f, &self.jar.saved.inbox, now_secs(), self.jar_sharing())
-    }
-
-    /// The same for the hand-added jars `names` of a pack that `from` (a
-    /// friend's id) shares, on a page that has no follow to hand.
-    pub fn jar_rows_for(&self, from: &str, names: &[String], root: Option<&Path>) -> Vec<hopper::leftout::JarRow> {
+    /// What a page says about the hand-added jars `names` of a pack that
+    /// `from` (a friend's id) shares: a row per jar that still needs
+    /// something (a jar that came in is not one), or, when files can't be
+    /// sent, the old line's names. `root` is this PC's copy of the pack; with
+    /// none, what was offered waits for one.
+    pub fn left_out_view_for(&self, from: &str, names: &[String], root: Option<&Path>) -> hopper::leftout::LeftOut {
         let f = hopper::settings::FollowedRecipe { peer_id: from.to_string(), left_out: names.to_vec(), ..Default::default() };
-        match root {
-            Some(r) => self.jar_rows(&f, r),
-            // No copy of the group yet: what was offered waits for it.
-            None => hopper::leftout::without_copy(hopper::leftout::jar_rows(&f, &self.jar.saved.inbox, now_secs(), self.jar_sharing())),
-        }
+        let inst = root.and_then(|r| self.instance(r));
+        hopper::leftout::left_out_view(&f, inst, root.is_some(), &self.jar.saved.inbox, now_secs(), self.jar_sharing())
     }
 
     /// The jars of `group` that are the group's through jar sharing here (got

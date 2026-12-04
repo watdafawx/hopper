@@ -534,20 +534,32 @@ pub fn open_share(store: Entity<Store>, root: PathBuf, file: String, window: &mu
 
 // ---- The left-out row ------------------------------------------------------------------------
 
-/// The lines under a friend's pack for its hand-added jars, one per jar,
-/// with the button its state asks for. `None` when files can't be sent (or
-/// no jar is left to get): the page keeps its old line then.
-pub fn left_out_rows(store: &Entity<Store>, from: &str, who: &str, names: &[String], root: Option<&Path>, cx: &App) -> Option<Vec<AnyElement>> {
+/// What a friend's pack says under it about its hand-added jars.
+pub enum LeftOutShown {
+    /// One line per jar that still needs something, with the button its
+    /// state asks for. Empty when every jar is here: the page then says
+    /// nothing about jars (never the old "ask them to send it").
+    Rows(Vec<AnyElement>),
+    /// Files can't be sent: the old one line, for these names (none of them
+    /// a jar that is here).
+    Old(Vec<String>),
+}
+
+/// The lines under a friend's pack for its hand-added jars (see
+/// [`LeftOutShown`]).
+pub fn left_out_rows(store: &Entity<Store>, from: &str, who: &str, names: &[String], root: Option<&Path>, cx: &App) -> LeftOutShown {
+    use hopper::leftout::LeftOut;
     let s = store.read(cx);
-    if !s.jar_sharing() || names.is_empty() {
-        return None;
+    if names.is_empty() {
+        return LeftOutShown::Rows(Vec::new());
     }
-    let rows = s.jar_rows_for(from, names, root);
-    if rows.is_empty() {
-        return None;
+    match s.left_out_view_for(from, names, root) {
+        LeftOut::Old(names) => LeftOutShown::Old(names),
+        LeftOut::Rows(rows) => {
+            let group = s.jar_group_with(from).unwrap_or_default();
+            LeftOutShown::Rows(rows.into_iter().enumerate().map(|(ix, r)| jar_row(store, ix, r, from, who, &group, cx)).collect())
+        }
     }
-    let group = s.jar_group_with(from).unwrap_or_default();
-    Some(rows.into_iter().enumerate().map(|(ix, r)| jar_row(store, ix, r, from, who, &group, cx)).collect())
 }
 
 fn jar_row(store: &Entity<Store>, ix: usize, row: hopper::leftout::JarRow, from: &str, who: &str, group: &str, cx: &App) -> AnyElement {

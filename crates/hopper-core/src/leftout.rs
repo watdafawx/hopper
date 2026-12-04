@@ -382,6 +382,62 @@ fn size_text(bytes: u64) -> String {
     }
 }
 
+/// Whether the file jar sharing put in `inst` is still there: the name it
+/// was placed under (or switched off) at the size the sender offered. The
+/// player may have taken it out since, and then it isn't "here".
+fn received_here(inst: &Instance, file: &str, size: u64) -> bool {
+    let dir = inst.mods_dir();
+    [file.to_string(), format!("{file}.disabled")].iter().any(|n| std::fs::metadata(dir.join(n)).is_ok_and(|m| m.len() == size))
+}
+
+/// Takes off every jar the followed sharer sent through jar sharing and that
+/// is in `inst` now. [`drop_here`] only knows what the folder scan found by
+/// name; right after "Get it" the scan may not have caught up, and a jar
+/// that landed under another name (a clash) never matches by name. The
+/// inbox knows which file it placed. True when a row went.
+pub fn drop_received(f: &mut FollowedRecipe, inbox: &crate::jarshare::inbox::Inbox, inst: &Instance) -> bool {
+    use crate::jarshare::inbox::Consent;
+    tidy(f);
+    let (peer, group) = (f.peer_id.clone(), f.group.clone());
+    let before = f.left_out.len();
+    f.left_out.retain(|name| {
+        !inbox.named(name).into_iter().any(|r| {
+            r.offer.from == peer && (group.is_empty() || r.offer.group == group) && matches!(&r.state, Consent::Got { file, .. } if received_here(inst, file, r.offer.size))
+        })
+    });
+    before != f.left_out.len()
+}
+
+/// What a page says about the hand-added jars of a followed pack.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LeftOut {
+    /// Files can be sent: one row per jar that still needs something. Empty
+    /// when every jar is here, and then the page says nothing about jars.
+    Rows(Vec<JarRow>),
+    /// Files can't be sent (an old sync service, or no group): the old
+    /// "isn't on any mod site, ask them" line for these names, which never
+    /// holds a jar that is here.
+    Old(Vec<String>),
+}
+
+/// The jars of `f` that still need something, for a page. `inst` is the
+/// copy of the pack on this PC (`None` when it isn't looked up);
+/// `has_copy` is false when there is no copy at all, and then an offer
+/// waits for one ([`without_copy`]).
+pub fn left_out_view(f: &FollowedRecipe, inst: Option<&Instance>, has_copy: bool, inbox: &crate::jarshare::inbox::Inbox, now: u64, sharing: bool) -> LeftOut {
+    let mut f = f.clone();
+    if let Some(inst) = inst {
+        drop_here(&mut f, inst);
+        drop_received(&mut f, inbox, inst);
+    }
+    if !sharing {
+        tidy(&mut f);
+        return LeftOut::Old(f.left_out);
+    }
+    let rows = jar_rows(&f, inbox, now, sharing);
+    LeftOut::Rows(if has_copy { rows } else { without_copy(rows) })
+}
+
 /// [`lines`] for a follow whose hand-added jars can be sent: the failed
 /// downloads' line as before, then one line per jar ([`jar_line`]). A jar
 /// that is here isn't listed.
@@ -389,6 +445,7 @@ pub fn lines_with_jars(f: &FollowedRecipe, inst: Option<&Instance>, inbox: &crat
     let mut f = f.clone();
     if let Some(inst) = inst {
         drop_here(&mut f, inst);
+        drop_received(&mut f, inbox, inst);
     }
     let failed: Vec<String> = {
         let mut g = f.clone();
@@ -543,6 +600,115 @@ mod tests {
         // Not here: the line stays.
         let lines = lines_with_jars(&jar_follow(), None, &i, 101, true, "Mia");
         assert_eq!(lines, vec!["Mia can send you Ancient Rings (2 KB).".to_string()]);
+    }
+
+    // ---- after the jar came in (live test 2026-12-04: the pack row kept
+    // saying "isn't on any mod site ... Ask RIG to send it" for a jar that
+    // was in the mods folder) ----
+
+    /// A copy of the pack on disk: `mods/` holds `files` (name, size). Its
+    /// addon list stays empty, as right after "Get it" before the folder is
+    /// read again.
+    fn copy_with(tag: &str, files: &[(&str, usize)]) -> Instance {
+        let root = std::env::temp_dir().join(format!("hopper-leftout-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        for (n, size) in files {
+            std::fs::write(root.join("mods").join(n), vec![7u8; *size]).unwrap();
+        }
+        Instance { root, ..Default::default() }
+    }
+
+    fn got_inbox() -> (crate::jarshare::inbox::Inbox, String) {
+        let key = format!("crew/{}", sha(1));
+        let mut i = inbox_with(crate::jarshare::inbox::test_offer("mia", "crew", &sha(1), 1));
+        i.begin_get(&key, 102).unwrap();
+        i.finish_got(&key, "ancient-rings.jar", 103);
+        (i, key)
+    }
+
+    #[test]
+    fn a_jar_that_came_in_has_no_not_on_any_site_line() {
+        let inst = copy_with("got", &[("ancient-rings.jar", 1200)]);
+        let (i, _) = got_inbox();
+        // The folder scan hasn't caught up: no addon is listed, only the inbox knows.
+        assert!(inst.addons.is_empty());
+        assert_eq!(lines_with_jars(&jar_follow(), Some(&inst), &i, 105, true, "Mia"), Vec::<String>::new());
+        assert_eq!(left_out_view(&jar_follow(), Some(&inst), true, &i, 105, true), LeftOut::Rows(vec![]));
+        // Never the old line, with or without the sync service.
+        assert_eq!(left_out_view(&jar_follow(), Some(&inst), true, &i, 105, false), LeftOut::Old(vec![]));
+        // The jar landed under another name (a clash): found by what the inbox placed.
+        let renamed = copy_with("got-renamed", &[("ancient-rings-1.jar", 1200)]);
+        let key = format!("crew/{}", sha(1));
+        let mut j = inbox_with(crate::jarshare::inbox::test_offer("mia", "crew", &sha(1), 1));
+        j.begin_get(&key, 102).unwrap();
+        j.finish_got(&key, "ancient-rings-1.jar", 103);
+        assert!(lines_with_jars(&jar_follow(), Some(&renamed), &j, 105, true, "Mia").is_empty());
+        // Switched off in the folder: still in the player's mods.
+        let off = copy_with("got-off", &[("ancient-rings.jar.disabled", 1200)]);
+        assert!(lines_with_jars(&jar_follow(), Some(&off), &i, 105, true, "Mia").is_empty());
+    }
+
+    #[test]
+    fn a_jar_taken_out_again_is_not_said_to_be_here() {
+        let (i, _) = got_inbox();
+        // The file is gone (or is some other file of the same name).
+        let gone = copy_with("gone", &[]);
+        assert_eq!(lines_with_jars(&jar_follow(), Some(&gone), &i, 105, true, "Mia").len(), 1);
+        let other = copy_with("other", &[("ancient-rings.jar", 5)]);
+        assert_eq!(lines_with_jars(&jar_follow(), Some(&other), &i, 105, true, "Mia").len(), 1);
+    }
+
+    #[test]
+    fn only_the_followed_sharers_jar_counts_as_here() {
+        let inst = copy_with("sharer", &[("ancient-rings.jar", 1200)]);
+        // Kit's copy of a jar by that name came in, not Mia's.
+        let key = format!("crew/{}", sha(1));
+        let mut i = inbox_with(crate::jarshare::inbox::test_offer("kit", "crew", &sha(1), 1));
+        i.begin_get(&key, 102).unwrap();
+        i.finish_got(&key, "ancient-rings.jar", 103);
+        assert_eq!(lines_with_jars(&jar_follow(), Some(&inst), &i, 105, true, "Mia").len(), 1);
+    }
+
+    #[test]
+    fn a_pending_declined_or_withdrawn_jar_still_reads_right_on_a_copy_that_lacks_it() {
+        let inst = copy_with("pending", &[]);
+        let key = format!("crew/{}", sha(1));
+        let say = |i: &crate::jarshare::inbox::Inbox| lines_with_jars(&jar_follow(), Some(&inst), i, 105, true, "Mia");
+        // Pending: the sharer offers it, the player gets it with one click.
+        let mut i = inbox_with(crate::jarshare::inbox::test_offer("mia", "crew", &sha(1), 1));
+        assert_eq!(say(&i), ["Mia can send you Ancient Rings (2 KB)."]);
+        // Not now.
+        i.decline(&key, 106);
+        assert_eq!(say(&i), ["You said not now to Ancient Rings from Mia."]);
+        // The sender takes it back: nothing to get or undo, so it reads as not shared.
+        assert!(i.withdrawn("crew", "mia", &sha(1)));
+        assert_eq!(say(&i), ["Ancient Rings isn't on any mod site. Mia hasn't shared it yet."]);
+    }
+
+    #[test]
+    fn a_withdrawn_offer_does_not_take_back_a_jar_that_is_here() {
+        let inst = copy_with("withdrawn", &[("ancient-rings.jar", 1200)]);
+        let (mut i, _) = got_inbox();
+        assert!(!i.withdrawn("crew", "mia", &sha(1)), "a jar already here stays here");
+        assert!(lines_with_jars(&jar_follow(), Some(&inst), &i, 105, true, "Mia").is_empty());
+    }
+
+    #[test]
+    fn the_old_line_never_names_a_jar_that_is_here() {
+        // No sync service for files: one old line, but only for what is missing.
+        let f = FollowedRecipe { left_out: vec!["mine.jar".into(), "other.jar".into()], ..jar_follow() };
+        let none = crate::jarshare::inbox::Inbox::default();
+        let scanned = Instance { addons: vec![addon(0, 0, "mine")], ..copy_with("old", &[]) };
+        assert_eq!(left_out_view(&f, Some(&scanned), true, &none, 105, false), LeftOut::Old(vec!["other.jar".into()]));
+        assert_eq!(left_out_view(&f, None, false, &none, 105, false), LeftOut::Old(vec!["mine.jar".into(), "other.jar".into()]));
+    }
+
+    #[test]
+    fn with_no_copy_an_offer_waits_and_nothing_is_here() {
+        let i = inbox_with(crate::jarshare::inbox::test_offer("mia", "crew", &sha(1), 1));
+        let LeftOut::Rows(rows) = left_out_view(&jar_follow(), None, false, &i, 105, true) else { panic!("rows") };
+        assert_eq!(rows[0].state, JarState::NeedsCopy);
     }
 
     #[test]
