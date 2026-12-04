@@ -1616,7 +1616,7 @@ impl UpdatePreview {
                 cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                     rows[range].iter().map(|r| this.file_row(&id2, &f2, r, cx)).collect()
                 }),
-            ));
+            ).keyed(format!("{id}/{folder}")));
             if more > 0 {
                 out = out.child(
                     widgets::caption(format!("…{more} more in {folder}: search to narrow"), cx)
@@ -2298,7 +2298,7 @@ impl UpdatePreview {
                                 })
                                 .collect()
                         }),
-                    )
+                    ).keyed(title)
                 })
                 .into_any_element()
         };

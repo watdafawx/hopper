@@ -10,8 +10,29 @@
 //! Rows must not wrap: each row's height comes from measuring one row of
 //! its kind ([`kind`] groups rows of the same height; a row with something
 //! open under it gets a kind of its own).
+//!
+//! # Tab and Shift+Tab
+//!
+//! Rows that aren't built can't take focus, so on their own Tab would skip
+//! them. The list keeps the keyboard walk whole in three parts:
+//!
+//! 1. Every built row sits in a wrapper with a focus handle of its own, so
+//!    the list knows which row has focus.
+//! 2. A zero-size Tab stop sits before the first built row and another after
+//!    the last (only when rows exist beyond them). Tab from the last built
+//!    row, or Shift+Tab from the first, lands on one of them instead of
+//!    leaving the list. Landing there asks for the next row (or, from
+//!    outside the list, the first or last one): the list scrolls it into
+//!    view, waits for it to be built, then moves focus into it.
+//! 3. Whenever the keyboard moves focus into a row that is cut off by the
+//!    scroll area, the list scrolls it into view. The page around the list
+//!    does the scrolling and the list can't reach it, so it sends the page
+//!    the same wheel event a mouse would (the pointer is put back after).
+//!    That keeps this in one place: no list has to hand over a scroll handle.
 
 use gpui_kit::*;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -25,8 +46,8 @@ pub fn kind(own: usize) -> Kind {
 }
 
 /// Lists with fewer rows than this are built whole, as before: they cost
-/// nothing, and every row stays reachable with Tab (rows out of view in a
-/// [`lazy_rows`] list aren't built, so they can't take focus).
+/// nothing and need no help to be reached with Tab (a [`lazy_rows`] list
+/// scrolls to rows it hasn't built, see the module docs).
 pub const LONG: usize = 60;
 
 /// Whether a list of `n` rows is long enough to be worth [`lazy_rows`].
@@ -44,8 +65,15 @@ type RenderRows =Box<dyn Fn(Range<usize>, &mut Window, &mut App) -> Vec<AnyEleme
 
 /// The list: `kinds[i]` is row i's kind, `render` builds the rows of a
 /// range (in order, one element per row).
+///
+/// The list remembers where keyboard focus is between frames, under an id
+/// made from the call site and the row count. Two lists made at one call
+/// site (in a loop) with the same row count need [`LazyRows::keyed`].
+#[track_caller]
 pub fn lazy_rows(kinds: Rc<Vec<Kind>>, render: impl Fn(Range<usize>, &mut Window, &mut App) -> Vec<AnyElement> + 'static) -> LazyRows {
-    LazyRows { kinds, render: Box::new(render), tops: Vec::new() }
+    let at = std::panic::Location::caller();
+    let id = ElementId::NamedInteger(format!("lazy-rows@{}:{}:{}", at.file(), at.line(), at.column()).into(), kinds.len() as u64);
+    LazyRows { kinds, render: Box::new(render), tops: Vec::new(), id }
 }
 
 pub struct LazyRows {
@@ -54,6 +82,124 @@ pub struct LazyRows {
     /// Each row's top (from the list's top), and the bottom of the last
     /// one at the end: worked out while laying out.
     tops: Vec<Pixels>,
+    id: ElementId,
+}
+
+impl LazyRows {
+    /// Tells apart lists made at the same call site (one per folder, say).
+    pub fn keyed(mut self, key: impl std::fmt::Display) -> Self {
+        self.id = ElementId::NamedChild(std::sync::Arc::new(self.id), key.to_string().into());
+        self
+    }
+}
+
+/// What the list remembers between frames (kept by GPUI under the list's id).
+struct Walk {
+    /// A handle per built row, to tell which row has focus.
+    rows: HashMap<usize, FocusHandle>,
+    before: FocusHandle,
+    after: FocusHandle,
+    /// The row that had focus last frame; none once focus left the list.
+    last_row: Option<usize>,
+    /// A row to scroll to and focus, with the frames spent waiting for it.
+    pending: Option<(Pending, u8)>,
+    /// The rows built last frame (the Tab stops sit at its two ends).
+    built: Range<usize>,
+    /// Whether the last Tab key had Shift down. Read when focus lands on an
+    /// end stop, so a burst of keys faster than frames still goes the right way.
+    back: Rc<Cell<bool>>,
+    _keys: Subscription,
+}
+
+type Shared = Rc<RefCell<Walk>>;
+
+/// Where keyboard focus is, as far as the list can tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+    Outside,
+    Row(usize),
+    Before,
+    After,
+}
+
+/// A row the keyboard is on its way to: `last_stop` when Shift+Tab is
+/// walking up into it (the row's last Tab stop is the one wanted).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pending {
+    pub row: usize,
+    pub last_stop: bool,
+}
+
+/// Frames to wait for a row to scroll in before giving up on it.
+const WAIT_FRAMES: u8 = 8;
+
+/// A row scrolled into view stops this far inside the clip, so its focus
+/// ring and the list's frame line don't cover each other.
+const REVEAL_MARGIN: f32 = 4.;
+
+/// The row to go to when focus lands on a stop at the edge of the built
+/// rows. `back` is whether the key was Shift+Tab. The stop after the rows is
+/// reached by Tab from the last built row (go on to the next row) or by
+/// Shift+Tab from outside, below the list (start at the last row); the stop
+/// before them the other way round. `built` is the range of built rows, `n`
+/// the row count.
+pub fn entering(spot: Spot, back: bool, built: &Range<usize>, n: usize) -> Option<Pending> {
+    match (spot, back) {
+        (Spot::After, false) if built.end < n => Some(Pending { row: built.end, last_stop: false }),
+        (Spot::After, true) if n > 0 => Some(Pending { row: n - 1, last_stop: true }),
+        (Spot::Before, true) if built.start > 0 => Some(Pending { row: built.start - 1, last_stop: true }),
+        (Spot::Before, false) if n > 0 => Some(Pending { row: 0, last_stop: false }),
+        _ => None,
+    }
+}
+
+/// How far to scroll (positive moves the content down) to bring a row at
+/// `top..bottom` into the view `view_top..view_bottom`: the least that
+/// shows it whole, or its top at the view's top when it's taller than the
+/// view. Half a pixel counts as in view.
+pub fn reveal_delta(top: Pixels, bottom: Pixels, view_top: Pixels, view_bottom: Pixels) -> Pixels {
+    let dy = if bottom - top > view_bottom - view_top || top < view_top {
+        view_top - top
+    } else if bottom > view_bottom {
+        view_bottom - bottom
+    } else {
+        px(0.)
+    };
+    if dy.abs() < px(0.5) { px(0.) } else { dy }
+}
+
+/// Scrolls the page under `at` by `dy`, as the mouse wheel would (it goes
+/// to what's under the pointer). The pointer is put back after, so a hover
+/// doesn't stay on a row the user isn't pointing at.
+fn wheel(at: Point<Pixels>, dy: Pixels, window: &mut Window, cx: &mut App) {
+    let home = window.mouse_position();
+    let modifiers = window.modifiers();
+    // A wheel event carries its own position and, unlike a mouse move,
+    // leaves GPUI's "last input was the keyboard" alone: a mouse move here
+    // would hide the focus ring of the row being scrolled to.
+    let wheel_at = |position, dy| {
+        PlatformInput::ScrollWheel(ScrollWheelEvent { position, delta: ScrollDelta::Pixels(point(px(0.), dy)), modifiers, ..Default::default() })
+    };
+    window.dispatch_event(wheel_at(at, dy), cx);
+    // A wheel with no distance puts the pointer back where it was.
+    window.dispatch_event(wheel_at(home, px(0.)), cx);
+}
+
+/// Moves focus into a row: its first Tab stop, or its last.
+fn focus_in_row(row: &FocusHandle, last_stop: bool, window: &mut Window, cx: &mut App) {
+    row.focus(window, cx);
+    // The wrapper is a tab group, not a stop itself: Tab from it enters the row.
+    window.focus_next(cx);
+    if last_stop && row.contains_focused(window, cx) {
+        // Walk to the end of the row, then back one.
+        for _ in 0..64 {
+            window.focus_next(cx);
+            if !row.contains_focused(window, cx) {
+                window.focus_prev(cx);
+                break;
+            }
+        }
+    }
 }
 
 /// Each row's top from its kind's height: `tops[i]` for row i and
@@ -99,7 +245,7 @@ impl Element for LazyRows {
     type PrepaintState = Vec<AnyElement>;
 
     fn id(&self) -> Option<ElementId> {
-        None
+        Some(self.id.clone())
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
@@ -135,29 +281,157 @@ impl Element for LazyRows {
 
     fn prepaint(
         &mut self,
-        _: Option<&GlobalElementId>,
+        global_id: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<AnyElement> {
+        let new_walk = |cx: &mut App| -> Shared {
+            let back = Rc::new(Cell::new(false));
+            let seen = back.clone();
+            let keys = cx.observe_keystrokes(move |ev, _, _| {
+                if ev.keystroke.key == "tab" {
+                    seen.set(ev.keystroke.modifiers.shift);
+                }
+            });
+            Rc::new(RefCell::new(Walk {
+                rows: HashMap::new(),
+                before: cx.focus_handle().tab_stop(true),
+                after: cx.focus_handle().tab_stop(true),
+                last_row: None,
+                pending: None,
+                built: 0..0,
+                back,
+                _keys: keys,
+            }))
+        };
+        let walk: Shared = match global_id {
+            Some(id) => window.with_element_state::<Shared, _>(id, |s, _| {
+                let s = s.unwrap_or_else(|| new_walk(cx));
+                (s.clone(), s)
+            }),
+            None => new_walk(cx),
+        };
+        let n = self.kinds.len();
         // The scroll area clips to what it shows: only rows in there are built.
         let mask = window.content_mask().bounds;
         let range = shown(&self.tops, mask.top() - bounds.top(), mask.bottom() - bounds.top());
         if range.is_empty() {
+            let mut w = walk.borrow_mut();
+            (w.last_row, w.pending, w.built) = (None, None, 0..0);
+            w.rows.clear();
             return Vec::new();
         }
+
+        // Where focus is now, from last frame's handles; what it means for
+        // the walk (see the module docs).
+        let mut reveal = None;
+        {
+            let mut w = walk.borrow_mut();
+            let in_row = w.rows.iter().find(|(_, h)| h.contains_focused(window, cx)).map(|(i, _)| *i);
+            let spot = if w.after.is_focused(window) {
+                Spot::After
+            } else if w.before.is_focused(window) {
+                Spot::Before
+            } else {
+                in_row.map_or(Spot::Outside, Spot::Row)
+            };
+            match spot {
+                Spot::Row(i) => {
+                    if w.pending.is_some_and(|(p, _)| p.row == i) {
+                        w.pending = None;
+                    }
+                    // Only the keyboard scrolls: a click on a cut-off row must not
+                    // move it away under the pointer before the click lands.
+                    if w.last_row != Some(i) && w.pending.is_none() && window.last_input_was_keyboard() {
+                        reveal = Some(i);
+                    }
+                    w.last_row = Some(i);
+                }
+                Spot::Before | Spot::After => {
+                    if w.pending.is_none() {
+                        w.pending = entering(spot, w.back.get(), &w.built, n).map(|p| (p, 0));
+                    }
+                    w.last_row = None;
+                }
+                Spot::Outside => (w.last_row, w.pending) = (None, None),
+            }
+            w.built = range.clone();
+            w.rows.retain(|i, _| range.contains(i));
+            for i in range.clone() {
+                w.rows.entry(i).or_insert_with(|| cx.focus_handle());
+            }
+        }
+
         // A row laid out on its own shrinks to its content: a column as wide
         // as the list stretches it, as the list's own column did.
+        let handles: Vec<FocusHandle> = {
+            let w = walk.borrow();
+            range.clone().map(|i| w.rows[&i].clone()).collect()
+        };
         let mut rows: Vec<AnyElement> = (self.render)(range.clone(), window, cx)
             .into_iter()
-            .map(|row| div().flex().flex_col().w(bounds.size.width).child(row).into_any_element())
+            .zip(&handles)
+            .map(|(row, h)| div().flex().flex_col().w(bounds.size.width).track_focus(h).child(row).into_any_element())
             .collect();
-        for (row, i) in rows.iter_mut().zip(range) {
+        for (row, i) in rows.iter_mut().zip(range.clone()) {
             let h = self.tops[i + 1] - self.tops[i];
             row.layout_as_root(size(AvailableSpace::Definite(bounds.size.width), AvailableSpace::Definite(h)), window, cx);
             row.prepaint_at(bounds.origin + point(px(0.), self.tops[i]), window, cx);
+        }
+        // The Tab stops either side of the built rows, in Tab order, with
+        // nothing to see: Tab off the edge of the built rows lands on one.
+        {
+            let w = walk.borrow();
+            let stop = |h: &FocusHandle, at: Pixels, window: &mut Window, cx: &mut App| {
+                let mut el = div().flex_none().track_focus(h).into_any_element();
+                el.layout_as_root(size(AvailableSpace::Definite(px(0.)), AvailableSpace::Definite(px(0.))), window, cx);
+                el.prepaint_at(bounds.origin + point(px(0.), at), window, cx);
+                el
+            };
+            let after = (range.end < n).then(|| stop(&w.after, self.tops[range.end], window, cx));
+            let before = (range.start > 0).then(|| stop(&w.before, self.tops[range.start], window, cx));
+            rows.splice(0..0, before);
+            rows.extend(after);
+        }
+
+        // Scroll to the row asked for, and once it is in view and built,
+        // move focus into it.
+        let mut scroll = None;
+        let mut enter = None;
+        {
+            let mut w = walk.borrow_mut();
+            let delta = |row: usize| {
+                reveal_delta(bounds.top() + self.tops[row], bounds.top() + self.tops[row + 1], mask.top() + px(REVEAL_MARGIN), mask.bottom() - px(REVEAL_MARGIN))
+            };
+            if let Some(i) = reveal {
+                scroll = Some(delta(i));
+            }
+            if let Some((p, waited)) = w.pending {
+                let dy = delta(p.row);
+                if dy != px(0.) && waited < WAIT_FRAMES {
+                    w.pending = Some((p, waited + 1));
+                    scroll = Some(dy);
+                } else if let Some(h) = w.rows.get(&p.row).cloned() {
+                    w.pending = None;
+                    enter = Some((h, p.last_stop));
+                } else if waited < WAIT_FRAMES {
+                    w.pending = Some((p, waited + 1));
+                    window.defer(cx, |window, _| window.refresh());
+                } else {
+                    w.pending = None;
+                }
+            }
+        }
+        if let Some(dy) = scroll.filter(|dy| *dy != px(0.)) {
+            let c = mask.center();
+            let at = point(c.x.max(bounds.left()).min(bounds.right()), c.y);
+            window.defer(cx, move |window, cx| wheel(at, dy, window, cx));
+        }
+        if let Some((h, last_stop)) = enter {
+            window.defer(cx, move |window, cx| focus_in_row(&h, last_stop, window, cx));
         }
         rows
     }
@@ -239,5 +513,73 @@ mod tests {
         let t = tops20(&[0, 0, kind(2), 0, 0, 0]);
         assert_eq!(shown(&t, px(150.), px(170.)), 2..6);
         assert_eq!(shown(&t, px(60.), px(80.)), 1..4);
+    }
+}
+
+#[cfg(test)]
+mod walk_tests {
+    use super::{Pending, Spot, entering, reveal_delta};
+    use gpui_kit::px;
+
+    fn p(row: usize, last_stop: bool) -> Option<Pending> {
+        Some(Pending { row, last_stop })
+    }
+
+    #[test]
+    fn tab_off_the_last_built_row_goes_to_the_next_row() {
+        // Rows 10..20 built out of 100: the stop after them asks for row 20.
+        assert_eq!(entering(Spot::After, false, &(10..20), 100), p(20, false));
+    }
+
+    #[test]
+    fn shift_tab_off_the_first_built_row_goes_to_the_row_above() {
+        assert_eq!(entering(Spot::Before, true, &(10..20), 100), p(9, true));
+    }
+
+    #[test]
+    fn tab_in_from_before_the_list_starts_at_row_zero() {
+        // Scrolled down: the stop before the built rows is the first the Tab
+        // order meets, and the walk starts at the top.
+        assert_eq!(entering(Spot::Before, false, &(10..20), 100), p(0, false));
+    }
+
+    #[test]
+    fn shift_tab_in_from_after_the_list_starts_at_the_last_row() {
+        assert_eq!(entering(Spot::After, true, &(10..20), 100), p(99, true));
+    }
+
+    #[test]
+    fn nothing_to_walk_to_past_the_ends() {
+        assert_eq!(entering(Spot::After, false, &(90..100), 100), None);
+        assert_eq!(entering(Spot::Before, true, &(0..10), 100), None);
+        assert_eq!(entering(Spot::After, true, &(0..0), 0), None);
+        assert_eq!(entering(Spot::Outside, true, &(10..20), 100), None);
+        assert_eq!(entering(Spot::Row(12), false, &(10..20), 100), None);
+    }
+
+    #[test]
+    fn a_row_in_view_needs_no_scroll() {
+        assert_eq!(reveal_delta(px(100.), px(140.), px(0.), px(600.)), px(0.));
+        // Touching the edges is in view, and so is half a pixel over.
+        assert_eq!(reveal_delta(px(0.), px(40.), px(0.), px(600.)), px(0.));
+        assert_eq!(reveal_delta(px(560.), px(600.4), px(0.), px(600.)), px(0.));
+    }
+
+    #[test]
+    fn a_row_below_scrolls_up_just_enough() {
+        // The row ends 30 px under the view: move the content up 30.
+        assert_eq!(reveal_delta(px(630.), px(630.), px(0.), px(600.)), px(-30.));
+        assert_eq!(reveal_delta(px(570.), px(630.), px(0.), px(600.)), px(-30.));
+    }
+
+    #[test]
+    fn a_row_above_scrolls_down_just_enough() {
+        assert_eq!(reveal_delta(px(-25.), px(15.), px(0.), px(600.)), px(25.));
+    }
+
+    #[test]
+    fn a_row_taller_than_the_view_lines_up_with_its_top() {
+        assert_eq!(reveal_delta(px(300.), px(1000.), px(50.), px(350.)), px(-250.));
+        assert_eq!(reveal_delta(px(50.), px(750.), px(50.), px(350.)), px(0.));
     }
 }
