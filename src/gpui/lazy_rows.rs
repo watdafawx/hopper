@@ -215,6 +215,19 @@ pub fn tops(kinds: &[Kind], height: impl Fn(Kind) -> Pixels) -> Vec<Pixels> {
     out
 }
 
+/// Room kept above the first row and below the last, so a row's focus
+/// ring (it reaches a few px past the row) is whole at both ends of the
+/// list instead of sitting under the list's frame line.
+pub const END_PAD: f32 = 4.;
+
+/// Moves every top down by `pad`; the list is `pad` taller than its last
+/// row's bottom. Row heights (differences between tops) don't change.
+pub fn pad_tops(tops: &[Pixels], pad: Pixels) -> (Vec<Pixels>, Pixels) {
+    let out: Vec<Pixels> = tops.iter().map(|t| *t + pad).collect();
+    let total = out.last().map_or(px(0.), |t| *t + pad);
+    (out, total)
+}
+
 /// The rows to build: those overlapping `from..to` (relative to the list's
 /// top), plus one either side so a row's hover and focus survive a
 /// pixel's rounding at the edge.
@@ -271,10 +284,13 @@ impl Element for LazyRows {
             });
             heights.push((*k, h));
         }
-        self.tops = tops(&self.kinds, |k| heights.iter().find(|(h, _)| *h == k).map_or(px(0.), |(_, h)| *h));
+        let raw = tops(&self.kinds, |k| heights.iter().find(|(h, _)| *h == k).map_or(px(0.), |(_, h)| *h));
+        // An empty list stays empty: no padding to show.
+        let (padded, total) = if self.kinds.is_empty() { (raw, px(0.)) } else { pad_tops(&raw, px(END_PAD)) };
+        self.tops = padded;
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = (*self.tops.last().unwrap_or(&px(0.))).into();
+        style.size.height = total.into();
         style.flex_shrink = 0.;
         (window.request_layout(style, None, cx), ())
     }
@@ -454,7 +470,7 @@ impl Element for LazyRows {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, gap_kinds, is_long, kind, shown, tops};
+    use super::{Kind, gap_kinds, is_long, kind, pad_tops, shown, tops};
     use gpui_kit::{Pixels, px};
 
     fn tops20(kinds: &[Kind]) -> Vec<Pixels> {
@@ -505,6 +521,19 @@ mod tests {
         // shared kind's height, the last is shorter by it.
         let t = tops(&gap_kinds(3, |_| 0), |k| if k == 0 { px(24.) } else { px(20.) });
         assert_eq!(t, vec![px(0.), px(24.), px(48.), px(68.)]);
+    }
+
+    #[test]
+    fn padding_shifts_rows_and_grows_the_list_at_both_ends() {
+        let t = tops20(&[0, 0, 0]);
+        let (p, total) = pad_tops(&t, px(4.));
+        assert_eq!(p, vec![px(4.), px(24.), px(44.), px(64.)]);
+        // 4 above the first row, 4 under the last.
+        assert_eq!(total, px(68.));
+        // Row heights are unchanged.
+        assert_eq!(p[1] - p[0], px(20.));
+        // The last row's bottom is still in view with a view ending at it.
+        assert_eq!(shown(&p, px(0.), px(64.)), 0..3);
     }
 
     #[test]
