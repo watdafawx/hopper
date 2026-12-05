@@ -356,7 +356,7 @@
       </div>
       <span class="tiny muted ell">{f.detail}</span>
     </div>
-    {#if !nested}<span class="tiny muted" title={`${dateOf(iso(s.when))} · ${ago(iso(s.when))}`}>{hm(s.when)}</span>{/if}
+    {#if !nested}<span class="tiny muted nw" title={`${dateOf(iso(s.when))} · ${ago(iso(s.when))}`}>{hm(s.when)}</span>{/if}
     <!-- A move or copy between panels can't be undone from here: no Undo. -->
     {#if f.undo !== false}<button class="btn sm" disabled={busy} onclick={() => undo(s, nested ? f : null)}>Undo</button>{/if}
   </div>
@@ -407,7 +407,7 @@
                   </span>
                 </span>
               </button>
-              <span class="tiny muted" title={`${dateOf(iso(s.when))} · ${ago(iso(s.when))}`}>{hm(s.when)}</span>
+              <span class="tiny muted nw" title={`${dateOf(iso(s.when))} · ${ago(iso(s.when))}`}>{hm(s.when)}</span>
               {#if s.files.some((f) => f.undo !== false)}<button class="btn sm" disabled={busy} onclick={() => undo(s)}>Undo all</button>{/if}
             </div>
             {#if open.has(setKey(s))}
@@ -448,7 +448,7 @@
                   {/if}
                 </span>
               </button>
-              <span class="tiny muted">{hm(s.when)}</span>
+              <span class="tiny muted nw">{hm(s.when)}</span>
               {#if s.files.some((f) => f.undo !== false)}<button class="btn sm" disabled={busy} onclick={() => undo(s)}>Undo all</button>{/if}
             </div>
             {#if open.has(setKey(s))}

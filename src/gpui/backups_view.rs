@@ -62,6 +62,9 @@ pub struct BackupsView {
     /// Everyone with a change in History, and whether rows start with a face.
     pub(crate) hpeople: Vec<hopper::actor::Who>,
     pub(crate) hfaces: bool,
+    /// How wide History's list is now (px), measured as it's drawn: a row's
+    /// time sits beside its title or under it by this.
+    pub(crate) hist_w: std::rc::Rc<std::cell::Cell<f32>>,
     /// Multi-file entries shown open (by folder).
     pub(crate) open: HashSet<PathBuf>,
     /// History rows picked (click, Ctrl / Shift, or press and drag across rows).
@@ -997,6 +1000,7 @@ fn open_with(store: Entity<Store>, root: PathBuf, panel: Option<crate::panel_tab
             hlist: ListState::new(0, ListAlignment::Top, px(400.)),
             hpeople: Vec::new(),
             hfaces: false,
+            hist_w: Default::default(),
             store,
             root,
             panel,

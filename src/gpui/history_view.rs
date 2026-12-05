@@ -89,6 +89,19 @@ fn who_chip(id: impl Into<ElementId>, face: Option<AnyElement>, label: String, o
         .child(chip)
 }
 
+/// Narrower than this (rem) a History row's time goes under its title:
+/// beside it the title, the time and Undo no longer fit and the time was
+/// squeezed to nothing. Measured on screen: the time (about 2.5 rem), Undo
+/// (about 3.5 rem), a face, the row's padding and gaps, and room for a word
+/// or two of the title.
+const TIME_BESIDE_MIN: f32 = 20.;
+
+/// Whether a History list `list_px` wide (0: not measured yet) has room for
+/// each row's time beside its title.
+fn time_beside(list_px: f32, rem: f32) -> bool {
+    list_px <= 0. || rem <= 0. || list_px / rem >= TIME_BESIDE_MIN
+}
+
 /// "14:02".
 fn hm(when: i64) -> String {
     let c = hopper::time::clock(when);
@@ -162,11 +175,22 @@ impl BackupsView {
             .into_any_element();
         }
         let view = cx.entity().downgrade();
-        list(self.hlist.clone(), move |ix, _, cx| {
+        let rows = list(self.hlist.clone(), move |ix, _, cx| {
             view.update(cx, |this, cx| this.history_item(ix, cx)).unwrap_or_else(|_| div().into_any_element())
         })
-        .size_full()
-        .into_any_element()
+        .size_full();
+        div().relative().size_full().child(rows).child(widgets::width_probe(self.hist_w.clone(), cx.entity_id())).into_any_element()
+    }
+
+    /// Whether rows show their time beside the title (else under it).
+    fn time_beside(&self, cx: &App) -> bool {
+        time_beside(self.hist_w.get(), cx.theme().font_size.into())
+    }
+
+    /// A row's time as its own cell, which never shrinks: a caption cuts
+    /// itself short with an ellipsis and, in a narrow row, went to nothing.
+    fn time_cell(when: i64, cx: &App) -> Div {
+        widgets::caption(hm(when), cx).text_xs().flex_none().whitespace_nowrap()
     }
 
     /// Works out the list's rows again after History, the person filter or
@@ -517,6 +541,7 @@ impl BackupsView {
     /// configs. Open, its mods are listed first and its configs stay in a
     /// fold of their own, so the mods aren't lost among hundreds of configs.
     fn pack_rows(&self, i: usize, set: &Set, pack: &hopper::backups::PackMark, faces: bool, cx: &mut Context<Self>) -> AnyElement {
+        let beside = self.time_beside(cx);
         let open = self.open.contains(&set.dir);
         let dir = set.dir.clone();
         let all: Vec<Saved> = set.files.iter().filter(|f| f.change.undoable()).cloned().collect();
@@ -583,9 +608,9 @@ impl BackupsView {
                     .min_w_0()
                     .gap_0p5()
                     .child(title)
-                    .child(h_flex().gap_1().min_w_0().overflow_hidden().children(chips)),
+                    .child(h_flex().gap_1().min_w_0().overflow_hidden().children((!beside).then(|| Self::time_cell(set.when, cx).into_any_element())).children(chips)),
             )
-            .child(widgets::caption(hm(set.when), cx).text_xs())
+            .when(beside, |r| r.child(Self::time_cell(set.when, cx)))
             .child(
                 widgets::row_actions(("hist-set-actions", i)).when(undoable, |r| {
                     r.child(
@@ -662,6 +687,7 @@ impl BackupsView {
     /// One action: a row, or a fold of rows when it touched several files.
     /// `faces`: History names people, so each row starts with one.
     fn set_rows(&self, i: usize, set: &Set, faces: bool, cx: &mut Context<Self>) -> AnyElement {
+        let beside = self.time_beside(cx);
         if let Some(pack) = &set.pack {
             return self.pack_rows(i, set, pack, faces, cx);
         }
@@ -739,9 +765,10 @@ impl BackupsView {
         let counts = headline.is_some() && (!same || set.who().is_some_and(|w| !w.pack.is_empty()));
         let caption = if counts { format!("{} · {names}", set.summary()) } else { names };
         // Its files, when open, are rows of their own in the list.
+        let caption = if beside { caption } else { format!("{} · {caption}", hm(set.when)) };
         head.child(lead)
             .child(v_flex().flex_1().min_w_0().child(title).child(widgets::caption(caption, cx).text_xs().truncate()))
-            .child(widgets::caption(hm(set.when), cx).text_xs())
+            .when(beside, |r| r.child(Self::time_cell(set.when, cx)))
             .child(
                 widgets::row_actions(("hist-set-actions", i)).when(undoable, |r| {
                     r.child(
@@ -828,6 +855,11 @@ impl BackupsView {
         if let Some(g) = who.and_then(|w| self.group_name(w, cx)) {
             detail = if detail.is_empty() { format!("group {g}") } else { format!("{detail} · group {g}") };
         }
+        // Too narrow for the time beside the title: it leads the line under it.
+        let beside = self.time_beside(cx);
+        if !nested && !beside {
+            detail = if detail.is_empty() { hm(when) } else { format!("{} · {detail}", hm(when)) };
+        }
         // Why Hopper made the change for them (an answer, a pack update, a
         // put back); a change made by hand has no such line.
         let why = (!nested)
@@ -849,7 +881,7 @@ impl BackupsView {
                     .child(widgets::caption(detail, cx).text_xs().truncate())
                     .children(why.map(|w| widgets::caption(w, cx).text_xs().truncate())),
             )
-            .when(!nested, |r| r.child(widgets::caption(hm(when), cx).text_xs()))
+            .when(!nested && beside, |r| r.child(Self::time_cell(when, cx)))
             .when(file.change.undoable(), |r| {
                 r.child(
                     Button::new(("hist-undo", key))
@@ -1259,7 +1291,7 @@ fn change_color(c: Change, same: bool, cx: &App) -> Hsla {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: GPUI's own `test` macro would shadow the std one.
-    use super::{FACE, FACE_SLOTS, LEAD_W, face_split, set_indent};
+    use super::{FACE, FACE_SLOTS, LEAD_W, TIME_BESIDE_MIN, face_split, set_indent, time_beside};
 
     #[test]
     fn face_column_fits_two_then_folds_into_more() {
@@ -1274,6 +1306,20 @@ mod tests {
             let (shown, more) = face_split(n);
             assert!(shown + usize::from(more > 0) <= FACE_SLOTS);
         }
+    }
+
+    #[test]
+    fn the_time_moves_under_the_title_when_the_list_is_narrow() {
+        let rem = 14.;
+        // Not measured yet: the time stays beside, as before.
+        assert!(time_beside(0., rem));
+        assert!(time_beside(TIME_BESIDE_MIN * rem, rem));
+        assert!(time_beside(60. * rem, rem));
+        assert!(!time_beside(TIME_BESIDE_MIN * rem - 1., rem));
+        assert!(!time_beside(5. * rem, rem));
+        // The cut-off follows the text size, not pixels.
+        assert!(!time_beside(TIME_BESIDE_MIN * 14. - 1., 14.));
+        assert!(time_beside(TIME_BESIDE_MIN * 21., 21.));
     }
 
     #[test]
