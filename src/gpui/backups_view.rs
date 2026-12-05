@@ -903,8 +903,18 @@ impl Render for BackupsView {
         };
         let banner = if snaps_mode { None } else { self.free_banner(cx) };
         let room = widgets::dialog_room(window).max(window.rem_size() * 12.);
-        // A mod's page, beside the lists.
-        let peek = self.peek.clone().map(|p| v_flex().w(rems(30.)).flex_none().h(room).child(div().flex_1().min_h_0().child(p)));
+        // A mod's page, beside the lists. When the window is too small for
+        // both (high zoom, narrow window) it takes the dialog's whole width
+        // instead of being squeezed beside a list with no width left.
+        let rem = window.rem_size();
+        let inner = widgets::dialog_width(window, cx, PEEK_DIALOG_W) - px(32.);
+        let alone = self.peek.is_some() && !widgets::fits_beside(inner, rem, LIST_MIN, 1., PEEK_W);
+        let peek = self.peek.clone().map(|p| {
+            let col = v_flex().h(room).child(div().flex_1().min_h_0().child(p));
+            if alone { col.w_full() } else { col.w(rems(PEEK_W)).flex_none() }
+        });
+        // Short windows give the list the height the sentence would take.
+        let tight = room < rem * 22.;
         let main = v_flex()
             .flex_1()
             .min_w_0()
@@ -945,7 +955,7 @@ impl Render for BackupsView {
             )
             // Wraps: the sentence is two lines in a dialog this wide, and a
             // truncated one lost the part about configs.
-            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(intro))
+            .when(!tight || self.busy.is_some(), |c| c.child(div().text_sm().text_color(cx.theme().muted_foreground).child(intro)))
             .children(banner)
             // Empty, it shows its empty state at its own height (a flex_1 scroll
             // area has none without a set height).
@@ -963,9 +973,18 @@ impl Render for BackupsView {
                 body
             })
             .child(self.usage_line(cx));
-        h_flex().items_start().gap_4().child(main).children(peek)
+        if alone {
+            return h_flex().items_start().children(peek).into_any_element();
+        }
+        h_flex().items_start().gap_4().child(main).children(peek).into_any_element()
     }
 }
+
+/// The dialog's width in rems with a mod's page open, and that page's width.
+const PEEK_DIALOG_W: f32 = 74.;
+const PEEK_W: f32 = 30.;
+/// The least width the list keeps beside the page, in rems.
+const LIST_MIN: f32 = 16.;
 
 /// Opens an instance's History.
 pub fn open(store: Entity<Store>, root: PathBuf, window: &mut Window, cx: &mut App) {
@@ -1031,7 +1050,7 @@ fn open_with(store: Entity<Store>, root: PathBuf, panel: Option<crate::panel_tab
     window.open_dialog(cx, move |dialog, window, cx| {
         dialog
             .title("History")
-            .w(rems(if view.read(cx).peek.is_some() { 74. } else { 42. }).to_pixels(window.rem_size()))
+            .w(rems(if view.read(cx).peek.is_some() { PEEK_DIALOG_W } else { 42. }).to_pixels(window.rem_size()))
             .margin_top(rems(DIALOG_TOP).to_pixels(window.rem_size()))
             .child(view.clone())
     });

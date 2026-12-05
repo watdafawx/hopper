@@ -478,6 +478,26 @@ pub fn dialog_room(window: &Window) -> Pixels {
     window.viewport_size().height - window.rem_size() * DIALOG_CHROME
 }
 
+/// How wide a dialog that wants `want` is in a window `viewport` wide: the
+/// wanted width, or what is left after `edge` on each side. The dialog kit
+/// shrinks a too-wide dialog the same way; this is the same rule for the
+/// layout inside it (a side panel beside a list) to decide on the width the
+/// dialog really gets.
+pub fn fit_dialog_width(want: Pixels, viewport: Pixels, edge: Pixels) -> Pixels {
+    want.min((viewport - edge * 2.).max(px(0.)))
+}
+
+/// [`fit_dialog_width`] for a dialog that wants `want_rems`, in this window.
+pub fn dialog_width(window: &Window, cx: &App, want_rems: f32) -> Pixels {
+    fit_dialog_width(window.rem_size() * want_rems, window.viewport_size().width, cx.theme().spacing_tokens().lg)
+}
+
+/// Whether a panel `panel` rems wide fits beside a list that needs at least
+/// `list_min` rems, in a dialog body `inner` wide, with `gap` between them.
+pub fn fits_beside(inner: Pixels, rem: Pixels, list_min: f32, gap: f32, panel: f32) -> bool {
+    inner >= rem * (list_min + gap + panel)
+}
+
 /// Shared alpha steps for tints over the theme's colors, so hovers,
 /// selections and tinted chips look the same on every page.
 pub mod alpha {
@@ -4101,7 +4121,32 @@ impl Anchored {
 
 #[cfg(test)]
 mod tests {
-    use super::{badge_metrics, count_badge_width, for_me_tip, job_label, rail_badge_extra};
+    use super::{badge_metrics, count_badge_width, fit_dialog_width, fits_beside, for_me_tip, job_label, rail_badge_extra};
+    use gpui_kit::px;
+
+    #[test]
+    fn a_dialog_keeps_its_width_when_the_window_is_wide_and_shrinks_when_not() {
+        // 42 rem at zoom 100 (16 px): the window is wide, the width is exact.
+        assert_eq!(fit_dialog_width(px(672.), px(1680.), px(16.)), px(672.));
+        // Zoom 200 in a 960 pt window: 42 rem = 1344 pt, the window leaves 928.
+        assert_eq!(fit_dialog_width(px(1344.), px(960.), px(16.)), px(928.));
+        // Exactly fits: no change either side of the boundary.
+        assert_eq!(fit_dialog_width(px(928.), px(960.), px(16.)), px(928.));
+        assert_eq!(fit_dialog_width(px(929.), px(960.), px(16.)), px(928.));
+        // A window narrower than the margins is zero, never negative.
+        assert_eq!(fit_dialog_width(px(672.), px(20.), px(16.)), px(0.));
+    }
+
+    #[test]
+    fn a_panel_goes_beside_the_list_only_when_both_fit() {
+        // 74 rem dialog at zoom 100 in 960 pt: body 56 rem >= 16 + 1 + 30.
+        assert!(fits_beside(px(56. * 16.), px(16.), 16., 1., 30.));
+        // Zoom 200, 960 pt: the dialog is 28 rem, the body 26.
+        assert!(!fits_beside(px(26. * 32.), px(32.), 16., 1., 30.));
+        // The boundary is inclusive.
+        assert!(fits_beside(px(47. * 16.), px(16.), 16., 1., 30.));
+        assert!(!fits_beside(px(47. * 16. - 1.), px(16.), 16., 1., 30.));
+    }
 
     #[test]
     fn for_me_tip_names_the_extra_in_the_buttons_own_words() {
