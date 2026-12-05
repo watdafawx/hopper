@@ -875,11 +875,12 @@ impl BackupsTab {
                 )
                 .child(Button::new("keep-save").primary().xsmall().label("Save").on_click(cx.listener(|t, _, _, cx| t.save_keep(cx))))
         } else {
+            // The sentence wraps inside the page (max_w_full), not past its edge.
             line()
-                .child(format!(
+                .child(div().max_w_full().child(format!(
                     "Keep: {}. Applies to scheduled backups. Manual and before-a-change ones stay until you delete them.",
                     keep_text(d.keep)
-                ))
+                )))
                 .child(link("keep-edit", "Edit").on_click(cx.listener(|t, _, w, cx| t.edit_keep(w, cx))))
         };
         // Off-site copies are the panel's (a server on this PC has none).
@@ -935,7 +936,7 @@ impl BackupsTab {
                 };
                 let failing = on.iter().any(|p| !p.last_error.is_empty());
                 line()
-                    .child(div().when(failing, |d| d.text_color(theme.danger)).child(text))
+                    .child(div().max_w_full().when(failing, |d| d.text_color(theme.danger)).child(text))
                     .when(d.can_edit_places && !d.places.is_empty(), |r| {
                         r.child(link("copies-edit", "Edit").on_click(cx.listener(|t, _, _, cx| {
                             let on = t.data.ready().map(|d| d.places.iter().filter(|p| p.on).map(|p| p.id.clone()).collect()).unwrap_or_default();
@@ -947,7 +948,7 @@ impl BackupsTab {
         });
         let zips = (d.zips > 0).then(|| {
             line()
-                .child(format!("Old zips from an older Hopper Server: {}.", bytes(d.zips)))
+                .child(div().max_w_full().child(format!("Old zips from an older Hopper Server: {}.", bytes(d.zips))))
                 .child(link("convert-zips", "Convert").disabled(busy).on_click(cx.listener(|t, _, w, cx| t.ask_convert(w, cx))))
         });
         Some(v_flex().gap_1().child(keep).children(copies).children(zips).into_any_element())

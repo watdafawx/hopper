@@ -234,6 +234,12 @@ fn no_servers(
 }
 
 /// The server list's width: a rail of status tiles when dragged narrow.
+/// The least room (rem) a server's page keeps beside the list before the list
+/// folds to its rail; Library's `LIST_PAGE_MIN`.
+const SERVER_PAGE_MIN: f32 = 20.0;
+/// The least height (rem) a server tab gets under the header; below it the
+/// page scrolls (Library's `DETAIL_CONTENT_MIN`).
+const SERVER_BODY_MIN: f32 = 28.0;
 const LIST_PANEL: widgets::PanelSpec = widgets::PanelSpec::new("servers.list", 18., 14., 30.).rail(10., 4.5);
 
 /// The server list down the leading side, or a rail of tiles when
@@ -2440,9 +2446,11 @@ impl ServersView {
             },
             cx,
         );
+        // At least SERVER_BODY_MIN tall: under it the page scrolls instead of
+        // squeezing the tab's list to nothing (zoom 200 in a small window).
         let body = v_flex()
             .flex_1()
-            .min_h_0()
+            .min_h(rems(SERVER_BODY_MIN))
             .px_6()
             .pt_2()
             .pb_5()
@@ -2744,7 +2752,12 @@ impl ServersView {
                 c.child(div().flex_1().min_h_0().child(self.sync.clone()))
             });
         // The notices under the content, never over it.
-        v_flex().size_full().child(header).child(body).children(dock).into_any_element()
+        div()
+            .id("server-detail-scroll")
+            .size_full()
+            .child(v_flex().w_full().min_h_full().child(header).child(body).children(dock))
+            .overflow_y_scrollbar()
+            .into_any_element()
     }
 }
 
@@ -2893,7 +2906,11 @@ impl Render for ServersView {
         let list_rail = self.list_panel.spec.rail.map_or(open.width, |(_, r)| r);
         let overlay = docked.is_some() && widgets::dock_overlay(win, list_rail, widgets::PAGE_READABLE);
         let tight = if overlay { win - open.width < widgets::PAGE_READABLE } else { win - open.width - widgets::DOCK.min < widgets::PAGE_MIN };
-        self.list_panel.fold_for(docked.is_some() && !open.collapsed && tight);
+        // A page with less than SERVER_PAGE_MIN beside the list (a small window
+        // at high zoom) can't show its tab: the list folds to its rail then too,
+        // as Library's does.
+        let cramped = win - open.width < SERVER_PAGE_MIN;
+        self.list_panel.fold_for(!open.collapsed && ((docked.is_some() && tight) || cramped));
         let layout = self.list_panel.layout(self.store.read(cx).settings(), window);
         let collapsed = layout.collapsed;
         if let Some(p) = &docked
