@@ -125,6 +125,9 @@ pub struct Manifest {
     /// Bytes this snapshot added to the store (compressed).
     #[serde(default)]
     pub added: u64,
+    /// Order within a second (see `Backup::seq`).
+    #[serde(default)]
+    pub seq: u64,
     pub files: Vec<FileRef>,
 }
 

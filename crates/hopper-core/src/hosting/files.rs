@@ -222,8 +222,35 @@ pub struct TrashItem {
     /// "deleted", or "saved-over" for a file's previous version.
     pub kind: String,
     pub at: u64,
+    /// Order within a second: a later delete has a higher number. 0 for
+    /// items made before it was kept.
+    #[serde(default)]
+    pub seq: u64,
     pub size: u64,
     pub dir: bool,
+}
+
+/// A number that only goes up while the app runs (and starts from the
+/// clock, so it also grows across runs): things made in the same second
+/// are told apart by it.
+pub(crate) fn next_seq() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let mut last = LAST.load(Ordering::Relaxed);
+    loop {
+        let next = ms.max(last + 1);
+        match LAST.compare_exchange_weak(last, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(l) => last = l,
+        }
+    }
+}
+
+/// Newest first: by time, then by the order they were made, then by id so
+/// the order never depends on how the folder was read.
+fn newest_first(a: &TrashItem, b: &TrashItem) -> std::cmp::Ordering {
+    (b.at, b.seq, &b.id).cmp(&(a.at, a.seq, &a.id))
 }
 
 const META: &str = "item.json";
@@ -261,7 +288,7 @@ pub fn trash(root: &Path, rel: &str) -> anyhow::Result<TrashItem> {
     }
     let meta = fs::symlink_metadata(&p).with_context(|| format!("{rel} doesn't exist"))?;
     let (id, slot) = new_trash_slot(root)?;
-    let item = TrashItem { id, path: rel_of(root, &p), kind: "deleted".into(), at: now(), size: size_of(&p), dir: meta.is_dir() };
+    let item = TrashItem { id, path: rel_of(root, &p), kind: "deleted".into(), at: now(), seq: next_seq(), size: size_of(&p), dir: meta.is_dir() };
     write_meta(&slot, &item)?;
     if let Err(e) = fs::rename(&p, slot.join(ITEM)) {
         let _ = fs::remove_dir_all(&slot);
@@ -275,10 +302,10 @@ pub fn keep_version(root: &Path, rel: &str, p: &Path) -> anyhow::Result<()> {
     let (id, slot) = new_trash_slot(root)?;
     fs::copy(p, slot.join(ITEM)).with_context(|| format!("keeping the old {rel}"))?;
     let path = rel_of(root, p);
-    write_meta(&slot, &TrashItem { id, path: path.clone(), kind: "saved-over".into(), at: now(), size: size_of(p), dir: false })?;
+    write_meta(&slot, &TrashItem { id, path: path.clone(), kind: "saved-over".into(), at: now(), seq: next_seq(), size: size_of(p), dir: false })?;
     let mut versions: Vec<TrashItem> =
         list_trash(root)?.into_iter().filter(|t| t.kind == "saved-over" && t.path == path).collect();
-    versions.sort_by_key(|t| std::cmp::Reverse(t.at));
+    versions.sort_by(newest_first);
     for old in versions.into_iter().skip(VERSIONS_KEPT) {
         let _ = fs::remove_dir_all(trash_root(root).join(&old.id));
     }
@@ -300,7 +327,7 @@ pub fn list_trash(root: &Path) -> anyhow::Result<Vec<TrashItem>> {
             None => {}
         }
     }
-    out.sort_by_key(|t| std::cmp::Reverse(t.at));
+    out.sort_by(newest_first);
     Ok(out)
 }
 
@@ -748,6 +775,33 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn trash_lists_newest_first_even_within_one_second() {
+        let root = temp("trashOrder");
+        for n in 0..6 {
+            fs::write(root.join(format!("f{n}.txt")), "x").unwrap();
+        }
+        let deleted: Vec<String> = (0..6).map(|n| trash(&root, &format!("f{n}.txt")).unwrap().path).collect();
+        // Force them into one second: only the kept order can tell them apart.
+        for e in fs::read_dir(trash_root(&root)).unwrap().flatten() {
+            let m = e.path().join(META);
+            let mut i: TrashItem = serde_json::from_str(&fs::read_to_string(&m).unwrap()).unwrap();
+            i.at = now();
+            fs::write(&m, serde_json::to_string(&i).unwrap()).unwrap();
+        }
+        let listed = list_trash(&root).unwrap();
+        assert!(listed.windows(2).all(|w| w[0].at == w[1].at), "one second");
+        let mut want = deleted.clone();
+        want.reverse();
+        assert_eq!(listed.iter().map(|t| t.path.clone()).collect::<Vec<_>>(), want);
+        // Older items (no order kept) sort after by id, never by how the folder reads.
+        let item = |id: &str, path: &str, at: u64| TrashItem { id: id.into(), path: path.into(), kind: "deleted".into(), at, seq: 0, size: 0, dir: false };
+        let mut v = vec![item("1-aa", "a", 5), item("2-cc", "c", 6), item("1-bb", "b", 5)];
+        v.sort_by(newest_first);
+        assert_eq!(v.iter().map(|t| t.path.as_str()).collect::<Vec<_>>(), ["c", "b", "a"]);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

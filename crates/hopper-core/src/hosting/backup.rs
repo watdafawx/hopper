@@ -62,6 +62,10 @@ pub struct Backup {
     /// `size` is what they take).
     #[serde(default)]
     pub added: u64,
+    /// Order within a second: a later backup has a higher number. 0 for ones
+    /// made before it was kept (those fall back to their name).
+    #[serde(default)]
+    pub seq: u64,
 }
 
 impl Backup {
@@ -134,15 +138,33 @@ pub fn list(root: &Path) -> Vec<Backup> {
             && let Ok(md) = e.metadata()
         {
             let at = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-            l.push(Backup { name, at, size: md.len(), files: 0, scope: Scope::Full, kind: Kind::Manual, note: String::new(), added: 0 });
+            l.push(Backup { name, at, size: md.len(), files: 0, scope: Scope::Full, kind: Kind::Manual, note: String::new(), added: 0, seq: 0 });
         }
     }
-    l.sort_by_key(|b| std::cmp::Reverse(b.at));
+    l.sort_by(newest_first);
     l
 }
 
+/// The number a name ends with when it was made in the same second as
+/// another (`…-full.snap`, `…-full-2.snap`, `…-full-3.snap`); the first has
+/// none, so counts as 1.
+fn name_seq(name: &str) -> u64 {
+    let stem = name.strip_suffix(chunkstore::EXT).unwrap_or(name);
+    match stem.rsplit_once('-') {
+        Some((_, n)) if !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()) => n.parse().unwrap_or(1),
+        _ => 1,
+    }
+}
+
+/// Newest first: by time, then in the order they were made, then (for ones
+/// from before that was kept) by the number in the name, then by name, so
+/// the list never depends on the order the folder was read in.
+fn newest_first(a: &Backup, b: &Backup) -> std::cmp::Ordering {
+    (b.at, b.seq, name_seq(&b.name), &b.name).cmp(&(a.at, a.seq, name_seq(&a.name), &a.name))
+}
+
 fn from_manifest(m: &Manifest) -> Backup {
-    Backup { name: m.name.clone(), at: m.at, size: m.size, files: m.files.len(), scope: m.scope, kind: m.kind, note: m.note.clone(), added: m.added }
+    Backup { name: m.name.clone(), at: m.at, size: m.size, files: m.files.len(), scope: m.scope, kind: m.kind, note: m.note.clone(), added: m.added, seq: m.seq }
 }
 
 /// Bytes the backups take on disk: the store plus the zips.
@@ -325,9 +347,9 @@ pub fn make(root: &Path, scope: Scope, kind: Kind, note: &str, server: Option<&L
             Err(e) => log::warn!("backup: skipped {rel}: {e:#}"),
         }
     }
-    let m = Manifest { v: 1, name: name.clone(), at: now(), scope, kind, note: note.to_string(), size, added, files: out };
+    let m = Manifest { v: 1, name: name.clone(), at: now(), scope, kind, note: note.to_string(), size, added, seq: super::files::next_seq(), files: out };
     st.save_manifest(&m)?;
-    let b = Backup { name, at: m.at, size, files: m.files.len(), scope, kind, note: note.to_string(), added };
+    let b = Backup { name, at: m.at, size, files: m.files.len(), scope, kind, note: note.to_string(), added, seq: m.seq };
     edit_meta(root, |meta| meta.push(b.clone()))?;
     Ok(b)
 }
@@ -691,9 +713,9 @@ pub fn convert(root: &Path, name: &str, job: &Job) -> anyhow::Result<Backup> {
             // The extracted copy's time means nothing; never match on it.
             out.push(FileRef { mtime: 0, ..p.file });
         }
-        let m = Manifest { v: 1, name: new_name.clone(), at: old.at, scope: old.scope, kind: old.kind, note: old.note.clone(), size, added, files: out };
+        let m = Manifest { v: 1, name: new_name.clone(), at: old.at, scope: old.scope, kind: old.kind, note: old.note.clone(), size, added, seq: 0, files: out };
         st.save_manifest(&m)?;
-        let b = Backup { name: new_name, at: old.at, size, files: m.files.len(), scope: old.scope, kind: old.kind, note: old.note.clone(), added };
+        let b = Backup { name: new_name, at: old.at, size, files: m.files.len(), scope: old.scope, kind: old.kind, note: old.note.clone(), added, seq: 0 };
         edit_meta(root, |meta| {
             meta.retain(|x| x.name != name);
             meta.push(b.clone());
@@ -808,7 +830,7 @@ mod tests {
             z.write_all(b"from zip").unwrap();
             z.finish().unwrap();
         }
-        save_meta(&root, &[Backup { name: name.into(), at: 1, size: 100, files: 1, scope: Scope::Full, kind: Kind::Manual, note: String::new(), added: 0 }]).unwrap();
+        save_meta(&root, &[Backup { name: name.into(), at: 1, size: 100, files: 1, scope: Scope::Full, kind: Kind::Manual, note: String::new(), added: 0, seq: 0 }]).unwrap();
         assert_eq!(list(&root).len(), 1);
         assert_eq!(entries(&root, name).unwrap()[0].0, "config/a.toml");
         restore(&root, name, &[], &crate::jobs::Jobs::default().start("t")).unwrap();
@@ -827,6 +849,44 @@ mod tests {
     }
 
     #[test]
+    fn same_second_backups_list_in_creation_order() {
+        let mk = |name: &str, at: u64, seq: u64| Backup { name: name.into(), at, size: 1, files: 1, scope: Scope::Full, kind: Kind::Manual, note: String::new(), added: 0, seq };
+        // Made in one second, from before the order was kept (seq 0):
+        // the number in the name says which came last.
+        let base = "2026-10-20_01-11-43-manual-full";
+        let mut old = vec![mk(&format!("{base}-3.snap"), 5, 0), mk(&format!("{base}.snap"), 5, 0), mk(&format!("{base}-2.snap"), 5, 0), mk("older.snap", 4, 0)];
+        old.sort_by(newest_first);
+        let names: Vec<&str> = old.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, [format!("{base}-3.snap"), format!("{base}-2.snap"), format!("{base}.snap"), "older.snap".to_string()]);
+        // A kept order wins over names (different kinds in one second), whatever order they were read in.
+        let mut new = vec![mk("a-safety-full.snap", 9, 1), mk("b-manual-full.snap", 9, 3), mk("c-scheduled-full.snap", 9, 2), mk("later.snap", 10, 1)];
+        for _ in 0..2 {
+            new.reverse();
+            new.sort_by(newest_first);
+            let names: Vec<&str> = new.iter().map(|b| b.name.as_str()).collect();
+            assert_eq!(names, ["later.snap", "b-manual-full.snap", "c-scheduled-full.snap", "a-safety-full.snap"]);
+        }
+        // The same second and no other clue: by name, so it never changes between reads.
+        let mut same = vec![mk("x.snap", 7, 0), mk("y.snap", 7, 0)];
+        same.sort_by(newest_first);
+        assert_eq!(same[0].name, "y.snap");
+    }
+
+    #[test]
+    fn backups_made_in_one_second_list_newest_first() {
+        let root = temp("sameSecond");
+        server(&root);
+        let job = crate::jobs::Jobs::default().start("t");
+        let made: Vec<String> = (0..4).map(|_| make(&root, Scope::Worlds, Kind::Manual, "", None, &job).unwrap().name).collect();
+        let mut listed: Vec<String> = list(&root).into_iter().map(|b| b.name).collect();
+        listed.reverse();
+        assert_eq!(listed.len(), 4);
+        // Oldest last: the one made first is at the end, whatever second each finished in.
+        assert_eq!(listed, made);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn prune_keeps_newest_scheduled_and_all_manual() {
         let root = temp("prune");
         server(&root);
@@ -835,7 +895,7 @@ mod tests {
             let name = format!("b{i}.zip");
             fs::create_dir_all(dir(&root)).unwrap();
             fs::write(dir(&root).join(&name), "z").unwrap();
-            meta.push(Backup { name, at: 100 + i as u64, size: 1, files: 1, scope: Scope::Worlds, kind, note: String::new(), added: 0 });
+            meta.push(Backup { name, at: 100 + i as u64, size: 1, files: 1, scope: Scope::Worlds, kind, note: String::new(), added: 0, seq: 0 });
         }
         save_meta(&root, &meta).unwrap();
         assert_eq!(prune(&root, 2).unwrap(), 1);
