@@ -2082,9 +2082,12 @@ impl BrowseView {
                             .target(cx)
                             .filter(|t| cf_project && t.addons.iter().any(|a| a.project_id == id))
                         {
+                            let have = t.addons.iter().find(|a| a.project_id == id).map_or(0, |a| a.file_id);
+                            let mixed_ok = hopper::install::may_take_mixed(&files, &t.game_version, have);
                             let fit: Vec<cf::File> = files
                                 .iter()
                                 .filter(|f| f.fits(&t.game_version, hopper::install::loader_of(&t)))
+                                .filter(|f| mixed_ok || !f.mixed_era(&t.game_version))
                                 .cloned()
                                 .collect();
                             this.store.update(cx, |s, cx| {
@@ -4544,14 +4547,17 @@ impl BrowseView {
                     .gap_0p5()
                     .children(all_files.iter().take(40).map(|f| {
                         let fits = fits_target(f);
-                        let versions = f
-                            .game_versions
-                            .iter()
-                            .filter(|v| v.starts_with(|c: char| c.is_ascii_digit()))
-                            .take(2)
-                            .cloned()
-                            .collect::<Vec<_>>()
-                            .join(", ");
+                        // One file for many versions: its range, not just the first two it lists.
+                        let many = f.many_versions_text();
+                        let versions = f.many_versions().unwrap_or_else(|| {
+                            f.game_versions
+                                .iter()
+                                .filter(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+                                .take(2)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        });
                         let (m1, f1) = (m.clone(), f.clone());
                         let (store, log_root, log_file) =
                             (self.store.clone(), target.as_ref().map(|t| t.root.clone()), f.clone());
@@ -4695,7 +4701,8 @@ impl BrowseView {
                                             cx,
                                         )
                                         .text_xs(),
-                                    ),
+                                    )
+                                    .when_some(many, |c, text| c.child(widgets::many_versions_line(text, cx))),
                             )
                             .when(m.modrinth.is_none() && f.has_server_files(), |r| {
                                 r.child(widgets::server_files_chip(format!("srv-file-{}", f.id), cx))
@@ -5557,12 +5564,14 @@ impl BrowseView {
     fn newest_update(&self, m: &cf::Mod, t: &Instance) -> Option<&cf::File> {
         let a = t.addons.iter().find(|a| a.project_id == m.id)?;
         let Some(Load::Ready(files)) = self.file_lists.get(&m.id) else { return None };
+        let mixed_ok = hopper::install::may_take_mixed(files, &t.game_version, a.file_id);
         files
             .iter()
             .filter(|f| {
                 f.id != a.file_id
                     && file_age(f, a) == std::cmp::Ordering::Greater
                     && f.fits(&t.game_version, hopper::install::loader_of(t))
+                    && (mixed_ok || !f.mixed_era(&t.game_version))
             })
             .max_by(|x, y| x.file_date.cmp(&y.file_date).then(x.id.cmp(&y.id)))
     }
@@ -5824,6 +5833,12 @@ impl BrowseView {
             }
         };
 
+        // The file about to go in lists many Minecraft versions: say so.
+        let many = plan
+            .filter(|_| matches!(state, hopper::browse::PeekInstall::Ready))
+            .and_then(|p| p.steps.first())
+            .filter(|(pm, _)| pm.id == m.id)
+            .and_then(|(_, f)| f.many_versions_text());
         let m1 = m.clone();
         // The button sits right of the title while the title keeps 12rem,
         // else it wraps onto its own line below; text never runs under it.
@@ -5850,7 +5865,8 @@ impl BrowseView {
                             ))
                             .child(div().min_w_0().font_semibold().truncate().child(into.unwrap_or_else(|| "…".into()))),
                     )
-                    .child(summary),
+                    .child(summary)
+                    .when_some(many, |c, text| c.child(widgets::many_versions_line(text, cx))),
             )
             .children(match &state {
                 hopper::browse::PeekInstall::PickInstance => None,

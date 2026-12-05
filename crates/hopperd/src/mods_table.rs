@@ -146,6 +146,7 @@ async fn changelogs(
                 json!({
                     "file_id": f.id.to_string(), "name": f.display_name, "date": f.file_date, "release": f.release_name(),
                     "version": hopper_core::scan::short_version(&f.file_name),
+                    "many_versions": f.many_versions_text(),
                     "older": have.newer_than(&f.age()),
                 })
             })

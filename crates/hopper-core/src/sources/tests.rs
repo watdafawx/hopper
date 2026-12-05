@@ -1310,3 +1310,25 @@ fn a_mod_adopted_for_me_only_is_marked_and_saved() {
     adopt_with(&mut bare, "ae2-1.0.jar", &adoption_of(&r), true).unwrap();
     assert!(bare.only_here.contains_key(&key));
 }
+
+#[test]
+fn jar_refusal_in_plain_words() {
+    assert_eq!(jar::plain_range("[26.1,)"), "26.1 or newer");
+    assert_eq!(jar::plain_range("[1.20.5,1.21.2)"), "1.20.5 to 1.21.2");
+    assert_eq!(jar::plain_range("(,1.20]"), "1.20 or older");
+    assert_eq!(jar::plain_range("[1.21.1]"), "1.21.1");
+    assert_eq!(jar::plain_range(">=26.1"), "26.1 or newer");
+    assert_eq!(jar::plain_range(">=1.21 <1.21.2"), ">=1.21 <1.21.2");
+
+    let neo = jar_with(&[(
+        "META-INF/neoforge.mods.toml",
+        "modLoader=\"javafml\"\n[[mods]]\nmodId=\"oges\"\n[[dependencies.oges]]\nmodId=\"minecraft\"\nversionRange=\"[26.1,)\"\n",
+    )]);
+    let info = jar::read_from(neo).unwrap();
+    assert_eq!(jar::refuses(&info, "1.21.1", "neoforge").as_deref(), Some("This file says it needs Minecraft 26.1 or newer"));
+    assert_eq!(jar::refuses(&info, "26.2", "neoforge"), None);
+    assert!(jar::refuses(&info, "26.2", "fabric").unwrap().contains("NeoForge mod"));
+    // No range, nothing to refuse.
+    let bare = jar_with(&[("META-INF/neoforge.mods.toml", "modLoader=\"javafml\"\n[[mods]]\nmodId=\"x\"\n")]);
+    assert_eq!(jar::refuses(&jar::read_from(bare).unwrap(), "1.21.1", "neoforge"), None);
+}

@@ -1949,6 +1949,22 @@ pub fn server_files_chip(id: impl Into<SharedString>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// "One file for many Minecraft versions (1.20.5 to 26.2)": the line under a
+/// file's name in the Files tab and in the install box (`text` comes from
+/// `cf::File::many_versions_text`, so both apps word it the same). Wraps
+/// under its icon in a narrow panel instead of being cut off. The ink is the
+/// chips' (darkened on light themes): plain info blue is only 3.8:1 there.
+pub fn many_versions_line(text: impl Into<SharedString>, cx: &App) -> Div {
+    let theme = cx.theme();
+    h_flex()
+        .gap_1()
+        .items_start()
+        .text_xs()
+        .text_color(crate::theme::chip_ink(theme.info))
+        .child(Icon::new(IconName::Layers).xsmall().flex_none().mt(px(1.)))
+        .child(div().flex_1().min_w_0().child(text.into()))
+}
+
 /// A tinted bar across a page with an icon at its start, for a notice or
 /// an offer (`color`: info blue, warning…); add its text and buttons.
 pub fn notice_bar(color: Hsla, icon: IconName, cx: &App) -> Div {

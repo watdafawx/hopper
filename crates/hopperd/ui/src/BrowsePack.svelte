@@ -488,6 +488,7 @@
               {:else if !plan.extra.length && !updates && (!needs || unchecked)}<span class="small muted row"><Layers size={13} />Nothing else to download · versions not checked · {size(plan.total)}</span>
               {:else if !plan.extra.length && !updates}<span class="small ok row"><CircleCheck size={13} />Nothing else needed · {size(plan.total)}</span>
               {:else}<span class="small row" class:warn={updates} class:muted={!updates}><Layers size={13} />{#if !plan.extra.length}Updates {updates === 1 ? '1 mod it needs' : `${updates} mods it needs`}{:else}Also downloads {modsText(plan.extra.length)}{#if updates} and updates {updates}{/if}{/if} · {size(plan.total + (needs?.update_bytes ?? 0))} total</span>{/if}
+              {#if isMods && plan?.file?.many_versions}<span class="small many row"><Layers size={13} />{plan.file.many_versions}</span>{/if}
             {/if}
           </div>
           {@render act()}
@@ -578,8 +579,9 @@
           {:else}
             {#each versions as v (v.id)}
               <div class="vr" class:row-sel={packs ? v === newest : sameFile(v)}>
-                <span class="vn ell" title={v.title}>{v.name} {#if v.type}<span class="chip {v.type === 'release' ? 'running' : v.type === 'beta' ? 'starting' : 'crashed'}">{v.type[0].toUpperCase() + v.type.slice(1)}</span>{/if}</span>
-                <span class="small">{v.mc_version}{v.loaders.length ? ` · ${v.loaders.join(', ')}` : ''}</span>
+                <span class="vcol"><span class="vn ell" title={v.title}>{v.name} {#if v.type}<span class="chip {v.type === 'release' ? 'running' : v.type === 'beta' ? 'starting' : 'crashed'}">{v.type[0].toUpperCase() + v.type.slice(1)}</span>{/if}</span>
+                  {#if v.many_versions}<span class="tiny many row"><Layers size={11} />{v.many_versions}</span>{/if}</span>
+                <span class="small">{v.many_versions_range || v.mc_version}{v.loaders.length ? ` · ${v.loaders.join(', ')}` : ''}</span>
                 <span class="tiny muted" title={date(v.date)}>{ago(v.date) || date(v.date)}</span>
                 <span>{#if !packs}{#if sameFile(v)}<span class="chip running"><Check size={11} />Installed</span>{/if}
                   {:else if v.server_files}<span class="chip running"><Server size={11} />Server files</span>{:else}<span class="chip starting"><Hammer size={11} />From client pack</span>{/if}</span>
@@ -755,6 +757,10 @@
   .vr:hover:not(.vh):not(.row-sel) { background: var(--hover); }
   .vh { background: var(--surface); color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; font-weight: 600; }
   .vn { font-weight: 600; }
+  .vcol { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+  /* "One file for many Minecraft versions": desktop's info-blue line; wraps under its icon in a narrow list. */
+  .many { color: var(--t-blue); align-items: flex-start; gap: 4px; }
+  .many :global(svg) { flex: none; margin-top: 2px; }
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .end { justify-content: flex-end; gap: 4px; }
   .cl { padding: 8px 14px 10px 22px; border-bottom: 1px solid var(--line); background: var(--bg); max-height: 420px; overflow: auto; }

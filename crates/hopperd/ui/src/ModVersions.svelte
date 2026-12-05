@@ -4,7 +4,7 @@
   // (newest first, the installed one last), then the other versions to
   // update or roll back to. One view for the dialog and the side panel.
   import { untrack } from 'svelte';
-  import { X, Download, RotateCcw, Settings2, Lock, LockOpen, ChevronRight, ChevronDown } from '@lucide/svelte';
+  import { X, Download, RotateCcw, Settings2, Lock, LockOpen, ChevronRight, ChevronDown, Layers } from '@lucide/svelte';
   import { api } from './lib/api.js';
   import Changelog from './lib/Changelog.svelte';
   import VersionCard from './lib/VersionCard.svelte';
@@ -152,6 +152,7 @@
           <span class="tiny muted nowrap">{when(o.date)}</span>
           <button class="btn sm" disabled={info.locked || !!busy} onclick={() => install(o.file_id, o.older ? 'Rolling back' : 'Updating')}>{o.older ? 'Roll back to' : 'Update to'} {o.version || o.name}</button>
         </div>
+        {#if o.many_versions}<div class="tiny many row"><Layers size={11} />{o.many_versions}</div>{/if}
         {#if open[o.file_id] === null}<div class="small muted row"><span class="spinner blue"></span>Loading the changelog</div>
         {:else if typeof open[o.file_id] === 'string'}
           {#if open[o.file_id].startsWith('!')}<div class="err small">{open[o.file_id].slice(1)}</div>
@@ -194,6 +195,8 @@
   .status b { color: var(--t-acc); font-size: 13px; }
   .status b.ok { color: var(--t-green); }
   .oth { background: #ffffff07; border-radius: var(--radius-lg); padding: 7px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .many { color: var(--t-blue); align-items: flex-start; gap: 4px; }
+  .many :global(svg) { flex: none; margin-top: 2px; }
   .ohead { gap: 6px; text-align: left; font-size: 12.5px; }
   .lbl { padding-top: 4px; }
   .locknote { gap: 8px; background: var(--raise); border-radius: var(--radius-lg); padding: 8px 10px; }

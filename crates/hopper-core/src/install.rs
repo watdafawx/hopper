@@ -198,19 +198,61 @@ pub fn best_file(
 
 /// [`best_file`]'s pick from a newest-first list: the newest release made
 /// for `mc` (see [`cf::File::fits`]), else the newest such file of any kind.
+/// A jar that also lists year-named Minecraft versions ([`cf::File::mixed_era`])
+/// is chosen only when no ordinary file is there: it might be one jar for
+/// every version, or a 26.x jar tagged for 1.21 by mistake, and the
+/// ordinary file is the safe pick either way.
 pub fn pick_best<'a>(files: &'a [cf::File], mc: &str) -> Option<&'a cf::File> {
-    let fit = || files.iter().filter(|f| !f.wrong_era(mc));
-    fit().find(|f| f.release_type == 1).or_else(|| fit().next())
+    let newest = |mixed: bool| {
+        let fit = || files.iter().filter(move |f| f.mixed_era(mc) == mixed);
+        fit().find(|f| f.release_type == 1).or_else(|| fit().next())
+    };
+    newest(false).or_else(|| newest(true))
 }
 
 /// The newest file of `files` made for `mc`, no less stable than
 /// `max_release` allows, and newer than the installed `above`. Picks the
 /// update when CurseForge's index points at a file that doesn't fit.
+/// A [`cf::File::mixed_era`] jar only counts as an update for a mod that
+/// already has such a jar (an author's one-jar-for-all file); an instance on
+/// an ordinary file is never moved to one.
 pub fn pick_update<'a>(files: &'a [cf::File], mc: &str, max_release: u32, above: u64) -> Option<&'a cf::File> {
-    files
-        .iter()
-        .filter(|f| f.id > above && f.release_type <= max_release && !f.wrong_era(mc))
-        .max_by_key(|f| f.id)
+    let newest = |mixed: bool| {
+        files
+            .iter()
+            .filter(|f| f.id > above && f.release_type <= max_release && f.mixed_era(mc) == mixed)
+            .max_by_key(|f| f.id)
+    };
+    newest(false).or_else(|| if may_take_mixed(files, mc, above) { newest(true) } else { None })
+}
+
+/// Whether a [`cf::File::mixed_era`] jar of `files` may be offered as an
+/// update to installed file `installed`: only when that one is such a jar
+/// too, so a mod on its ordinary 1.21 file is never moved to a jar that may
+/// have been tagged for 1.21 by mistake.
+pub fn may_take_mixed(files: &[cf::File], mc: &str, installed: u64) -> bool {
+    files.iter().any(|f| f.id == installed && f.mixed_era(mc))
+}
+
+/// Before a [`cf::File::mixed_era`] jar is placed: reads the jar itself and
+/// refuses it when its own metadata says it can't run here. The sites tag
+/// such a jar for 1.21 and 26.x alike, so only the jar knows. A jar whose
+/// metadata can't be read, or names no Minecraft version, is let through:
+/// its author lists it for this version. The download is removed when
+/// refused. Files a pack lists are left alone: its author ran them.
+fn check_mixed_era(inst: &Instance, f: &cf::File, from_pack: bool, dest: &std::path::Path) -> anyhow::Result<()> {
+    if from_pack || !f.mixed_era(&inst.game_version) {
+        return Ok(());
+    }
+    let Ok(info) = crate::sources::jar::read(dest) else { return Ok(()) };
+    let loader = crate::modrinth::loader_name(loader_of(inst)).unwrap_or("");
+    match crate::sources::jar::refuses(&info, &inst.game_version, loader) {
+        None => Ok(()),
+        Some(why) => {
+            let _ = fs::remove_file(dest);
+            anyhow::bail!("{why}, so Hopper did not install it.")
+        }
+    }
 }
 
 /// Whether installing one file put it on disk or queued it for a browser
@@ -361,6 +403,7 @@ fn place_file(
     from_pack: bool,
     dest: &std::path::Path,
 ) -> anyhow::Result<()> {
+    check_mixed_era(inst, f, from_pack, dest)?;
     let mut new = addon_from(m, f, from_pack);
     if let Some(s) = new.source.as_mut() {
         s.sha256 = crate::sources::sha256_file(dest)?;
@@ -1219,7 +1262,7 @@ pub fn check_updates(inst: &Instance, check: crate::sources::Check) -> anyhow::R
             // CurseForge's index lists a file under every version its author
             // tagged, so the newest "1.21.1" file can be a jar built for 26.2.
             // Then the newest file that really fits is the update, if any.
-            let f = if f.wrong_era(&inst.game_version) {
+            let f = if f.mixed_era(&inst.game_version) {
                 let is_mod = a.class_id == 0 || a.class_id == cf::CLASS_MODS;
                 let l = if is_mod { loader_of(inst) } else { Loader::Any };
                 let list = crate::source::files(a.project_id, &inst.game_version, l).ok()?;
@@ -1322,7 +1365,7 @@ fn modrinth_updates(inst: &Instance) -> anyhow::Result<Vec<Update>> {
             // Same rule as CurseForge: a jar tagged for 1.21.x and 26.x is
             // made for 26.x, so a 1.21 instance takes the newest one that
             // fits, unless that's the one it has.
-            if f.wrong_era(&inst.game_version) {
+            if f.mixed_era(&inst.game_version) {
                 let is_mod = a.class_id == 0 || a.class_id == cf::CLASS_MODS;
                 let l = if is_mod { loader_of(inst) } else { Loader::Any };
                 let list = crate::source::files(a.project_id, &inst.game_version, l).ok()?;
@@ -3428,9 +3471,11 @@ mod era_tests {
         // What CurseForge returns for gameVersion=1.21.1: every file tagged 1.21.1.
         let listed: Vec<cf::File> = files.into_iter().filter(|f| f.game_versions.iter().any(|v| v == "1.21.1")).collect();
         assert_eq!(listed.len(), 4);
+        // The ordinary 1.21.x file wins over the newer jars tagged for 26.x too.
         assert_eq!(pick_best(&listed, "1.21.1").unwrap().id, 7375538);
-        assert!(!listed[0].fits("1.21.1", Loader::NeoForge));
-        assert!(listed[2].fits("1.21.1", Loader::NeoForge));
+        // The 26.x jars are still listed and fit by their tags, but rank last.
+        assert!(listed[0].fits("1.21.1", Loader::NeoForge) && listed[0].mixed_era("1.21.1"));
+        assert!(listed[2].fits("1.21.1", Loader::NeoForge) && !listed[2].mixed_era("1.21.1"));
     }
 
     #[test]
@@ -3471,6 +3516,197 @@ mod era_tests {
         assert_eq!(pick_best(&files, "1.21.1").unwrap().id, 9);
         assert!(pick_update(&files, "1.21.1", 1, 0).is_none());
         assert_eq!(pick_update(&files, "1.21.1", 2, 0).unwrap().id, 9);
+    }
+
+    /// OpenGL Error Suppressor (KnightOfTheBow): one jar on purpose, tagged
+    /// 1.20.5 to 26.2. The site lists it under the 1.21.1 filter, so a 1.21.1
+    /// NeoForge instance gets it, and it says what it is.
+    fn opengl() -> cf::File {
+        let mut tags = vec!["26.2", "26.1.2", "26.1.1", "26.1", "NeoForge", "Client"];
+        tags.extend(["1.21.11", "1.21.10", "1.21.9", "1.21.8", "1.21.7", "1.21.6", "1.21.5", "1.21.4", "1.21.3", "1.21.2", "1.21.1", "1.21"]);
+        tags.extend(["1.20.6", "1.20.5"]);
+        file(7000001, "opengl_error_suppressor-neoforge-1.0.1.jar", &tags)
+    }
+
+    #[test]
+    fn one_jar_for_many_versions_is_offered() {
+        let f = opengl();
+        assert!(f.fits("1.21.1", Loader::NeoForge));
+        assert!(f.mixed_era("1.21.1"));
+        assert_eq!(pick_best(std::slice::from_ref(&f), "1.21.1").unwrap().id, 7000001);
+        assert_eq!(
+            crate::browse::file_for(std::slice::from_ref(&f), cf::CLASS_MODS, &game("1.21.1", "neoforge-21.1.200")).unwrap().id,
+            7000001
+        );
+        assert_eq!(f.many_versions().as_deref(), Some("1.20.5 to 26.2"));
+        assert_eq!(f.many_versions_text().as_deref(), Some("One file for many Minecraft versions (1.20.5 to 26.2)"));
+        // On a 26.x instance it is just the file built for it.
+        assert!(f.fits("26.2", Loader::NeoForge) && !f.mixed_era("26.2"));
+        // No Fabric tag: not for a Fabric instance.
+        assert!(!f.fits("1.21.1", Loader::Fabric));
+    }
+
+    fn game(mc: &str, loader: &str) -> crate::instances::Instance {
+        crate::instances::Instance { game_version: mc.into(), loader: loader.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn ordinary_file_beats_a_mixed_one_even_when_older() {
+        // A proper 1.21 file (1.0.0) and the author's later one-jar (1.0.1).
+        let proper = file(6999999, "m-1.0.0.jar", &["1.21", "1.21.1", "NeoForge"]);
+        let files = vec![opengl(), proper];
+        assert_eq!(pick_best(&files, "1.21.1").unwrap().id, 6999999);
+        // Without the proper one the mixed jar is picked.
+        assert_eq!(pick_best(&files[..1], "1.21.1").unwrap().id, 7000001);
+        // An older release does not lose to a newer mixed beta/alpha either way round.
+        let mut beta = file(6999998, "m-0.9.jar", &["1.21.1"]);
+        beta.release_type = 2;
+        assert_eq!(pick_best(&[opengl(), beta], "1.21.1").unwrap().id, 6999998);
+    }
+
+    #[test]
+    fn update_to_a_mixed_jar_only_from_a_mixed_jar() {
+        let mut v2 = opengl();
+        v2.id = 7000002;
+        v2.file_name = "opengl_error_suppressor-neoforge-1.0.2.jar".into();
+        let files = vec![v2.clone(), opengl()];
+        // Has the one-jar 1.0.1: 1.0.2 is its update.
+        assert_eq!(pick_update(&files, "1.21.1", 1, 7000001).unwrap().id, 7000002);
+        // Has an ordinary file: a mixed jar is never the update (the 26.x-tagged-by-mistake case).
+        let proper = file(6999999, "m-1.0.0.jar", &["1.21", "1.21.1", "NeoForge"]);
+        let files = vec![v2, opengl(), proper];
+        assert!(pick_update(&files, "1.21.1", 1, 6999999).is_none());
+    }
+
+    #[test]
+    fn many_versions_only_across_lines() {
+        let line = |tags: &[&str]| file(1, "m.jar", tags).many_versions();
+        assert_eq!(line(&["1.21", "1.21.1", "1.21.11", "NeoForge"]), None);
+        assert_eq!(line(&["26.1", "26.1.2"]), None);
+        assert_eq!(line(&["1.20.6", "1.21"]).as_deref(), Some("1.20.6 to 1.21"));
+        // Snapshots and loader tags don't count as a version.
+        assert_eq!(line(&["26.1-snapshot-1", "1.21.1", "Java 21", "NeoForge"]), None);
+        assert_eq!(line(&["1.21.1", "26.1", "26.1-snapshot-1"]).as_deref(), Some("1.21.1 to 26.1"));
+        assert_eq!(line(&[]), None);
+    }
+}
+
+/// A jar tagged for 1.21.1 that lists 26.x too is read before it is placed.
+#[cfg(test)]
+mod mixed_jar_tests {
+    use crate::cf::{self, Loader};
+    use crate::instances::Instance;
+    use std::io::Write;
+
+    fn jar(minecraft: &str) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut out);
+            z.start_file("META-INF/neoforge.mods.toml", zip::write::SimpleFileOptions::default()).unwrap();
+            let toml = format!(
+                "modLoader=\"javafml\"\nloaderVersion=\"[1,)\"\n[[mods]]\nmodId=\"oges\"\nversion=\"1.0.1\"\n[[dependencies.oges]]\nmodId=\"neoforge\"\nversionRange=\"[21,)\"\n[[dependencies.oges]]\nmodId=\"minecraft\"\nversionRange=\"{minecraft}\"\n"
+            );
+            z.write_all(toml.as_bytes()).unwrap();
+            z.finish().unwrap();
+        }
+        out.into_inner()
+    }
+
+    fn setup(tag: &str) -> Instance {
+        let root = std::env::temp_dir().join(format!("hopper-mixed-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        Instance { root, game_version: "1.21.1".into(), loader: "neoforge-21.1.200".into(), ..Default::default() }
+    }
+
+    fn project() -> cf::Mod {
+        cf::Mod { id: 1204000, name: "OpenGL Error Suppressor".into(), class_id: Some(cf::CLASS_MODS), ..Default::default() }
+    }
+
+    fn one_jar() -> cf::File {
+        let tags = ["26.2", "26.1", "1.21.11", "1.21.1", "1.21", "1.20.6", "1.20.5", "NeoForge"];
+        cf::File {
+            id: 7000001,
+            file_name: "opengl_error_suppressor-neoforge-1.0.1.jar".into(),
+            release_type: 1,
+            game_versions: tags.iter().map(|t| t.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn place(tag: &str, range: &str, from_pack: bool) -> (Instance, anyhow::Result<()>, std::path::PathBuf) {
+        let mut inst = setup(tag);
+        let f = one_jar();
+        let dest = inst.root.join("mods").join(&f.file_name);
+        std::fs::write(&dest, jar(range)).unwrap();
+        let r = super::place_file(&mut inst, &project(), &f, from_pack, &dest);
+        (inst, r, dest)
+    }
+
+    #[test]
+    fn jar_that_says_it_fits_is_placed() {
+        let (inst, r, dest) = place("fits", "[1.20.5,)", false);
+        r.unwrap();
+        assert!(dest.exists());
+        assert_eq!(inst.addons.len(), 1);
+        assert!(one_jar().fits(&inst.game_version, Loader::NeoForge));
+        let _ = std::fs::remove_dir_all(&inst.root);
+    }
+
+    #[test]
+    fn jar_that_needs_26_is_refused_and_removed() {
+        let (inst, r, dest) = place("refused", "[26.1,)", false);
+        let msg = format!("{:#}", r.unwrap_err());
+        assert_eq!(msg, "This file says it needs Minecraft 26.1 or newer, so Hopper did not install it.");
+        assert!(!dest.exists(), "the download is removed");
+        assert!(inst.addons.is_empty());
+        let _ = std::fs::remove_dir_all(&inst.root);
+    }
+
+    #[test]
+    fn jar_with_no_readable_metadata_is_placed() {
+        let mut inst = setup("unreadable");
+        let f = one_jar();
+        let dest = inst.root.join("mods").join(&f.file_name);
+        std::fs::write(&dest, b"not a zip").unwrap();
+        super::place_file(&mut inst, &project(), &f, false, &dest).unwrap();
+        assert_eq!(inst.addons.len(), 1);
+        // A jar with no Minecraft range is let through as well.
+        let mut inst2 = setup("norange");
+        let mut z = std::io::Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut z);
+            w.start_file("META-INF/neoforge.mods.toml", zip::write::SimpleFileOptions::default()).unwrap();
+            w.write_all(b"modLoader=\"javafml\"\nloaderVersion=\"[1,)\"\n[[mods]]\nmodId=\"oges\"\n").unwrap();
+            w.finish().unwrap();
+        }
+        let dest = inst2.root.join("mods").join(&f.file_name);
+        std::fs::write(&dest, z.into_inner()).unwrap();
+        super::place_file(&mut inst2, &project(), &f, false, &dest).unwrap();
+        assert_eq!(inst2.addons.len(), 1);
+        let _ = std::fs::remove_dir_all(&inst.root);
+        let _ = std::fs::remove_dir_all(&inst2.root);
+    }
+
+    #[test]
+    fn a_packs_own_file_is_not_second_guessed() {
+        let (inst, r, dest) = place("pack", "[26.1,)", true);
+        r.unwrap();
+        assert!(dest.exists());
+        let _ = std::fs::remove_dir_all(&inst.root);
+    }
+
+    #[test]
+    fn ordinary_file_is_not_read() {
+        // Not tagged for 26.x: whatever its metadata says, the site's tags decide.
+        let mut inst = setup("ordinary");
+        let mut f = one_jar();
+        f.game_versions.retain(|v| !v.starts_with("26"));
+        let dest = inst.root.join("mods").join(&f.file_name);
+        std::fs::write(&dest, jar("[26.1,)")).unwrap();
+        super::place_file(&mut inst, &project(), &f, false, &dest).unwrap();
+        assert_eq!(inst.addons.len(), 1);
+        let _ = std::fs::remove_dir_all(&inst.root);
     }
 }
 
