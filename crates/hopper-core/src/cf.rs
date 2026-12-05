@@ -589,29 +589,68 @@ impl File {
         format!("{}/download/{}", m.page().trim_end_matches('/'), self.id)
     }
 
-    /// Whether the file is made for `game_version` and `loader`: it lists
-    /// both, and isn't a jar built for a year-named Minecraft that also
-    /// lists older versions (see [`Self::wrong_era`]). The one rule every
-    /// install, update and "fits this instance" check uses.
+    /// Whether the file lists `game_version` and `loader`, as the site
+    /// shows it. The one rule every install, update and "fits this
+    /// instance" check uses. A jar that also lists a year-named Minecraft
+    /// on a 1.x instance ([`Self::mixed_era`]) fits too: some authors ship
+    /// one jar for 1.20.5 to 26.2 on purpose, and the site lists it under
+    /// 1.21.1. Such a file is checked against its own metadata before it is
+    /// placed (`install::check_mixed_era`) and never picked by default over
+    /// an ordinary one ([`crate::install::pick_best`]).
     pub fn fits(&self, game_version: &str, loader: Loader) -> bool {
         let has = |t: &str| self.game_versions.iter().any(|v| v.eq_ignore_ascii_case(t));
-        (game_version.is_empty() || has(game_version))
-            && (loader == Loader::Any || has(loader.name()))
-            && !self.wrong_era(game_version)
+        (game_version.is_empty() || has(game_version)) && (loader == Loader::Any || has(loader.name()))
     }
 
-    /// A mod jar that lists a year-named Minecraft (26.1, 26.2...) can't run
-    /// on a 1.x instance, even when its author also tagged it with every
-    /// 1.21 version: the year-named game changed the jar format, and
-    /// NeoForge 21 rejects it ("no modLoader"). So such a jar counts as
-    /// made for the year-named versions only. On a year-named instance it
-    /// still fits, since that's what it was built for. Resource packs and
-    /// shaders (zips) often do work across both, so they're left alone.
-    pub fn wrong_era(&self, game_version: &str) -> bool {
+    /// A mod jar that lists a year-named Minecraft (26.1, 26.2...) next to
+    /// the 1.x `game_version`. Either the author shipped one jar for all of
+    /// them on purpose, or tagged a jar built for 26.x with every 1.21
+    /// version by mistake: the year-named game changed the jar format, and
+    /// NeoForge 21 rejects those jars ("no modLoader"). The tags can't tell
+    /// the two apart, so such a file is offered but ranks last, and the jar
+    /// itself is read before it is installed. On a year-named instance it
+    /// is simply the file built for it. Resource packs and shaders (zips)
+    /// often do work across both, so they're left alone.
+    pub fn mixed_era(&self, game_version: &str) -> bool {
         is_old_mc(game_version)
             && self.file_name.to_ascii_lowercase().ends_with(".jar")
             && self.game_versions.iter().any(|v| is_year_mc(v))
     }
+
+    /// The oldest and newest Minecraft version the file lists ("1.20.5",
+    /// "26.2"), and how many different lines (1.20, 1.21, 26.1...) lie
+    /// between them. Snapshots and loader tags are ignored.
+    fn mc_span(&self) -> Option<(String, String, usize)> {
+        let mut vs: Vec<(Vec<u32>, &str)> = self.game_versions.iter().filter_map(|v| Some((mc_numbers(v)?, v.as_str()))).collect();
+        vs.sort();
+        let (lo, hi) = (vs.first()?.1.to_string(), vs.last()?.1.to_string());
+        let mut lines: Vec<&[u32]> = vs.iter().map(|(n, _)| &n[..2]).collect();
+        lines.dedup();
+        Some((lo, hi, lines.len()))
+    }
+
+    /// "1.20.5 to 26.2" when this one file lists Minecraft versions from
+    /// more than one line (1.20, 1.21, 26.1...): a file for many versions,
+    /// not a file tagged 1.21 and 1.21.1. `None` for an ordinary file.
+    pub fn many_versions(&self) -> Option<String> {
+        self.mc_span().filter(|(_, _, lines)| *lines >= 2).map(|(lo, hi, _)| format!("{lo} to {hi}"))
+    }
+
+    /// The line a file for many versions gets in the install box, the
+    /// Versions rows and the Files tab (both apps).
+    pub fn many_versions_text(&self) -> Option<String> {
+        self.many_versions().map(|r| format!("One file for many Minecraft versions ({r})"))
+    }
+}
+
+/// A plain Minecraft release as its numbers: "1.21.1" is [1, 21, 1],
+/// "26.2" is [26, 2]. `None` for a snapshot, a loader tag or anything else.
+fn mc_numbers(v: &str) -> Option<Vec<u32>> {
+    let n: Vec<u32> = v.split('.').map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    if n.len() < 2 || !(is_old_mc(v) || is_year_mc(v)) {
+        return None;
+    }
+    Some(n)
 }
 
 /// A Minecraft version named the old way: 1.21.1, 1.20.

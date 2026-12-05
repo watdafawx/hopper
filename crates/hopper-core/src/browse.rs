@@ -1206,14 +1206,19 @@ mod tests {
         assert_eq!(decide(&pack, cf::CLASS_RESOURCE_PACKS, &neo), Fit::Fits);
     }
 
-    /// A jar tagged for a year-named Minecraft too is no file for a 1.21.1 game.
+    /// A jar tagged for a year-named Minecraft too is still a file for a
+    /// 1.21.1 game when the site lists it there (one jar for many versions;
+    /// the jar's own metadata is checked at install). It ranks below an
+    /// ordinary file, which `file_for` prefers.
     #[test]
-    fn year_named_jar_does_not_fit_old_game() {
+    fn year_named_jar_still_fits_old_game_but_ranks_last() {
         let both = vec![tagged("m.jar", &["1.21.1", "26.1", "NeoForge"])];
-        assert_eq!(
-            decide(&both, cf::CLASS_MODS, &game("N", "1.21.1", "neoforge-21.1.200")),
-            Fit::NoVersion("1.21.1".into())
-        );
+        let neo = game("N", "1.21.1", "neoforge-21.1.200");
+        assert_eq!(decide(&both, cf::CLASS_MODS, &neo), Fit::Fits);
+        assert_eq!(file_for(&both, cf::CLASS_MODS, &neo).unwrap().file_name, "m.jar");
+        let ordinary = numbered(1, "m-old.jar", &["1.21.1", "NeoForge"]);
+        let files = vec![numbered(2, "m-new.jar", &["1.21.1", "26.1", "NeoForge"]), ordinary];
+        assert_eq!(file_for(&files, cf::CLASS_MODS, &neo).unwrap().file_name, "m-old.jar");
     }
 
     fn numbered(id: u64, name: &str, tags: &[&str]) -> cf::File {

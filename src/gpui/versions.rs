@@ -1247,6 +1247,8 @@ impl VersionsView {
                         )
                     }),
             )
+            // One file listed for many Minecraft versions says so.
+            .when_some(f.many_versions_text(), |c, text| c.child(widgets::many_versions_line(text, cx)))
             .children(body)
     }
 }

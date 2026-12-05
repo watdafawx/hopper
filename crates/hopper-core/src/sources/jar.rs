@@ -140,21 +140,60 @@ pub fn suggested_link(info: &JarInfo) -> Option<String> {
 
 /// Why the jar doesn't fit (`None` when it does or can't tell).
 pub fn misfit(info: &JarInfo, mc: &str, loader: &str) -> Option<String> {
-    if !loader.is_empty() && !info.loaders.is_empty() {
-        let ok = info.loaders.iter().any(|l| {
-            *l == loader
-                || (loader == "quilt" && *l == "fabric")
-                // Old NeoForge jars carry mods.toml only.
-                || (loader == "neoforge" && *l == "forge" && mc_before(mc, "1.20.5"))
-        });
-        if !ok {
-            return Some(format!("This file is a {} mod; the instance uses {}", pretty(info.loaders[0]), pretty(loader)));
-        }
+    if let Some(why) = loader_misfit(info, mc, loader) {
+        return Some(why);
     }
     if !mc.is_empty() && !info.minecraft.is_empty() && accepts(&info.minecraft, mc) == Some(false) {
         return Some(format!("This file is for Minecraft {}, not {mc}", info.minecraft));
     }
     None
+}
+
+fn loader_misfit(info: &JarInfo, mc: &str, loader: &str) -> Option<String> {
+    if loader.is_empty() || info.loaders.is_empty() {
+        return None;
+    }
+    let ok = info.loaders.iter().any(|l| {
+        *l == loader
+            || (loader == "quilt" && *l == "fabric")
+            // Old NeoForge jars carry mods.toml only.
+            || (loader == "neoforge" && *l == "forge" && mc_before(mc, "1.20.5"))
+    });
+    (!ok).then(|| format!("This file is a {} mod; the instance uses {}", pretty(info.loaders[0]), pretty(loader)))
+}
+
+/// [`misfit`] for a file the sites list for this Minecraft but that lists
+/// others too (one jar for many versions): the same checks, worded for the
+/// player ("This file says it needs Minecraft 26.1 or newer").
+pub fn refuses(info: &JarInfo, mc: &str, loader: &str) -> Option<String> {
+    if let Some(why) = loader_misfit(info, mc, loader) {
+        return Some(why);
+    }
+    if !mc.is_empty() && !info.minecraft.is_empty() && accepts(&info.minecraft, mc) == Some(false) {
+        return Some(format!("This file says it needs Minecraft {}", plain_range(&info.minecraft)));
+    }
+    None
+}
+
+/// A Minecraft range in plain words: "[26.1,)" is "26.1 or newer",
+/// "[1.20.5,1.21.2)" is "1.20.5 to 1.21.2", ">=26.1" is "26.1 or newer".
+/// A range of another shape is shown as written.
+pub fn plain_range(range: &str) -> String {
+    let r = range.trim();
+    let num = |s: &str| s.trim().trim_matches('"').to_string();
+    if let Some(inner) = r.strip_prefix(['[', '(']).and_then(|x| x.strip_suffix([']', ')'])) {
+        return match inner.split_once(',') {
+            // "[26.1]" is that one version.
+            None => num(inner),
+            Some((lo, hi)) if num(hi).is_empty() => format!("{} or newer", num(lo)),
+            Some((lo, hi)) if num(lo).is_empty() => format!("{} or older", num(hi)),
+            Some((lo, hi)) => format!("{} to {}", num(lo), num(hi)),
+        };
+    }
+    match r.strip_prefix(">=") {
+        Some(v) if !v.contains([' ', '<', '|']) => format!("{} or newer", num(v)),
+        _ => r.to_string(),
+    }
 }
 
 pub fn pretty(l: &str) -> &str {
