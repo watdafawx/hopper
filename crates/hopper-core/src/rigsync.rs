@@ -693,7 +693,12 @@ impl JoinCheck {
     /// How many things differ (a different NeoForge counts as one), for a
     /// short "3 differ" next to a server's name.
     pub fn count(&self) -> usize {
-        usize::from(self.loader.is_some()) + self.only_pack.len() + self.only_server.len() + self.off_here.len() + self.versions.len()
+        usize::from(self.loader.is_some())
+            + self.only_pack.len()
+            + self.only_server.len()
+            + self.off_here.len()
+            + self.off_there.len()
+            + self.versions.len()
     }
 
     /// The one-line summary, for the banner.
@@ -808,6 +813,9 @@ pub struct JoinInputs<'a> {
     /// ([`crate::server::mods_stamp`]): changes made elsewhere, like Hopper
     /// Server's web page.
     pub mods_stamp: Option<u64>,
+    /// Bumped by the app whenever the pack's mods folder changed on disk
+    /// (such as loose jars that aren't in `inst.addons`).
+    pub pack_rev: u64,
     /// Running and starting: a restart can change what the server loads.
     pub running: (bool, bool),
     pub blacklist: Option<&'a HashSet<String>>,
@@ -819,7 +827,7 @@ impl JoinInputs<'_> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.server_root.hash(&mut h);
-        (self.server_rev, self.mods_stamp, self.running).hash(&mut h);
+        (self.server_rev, self.mods_stamp, self.pack_rev, self.running).hash(&mut h);
         if let Some(i) = self.inst {
             i.root.hash(&mut h);
             i.loader.hash(&mut h);
@@ -889,6 +897,35 @@ impl<T> JoinWatch<T> {
     /// way, so its numbers shouldn't be trusted.
     pub fn stale(&self, key: u64) -> bool {
         self.done.as_ref().is_some_and(|d| d.0 != key)
+    }
+}
+
+/// Decides how a server comparison panel responds to a store update.
+/// Returns `(rescan_now, next_rescan_held, start_echo)`.
+/// A server-only revision bump inside `echo_active` is ignored as the echo of
+/// a sync that just ended; changes to the pack (`pack_moved`) or explicit
+/// server mod edits made in another view (`server_files_moved`) are never
+/// echoes and always compare again.
+pub fn rescan_on_store_change(
+    rev_changed: bool,
+    pack_moved: bool,
+    server_files_moved: bool,
+    syncing: bool,
+    rescan_held: bool,
+    echo_active: bool,
+) -> (bool, bool, bool) {
+    if rev_changed {
+        if syncing {
+            (false, true, false)
+        } else if pack_moved || server_files_moved || !echo_active {
+            (true, false, false)
+        } else {
+            (false, rescan_held, false)
+        }
+    } else if rescan_held && !syncing {
+        (true, false, true)
+    } else {
+        (false, rescan_held, false)
     }
 }
 
@@ -1503,10 +1540,22 @@ mod tests {
         assert!(!w.stale(k2));
         assert_eq!(w.value(), Some(&""));
 
-        // Changes made elsewhere (the server's own page), a restart, and the
-        // pack's mods (a toggle) each count too.
+        // Changes made elsewhere (the server's own page), a restart, a loose
+        // jar change in the pack's mods folder, and a tracked mod toggle each
+        // count too.
         assert_ne!(inputs(&pack, 2, Some(8), (true, false)), k2);
         assert_ne!(inputs(&pack, 2, Some(7), (true, true)), k2);
+        let loose_changed = JoinInputs {
+            inst: Some(&pack),
+            server_root: Some(root),
+            server_rev: 2,
+            mods_stamp: Some(7),
+            pack_rev: 1,
+            running: (true, false),
+            ..Default::default()
+        }
+        .key();
+        assert_ne!(loose_changed, k2);
         pack.addons[0].enabled = false;
         assert_ne!(inputs(&pack, 2, Some(7), (true, false)), k2);
     }
@@ -1670,6 +1719,7 @@ mod tests {
         assert_eq!(row_change(&diff[0]).as_deref(), Some("Turn on Advancement Frames on the server"));
         let c = join_check(&diff, &HashSet::new(), None, None);
         assert_eq!(c.off_there, ["Advancement Frames"]);
+        assert_eq!(c.count(), 1, "a mod on here and off on the server counts as differing");
         assert!(c.summary().contains("1 mod on here but turned off on the server"), "{}", c.summary());
         let ops = crate::sync::plan(&diff, Path::new("pack/mods"), &srv);
         assert!(matches!(&ops[..], [SyncOp::Enable { path }] if path.ends_with("advancementframes-1.21-2.3.2-neoforge.jar")), "{ops:?}");
@@ -1968,9 +2018,60 @@ mod tests {
         assert_eq!(sync_help(0, 0, 2, k), "Removes 2 jars the server no longer needs. They are kept in .hopper-backups.");
         assert_eq!(sync_help(3, 0, 0, k), "Copies 3 new jars to the server.");
         assert_eq!(sync_help(3, 1, 0, k), "Copies 3 new and 1 updated jars to the server. Replaced jars are kept in .hopper-backups.");
-        assert_eq!(
-            sync_help(1, 0, 1, k),
-            "Copies 1 new jar to the server and removes 1 it no longer needs. Replaced and removed jars are kept in .hopper-backups."
-        );
+        // A disabled client mod (still on on the server) and a client/server
+        // version mismatch on a "both" mod both need syncing and both show in
+        // join_check.
+        assert_eq!(sync_help(1, 0, 1, k), "Copies 1 new jar to the server and removes 1 it no longer needs. Replaced and removed jars are kept in .hopper-backups.");
+    }
+
+    #[test]
+    fn disabled_client_mod_and_version_mismatch_both_need_sync() {
+        use crate::model::ModInfo;
+        let m = |id: &str, name: &str, file: &str, ver: &str, off: bool| ModInfo {
+            mod_id: id.into(),
+            mod_name: name.into(),
+            file_name: file.into(),
+            version: ver.into(),
+            side: "both".into(),
+            file_size: 1000,
+            off,
+            wont_sync: off.then(|| TURNED_OFF.into()),
+            ..Default::default()
+        };
+        let client = [
+            m("distanthorizons", "Distant Horizons", "DistantHorizons-3.4.0-a-1.21.1-fabric-neoforge.jar", "3.4.0-a", false),
+            m("somemod", "Some Mod", "somemod-1.0.jar", "1.0", true),
+        ];
+        let server = [
+            m("distanthorizons", "Distant Horizons", "DistantHorizons-3.3.3-a-1.21.1-fabric-neoforge.jar", "3.3.3-a", false),
+            m("somemod", "Some Mod", "somemod-1.0.jar", "1.0", false),
+        ];
+        let diff = diff_mods(&client, &server);
+        let groups: Vec<Group> = diff.iter().map(Group::of).collect();
+        assert!(groups.contains(&Group::Update), "version mismatch must be Group::Update: {diff:?}");
+        assert!(groups.contains(&Group::TurnOff), "disabled client mod must be Group::TurnOff: {diff:?}");
+        assert!(diff.iter().all(|d| Group::of(d).pickable()));
+        let check = join_check(&diff, &HashSet::new(), None, None);
+        assert_eq!(check.versions, vec![("Distant Horizons".into(), "3.4.0-a".into(), "3.3.3-a".into())]);
+        assert_eq!(check.off_here, vec!["Some Mod".to_string()]);
+        assert_eq!(check.count(), 2);
+        assert!(!check.is_empty());
+    }
+
+    #[test]
+    fn rescan_on_store_change_ignores_echo_but_not_pack_or_explicit_server_edits() {
+        // Pure server echo within the echo window: ignored.
+        assert_eq!(rescan_on_store_change(true, false, false, false, false, true), (false, false, false));
+        // A pack change (mod disabled, loose jar changed, sync_anyway toggled)
+        // bypasses the echo window.
+        assert_eq!(rescan_on_store_change(true, true, false, false, false, true), (true, false, false));
+        // An explicit server mod edit from another view (e.g. removing a mod on
+        // the server's Mods tab) also bypasses the echo window.
+        assert_eq!(rescan_on_store_change(true, false, true, false, false, true), (true, false, false));
+        // Outside the echo window, any server change rescans.
+        assert_eq!(rescan_on_store_change(true, false, false, false, false, false), (true, false, false));
+        // Mid-sync changes are held and run once syncing ends.
+        assert_eq!(rescan_on_store_change(true, false, false, true, false, false), (false, true, false));
+        assert_eq!(rescan_on_store_change(false, false, false, false, true, false), (true, false, true));
     }
 }

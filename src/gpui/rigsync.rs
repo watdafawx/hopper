@@ -344,6 +344,9 @@ pub struct SyncPanel {
     /// The paired pack's mod files as of the last store change (0: not seen
     /// yet), to tell a mod the player added from the sync's echo.
     seen_pack: u64,
+    /// Explicit Hopper edits to this server's files as of the last store
+    /// change (from another tab/view), so they are never swallowed as an echo.
+    seen_files: u64,
     /// Hopper Server asked to slow down (429): the last list stays and it
     /// is compared again by itself at this time.
     slowed: Option<std::time::Instant>,
@@ -380,23 +383,33 @@ impl SyncPanel {
                 // The server or the pack's mods changed elsewhere: compare again.
                 let rev = this.compare_key(cx);
                 // The echo is the server's own change events. A mod the
-                // player adds to the pack right after a sync is no echo: it
-                // gets its comparison at once.
+                // player changes in the pack or on the server's Mods tab right
+                // after a sync is no echo: it gets its comparison at once.
                 let pack = this.pack_key(cx);
+                let files = this.files_rev(cx);
                 let pack_moved = this.seen_pack != 0 && pack != this.seen_pack;
+                let files_moved = files != this.seen_files;
                 this.seen_pack = pack;
-                if rev != this.seen_rev {
+                this.seen_files = files;
+                let rev_changed = rev != this.seen_rev;
+                if rev_changed {
                     this.seen_rev = rev;
-                    // Mid-sync each copied jar changes the server: the sync
-                    // compares once when it ends, not once per jar.
-                    if this.syncing(cx) {
-                        this.rescan_held = true;
-                    } else if pack_moved || !this.echo_until.is_some_and(|t| std::time::Instant::now() < t) {
-                        this.rescan(cx);
-                    }
-                } else if this.rescan_held && !this.syncing(cx) {
+                }
+                let echo_active = this.echo_until.is_some_and(|t| std::time::Instant::now() < t);
+                let (rescan_now, held, start_echo) = rigsync::rescan_on_store_change(
+                    rev_changed,
+                    pack_moved,
+                    files_moved,
+                    this.syncing(cx),
+                    this.rescan_held,
+                    echo_active,
+                );
+                this.rescan_held = held;
+                if rescan_now {
                     this.rescan(cx);
-                    this.echo_until = Some(std::time::Instant::now() + SYNC_ECHO);
+                    if start_echo {
+                        this.echo_until = Some(std::time::Instant::now() + SYNC_ECHO);
+                    }
                 }
                 this.check_restarted(cx);
                 cx.notify();
@@ -501,6 +514,7 @@ impl SyncPanel {
             rescan_held: false,
             echo_until: None,
             seen_pack: 0,
+            seen_files: 0,
             slowed: None,
             _slow_task: None,
             diff_next: None,
@@ -720,22 +734,33 @@ impl SyncPanel {
         // Same server mid-sync: the sync rescans when it ends.
         if moved || !self.running {
             self.seen_rev = self.compare_key(cx);
+            self.seen_pack = self.pack_key(cx);
+            self.seen_files = self.files_rev(cx);
             self.rescan(cx);
         }
     }
 
-    /// What the comparison depends on in the store: the server's revision and
-    /// the paired pack's mod files.
+    fn files_rev(&self, cx: &App) -> u64 {
+        let store = self.store.read(cx);
+        self.server.as_ref().map_or(0, |r| store.server_files_rev(r))
+    }
+
+    /// What the comparison depends on in the store: the paired pack's mod
+    /// files (tracked and loose), plus "Sync anyway" overrides.
     fn pack_key(&self, cx: &App) -> u64 {
         use std::hash::{Hash, Hasher};
         let store = self.store.read(cx);
         let mut h = std::collections::hash_map::DefaultHasher::new();
         let inst = self.server.as_ref().and_then(|r| store.server(r)).and_then(|s| store.paired(s));
         if let Some(inst) = inst {
+            store.pack_files_rev(&inst.root).hash(&mut h);
             for a in &inst.addons {
                 (&a.file_name, a.enabled, a.file_id).hash(&mut h);
             }
         }
+        let mut anyway: Vec<u64> = store.settings().sync_anyway.iter().copied().collect();
+        anyway.sort();
+        anyway.hash(&mut h);
         // Never 0: that means "not seen yet".
         h.finish() | 1
     }
@@ -745,6 +770,7 @@ impl SyncPanel {
         let store = self.store.read(cx);
         let mut h = std::collections::hash_map::DefaultHasher::new();
         store.server_rev().hash(&mut h);
+        self.server.as_ref().map(|r| store.server_files_rev(r)).hash(&mut h);
         // Mods changed on the server's own page (Hopper Server sends a
         // fingerprint of its mods folder with each poll).
         self.server.as_ref().and_then(|r| store.panel_stats(r)).and_then(|p| p.mods_stamp).hash(&mut h);
@@ -755,10 +781,14 @@ impl SyncPanel {
             .and_then(|s| store.paired(s));
         if let Some(inst) = inst {
             inst.root.hash(&mut h);
+            store.pack_files_rev(&inst.root).hash(&mut h);
             for a in &inst.addons {
                 (&a.file_name, a.enabled, a.file_id).hash(&mut h);
             }
         }
+        let mut anyway: Vec<u64> = store.settings().sync_anyway.iter().copied().collect();
+        anyway.sort();
+        anyway.hash(&mut h);
         h.finish()
     }
 
@@ -1009,6 +1039,8 @@ impl SyncPanel {
         self.server_nf = None;
         self.show = None;
         self.seen_rev = self.compare_key(cx);
+        self.seen_pack = self.pack_key(cx);
+        self.seen_files = self.files_rev(cx);
         self.rescan(cx);
     }
 
@@ -1339,15 +1371,16 @@ impl SyncPanel {
         )
     }
 
-    /// This tab changed the server's files: the pack's pre-join banner
-    /// compares again now. The tab rescans by itself, so its own key
-    /// leaves this out.
+    /// This tab changed the server's files: the pack's pre-join banner and any
+    /// other sync panel compare again now. This tab rescans by itself, so its
+    /// own keys advance past the bump.
     fn files_changed(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.server.clone() else { return };
         self.store.update(cx, |s, cx| {
             s.server_files_changed(&root);
             cx.notify();
         });
+        self.seen_files = self.files_rev(cx);
         self.seen_rev = self.compare_key(cx);
     }
 

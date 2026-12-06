@@ -718,9 +718,10 @@ impl LibraryView {
         server.update(cx, |s, _| s.set_peek(peek.clone()));
         let control = server.read(cx).control().clone();
         let subs = vec![
-            // The header's server dot follows the panel's polls and the
-            // Server tab's crash read.
+            // The header's server dot and sync chip follow the panel's polls
+            // and the Server tab's comparison and crash read.
             cx.observe(&control, |_, _, cx| cx.notify()),
+            cx.observe(&server, |_, _, cx| cx.notify()),
             cx.subscribe(&server, |_, _, e: &crate::rigsync::SyncEvent, cx| {
                 if let crate::rigsync::SyncEvent::SeeCrash(root, rel) = e {
                     cx.emit(LibraryEvent::ServerLogs(root.clone(), rel.clone()));

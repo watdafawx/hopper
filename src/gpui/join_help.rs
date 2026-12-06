@@ -42,6 +42,9 @@ pub struct Joins {
     checks: HashMap<(PathBuf, PathBuf), JoinWatch<Option<PreJoin>>>,
     /// Bumped when Hopper changed a server's files (by server root).
     server_files: HashMap<PathBuf, u64>,
+    /// Bumped when a pack's mods folder changed on disk outside `inst.addons`
+    /// (such as loose jars added, removed or toggled, by pack root).
+    pack_files: HashMap<PathBuf, u64>,
     /// The last "Update server" job of each server (by server root).
     updating: HashMap<PathBuf, u64>,
     /// The last "Add to <server>" job of each server (by server root).
@@ -145,10 +148,28 @@ impl Store {
     }
 
     /// Hopper changed this server's files (a sync, an update, a pushed
-    /// config): every pack paired with it is compared again now.
+    /// config, a server mod edit): every pack paired with it is compared again
+    /// now.
     pub fn server_files_changed(&mut self, server_root: &Path) {
         *self.joins.server_files.entry(server_root.to_path_buf()).or_default() += 1;
         self.refresh_pre_joins();
+    }
+
+    /// Revision of explicit Hopper edits to `server_root`'s files.
+    pub fn server_files_rev(&self, server_root: &Path) -> u64 {
+        self.joins.server_files.get(server_root).copied().unwrap_or(0)
+    }
+
+    /// The pack's mods folder changed on disk (e.g. a loose jar): re-compare
+    /// with its paired servers even if `inst.addons` is unchanged.
+    pub fn pack_files_changed(&mut self, root: &Path) {
+        *self.joins.pack_files.entry(root.to_path_buf()).or_default() += 1;
+        self.want_pre_join(root);
+    }
+
+    /// Revision of disk/loose-jar changes in `root`'s mods folder.
+    pub fn pack_files_rev(&self, root: &Path) -> u64 {
+        self.joins.pack_files.get(root).copied().unwrap_or(0)
     }
 
     /// What a pack's comparison depends on, as one number: the pack's mods
@@ -170,6 +191,7 @@ impl Store {
                 server_root: Some(&server.root),
                 server_rev: self.server_rev().wrapping_mul(1 << 20).wrapping_add(ours),
                 mods_stamp: stats.and_then(|p| p.mods_stamp),
+                pack_rev: self.pack_files_rev(root),
                 running,
                 blacklist: Some(&s.sync_blacklist),
                 sync_anyway: Some(&s.sync_anyway),
@@ -565,20 +587,21 @@ pub fn into_chip<V: 'static>(
     let adding = add_job.as_ref().is_some_and(|j| !j.done);
 
     // The chip: the hero's own comparison when it has one, else one made
-    // from this check's count.
+    // from this check's count. Reconcile so a fresh pre-join finding never
+    // leaves a stale green "In sync" chip on screen.
+    let blocked = online && !s.settings().sync_while_online;
     let differing = c.only_pack.len() + c.only_server.len() + c.off_here.len() + c.off_there.len() + c.versions.len();
     let mut chip = chip.unwrap_or_else(|| Chip {
         id: "server".into(),
-        look: server_look(&ServerState::Differ { mods: differing.max(1), blocked: false }, &p.server),
+        look: server_look(&ServerState::Differ { mods: differing.max(1), blocked }, &p.server),
         progress: None,
         sections: Vec::new(),
         auto_open: Vec::new(),
         width: None,
         on_click: None,
     });
-    if wont && !chip.look.busy {
-        chip.look = server_look(&ServerState::WontJoin, &p.server);
-    }
+    let was_in_sync = chip.look.tone == hopper::groupstatus::Tone::Good;
+    chip.look = hopper::syncchip::reconcile_server_look(&chip.look, differing, wont, blocked, checking, &p.server);
     if chip.sections.is_empty() {
         chip.sections.push(Section {
             title: format!("{} has other mods than this pack", p.server).into(),
@@ -587,6 +610,9 @@ pub fn into_chip<V: 'static>(
             body: None,
             actions: Vec::new(),
         });
+    } else if was_in_sync && chip.look.tone != hopper::groupstatus::Tone::Good {
+        chip.sections[0].title = format!("{} has other mods than this pack", p.server).into();
+        chip.sections[0].line = "".into();
     }
     // With a NeoForge mismatch its line is the subject under the title; the
     // rest is the list.

@@ -55,6 +55,15 @@ impl Store {
             if let Change::Content(_, Area::Mods | Area::ResourcePacks | Area::ShaderPacks) = &c {
                 self.note_content(&root);
             }
+            // Loose or external edits in `mods/` don't change `inst.addons`,
+            // so bump the pack/server file rev to refresh paired comparisons.
+            if let Change::Content(_, Area::Mods) = &c {
+                if self.is_server_list(&root) {
+                    self.server_files_changed(&root);
+                } else {
+                    self.pack_files_changed(&root);
+                }
+            }
             // Hopper's own job reads the instance again when it ends; what
             // happened meanwhile is looked at then.
             if self.writing(&root) {

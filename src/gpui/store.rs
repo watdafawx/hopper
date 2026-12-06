@@ -1610,7 +1610,10 @@ impl Store {
             Msg::SyncApplied(a) => self.on_sync_applied(*a, cx),
             Msg::ConfigTicked(t) => self.on_config_ticked(*t, cx),
             Msg::ConfigHeld(h) => self.on_config_held(*h, cx),
-            Msg::InstanceChanged(root) if server_mods::remote(&root).is_some() => self.refetch_server_mods(&root),
+            Msg::InstanceChanged(root) if server_mods::remote(&root).is_some() => {
+                self.refetch_server_mods(&root);
+                self.server_files_changed(&root);
+            }
             Msg::InstanceChanged(root) => {
                 // Only Hopper's own instances get an id written; a folder
                 // it only looks at is read as it is.
@@ -1618,6 +1621,9 @@ impl Store {
                 let load = if managed { instances::load_managed } else { instances::load };
                 if let Some(new) = load(&root) {
                     self.put_instance(new);
+                }
+                if self.is_server_list(&root) {
+                    self.server_files_changed(&root);
                 }
                 self.prune_fetches(&root);
                 self.note_content(&root);
@@ -4164,6 +4170,9 @@ impl Store {
             }
         }
         self.read_waiting(root);
+        if self.is_server_list(root) {
+            self.server_files_changed(root);
+        }
         r
     }
 
@@ -4194,14 +4203,23 @@ impl Store {
             .map(|a| a.project_id)
             .collect();
         let _one = (files.len() > 1).then(|| hopper::actor::batch(root, hopper::actor::Who::you()));
+        let mut loose = false;
         for f in files {
             match inst.addons.iter().position(|a| &a.file_name == f) {
                 Some(i) => install::remove(inst, i),
-                None => install::remove_loose_file(inst, f),
+                None => {
+                    loose = true;
+                    install::remove_loose_file(inst, f)
+                }
             }
             .map_err(|e| format!("{:#}", install::explain_locked(e)))?;
         }
         self.drop_updates(root, &ids);
+        if self.is_server_list(root) {
+            self.server_files_changed(root);
+        } else if loose {
+            self.pack_files_changed(root);
+        }
         Ok(())
     }
 

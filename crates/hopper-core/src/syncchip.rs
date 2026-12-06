@@ -539,6 +539,29 @@ pub fn server_look(state: &ServerState, other: &str) -> Look {
     }
 }
 
+/// Reconciles a server chip's look with the pre-join check: a red NeoForge
+/// mismatch always wins (unless busy), and a stale green "In sync" is
+/// upgraded to "N mods differ" when a fresh pre-join check found differences.
+pub fn reconcile_server_look(
+    current: &Look,
+    differing: usize,
+    wont_join: bool,
+    blocked: bool,
+    checking: bool,
+    other: &str,
+) -> Look {
+    if current.busy {
+        return current.clone();
+    }
+    if wont_join {
+        return server_look(&ServerState::WontJoin, other);
+    }
+    if !checking && current.tone == Tone::Good && differing > 0 {
+        return server_look(&ServerState::Differ { mods: differing, blocked }, other);
+    }
+    current.clone()
+}
+
 /// Where the files a pack waits for stand.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DownloadState {
@@ -930,6 +953,27 @@ mod tests {
         assert!(m.fixed);
         assert_eq!(m.tone, Tone::Bad);
         assert_eq!(plan(&[false, true], 0, 99).merged, Some(Form::Icon));
+    }
+
+    #[test]
+    fn reconcile_server_look_upgrades_stale_in_sync_when_pre_join_differs() {
+        let ok = server_look(&ServerState::InSync, "DrunkGamblers");
+        // Fresh pre-join found 2 differing mods while the panel's chip still
+        // says "In sync": upgrade to amber "2 mods differ".
+        let fixed = reconcile_server_look(&ok, 2, false, false, false, "DrunkGamblers");
+        assert_eq!((fixed.tone, fixed.label.as_str()), (Tone::Warn, "2 mods differ"));
+        // While pre-join itself is stale / re-checking, don't override a fresh "In sync".
+        let held = reconcile_server_look(&ok, 2, false, false, true, "DrunkGamblers");
+        assert_eq!((held.tone, held.label.as_str()), (Tone::Good, "In sync with DrunkGamblers"));
+        // A busy chip (pushing / comparing) stays busy.
+        let busy = server_look(&ServerState::Working(Work::Pushing), "DrunkGamblers");
+        assert_eq!(reconcile_server_look(&busy, 2, true, false, false, "DrunkGamblers").label, busy.label);
+        // Loader mismatch turns red.
+        let red = reconcile_server_look(&ok, 2, true, false, false, "DrunkGamblers");
+        assert_eq!((red.tone, red.label.as_str()), (Tone::Bad, "Won't let you join"));
+        // Already showing a difference keeps its own count/look.
+        let diff = server_look(&ServerState::Differ { mods: 5, blocked: false }, "DrunkGamblers");
+        assert_eq!(reconcile_server_look(&diff, 2, false, false, false, "DrunkGamblers").label, "5 mods differ");
     }
 
     #[test]

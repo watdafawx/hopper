@@ -2778,7 +2778,13 @@ impl AddonsView {
                 let (r2, f2) = (root.clone(), files.clone());
                 let r = cx.background_spawn(async move { crate::store::remote_remove(&r2, &f2) }).await;
                 cx.update(|window, cx| {
-                    store.update(cx, |s, _| s.reload_server_mods(&root));
+                    store.update(cx, |s, cx| {
+                        s.reload_server_mods(&root);
+                        if r.is_ok() {
+                            s.server_files_changed(&root);
+                        }
+                        cx.notify();
+                    });
                     let token = match r {
                         Ok(t) => t,
                         Err(e) => {
@@ -2807,7 +2813,13 @@ impl AddonsView {
                                                 let r2 = root.clone();
                                                 let r = cx.background_spawn(async move { crate::store::remote_undo_remove(&r2, &token) }).await;
                                                 cx.update(|window, cx| {
-                                                    store.update(cx, |s, _| s.reload_server_mods(&root));
+                                                    store.update(cx, |s, cx| {
+                                                        s.reload_server_mods(&root);
+                                                        if r.is_ok() {
+                                                            s.server_files_changed(&root);
+                                                        }
+                                                        cx.notify();
+                                                    });
                                                     if let Err(e) = r {
                                                         window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
                                                     }
