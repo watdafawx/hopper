@@ -93,6 +93,7 @@ pub mod mcp;
 pub mod mcprofile;
 pub mod model;
 pub mod modmeta;
+pub mod modnames;
 pub mod modref;
 pub mod modconfig;
 pub mod modfetch;

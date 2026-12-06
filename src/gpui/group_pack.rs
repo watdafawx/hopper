@@ -55,6 +55,14 @@ pub fn pull_button(store: &Entity<Store>, root: &Path, pulling: bool, in_step: b
 /// the sync core doesn't say, a required mod the pack lacks, puts a notice
 /// ([`group_status_bar`]) in the popover, with its button.
 pub fn group_chip(store: &Entity<Store>, root: &Path, cx: &mut App) -> Option<crate::sync_chip::Chip> {
+    // Debug builds only: HOPPER_DEV_DIFFERS_NAMES=1 shows "This PC differs"
+    // with made-up rows of mods missing from the folder, through the real
+    // `sync_env`, so the names, icons and lookups can be checked on screen
+    // without a friend group.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("HOPPER_DEV_DIFFERS_NAMES").is_some() {
+        return Some(dev_differs_chip(store, root));
+    }
     // Jars a friend offered (design/local-jar-sharing.md) ride in the same
     // popover; a copy with no group status shows them on a chip of its own.
     let jars = crate::jar_share_ui::section(store, root, cx);
@@ -70,6 +78,51 @@ pub fn group_chip(store: &Entity<Store>, root: &Path, cx: &mut App) -> Option<cr
         chip.width = Some(chip.width.map_or(27.5, |w| w.max(27.5)));
     }
     Some(chip)
+}
+
+/// The made-up "This PC differs" chip of `HOPPER_DEV_DIFFERS_NAMES` (debug
+/// builds). Rows: a mod in History, a CurseForge mod, a Modrinth mod, a
+/// CurseForge project that doesn't exist, and a mod turned off that is in the
+/// copy's list. `HOPPER_DEV_LOOKUP_DELAY_MS` slows the lookups so the
+/// placeholder can be captured.
+#[cfg(debug_assertions)]
+fn dev_differs_chip(store: &Entity<Store>, root: &Path) -> crate::sync_chip::Chip {
+    use crate::sync_chip::{Chip, Section};
+    use hopper::synccore::cards::drift_row;
+    use hopper::synccore::model::{Key, Value};
+    use hopper::synccore::Drift;
+    use hopper::syncchip::SyncState;
+    let missing = |key: &str, file: &str| drift_row(Drift { key: Key::Mod(key.into()), expected: Value::File { file: file.into(), on: true }, found: Value::Gone });
+    let rows = vec![
+        // In History (the scratch copy has a record of it).
+        missing("cf:238222", "cf:5101020"),
+        // Never on this PC: CurseForge names it.
+        missing("cf:328085", "cf:5103030"),
+        // Modrinth.
+        missing("mr:gvQqBUqZ", "mr:Zk5Rg8nB"),
+        // A project no site has.
+        missing("cf:999999999", "cf:999999998"),
+    ];
+    // A mod of the copy's list that is turned off outside Hopper.
+    let mut rows = rows;
+    rows.push(drift_row(Drift { key: Key::Mod("cf:306612".into()), expected: Value::PackDefault, found: Value::PackOff }));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let state = SyncState::Differs { mods: rows.len() };
+    let gl = hopper::syncchip::group_look(&state, now);
+    let (st, rt) = (store.clone(), root.to_path_buf());
+    let body: crate::sync_chip::Body = Rc::new(move |window, cx| {
+        let narrow = crate::sync_cards::is_narrow(window);
+        crate::sync_cards::drift_view(rows.clone(), sync_env(&st, &rt), narrow, window, cx)
+    });
+    Chip {
+        id: "group".into(),
+        look: gl.look,
+        progress: None,
+        sections: vec![Section { title: gl.title.clone().into(), line: gl.line.clone().into(), progress: None, body: Some(body), actions: Vec::new() }],
+        auto_open: Vec::new(),
+        width: Some(27.5),
+        on_click: None,
+    }
 }
 
 fn group_status_chip(store: &Entity<Store>, root: &Path, cx: &mut App) -> Option<crate::sync_chip::Chip> {
@@ -141,47 +194,137 @@ fn group_status_chip(store: &Entity<Store>, root: &Path, cx: &mut App) -> Option
     })
 }
 
+/// A mod as the sync views show it, from what [`hopper::modnames`] found.
+fn mod_info_of(who: hopper::modnames::Who<'_>, s: &Store) -> crate::sync_cards::ModInfo {
+    use crate::sync_cards::ModInfo;
+    use hopper::modnames::{Who, stem, unknown_name};
+    match who {
+        Who::Here(a) | Who::Past(a) => {
+            ModInfo { name: if a.name.is_empty() { stem(&a.file_name) } else { a.name.clone() }, icon: s.image(&a.icon).map(Path::to_path_buf), project: a.project_id, ..Default::default() }
+        }
+        Who::Site(f) => ModInfo { icon: s.image(&f.icon).map(Path::to_path_buf), name: f.name, project: f.project, ..Default::default() },
+        Who::Asking => ModInfo { pending: true, ..Default::default() },
+        // What the id itself says (a jar name), else which site it is from:
+        // the sites were asked and didn't name it, so say that in words.
+        // A file id alone knows no site: leave the name empty so the caller
+        // can still try the mod's key, and only then say "a mod".
+        Who::Nothing { words, site: None } if words.is_empty() => ModInfo::default(),
+        Who::Nothing { words, site } if words.is_empty() => ModInfo {
+            name: unknown_name(site),
+            note: site.map(|_| "name not found yet, Hopper tries again".to_string()),
+            ..Default::default()
+        },
+        Who::Nothing { words, .. } => ModInfo { name: words, ..Default::default() },
+    }
+}
+
+/// A view is about to draw the mods with these key texts. Starts what it takes
+/// to name the ones this PC can't: icons of the known ones are fetched, the
+/// rest are looked for in the copy's other instances and then asked about on
+/// CurseForge and Modrinth, all together, off the UI thread. Asking again
+/// for the same keys does nothing, so every draw may call it.
+fn want_names(store: &Entity<Store>, root: &Path, keys: Vec<String>, cx: &mut App) {
+    use hopper::modnames::{Found, Live, Who, by_key, lookup, names, resolve_key};
+    let (names, now) = (names(), std::time::Instant::now());
+    let past = names.past(root, now);
+    let mut icons: Vec<String> = Vec::new();
+    let mut unknown: Vec<String> = Vec::new();
+    {
+        let s = store.read(cx);
+        let live = s.instance(root).map_or(&[][..], |i| i.addons.as_slice());
+        for k in &keys {
+            match resolve_key(k, live, &past, names) {
+                Who::Here(a) | Who::Past(a) => icons.push(a.icon.clone()),
+                Who::Site(f) => icons.push(f.icon),
+                Who::Asking | Who::Nothing { site: Some(_), .. } => unknown.push(k.clone()),
+                Who::Nothing { .. } => {}
+            }
+        }
+    }
+    // Asked about once; a miss waits for its retry.
+    let mut due = names.due(&unknown, now);
+    // Another instance on this PC may have the mod: no question needed.
+    if !due.is_empty() {
+        let s = store.read(cx);
+        due.retain(|k| {
+            let Some(a) = s.instances().iter().find_map(|i| by_key(&i.addons, k)) else { return true };
+            let found = Found { name: if a.name.is_empty() { hopper::modnames::stem(&a.file_name) } else { a.name.clone() }, icon: a.icon.clone(), project: a.project_id };
+            icons.push(found.icon.clone());
+            names.put(k, found);
+            false
+        });
+    }
+    icons.retain(|i| !i.is_empty());
+    if !icons.is_empty() {
+        store.update(cx, |s, _| icons.iter().for_each(|i| s.want_image(i)));
+    }
+    if due.is_empty() {
+        return;
+    }
+    let this = store.downgrade();
+    cx.spawn(async move |cx| {
+        let asked = due.clone();
+        let found = cx
+            .background_spawn(async move {
+                // Debug builds: a slow site, so the placeholder can be captured.
+                #[cfg(debug_assertions)]
+                if let Some(ms) = std::env::var("HOPPER_DEV_LOOKUP_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                }
+                lookup(&asked, &Live)
+            })
+            .await;
+        let icons: Vec<String> = found.values().map(|f| f.icon.clone()).filter(|i| !i.is_empty()).collect();
+        let now = std::time::Instant::now();
+        names.settle(&due, found, now);
+        this.update(cx, |s, cx| {
+            icons.iter().for_each(|i| s.want_image(i));
+            cx.notify();
+        })
+        .ok();
+        // A key the sites didn't name is asked again by itself: redraw when
+        // its wait is over (the draw asks).
+        if let Some(wait) = names.next_retry(now) {
+            cx.background_executor().timer(wait + std::time::Duration::from_secs(1)).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        }
+    })
+    .detach();
+}
+
 /// The Env of the sync views for the copy at `root`: who a mod is, and what
 /// each button does in the store.
 pub fn sync_env(store: &Entity<Store>, root: &Path) -> crate::sync_cards::Env {
-    use crate::sync_cards::{Env, ModInfo, name_of_file};
+    use crate::sync_cards::Env;
     use hopper::synccore::Answer;
     let (s1, r1) = (store.clone(), root.to_path_buf());
+    let (s7, r7) = (store.clone(), root.to_path_buf());
+    let (s8, r8) = (store.clone(), root.to_path_buf());
     let (s2, r2) = (store.clone(), root.to_path_buf());
     let (s3, r3) = (store.clone(), root.to_path_buf());
     let (s4, r4) = (store.clone(), root.to_path_buf());
     let (s5, r5) = (store.clone(), root.to_path_buf());
     let (s6, r6) = (store.clone(), root.to_path_buf());
     Env {
+        // Cards name a mod by its file id ("link:...", "cf:123"): found in
+        // this copy's list by id, then by jar name, then in History (a mod
+        // this PC took out or lost is only there). Never asks a site: a file
+        // id isn't a project id.
         info: Rc::new(move |file: &str, cx: &App| {
-            use hopper::synccore::{link::LinkRef, local::{addon_for_id, file_of}};
             let s = s1.read(cx);
-            let bare = file.trim_end_matches(".disabled");
-            // Cards name a mod by its file id ("link:...", "cf:123"), so look
-            // for it by id first, then by jar name, then in History (a mod
-            // this PC already took out is only there).
-            let a = s.instance(&r1).and_then(|i| addon_for_id(&i.addons, bare));
-            let past = if a.is_none() {
-                std::fs::read_dir(r1.join(hopper::sync::BACKUP_DIR)).ok().and_then(|d| {
-                    d.flatten().find_map(|e| hopper::actor::read_records(&e.path()).into_iter().map(|r| r.addon).find(|a| file_of(a) == bare))
-                })
-            } else {
-                None
-            };
-            match a.or(past.as_ref()) {
-                Some(a) => ModInfo { name: if a.name.is_empty() { name_of_file(&a.file_name) } else { a.name.clone() }, icon: s.image(&a.icon).map(Path::to_path_buf), project: a.project_id },
-                None => {
-                    // Nothing known on this PC: a link id still carries the
-                    // jar's name; any other id gets a plain word.
-                    let name = match LinkRef::parse(bare) {
-                        Some(l) => name_of_file(&l.file_name),
-                        None if bare.starts_with("cf:") || bare.starts_with("mr:") => "a mod".to_string(),
-                        None => name_of_file(file),
-                    };
-                    ModInfo { name, icon: None, project: 0 }
-                }
-            }
+            let past = hopper::modnames::names().past(&r1, std::time::Instant::now());
+            let live = s.instance(&r1).map_or(&[][..], |i| i.addons.as_slice());
+            mod_info_of(hopper::modnames::resolve_file(file.trim_end_matches(".disabled"), live, &past), s)
         }),
+        // A key's text ("cf:<project>"): the same lists, then what the sites said.
+        by_key: Rc::new(move |key: &str, cx: &App| {
+            let s = s7.read(cx);
+            let names = hopper::modnames::names();
+            let past = names.past(&r7, std::time::Instant::now());
+            let live = s.instance(&r7).map_or(&[][..], |i| i.addons.as_slice());
+            mod_info_of(hopper::modnames::resolve_key(key, live, &past, names), s)
+        }),
+        want: Rc::new(move |keys: Vec<String>, cx: &mut App| want_names(&s8, &r8, keys, cx)),
         peek: Rc::new(move |project, _, cx| {
             let root = r2.clone();
             s2.update(cx, |_, cx| cx.emit(crate::store::StoreEvent::Peek { root, project }));

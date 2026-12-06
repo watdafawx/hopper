@@ -32,7 +32,9 @@ const JARS: [&str; 12] = [
 
 fn env() -> Env {
     Env {
-        info: Rc::new(|file: &str, _: &App| ModInfo { name: name_of_file(file), icon: None, project: 0 }),
+        info: Rc::new(|file: &str, _: &App| ModInfo { name: name_of_file(file), ..Default::default() }),
+        by_key: Rc::new(|_: &str, _: &App| ModInfo::default()),
+        want: Rc::new(|_, _| {}),
         peek: Rc::new(|_, _, _| {}),
         answer: Rc::new(|_, _, _, _, _| {}),
         put_back: Rc::new(|_, _, _| {}),
