@@ -305,6 +305,11 @@ pub struct SyncPanel {
     open: HashSet<Group>,
     /// The rows deliberately kept off the server show in the list.
     show_kept: bool,
+    /// The "Never sync" footer is open, listing the mods it leaves out.
+    show_never: bool,
+    /// The mods "Never sync" leaves out of this comparison, as the list
+    /// drew them last (rebuilt with `items`).
+    never: Vec<rigsync::HiddenMod>,
     /// The list as drawn, rebuilt each frame from the comparison.
     items: Vec<Item>,
     /// A bulk apply runs: every action waits for it.
@@ -499,6 +504,8 @@ impl SyncPanel {
             swept: HashSet::new(),
             open: [Group::Add, Group::Update, Group::TurnOn, Group::TurnOff, Group::ServerOnly, Group::ServerSide, Group::KeptOff].into(),
             show_kept: false,
+            show_never: false,
+            never: Vec::new(),
             items: Vec::new(),
             running: false,
             comparing: false,
@@ -1516,8 +1523,9 @@ impl SyncPanel {
         confirm_update_server(&self.store, server, inst, window, cx);
     }
 
-    /// Hide asks first: the picked mods leave this comparison until shown
-    /// again from a mod's card.
+    /// "Never sync" asks first: the picked mods go on the list that leaves
+    /// them out of syncing with every server and friend on this PC, until
+    /// they're allowed again (the footer under the list, or the mod's card).
     fn confirm_hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let keys: Vec<String> = self.selected_rows(cx).iter().filter_map(rigsync::blacklist_key).collect();
         if keys.is_empty() {
@@ -1528,10 +1536,13 @@ impl SyncPanel {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (view, keys) = (view.clone(), keys.clone());
             alert
-                .title(format!("Hide {n} mod{} from this comparison?", if n == 1 { "" } else { "s" }))
-                .description("Nothing is deleted or changed on the server. They stop showing here, and counts leave them out.")
+                .title(format!("Never sync {n} mod{}?", if n == 1 { "" } else { "s" }))
+                .description(
+                    "They are left out of syncing with your servers and friends, on every server, and out of the counts. \
+                     Nothing is deleted or changed on the server. You can allow them again from the \"Never sync\" line under the list, or from a mod's card.",
+                )
                 .confirm()
-                .ok_text("Hide")
+                .ok_text("Never sync")
                 .on_ok(move |_, _, cx| {
                     view.update(cx, |this, cx| {
                         this.selected.clear();
@@ -2776,8 +2787,8 @@ impl SyncPanel {
                 Button::new("blacklist")
                     .small()
                     .outline()
-                    .label(format!("Hide ({n_sel})"))
-                    .tooltip("Hide the selected mods from this comparison. Show them again from a mod's card.")
+                    .label(if n_sel > 0 { format!("Never sync ({n_sel})") } else { "Never sync".to_string() })
+                    .tooltip("Leave the selected mods out of syncing with every server and friend. Allow them again from the \"Never sync\" line under the list.")
                     .disabled(n_sel == 0)
                     .on_click(cx.listener(|this, _, w, cx| this.confirm_hide(w, cx))),
             )
@@ -2833,6 +2844,7 @@ impl SyncPanel {
     fn build_items(&mut self, cx: &App) {
         if !matches!(self.diff, Some(Ok(_))) {
             self.items.clear();
+            self.never.clear();
             return;
         }
         let show = self.shown(cx);
@@ -2870,6 +2882,17 @@ impl SyncPanel {
         if kept > 0 && show == Show::All {
             items.push(Item::Kept(kept));
         }
+        // Mods on the Never sync list are in no count and no group above, so
+        // the list says they exist (whatever the filters pick) and why.
+        let never = if blacklist.is_empty() { Vec::new() } else { rigsync::hidden_mods(diff, blacklist) };
+        if !never.is_empty() {
+            items.push(Item::Never(never.len()));
+            if self.show_never {
+                items.extend((0..never.len()).map(Item::NeverRow));
+                items.push(Item::NeverAll);
+            }
+        }
+        self.never = never;
         self.items = items;
     }
 
@@ -2911,6 +2934,9 @@ impl SyncPanel {
             .map(|((item, d), tags)| match (item, d) {
                 (Item::Header(g, n), _) => self.group_header(g, n, cx),
                 (Item::Kept(n), _) => self.kept_row(n, cx),
+                (Item::Never(n), _) => self.never_row(n, cx),
+                (Item::NeverRow(i), _) => self.never_mod_row(i, cx),
+                (Item::NeverAll, _) => self.never_all_row(cx),
                 (Item::Row(_), Some(d)) => {
                     let key = row_key(&d);
                     let el = self.row(&d, tags.unwrap_or_default(), cx);
@@ -3049,6 +3075,141 @@ impl SyncPanel {
                 cx.notify();
             }))
             .into_any_element()
+    }
+
+    /// "Never sync (N)": the mods on that list this comparison has, folded
+    /// away until asked for. They're in no count and no group, so this line
+    /// is the only place that says they're there.
+    fn never_row(&self, n: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let shown = self.show_never;
+        h_flex()
+            .id("never-footer")
+            .clickable(cx)
+            .h(rems(ROW_H))
+            .w_full()
+            .items_end()
+            .pb_1()
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded(theme.radius_lg)
+                    .hover(|s| widgets::row_hover(s, cx))
+                    .child(Icon::new(IconName::EyeOff).small().text_color(theme.muted_foreground))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "Never sync ({n}): left out of the counts and of server and friend syncing"
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(crate::theme::ink(theme.primary))
+                            .child(if shown { "Hide" } else { "Show" }),
+                    ),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_never = !this.show_never;
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// One mod of the open Never sync footer: icon and name (opens the mod),
+    /// how the two sides stand, and Allow syncing.
+    fn never_mod_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(h) = self.never.get(i).cloned() else { return div().into_any_element() };
+        let icon = self.store.read(cx).image(&h.icon).map(Path::to_path_buf);
+        let view = cx.entity();
+        let keys = h.keys.clone();
+        let theme = cx.theme();
+        h_flex()
+            .id(ElementId::Name(format!("never-row:{}", h.file_name).into()))
+            .w_full()
+            .h(rems(ROW_H))
+            .px_3()
+            .gap_3()
+            .border_b_1()
+            .border_color(theme.border.opacity(0.4))
+            .hover(|s| widgets::row_hover(s, cx))
+            // The tick box column's width, so names line up with the rows above.
+            .child(div().w_6().flex_none())
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(rems(NAME_MIN))
+                    .child(
+                        widgets::mod_link(
+                            ElementId::Name(format!("never-name:{}", h.file_name).into()),
+                            h.name.clone(),
+                            icon.as_deref(),
+                            h.project_id,
+                            move |pid, _, cx| view.update(cx, |this, cx| this.open_peek(pid, cx)),
+                            cx,
+                        )
+                        .text_sm()
+                        .font_medium()
+                        // The small icon sits inside the other rows' 2rem thumb column,
+                        // so the name lines up with theirs (measured on screen).
+                        .ml(rems(0.75)),
+                    )
+                    // The state line starts under the name, as in the rows above.
+                    .child(widgets::caption(h.state.clone(), cx).text_xs().truncate().ml(rems(2.65))),
+            )
+            .child(
+                Button::new(ElementId::Name(format!("never-allow:{}", h.file_name).into()))
+                    .small()
+                    .outline()
+                    .icon(IconName::Eye)
+                    .label("Allow syncing")
+                    .tooltip("Take this mod off the Never sync list, so it shows in the comparison and syncs again")
+                    .on_click(cx.listener(move |this, _, _, cx| this.allow_syncing(keys.clone(), cx))),
+            )
+            .into_any_element()
+    }
+
+    /// The line closing the open Never sync footer: who the list applies to.
+    fn never_all_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let keys: Vec<String> = self.never.iter().flat_map(|h| h.keys.iter().cloned()).collect();
+        let n = self.never.len();
+        h_flex()
+            .w_full()
+            .h(rems(ROW_H))
+            .px_3()
+            .gap_3()
+            .items_center()
+            .child(div().w_6().flex_none())
+            .child(div().flex_1().min_w_0().child(widgets::caption(
+                "The list is for this PC: every server and friend sync leaves these mods alone.",
+                cx,
+            ).text_xs()))
+            .child(
+                Button::new("never-allow-all")
+                    .small()
+                    .ghost()
+                    .label(format!("Allow all ({n})"))
+                    .tooltip("Take these mods off the Never sync list")
+                    .on_click(cx.listener(move |this, _, _, cx| this.allow_syncing(keys.clone(), cx))),
+            )
+            .into_any_element()
+    }
+
+    /// Takes mods off the Never sync list (every entry that hid them).
+    fn allow_syncing(&mut self, keys: Vec<String>, cx: &mut Context<Self>) {
+        self.store.update(cx, |s, cx| {
+            s.update_settings(|st| st.sync_blacklist.retain(|k| !keys.contains(k)), cx)
+        });
+        cx.notify();
     }
 
     fn row(&self, d: &DiffEntry, tags: RowTags, cx: &mut Context<Self>) -> AnyElement {
@@ -3533,6 +3694,12 @@ enum Item {
     Row(usize),
     /// The footer for rows kept off on purpose: how many, and Show / Hide.
     Kept(usize),
+    /// The footer for mods on the Never sync list: how many, and Show / Hide.
+    Never(usize),
+    /// One of those mods (an index into `SyncPanel::never`) while it's open.
+    NeverRow(usize),
+    /// The line closing the open footer: who the list applies to, Allow all.
+    NeverAll,
 }
 
 /// What one side of a row shows as badges, read from the pack's addon.
