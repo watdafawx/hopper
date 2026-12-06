@@ -113,8 +113,8 @@ pub fn cards(name: &str) -> Vec<Card> {
         6,
         Risk::NewSource,
         "Noah",
-        "Noah added {mod} from a link.",
-        "Hopper installs from a new place only when you allow it.",
+        "Noah added {mod}.",
+        "It comes from GitHub: TheRealOwnerName/tweaks-for-everything, which Hopper hasn't checked. Nothing installs until you allow it.",
         vec![CardMod { key: Key::Mod("tweaks".into()), file: "tweaks-1.0.jar".into(), what: What::Added, note: String::new() }],
         vec![btn("Allow and install", Some(Answer::Take), true), btn("Not now", None, false)],
     );

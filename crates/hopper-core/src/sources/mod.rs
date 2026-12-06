@@ -226,6 +226,21 @@ pub fn src_id(key: &str) -> u64 {
     (h & !(1 << 63)) | SRC_BIT
 }
 
+/// The project id of a mod that follows `src`: one per source and file
+/// shape, so a repo that ships a Fabric and a NeoForge jar gives two. Every
+/// way a mod comes to follow a source (adopt, install, follow, a pin, a
+/// friend's link) names it by this, so the same mod has the same id on every
+/// PC and installing it again replaces it instead of adding a second copy.
+pub fn project_id(src: &ModSource) -> u64 {
+    src_id(&format!("{}|{}", src.key(), src.pattern))
+}
+
+/// The project id a friend's link mod got before 0.99.2: the source's key
+/// alone, without the file shape. Read back as [`project_id`] on load.
+pub fn old_link_id(src: &ModSource) -> u64 {
+    src_id(&src.key())
+}
+
 /// The project id is a source-tracked mod's.
 pub fn is_src(id: u64) -> bool {
     id >> 62 == 1
@@ -1059,7 +1074,7 @@ pub fn adopt_with(inst: &mut Instance, file_name: &str, plan: &Adoption, only_he
             inst.addons.len() - 1
         }
     };
-    let id = src_id(&format!("{}|{}", plan.source.key(), plan.source.pattern));
+    let id = project_id(&plan.source);
     let old_key = crate::groupkey::addon_key(&inst.addons[i]);
     if only_here {
         crate::onlyhere::mark_here(inst, std::slice::from_ref(&old_key));
@@ -1244,7 +1259,7 @@ pub fn install_with(inst: &mut Instance, r: &Resolved, idx: usize, only_here: bo
     let c = r.candidates.get(idx).context("no such file")?;
     let mut key_src = r.source.clone();
     key_src.pattern = pattern_of(&c.file_name);
-    let id = src_id(&format!("{}|{}", key_src.key(), key_src.pattern));
+    let id = project_id(&key_src);
     crate::onlyhere::guard(inst, only_here, |inst| {
         if only_here && let Some(k) = addon_key_of(r, idx) {
             crate::onlyhere::mark_keyed(inst, &k, &r.name);
@@ -1313,7 +1328,7 @@ fn follow_inner(inst: &mut Instance, file_name: &str, r: &Resolved, idx: usize, 
     };
     let mut key_src = r.source.clone();
     key_src.pattern = pattern_of(&c.file_name);
-    let id = src_id(&format!("{}|{}", key_src.key(), key_src.pattern));
+    let id = project_id(&key_src);
     // Following gives the mod a new key; a mark on the old one moves along.
     let old_key = crate::groupkey::addon_key(&inst.addons[i]);
     let new_key = format!("s:{}#{}", key_src.url, key_src.pattern);
@@ -1468,7 +1483,7 @@ fn gone(e: &anyhow::Error) -> bool {
 
 fn install_candidate(inst: &mut Instance, pin: &carry::Pin, c: &Candidate, enabled_on: bool, job: &Job) -> anyhow::Result<String> {
     let c = c.clone();
-    let id = src_id(&format!("{}|{}", pin.source.key(), pin.source.pattern));
+    let id = project_id(&pin.source);
     let name = crate::scan::strip_version_suffix(&pin.file);
     // A pack goes in the instance's own pack folder, the pack way.
     if packs::is_pack(pin.source.class) {

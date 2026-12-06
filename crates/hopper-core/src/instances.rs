@@ -1132,10 +1132,15 @@ pub fn load(root: &Path) -> Option<Instance> {
         let _ = inst.save();
     }
     // Teach the id registry this instance's Modrinth projects and versions.
-    for a in &inst.addons {
+    for a in &mut inst.addons {
         crate::modrinth::num_id(&a.mr_project);
         crate::modrinth::num_id(&a.mr_version);
         if let Some(s) = &a.source {
+            // A friend's link mod an older Hopper installed has the id of its
+            // source alone; every other path names it with its file shape too.
+            if a.project_id == crate::sources::old_link_id(s) {
+                a.project_id = crate::sources::project_id(s);
+            }
             crate::sources::remember(a.project_id, s, &a.name);
         }
     }

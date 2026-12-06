@@ -3220,7 +3220,7 @@ mod stale_copy_tests {
     }
 
     fn fox_id() -> u64 {
-        crate::sources::src_id("github:owner/foxs-tweaks")
+        crate::sources::project_id(&source())
     }
 
     fn source() -> ModSource {

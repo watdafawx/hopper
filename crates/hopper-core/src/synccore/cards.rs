@@ -66,6 +66,29 @@ fn file_of(v: &Value) -> &str {
     }
 }
 
+/// Where a link mod's file comes from, for a card: "GitHub: owner/repo",
+/// "a link on host". `None` for a file that isn't a link's.
+fn place_of(v: &Value) -> Option<String> {
+    use crate::sources::Kind;
+    let l = super::link::LinkRef::parse(file_of(v))?;
+    let host = || {
+        let rest = l.url.split_once("://").map_or(l.url.as_str(), |(_, r)| r);
+        rest.split('/').next().unwrap_or(rest).to_string()
+    };
+    Some(match l.kind {
+        Kind::GitHub => format!("GitHub: {}", l.url.trim_end_matches('/')),
+        Kind::Url => format!("a link on {}", host()),
+        k => format!("{} on {}", k.label(), host()),
+    })
+}
+
+/// The one place every added link mod of a card comes from, if they share one.
+fn one_place(changes: &[&Change]) -> Option<String> {
+    let mut places = changes.iter().filter(|c| matches!(c.key, Key::Mod(_))).filter_map(|c| place_of(&c.now));
+    let first = places.next()?;
+    places.all(|p| p == first).then_some(first)
+}
+
 /// One mod of a card.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardMod {
@@ -289,12 +312,22 @@ pub fn cards(e: &Engine) -> Vec<Card> {
                     big.then(|| tick_label(removes)),
                 )
             }
-            Risk::NewSource => (
-                if mods.len() == 1 { format!("{who} added {MOD} from a link.") } else { format!("{who} added {} from links.", mods.len()) },
-                "Hopper installs from a new place only when you allow it.".to_string(),
-                vec![btn("Allow and install", Some(Answer::Take), true), btn("Not now", None, false)],
-                None,
-            ),
+            Risk::NewSource => {
+                // Named by where it comes from, never as a bare file: the
+                // player decides whether to trust that place. With one mod the
+                // place goes on the line under the headline: text after the
+                // mod's name wraps as one block, so a long place there would
+                // drop to its own line.
+                let place = one_place(&changes);
+                let unchecked = "Hopper hasn't checked where it comes from. Nothing installs until you allow it.";
+                let (headline, stays) = match (mods.len(), place) {
+                    (1, Some(p)) => (format!("{who} added {MOD}."), format!("It comes from {p}, which Hopper hasn't checked. Nothing installs until you allow it.")),
+                    (1, None) => (format!("{who} added {MOD} from a link."), unchecked.to_string()),
+                    (n, Some(p)) => (format!("{who} added {n} mods from {p}."), unchecked.to_string()),
+                    (n, None) => (format!("{who} added {n} mods from links."), unchecked.to_string()),
+                };
+                (headline, stays, vec![btn("Allow and install", Some(Answer::Take), true), btn("Not now", None, false)], None)
+            }
             // Built by `differs_card` above; its review carries no records.
             Risk::Differs => (String::new(), String::new(), Vec::new(), None),
             Risk::AskFirst => {
@@ -769,6 +802,26 @@ mod tests {
         assert!(rank(&Risk::PackBack) < rank(&Risk::LongAway { secs: 1 }));
         assert!(rank(&Risk::LongAway { secs: 1 }) < rank(&Risk::NewSource));
         assert!(rank(&Risk::NewSource) < rank(&Risk::AskFirst));
+    }
+
+    /// A friend's GitHub mod waits for the player's yes. The card says where
+    /// it comes from (and that Hopper hasn't checked it), never only "a link".
+    #[test]
+    fn a_new_source_card_names_where_the_mod_comes_from() {
+        use crate::sources::{Kind, ModSource};
+        let src = ModSource { kind: Kind::GitHub, url: "Owner/Tweaks".into(), seen: "v1.2".into(), sha256: "ab".repeat(32), ..Default::default() };
+        let link = super::super::link::LinkRef::of(&src, "tweaks-1.2.jar").id();
+        let key = super::super::link::key_text(&src);
+        let e = engine_with(vec![change("noah", 1, &key, Value::Gone, file(&link), "b", 100)], 200);
+        let c = cards(&e).into_iter().find(|c| c.risk == Risk::NewSource).expect("a card for the new source");
+        assert_eq!(c.headline, format!("noah added {MOD}."));
+        assert!(c.stays.starts_with("It comes from GitHub: Owner/Tweaks, "), "{}", c.stays);
+        assert!(c.stays.contains("hasn't checked"), "{}", c.stays);
+        assert_eq!(c.buttons[0].label, "Allow and install");
+        // Two places: no single name.
+        let other = ModSource { kind: Kind::Url, url: "https://files.example.org/x/a.jar".into(), sha256: "cd".repeat(32), ..Default::default() };
+        assert_eq!(place_of(&file(&super::super::link::LinkRef::of(&other, "a.jar").id())).as_deref(), Some("a link on files.example.org"));
+        assert_eq!(place_of(&file("cf:11")), None);
     }
 
     #[test]

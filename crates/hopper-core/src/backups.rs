@@ -2175,7 +2175,7 @@ mod tests {
             ..Default::default()
         };
         crate::instances::Addon {
-            project_id: crate::sources::src_id(&format!("{}|{}", source.key(), source.pattern)),
+            project_id: crate::sources::project_id(&source),
             file_id: 7,
             file_name: file.into(),
             name: "shapewright".into(),

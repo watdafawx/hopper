@@ -98,7 +98,7 @@ pub fn find(path: &Path) -> Option<Record> {
 
 /// The project id a pack from `src` goes by.
 pub fn id_of(src: &ModSource) -> u64 {
-    super::src_id(&format!("{}|{}", src.key(), src.pattern))
+    super::project_id(src)
 }
 
 /// The installed file of a recorded pack, as the update code compares it.

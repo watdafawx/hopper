@@ -6,7 +6,7 @@
 //! mod shows its chip, and updates wait until the player confirms the
 //! source on that PC ([`super::trusted`]).
 
-use super::{ModSource, src_id};
+use super::{ModSource, project_id};
 use crate::instances::{Addon, Instance};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -111,7 +111,7 @@ pub fn attach(inst: &mut Instance, pins: &[Pin]) -> usize {
                 _ => continue,
             }
         }
-        let id = src_id(&format!("{}|{}", p.source.key(), p.source.pattern));
+        let id = project_id(&p.source);
         let i = match inst.addons.iter().position(|a| a.file_name.eq_ignore_ascii_case(&file)) {
             Some(i) => i,
             None => {

@@ -402,6 +402,28 @@ fn adopted_mods_get_only_newer_releases() {
     assert_eq!(u.file.file_name, "mod-1.5.0.jar");
 }
 
+/// A GitHub mod a friend's group sync put in before 0.99.2 has the id of its
+/// source alone, while every other path names the same mod with its file
+/// shape too. Read back, it goes by the shared id, so installing that source
+/// again here replaces it instead of adding a second copy.
+#[test]
+fn a_friends_link_mod_from_an_older_hopper_reads_back_with_the_shared_id() {
+    let root = scratch("old-link-id");
+    let (mut inst, _) = pinned_instance(&root);
+    let s = inst.addons[0].source.clone().unwrap();
+    inst.addons[0].project_id = old_link_id(&s);
+    inst.save().unwrap();
+    let back = crate::instances::load(&root).unwrap();
+    assert_eq!(back.addons[0].project_id, project_id(&s));
+    assert!(known_source(project_id(&s)).is_some(), "the lookups know it by the shared id");
+    // An id from anything else stays as it is.
+    let mut other = back.clone();
+    other.addons[0].project_id = src_id("x");
+    other.save().unwrap();
+    assert_eq!(crate::instances::load(&root).unwrap().addons[0].project_id, src_id("x"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 fn scratch(tag: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("hopper-src-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);

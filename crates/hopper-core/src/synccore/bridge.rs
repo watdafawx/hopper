@@ -72,7 +72,8 @@ pub fn project_of(key: &Key) -> Option<u64> {
 /// carries is what the download is checked against.
 fn resolve_link(link: &LinkRef, who: &str) -> Result<Resolved, String> {
     let src = link.source();
-    let id = crate::sources::src_id(&src.key());
+    // The id the sender's PC has for it, so both PCs name the mod alike.
+    let id = crate::sources::project_id(&src);
     let stem = link.file_name.trim_end_matches(".jar").to_string();
     crate::sources::remember(id, &src, &stem);
     let project = crate::sources::mod_for(id, &src, &stem);
@@ -181,6 +182,7 @@ impl<'a> InstFetch<'a> {
         let _scope = crate::actor::begin(&self.root, None);
         let friend = |step: &Step| self.who_of(step);
         let claim = |a: &Addon, who: &crate::actor::Who| crate::actor::claim(&crate::groupkey::addon_key(a), Some(&a.file_name), who);
+        let mut twins: Vec<Twin> = Vec::new();
         for step in &plan.steps {
             let Some(r) = report.results.iter().find(|r| r.key == step.key && r.by == step.by) else { continue };
             if r.outcome != Outcome::Done || !matches!(step.key, Key::Mod(_)) || !is_jar_step(step) {
@@ -188,8 +190,14 @@ impl<'a> InstFetch<'a> {
             }
             let who = friend(step);
             let at = inst.addons.iter().position(|a| key_of(a) == step.key);
+            let in_mods = super::apply::folder_of(&step.key) == "mods";
             match &step.to {
                 Value::Gone => {
+                    // What the removed jar was, read before it moves into History.
+                    if let (true, Some((path, name)), Value::File { file, .. }) = (in_mods, self.aside_of(step), &step.from) {
+                        let addon = self.set_aside.get(file).cloned();
+                        twins.extend(Twin::of(&path, &name, who.clone(), true, addon));
+                    }
                     // The record may be gone already (reading the folder drops
                     // a mod whose jar `apply::run` moved): the jar still goes
                     // to History.
@@ -218,6 +226,10 @@ impl<'a> InstFetch<'a> {
                         }
                         new.enabled = *on;
                         claim(&new, &who);
+                        if in_mods {
+                            let name = format!("{}{}", new.file_name, if *on { "" } else { ".disabled" });
+                            twins.extend(Twin::of(&inst.mods_dir().join(&name), &name, who.clone(), false, Some(new.clone())));
+                        }
                         inst.addons.push(new);
                         changed = true;
                     }
@@ -225,6 +237,7 @@ impl<'a> InstFetch<'a> {
                 _ => {}
             }
         }
+        changed |= self.file_twins(&mut inst, &twins);
         // Locks go on after the records they belong to are there.
         for step in &plan.steps {
             let Key::Lock(k) = &step.key else { continue };
@@ -333,18 +346,121 @@ impl Fetch for InstFetch<'_> {
     }
 }
 
+/// A jar a friend's step just removed or put in, by its bytes: a loose jar
+/// with the very same bytes under another name is that mod a second time.
+struct Twin {
+    who: crate::actor::Who,
+    sha256: String,
+    size: u64,
+    /// Its name on disk (with ".disabled" when off).
+    file: String,
+    removed: bool,
+    /// The mod's record, so History names a copy filed with it.
+    addon: Option<Addon>,
+}
+
+impl Twin {
+    fn of(path: &Path, file: &str, who: crate::actor::Who, removed: bool, addon: Option<Addon>) -> Option<Twin> {
+        let size = std::fs::metadata(path).ok()?.len();
+        let sha256 = crate::sources::sha256_file(path).ok()?;
+        Some(Twin { who, sha256, size, file: file.to_string(), removed, addon })
+    }
+}
+
+/// A jar's name without its version, case or ".disabled": two files of
+/// one mod ("Distant Horizons SeedGen 0.9.1.jar", "...0.9.0.jar") match.
+fn name_stem(file: &str) -> String {
+    let l = file.to_lowercase();
+    let l = l.trim_end_matches(".disabled").trim_end_matches(".jar");
+    l.chars().filter(|c| c.is_alphabetic()).collect()
+}
+
 impl InstFetch<'_> {
+    /// The jar a step's swap set aside in `.hopper-backups` (flat, under the
+    /// author's dot) and its name in the mods folder, while it is there.
+    fn aside_of(&self, step: &Step) -> Option<(PathBuf, String)> {
+        let Value::File { file, on } = &step.from else { return None };
+        let name = format!("{}{}", self.file_name(&step.key, file), if *on { "" } else { ".disabled" });
+        let flat = self.root.join(crate::sync::BACKUP_DIR).join(super::apply::set_aside_name(&name, &step.by));
+        flat.is_file().then_some((flat, name))
+    }
+
+    /// Loose copies of the jars `twins` names (user report: a Modrinth mod
+    /// was in the mods folder twice, tracked and as a loose jar of the same
+    /// file under another name; a friend's removal took the tracked one and
+    /// the copy kept the mod in the game). A jar with no record naming it, or
+    /// only a bare one, whose bytes are one of those files goes to History
+    /// with the friend's change (Undo brings it back), so the mod is in once
+    /// or, removed, gone. A jar that only looks like a removed mod (its name
+    /// apart from the version) but has other bytes may be the player's own
+    /// build: it stays, and the job says so. Returns whether a record changed.
+    fn file_twins(&self, inst: &mut Instance, twins: &[Twin]) -> bool {
+        if twins.is_empty() {
+            return false;
+        }
+        let dir = inst.mods_dir();
+        let mut loose = install::loose_jars(inst);
+        // The pack's own jars (its overrides) are the pack's to change.
+        for a in inst.addons.iter().filter(|a| install::is_bare(a) && !a.from_pack) {
+            let on = a.file_name.trim_end_matches(".disabled").to_string();
+            let off = format!("{on}.disabled");
+            if let Some(n) = [on, off].into_iter().find(|n| dir.join(n).is_file())
+                && !loose.iter().any(|l| l.eq_ignore_ascii_case(&n))
+            {
+                loose.push(n);
+            }
+        }
+        let bare = |n: &str| n.trim_end_matches(".disabled").to_ascii_lowercase();
+        let mut changed = false;
+        for name in loose {
+            // A twin's own file is never its copy.
+            if twins.iter().any(|t| bare(&t.file) == bare(&name)) {
+                continue;
+            }
+            let path = dir.join(&name);
+            let Ok(size) = std::fs::metadata(&path).map(|m| m.len()) else { continue };
+            let same = twins.iter().filter(|t| t.size == size).find(|t| crate::sources::sha256_file(&path).is_ok_and(|h| h.eq_ignore_ascii_case(&t.sha256)));
+            if let Some(t) = same {
+                if self.file_copy_in_history(&path, &name, t) {
+                    if let Some(i) = inst.addons.iter().position(|a| install::is_bare(a) && bare(&a.file_name) == bare(&name)) {
+                        crate::actor::claim(&crate::groupkey::addon_key(&inst.addons[i]), Some(&inst.addons[i].file_name), &t.who);
+                        inst.addons.remove(i);
+                        changed = true;
+                    }
+                    log::info!("group sync: {name} was a second copy of {}; it went to History with {}'s change", t.file, t.who.name);
+                }
+                continue;
+            }
+            if let Some(t) = twins.iter().find(|t| t.removed && name_stem(&t.file) == name_stem(&name) && !name_stem(&name).is_empty()) {
+                log::info!("group sync: {name} looks like {} that {} removed but isn't the same file; left", t.file, t.who.name);
+                self.job.note(format!("{name} is still in the mods folder. It looks like the mod {} removed, but it isn't the same file, so Hopper left it.", t.who.name));
+            }
+        }
+        changed
+    }
+
+    /// Files a loose copy in History beside the friend's change.
+    fn file_copy_in_history(&self, path: &Path, name: &str, t: &Twin) -> bool {
+        let dir = self.root.join(crate::sync::BACKUP_DIR).join(crate::time::now().to_string());
+        let dest = dir.join(name);
+        if dest.exists() || std::fs::create_dir_all(&dir).is_err() || std::fs::rename(path, &dest).is_err() {
+            return false;
+        }
+        crate::actor::claim("", Some(name), &t.who);
+        crate::backups::record(&dir, &dest, &format!("mods/{name}"));
+        if let Some(a) = &t.addon {
+            crate::backups::note_addon(&dest, a);
+        }
+        true
+    }
+
     /// The old jar a swap set aside, filed as a History entry under the
     /// step's author: without it a friend's removal or update left nothing in
     /// History on this PC.
     fn file_in_history(&self, step: &Step, who: &crate::actor::Who) {
-        let Value::File { file, on } = &step.from else { return };
-        let name = format!("{}{}", self.file_name(&step.key, file), if *on { "" } else { ".disabled" });
+        let Value::File { file, .. } = &step.from else { return };
+        let Some((flat, name)) = self.aside_of(step) else { return };
         let base = self.root.join(crate::sync::BACKUP_DIR);
-        let flat = base.join(super::apply::set_aside_name(&name, &step.by));
-        if !flat.is_file() {
-            return;
-        }
         let dir = base.join(crate::time::now().to_string());
         let dest = dir.join(&name);
         if dest.exists() || std::fs::create_dir_all(&dir).is_err() || std::fs::rename(&flat, &dest).is_err() {
@@ -464,6 +580,128 @@ pub fn addon_of<'a>(inst: &'a Instance, key: &Key) -> Option<&'a Addon> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Round trip of a GitHub mod through group sync: Mia's PC follows the
+    /// source, the group gets its link, Noah's PC resolves it. Noah's mod has
+    /// the same project id, key and file id as Mia's. Before 0.99.2 the
+    /// receiver named it by the source alone (Mia's id has the file shape
+    /// too), so installing or pinning that source on Noah's PC didn't find
+    /// the mod and added a second copy.
+    #[test]
+    fn a_friends_link_mod_gets_the_project_id_the_sender_has() {
+        use crate::sources::{Kind, ModSource};
+        let src = ModSource {
+            kind: Kind::GitHub,
+            url: "Owner/Tweaks".into(),
+            pattern: crate::sources::pattern_of("tweaks-1.2.jar"),
+            seen: "v1.2".into(),
+            sha256: "ab".repeat(32),
+            publisher: "Owner/Tweaks".into(),
+            ..Default::default()
+        };
+        let mine = Addon { project_id: crate::sources::project_id(&src), file_name: "tweaks-1.2.jar".into(), name: "Tweaks".into(), enabled: true, source: Some(src.clone()), ..Default::default() };
+        let sent = super::super::local::file_of(&mine);
+        let link = LinkRef::parse(&sent).expect("a link id");
+        let r = resolve_link(&link, "Mia").unwrap();
+        let theirs = install::addon_from(&r.project, &r.file, false);
+        assert_eq!(theirs.project_id, mine.project_id);
+        assert_eq!(key_of(&theirs), key_of(&mine));
+        assert_eq!(super::super::local::file_of(&theirs), sent);
+        assert_eq!(theirs.source.as_ref().map(crate::sources::project_id), Some(mine.project_id));
+    }
+
+    const DH: &str = "Distant Horizons SeedGen 0.9.1 for 1.21.1.jar";
+
+    /// A scratch instance with Distant Horizons SeedGen from Modrinth (a file
+    /// name with spaces), its record, and `loose` jars nothing tracks.
+    fn dh_instance(tag: &str, loose: &[(&str, &str)]) -> PathBuf {
+        crate::actor::record_in_tests();
+        let root = std::env::temp_dir().join(format!("hopper-bridge-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        std::fs::write(root.join("mods").join(DH), "dh 0.9.1").unwrap();
+        for (name, bytes) in loose {
+            std::fs::write(root.join("mods").join(name), bytes).unwrap();
+        }
+        let v = serde_json::json!({"name": "T", "format": instances::FORMAT, "addons": [
+            {"project_id": modrinth::num_id("DHSEED01"), "file_id": modrinth::num_id("VERS0001"), "mr_project": "DHSEED01", "mr_version": "VERS0001",
+             "file_name": DH, "name": "Distant Horizons SeedGen", "enabled": true}
+        ]});
+        std::fs::write(root.join(instances::HOPPER_FILE), serde_json::to_vec(&v).unwrap()).unwrap();
+        root
+    }
+
+    fn mods_of(root: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(root.join("mods")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    }
+
+    /// User report: a Modrinth mod with spaces in its file name was in the
+    /// mods folder twice, the tracked jar and a loose copy of the very same
+    /// file under another name. A friend's removal took the tracked one and
+    /// the copy stayed, so the mod was still in the game. The copy goes to
+    /// History with the removal; a jar that only looks like the mod (another
+    /// version, other bytes) may be the player's own and stays.
+    #[test]
+    fn a_friends_removal_takes_a_loose_copy_of_the_same_file_too() {
+        use super::super::model::Dot;
+        let copy = "Distant Horizons SeedGen 0.9.1 for 1.21.1 (1).jar";
+        let other = "Distant Horizons SeedGen 0.9.0 for 1.21.1.jar";
+        let root = dh_instance("twin-remove", &[(copy, "dh 0.9.1"), (other, "dh 0.9.0"), ("unrelated.jar", "u")]);
+        let inst = instances::load(&root).unwrap();
+        assert_eq!(key_of(&inst.addons[0]), Key::Mod("mr:DHSEED01".into()));
+        super::super::local::watch(&root);
+        let _ = super::super::local::take(&root);
+        let by = Dot { author: "mia".into(), n: 3 };
+        let step = Step { key: Key::Mod("mr:DHSEED01".into()), from: Value::File { file: "mr:VERS0001".into(), on: true }, to: Value::Gone, by: by.clone(), name: "Mia".into(), why: Why::Player };
+        let plan = ApplyPlan { steps: vec![step], ..Default::default() };
+        let jobs = crate::jobs::Jobs::default();
+        let job = jobs.start("t");
+        let fetch = InstFetch::prepare(&inst, &plan, true, "g", &job);
+        let report = super::super::apply::run(&root, &plan, &fetch, &job);
+        assert_eq!(report.results[0].outcome, Outcome::Done);
+        fetch.finish(&plan, &report).unwrap();
+        assert_eq!(mods_of(&root), vec![other.to_string(), "unrelated.jar".to_string()], "the copy of the removed file stayed");
+        let sets = crate::backups::history(&root);
+        let files: Vec<&str> = sets.iter().flat_map(|s| s.files.iter()).map(|f| f.name.as_str()).collect();
+        assert!(files.contains(&DH) && files.contains(&copy), "both went to History: {files:?}");
+        assert!(job.note_count() >= 1, "the look-alike that stayed is said");
+        let own = super::super::local::take(&root);
+        assert!(own.is_empty(), "taking the copy was read as the player's own change: {own:?}");
+        super::super::local::unwatch(&root);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A friend's add of a mod this PC has as a loose jar of the very same
+    /// file under another name (a browser download, a copy by hand) leaves
+    /// the mod in once: the tracked file, the copy in History.
+    #[test]
+    fn a_friends_add_of_a_mod_here_as_a_loose_copy_leaves_one() {
+        use super::super::model::Dot;
+        let copy = "Distant_Horizons_SeedGen_0.9.1_for_1.21.1.jar";
+        let root = dh_instance("twin-add", &[(copy, "dh 0.9.1")]);
+        // This PC had only the loose copy; the friend's add put the tracked file.
+        let v = serde_json::json!({"name": "T", "format": instances::FORMAT, "addons": []});
+        std::fs::write(root.join(instances::HOPPER_FILE), serde_json::to_vec(&v).unwrap()).unwrap();
+        let by = Dot { author: "mia".into(), n: 4 };
+        let step = Step { key: Key::Mod("mr:DHSEED01".into()), from: Value::Gone, to: Value::File { file: "mr:VERS0001".into(), on: true }, by: by.clone(), name: "Mia".into(), why: Why::Player };
+        let plan = ApplyPlan { steps: vec![step.clone()], ..Default::default() };
+        let project = cf::Mod { id: modrinth::num_id("DHSEED01"), name: "Distant Horizons SeedGen".into(), ..Default::default() };
+        let file = cf::File { id: modrinth::num_id("VERS0001"), mod_id: project.id, file_name: DH.into(), ..Default::default() };
+        let mut found = HashMap::new();
+        found.insert("mr:VERS0001".to_string(), Ok(Resolved { project, file, from_pack: false, from_link: false }));
+        let jobs = crate::jobs::Jobs::default();
+        let job = jobs.start("t");
+        let fetch = InstFetch { root: root.clone(), job: &job, allow_sources: true, names: HashMap::new(), set_aside: HashMap::new(), found, group: "g".into(), adds: Default::default() };
+        let report = ApplyReport { results: vec![super::super::apply::StepResult { key: step.key, by, outcome: Outcome::Done }] };
+        fetch.finish(&plan, &report).unwrap();
+        assert_eq!(mods_of(&root), vec![DH.to_string()], "the loose copy stayed beside the tracked file");
+        let inst = instances::load(&root).unwrap();
+        assert_eq!(inst.addons.len(), 1);
+        assert_eq!(inst.addons[0].file_name, DH);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn keys_and_files_read_back_as_numbers() {
