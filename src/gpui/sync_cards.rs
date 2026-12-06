@@ -25,6 +25,12 @@ pub struct ModInfo {
     pub icon: Option<PathBuf>,
     /// 0: no page to open.
     pub project: u64,
+    /// The mod's name and icon are being looked up: a placeholder shows
+    /// where they will be.
+    pub pending: bool,
+    /// Why the name is only a guess ("name not found yet"), for the line
+    /// under the row.
+    pub note: Option<String>,
 }
 
 /// What the views need from the app: who a mod is, and what the buttons do.
@@ -32,6 +38,13 @@ pub struct ModInfo {
 pub struct Env {
     /// The mod of a jar's file name (a name from the file when it's unknown).
     pub info: Rc<dyn Fn(&str, &App) -> ModInfo>,
+    /// The mod of a key's text ("cf:<project>"): this PC's list, History, then
+    /// what CurseForge or Modrinth said ([`hopper::modnames`]). A row or card
+    /// has its file's mod from `info` and falls back to this one.
+    pub by_key: Rc<dyn Fn(&str, &App) -> ModInfo>,
+    /// A view is about to draw mods with these key texts: start looking up the
+    /// ones nobody knows (once; asking again for the same keys does nothing).
+    pub want: Rc<dyn Fn(Vec<String>, &mut App)>,
     /// Open a mod's page beside what the player is on.
     pub peek: Rc<dyn Fn(u64, &mut Window, &mut App)>,
     /// A card's answer: `None` puts it aside; the flag also answers the
@@ -58,24 +71,66 @@ pub fn name_of_file(file: &str) -> String {
     f.strip_suffix(".jar").unwrap_or(f).to_string()
 }
 
-fn link(env: &Env, id: SharedString, info: &ModInfo, cx: &App) -> AnyElement {
+pub fn link(env: &Env, id: SharedString, info: &ModInfo, cx: &App) -> AnyElement {
+    if info.pending {
+        return skeleton_mod(id, cx);
+    }
     let peek = env.peek.clone();
     widgets::mod_link(id, info.name.clone(), info.icon.as_deref(), info.project, move |p, w, cx| peek(p, w, cx), cx).font_semibold().into_any_element()
 }
 
-/// A card's mod as the screen shows it: by the file the card names, and when
-/// this PC knows no mod by that file, by the mod's key (a friend's file this PC
-/// no longer has still belongs to a mod it has), so a row never reads "a mod"
-/// for a mod that is in the list.
-fn mod_info(env: &Env, m: &CardMod, cx: &App) -> ModInfo {
-    let info = (env.info)(&m.file, cx);
-    match &m.key {
-        hopper::synccore::Key::Mod(id) if info.project == 0 && *id != m.file => {
-            let by_key = (env.info)(id, cx);
-            if by_key.project != 0 { by_key } else { info }
-        }
-        _ => info,
+/// The text of a mod's key, for the lookups of [`Env::want`]; `None` for the
+/// keys that aren't a mod (loader, game, pack, locks).
+pub fn key_text(key: &hopper::synccore::Key) -> Option<String> {
+    match key {
+        hopper::synccore::Key::Mod(id) => Some(id.clone()),
+        _ => None,
     }
+}
+
+/// The icon tile and name bar a mod shows while its name is looked up: the
+/// same height as a name with its icon, so the row doesn't jump when the name
+/// arrives.
+fn skeleton_mod(id: SharedString, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    h_flex()
+        .id(id)
+        .min_w_0()
+        .gap_1p5()
+        .items_center()
+        .child(div().flex_none().size(rems(1.25)).rounded(theme.radius).bg(theme.skeleton))
+        .child(div().h(rems(0.625)).w(rems(7.)).rounded_full().bg(theme.skeleton))
+        .into_any_element()
+}
+
+/// A mod as the screen shows it: by the file its card or row names, and when
+/// this PC knows no mod by that file, by the mod's key (a friend's file this PC
+/// no longer has still belongs to a mod it has; a mod missing from the folder is
+/// in History or on CurseForge/Modrinth), so a row never reads "a mod" for a
+/// mod that has a name somewhere. Never empty, except while the name is looked
+/// up ([`ModInfo::pending`]).
+pub fn mod_of(env: &Env, file: &str, key: &hopper::synccore::Key, cx: &App) -> ModInfo {
+    let mut info = (env.info)(file, cx);
+    if info.project == 0 && info.icon.is_none() {
+        if let hopper::synccore::Key::Mod(id) = key {
+            let by_key = (env.by_key)(id, cx);
+            // Its page, its icon, a placeholder, or the only name there is.
+            if by_key.project != 0 || by_key.icon.is_some() || by_key.pending || info.name.is_empty() {
+                info = by_key;
+            }
+        }
+    }
+    if info.name.is_empty() && !info.pending {
+        info.name = match name_of_file(file) {
+            n if n.is_empty() || n.starts_with("cf:") || n.starts_with("mr:") => "A mod".to_string(),
+            n => n,
+        };
+    }
+    info
+}
+
+fn mod_info(env: &Env, m: &CardMod, cx: &App) -> ModInfo {
+    mod_of(env, &m.file, &m.key, cx)
 }
 
 /// How many mod rows a card shows before "and N more".
@@ -84,6 +139,7 @@ const SHOWN: usize = 4;
 /// The "Needs you" cards, one per friend and batch (the list scrolls in the
 /// popover).
 pub fn cards_view(cards: Vec<Card>, env: Env, window: &mut Window, cx: &mut App) -> AnyElement {
+    (env.want)(cards.iter().flat_map(|c| c.mods.iter()).filter_map(|m| key_text(&m.key)).collect(), cx);
     let mut list = v_flex().w_full().gap_2();
     for card in cards {
         list = list.child(card_view(card, &env, window, cx));
@@ -232,6 +288,7 @@ fn card_button(card: &Card, b: &Btn, ix: usize, ticked: bool, others: bool, env:
 /// The rows of "This PC differs": what changed outside Hopper, with Put back
 /// and a second button that shares it with everyone, after a tick.
 pub fn drift_view(rows: Vec<DriftRow>, env: Env, narrow: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+    (env.want)(rows.iter().filter_map(|r| key_text(&r.drift.key)).collect(), cx);
     let mut list = v_flex().w_full().gap_1();
     for (ix, row) in rows.into_iter().enumerate() {
         list = list.child(drift_row(row, ix, &env, narrow, window, cx));
@@ -244,15 +301,16 @@ fn drift_row(row: DriftRow, ix: usize, env: &Env, narrow: bool, window: &mut Win
     let confirming = window.use_keyed_state(ElementId::Name(format!("drift-confirm:{ix}:{}", row.file).into()), cx, |_, _| false);
     let ticked = window.use_keyed_state(ElementId::Name(format!("drift-tick:{ix}:{}", row.file).into()), cx, |_, _| false);
     let (is_confirming, is_ticked) = (*confirming.read(cx), *ticked.read(cx));
-    let mut info = (env.info)(&row.file, cx);
-    if info.name.is_empty() {
-        info.name = name_of_file(&row.file);
-    }
+    // A mod missing from the folder isn't in the instance's list: its key
+    // finds it in History or on its site ([`mod_of`]).
+    let info = mod_of(env, &row.file, &row.drift.key, cx);
+    let reason = row.reason.clone();
     let put = {
         let (f, r) = (env.put_back.clone(), row.clone());
         Button::new(("drift-put", ix)).small().outline().label(row.put_back).on_click(move |_, w, cx| f(&r, w, cx))
     };
-    let share_label = hopper::synccore::cards::share_label(&row, &info.name);
+    // The confirm button names the mod; with no name yet it says "it".
+    let share_label = hopper::synccore::cards::share_label(&row, if info.name.is_empty() { "it" } else { &info.name });
     let open_confirm = {
         let c = confirming.clone();
         move |cx: &mut App| {
@@ -280,11 +338,15 @@ fn drift_row(row: DriftRow, ix: usize, env: &Env, narrow: bool, window: &mut Win
         let open = open_confirm.clone();
         Button::new(("drift-share", ix)).small().ghost().label(row.share).on_click(move |_, _, cx| open(cx)).into_any_element()
     };
+    // Why the name is only a guess gets a line of its own that wraps, so it
+    // is never cut off at a narrow width.
+    let note = info.note.clone();
     let what = v_flex()
         .min_w_0()
         .flex_1()
         .child(h_flex().min_w_0().text_sm().child(link(env, format!("drift-mod:{ix}").into(), &info, cx)))
-        .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(row.reason.clone()));
+        .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(reason))
+        .children(note.map(|n| div().text_xs().text_color(theme.muted_foreground).child(n)));
     // Another file than the group's has a third answer, "Use mine for
     // everyone": three buttons don't fit beside the name, so they get a line
     // of their own under it.

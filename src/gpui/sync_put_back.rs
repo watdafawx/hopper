@@ -8,7 +8,7 @@ use crate::widgets::{self, SegItem, Segmented};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
 use hopper::synccore::cards::{UndoPlan, undo_button};
 use std::path::PathBuf;
@@ -71,9 +71,8 @@ pub fn plan_view(plan: &UndoPlan, env: &crate::sync_cards::Env, cx: &App) -> Any
 /// One row of [`plan_view`].
 fn plan_row(ix: usize, r: &hopper::synccore::cards::UndoRow, env: &crate::sync_cards::Env, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let info = (env.info)(&r.file, cx);
-    let peek = env.peek.clone();
-    let name = if info.name.is_empty() { crate::sync_cards::name_of_file(&r.file) } else { info.name.clone() };
+    // A mod this PC took out is in History or on its site: found by its key.
+    let info = crate::sync_cards::mod_of(env, &r.file, &r.key, cx);
     h_flex()
         .id(("undo-row", ix))
         .w_full()
@@ -83,7 +82,7 @@ fn plan_row(ix: usize, r: &hopper::synccore::cards::UndoRow, env: &crate::sync_c
         .text_sm()
         .rounded(theme.radius)
         .hover(|d| widgets::row_hover(d, cx))
-        .child(h_flex().flex_none().max_w(rems(14.)).overflow_hidden().child(widgets::mod_link(format!("undo-mod:{ix}"), name, info.icon.as_deref(), info.project, move |p, w, cx| peek(p, w, cx), cx).font_semibold()))
+        .child(h_flex().flex_none().max_w(rems(14.)).overflow_hidden().child(crate::sync_cards::link(env, format!("undo-mod:{ix}").into(), &info, cx)))
         .child(div().min_w_0().flex_1().truncate().text_color(theme.muted_foreground).child(r.says.clone()))
         .into_any_element()
 }
@@ -139,6 +138,7 @@ pub fn open_with(
         let (label, tick) = undo_button(plan.rows.len(), plan.removes, many);
         let ready = !plan.rows.is_empty() && (tick.is_none() || ticked);
         let env = env_of();
+        (env.want)(plan.rows.iter().filter_map(|r| crate::sync_cards::key_text(&r.key)).collect(), cx);
         let theme = cx.theme().clone();
 
         let seg = Segmented::new("put-back-span")
