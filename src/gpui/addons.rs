@@ -1615,16 +1615,16 @@ impl AddonsView {
         let anyway = store.settings().sync_anyway.clone();
         cx.spawn(async move |this, cx| {
             let r = cx
-                .background_spawn(async move { hopper::rigsync::compare(&inst, &server, &anyway) })
+                .background_spawn(async move { hopper::rigsync::compare_marks(&inst, &server, &anyway) })
                 .await;
             this.update(cx, |this, cx| {
-                if let (Ok((diff, _)), Some((_, k, m))) = (r, this.marks.as_mut())
+                if let (Ok(marks), Some((_, k, m))) = (r, this.marks.as_mut())
                     && *k == key
                 {
-                    *m = diff
-                        .into_iter()
-                        .filter_map(|e| Some((e.client.as_ref()?.file_name.to_lowercase(), e)))
-                        .collect();
+                    // By the pack's jar, a turned-off one included: its row
+                    // has no pack side, so keying by that left its card on
+                    // "Comparing…" for good.
+                    *m = marks.into_iter().collect();
                     cx.notify();
                 }
             })
@@ -4648,7 +4648,12 @@ impl AddonsView {
             .and_then(|(_, _, m)| m.get(&a.file_name.to_lowercase()))
             .map(|e| {
                 use hopper::model::DiffStatus::*;
+                // A mod on the Never sync list says so, not a state syncing ignores.
+                if hopper::rigsync::is_hidden(e, &self.store.read(cx).settings().sync_blacklist) {
+                    return (theme.muted_foreground, SharedString::from("Server: on your Never sync list, left out of syncing"));
+                }
                 let (color, text) = match (e.status, &e.skip_reason) {
+                    _ if hopper::rigsync::is_off_here(e) => (theme.warning, "Turned off here, still on".to_string()),
                     (Same, _) => (theme.success, "On the server".to_string()),
                     (ClientNewer, _) => (theme.info, "The server has an older version".to_string()),
                     (ServerNewer, _) => (theme.warning, "The server has a newer version".to_string()),

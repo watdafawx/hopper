@@ -658,6 +658,113 @@ pub fn blacklist_key(d: &DiffEntry) -> Option<String> {
     })
 }
 
+/// Every "Never sync" entry that leaves this row out (the mod's id or file
+/// name, on either side). Removing all of them is what allows the mod again:
+/// removing only [`blacklist_key`] would leave a file-name entry behind.
+pub fn hidden_keys(d: &DiffEntry, blacklist: &HashSet<String>) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for m in [d.client.as_ref(), d.server.as_ref()].into_iter().flatten() {
+        for k in [m.mod_id.to_lowercase(), m.file_name.to_lowercase()] {
+            if !k.is_empty() && blacklist.contains(&k) && !keys.contains(&k) {
+                keys.push(k);
+            }
+        }
+    }
+    keys
+}
+
+/// A mod the "Never sync" list leaves out of a comparison, for the footer
+/// that says so.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HiddenMod {
+    pub name: String,
+    /// The pack's jar, else the server's: names the mod's icon.
+    pub file_name: String,
+    pub icon: String,
+    pub project_id: u64,
+    /// How the two sides stand, in the words the comparison would use.
+    pub state: String,
+    /// The list entries that hide it (all go when it is allowed again).
+    pub keys: Vec<String>,
+}
+
+/// The rows of a comparison that "Never sync" leaves out, by name. They are
+/// not counted anywhere (differences, "in sync", Sync), so the Compare page
+/// lists them apart.
+pub fn hidden_mods(diff: &[DiffEntry], blacklist: &HashSet<String>) -> Vec<HiddenMod> {
+    let mut out: Vec<HiddenMod> = diff
+        .iter()
+        .filter(|d| is_hidden(d, blacklist))
+        .filter_map(|d| {
+            let m = d.client.as_ref().or(d.server.as_ref())?;
+            let ver = |m: &Option<ModInfo>| {
+                m.as_ref().map(|m| if m.version.is_empty() { m.file_name.clone() } else { m.version.clone() })
+            };
+            let state = match (ver(&d.client), ver(&d.server)) {
+                _ if d.status == DiffStatus::Same => "Same on both".to_string(),
+                (Some(c), Some(s)) if c != s => format!("{}: {c} here, {s} on the server", row_label(d)),
+                _ => row_label(d).to_string(),
+            };
+            Some(HiddenMod {
+                name: if m.mod_name.is_empty() { d.mod_name.clone() } else { m.mod_name.clone() },
+                file_name: m.file_name.clone(),
+                icon: m.icon.clone(),
+                project_id: d.client.as_ref().map(|c| c.project_id).filter(|p| *p != 0).unwrap_or(m.project_id),
+                state,
+                keys: hidden_keys(d, blacklist),
+            })
+        })
+        .collect();
+    out.sort_by_key(|h| h.name.to_lowercase());
+    out
+}
+
+/// The Mods table's marks: each row of a comparison under the pack's jar
+/// it is about (lower-cased file name, without `.disabled`). A mod turned
+/// off in the pack that the server still runs has no pack side in its row
+/// (the row is about the server's copy), so it is found again through the
+/// turned-off jar of that mod, else through the server's file name.
+pub fn mark_keys(diff: Vec<DiffEntry>, client: &[ModInfo]) -> Vec<(String, DiffEntry)> {
+    let mut out = Vec::with_capacity(diff.len());
+    for d in diff {
+        if let Some(c) = &d.client {
+            out.push((c.file_name.to_lowercase(), d));
+            continue;
+        }
+        let mut keys: Vec<String> = client
+            .iter()
+            .filter(|c| c.off && (c.mod_name == d.mod_name || (!c.mod_id.is_empty() && d.server.as_ref().is_some_and(|s| s.mod_id.eq_ignore_ascii_case(&c.mod_id)))))
+            .map(|c| c.file_name.to_lowercase())
+            .collect();
+        if let Some(s) = &d.server {
+            let k = s.file_name.to_lowercase();
+            if !keys.contains(&k) {
+                keys.push(k);
+            }
+        }
+        for k in keys {
+            out.push((k, d.clone()));
+        }
+    }
+    out
+}
+
+/// [`compare`] for the Mods table's Server column: [`mark_keys`] of the rows.
+pub fn compare_marks(inst: &Instance, server: &ServerInfo, sync_anyway: &HashSet<u64>) -> Result<Vec<(String, DiffEntry)>, String> {
+    let run = || -> anyhow::Result<Vec<(String, DiffEntry)>> {
+        use anyhow::Context as _;
+        let (client, theirs) = std::thread::scope(|s| {
+            let theirs = s.spawn(|| server_mods_with_off(server));
+            let client = client_mods(inst, sync_anyway);
+            (client, theirs.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the server scan stopped"))))
+        });
+        let (client, _) = client.context("client")?;
+        let theirs = theirs.context("server")?;
+        Ok(mark_keys(diff_mods(&client, &theirs), &client))
+    };
+    run().map_err(|e| format!("{e:#}"))
+}
+
 // ---- before joining ----------------------------------------------------
 
 /// What would keep this pack from joining its server: a different
@@ -1509,6 +1616,73 @@ mod tests {
         // Same NeoForge and the same mods: nothing to say.
         let same = crate::diff::compute_diff(&server, &server);
         assert!(join_check(&same, &HashSet::new(), Some("21.1.77"), Some("21.1.77")).is_empty());
+    }
+
+    fn tmod(id: &str, name: &str, file: &str, ver: &str, off: bool) -> ModInfo {
+        ModInfo {
+            mod_id: id.into(),
+            mod_name: name.into(),
+            file_name: file.into(),
+            version: ver.into(),
+            side: "both".into(),
+            file_size: 1000,
+            off,
+            wont_sync: off.then(|| TURNED_OFF.into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn never_sync_rows_are_listed_apart_and_all_their_keys_found() {
+        let client = [
+            tmod("distanthorizons", "Distant Horizons", "DistantHorizons-3.4.0.jar", "3.4.0", false),
+            tmod("jei", "JEI", "jei-19.jar", "19", false),
+            tmod("zeta", "Zeta", "zeta-1.jar", "1", false),
+        ];
+        let server = [
+            tmod("distanthorizons", "Distant Horizons", "DistantHorizons-3.3.3.jar", "3.3.3", false),
+            tmod("jei", "JEI", "jei-19.jar", "19", false),
+        ];
+        let diff = diff_mods(&client, &server);
+        // One entry by mod id, one by the server's file name: both hide the row.
+        let list: HashSet<String> = ["distanthorizons".to_string(), "zeta-1.jar".to_string(), "other".to_string()].into();
+        let hidden = hidden_mods(&diff, &list);
+        let names: Vec<&str> = hidden.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["Distant Horizons", "Zeta"]);
+        assert_eq!(hidden[0].state, "Update: 3.4.0 here, 3.3.3 on the server");
+        assert_eq!(hidden[1].state, "Not on server");
+        assert_eq!(hidden[0].keys, ["distanthorizons"]);
+        // The rows the filters keep don't include them.
+        let kept: Vec<&DiffEntry> = diff.iter().filter(|d| Filters::default().passes(d, &list)).collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].mod_name, "JEI");
+        // Allowing a mod means taking out every entry that hides it.
+        let both: HashSet<String> = ["distanthorizons".to_string(), "distanthorizons-3.3.3.jar".to_string()].into();
+        let d = diff.iter().find(|d| d.mod_name == "Distant Horizons").unwrap();
+        assert_eq!(hidden_keys(d, &both), ["distanthorizons", "distanthorizons-3.3.3.jar"]);
+        assert!(hidden_mods(&diff, &HashSet::new()).is_empty());
+    }
+
+    #[test]
+    fn marks_find_a_turned_off_mod_by_its_own_jar() {
+        // The pack's copy is off and an older one is on on the server.
+        let client = [tmod("somemod", "Some Mod", "somemod-2.0.jar", "2.0", true), tmod("jei", "JEI", "jei-19.jar", "19", false)];
+        let server = [tmod("somemod", "Some Mod", "somemod-1.0.jar", "1.0", false), tmod("jei", "JEI", "jei-19.jar", "19", false)];
+        let diff = diff_mods(&client, &server);
+        let row = diff.iter().find(|d| d.mod_name == "Some Mod").unwrap();
+        // The row has no pack side, so keying it by that gave a turned-off
+        // mod no mark and its card said "Comparing…" for good.
+        assert!(row.client.is_none() && is_off_here(row), "{row:?}");
+        let by_client: HashMap<String, DiffEntry> =
+            diff.iter().filter_map(|e| Some((e.client.as_ref()?.file_name.to_lowercase(), e.clone()))).collect();
+        assert!(!by_client.contains_key("somemod-2.0.jar"), "the old keying misses it");
+        let marks: HashMap<String, DiffEntry> = mark_keys(diff, &client).into_iter().collect();
+        let off = marks.get("somemod-2.0.jar").expect("found by the pack's turned-off jar");
+        assert!(is_off_here(off));
+        // The server's own file name finds it too.
+        assert!(marks.contains_key("somemod-1.0.jar"));
+        // Mods with a pack side are keyed as before.
+        assert_eq!(marks.get("jei-19.jar").map(|e| e.status), Some(DiffStatus::Same));
     }
 
     #[test]

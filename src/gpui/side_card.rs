@@ -133,6 +133,29 @@ fn body(c: &SideCard, _: &mut Window, cx: &mut App) -> AnyElement {
     };
     card = card
         .child(div().h_px().bg(theme.border))
+        // On the Never sync list the mod is out of every count and list, so
+        // the card says so first, in plain words, with the way back.
+        .when(c.blacklisted, |c2| {
+            c2.child(
+                h_flex()
+                    .gap_2()
+                    .items_start()
+                    .p_2()
+                    .rounded(theme.radius)
+                    .bg(theme.secondary)
+                    .child(Icon::new(IconName::EyeOff).small().flex_none().text_color(theme.muted_foreground))
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(div().text_xs().font_semibold().child("On your Never sync list"))
+                            .child(note(
+                                "This mod is left out of server and friend syncing, and out of the counts. Nothing on the server changes by itself."
+                                    .into(),
+                            )),
+                    ),
+            )
+        })
         .child(
             h_flex()
                 .gap_2()
@@ -173,21 +196,23 @@ fn body(c: &SideCard, _: &mut Window, cx: &mut App) -> AnyElement {
             view.update(cx, |this, cx| this.server_act(act, d.clone(), window, cx))
         }));
     }
-    if let Some(key) = rigsync::blacklist_key(&d) {
-        let (view, on) = (c.view.clone(), c.blacklisted);
+    if rigsync::blacklist_key(&d).is_some() {
+        let (view, on, entry) = (c.view.clone(), c.blacklisted, d.clone());
         actions = actions.child(
             Button::new("side-never")
                 .small()
-                .ghost()
+                // The way back is a real button on a listed mod, not a ghost.
+                .when(on, |b| b.outline())
+                .when(!on, |b| b.ghost())
                 .icon(if on { IconName::Eye } else { IconName::EyeOff })
                 .label(if on { "Allow syncing" } else { "Never sync" })
                 .tooltip(if on {
-                    "Show this mod in Server sync again"
+                    "Take this mod off the Never sync list, so it syncs with servers and friends again"
                 } else {
-                    "Hide this mod from Server sync and leave the server's copy alone"
+                    "Leave this mod out of syncing with every server and friend, and out of the counts. The server's copy stays as it is."
                 })
                 .on_click(move |_, _, cx| {
-                    view.update(cx, |this, cx| this.toggle_blacklist(key.clone(), cx))
+                    view.update(cx, |this, cx| this.toggle_blacklist(&entry, cx))
                 }),
         );
     }
@@ -215,7 +240,16 @@ fn body(c: &SideCard, _: &mut Window, cx: &mut App) -> AnyElement {
             .tooltip("Compare the whole instance with the server")
             .on_click(move |_, _, cx| view.update(cx, |this, cx| this.open_rig_sync(cx))),
     );
-    card.child(actions).into_any_element()
+    // A push by hand is the player's own word, so it runs even for a listed
+    // mod. It doesn't take the mod off the list: say so, so a mod that stays
+    // missing from the counts isn't a surprise.
+    card.child(actions)
+        .when(c.blacklisted && !rigsync::mod_acts(&d).is_empty(), |c2| {
+            c2.child(note(
+                "Copy, Update and Remove here work just this once. The mod stays on the Never sync list.".into(),
+            ))
+        })
+        .into_any_element()
 }
 
 impl AddonsView {
@@ -236,10 +270,7 @@ impl AddonsView {
             from_pack: a.from_pack,
             server: self.root.as_ref().and_then(|r| store.server_of(r)).map(|s| s.name.clone()),
             compared: settings.mods_server_column,
-            blacklisted: entry
-                .as_ref()
-                .and_then(rigsync::blacklist_key)
-                .is_some_and(|k| settings.sync_blacklist.contains(&k)),
+            blacklisted: entry.as_ref().is_some_and(|e| rigsync::is_hidden(e, &settings.sync_blacklist)),
             anyway: a.project_id != 0 && settings.sync_anyway.contains(&a.project_id),
             entry,
         }
@@ -318,12 +349,17 @@ impl AddonsView {
         .detach();
     }
 
-    pub(crate) fn toggle_blacklist(&mut self, key: String, cx: &mut Context<Self>) {
+    /// Puts the mod on the Never sync list, or takes it off (every entry
+    /// that hides it, not only the one a new entry would use).
+    pub(crate) fn toggle_blacklist(&mut self, d: &DiffEntry, cx: &mut Context<Self>) {
         self.store.update(cx, |s, cx| {
             s.update_settings(
                 |st| {
-                    if !st.sync_blacklist.remove(&key) {
-                        st.sync_blacklist.insert(key);
+                    let hit = rigsync::hidden_keys(d, &st.sync_blacklist);
+                    if hit.is_empty() {
+                        st.sync_blacklist.extend(rigsync::blacklist_key(d));
+                    } else {
+                        st.sync_blacklist.retain(|k| !hit.contains(k));
                     }
                 },
                 cx,

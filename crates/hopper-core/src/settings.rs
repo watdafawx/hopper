@@ -326,7 +326,9 @@ pub struct Settings {
     pub shown_server: HashMap<String, String>,
     /// Pack projects the user syncs even though the pack author excludes them.
     pub sync_anyway: HashSet<u64>,
-    /// Mod ids or file names hidden from the server comparison.
+    /// The "Never sync" list: mod ids or file names (lower-cased) left out of
+    /// every server and friend sync and out of the counts. One list for this
+    /// PC, not per server; the compare page lists it under "Never sync".
     pub sync_blacklist: HashSet<String>,
     /// Server sync works while the server runs (the changes load on its
     /// next restart). On unless turned off: older settings files, from
