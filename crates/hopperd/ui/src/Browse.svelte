@@ -543,8 +543,8 @@
                 <span class="dl"><Download size={11} />{count(r.downloads)}</span>
                 {#if ago(r.updated)}<span class="up"><RefreshCw size={11} />{ago(r.updated)}</span>{/if}
                 {#if both}<span class="chip {r.source}">{SITE[r.source]}</span>{#if r.also_on}<span class="chip {r.also_on}" title="Also on {SITE[r.also_on]}; this page shows the {SITE[r.source]} one">{SITE[r.also_on]}</span>{/if}{/if}
+                {#if r.mc_versions[0]}<span class="chip">MC {r.mc_versions[0]}</span>{/if}
                 {#if useLoader}{#each r.loaders.slice(0, 2) as l (l)}<span class="chip lan">{l}</span>{/each}{/if}
-                {#if r.mc_versions[0]}<span class="chip">{r.mc_versions[0]}</span>{/if}
                 {#if r.categories.length}
                   {@const cs = r.categories.slice(0, 3)}
                   <span class="catline ell"><Tag size={11} />{#each cs as c, i (c)}{@const cat = catOf(c)}{#if cat}<button class="catlink" title="Show only {c}" onclick={(e) => { e.stopPropagation(); category = cat; run(false); }}>{c}</button>{:else}<span>{c}</span>{/if}{i + 1 < cs.length ? ', ' : ''}{/each}</span>
