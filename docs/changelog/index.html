@@ -148,6 +148,14 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-101-1"><div class="relhead"><h2>Hopper 0.101.1</h2><span class="when">7 Dec 2026</span></div>
+<p class="lede">Stops Server Sync from hammering Hopper Server into rate limits during bursts of updates, cleans up a duplicate Restart button on the sync card, and cuts background redraws when switching between Browse and Library.</p>
+<article class="cl">
+      <h3>Server sync &amp; navigation: stop rescan storms, drop duplicate Restart, quiet page switches</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop only. Hopper Server unchanged (0.85.2).</dd><dt>Before</dt><dd>Rapid bursts of store updates fired overlapping Server Sync comparisons (20+/s) into Hopper Server until it hit 429; the sync card showed a second Restart button under Stop/Restart and kept the "restart to load" note visible while restarting; switching between Browse, Library, instances and tabs broadcast a full Store redraw to every view.</dd><dt>After</dt><dd>Automatic sync rescans debounce by 300 ms, coalesce into one trailing scan while a comparison is already running, and respect active 429 cooldowns; the sync card keeps one Restart button and hides the restart note as soon as a restart or stop starts; last_page, last_instance and last_tab save quietly without a global redraw.</dd></dl><ul class="files"><li>crates/hopper-core/src/rigsync.rs</li><li>src/gpui/rigsync.rs</li><li>src/gpui/app.rs</li><li>src/gpui/library.rs</li><li>src/gpui/browse.rs</li><li>src/gpui/store.rs</li></ul>
+      <div><span class="tag ok">tested</span><ul class="tested"><li>Full workspace test suite and GitHub CI green (Windows, Linux, macOS).</li><li>Profiled Browse &lt;-&gt; Library switches on rig with <code>HOPPER_FRAME_LOG</code>: <code># nav</code> 0.27–0.35 ms, Library switch 3.8–4.2 ms (2.9–3.4 ms steady), Browse switch 11.8–12.0 ms debug (1.5–1.9 ms steady).</li><li>Unit tests cover rescan coalescing and 429 cooldown deferral.</li></ul></div>
+      <div><span class="tag warn">no card</span><ul class="tested"><li>Hotfix release without before/after change-card screenshots.</li></ul></div>
+    </article>
+</section>
 <section class="rel" id="v0-101-0"><div class="relhead"><h2>Hopper 0.101.0 · Hopper Server 0.85.2</h2><span class="when">7 Dec 2026</span></div>
 <p class="lede">Modpack cards in Browse now show the Minecraft version and the loader, so you can see what a pack runs on without opening it. Hopper also stops pestering a Hopper Server that has told it to slow down.</p>
 <article class="cl">
