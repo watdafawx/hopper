@@ -1035,6 +1035,7 @@ impl AppView {
     /// it was left, for the same instance within a while; clicked again
     /// while showing, it starts fresh.
     pub(crate) fn nav(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        let _t = crate::frame_log::span("app.nav");
         if page == Page::Browse {
             if self.page == Page::Browse {
                 self.browse.update(cx, |b, cx| b.reset(window, cx));
@@ -1078,9 +1079,9 @@ impl AppView {
             return;
         }
         let key = self.page.key();
-        self.store.update(cx, |s, cx| {
+        self.store.update(cx, |s, _| {
             if s.settings().last_page != key {
-                s.update_settings(|st| st.last_page = key.to_string(), cx);
+                s.update_settings_quietly(|st| st.last_page = key.to_string());
             }
         });
     }

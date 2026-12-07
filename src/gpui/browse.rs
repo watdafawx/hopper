@@ -6750,6 +6750,7 @@ fn placeholder(modrinth: bool) -> &'static str {
 
 impl Render for BrowseView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _t = crate::frame_log::span("browse.render");
         if !self.peek && !self.versions_asked {
             self.versions_asked = true;
             self.load_versions(cx);

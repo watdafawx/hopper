@@ -1020,9 +1020,9 @@ impl LibraryView {
         self.store.read(cx).watch_open(Some(root.clone()));
         self.watch_paired(true, cx);
         let key = root.to_string_lossy().to_string();
-        self.store.update(cx, |s, cx| {
+        self.store.update(cx, |s, _| {
             if s.settings().last_instance != key {
-                s.update_settings(|st| st.last_instance = key, cx);
+                s.update_settings_quietly(|st| st.last_instance = key);
             }
         });
         self.want_tab_images(cx);
@@ -1107,9 +1107,9 @@ impl LibraryView {
         }
         self.tab = tab;
         let key = tab.key();
-        self.store.update(cx, |s, cx| {
+        self.store.update(cx, |s, _| {
             if s.settings().last_tab != key {
-                s.update_settings(|st| st.last_tab = key, cx);
+                s.update_settings_quietly(|st| st.last_tab = key);
             }
         });
         self.want_tab_images(cx);

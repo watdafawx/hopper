@@ -2325,7 +2325,7 @@ impl Store {
     }
 
     /// Changes settings and saves them, without a redraw.
-    fn update_settings_quietly(&mut self, edit: impl FnOnce(&mut Settings)) {
+    pub(crate) fn update_settings_quietly(&mut self, edit: impl FnOnce(&mut Settings)) {
         edit(&mut self.settings);
         let now = serde_json::to_string(&self.settings).unwrap_or_default();
         if now != self.saved_settings {

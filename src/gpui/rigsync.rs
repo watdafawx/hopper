@@ -34,6 +34,9 @@ const ROW_H: f32 = 3.5;
 /// little over Hopper Server's five-second poll, so its next mods
 /// fingerprint lands inside it.
 const SYNC_ECHO: std::time::Duration = std::time::Duration::from_secs(7);
+/// Coalesces rapid bursts of store updates (file watcher, mod updates, panel
+/// events) into one server comparison instead of hammering Hopper Server.
+const RESCAN_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
 /// The mod name's least width in rem: other cells give way first.
 const NAME_MIN: f32 = 14.0;
 /// The action cell: "Update server", its changelog half, the ⋯ slot and
@@ -341,6 +344,10 @@ pub struct SyncPanel {
     failed: HashMap<String, String>,
     /// The server changed while a sync ran: compare once it's over.
     rescan_held: bool,
+    /// Another store change arrived while a comparison was in flight: run one
+    /// trailing comparison once it finishes instead of overlapping requests.
+    rescan_pending: bool,
+    _rescan_debounce: Option<Task<()>>,
     /// Until then, changes are the echo of the sync that just ended (its
     /// change events, the panel's next mods poll), already in the compare
     /// it ended with: comparing again for each read the panel once more
@@ -411,7 +418,7 @@ impl SyncPanel {
                 );
                 this.rescan_held = held;
                 if rescan_now {
-                    this.rescan(cx);
+                    this.rescan_soon(cx);
                     if start_echo {
                         this.echo_until = Some(std::time::Instant::now() + SYNC_ECHO);
                     }
@@ -519,6 +526,8 @@ impl SyncPanel {
             push: None,
             failed: HashMap::new(),
             rescan_held: false,
+            rescan_pending: false,
+            _rescan_debounce: None,
             echo_until: None,
             seen_pack: 0,
             seen_files: 0,
@@ -734,6 +743,8 @@ impl SyncPanel {
             self.echo_until = None;
             self.slowed = None;
             self._slow_task = None;
+            self.rescan_pending = false;
+            self._rescan_debounce = None;
             self.drift = None;
             self.server_nf = None;
             self.show = None;
@@ -743,7 +754,11 @@ impl SyncPanel {
             self.seen_rev = self.compare_key(cx);
             self.seen_pack = self.pack_key(cx);
             self.seen_files = self.files_rev(cx);
-            self.rescan(cx);
+            if !moved && self.comparing {
+                self.rescan_pending = true;
+            } else {
+                self.rescan(cx);
+            }
         }
     }
 
@@ -875,8 +890,37 @@ impl SyncPanel {
         )
     }
 
+    /// Automatic rescan from a store change: respects 429 cooldown, coalesces
+    /// while a scan is already running, and debounces bursts into one call.
+    fn rescan_soon(&mut self, cx: &mut Context<Self>) {
+        let slowed = self.slowed.is_some_and(|t| std::time::Instant::now() < t);
+        match rigsync::plan_auto_rescan(self.comparing, slowed) {
+            rigsync::AutoRescan::SkipSlowed => {}
+            rigsync::AutoRescan::DeferPending => {
+                self.rescan_pending = true;
+            }
+            rigsync::AutoRescan::Debounce => {
+                self._rescan_debounce = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(RESCAN_DEBOUNCE).await;
+                    this.update(cx, |this, cx| {
+                        this._rescan_debounce = None;
+                        let slowed = this.slowed.is_some_and(|t| std::time::Instant::now() < t);
+                        match rigsync::plan_auto_rescan(this.comparing, slowed) {
+                            rigsync::AutoRescan::SkipSlowed => {}
+                            rigsync::AutoRescan::DeferPending => this.rescan_pending = true,
+                            rigsync::AutoRescan::Debounce => this.rescan(cx),
+                        }
+                    })
+                    .ok();
+                }));
+            }
+        }
+    }
+
     fn rescan(&mut self, cx: &mut Context<Self>) {
         self.rescan_held = false;
+        self.rescan_pending = false;
+        self._rescan_debounce = None;
         let Some((server, inst)) = self.pair(cx) else {
             self.checking_crash = false;
             cx.notify();
@@ -941,6 +985,7 @@ impl SyncPanel {
                 // Busy, not down: keep the list and ask again when the panel
                 // said to (the server list does the same).
                 if let Some(secs) = slow {
+                    this.rescan_pending = false;
                     this.slow_down(scan, secs, cx);
                     return;
                 }
@@ -976,6 +1021,9 @@ impl SyncPanel {
                         this.diff = Some(Ok(d));
                     }
                     Err(e) => this.diff = Some(Err(e)),
+                }
+                if std::mem::take(&mut this.rescan_pending) {
+                    this.rescan_soon(cx);
                 }
                 cx.notify();
             })
@@ -1042,6 +1090,8 @@ impl SyncPanel {
         self.echo_until = None;
         self.slowed = None;
         self._slow_task = None;
+        self.rescan_pending = false;
+        self._rescan_debounce = None;
         self.drift = None;
         self.server_nf = None;
         self.show = None;
@@ -1146,6 +1196,12 @@ impl SyncPanel {
             return None;
         }
         let control = self.control.read(cx);
+        if matches!(
+            control.busy(),
+            Some(hopper::panel::PanelAction::Restart | hopper::panel::PanelAction::Stop | hopper::panel::PanelAction::Kill)
+        ) {
+            return None;
+        }
         let can = control.configured(cx) && control.ready();
         let busy = control.busy().is_some();
         let mut actions = Vec::new();
@@ -1207,9 +1263,9 @@ impl SyncPanel {
         }
     }
 
-    /// "Synced while running: restart the server...", with Restart when
-    /// Hopper can restart it; only after a sync while it ran. `narrow`: the
-    /// side card's, the button under the words.
+    /// "Synced while running: restart the server...", only after a sync while
+    /// it ran and before a restart/stop starts. The card or header above
+    /// already holds the Restart button when Hopper can restart it.
     fn restart_line(&self, narrow: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let r = self.server.as_ref()?;
         self.store.read(cx).live_sync(r)?;
@@ -1217,42 +1273,28 @@ impl SyncPanel {
             return None;
         }
         let control = self.control.read(cx);
+        if matches!(
+            control.busy(),
+            Some(hopper::panel::PanelAction::Restart | hopper::panel::PanelAction::Stop | hopper::panel::PanelAction::Kill)
+        ) {
+            return None;
+        }
         let can = control.configured(cx) && control.ready();
-        let busy = control.busy().is_some();
         let theme = cx.theme();
         let text = if can {
             "Synced while running: restart the server to load the changes"
         } else {
             "Synced while running: restart the server in its panel to load the changes"
         };
-        let words = h_flex()
-            .gap_2()
-            .items_start()
-            .when(narrow, |r| r.w_full())
-            .child(Icon::new(IconName::Info).small().flex_none().mt_0p5())
-            .child(div().flex_1().min_w_0().child(text));
         Some(
-            div()
-                .flex()
-                .map(|r| if narrow { r.flex_col().items_start().gap_1p5().text_xs() } else { r.items_center().gap_2().text_sm() })
+            h_flex()
+                .gap_2()
+                .items_start()
+                .when(narrow, |r| r.w_full().text_xs())
+                .when(!narrow, |r| r.items_center().text_sm())
                 .text_color(theme.muted_foreground)
-                .child(words)
-                .when(can, |r| {
-                    let control = self.control.clone();
-                    r.child(
-                        Button::new("live-sync-restart")
-                            .xsmall()
-                            .outline()
-                            .icon(IconName::RotateCcw)
-                            .label("Restart")
-                            .disabled(busy)
-                            .on_click(move |_, window, cx| {
-                                control.update(cx, |c, cx| {
-                                    c.request(hopper::panel::PanelAction::Restart, window, cx)
-                                })
-                            }),
-                    )
-                })
+                .child(Icon::new(IconName::Info).small().flex_none().mt_0p5())
+                .child(div().flex_1().min_w_0().child(text))
                 .into_any_element(),
         )
     }

@@ -1036,6 +1036,29 @@ pub fn rescan_on_store_change(
     }
 }
 
+/// What an automatic rescan request should do right now, given whether a
+/// comparison is already in flight and whether Hopper Server asked us to
+/// slow down (429). Never starts overlapping scans or hammers a slowed panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoRescan {
+    /// Wait out the panel's 429 cooldown; its own timer rescans afterwards.
+    SkipSlowed,
+    /// A scan is already running; remember to run one trailing scan when it ends.
+    DeferPending,
+    /// Debounce briefly so rapid store bursts collapse into one scan.
+    Debounce,
+}
+
+pub fn plan_auto_rescan(comparing: bool, slowed: bool) -> AutoRescan {
+    if slowed {
+        AutoRescan::SkipSlowed
+    } else if comparing {
+        AutoRescan::DeferPending
+    } else {
+        AutoRescan::Debounce
+    }
+}
+
 // ---- operations --------------------------------------------------------
 
 /// File operations for rows: (to the server, to the client).
@@ -2247,5 +2270,13 @@ mod tests {
         // Mid-sync changes are held and run once syncing ends.
         assert_eq!(rescan_on_store_change(true, false, false, true, false, false), (false, true, false));
         assert_eq!(rescan_on_store_change(false, false, false, false, true, false), (true, false, true));
+    }
+
+    #[test]
+    fn plan_auto_rescan_coalesces_in_flight_and_respects_cooldown() {
+        assert_eq!(plan_auto_rescan(false, false), AutoRescan::Debounce);
+        assert_eq!(plan_auto_rescan(true, false), AutoRescan::DeferPending);
+        assert_eq!(plan_auto_rescan(false, true), AutoRescan::SkipSlowed);
+        assert_eq!(plan_auto_rescan(true, true), AutoRescan::SkipSlowed);
     }
 }
