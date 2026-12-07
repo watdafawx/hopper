@@ -6360,8 +6360,10 @@ fn stat(icon: IconName, text: impl Into<SharedString>, cx: &App) -> Div {
 fn pack_runs_on(m: &cf::Mod, cx: &App) -> Vec<Div> {
     let theme = cx.theme();
     let mut out = Vec::new();
+    // Text, not an icon: the cube is the Modpacks icon, and there is no
+    // Minecraft icon Hopper may bundle.
     if let Some(v) = m.game_versions().into_iter().next() {
-        out.push(stat(IconName::Box, v, cx));
+        out.push(h_flex().flex_none().text_color(crate::theme::ink(theme.muted_foreground).opacity(0.9)).child(format!("MC {v}")));
     }
     for name in m.loaders().into_iter().take(2) {
         let logo = match crate::brand::loader(name) {
