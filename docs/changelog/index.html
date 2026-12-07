@@ -148,6 +148,14 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-101-2"><div class="relhead"><h2>Hopper 0.101.2</h2><span class="when">7 Dec 2026</span></div>
+<p class="lede">Fixes a ghost group-sync difference left behind after deleting a Modrinth mod that was first synced before Modrinth keys migrated.</p>
+<article class="cl">
+      <h3>Group sync: deleting an older Modrinth mod no longer leaves a ghost "A CurseForge mod" difference</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop only. Hopper Server unchanged (0.85.2).</dd><dt>Before</dt><dd>Removing a Modrinth mod that had an older pre-migration key in applied state left the old key behind as "missing from the mods folder", mislabeled "A CurseForge mod — name not found yet, Hopper tries again".</dd><dt>After</dt><dd>Drift detection supersedes orphaned legacy Modrinth keys whenever their current Modrinth key is present (including after deletion), never sends high-bit Modrinth hashes to CurseForge, and resolves legacy keys against History.</dd></dl><ul class="files"><li>crates/hopper-core/src/synccore/local.rs</li><li>crates/hopper-core/src/modnames.rs</li></ul>
+      <div><span class="tag ok">tested</span><ul class="tested"><li>Full workspace test suite (8 test binaries) and GitHub CI green (Windows, Linux, macOS).</li><li>Unit tests cover deleting a legacy-keyed Modrinth mod and legacy key lookup in <code>modnames</code>.</li></ul></div>
+      <div><span class="tag warn">no card</span><ul class="tested"><li>Hotfix release without before/after change-card screenshots.</li></ul></div>
+    </article>
+</section>
 <section class="rel" id="v0-101-1"><div class="relhead"><h2>Hopper 0.101.1</h2><span class="when">7 Dec 2026</span></div>
 <p class="lede">Stops Server Sync from hammering Hopper Server into rate limits during bursts of updates, cleans up a duplicate Restart button on the sync card, and cuts background redraws when switching between Browse and Library.</p>
 <article class="cl">
