@@ -43,7 +43,13 @@ pub fn parse_key(text: &str) -> KeyRef {
     let t = text.trim();
     let t = ["shader:", "rp:"].iter().find_map(|p| t.strip_prefix(p)).unwrap_or(t);
     if let Some(id) = t.strip_prefix("cf:") {
-        return id.parse().map_or_else(|_| KeyRef::Plain(String::new()), KeyRef::Curse);
+        return match id.parse::<u64>() {
+            Ok(n) if crate::modrinth::is_mr(n) => crate::modrinth::real_id(n)
+                .map(KeyRef::Modrinth)
+                .unwrap_or_else(|_| KeyRef::Plain(String::new())),
+            Ok(n) => KeyRef::Curse(n),
+            Err(_) => KeyRef::Plain(String::new()),
+        };
     }
     if let Some(id) = t.strip_prefix("mr:") {
         return if id.is_empty() { KeyRef::Plain(String::new()) } else { KeyRef::Modrinth(id.to_string()) };
@@ -272,9 +278,17 @@ pub fn resolve_file<'a>(file: &str, live: &'a [Addon], past: &'a [Addon]) -> Who
     Who::Nothing { words: readable(file), site: None }
 }
 
-/// The addon a key's text ("cf:<project>") belongs to.
+/// The addon a key's text ("cf:<project>" or "mr:<project>", including legacy
+/// `cf:<modrinth::num_id>`) belongs to.
 pub fn by_key<'a>(list: &'a [Addon], key: &str) -> Option<&'a Addon> {
-    list.iter().find(|a| matches!(key_of(a), Key::Mod(k) if k == key))
+    list.iter().find(|a| match key_of(a) {
+        Key::Mod(k) if k == key => true,
+        Key::Mod(k) if crate::modrinth::is_mr(a.project_id) && !a.mr_project.is_empty() => {
+            let prefix = k.strip_suffix(&format!("mr:{}", a.mr_project)).unwrap_or_default();
+            key == format!("{prefix}cf:{}", a.project_id)
+        }
+        _ => false,
+    })
 }
 
 /// The mod a key's text names: this PC's list, History, what a site said
@@ -648,5 +662,19 @@ mod tests {
         assert!(matches!(resolve_key("mr:Zz", &[], &[], &names), Who::Nothing { site: Some(Site::Modrinth), .. }));
         assert_eq!(unknown_name(Some(Site::Curse)), "A CurseForge mod");
         assert_eq!(unknown_name(None), "A mod");
+    }
+
+    #[test]
+    fn legacy_modrinth_hash_key_is_never_treated_as_curseforge() {
+        let mr_hash = (1u64 << 63) | 0x1234_5678;
+        let legacy = format!("cf:{mr_hash}");
+        assert_eq!(parse_key(&legacy), KeyRef::Plain(String::new()));
+
+        let mut a = jar(crate::modrinth::num_id("dhseed99"), crate::modrinth::num_id("ver99999"), "Distant Horizons SeedGen");
+        a.mr_project = "dhseed99".into();
+        a.mr_version = "ver99999".into();
+        let legacy_known = format!("cf:{}", a.project_id);
+        assert_eq!(by_key(&[a.clone()], &legacy_known).map(|x| x.name.as_str()), Some("Distant Horizons SeedGen"));
+        assert_eq!(parse_key(&legacy_known), KeyRef::Modrinth("dhseed99".into()));
     }
 }

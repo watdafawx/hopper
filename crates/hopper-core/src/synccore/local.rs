@@ -58,29 +58,54 @@ pub(crate) fn same(expected: &Value, found: &Value) -> bool {
 /// applied is a jar nobody here asked for. The other keys (loader, game,
 /// pack, locks) are only compared when the scan reads them. An unreadable
 /// instance has no drift: it tells nothing about the folder.
+/// Legacy `cf:<num_id>` key for a Modrinth mod key (`mr:<id>`, `rp:mr:<id>`,
+/// `shader:mr:<id>`). Before Modrinth mods carried their real ids, group sync
+/// wrote their FNV hash (`modrinth::num_id`) under `cf:`.
+fn legacy_mr_key(t: &str) -> Option<String> {
+    let (prefix, rest) = ["shader:", "rp:"]
+        .iter()
+        .find_map(|p| t.strip_prefix(p).map(|r| (*p, r)))
+        .unwrap_or(("", t));
+    let id = rest.strip_prefix("mr:")?;
+    (!id.is_empty()).then(|| format!("{prefix}cf:{}", crate::modrinth::num_id(id)))
+}
+
 pub fn drift(applied: &BTreeMap<Key, Value>, disk: &Snapshot) -> Vec<Drift> {
     if disk.unreadable {
         return Vec::new();
     }
+    let mut legacy = disk.legacy.clone();
+    for k in applied.keys() {
+        if let Key::Mod(t) = k
+            && let Some(old) = legacy_mr_key(t)
+        {
+            legacy.entry(old).or_insert_with(|| t.clone());
+        }
+    }
     let renamed;
-    let applied = if disk.legacy.is_empty() {
+    let applied = if legacy.is_empty() {
         applied
     } else {
-        let name = |t: &str| disk.legacy.get(t).cloned().unwrap_or_else(|| t.to_string());
-        renamed = applied
-            .iter()
-            .map(|(k, v)| {
-                let k = match k {
-                    Key::Mod(t) => Key::Mod(name(t)),
-                    other => other.clone(),
-                };
-                let v = match v {
-                    Value::File { file, on } => Value::File { file: name(file), on: *on },
-                    other => other.clone(),
-                };
-                (k, v)
-            })
-            .collect::<BTreeMap<_, _>>();
+        let name = |t: &str| legacy.get(t).cloned().unwrap_or_else(|| t.to_string());
+        let mut map = BTreeMap::new();
+        for (k, v) in applied {
+            let new_k = match k {
+                Key::Mod(t) => Key::Mod(name(t)),
+                other => other.clone(),
+            };
+            // An orphaned legacy `cf:<num_id>` entry is superseded when its
+            // newer `mr:<id>` key is already in `applied` (e.g. Value::Gone
+            // after the player removed the mod in Hopper).
+            if new_k != *k && applied.contains_key(&new_k) {
+                continue;
+            }
+            let new_v = match v {
+                Value::File { file, on } => Value::File { file: name(file), on: *on },
+                other => other.clone(),
+            };
+            map.insert(new_k, new_v);
+        }
+        renamed = map;
         &renamed
     };
     let mut keys: Vec<&Key> = applied.keys().chain(disk.values.keys()).collect();
@@ -757,6 +782,22 @@ mod tests {
         let old = BTreeMap::from([(Key::Mod(format!("cf:{}", m.project_id)), Value::File { file: format!("cf:{}", m.file_id), on: true })]);
         let disk = Snapshot { values: BTreeMap::from([(key_of(&m), value_of(&m))]), unreadable: false, legacy };
         assert!(drift(&old, &disk).is_empty());
+    }
+
+    #[test]
+    fn deleting_a_legacy_modrinth_mod_leaves_no_drift() {
+        let mut m = addon(crate::modrinth::num_id("seedgen1"), crate::modrinth::num_id("ver11111"), true);
+        m.mr_project = "seedgen1".into();
+        m.mr_version = "ver11111".into();
+        // Applied still holds the pre-migration `cf:<num_id>` entry alongside
+        // the player's removal recorded under the new `mr:<project>` key.
+        let applied = BTreeMap::from([
+            (Key::Mod(format!("cf:{}", m.project_id)), Value::File { file: format!("cf:{}", m.file_id), on: true }),
+            (key_of(&m), Value::Gone),
+        ]);
+        // Mod is gone from disk, so scan() has no legacy map for it.
+        let disk = Snapshot::default();
+        assert!(drift(&applied, &disk).is_empty());
     }
 
     #[test]
