@@ -602,8 +602,23 @@ impl Refused {
     }
 }
 
+/// Panels that answered 429: when asking them is fine again.
+static PAUSED: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Instant>>> = std::sync::LazyLock::new(Default::default);
+
+/// Seconds left of `base`'s pause, if it is paused.
+fn pause_left(base: &str) -> Option<u64> {
+    let m = PAUSED.lock().unwrap_or_else(|e| e.into_inner());
+    let left = m.get(base)?.checked_duration_since(Instant::now())?;
+    Some(left.as_secs().max(1))
+}
+
+/// Leaves `base` alone for `secs` (at least 1, at most a minute).
+fn pause_for(base: &str, secs: u64) {
+    PAUSED.lock().unwrap_or_else(|e| e.into_inner()).insert(base.to_string(), Instant::now() + Duration::from_secs(secs.clamp(1, 60)));
+}
+
 /// Which of a client's agents a request goes through.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Lane {
     /// A normal call, answered within seconds.
     Call,
@@ -719,8 +734,17 @@ impl Client {
                 Lane::Chunk => c,
             }
         };
+        // A panel that said "slow down" is left alone until its minute is
+        // over. Answers it refused still count towards its limit, so asking
+        // again at once keeps it refusing (a page redrawing in a loop kept
+        // one at 429 for minutes).
+        if lane == Lane::Call
+            && let Some(left) = pause_left(&self.base)
+        {
+            return Err(Refused { status: 429, retry_after: Some(left), msg: "Too many requests. Wait a minute.".into() }.into());
+        }
         let web = self.on_web.load(Relaxed);
-        match send(&self.base, true, || f(pick(web))) {
+        let sent = match send(&self.base, true, || f(pick(web))) {
             Err(e) if self.web.is_some() && cert_rejected(&e) => match send(&self.base, true, || f(pick(!web))) {
                 Ok(r) => {
                     self.on_web.store(!web, Relaxed);
@@ -729,7 +753,15 @@ impl Client {
                 Err(_) => Err(e),
             },
             r => r,
+        };
+        if lane == Lane::Call
+            && let Ok(r) = &sent
+            && r.status().as_u16() == 429
+        {
+            let secs = r.headers().get("retry-after").and_then(|h| h.to_str().ok()).and_then(|s| s.trim().parse().ok()).unwrap_or(60);
+            pause_for(&self.base, secs);
         }
+        sent
     }
 
     pub fn get(&self, path: &str) -> anyhow::Result<Value> {
@@ -2322,6 +2354,18 @@ mod tests {
             cant_manage_text("rig", "delete"),
             "This PC can't delete servers on rig. In rig's panel, open Settings › Access & devices and allow this PC to manage it, or delete the server there."
         );
+    }
+
+    #[test]
+    fn a_panel_that_said_slow_down_is_left_alone_for_its_minute() {
+        let base = "https://pause-test.invalid:1";
+        assert_eq!(pause_left(base), None);
+        pause_for(base, 30);
+        assert!(pause_left(base).is_some_and(|s| (1..=30).contains(&s)));
+        assert_eq!(pause_left("https://another-panel.invalid:1"), None, "per panel");
+        // Never longer than a minute, whatever the panel sends.
+        pause_for(base, 9999);
+        assert!(pause_left(base).is_some_and(|s| s <= 60));
     }
 
     /// Against the real panel and share named in `HOPPER_TWIN_ROOT`: read

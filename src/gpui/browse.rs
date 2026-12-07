@@ -6355,6 +6355,24 @@ fn stat(icon: IconName, text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
+/// "1.21.1" and the loader (logo + name) a modpack's newest file is for.
+/// Empty when search didn't say.
+fn pack_runs_on(m: &cf::Mod, cx: &App) -> Vec<Div> {
+    let theme = cx.theme();
+    let mut out = Vec::new();
+    if let Some(v) = m.game_versions().into_iter().next() {
+        out.push(stat(IconName::Box, v, cx));
+    }
+    for name in m.loaders().into_iter().take(2) {
+        let logo = match crate::brand::loader(name) {
+            Some(widgets::PickIcon::Svg(path, color)) => Icon::new(IconName::Blocks).path(path).xsmall().text_color(color),
+            _ => Icon::new(IconName::Blocks).xsmall().text_color(theme.muted_foreground),
+        };
+        out.push(h_flex().gap_1().flex_none().text_color(crate::theme::ink(theme.muted_foreground).opacity(0.9)).child(logo).child(name));
+    }
+    out
+}
+
 /// What a click on a category does: filters Browse by it.
 type OnCategory = Rc<dyn Fn(u64, &mut Window, &mut App)>;
 
@@ -6471,6 +6489,11 @@ fn stats(m: &cf::Mod, full: bool, on_cat: Option<OnCategory>, cx: &App) -> Div {
         .when(full && !created.is_empty(), |r| {
             r.child(stat(IconName::Clock, tip("Created", created.to_lowercase()), cx))
         })
+        // A pack's game version and loader, so a card says what it runs on
+        // without opening it. CurseForge's search doesn't carry the loader's
+        // own version (it's in the pack file), so the loader shows as its
+        // logo and name.
+        .when(hopper::browse::is_modpack(m, 0), |r| r.children(pack_runs_on(m, cx)))
         .when(!cats.is_empty(), |r| {
             r.child(
                 h_flex()

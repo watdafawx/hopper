@@ -4104,7 +4104,7 @@ pub(crate) fn crash_addon<'a>(addons: &'a [hopper::instances::Addon], file: &str
 /// it has one: one request for the files' hashes, then the text of only the
 /// files that differ). Each part is timed for `sync-timing.log`.
 fn read_crash(inst: &Instance, server: &ServerInfo) -> (Option<ServerCrash>, Vec<hopper::crashdetect::ConfigDiff>) {
-    let crash = hopper::synctiming::time("crash read", "", 0, || hopper::crashscan::last_crash(&server.root));
+    let crash = hopper::synctiming::time("crash read", "", 0, || hopper::crashscan::last_crash_fresh(&server.root));
     let Some(c) = crash.as_ref() else { return (crash, Vec::new()) };
     let at = std::time::Instant::now();
     let reads = std::cell::Cell::new(0u64);

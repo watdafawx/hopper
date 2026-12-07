@@ -148,13 +148,23 @@ impl CrashStrip {
 
     /// Reads the last start's crash again for `root`, off the UI thread.
     pub fn refresh(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.read(root, true, cx);
+    }
+
+    /// [`Self::refresh`]; `fresh` false may reuse an answer Hopper Server
+    /// gave a moment ago (a draw asked, nothing is known to have changed).
+    fn read(&mut self, root: PathBuf, fresh: bool, cx: &mut Context<Self>) {
         if self.root.as_ref() != Some(&root) {
             self.crash = None;
         }
         self.root = Some(root.clone());
         self._task = Some(cx.spawn(async move |this, cx| {
             let r = root.clone();
-            let crash = cx.background_spawn(async move { hopper::crashscan::last_crash(&r) }).await;
+            let crash = cx
+                .background_spawn(async move {
+                    if fresh { hopper::crashscan::last_crash_fresh(&r) } else { hopper::crashscan::last_crash(&r) }
+                })
+                .await;
             this.update(cx, |this, cx| {
                 if this.root.as_ref() == Some(&root) {
                     this.crash = Some(crash);
@@ -172,7 +182,7 @@ impl CrashStrip {
         let read = needs_read(self.root.as_ref() == Some(&root), self.up, up);
         self.up = Some(up);
         if read {
-            self.refresh(root, cx);
+            self.read(root, false, cx);
         }
     }
 
