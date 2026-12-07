@@ -350,6 +350,9 @@ async fn talk(relay_port: u16, n: u32) -> (u32, f64, f64) {
         (rtts, seen)
     });
     let mut tick = tokio::time::interval(Duration::from_millis(20));
+    // Under heavy parallel test load, a paused sender must not burst missed
+    // ticks back-to-back and trip the per-player rate limiter / UDP buffer.
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     for i in 0..n {
         tick.tick().await;
         let mut body = i.to_be_bytes().to_vec();

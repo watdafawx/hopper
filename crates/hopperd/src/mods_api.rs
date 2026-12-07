@@ -1260,7 +1260,9 @@ version=\"{version}\"
         assert_eq!(rows[0]["problem"], false);
         assert_eq!(rows[0]["removable"], serde_json::json!([]), "the other copy is the pack's");
         // The pack's copy loads and the player's is the dead one: it may go.
-        jar(&mods.join("cc-tweaked-1.120.2.jar"), "1.100.0");
+        // Distinct length from "1.120.2" so the (len, mtime) jar cache never
+        // collides when both writes land in the same filesystem timestamp tick.
+        jar(&mods.join("cc-tweaked-1.120.2.jar"), "1.100.0.0");
         let rows = super::duplicate_rows(&inst, &None, false);
         assert_eq!(rows[0]["loads"], "1.113.1");
         assert_eq!(rows[0]["removable"], serde_json::json!(["cc-tweaked-1.120.2.jar"]));
