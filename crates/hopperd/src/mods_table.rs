@@ -110,7 +110,8 @@ async fn changelogs(
                 .and_then(|u| u["file_id"].as_str()?.parse().ok())
         });
         let update = offer.and_then(|f| source::file(a.project_id, f).ok());
-        let (entries, mut all) = install::changelogs(&inst, a.project_id, a.file_id, update.as_ref(), false)?;
+        // The last check can lag a fresh file: the newest fitting one wins.
+        let (entries, mut all, update) = install::changelogs_for_offer(&inst, a.project_id, a.file_id, update.as_ref(), false)?;
         all.retain(|f| f.is_server_pack != Some(true));
         // File ids only order CurseForge files: GitHub and Modrinth files
         // are told apart by release tag and date (hopper_core::file_age).

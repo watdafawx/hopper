@@ -2114,6 +2114,29 @@ pub fn changelogs(
     update: Option<&cf::File>,
     is_pack: bool,
 ) -> anyhow::Result<(Vec<ChangelogEntry>, Vec<cf::File>)> {
+    let listed = listed_files(inst, project_id, is_pack)?;
+    changelogs_in(inst, project_id, installed_file, update, is_pack, listed)
+}
+
+/// [`changelogs`] up to the update the project's own offer stands for: the
+/// offer may come from a stale check, so a newer file in the fresh list
+/// replaces it ([`offer_from_list`]). Also returns the offer used, which
+/// every label ("Update to 8.7") must name.
+pub fn changelogs_for_offer(
+    inst: &Instance,
+    project_id: u64,
+    installed_file: u64,
+    offer: Option<&cf::File>,
+    is_pack: bool,
+) -> anyhow::Result<(Vec<ChangelogEntry>, Vec<cf::File>, Option<cf::File>)> {
+    let listed = listed_files(inst, project_id, is_pack)?;
+    let offer = offer_from_list(inst, project_id, installed_file, offer, is_pack, &listed);
+    let (entries, listed) = changelogs_in(inst, project_id, installed_file, offer.as_ref(), is_pack, listed)?;
+    Ok((entries, listed, offer))
+}
+
+/// Every file of the project that fits the instance.
+fn listed_files(inst: &Instance, project_id: u64, is_pack: bool) -> anyhow::Result<Vec<cf::File>> {
     let class = inst
         .addons
         .iter()
@@ -2126,7 +2149,68 @@ pub fn changelogs(
     };
     // Every caller opens this for the player (Versions, a changelog), so a
     // GitHub mod's list is asked for again, not taken from a recent answer.
-    let listed = crate::source::files_checked(project_id, &inst.game_version, loader, crate::sources::Check::Manual)?;
+    crate::source::files_checked(project_id, &inst.game_version, loader, crate::sources::Check::Manual)
+}
+
+/// The update to offer for a pack or mod, given the project's fresh file
+/// list `listed` and the offer kept from an earlier check. CurseForge
+/// answers update checks from a cached copy of the project that can lag a
+/// fresh file by weeks (8.6 offered while 8.7 is out), so the newest listed
+/// file that is newer than the installed one and within the release channel
+/// replaces a kept offer that is older. A file outside the list keeps its
+/// offer. Locked mods and files only an id can't order (GitHub, links) keep
+/// whatever offer they had: their source picks.
+pub fn offer_from_list(
+    inst: &Instance,
+    project_id: u64,
+    installed_file: u64,
+    offer: Option<&cf::File>,
+    is_pack: bool,
+    listed: &[cf::File],
+) -> Option<cf::File> {
+    let kept = offer.cloned();
+    let (have, max) = if is_pack {
+        (crate::file_age::Age::installed(inst, project_id, installed_file, listed), inst.settings.release_channel.max(1))
+    } else {
+        let Some(a) = inst.addons.iter().find(|a| a.project_id == project_id && !a.locked) else {
+            return kept;
+        };
+        let have = crate::file_age::Age::of_addon(a);
+        if !have.id_orders() {
+            return kept;
+        }
+        (have, inst.settings.release_channel.max(a.release_type).max(1))
+    };
+    newest_offer(listed, &have, max, &inst.game_version, kept)
+}
+
+/// The newest of `listed` that is newer than the installed file `have`,
+/// within the release channel `max`, when it beats the `kept` offer (which
+/// stays if nothing in the list does).
+pub fn newest_offer(listed: &[cf::File], have: &crate::file_age::Age, max: u32, game_version: &str, kept: Option<cf::File>) -> Option<cf::File> {
+    // A jar tagged for 1.x and 26.x may be built for 26.x only; the update
+    // check reads it before offering, so it isn't picked here.
+    let best = crate::file_age::newest(
+        listed
+            .iter()
+            .filter(|f| f.is_server_pack != Some(true) && !f.mixed_era(game_version))
+            .filter(|f| f.release_type <= max && f.age().newer_than(have)),
+    );
+    match (best, &kept) {
+        (Some(b), Some(k)) if !b.newer_than(k) => kept,
+        (Some(b), _) => Some(b.clone()),
+        (None, _) => kept,
+    }
+}
+
+fn changelogs_in(
+    inst: &Instance,
+    project_id: u64,
+    installed_file: u64,
+    update: Option<&cf::File>,
+    is_pack: bool,
+    listed: Vec<cf::File>,
+) -> anyhow::Result<(Vec<ChangelogEntry>, Vec<cf::File>)> {
     // File ids only order CurseForge files; see `file_age`.
     let have = crate::file_age::Age::installed(inst, project_id, installed_file, &listed);
     let mut between: Vec<cf::File> = match update {
@@ -3844,5 +3928,88 @@ mod risk_words_tests {
         assert_eq!(Risk::Patch.note(1), "1 mod · small changes on the version you have");
         assert_eq!(Risk::Major.note(3), "3 mods · new versions: worth a look at what changed");
         assert_eq!(Risk::Pre.note(2), "2 mods · test versions, not marked as releases");
+    }
+}
+
+#[cfg(test)]
+mod stale_offer_tests {
+    use super::offer_from_list;
+    use crate::{
+        cf::File,
+        instances::{Instance, PackRef},
+    };
+
+    fn file(id: u64, name: &str, date: &str, release_type: u32) -> File {
+        File {
+            id,
+            display_name: name.into(),
+            file_name: format!("{name}.zip"),
+            file_date: date.into(),
+            release_type,
+            ..Default::default()
+        }
+    }
+
+    fn pack_inst(channel: u32) -> Instance {
+        let mut inst = Instance { game_version: "1.21.1".into(), ..Default::default() };
+        inst.pack = Some(PackRef { project_id: 7, file_id: 85, ..Default::default() });
+        inst.settings.release_channel = channel;
+        inst
+    }
+
+    fn list() -> Vec<File> {
+        vec![
+            file(87, "8.7", "2026-12-08T10:00:00Z", 1),
+            file(86, "8.6", "2026-11-18T10:00:00Z", 1),
+            file(85, "8.5", "2026-11-01T10:00:00Z", 1),
+        ]
+    }
+
+    #[test]
+    fn a_kept_pack_offer_moves_to_the_newest_file_in_the_fresh_list() {
+        let inst = pack_inst(1);
+        let list = list();
+        let kept = list[1].clone();
+        let o = offer_from_list(&inst, 7, 85, Some(&kept), true, &list).unwrap();
+        assert_eq!(o.id, 87);
+        // No kept offer at all: the newest file is offered.
+        assert_eq!(offer_from_list(&inst, 7, 85, None, true, &list).unwrap().id, 87);
+    }
+
+    #[test]
+    fn an_offer_already_the_newest_or_outside_the_list_stays() {
+        let inst = pack_inst(1);
+        let list = list();
+        assert_eq!(offer_from_list(&inst, 7, 85, Some(&list[0]), true, &list).unwrap().id, 87);
+        let outside = file(90, "9.0", "2026-12-09T10:00:00Z", 1);
+        assert_eq!(offer_from_list(&inst, 7, 85, Some(&outside), true, &list).unwrap().id, 90);
+        // Already on the newest: nothing to offer, and a stale kept one stays untouched.
+        assert!(offer_from_list(&inst, 7, 87, None, true, &list).is_none());
+    }
+
+    #[test]
+    fn the_release_channel_and_server_packs_are_respected() {
+        let mut list = list();
+        list.insert(0, file(88, "8.8-beta", "2026-12-09T08:00:00Z", 2));
+        let mut server = file(89, "8.7-server", "2026-12-09T09:00:00Z", 1);
+        server.is_server_pack = Some(true);
+        list.insert(0, server);
+        let kept = list[3].clone();
+        let o = offer_from_list(&pack_inst(1), 7, 85, Some(&kept), true, &list).unwrap();
+        assert_eq!(o.id, 87);
+        let o = offer_from_list(&pack_inst(2), 7, 85, Some(&kept), true, &list).unwrap();
+        assert_eq!(o.id, 88);
+    }
+
+    #[test]
+    fn a_locked_mod_keeps_its_offer() {
+        let mut inst = pack_inst(1);
+        inst.pack = None;
+        inst.addons.push(crate::instances::Addon { project_id: 7, file_id: 85, locked: true, ..Default::default() });
+        let list = list();
+        let kept = list[1].clone();
+        assert_eq!(offer_from_list(&inst, 7, 85, Some(&kept), false, &list).unwrap().id, 86);
+        inst.addons[0].locked = false;
+        assert_eq!(offer_from_list(&inst, 7, 85, Some(&kept), false, &list).unwrap().id, 87);
     }
 }
