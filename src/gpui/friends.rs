@@ -2444,7 +2444,7 @@ impl FriendsPanel {
 /// (gpui-kit's `AvatarGroup` clips the initials at any size but its fixed
 /// pixel ones, which don't follow the zoom.)
 fn faces_of(store: &Entity<Store>, people: &[(String, String)], ring: Hsla, size: Rems, cx: &mut App) -> Div {
-    let faces: Vec<AnyElement> = people.iter().take(3).map(|(mc, n)| face(store, mc, n, size, cx)).collect();
+    let faces: Vec<AnyElement> = people.iter().take(3).map(|(mc, n)| face_with(store, mc, n, size, false, cx)).collect();
     let more = people.len().saturating_sub(3);
     let corner = cx.theme().radius;
     h_flex()
@@ -2670,36 +2670,28 @@ fn search_box(state: &Entity<InputState>) -> Div {
     div().px_3().pt_2().child(widgets::search_input(state).small().cleanable(true))
 }
 
-/// A friend's face, from their Minecraft account; a plain square in the
-/// same shape when they aren't signed in. Its edge line keeps it visible on
-/// a light theme, where the fill is almost the panel's own colour.
+/// A friend's face, from their Minecraft account. Without one (not signed
+/// in, or the head isn't here yet) it is their initial on a tinted tile,
+/// the same fallback History and the sync cards use. (A 16px person icon
+/// in the clipped frame drew as odd strokes.)
 pub(crate) fn face(store: &Entity<Store>, mc_id: &str, name: &str, size: Rems, cx: &mut App) -> AnyElement {
-    if mc_id.is_empty() {
-        let theme = cx.theme();
-        return div()
-            .flex_none()
-            .size(size)
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.muted)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(Icon::new(IconName::User).xsmall().text_color(theme.muted_foreground))
-            .into_any_element();
-    }
-    let saved = hopper::accounts::Saved { id: mc_id.to_string(), name: name.to_string(), ..Default::default() };
-    // Last period's head (still on disk) shows while the current one loads,
-    // so a head never flashes empty.
-    let url = saved.fallback_avatar();
-    let before = hopper::imgcache::player_head_before(mc_id, 32);
-    store.update(cx, |s, _| {
-        s.want_image_now(&url);
-        s.want_image_now(&before);
-    });
-    if store.read(cx).image(&url).is_none() {
-        if let Some(p) = store.read(cx).image(&before) {
+    face_with(store, mc_id, name, size, true, cx)
+}
+
+/// [`face`]; `letter` false leaves the fallback tile plain, for a stack
+/// where the next face covers the middle of it and would cut the initial.
+fn face_with(store: &Entity<Store>, mc_id: &str, name: &str, size: Rems, letter: bool, cx: &mut App) -> AnyElement {
+    if !mc_id.is_empty() {
+        let url = hopper::imgcache::player_head(mc_id, 32);
+        // Last period's head (still on disk) shows while the current one
+        // loads, so a head never flashes empty.
+        let before = hopper::imgcache::player_head_before(mc_id, 32);
+        store.update(cx, |s, _| {
+            s.want_image_now(&url);
+            s.want_image_now(&before);
+        });
+        let s = store.read(cx);
+        if let Some(p) = s.image(&url).or_else(|| s.image(&before)) {
             let theme = cx.theme();
             return div()
                 .size(size)
@@ -2711,7 +2703,15 @@ pub(crate) fn face(store: &Entity<Store>, mc_id: &str, name: &str, size: Rems, c
                 .into_any_element();
         }
     }
-    div().flex_none().child(crate::accounts::head(store.read(cx), &saved, size, cx)).into_any_element()
+    // The tile's tint is see-through; in an overlapped stack the face under
+    // it would show, so it sits on the same solid fill the heads have.
+    let theme = cx.theme();
+    div()
+        .flex_none()
+        .rounded(theme.radius)
+        .bg(theme.muted)
+        .child(widgets::letter_tile(if letter { name } else { "" }, theme.muted_foreground, size, cx))
+        .into_any_element()
 }
 
 // ---- following a friend's pack -------------------------------------------------

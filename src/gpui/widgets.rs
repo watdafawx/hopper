@@ -1882,6 +1882,9 @@ pub fn letter_tile(label: &str, color: Hsla, size: Rems, cx: &App) -> AnyElement
         .text_color(crate::theme::ink(color))
         .text_size(rems(size.0 * 0.5))
         .font_semibold()
+        // The UI font's tall ascent leaves a centred capital about 4% of the
+        // tile low (measured); the padding lifts it to the middle.
+        .pb(rems(size.0 * 0.07))
         .flex()
         .items_center()
         .justify_center()
