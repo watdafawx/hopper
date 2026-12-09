@@ -2007,22 +2007,28 @@ impl FriendsPanel {
             // Pull or Push when there's something to do. A copy you
             // follow says it under From friends instead.
             let s = self.store.read(cx);
-            let kept_with_group = s.follow_at(&inst.root).is_none() && !in_groups.is_empty();
+            let followed = s.follow_at(&inst.root);
+            let copy_of = followed.map(|f| copy_of_line(&f.peer_name, &f.name));
+            let kept_with_group = followed.is_none() && !in_groups.is_empty();
             let state = kept_with_group
                 .then(|| s.group_status(&inst.root).map(|st| (st, s.group_pulling(&inst.root), s.group_pulled(&inst.root).map(|(t, _)| t.to_string()))))
                 .flatten();
             let sync_st = kept_with_group.then(|| s.sync_state(&inst.root, s.sync_connected())).flatten();
             let unsent = sync_st.as_ref().is_some_and(sends_now);
-            let sync_line = sync_st.map(|st| (hopper::syncchip::group_look(&st, now()), s.sync_old_friends(&inst.root)));
+            let sync_line = sync_st.as_ref().map(|st| (hopper::syncchip::group_look(st, now()), s.sync_old_friends(&inst.root)));
             let row_id = SharedString::from(format!("my-pack:{i}"));
             // Send now while changes wait to go out (the chip says so), else
             // Pull now (or Check now, in step), under the status. Always
             // shown: hidden, it left an empty strip in the status box.
+            // Nothing to pull under a quiet "sent" chip: the status would
+            // show friends' changes waiting, so no button there (and no
+            // empty strip: `note_box` adds the button row only with a button).
             let pull = if unsent {
                 Some(self.send_button(SharedString::from(format!("my-pull:{i}")), cx).into_any_element())
             } else {
                 state
                     .as_ref()
+                    .filter(|(st, ..)| !pull_is_idle(sync_st.as_ref(), st))
                     .map(|(st, pulling, _)| self.pull_button(SharedString::from(format!("my-pull:{i}")), inst.root.clone(), *pulling, st, cx).into_any_element())
             };
             let status: Vec<AnyElement> = match (&sync_line, &state) {
@@ -2045,6 +2051,10 @@ impl FriendsPanel {
                     .on_click(cx.listener(move |this, _, _, cx| this.set_pop(Some(id.clone()), cx)))
             });
             let is_shared = !who.is_empty();
+            // A copy of a friend's pack isn't the player's to share: it says
+            // whose it is instead (unless it is shared already, so that can
+            // still be turned off).
+            let copy_of = copy_of.filter(|_| !is_shared);
             let share = div()
                 .relative()
                 .flex_none()
@@ -2087,16 +2097,18 @@ impl FriendsPanel {
                     view.update(cx, |_, cx| cx.emit(FriendsEvent::Show(root)))
                 });
             // Who gets it: their faces, then the groups and friends by name.
-            let sub = (is_shared || kept_link.is_some()).then(|| {
+            let has_lead = is_shared || copy_of.is_some();
+            let sub = (has_lead || kept_link.is_some()).then(|| {
                 h_flex()
                     .min_w_0()
                     .gap_1p5()
                     .pl(rems(PACK_INDENT))
                     .children(faces)
                     .when(is_shared, |r| r.child(widgets::caption(who.clone(), cx).text_xs().min_w_0().text_color(theme.foreground)))
-                    .when_some(kept_link, |r, k| r.when(is_shared, |r| r.child(widgets::caption("·", cx).text_xs().flex_none())).child(k))
+                    .when_some(copy_of.clone(), |r, t| r.child(widgets::caption(t, cx).text_xs().min_w_0()))
+                    .when_some(kept_link, |r, k| r.when(has_lead, |r| r.child(widgets::caption("·", cx).text_xs().flex_none())).child(k))
             });
-            let row = pack_row(row_id, h_flex().gap_2().child(name).child(share), cx)
+            let row = pack_row(row_id, h_flex().gap_2().child(name).when(copy_of.is_none(), |r| r.child(share)), cx)
                 .children(sub)
                 .when(!status.is_empty(), |r| r.child(note_box(status, pull, cx).ml(rems(PACK_INDENT))))
                 .into_any_element();
@@ -3152,6 +3164,20 @@ fn sends_now(st: &hopper::syncchip::SyncState) -> bool {
     matches!(st, SyncState::NotSent { .. } | SyncState::Offline { to_send: 1.. })
 }
 
+/// Under the quiet "N changes sent" chip everything has gone out and only
+/// friends' answers are missing: a plain Pull now / Check now has nothing to
+/// do there (friends' own changes would show as Behind). Buttons that do
+/// something else stay: Pull from, Download, Push.
+fn pull_is_idle(sync: Option<&hopper::syncchip::SyncState>, st: &Status) -> bool {
+    use hopper::syncchip::SyncState;
+    matches!(sync, Some(SyncState::Sending { held: false, .. })) && !matches!(st, Status::Parked { .. } | Status::ByHand { .. } | Status::ToPush { .. })
+}
+
+/// A followed pack in your own list: whose copy it is.
+fn copy_of_line(peer: &str, pack: &str) -> String {
+    format!("Copy of {}'s {pack}", name_or(peer, "a friend"))
+}
+
 /// "5 min ago", "2 h ago", "3 days ago", "4 months ago".
 pub(crate) fn ago(at: u64) -> String {
     let d = now().saturating_sub(at);
@@ -3841,6 +3867,24 @@ mod tests {
         assert!(sends_now(&SyncState::Offline { to_send: 1 }));
         assert!(!sends_now(&SyncState::Offline { to_send: 0 }));
         assert!(!sends_now(&SyncState::InSync { checked: None }));
+    }
+
+    #[::core::prelude::v1::test]
+    fn no_pull_under_the_quiet_sent_chip() {
+        use hopper::syncchip::SyncState;
+        let sent = SyncState::Sending { changes: 2, held: false };
+        let held = SyncState::Sending { changes: 2, held: true };
+        let step = Status::InStep { checked: None };
+        assert!(pull_is_idle(Some(&sent), &step));
+        assert!(!pull_is_idle(Some(&held), &step));
+        assert!(!pull_is_idle(Some(&SyncState::InSync { checked: None }), &step));
+        assert!(!pull_is_idle(None, &step));
+    }
+
+    #[::core::prelude::v1::test]
+    fn followed_copy_says_whose_it_is() {
+        assert_eq!(copy_of_line("Mia", "All the Mods 10"), "Copy of Mia's All the Mods 10");
+        assert_eq!(copy_of_line("", "Pack"), "Copy of a friend's Pack");
     }
 
     #[::core::prelude::v1::test]

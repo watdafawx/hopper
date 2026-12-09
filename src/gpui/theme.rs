@@ -476,6 +476,25 @@ pub fn ink(c: Hsla) -> Hsla {
     out
 }
 
+/// `c` as text on its own `alpha` tint over `base` (a tile, not a chip): moved
+/// lighter on a dark theme and darker on a light one, just far enough to read
+/// at [`INK_RATIO`]. [`ink`] only darkens, so a grey letter on a dark tile
+/// stayed at 4.2:1.
+pub fn ink_on(c: Hsla, base: Hsla, alpha: f32) -> Hsla {
+    let (b, o) = (gpui_kit::Rgba::from(base), gpui_kit::Rgba::from(c));
+    let tile = Rgba(b.r + (o.r - b.r) * alpha, b.g + (o.g - b.g) * alpha, b.b + (o.b - b.b) * alpha, 1.0);
+    let step = if is_light() { -0.01 } else { 0.01 };
+    let mut out = c;
+    for _ in 0..100 {
+        let t = gpui_kit::Rgba::from(out);
+        if ratio(Rgba(t.r, t.g, t.b, 1.0), tile) >= INK_RATIO {
+            break;
+        }
+        out.l = (out.l + step).clamp(0.0, 1.0);
+    }
+    out
+}
+
 /// A chip's or status pill's text colour. On a light theme the colour is
 /// mixed half way to black (in sRGB), so a label on its own faint tint reads
 /// well past 4.5:1 whatever the hue: the plain colour is 1.5-4:1 there.
@@ -762,6 +781,22 @@ mod tests {
                     assert!(r >= 4.5, "{}: {color} on {bg} is {r:.2}:1", p.name);
                 }
             }
+        }
+    }
+
+    /// A grey letter on its own tile over the dark themes' muted fill read
+    /// 4.2:1 before `ink_on` lightened it. (Page mode is left at its dark
+    /// default: tests share it.)
+    #[::core::prelude::v1::test]
+    fn ink_on_reads_on_a_dark_tile() {
+        for p in PALETTES.iter().filter(|p| p.dark) {
+            let (base, grey) = (parse(p.surface), parse(p.muted));
+            let to_hsla = |k: Rgba| gpui_kit::Hsla::from(gpui_kit::Rgba { r: k.0, g: k.1, b: k.2, a: 1. });
+            let alpha = crate::widgets::alpha::TINT * 2.;
+            let out = gpui_kit::Rgba::from(ink_on(to_hsla(grey), to_hsla(base), alpha));
+            let tile = Rgba(base.0 + (grey.0 - base.0) * alpha, base.1 + (grey.1 - base.1) * alpha, base.2 + (grey.2 - base.2) * alpha, 1.);
+            let r = ratio(Rgba(out.r, out.g, out.b, 1.), tile);
+            assert!(r >= 4.5, "{}: letter on tile is {r:.2}:1", p.name);
         }
     }
 
