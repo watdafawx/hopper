@@ -346,14 +346,14 @@
       </div>
       <!-- Facts as in desktop's header: icon, then the value; the folder is in the "…" menu. -->
       <div class="facts small">
-        {#if s.version}<button class="fact vlink" title="Change Minecraft version (Settings › Version)" onclick={() => nav('settings', 'version')}><span class="fi g"><Box size={13} /></span>Minecraft {s.version}</button>{/if}
-        {#if s.loader}<svelte:element this={hasLoader ? 'button' : 'span'} class="fact" class:vlink={hasLoader} title={hasLoader ? 'Loader versions and changelog' : undefined} onclick={hasLoader ? () => (loaderOpen = true) : undefined}><span class="fi o"><Blocks size={13} /></span>{loaderText(s.loader)}</svelte:element>{/if}
-        {#if packCheck?.pack}<button class="fact vlink" title="{packCheck.pack.name}: versions and changelogs" onclick={openVersions}><span class="fi b"><Tag size={13} /></span>{packCheck.pack.current.name}</button>{/if}
-        <span class="fact muted">
+        {#if s.version}<button class="fact vlink" title="Change Minecraft version (Settings › Version)" onclick={() => nav('settings', 'version')}><span class="fi g"><Box size={13} /></span><span class="ft">Minecraft {s.version}</span></button>{/if}
+        {#if s.loader}<svelte:element this={hasLoader ? 'button' : 'span'} class="fact ldr" class:vlink={hasLoader} title={hasLoader ? 'Loader versions and changelog' : undefined} onclick={hasLoader ? () => (loaderOpen = true) : undefined}><span class="fi o"><Blocks size={13} /></span><span class="ft">{loaderText(s.loader)}</span></svelte:element>{/if}
+        {#if packCheck?.pack}<button class="fact vlink pk" title="{packCheck.pack.name}: versions and changelogs" onclick={openVersions}><span class="fi b"><Tag size={13} /></span><span class="ft">{packCheck.pack.current.name}</span></button>{/if}
+        <span class="fact muted soft">
           <span class="fi"><Globe size={13} /></span>
-          {#if s.addresses?.length}<span class="mono" title={s.addresses.join(', ')}>{s.addresses[0]}{s.addresses.length > 1 ? ` +${s.addresses.length - 1}` : ''}</span><button class="cpi" title="Copy the address" aria-label="Copy the address" onclick={() => copyOf(s.addresses[0], s.addresses[0])}><Copy size={12} /></button>{/if}<span class="mono">:{s.port}</span>
+          {#if s.addresses?.length}<span class="mono ft adr" title={s.addresses.join(', ')}>{s.addresses[0]}{s.addresses.length > 1 ? ` +${s.addresses.length - 1}` : ''}</span><button class="cpi" title="Copy the address" aria-label="Copy the address" onclick={() => copyOf(s.addresses[0], s.addresses[0])}><Copy size={12} /></button>{/if}<span class="mono ft">:{s.port}</span>
         </span>
-        {#if stateKey(s) === 'sleeping' && s.wakes_on_join}<span class="fact sleep">Wakes when someone joins</span>{/if}
+        {#if stateKey(s) === 'sleeping' && s.wakes_on_join}<span class="fact sleep soft"><span class="ft">Wakes when someone joins</span></span>{/if}
       </div>
       {#if s.progress}
         <!-- How far a start or stop has got; the server list shows players the same. -->
@@ -547,13 +547,22 @@
   .boot .bar.slow i { background: var(--gold); }
   .packup { cursor: pointer; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
   .packup:hover { filter: brightness(1.2); }
-  .facts { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px 16px; color: var(--subtle); margin-top: 2px; min-width: 0; overflow: hidden; }
-  .facts > * { flex: none; white-space: nowrap; }
-  /* The address is last and least: it ellipsizes first. */
-  .facts > .fact.muted { flex: 0 1 auto; min-width: 0; overflow: hidden; }
-  .facts > .fact.muted .mono:first-of-type { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .facts { display: flex; flex-wrap: nowrap; align-items: center; color: var(--subtle); margin-top: 2px; min-width: 0; overflow: hidden; }
+  /* The 16px between facts sits inside each fact, not as a gap: a fact that has
+     given up all its room then takes its spacing with it. */
+  .facts > .fact + .fact > :first-child { margin-left: 16px; }
+  /* Every fact ends in "…" instead of being cut mid-word. A flex row hands its
+     shortage out by shrink factor × size, so the least important give way
+     first: the address and the sleep note (1000), then the pack version, the
+     loader, and last the Minecraft version. */
+  .facts > .fact { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
+  .facts > .fact.ldr { flex-shrink: 2; }
+  .facts > .fact.pk { flex-shrink: 4; }
+  .facts > .fact.soft { flex-shrink: 1000; }
+  .ft { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .facts > .fact.muted .adr { flex-shrink: 1000; }
   .fact { display: inline-flex; align-items: center; gap: 6px; padding: 0; color: inherit; }
-  .fi { display: inline-flex; color: var(--muted); }
+  .fi { display: inline-flex; color: var(--muted); flex: none; }
   .fi.g { color: var(--t-green); } .fi.o { color: var(--t-gold); } .fi.b { color: var(--t-blue); }
   .cpi { display: inline-flex; align-items: center; padding: 3px 4px; margin-left: -2px; border-radius: var(--radius-sm); color: var(--muted); }
   .cpi:hover { background: var(--raise); color: var(--text); }
