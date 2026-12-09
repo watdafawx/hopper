@@ -3760,7 +3760,10 @@ impl Store {
         if !have.id_orders() {
             return false;
         }
-        let Some(f) = hopper::file_age::newest(files.iter().filter(|f| f.release_type <= max && f.age().newer_than(&have)))
+        // A jar tagged for 1.x and 26.x may be built for 26.x only; the
+        // update check reads it before offering, so it isn't added here.
+        let fits = |f: &&hopper::cf::File| !f.mixed_era(&inst.game_version);
+        let Some(f) = hopper::file_age::newest(files.iter().filter(fits).filter(|f| f.release_type <= max && f.age().newer_than(&have)))
         else {
             return false;
         };

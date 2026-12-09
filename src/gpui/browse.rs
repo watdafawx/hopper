@@ -5567,6 +5567,8 @@ impl BrowseView {
                 f.id != a.file_id
                     && file_age(f, a) == std::cmp::Ordering::Greater
                     && f.fits(&t.game_version, hopper::install::loader_of(t))
+                    // Only the update check reads such a jar before offering it.
+                    && !f.mixed_era(&t.game_version)
             })
             .max_by(|x, y| x.file_date.cmp(&y.file_date).then(x.id.cmp(&y.id)))
     }
