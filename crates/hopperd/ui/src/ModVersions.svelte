@@ -51,6 +51,8 @@
     if (!mod.source) return;
     try {
       info = await api(`${base}/mods/changelogs?file=${encodeURIComponent(mod.file)}`);
+      // A newer file than the last check knew: the table reads its offers again.
+      if (info.list_changed) onChanged(false);
     } catch (e) {
       error = e.message;
     }
