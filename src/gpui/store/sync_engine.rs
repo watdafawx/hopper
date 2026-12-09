@@ -905,29 +905,6 @@ impl Store {
         })
     }
 
-    /// Whether `member`'s PC has taken in what this PC's copies of the
-    /// group's packs hold, as far as their last status says: Unknown until
-    /// one came, else how many changes it hasn't taken in yet.
-    pub fn sync_member_state(&self, group: &str, member: &str) -> hopper::groupstatus::Member {
-        use hopper::groupstatus::Member;
-        let mut known = false;
-        let mut behind = 0;
-        for slot in self.sync.slots.values().filter(|s| s.group == group) {
-            // Their older Hopper's packets are refused, so "behind" would mislead: say why.
-            if slot.engine.outdated.contains(member) && !slot.newer.contains(member) {
-                return Member::OutOfDate;
-            }
-            let Some(m) = slot.engine.members.get(member) else { continue };
-            known = true;
-            behind += slot.engine.log.changes.keys().filter(|d| !m.seen.covers(d)).count();
-        }
-        match (known, behind) {
-            (false, _) => Member::Unknown,
-            (true, 0) => Member::InStep,
-            (true, n) => Member::Behind { changes: n },
-        }
-    }
-
     /// Who changed the group pack last, and how: ("Mia turned off 2 mods",
     /// when in unix seconds). Their latest change that still stands counts,
     /// with the others of its batch the same way. Changes this PC made aren't

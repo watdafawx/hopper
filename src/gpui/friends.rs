@@ -24,7 +24,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use hopper::groupstatus::{Member, Status, Tone};
+use hopper::groupstatus::{Status, Tone};
 use hopper::instances::Instance;
 use hopper::mailbox::{Event, Friend, Group, Met};
 use std::cell::RefCell;
@@ -63,33 +63,24 @@ fn how_it_works(cx: &App) -> Div {
         .child(step("3", "Share a pack. When you change it, their copy changes too."))
 }
 
-/// The rail's width and its tiles' size, in rem. 3 rem (48 px at 100%)
-/// leaves the narrowest panel (26 rem) 23 rem for the list; the mock's
-/// 56 px rail cut a long name and its chip off sooner.
-const RAIL_W: f32 = 3.;
-const TILE: f32 = 2.375;
-/// A rail tile's fill: `foreground` at this opacity. `muted` is the panel's
-/// own colour in light themes, so the tiles vanished there.
-const TILE_FILL: f32 = 0.08;
-
 /// A friend sharing more packs than this gets a search box on their page.
 const PAGE_SEARCH_FROM: usize = 8;
 
-/// What the panel shows beside the rail: everyone, one friend, one group
-/// (or its invitation), the packs, or the PCs on this network (which don't
-/// need the internet or a friend code).
+/// What the panel shows: the People or Packs tab, or a page opened from
+/// them: one friend, or the PCs on this network (which don't need the
+/// internet or a friend code).
 #[derive(Clone, PartialEq)]
 enum Page {
-    Everyone,
-    Friend(String),
-    Group(String),
+    People,
     Packs,
+    Friend(String),
     Nearby,
 }
 
 /// Someone in the Friends list: a friend, a member of a group you joined, or
-/// someone who shares a pack with you directly. `packs` leaves out what's
-/// listed under a group.
+/// someone who shares a pack with you directly, with every pack they share
+/// with you.
+#[derive(Clone)]
 struct Person {
     friend: Option<Friend>,
     met: Met,
@@ -146,15 +137,13 @@ pub struct FriendsPanel {
     /// The list's search, and the one on a friend's page.
     search: Entity<InputState>,
     pack_search: Entity<InputState>,
-    /// A friend's packs A to Z instead of newest first.
-    by_name: bool,
-    /// The live invite's reminder above the list was closed.
-    invite_hidden: bool,
+    /// The group whose settings show under its head (its id).
+    open_group: Option<String>,
     /// What the page's search field says it searches.
     pack_search_for: String,
     /// Holds the keyboard on a page, so Escape goes back to the list.
     focus: FocusHandle,
-    /// The friend being dragged, so the rail can say where they can go.
+    /// The friend being dragged, so the groups can say where they can go.
     dragging: Option<FriendDrag>,
     /// The drop spots drawn this frame, for the drag's hint.
     spots: Rc<RefCell<Vec<DropSpot>>>,
@@ -188,7 +177,7 @@ impl FriendsPanel {
             anchors: Rc::default(),
             paint: drag_pick::Paint::default(),
             ticking: false,
-            page: Page::Everyone,
+            page: Page::People,
             nearby,
             page_since: 0,
             plus_pop: false,
@@ -198,8 +187,7 @@ impl FriendsPanel {
             join_anchor: Rc::default(),
             search,
             pack_search,
-            by_name: false,
-            invite_hidden: false,
+            open_group: None,
             pack_search_for: String::new(),
             focus: cx.focus_handle(),
             dragging: None,
@@ -288,7 +276,7 @@ impl FriendsPanel {
         } else {
             // It opens on the list again.
             self.leave_page(cx);
-            self.page = Page::Everyone;
+            self.page = Page::People;
         }
         cx.notify();
     }
@@ -310,7 +298,7 @@ impl FriendsPanel {
             self.store.update(cx, |s, cx| s.mark_friend_seen(&id, cx));
         }
         widgets::clear_search(&self.pack_search, window, cx);
-        if page != Page::Everyone {
+        if page != Page::People {
             window.focus(&self.focus, cx);
         }
         self.set_pop(None, cx);
@@ -665,7 +653,8 @@ impl FriendsPanel {
         Some(place.apply(pop, 17., 22., window).into_any_element())
     }
 
-    /// The Invite popover: invite a friend, or join with their code.
+    /// The Invite popover: invite a friend, join with their code, or the
+    /// PCs on this network.
     fn plus_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let join_only = self.join_only;
         let anchor = if join_only { *self.join_anchor.borrow() } else { *self.plus_anchor.borrow() }?;
@@ -673,7 +662,21 @@ impl FriendsPanel {
         let down = matches!(self.store.read(cx).sync_status(), SyncStatus::Down(_));
         let place = widgets::anchored_popover(anchor, window);
         let me = cx.entity();
-        let invite = (!join_only).then(|| self.invite_block(down, true, cx));
+        let invite = (!join_only).then(|| self.invite_block(down, cx));
+        let nearby = (!join_only).then(|| {
+            h_flex().pt_1().border_t_1().border_color(theme.border).child(
+                Button::new("plus-nearby")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Monitor)
+                    .label("PCs on this network")
+                    .tooltip("Share with a PC near you. No internet or code needed.")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.set_plus(false, cx);
+                        this.open(Page::Nearby, window, cx)
+                    })),
+            )
+        });
         let join = self.join_block(down, cx);
         let pop = v_flex()
             .id("plus-pop")
@@ -693,7 +696,8 @@ impl FriendsPanel {
                 me.update(cx, |t, cx| t.set_plus(false, cx))
             })
             .when_some(invite, |p, i| p.child(i).child(or_line(cx)))
-            .child(join);
+            .child(join)
+            .children(nearby);
         Some(place.apply(pop, 18.5, 18.5, window).into_any_element())
     }
 
@@ -743,60 +747,7 @@ impl FriendsPanel {
         });
     }
 
-    /// How the packs this PC follows are doing, in one chip beside the
-    /// title: the one that needs the player most. Clicking it opens Packs,
-    /// where the card says which pack and why.
-    fn sync_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let s = self.store.read(cx);
-        if s.sync_status() != SyncStatus::Ok {
-            return None;
-        }
-        let rows = sync_rows(s);
-        let top = rows.first()?;
-        let theme = cx.theme().clone();
-        let need = rows.iter().filter(|r| r.state.rank() <= 1).count();
-        let more = |one: String| if need > 1 { format!("{one} {} more need a look.", need - 1) } else { one };
-        let (icon, color, label, tip) = match &top.state {
-            CopyState::Failed(..) => (
-                IconName::TriangleAlert,
-                theme.danger,
-                "Couldn't update",
-                more(top.state.note(&top.who).map(|n| format!("{}: {n}", top.name)).unwrap_or_default()),
-            ),
-            CopyState::Held(_) => (
-                IconName::Info,
-                theme.warning,
-                "Needs your answer",
-                more(top.state.note(&top.who).map(|n| format!("{}: {n}", top.name)).unwrap_or_default()),
-            ),
-            CopyState::Differs(text) => (IconName::Info, theme.warning, "Needs a look", more(text.clone())),
-            CopyState::Updating => (IconName::RefreshCw, theme.primary, "Getting changes", format!("Getting {}'s changes for {}.", top.who, top.name)),
-            CopyState::UpToDate => (
-                IconName::CircleCheck,
-                theme.success,
-                "In sync",
-                if rows.len() == 1 { "The pack you follow is up to date.".to_string() } else { format!("All {} packs you follow are up to date.", rows.len()) },
-            ),
-        };
-        // Red text on its own dark tint reads too dim (3.8:1): lift it, as
-        // the drop zone does.
-        let color = if theme.mode.is_dark() && color == theme.danger { hsla(color.h, color.s, color.l.max(0.68), 1.) } else { color };
-        let tip: SharedString = tip.into();
-        Some(
-            div()
-                .id("friends-sync")
-                .flex_none()
-                .rounded(crate::theme::radius_sm())
-                .clickable(cx)
-                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-                .on_click(cx.listener(|this, _, window, cx| this.open(Page::Packs, window, cx)))
-                .child(widgets::chip(color).child(h_flex().gap_1().child(Icon::new(icon).xsmall()).child(label)))
-                .into_any_element(),
-        )
-    }
-
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let chip = self.sync_chip(cx);
         let theme = cx.theme();
         h_flex()
             .flex_none()
@@ -804,7 +755,6 @@ impl FriendsPanel {
             .px_3()
             .gap_2()
             .child(div().flex_1().min_w_0().truncate().text_base().font_semibold().child("Friends"))
-            .children(chip)
             // The empty page has its own Invite button.
             .when(self.store.read(cx).sync_status() != SyncStatus::Off && !self.nobody(cx), |h| {
                 let anchor = self.plus_anchor.clone();
@@ -872,10 +822,9 @@ impl FriendsPanel {
         .into_any_element()
     }
 
-    /// The live invite's code and countdown, or the Invite button. In the
-    /// + popover (`in_pop`) the popover is the frame, and what the button
-    /// does is said under it.
-    fn invite_block(&mut self, down: bool, in_pop: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// The live invite's code, its countdown and the ways to copy it, or
+    /// the Invite button and what it does.
+    fn invite_block(&mut self, down: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let s = self.store.read(cx);
         if let Some(inv) = self.plain_invite(cx) {
@@ -883,10 +832,12 @@ impl FriendsPanel {
             let left = inv.until.saturating_duration_since(Instant::now()).as_secs();
             let shown = if inv.code.len() == 8 { format!("{} {}", &inv.code[..4], &inv.code[4..]) } else { inv.code.clone() };
             let copy = inv.code.clone();
+            let message = discord_message(&shown, left.div_ceil(60));
             let frac = (left as f32 / INVITE_SECS).clamp(0., 1.);
             return v_flex()
                 .gap_2()
-                .map(|c| if in_pop { c.px_1().pt_1() } else { c.p_3().rounded(theme.radius_lg).border_1().border_color(theme.border) })
+                .px_1()
+                .pt_1()
                 .child(div().text_sm().font_medium().child("Send this code to your friend"))
                 .child(widgets::fine_print("They paste it under \u{201c}Got a code from a friend?\u{201d} in their Friends panel.", cx))
                 .child(
@@ -905,6 +856,19 @@ impl FriendsPanel {
                                     window.push_notification("Code copied. Send it to your friend.", cx);
                                 }),
                         ),
+                )
+                .child(
+                    Button::new("invite-discord")
+                        .small()
+                        .outline()
+                        .w_full()
+                        .icon(IconName::MessageCircle)
+                        .label("Copy as Discord message")
+                        .tooltip("Copy a short message with the code and where to get Hopper, to paste in Discord")
+                        .on_click(move |_, window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(message.clone()));
+                            window.push_notification("Message copied. Paste it in Discord.", cx);
+                        }),
                 )
                 .child(
                     div()
@@ -927,23 +891,18 @@ impl FriendsPanel {
                 .child(widgets::fine_print("Your friend list is full. Remove a friend to add someone new.", cx))
                 .into_any_element();
         }
-        let button = Button::new("invite")
-            .w_full()
-            .primary()
-            .icon(IconName::UserPlus)
-            .label("Invite a friend")
-            .disabled(down)
-            .tooltip(if down { CANT_CONNECT } else { INVITE_TIP })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.invite_hidden = false;
-                this.store.update(cx, |s, cx| s.make_invite("", cx))
-            }));
-        if !in_pop {
-            return button.into_any_element();
-        }
         v_flex()
             .gap_1()
-            .child(button)
+            .child(
+                Button::new("invite")
+                    .w_full()
+                    .primary()
+                    .icon(IconName::UserPlus)
+                    .label("Invite a friend")
+                    .disabled(down)
+                    .tooltip(if down { CANT_CONNECT } else { INVITE_TIP })
+                    .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.make_invite("", cx)))),
+            )
             .child(div().px_1().child(widgets::fine_print(if down { CANT_CONNECT } else { INVITE_TIP }, cx)))
             .into_any_element()
     }
@@ -969,39 +928,10 @@ impl FriendsPanel {
             .into_any_element()
     }
 
-    /// "Your friends can't see your packs yet", once, after the first friend.
-    fn prompt(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        v_flex()
-            .gap_1()
-            .p_3()
-            .rounded(theme.radius_lg)
-            .bg(theme.primary.opacity(widgets::alpha::TINT))
-            .child(div().text_sm().font_semibold().child("Your friends can't get your packs yet"))
-            // Muted grey drops under 4.5:1 on the orange tint in light themes.
-            .child(div().text_xs().text_color(theme.foreground.opacity(0.8)).child("Every pack starts private. Choose which friends get each one."))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .pt_1()
-                    .child(Button::new("prompt-choose").small().outline().label("Choose packs").on_click(cx.listener(|this, _, _, cx| {
-                        this.page = Page::Packs;
-                        this.store.update(cx, |s, cx| s.dismiss_share_prompt(cx));
-                    })))
-                    .child(
-                        Button::new("prompt-not-now")
-                            .small()
-                            .ghost()
-                            .label("Not now")
-                            .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.dismiss_share_prompt(cx)))),
-                    ),
-            )
-            .into_any_element()
-    }
-
     /// Everyone in the list ([`hopper::mailbox::everyone`]): friends, then
     /// people who aren't: members of your groups and anyone sharing a pack
-    /// outside them.
+    /// outside them. Each with every pack they share with you, groups'
+    /// too: with no group pages, theirs is where those are listed.
     fn people(&self, recipes: &[Event], groups: &[Group], down: bool, cx: &App) -> Vec<Person> {
         let s = self.store.read(cx);
         hopper::mailbox::everyone(&s.mailbox_id(), s.mailbox_friends(), recipes, groups, down)
@@ -1012,7 +942,8 @@ impl FriendsPanel {
                     Met::Group => "A group member",
                     Met::Pack => "Someone",
                 };
-                Person { name: name_or(&p.name, or), id: p.id, friend: p.friend, met: p.met, packs: p.packs }
+                let packs = recipes.iter().filter(|e| e.from == p.id).cloned().collect();
+                Person { name: name_or(&p.name, or), id: p.id, friend: p.friend, met: p.met, packs }
             })
             .collect()
     }
@@ -1023,98 +954,133 @@ impl FriendsPanel {
         s.instances().iter().filter(|i| !i.id.is_empty() && s.settings().shares_with(&i.id, id)).count()
     }
 
-    /// A friend's ⋯: share with them, groups, remove.
-    fn friend_menu(&self, id: SharedString, f: Friend, name: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let drag = self.drag_of(&f.id, name, None);
-        let add_to = self.group_choices(&drag, false, cx);
-        let can_group = self.can_group(cx);
+    /// Someone's ⋯: share with them, move or add them to a group, take them
+    /// out of a group this PC made (`from`), remove them. `None` when
+    /// there's nothing to do: someone who isn't a friend, outside your group.
+    fn person_menu(&self, id: SharedString, p: &Person, from: Option<&Group>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let mine = from.filter(|g| g.owner == self.store.read(cx).mailbox_id()).cloned();
+        let f = p.friend.clone();
+        if f.is_none() && mine.is_none() {
+            return None;
+        }
+        let drag = self.drag_of(&p.id, &p.name, mine.as_ref().map(|g| g.id.clone()));
+        let moves = if mine.is_some() { self.group_choices(&drag, true, cx) } else { Vec::new() };
+        let adds = if f.is_some() { self.group_choices(&drag, false, cx) } else { Vec::new() };
+        let can_group = f.is_some() && self.can_group(cx);
         let view = cx.entity();
-        let first = name.to_string();
-        Button::new(id)
-            .ghost()
-            .xsmall()
-            .icon(IconName::Ellipsis)
-            .tooltip("More")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
-                let (v1, v2, f2) = (view.clone(), view.clone(), f.clone());
-                let mut menu = menu.item(PopupMenuItem::new(format!("Choose packs to share with {first}")).icon(IconName::Share2).on_click(move |_, _, cx| {
-                    v1.update(cx, |t, cx| {
-                        t.page = Page::Packs;
-                        cx.notify();
-                    })
-                }));
-                // Every group, the ones that can't take them saying why, then a new one.
-                if !add_to.is_empty() {
-                    menu = group_submenu(menu, "Add to group", &view, &add_to, &drag, true, window, cx);
+        let who = p.name.clone();
+        let button = Button::new(id).ghost().xsmall().icon(IconName::Ellipsis).tooltip("More").dropdown_menu_with_anchor(
+            Anchor::TopRight,
+            move |mut menu, window, cx| {
+                if f.is_some() {
+                    let v = view.clone();
+                    menu = menu.item(PopupMenuItem::new(format!("Choose packs to share with {who}")).icon(IconName::Share2).on_click(
+                        move |_, window, cx| v.update(cx, |t, cx| t.open(Page::Packs, window, cx)),
+                    ));
+                }
+                if !moves.is_empty() {
+                    menu = group_submenu(menu, "Move to", &view, &moves, &drag, false, window, cx);
+                }
+                // Every group, the ones that can't take them saying why.
+                if !adds.is_empty() {
+                    menu = group_submenu(menu, "Add to group", &view, &adds, &drag, true, window, cx);
                 }
                 if can_group {
-                    let (v, fid) = (view.clone(), f.id.clone());
-                    menu = menu.item(PopupMenuItem::new(format!("New group with {first}…")).icon(IconName::Plus).on_click(move |_, window, cx| {
+                    let (v, fid) = (view.clone(), drag.id.clone());
+                    menu = menu.item(PopupMenuItem::new(format!("New group with {who}…")).icon(IconName::Plus).on_click(move |_, window, cx| {
                         let fid = fid.clone();
                         v.update(cx, |t, cx| t.group_dialog(GroupMode::New, Some(fid), window, cx))
                     }));
                 }
-                menu.separator().item(
-                    PopupMenuItem::new("Remove friend…")
-                        .icon(IconName::UserMinus)
-                        .on_click(move |_, window, cx| v2.update(cx, |t, cx| t.confirm_remove(f2.clone(), window, cx))),
-                )
-            })
+                menu = menu.separator();
+                if let Some(g) = &mine {
+                    let (v, g, id, who) = (view.clone(), g.clone(), drag.id.clone(), who.clone());
+                    menu = menu.item(PopupMenuItem::new(format!("Take {who} out of {}…", g.name)).icon(IconName::UserMinus).on_click(
+                        move |_, window, cx| v.update(cx, |t, cx| t.confirm_take_out(&g, id.clone(), who.clone(), window, cx)),
+                    ));
+                }
+                if let Some(f) = &f {
+                    let (v, f) = (view.clone(), f.clone());
+                    menu = menu.item(
+                        PopupMenuItem::new("Remove friend…")
+                            .icon(IconName::UserMinus)
+                            .on_click(move |_, window, cx| v.update(cx, |t, cx| t.confirm_remove(f.clone(), window, cx))),
+                    );
+                }
+                menu
+            },
+        );
+        Some(button.into_any_element())
     }
 
-    /// A friend's row in the list: face, name, whether they're online and
-    /// how many packs they share, what's new. The row opens their page.
-    fn friend_row(&self, ix: usize, p: &Person, words: &[String], down: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// Someone's row on the People tab: face, name, how they're doing and
+    /// how many packs they share, what's new. `from`: the group whose
+    /// section it's in. The row opens their page.
+    #[allow(clippy::too_many_arguments)]
+    fn person_row(&self, key: &str, p: &Person, from: Option<&Group>, words: &[String], down: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let packs = match p.packs.len() {
-            0 => "no packs yet".to_string(),
-            1 => "1 pack".to_string(),
-            n => format!("{n} packs"),
-        };
-        let sub = format!("{} · {packs}", status(p.friend.as_ref(), p.met, down));
-        // As their page's New section counts: changed since the page was
-        // last open, and not followed (those show under Following).
         let s = self.store.read(cx);
+        let member = from.and_then(|g| g.members.iter().find(|m| m.id == p.id));
+        let joined = member.is_none_or(|m| m.joined);
+        let mine = from.filter(|g| g.owner == s.mailbox_id()).map(|g| g.id.clone());
+        let mut bits: Vec<String> = Vec::new();
+        if from.is_some_and(|g| g.owner == p.id) {
+            bits.push("Made the group".into());
+        }
+        bits.push(match member {
+            Some(m) => member_status(m, false, p.friend.as_ref(), down),
+            None => status(p.friend.as_ref(), p.met, down),
+        });
+        if joined {
+            bits.push(match p.packs.len() {
+                0 => "no packs yet".to_string(),
+                1 => "1 pack".to_string(),
+                n => format!("{n} packs"),
+            });
+        }
+        let sub = bits.into_iter().filter(|b| !b.is_empty()).collect::<Vec<_>>().join(" · ");
+        // As their page's New dot: changed since the page was last open,
+        // and not followed.
         let seen = s.friend_seen(&p.id);
         let news = p.packs.iter().filter(|e| e.at > seen && s.followers_of(&e.from, &e.inst).is_empty()).count();
         let online = !down && p.friend.as_ref().is_some_and(|f| f.online);
-        let mc_id = p.friend.as_ref().map(|f| f.mc_id.clone()).unwrap_or_default();
+        let mc_id = p.friend.as_ref().map(|f| f.mc_id.clone()).filter(|m| !m.is_empty()).or_else(|| member.map(|m| m.mc_id.clone())).unwrap_or_default();
         let head = self.head(&mc_id, &p.name, rems(1.75), cx);
-        let row_id = SharedString::from(format!("friend:{ix}"));
-        let menu = p.friend.clone().map(|f| {
-            let m = self.friend_menu(format!("friend-menu:{ix}").into(), f, &p.name, cx);
-            widgets::reveal_on_hover(row_id.clone(), SharedString::from(format!("friend-menu-at:{ix}")), m, window, cx)
-        });
+        let row_id = SharedString::from(format!("person:{key}"));
+        let menu = self
+            .person_menu(format!("person-menu:{key}").into(), p, from, cx)
+            .map(|m| widgets::reveal_on_hover(row_id.clone(), SharedString::from(format!("person-menu-at:{key}")), m, window, cx));
+        // Dragged off a group this PC made, they move; else they're added
+        // where they land.
+        let drag = (p.friend.is_some() || mine.is_some()).then(|| self.drag_of(&p.id, &p.name, mine));
         let id = p.id.clone();
-        let drag = p.friend.is_some().then(|| self.drag_of(&p.id, &p.name, None));
-        let row = h_flex()
-            .id(row_id.clone())
-            .group(row_id)
-            .gap_2()
-            .px_3()
-            .py_1p5()
-            .clickable(cx)
-            .hover(|s| widgets::row_hover(s, cx));
+        let row = h_flex().id(row_id.clone()).group(row_id).gap_2().px_3().py_1p5().hover(|s| widgets::row_hover(s, cx));
         let row = match drag {
-            Some(d) => self.start_drag(row, d, cx),
-            None => row,
+            Some(d) if !down => self.start_drag(row, d, cx),
+            _ => row,
         };
-        row.on_click(cx.listener(move |this, _, window, cx| this.open(Page::Friend(id.clone()), window, cx)))
-            .child(with_dot(head, online, cx))
+        // Someone only asked into a group has no page yet.
+        let row = if joined {
+            row.clickable(cx).on_click(cx.listener(move |this, _, window, cx| this.open(Page::Friend(id.clone()), window, cx)))
+        } else {
+            row
+        };
+        row.child(with_dot(head, online, cx))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .child(div().text_sm().font_medium().truncate().child(widgets::marked(p.name.clone(), words, cx)))
-                    .child(widgets::caption(sub, cx).text_xs().truncate()),
+                    .when(!sub.is_empty(), |c| c.child(widgets::caption(sub, cx).text_xs().truncate())),
             )
+            .when(!joined, |r| r.child(widgets::chip(theme.muted_foreground).child("Invited")))
             .when(news > 0, |r| r.child(widgets::chip(theme.primary).child(format!("{news} new"))))
             .children(menu)
-            .child(Icon::new(IconName::ChevronRight).small().flex_none().text_color(theme.muted_foreground))
+            .when(joined, |r| r.child(Icon::new(IconName::ChevronRight).small().flex_none().text_color(theme.muted_foreground)))
             .into_any_element()
     }
 
-    /// The pages' top: back to the list, then whose page it is.
+    /// A page's top: back to People, then whose page it is.
     fn page_top(&self, who: impl IntoElement, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .flex_none()
@@ -1126,18 +1092,17 @@ impl FriendsPanel {
                         .ghost()
                         .small()
                         .icon(IconName::ChevronLeft)
-                        .label("Everyone")
-                        .on_click(cx.listener(|this, _, window, cx| this.open(Page::Everyone, window, cx))),
+                        .label("People")
+                        .on_click(cx.listener(|this, _, window, cx| this.open(Page::People, window, cx))),
                 ),
             )
             .child(who)
             .into_any_element()
     }
 
-    /// One friend's page: who they are, then their packs: new ones, the
-    /// ones this PC follows, the rest.
+    /// One friend's page: who they are, then their packs, the ones this PC
+    /// follows first, then the newest.
     fn friend_page(&mut self, p: &Person, down: bool, window: &mut Window, cx: &mut Context<Self>) -> (Option<AnyElement>, AnyElement) {
-        let theme = cx.theme().clone();
         let n = p.packs.len();
         let mut sub = status(p.friend.as_ref(), p.met, down);
         if p.friend.is_some() {
@@ -1146,15 +1111,10 @@ impl FriendsPanel {
                 g => format!(" · gets {g} of your packs"),
             };
         }
-        sub += &match n {
-            0 => String::new(),
-            1 => " · 1 pack for you".to_string(),
-            n => format!(" · {n} packs for you"),
-        };
         let online = !down && p.friend.as_ref().is_some_and(|f| f.online);
         let mc_id = p.friend.as_ref().map(|f| f.mc_id.clone()).unwrap_or_default();
         let head = self.head(&mc_id, &p.name, rems(2.5), cx);
-        let menu = p.friend.clone().map(|f| self.friend_menu("friend-page-menu".into(), f, &p.name, cx));
+        let menu = self.person_menu("friend-page-menu".into(), p, None, cx);
         let who = h_flex()
             .gap_2()
             .px_3()
@@ -1179,58 +1139,31 @@ impl FriendsPanel {
         let q = self.pack_search.read(cx).value().to_string();
         let words = widgets::search_words(&q);
         let s = self.store.read(cx);
-        let mut packs: Vec<Event> = p.packs.iter().filter(|e| hits(&pack_name(e), &words)).cloned().collect();
-        if self.by_name {
-            packs.sort_by_key(|e| pack_name(e).to_lowercase());
-        } else {
-            packs.sort_by_key(|e| std::cmp::Reverse(e.at));
-        }
-        let (followed, rest): (Vec<Event>, Vec<Event>) = packs.into_iter().partition(|e| !s.followers_of(&e.from, &e.inst).is_empty());
         let since = self.page_since;
-        let (news, rest): (Vec<Event>, Vec<Event>) = rest.into_iter().partition(|e| e.at > since);
-        let rows = |this: &Self, part: &str, list: &[Event], new: bool, window: &mut Window, cx: &mut Context<Self>| -> Vec<AnyElement> {
-            list.iter().enumerate().map(|(i, e)| this.their_pack(&format!("pg:{part}:{i}"), e, None, new, down, window, cx)).collect()
-        };
-        let new_rows = rows(self, "new", &news, true, window, cx);
-        let followed_rows = rows(self, "follow", &followed, false, window, cx);
-        let rest_rows = rows(self, "rest", &rest, false, window, cx);
-        let by_name = self.by_name;
-        let view = cx.entity();
-        let sort = Button::new("friend-sort")
-            .ghost()
-            .xsmall()
-            .label(if by_name { "A to Z" } else { "Newest first" })
-            .dropdown_caret(true)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let (v1, v2) = (view.clone(), view.clone());
-                menu.item(PopupMenuItem::new("Newest first").checked(!by_name).on_click(move |_, _, cx| {
-                    v1.update(cx, |t, cx| {
-                        t.by_name = false;
-                        cx.notify();
-                    })
-                }))
-                .item(PopupMenuItem::new("A to Z").checked(by_name).on_click(move |_, _, cx| {
-                    v2.update(cx, |t, cx| {
-                        t.by_name = true;
-                        cx.notify();
-                    })
-                }))
-            });
-        let nothing = !words.is_empty() && new_rows.is_empty() && followed_rows.is_empty() && rest_rows.is_empty();
+        // (pack, new): new means changed since the page was last open and
+        // not followed. Followed first, then the newest.
+        let mut packs: Vec<(Event, bool)> = p
+            .packs
+            .iter()
+            .filter(|e| hits(&pack_name(e), &words))
+            .map(|e| {
+                let followed = !s.followers_of(&e.from, &e.inst).is_empty();
+                (e.clone(), !followed && e.at > since)
+            })
+            .collect();
+        packs.sort_by_key(|(e, _)| (s.followers_of(&e.from, &e.inst).is_empty(), std::cmp::Reverse(e.at)));
+        let rows: Vec<AnyElement> =
+            packs.iter().enumerate().map(|(i, (e, new))| self.their_pack(&format!("pg:{i}"), e, None, *new, down, window, cx)).collect();
+        let nothing = !words.is_empty() && rows.is_empty();
         let body = v_flex()
             .pb_2()
             .when(n > PAGE_SEARCH_FROM, |c| c.child(search_box(&self.pack_search)))
-            .when(!new_rows.is_empty(), |c| c.child(cap("New", Some(new_rows.len()), None, cx)).children(new_rows))
-            .when(!followed_rows.is_empty(), |c| c.child(cap("You follow", Some(followed_rows.len()), None, cx)).children(followed_rows))
-            .when(!rest_rows.is_empty(), |c| {
-                c.child(cap("Their packs", Some(rest_rows.len()), Some(sort.into_any_element()), cx)).children(rest_rows)
-            })
+            .when(!rows.is_empty(), |c| c.child(cap("Packs for you", Some(rows.len()), None, cx)).children(rows))
             .when(n == 0, |c| {
                 c.child(div().px_3().py_3().child(widgets::fine_print(format!("{} hasn't shared a pack with you yet.", p.name), cx)))
             })
             .when(nothing, |c| c.child(div().px_3().py_3().child(widgets::fine_print(format!("Nothing matches \u{201c}{q}\u{201d}."), cx))))
             .into_any_element();
-        let _ = theme;
         (Some(top), body)
     }
 
@@ -1488,78 +1421,6 @@ impl FriendsPanel {
             }))
     }
 
-    /// The packs this PC follows, from everyone, a new version waiting
-    /// first: the list's top answers "has my pack changed?".
-    fn following(&self, recipes: &[Event], words: &[String], down: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let s = self.store.read(cx);
-        let mut list: Vec<(Event, PathBuf, CopyState)> = recipes
-            .iter()
-            .filter(|e| hits(&pack_name(e), words))
-            .filter_map(|e| {
-                let f = s.followers_of(&e.from, &e.inst).into_iter().find(|f| f.ended.is_empty())?;
-                let root = PathBuf::from(&f.root);
-                let state = copy_state(s, f, &root);
-                Some((e.clone(), root, state))
-            })
-            .collect();
-        list.sort_by_key(|(e, _, state)| (state.rank(), std::cmp::Reverse(e.at)));
-        list.iter()
-            .enumerate()
-            .map(|(i, (e, root, state))| {
-                let theme = cx.theme().clone();
-                let s = self.store.read(cx);
-                let (icon, project) = pack_look(s, &e.code);
-                let sender = name_or(&e.from_name, "a friend");
-                let who = if s.group_copy(root).is_some() { "the group".to_string() } else { sender.clone() };
-                let sub = match state {
-                    CopyState::Updating => format!("Getting {who}'s changes · {}", ago(e.at)),
-                    CopyState::Failed(..) => format!("From {sender} · changed {}", ago(e.at)),
-                    CopyState::Held(_) | CopyState::Differs(_) => format!("From {sender}"),
-                    CopyState::UpToDate => format!("From {sender} · up to date"),
-                };
-                let kept = s.instance(root).map_or(0, |i| i.only_here.len());
-                let sub = if kept > 0 { format!("{sub} · {kept} only on this PC") } else { sub };
-                let note = state.note(&who);
-                let changed = changed_by(s, root);
-                let waiting = matches!(state, CopyState::Held(_));
-                let view = cx.entity();
-                h_flex()
-                    .id(("followed", i))
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .hover(|s| widgets::row_hover(s, cx))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                widgets::mod_link(
-                                    ("followed-name", i),
-                                    pack_name(e),
-                                    icon.as_deref(),
-                                    project,
-                                    move |p, _, cx| view.update(cx, |_, cx| cx.emit(FriendsEvent::Project(p))),
-                                    cx,
-                                )
-                                .text_sm(),
-                            )
-                            .child(
-                                widgets::caption(sub, cx)
-                                    .text_xs()
-                                    .truncate()
-                                    .pl(rems(1.625))
-                                    .when(waiting, |d| d.text_color(theme.foreground)),
-                            )
-                            .when_some(changed, |c, t| c.child(widgets::caption(t, cx).text_xs().truncate().pl(rems(1.625))))
-                            .when_some(note, |c, t| c.child(warn_line(t, cx))),
-                    )
-                    .when(waiting, |r| r.child(self.update_button(format!("followed-update:{i}").into(), e, root.clone(), down, cx)))
-                    .into_any_element()
-            })
-            .collect()
-    }
-
     /// Follows that get nothing more: the friend removed this PC, or the
     /// pack is gone. (root, their pack, the copy here, whose it was)
     fn ended_list(&self, friends: &[Friend], recipes: &[Event], cx: &App) -> Vec<(PathBuf, String, String, String)> {
@@ -1635,13 +1496,13 @@ impl FriendsPanel {
             .into_any_element()
     }
 
-    /// A group's faces (up to three) and its line: who's in it, its packs,
-    /// how many of this PC's packs it gets.
-    fn group_look(&self, g: &Group, recipes: &[Event], size: Rems, cx: &mut Context<Self>) -> (Div, String) {
+    /// A group's line under its name: who's in it, its packs, how many of
+    /// this PC's packs it gets.
+    fn group_line(&self, g: &Group, recipes: &[Event], cx: &App) -> String {
         let s = self.store.read(cx);
         let me = s.mailbox_id();
         // Someone being taken out (Undo still open) already counts as gone.
-        let others: Vec<_> = g.members.iter().filter(|m| m.id != me && !self.leaving(&g.id, &m.id)).cloned().collect();
+        let others: Vec<_> = g.members.iter().filter(|m| m.id != me && !self.leaving(&g.id, &m.id)).collect();
         let in_it = others.iter().filter(|m| m.joined).count();
         let asked = others.len() - in_it;
         let mine = s.instances().iter().filter(|i| !i.id.is_empty() && s.settings().shares_with_group(&i.id, &g.id)).count();
@@ -1656,17 +1517,16 @@ impl FriendsPanel {
         if mine > 0 {
             sub += &format!(" · gets {mine} of your packs");
         }
-        let faces: Vec<AnyElement> = others.iter().take(3).map(|m| face(&self.store, &m.mc_id, &m.name, size, cx)).collect();
-        (widgets::face_stack(faces, cx.theme().sidebar, size, cx.theme().radius), sub)
+        sub
     }
 
     /// A group's ⋯: rename, add friends, delete (its maker), or leave.
-    fn group_menu(&self, g: &Group, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn group_menu(&self, ix: usize, g: &Group, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let s = self.store.read(cx);
         let mine = g.owner == s.mailbox_id();
         let can_add = mine && s.mailbox_friends().iter().any(|f| !g.members.iter().any(|m| m.id == f.id));
         let (view, g2) = (cx.entity(), g.clone());
-        Button::new("group-menu")
+        Button::new(("group-menu", ix))
             .ghost()
             .xsmall()
             .icon(IconName::Ellipsis)
@@ -1713,7 +1573,7 @@ impl FriendsPanel {
                     v4.update(cx, |t, cx| {
                         t.confirm_group(
                             format!("Leave {name}?"),
-                            "Packs you got only from this group stop getting changes. Your copies stay on your PC, listed under \u{201c}These won't change any more\u{201d}.".into(),
+                            "Packs you got only from this group stop getting changes. Your copies stay on your PC, listed under \u{201c}Won't change any more\u{201d} in Packs.".into(),
                             "Leave group",
                             Rc::new(move |s, cx| s.leave_group(&id, cx)),
                             window,
@@ -1724,20 +1584,19 @@ impl FriendsPanel {
             })
     }
 
-    /// A group's page: an invitation's answer first; then "Keep my packs
-    /// the same as the group", the packs in it, and the people.
-    fn group_page(&mut self, g: &Group, recipes: &[Event], down: bool, window: &mut Window, cx: &mut Context<Self>) -> (Option<AnyElement>, AnyElement) {
-        let theme = cx.theme().clone();
-        let (_, sub) = self.group_look(g, recipes, rems(1.5), cx);
-        let menu = g.me.joined.then(|| self.group_menu(g, cx));
-        let top = h_flex()
-            .flex_none()
-            .gap_2()
+    /// A group's section head on the People tab: its name and line, the
+    /// settings button and its ⋯. A friend dragged onto it joins it.
+    fn group_head(&self, ix: usize, g: &Group, recipes: &[Event], cx: &mut Context<Self>) -> AnyElement {
+        let sub = self.group_line(g, recipes, cx);
+        let open = self.open_group.as_deref() == Some(g.id.as_str());
+        let gid = g.id.clone();
+        let head = h_flex()
+            .id(("group-head", ix))
+            .gap_1()
             .pl_3()
             .pr_2()
-            .py_1p5()
-            .border_b_1()
-            .border_color(theme.border)
+            .pt_2p5()
+            .pb_1()
             .child(
                 v_flex()
                     .flex_1()
@@ -1745,221 +1604,34 @@ impl FriendsPanel {
                     .child(div().text_sm().font_semibold().truncate().child(g.name.clone()))
                     .child(widgets::caption(sub, cx).text_xs().truncate()),
             )
-            .children(menu)
-            .into_any_element();
-        let s = self.store.read(cx);
-        let me = s.mailbox_id();
-        let mine = g.owner == me;
-        let owner_name = g.members.iter().find(|m| m.id == g.owner).map(|m| name_or(&m.name, "A friend")).unwrap_or_else(|| "A friend".into());
-        let my_packs: Vec<(PathBuf, String)> = s
-            .instances()
-            .iter()
-            .filter(|i| !i.id.is_empty() && s.settings().shares_with_group(&i.id, &g.id))
-            .map(|i| (i.root.clone(), i.name.clone()))
-            .collect();
-        let can_add = mine && s.mailbox_friends().iter().any(|f| !g.members.iter().any(|m| m.id == f.id));
-        // You first, then whoever made it, then the rest.
-        let mut members: Vec<_> = g.members.iter().filter(|m| !self.leaving(&g.id, &m.id)).cloned().collect();
-        members.sort_by_key(|m| (m.id != me, m.id != g.owner));
-        // How each member's copy stands (what this PC knows of theirs), and
-        // this PC's own, for the chips.
-        let (member_state, my_state): (Vec<Member>, Option<Status>) = {
-            let s = self.store.read(cx);
-            let copies: Vec<&hopper::groupkey::PackCopy> = s.settings().group_copies.iter().filter(|c| c.group == g.id).collect();
-            let states = members
-                .iter()
-                .map(|m| if m.id == me || !m.joined { Member::Unknown } else { s.sync_member_state(&g.id, &m.id) })
-                .collect();
-            let mine = copies
-                .iter()
-                .filter_map(|c| s.instances().iter().find(|i| i.id == c.local))
-                .filter_map(|i| s.group_status(&i.root))
-                .min_by_key(|st| st.rank());
-            (states, mine)
-        };
-        let member_rows: Vec<AnyElement> = members
-            .iter()
-            .enumerate()
-            .map(|(mi, m)| {
-                let you = m.id == me;
-                let name = if you { "You".to_string() } else { name_or(&m.name, "A friend") };
-                let friend = self.store.read(cx).mailbox_friends().iter().find(|f| f.id == m.id).cloned();
-                // The relay hides a non-friend's online status and face, so
-                // they'd always read "Offline": show neither.
-                let hidden = !you && friend.is_none();
-                let status = member_status(m, you, friend.as_ref(), down);
-                let status = match (m.id == g.owner, status.is_empty()) {
-                    (true, true) => "Made the group".to_string(),
-                    (true, false) => format!("Made the group · {status}"),
-                    _ => status,
-                };
-                let mc_id = friend.as_ref().map(|f| f.mc_id.as_str()).filter(|id| !id.is_empty()).unwrap_or(&m.mc_id).to_string();
-                let f = face(&self.store, &mc_id, &m.name, rems(1.25), cx);
-                let row_id = SharedString::from(format!("gm:{mi}"));
-                // Dragged off a group this PC made, they move; off another
-                // group, they're added where they land.
-                let drag = (!you).then(|| self.drag_of(&m.id, &name, mine.then(|| g.id.clone())));
-                let menu = drag.clone().map(|d| {
-                    let b = self.member_menu(SharedString::from(format!("gm-menu:{mi}")), g, d, down, cx);
-                    widgets::reveal_on_hover(row_id.clone(), SharedString::from(format!("gm-menu-at:{mi}")), b, window, cx)
-                });
-                let row = h_flex()
-                    .id(row_id.clone())
-                    .group(row_id.clone())
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .hover(|s| widgets::row_hover(s, cx));
-                let row = match drag {
-                    Some(d) if !down => self.start_drag(row, d, cx),
-                    _ => row,
-                };
-                let row = if hidden && m.joined {
-                    row.tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("Not your friend: status hidden").build(w, cx))
-                } else {
-                    row
-                };
-                // In step or behind: this PC's own copy for "You", the last
-                // thing a member sent for the others.
-                let (label, tone, tip) = if you {
-                    match &my_state {
-                        Some(st) => (st.label().to_string(), st.tone(), st.detail(now())),
-                        None => (String::new(), Tone::Quiet, String::new()),
-                    }
-                } else if !m.joined {
-                    // Invited, not in yet: "Invited" says it.
-                    (String::new(), Tone::Quiet, String::new())
-                } else {
-                    let ms = &member_state[mi];
-                    (ms.label(), ms.tone(), ms.detail(&name))
-                };
-                let chip = (!label.is_empty()).then(|| {
-                    let tip: SharedString = tip.into();
-                    div()
-                        .id(SharedString::from(format!("gm-state:{mi}")))
-                        .flex_none()
-                        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-                        .child(widgets::chip(tone_color(tone, cx)).child(label))
-                });
-                row.child(f)
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().text_sm().child(name.clone()))
-                            .when(!status.is_empty(), |c| c.child(widgets::caption(status, cx).text_xs())),
-                    )
-                    .when(!m.joined, |r| r.child(widgets::chip(theme.muted_foreground).child("Invited")))
-                    .children(chip)
-                    .children(menu)
-                    // "You" has no menu: keep its chip under the others'.
-                    .when(you, |r| r.child(div().flex_none().w(px(19.))))
-                    .into_any_element()
-            })
-            .collect();
-        // Packs others share with the group, as the friends' pack rows.
-        let shared: Vec<Event> = recipes.iter().filter(|e| e.from != me && e.groups.contains(&g.id)).cloned().collect();
-        let pack_rows: Vec<AnyElement> = shared
-            .iter()
-            .enumerate()
-            .map(|(pi, e)| self.their_pack(&format!("g:{pi}"), e, Some(name_or(&e.from_name, "a friend")), false, down, window, cx))
-            .collect();
-        let in_step = g.me.in_step;
-        let step_id = g.id.clone();
-        let pack_state: Vec<Option<(Status, bool, Option<String>)>> = {
-            let s = self.store.read(cx);
-            my_packs
-                .iter()
-                .map(|(root, _)| s.group_status(root).map(|st| (st, s.group_pulling(root), s.group_pulled(root).map(|(t, _)| t.to_string()))))
-                .collect()
-        };
-        // A copy kept by the sync core says how it stands in the chip's words
-        // (`syncchip::group_look`): the same as its chip and its popover.
-        let sync_lines: Vec<Option<(hopper::syncchip::GroupLook, Vec<String>)>> = {
-            let s = self.store.read(cx);
-            let t = now();
-            my_packs.iter().map(|(root, _)| s.sync_state(root, s.sync_connected()).map(|st| (hopper::syncchip::group_look(&st, t), s.sync_old_friends(root)))).collect()
-        };
-        let my_rows: Vec<AnyElement> = my_packs
-            .iter()
-            .enumerate()
-            .map(|(pi, (root, name))| {
-                let root = root.clone();
-                let state = pack_state[pi].clone();
-                let sync_line = sync_lines[pi].clone();
-                let row_id = SharedString::from(format!("gp-mine:{pi}"));
-                let pull = state.as_ref().map(|(st, pulling, _)| {
-                    let b = self.pull_button(SharedString::from(format!("gp-pull:{pi}")), root.clone(), *pulling, st, cx);
-                    if matches!(st, Status::InStep { .. }) {
-                        widgets::reveal_on_hover(row_id.clone(), SharedString::from(format!("gp-pull-at:{pi}")), b, window, cx).into_any_element()
-                    } else {
-                        b.into_any_element()
-                    }
-                });
-                h_flex()
-                    .id(row_id.clone())
-                    .group(row_id)
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .hover(|s| widgets::row_hover(s, cx))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("gp-mine-name:{pi}")))
-                                    .truncate()
-                                    .text_sm()
-                                    .clickable(cx)
-                                    .hover(|s| s.text_color(crate::theme::ink(theme.primary)))
-                                    .child(name.clone())
-                                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(FriendsEvent::Show(root.clone())))),
-                            )
-                            .child(widgets::caption("Yours", cx).text_xs())
-                            .when_some(state.as_ref().filter(|_| sync_line.is_none()), |c, (st, _, said)| c.child(status_line(st, said.as_deref(), false, cx)))
-                            .when_some(sync_line.as_ref(), |c, (gl, old)| c.child(sync_status_line(gl, old, cx))),
-                    )
-                    .children(pull)
-                    .child(
-                        Button::new(SharedString::from(format!("gp-change:{pi}")))
-                            .xsmall()
-                            .outline()
-                            .label("Change")
-                            .tooltip("Choose who gets this pack")
-                            .on_click(cx.listener(|this, _, window, cx| this.open(Page::Packs, window, cx))),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-        let n_packs = pack_rows.len() + my_rows.len();
-        let settings_block = self.shared_settings_block(g, cx);
+            .child(
+                Button::new(("group-settings", ix))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Settings)
+                    .selected(open)
+                    .tooltip(if open { "Hide group settings" } else { "Group settings" })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_group = (this.open_group.as_deref() != Some(gid.as_str())).then(|| gid.clone());
+                        cx.notify();
+                    })),
+            )
+            .child(self.group_menu(ix, g, cx));
+        let texts = self.dragging.as_ref().map(|d| self.drop_text(g, d, cx));
         let gid = g.id.clone();
-        // Only the group's maker adds people; say who, where it can't be done.
-        let add = if g.me.joined {
-            let b = Button::new("group-add").xsmall().ghost().icon(IconName::Plus).label("Add");
-            Some(if mine {
-                b.disabled(down || !can_add)
-                    .tooltip(if down {
-                        CANT_CONNECT.to_string()
-                    } else if can_add {
-                        "Ask another friend into this group".to_string()
-                    } else {
-                        "All your friends are in this group".to_string()
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| this.group_dialog(GroupMode::Add(gid.clone()), None, window, cx)))
-            } else {
-                b.disabled(true).tooltip(format!("Only {owner_name} can add people"))
-            })
-        } else {
-            None
-        };
-        let card = |c: Div| c.mx_3().mt_3().p_3().rounded(theme.radius_lg).border_1().border_color(theme.border);
-        let (owner_only, push_by_hand) = {
-            let s = self.store.read(cx);
-            (s.group_owner_only(&g.id), s.push_by_hand())
-        };
+        self.drop_target(head, texts, move |this, d, window, cx| this.drop_on(&gid, d, window.modifiers().control, window, cx), cx)
+            .into_any_element()
+    }
+
+    /// A group's settings, under its head while open: keeping packs the
+    /// same as the group, whose changes to take, Push, and the mods whose
+    /// settings it shares.
+    fn group_settings(&self, g: &Group, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let s = self.store.read(cx);
+        let owner_name = g.members.iter().find(|m| m.id == g.owner).map(|m| name_or(&m.name, "A friend")).unwrap_or_else(|| "A friend".into());
+        let (owner_only, push_by_hand) = (s.group_owner_only(&g.id), s.push_by_hand());
+        let step_id = g.id.clone();
         // "Take changes from": not on the maker's own PC, where it means
         // nothing.
         let take_from = owner_only.map(|only| {
@@ -1991,7 +1663,7 @@ impl FriendsPanel {
                         })),
                 )
         });
-        // The per-PC choice lives in Settings; the group page says it.
+        // The per-PC choice lives in Settings; the group says it.
         let push_line = push_by_hand.then(|| {
             h_flex()
                 .gap_2()
@@ -2006,58 +1678,46 @@ impl FriendsPanel {
                         .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::app::OpenPushSetting), cx)),
                 )
         });
-        let setting = g.me.joined.then(|| {
-            card(v_flex().gap_3())
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .items_start()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_0p5()
-                                .child(div().text_sm().font_medium().child("Keep my packs the same as the group"))
-                                .child(widgets::fine_print(
-                                    "Hopper asks before getting a pack someone shares with the group. Once you have one, when anyone changes a mod in it, your copy changes too. Your other instances don't change.",
-                                    cx,
-                                )),
-                        )
-                        .child(crate::switch::Switch::new("group-step").checked(in_step).on_click({
-                            let store = self.store.clone();
-                            move |v: &bool, _, cx| {
-                                let (id, v) = (step_id.clone(), *v);
-                                store.update(cx, |s, cx| s.set_in_step(&id, v, cx))
-                            }
-                        })),
-                )
-                .children(take_from)
-                .children(push_line)
-        });
-        let ask = (!g.me.joined).then(|| self.invitation(0, g, down, cx));
-        let zone = self.take_out_zone(g, cx);
-        let top = match zone {
-            Some(z) => v_flex().flex_none().child(top).child(z).into_any_element(),
-            None => top,
-        };
-        let body = v_flex()
-            .pb_2()
-            .children(ask)
-            .children(setting)
-            .child(cap("Packs", (n_packs > 0).then_some(n_packs), None, cx))
-            .children(pack_rows)
-            .children(my_rows)
-            .when(n_packs == 0, |c| {
-                c.child(div().px_3().child(widgets::fine_print(
-                    if g.me.joined { "Nobody has shared a pack with the group yet. Share yours under Packs on the left." } else { "Join to get the packs the group shares." },
-                    cx,
-                )))
-            })
-            .children(settings_block)
-            .child(cap("People", Some(member_rows.len()), add.map(|b| b.into_any_element()), cx))
-            .children(member_rows)
-            .into_any_element();
-        (Some(top), body)
+        let shared = self.shared_settings_block(g, cx);
+        v_flex()
+            .pb_1()
+            .child(
+                v_flex()
+                    .mx_3()
+                    .mt_1()
+                    .p_3()
+                    .gap_3()
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .items_start()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(div().text_sm().font_medium().child("Keep my packs the same as the group"))
+                                    .child(widgets::fine_print(
+                                        "Hopper asks before getting a pack someone shares with the group. Once you have one, when anyone changes a mod in it, your copy changes too. Your other instances don't change.",
+                                        cx,
+                                    )),
+                            )
+                            .child(crate::switch::Switch::new("group-step").checked(g.me.in_step).on_click({
+                                let store = self.store.clone();
+                                move |v: &bool, _, cx| {
+                                    let (id, v) = (step_id.clone(), *v);
+                                    store.update(cx, |s, cx| s.set_in_step(&id, v, cx))
+                                }
+                            })),
+                    )
+                    .children(take_from)
+                    .children(push_line),
+            )
+            .children(shared)
+            .into_any_element()
     }
 
     /// The "Shared settings" section: one row per shared mod while there
@@ -2213,71 +1873,6 @@ impl FriendsPanel {
         out
     }
 
-    /// The live invite, while the + popover is shut: one line with the code
-    /// to copy, until a friend uses it or it runs out.
-    fn invite_reminder(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.plus_pop || self.invite_hidden {
-            return None;
-        }
-        let inv = self.plain_invite(cx)?;
-        self.tick(cx);
-        let theme = cx.theme().clone();
-        let left = inv.until.saturating_duration_since(Instant::now()).as_secs();
-        let shown = if inv.code.len() == 8 { format!("{} {}", &inv.code[..4], &inv.code[4..]) } else { inv.code.clone() };
-        let copy = inv.code.clone();
-        Some(
-            div()
-                .px_3()
-                .pt_2()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .px_2p5()
-                        .py_1p5()
-                        .rounded(theme.radius_lg)
-                        .border_1()
-                        .border_color(theme.border)
-                        .child(Icon::new(IconName::UserPlus).small().flex_none().text_color(theme.primary))
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_1()
-                                .text_xs()
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .child("Invite code")
-                                .child(div().font_semibold().font_family(theme.mono_font_family.clone()).child(shown))
-                                .child(format!("· {:02}:{:02} left", left / 60, left % 60)),
-                        )
-                        .child(
-                            Button::new("reminder-copy")
-                                .xsmall()
-                                .outline()
-                                .icon(IconName::Copy)
-                                .label("Copy")
-                                .tooltip("Copy the code to send it in a chat or message")
-                                .on_click(move |_, window, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                                    window.push_notification("Code copied. Send it to your friend.", cx);
-                                }),
-                        )
-                        .child(
-                            Button::new("reminder-hide")
-                                .xsmall()
-                                .ghost()
-                                .icon(IconName::Close)
-                                .tooltip("Hide this. The code works until it runs out.")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.invite_hidden = true;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .into_any_element(),
-        )
-    }
-
     /// No friends, nothing shared and no group yet: what Friends does, the
     /// Invite button (it opens the invite popover under itself) and a way
     /// to paste a friend's code.
@@ -2301,7 +1896,6 @@ impl FriendsPanel {
                         if this.plus_pop && !this.join_only {
                             return this.set_plus(false, cx);
                         }
-                        this.invite_hidden = false;
                         if this.plain_invite(cx).is_none() {
                             this.store.update(cx, |s, cx| s.make_invite("", cx));
                         }
@@ -2325,11 +1919,7 @@ impl FriendsPanel {
                 this.join_only = true;
                 this.join_code.update(cx, |s, cx| s.focus(window, cx));
             }));
-        let reminder = self.invite_reminder(cx);
         v_flex()
-            .w_full()
-            .children(reminder)
-            .child(v_flex()
             .w_full()
             .px_4()
             .pt_6()
@@ -2345,13 +1935,13 @@ impl FriendsPanel {
             .child(widgets::fine_print(
                 "Nothing to sign up for. Hopper only sends your friend codes and mod lists. Your worlds and other files stay on your PC.",
                 cx,
-            )))
+            ))
             .into_any_element()
     }
 
     /// Your packs: each with the faces of who gets it and its Share button,
     /// under the "every pack starts private" line until it's closed.
-    fn my_packs(&mut self, down: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn my_packs(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let s = self.store.read(cx);
         let me = s.mailbox_id();
@@ -2398,8 +1988,29 @@ impl FriendsPanel {
                 let anchors = self.anchors.clone();
                 let key = inst.id.clone();
                 let view = cx.entity();
+                // A pack of yours kept with a group says how it stands, with
+                // Pull or Push when there's something to do. A copy you
+                // follow says it under From friends instead.
+                let s = self.store.read(cx);
+                let kept_with_group = s.follow_at(&inst.root).is_none() && !in_groups.is_empty();
+                let state = kept_with_group
+                    .then(|| s.group_status(&inst.root).map(|st| (st, s.group_pulling(&inst.root), s.group_pulled(&inst.root).map(|(t, _)| t.to_string()))))
+                    .flatten();
+                let sync_line = kept_with_group
+                    .then(|| s.sync_state(&inst.root, s.sync_connected()).map(|st| (hopper::syncchip::group_look(&st, now()), s.sync_old_friends(&inst.root))))
+                    .flatten();
+                let row_id = SharedString::from(format!("my-pack:{i}"));
+                let pull = state.as_ref().map(|(st, pulling, _)| {
+                    let b = self.pull_button(SharedString::from(format!("my-pull:{i}")), inst.root.clone(), *pulling, st, cx);
+                    if matches!(st, Status::InStep { .. }) {
+                        widgets::reveal_on_hover(row_id.clone(), SharedString::from(format!("my-pull-at:{i}")), b, window, cx).into_any_element()
+                    } else {
+                        b.into_any_element()
+                    }
+                });
                 h_flex()
-                    .id(("my-pack", i))
+                    .id(row_id.clone())
+                    .group(row_id)
                     .gap_2()
                     .px_3()
                     .py_1p5()
@@ -2443,8 +2054,11 @@ impl FriendsPanel {
                                                 .on_click(cx.listener(move |this, _, _, cx| this.set_pop(Some(id.clone()), cx))),
                                         )
                                     }),
-                            ),
+                            )
+                            .when_some(state.as_ref().filter(|_| sync_line.is_none()), |c, (st, _, said)| c.child(status_line(st, said.as_deref(), true, cx)))
+                            .when_some(sync_line.as_ref(), |c, (gl, old)| c.child(sync_status_line(gl, old, cx).pl(rems(1.625)))),
                     )
+                    .children(pull)
                     .children(faces)
                     .child(
                         div()
@@ -2514,14 +2128,7 @@ impl FriendsPanel {
     }
 }
 
-// ---- the rail and its pages ----------------------------------------------------
-
-/// A small mark on a rail tile: news (a dot), or a pack that needs a look.
-#[derive(Clone, Copy)]
-enum TileMark {
-    Dot(Hsla),
-    Alert(Hsla),
-}
+// ---- the tabs and their pages --------------------------------------------------
 
 impl FriendsPanel {
     /// Nobody yet: no friends, nothing shared with this PC and no group.
@@ -2530,128 +2137,132 @@ impl FriendsPanel {
         s.mailbox_friends().is_empty() && s.mailbox_recipes().is_empty() && s.mailbox_groups().is_empty()
     }
 
-    /// One tile on the rail: its art in a rounded square, centred in a slot
-    /// as wide as the rail. The open page's slot gets the selected look
-    /// (tint and the 3px bar on the rail's edge), as Discord marks the open
-    /// server. Clicking opens `page`.
-    #[allow(clippy::too_many_arguments)]
-    fn tile(&self, id: SharedString, selected: bool, tip: SharedString, art: AnyElement, mark: Option<TileMark>, page: Option<Page>, cx: &mut Context<Self>) -> Stateful<Div> {
-        let theme = cx.theme().clone();
-        let face = div()
-            .relative()
-            .flex_none()
-            .size(rems(TILE))
-            .rounded(theme.radius_lg)
-            // A see-through fill: it shows on light and dark panels alike.
-            .bg(theme.foreground.opacity(TILE_FILL))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(if selected { theme.foreground } else { theme.muted_foreground })
-            .child(art)
-            .when_some(mark, |d, m| match m {
-                TileMark::Dot(c) => d.child(
-                    div().absolute().top(px(-2.)).right(px(-2.)).size(px(10.)).rounded_full().border_2().border_color(theme.background).bg(c),
-                ),
-                TileMark::Alert(c) => d.child(
-                    div()
-                        .absolute()
-                        .top(px(-4.))
-                        .right(px(-4.))
-                        .size(px(16.))
-                        .rounded_full()
-                        .border_2()
-                        .border_color(theme.background)
-                        .bg(c)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(theme.background)
-                        .text_size(px(10.))
-                        .font_bold()
-                        .child("!"),
-                ),
-            });
-        let tip2 = tip.clone();
-        h_flex()
-            .id(id)
-            .w_full()
-            .flex_none()
-            .justify_center()
-            .py(px(3.))
-            .when(selected, |d| widgets::row_selected(d, cx))
-            .when(!selected, |d| d.hover(|s| widgets::row_hover(s, cx)))
-            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip2.clone()).build(w, cx))
-            .when_some(page, |d, page| {
-                d.clickable(cx).on_click(cx.listener(move |this, _, window, cx| this.open(page.clone(), window, cx)))
-            })
-            .child(face)
+    /// The open page's top (on a page opened from a tab) and its scrolling
+    /// body.
+    fn page_body(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) -> (Option<AnyElement>, AnyElement) {
+        let s = self.store.read(cx);
+        let friends = s.mailbox_friends().to_vec();
+        let all_recipes = s.mailbox_recipes().to_vec();
+        let recipes: Vec<Event> = all_recipes.iter().filter(|e| !s.pack_hidden(e)).cloned().collect();
+        let groups: Vec<Group> = s.mailbox_groups().to_vec();
+        if self.page == Page::Nearby {
+            // Works without the internet and without any friend.
+            let title = div().px_3().pb_2().text_sm().font_semibold().child("On this network");
+            return (Some(self.page_top(title, cx)), self.nearby.clone().into_any_element());
+        }
+        if self.page == Page::Packs {
+            return (None, self.packs_view(&friends, &recipes, &all_recipes, down, window, cx));
+        }
+        if self.nobody(cx) {
+            self.page = Page::People;
+            return (None, self.empty(down, cx));
+        }
+        let people = self.people(&recipes, &groups, down, cx);
+        if let Page::Friend(id) = self.page.clone() {
+            if let Some(p) = people.iter().find(|p| p.id == id) {
+                return self.friend_page(p, down, window, cx);
+            }
+            // Their page's friend is gone: the list again.
+            self.page = Page::People;
+        }
+        (None, self.people_tab(&people, &groups, &all_recipes, down, window, cx))
     }
 
-    /// A group's tile art: two members' faces, or the group's initials
-    /// when nobody else is in it yet.
-    fn group_art(&self, g: &Group, ring: Hsla, cx: &mut Context<Self>) -> AnyElement {
+    /// The People tab: group invitations, then each group you're in with
+    /// its people, then everyone in no group. Searching narrows them and
+    /// adds the packs that match.
+    fn people_tab(&mut self, people: &[Person], groups: &[Group], recipes: &[Event], down: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let me = self.store.read(cx).mailbox_id();
-        // Faces only when there are real ones: two blank heads say less
-        // than the group's initials.
-        let others: Vec<(String, String)> =
-            g.members.iter().filter(|m| m.id != me && m.joined && !m.mc_id.is_empty()).take(2).map(|m| (m.mc_id.clone(), m.name.clone())).collect();
-        if others.is_empty() {
-            return div().text_sm().font_semibold().child(initials(&g.name)).into_any_element();
+        let q = self.search.read(cx).value().to_string();
+        let words = widgets::search_words(&q);
+        let n_packs: usize = people.iter().map(|p| p.packs.len()).sum();
+        let searchable = people.len() > 6 || n_packs > 12 || !words.is_empty();
+        let mut list = v_flex().pb_2().when(searchable, |c| c.child(search_box(&self.search)));
+        let mut shown = 0;
+        if words.is_empty() {
+            for (gi, g) in groups.iter().enumerate().filter(|(_, g)| !g.me.joined) {
+                list = list.child(div().pt_2().child(self.invitation(gi, g, down, cx)));
+                shown += 1;
+            }
         }
-        let faces: Vec<AnyElement> = others.iter().map(|(mc, n)| face(&self.store, mc, n, rems(1.125), cx)).collect();
-        widgets::face_stack(faces, ring, rems(1.125), cx.theme().radius).into_any_element()
-    }
-
-    /// The rail: everyone, each group (invitations first), a new group,
-    /// and the packs at the foot.
-    fn rail(&self, groups: &[Group], cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let everyone = matches!(self.page, Page::Everyone | Page::Friend(_));
-        let mut order: Vec<&Group> = groups.iter().filter(|g| !g.me.joined).collect();
-        order.extend(groups.iter().filter(|g| g.me.joined));
-        let sync = sync_rows(self.store.read(cx));
-        let mut tiles: Vec<AnyElement> = Vec::new();
-        for g in order {
-            let open = self.page == Page::Group(g.id.clone());
-            let art = self.group_art(g, theme.background, cx);
-            let alert = alert_of(sync.iter().filter(|r| r.group == g.id), cx);
-            let (tip, mark) = if g.me.joined {
-                match alert {
-                    Some(_) => (format!("{}: a pack needs a look", g.name), alert),
-                    None => (g.name.clone(), None),
+        // Everyone in a group shows under it; the rest after the groups.
+        let mut grouped: Vec<String> = Vec::new();
+        for (gi, g) in groups.iter().enumerate().filter(|(_, g)| g.me.joined) {
+            // Whoever made it first, then the rest, the invited last.
+            let mut members: Vec<_> = g.members.iter().filter(|m| m.id != me && !self.leaving(&g.id, &m.id)).collect();
+            members.sort_by_key(|m| (m.id != g.owner, !m.joined));
+            let mut rows = Vec::new();
+            for (mi, m) in members.into_iter().enumerate() {
+                let p = people.iter().find(|p| p.id == m.id).cloned().unwrap_or_else(|| Person {
+                    friend: None,
+                    met: Met::Group,
+                    id: m.id.clone(),
+                    name: name_or(&m.name, "A friend"),
+                    packs: Vec::new(),
+                });
+                if m.joined {
+                    grouped.push(m.id.clone());
                 }
-            } else {
-                (format!("{}: you're asked to join", g.name), Some(TileMark::Dot(theme.primary)))
-            };
-            let t = self.tile(format!("rail-g:{}", g.id).into(), open, tip.into(), art, mark, Some(Page::Group(g.id.clone())), cx);
-            let texts = self.dragging.as_ref().map(|d| self.drop_text(g, d, cx));
-            let gid = g.id.clone();
-            let t = self.drop_target(t, texts, move |this, d, window, cx| this.drop_on(&gid, d, window.modifiers().control, window, cx), cx);
-            tiles.push(t.into_any_element());
+                if hits(&p.name, &words) {
+                    rows.push(self.person_row(&format!("g{gi}:{mi}"), &p, Some(g), &words, down, window, cx));
+                }
+            }
+            if !words.is_empty() && rows.is_empty() {
+                continue;
+            }
+            shown += rows.len();
+            let head = self.group_head(gi, g, recipes, cx);
+            let settings = (self.open_group.as_deref() == Some(g.id.as_str())).then(|| self.group_settings(g, cx));
+            let zone = self.take_out_zone(g, cx);
+            list = list.child(head).children(settings).children(zone).children(rows);
         }
+        let rest: Vec<AnyElement> = people
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !grouped.contains(&p.id) && hits(&p.name, &words))
+            .map(|(i, p)| self.person_row(&format!("p:{i}"), p, None, &words, down, window, cx))
+            .collect();
+        shown += rest.len();
+        if !rest.is_empty() && groups.iter().any(|g| g.me.joined) {
+            list = list.child(cap("Not in a group", Some(rest.len()), None, cx));
+        }
+        list = list.children(rest);
+        if !words.is_empty() {
+            let s = self.store.read(cx);
+            let found: Vec<(Event, String)> = people
+                .iter()
+                .flat_map(|p| p.packs.iter().map(move |e| (e.clone(), p.name.clone())))
+                .filter(|(e, _)| hits(&pack_name(e), &words) && s.followers_of(&e.from, &e.inst).is_empty())
+                .collect();
+            let hits: Vec<AnyElement> =
+                found.iter().enumerate().map(|(i, (e, by))| self.their_pack(&format!("hit:{i}"), e, Some(by.clone()), false, down, window, cx)).collect();
+            shown += hits.len();
+            if !hits.is_empty() {
+                list = list.child(cap("Packs", Some(hits.len()), None, cx)).children(hits);
+            }
+            if shown == 0 {
+                list = list.child(div().px_3().py_3().child(widgets::fine_print(format!("Nothing matches \u{201c}{q}\u{201d}."), cx)));
+            }
+            return list.into_any_element();
+        }
+        // New group: also where a dragged friend lands to start one.
         let can_group = self.can_group(cx);
-        let plus = self
-            .tile(
-                "rail-new".into(),
-                false,
-                if can_group { "New group".into() } else { "Make a group once you have a friend".into() },
-                Icon::new(IconName::Plus).small().into_any_element(),
-                None,
-                None,
-                cx,
-            )
-            .when(!can_group, |d| d.opacity(0.5))
-            .when(can_group, |d| {
-                d.clickable(cx).on_click(cx.listener(|this, _, window, cx| this.group_dialog(GroupMode::New, None, window, cx)))
-            });
-        // Dropped on +: a new group with them in it.
+        let new_group = div().id("new-group").px_1p5().pt_2().child(
+            Button::new("new-group-button")
+                .ghost()
+                .small()
+                .icon(IconName::Plus)
+                .label("New group")
+                .disabled(!can_group)
+                .tooltip(if can_group { "Share packs with several friends at once" } else { "Make a group once you have a friend" })
+                .on_click(cx.listener(|this, _, window, cx| this.group_dialog(GroupMode::New, None, window, cx))),
+        );
         let texts = self.dragging.as_ref().map(|d| {
             let t = if can_group { format!("New group with {}", d.name) } else { CANT_CONNECT.to_string() };
             (t.clone(), t, can_group)
         });
-        let plus = self.drop_target(
-            plus,
+        let new_group = self.drop_target(
+            new_group,
             texts,
             |this, d, window, cx| {
                 if this.can_group(cx) {
@@ -2660,269 +2271,126 @@ impl FriendsPanel {
             },
             cx,
         );
-        let nearby_open = self.page == Page::Nearby;
-        let packs_open = self.page == Page::Packs;
-        let packs_alert = alert_of(sync.iter(), cx);
-        v_flex()
-            .flex_none()
-            .w(rems(RAIL_W))
-            .h_full()
-            .border_r_1()
-            .border_color(theme.border)
-            .py_1p5()
-            .gap_1()
-            .child(self.tile(
-                "rail-everyone".into(),
-                everyone,
-                "Everyone".into(),
-                Icon::new(IconName::Users).small().into_any_element(),
-                None,
-                Some(Page::Everyone),
-                cx,
-            ))
-            .child(div().flex_none().mx_auto().w(rems(1.5)).h_px().my_0p5().bg(theme.border))
-            .child(v_flex().id("rail-groups").flex_1().min_h_0().overflow_y_scroll().gap_1().children(tiles).child(plus))
-            .child(self.tile(
-                "rail-nearby".into(),
-                nearby_open,
-                "On this network: PCs near you, no internet needed".into(),
-                Icon::new(IconName::Monitor).small().into_any_element(),
-                None,
-                Some(Page::Nearby),
-                cx,
-            ))
-            .child(self.tile(
-                "rail-packs".into(),
-                packs_open,
-                if packs_alert.is_some() { "Packs: one needs a look".into() } else { "Packs: yours and your friends'".into() },
-                Icon::new(IconName::Package).small().into_any_element(),
-                packs_alert,
-                Some(Page::Packs),
-                cx,
-            ))
-            .into_any_element()
+        list.child(new_group).into_any_element()
     }
 
-    /// The bar above a page: its title, and something on the right.
-    fn page_head(&self, title: impl Into<SharedString>, right: Option<AnyElement>, cx: &App) -> AnyElement {
-        h_flex()
-            .flex_none()
-            .h(rems(2.5))
-            .pl_3()
-            .pr_2()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(div().flex_1().min_w_0().truncate().text_sm().font_semibold().child(title.into()))
-            .children(right)
-            .into_any_element()
-    }
-
-    /// What's beside the rail: the open page's top and its scrolling body.
-    fn page_body(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) -> (Option<AnyElement>, AnyElement) {
-        let s = self.store.read(cx);
-        let friends = s.mailbox_friends().to_vec();
-        let all_recipes = s.mailbox_recipes().to_vec();
-        let recipes: Vec<Event> = all_recipes.iter().filter(|e| !s.pack_hidden(e)).cloned().collect();
-        let groups: Vec<Group> = s.mailbox_groups().to_vec();
-        if self.page == Page::Nearby {
-            // Works without the internet and without any friend: no list
-            // of friends needed.
-            let top = self.page_head("On this network", None, cx);
-            return (Some(top), self.nearby.clone().into_any_element());
-        }
-        if self.page == Page::Packs {
-            let top = self.page_head("Packs", None, cx);
-            return (Some(top), self.packs_view(&friends, &recipes, &all_recipes, down, window, cx));
-        }
-        if self.nobody(cx) {
-            self.page = Page::Everyone;
-            return (None, self.empty(down, cx));
-        }
-        let people = self.people(&recipes, &groups, down, cx);
-        match self.page.clone() {
-            Page::Friend(id) => {
-                if let Some(p) = people.iter().find(|p| p.id == id) {
-                    return self.friend_page(p, down, window, cx);
-                }
-            }
-            Page::Group(id) => {
-                if let Some(g) = groups.iter().find(|g| g.id == id) {
-                    return self.group_page(g, &all_recipes, down, window, cx);
-                }
-            }
-            Page::Everyone | Page::Packs | Page::Nearby => {}
-        }
-        // The page's friend or group is gone: everyone again.
-        self.page = Page::Everyone;
-        let online = people.iter().filter(|p| p.friend.as_ref().is_some_and(|f| f.online) && !down).count();
-        let right = (online > 0).then(|| widgets::caption(format!("{online} online"), cx).text_xs().flex_none().into_any_element());
-        let top = self.page_head("Everyone", right, cx);
-        (Some(top), self.everyone(&people, &recipes, down, window, cx))
-    }
-
-    /// Everyone: online friends, then offline ones, then members of your
-    /// groups, then people who only share a pack with you. Searching narrows them and adds the packs that match.
-    fn everyone(&mut self, people: &[Person], recipes: &[Event], down: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let s = self.store.read(cx);
-        let has_friends = people.iter().any(|p| p.friend.is_some());
-        let prompt = has_friends && s.settings().shared_with.is_empty() && !s.settings().share_prompt_done;
-        let q = self.search.read(cx).value().to_string();
-        let words = widgets::search_words(&q);
-        let n_packs: usize = people.iter().map(|p| p.packs.len()).sum();
-        let searchable = people.len() > 6 || n_packs > 12 || !words.is_empty();
-        let reminder = self.invite_reminder(cx);
-        let mut on_rows = Vec::new();
-        let mut off_rows = Vec::new();
-        let mut other_rows = Vec::new();
-        let mut sharer_rows = Vec::new();
-        for (i, p) in people.iter().enumerate().filter(|(_, p)| hits(&p.name, &words)) {
-            let row = self.friend_row(i, p, &words, down, window, cx);
-            match &p.friend {
-                Some(f) if f.online && !down => on_rows.push(row),
-                Some(_) => off_rows.push(row),
-                None if p.met == Met::Pack => sharer_rows.push(row),
-                None => other_rows.push(row),
-            }
-        }
-        let mut pack_hits: Vec<AnyElement> = Vec::new();
-        if !words.is_empty() {
-            let s = self.store.read(cx);
-            let found: Vec<(Event, String)> = people
-                .iter()
-                .flat_map(|p| p.packs.iter().map(move |e| (e.clone(), p.name.clone())))
-                .filter(|(e, _)| hits(&pack_name(e), &words) && s.followers_of(&e.from, &e.inst).is_empty())
-                .collect();
-            for (i, (e, by)) in found.iter().enumerate() {
-                pack_hits.push(self.their_pack(&format!("hit:{i}"), e, Some(by.clone()), false, down, window, cx));
-            }
-        }
-        let _ = recipes;
-        let nothing = !words.is_empty() && on_rows.is_empty() && off_rows.is_empty() && other_rows.is_empty() && sharer_rows.is_empty() && pack_hits.is_empty();
-        let groups_here = self.store.read(cx).mailbox_groups().iter().any(|g| g.me.joined);
-        v_flex()
-            .pb_2()
-            .when(prompt, |c| c.child(div().px_3().pt_3().child(self.prompt(cx))))
-            .children(reminder)
-            .when(searchable, |c| c.child(search_box(&self.search)))
-            .when(!on_rows.is_empty(), |c| c.child(cap("Online", Some(on_rows.len()), None, cx)).children(on_rows))
-            .when(!off_rows.is_empty(), |c| c.child(cap("Offline", Some(off_rows.len()), None, cx)).children(off_rows))
-            .when(!other_rows.is_empty(), |c| c.child(cap("In your groups", Some(other_rows.len()), None, cx)).children(other_rows))
-            .when(!sharer_rows.is_empty(), |c| c.child(cap("Sharing with you", Some(sharer_rows.len()), None, cx)).children(sharer_rows))
-            .when(!pack_hits.is_empty(), |c| c.child(cap("Packs", Some(pack_hits.len()), None, cx)).children(pack_hits))
-            .when(nothing, |c| c.child(div().px_3().py_3().child(widgets::fine_print(format!("Nothing matches \u{201c}{q}\u{201d}."), cx))))
-            .when(words.is_empty() && has_friends, |c| {
-                c.child(div().px_3().py_3().child(widgets::fine_print(
-                    if groups_here {
-                        "Open a friend to see the packs they share with you. Drag a friend onto a group on the left to add them."
-                    } else {
-                        "Open a friend to see the packs they share with you."
-                    },
-                    cx,
-                )))
-            })
-            .into_any_element()
-    }
-
-    /// The Packs page: this PC's packs and who gets each, the friends'
-    /// packs (followed ones first), and the follows that stopped.
-    /// The top of the Packs page when a followed copy needs the player:
-    /// which pack, why, and the way on. Copies that are fine or only wait
-    /// for the game aren't listed; the header's chip covers those.
-    fn sync_card(&self, recipes: &[Event], down: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let s = self.store.read(cx);
-        let need: Vec<SyncRow> = sync_rows(s).into_iter().filter(|r| r.state.rank() <= 1).collect();
-        if need.is_empty() {
-            return None;
-        }
+    /// The one line under the tabs when something needs the player: packs
+    /// that need a look (with Show, off the Packs tab), else changes
+    /// waiting for Push, else changes still on their way.
+    fn needs_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
-        let failed = matches!(need[0].state, CopyState::Failed(..));
-        let tint = if failed { theme.danger } else { theme.warning };
-        let title = match need.len() {
-            1 => "A pack you follow needs a look".to_string(),
-            n => format!("{n} packs you follow need a look"),
-        };
-        let mut rows: Vec<AnyElement> = Vec::new();
-        for (i, r) in need.iter().enumerate() {
-            let s = self.store.read(cx);
-            let note = r.state.note(&r.who).unwrap_or_default();
-            // Mods to ask about: Update asks. Anything else: the pack's page.
-            let held_event = matches!(r.state, CopyState::Held(_))
-                .then(|| recipes.iter().find(|e| s.followers_of(&e.from, &e.inst).iter().any(|f| Path::new(&f.root) == r.root)).cloned())
-                .flatten();
-            let action: AnyElement = match held_event {
-                Some(e) => self.update_button(format!("sync-update:{i}").into(), &e, r.root.clone(), down, cx).into_any_element(),
-                None => {
-                    let root = r.root.clone();
-                    Button::new(("sync-open", i))
-                        .xsmall()
-                        .outline()
-                        .label("Open")
-                        .tooltip("Open the pack's page")
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(FriendsEvent::Show(root.clone()))))
-                        .into_any_element()
-                }
+        let s = self.store.read(cx);
+        let rows = sync_rows(s);
+        let failed = rows.iter().any(|r| r.state.rank() == 0) || !s.given_up().is_empty();
+        let mut roots: Vec<PathBuf> = rows.into_iter().filter(|r| r.state.rank() <= 1).map(|r| r.root).collect();
+        for (root, _) in s.given_up() {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        let to_push = s.packs_to_push();
+        let unsent = s.unsent_line();
+        if !roots.is_empty() {
+            let text = match roots.len() {
+                1 => "1 pack needs you".to_string(),
+                n => format!("{n} packs need you"),
             };
-            let icon = if matches!(r.state, CopyState::Failed(..)) { (IconName::TriangleAlert, theme.danger) } else { (IconName::Info, theme.warning) };
-            rows.push(
+            let show = (self.page != Page::Packs).then(|| {
+                Button::new("needs-show")
+                    .xsmall()
+                    .outline()
+                    .label("Show")
+                    .on_click(cx.listener(|this, _, window, cx| this.open(Page::Packs, window, cx)))
+                    .into_any_element()
+            });
+            let color = if failed { theme.danger } else { theme.warning };
+            return Some(needs_bar(color, IconName::TriangleAlert, text, show, cx));
+        }
+        if !to_push.is_empty() {
+            let text = match to_push.as_slice() {
+                [(_, name, 0)] => format!("{name} has changes you haven't sent."),
+                [(_, name, n)] => format!("{name} has {} you haven't sent.", hopper::syncmode::changes_words(*n)),
+                many => format!("{} packs have changes you haven't sent.", many.len()),
+            };
+            let label = match to_push.as_slice() {
+                [(_, _, n)] => hopper::syncmode::push_label(*n),
+                _ => "Push all".to_string(),
+            };
+            let roots: Vec<PathBuf> = to_push.iter().map(|(r, _, _)| r.clone()).collect();
+            let store = self.store.clone();
+            let push = Button::new("friends-push-all")
+                .xsmall()
+                .outline()
+                .icon(IconName::Upload)
+                .label(label)
+                .tooltip("Sends your changes to the people you share with")
+                .on_click(move |_, _, cx| store.update(cx, |s, cx| s.push_changes(&roots, cx)));
+            return Some(needs_bar(theme.primary, IconName::Upload, text, Some(push.into_any_element()), cx));
+        }
+        unsent.map(|t| needs_bar(theme.primary, IconName::CloudUpload, t, None, cx))
+    }
+
+    /// The Packs tab: packs Hopper stopped updating, this PC's packs and
+    /// who gets each, the friends' packs (the ones that need you first,
+    /// then the ones you follow), and the follows that stopped.
+    fn packs_view(&mut self, friends: &[Friend], recipes: &[Event], all_recipes: &[Event], down: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // Packs Hopper stopped updating by itself: the player can start it
+        // again.
+        let given_up: Vec<AnyElement> = self
+            .store
+            .read(cx)
+            .given_up()
+            .into_iter()
+            .enumerate()
+            .map(|(i, (root, t))| {
+                let store = self.store.clone();
                 h_flex()
                     .gap_2()
                     .items_start()
-                    .child(Icon::new(icon.0).xsmall().flex_none().mt(px(3.)).text_color(crate::theme::chip_ink(icon.1)))
+                    .px_3()
+                    .pt_2()
+                    .child(div().flex_1().min_w_0().child(warn_line(t, cx).pl_0()))
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().text_sm().font_medium().truncate().child(r.name.clone()))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(note)),
+                        Button::new(("friends-try-again", i))
+                            .xsmall()
+                            .outline()
+                            .label("Try again")
+                            .on_click(move |_, _, cx| store.update(cx, |s, cx| s.try_follow_again(&root, cx))),
                     )
-                    .child(action)
-                    .into_any_element(),
-            );
-        }
-        Some(
-            v_flex()
-                .mx_3()
-                .mt_2()
-                .mb_1()
-                .p_2()
-                .gap_2()
-                .rounded(theme.radius)
-                .bg(tint.opacity(widgets::alpha::TINT))
-                .child(div().text_sm().font_semibold().child(title))
-                .children(rows)
-                .into_any_element(),
-        )
-    }
-
-    fn packs_view(&mut self, friends: &[Friend], recipes: &[Event], all_recipes: &[Event], down: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let mine = self.my_packs(down, cx);
-        let me = self.store.read(cx).mailbox_id();
-        let following = self.following(recipes, &[], down, cx);
-        // The rest of what friends share, each pack once however it came.
+                    .into_any_element()
+            })
+            .collect();
+        let mine = self.my_packs(down, window, cx);
         let s = self.store.read(cx);
-        let mut rest: Vec<Event> = recipes.iter().filter(|e| e.from != me && s.followers_of(&e.from, &e.inst).is_empty()).cloned().collect();
-        rest.sort_by_key(|e| std::cmp::Reverse(e.at));
-        let rest_rows: Vec<AnyElement> = rest
+        let me = s.mailbox_id();
+        // Each pack friends share once, however it came: the ones that
+        // need you first, then the ones you follow, then the newest.
+        let mut theirs: Vec<(u8, Event)> = recipes
+            .iter()
+            .filter(|e| e.from != me)
+            .map(|e| {
+                let rank = s.followers_of(&e.from, &e.inst).into_iter().filter(|f| f.ended.is_empty()).map(|f| copy_state(s, f, Path::new(&f.root)).rank()).min();
+                (rank.unwrap_or(u8::MAX), e.clone())
+            })
+            .collect();
+        theirs.sort_by_key(|(rank, e)| (*rank, std::cmp::Reverse(e.at)));
+        let rows: Vec<AnyElement> = theirs
             .iter()
             .enumerate()
-            .map(|(i, e)| {
+            .map(|(i, (_, e))| {
                 let by = self.via(e, cx);
                 self.their_pack(&format!("pk:{i}"), e, Some(by), false, down, window, cx)
             })
             .collect();
         let ended = self.ended_list(friends, all_recipes, cx);
         let ended_rows = self.ended_rows(ended, cx);
-        let nothing_in = following.is_empty() && rest_rows.is_empty();
-        let card = self.sync_card(recipes, down, cx);
         v_flex()
             .pb_2()
-            .children(card)
+            .children(given_up)
             .child(mine)
-            .child(cap("From friends", (!nothing_in).then_some(following.len() + rest_rows.len()), None, cx))
-            .when(nothing_in, |c| c.child(div().px_3().pb_1().child(widgets::fine_print("Packs your friends share with you show up here.", cx))))
-            .children(following)
-            .children(rest_rows)
+            .child(cap("From friends", (!rows.is_empty()).then_some(rows.len()), None, cx))
+            .when(rows.is_empty(), |c| c.child(div().px_3().pb_1().child(widgets::fine_print("Packs your friends share with you show up here.", cx))))
+            .children(rows)
             .when(!ended_rows.is_empty(), |c| {
                 c.child(cap("Won't change any more", Some(ended_rows.len()), None, cx))
                     .child(div().px_3().pb_1().child(widgets::fine_print(
@@ -2982,17 +2450,6 @@ impl FriendsPanel {
     }
 }
 
-/// A group's initials for its tile, as Discord does for a server without
-/// a picture: the first letters of its first two words ("drunk gamblers"
-/// is DG), or the first letter of a one-word name.
-fn initials(name: &str) -> String {
-    let firsts: Vec<char> = name.split_whitespace().filter_map(|w| w.chars().find(|c| c.is_alphanumeric())).take(2).collect();
-    match firsts.len() {
-        0 => "?".to_string(),
-        _ => firsts.into_iter().flat_map(char::to_uppercase).collect(),
-    }
-}
-
 /// Up to three faces of who gets something, overlapped, and how many more.
 /// (gpui-kit's `AvatarGroup` clips the initials at any size but its fixed
 /// pixel ones, which don't follow the zoom.)
@@ -3008,16 +2465,16 @@ fn faces_of(store: &Entity<Store>, people: &[(String, String)], ring: Hsla, size
 }
 
 /// One quiet line under every Friends page saying whether Hopper is
-/// connected, so a player knows a friend's change will show up by itself.
-/// The warning bar above still explains a lost connection.
+/// connected, so a player knows a friend's change will show up by itself,
+/// and why not when it can't connect.
 fn link_line(status: &SyncStatus, live: bool, cx: &App) -> Div {
     let theme = cx.theme();
-    let (dot, text) = match status {
-        SyncStatus::Ok if live => (theme.success, "Connected. Friends' changes show up right away."),
-        SyncStatus::Ok => (theme.success, "Connected. Friends' changes show up within a minute."),
-        SyncStatus::Down(e) if e == CANT_CONNECT => (theme.muted_foreground, "Offline. Hopper keeps trying."),
-        SyncStatus::Down(_) => (theme.warning, "Reconnecting…"),
-        SyncStatus::Connecting | SyncStatus::Off => (theme.muted_foreground, "Connecting…"),
+    let (dot, text): (Hsla, SharedString) = match status {
+        SyncStatus::Ok if live => (theme.success, "Connected. Friends' changes show up right away.".into()),
+        SyncStatus::Ok => (theme.success, "Connected. Friends' changes show up within a minute.".into()),
+        SyncStatus::Down(e) if e == CANT_CONNECT => (theme.muted_foreground, "Offline. Showing what you had last time. Hopper keeps trying.".into()),
+        SyncStatus::Down(e) => (theme.warning, format!("Can't connect: {e}").into()),
+        SyncStatus::Connecting | SyncStatus::Off => (theme.muted_foreground, "Connecting…".into()),
     };
     h_flex()
         .flex_none()
@@ -3030,6 +2487,23 @@ fn link_line(status: &SyncStatus, live: bool, cx: &App) -> Div {
         .child(widgets::caption(text, cx).text_xs().min_w_0())
 }
 
+/// The "Needs you" line under the tabs: an icon, what it is, a button.
+fn needs_bar(color: Hsla, icon: IconName, text: String, button: Option<AnyElement>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    h_flex()
+        .flex_none()
+        .gap_2()
+        .px_3()
+        .py_1p5()
+        .bg(color.opacity(widgets::alpha::TINT))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(Icon::new(icon).small().flex_none().text_color(crate::theme::chip_ink(color)))
+        .child(div().flex_1().min_w_0().text_sm().child(text))
+        .children(button)
+        .into_any_element()
+}
+
 impl Render for FriendsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -3040,11 +2514,7 @@ impl Render for FriendsPanel {
         let s = self.store.read(cx);
         let status = s.sync_status();
         let heard = !s.mailbox_friends().is_empty() || !s.mailbox_recipes().is_empty() || !s.mailbox_groups().is_empty();
-        let groups: Vec<Group> = s.mailbox_groups().to_vec();
         let down = matches!(status, SyncStatus::Down(_));
-        let unsent = s.unsent_line();
-        let to_push = s.packs_to_push();
-        let given_up = s.given_up();
         let live = s.friends_live();
         let body: AnyElement = match &status {
             SyncStatus::Off => self.off(cx),
@@ -3052,10 +2522,16 @@ impl Render for FriendsPanel {
                 v_flex().p_3().child(widgets::skeleton_rows(5, rems(2.75), cx)).into_any_element()
             }
             _ => {
-                // Down before the relay ever answered: the friend list isn't
-                // known, so don't show the "no friends yet" pitch.
-                let (top, content) = if down && !heard && !matches!(self.page, Page::Packs | Page::Nearby) {
-                    (None, div().into_any_element())
+                let tab = match self.page {
+                    Page::People => Some(0),
+                    Page::Packs => Some(1),
+                    _ => None,
+                };
+                // Down before the service ever answered: the friend list
+                // isn't known, so not the "no friends yet" pitch either.
+                let (top, content) = if down && !heard && self.page == Page::People {
+                    let says = "Hopper keeps trying. Your friends show up here once it connects.";
+                    (None, widgets::empty_state(IconName::CloudOff, "Can't connect right now", Some(says.into()), cx).into_any_element())
                 } else {
                     self.page_body(down, window, cx)
                 };
@@ -3063,122 +2539,29 @@ impl Render for FriendsPanel {
                 // starts at the top.
                 let scroll_id = match &self.page {
                     Page::Friend(id) => SharedString::from(format!("friends-scroll:f:{id}")),
-                    Page::Group(id) => SharedString::from(format!("friends-scroll:g:{id}")),
                     Page::Packs => SharedString::from("friends-scroll:packs"),
                     Page::Nearby => SharedString::from("friends-scroll:nearby"),
-                    Page::Everyone => SharedString::from("friends-scroll"),
+                    Page::People => SharedString::from("friends-scroll"),
                 };
-                let main = v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    // The internet being down doesn't touch PCs on this network.
-                    .when_some(match &status {
-                        SyncStatus::Down(e) if self.page != Page::Nearby => Some(e.clone()),
-                        _ => None,
-                    }, |c, e| {
-                        c.child(
-                            div().p_3().flex_none().child(
-                                widgets::notice_bar(theme.warning, IconName::CloudOff, cx).px_3().items_start().child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(div().text_sm().font_medium().child("Can't connect right now"))
-                                        .child(widgets::fine_print(
-                                            // The plain "can't reach" message would repeat the title.
-                                            match (heard, e == CANT_CONNECT) {
-                                                (false, _) => "We'll keep trying. Your friends show up here once Hopper connects.".to_string(),
-                                                (true, true) => "Showing what you had last time. We'll keep trying.".to_string(),
-                                                (true, false) => format!("Showing what you had last time. {e}"),
-                                            },
-                                            cx,
-                                        ))
-                                        // Changes made here wait for the connection.
-                                        .when_some(unsent.clone(), |c, t| {
-                                            c.child(div().pt_1().text_xs().text_color(theme.foreground).child(t))
-                                        }),
-                                ),
-                            ),
-                        )
-                    })
-                    // Connected, but changes still wait: on their way, or
-                    // the last send failed and Hopper tries again.
-                    .when_some(unsent.filter(|_| !down), |c, t| {
-                        c.child(
-                            div().p_3().flex_none().child(
-                                widgets::notice_bar(theme.primary, IconName::CloudUpload, cx)
-                                    .px_3()
-                                    .items_start()
-                                    .child(div().flex_1().min_w_0().text_sm().child(t)),
-                            ),
-                        )
-                    })
-                    // "Share my changes: When I press Push": what waits to
-                    // go out, and one button for all of it.
-                    .when(!to_push.is_empty(), |c| {
-                        let text = match to_push.as_slice() {
-                            [(_, name, 0)] => format!("{name} has changes you haven't sent."),
-                            [(_, name, n)] => format!("{name} has {} you haven't sent.", hopper::syncmode::changes_words(*n)),
-                            many => format!("{} packs have changes you haven't sent.", many.len()),
-                        };
-                        let label = match to_push.as_slice() {
-                            [(_, _, n)] => hopper::syncmode::push_label(*n),
-                            _ => "Push all".to_string(),
-                        };
-                        let roots: Vec<PathBuf> = to_push.iter().map(|(r, _, _)| r.clone()).collect();
-                        let store = self.store.clone();
-                        c.child(
-                            div().p_3().flex_none().child(
-                                widgets::notice_bar(theme.primary, IconName::Upload, cx).px_3().items_start().child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_2()
-                                        .child(div().text_sm().child(text))
-                                        .child(
-                                            h_flex().justify_end().child(
-                                                Button::new("friends-push-all")
-                                                    .small()
-                                                    .outline()
-                                                    .icon(IconName::Upload)
-                                                    .label(label)
-                                                    .tooltip("Sends your changes to the people you share with")
-                                                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.push_changes(&roots, cx))),
-                                            ),
-                                        ),
-                                ),
-                            ),
-                        )
-                    })
-                    // Packs Hopper stopped updating by itself: the player
-                    // can start it again. The button sits under the words so
-                    // they keep the panel's width.
-                    .children(given_up.into_iter().enumerate().map(|(i, (root, t))| {
-                        let store = self.store.clone();
-                        div().p_3().flex_none().child(
-                            widgets::notice_bar(theme.warning, IconName::TriangleAlert, cx).px_3().items_start().child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_2()
-                                    .child(div().text_sm().child(t))
-                                    .child(
-                                        h_flex().justify_end().child(
-                                            Button::new(("friends-try-again", i))
-                                                .small()
-                                                .outline()
-                                                .label("Try again")
-                                                .on_click(move |_, _, cx| store.update(cx, |s, cx| s.try_follow_again(&root, cx))),
-                                        ),
-                                    ),
-                            ),
-                        )
-                    }))
+                let tabs = tab.map(|t| {
+                    div().flex_none().px_3().border_b_1().border_color(theme.border).child(widgets::underline_tabs(
+                        "friends-tabs",
+                        vec![("People".into(), None), ("Packs".into(), None)],
+                        t,
+                        cx.listener(|this, ix: &usize, window, cx| this.open(if *ix == 1 { Page::Packs } else { Page::People }, window, cx)),
+                        cx,
+                    ))
+                });
+                let needs = tab.and_then(|_| self.needs_line(cx));
+                v_flex()
+                    .size_full()
+                    .children(tabs)
+                    .children(needs)
                     .children(top)
                     .child(div().id(scroll_id).flex_1().min_h_0().overflow_y_scrollbar().child(content))
-                    // The mailbox's state means nothing on the LAN page.
-                    .when(self.page != Page::Nearby, |c| c.child(link_line(&status, live, cx)));
-                h_flex().size_full().items_start().child(self.rail(&groups, cx)).child(main).into_any_element()
+                    // The connection means nothing to PCs on this network.
+                    .when(self.page != Page::Nearby, |c| c.child(link_line(&status, live, cx)))
+                    .into_any_element()
             }
         };
         let content = v_flex()
@@ -3189,7 +2572,7 @@ impl Render for FriendsPanel {
                     window.refresh();
                 }
             }))
-            // Escape on a page goes back to everyone.
+            // Escape on a page goes back to People.
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key != "escape" {
                     return;
@@ -3199,17 +2582,27 @@ impl Render for FriendsPanel {
                     this.set_plus(false, cx);
                     this.set_pop(None, cx);
                     cx.stop_propagation();
-                } else if this.page != Page::Everyone {
-                    this.open(Page::Everyone, window, cx);
+                } else if this.page != Page::People {
+                    this.open(Page::People, window, cx);
                     cx.stop_propagation();
                 }
             }))
             .child(self.header(cx))
             .child(div().flex_1().min_h_0().child(body));
         // The same dock as the mod peek: its width, edge, border and look.
-        let _ = &theme;
         widgets::dock(SharedString::from("friends-dock"), &self.panel, |t: &mut Self| &mut t.panel, &self.store, content, window, cx)
     }
+}
+
+/// The invite as a message to paste in Discord: the code in bold, how long
+/// it still works, and where to get Hopper.
+fn discord_message(code: &str, mins_left: u64) -> String {
+    let mins = mins_left.max(1);
+    let unit = if mins == 1 { "minute" } else { "minutes" };
+    format!(
+        "Want to play the same Minecraft packs? Add me as a friend in Hopper: open Friends and paste **{code}** under \u{201c}Got a code from a friend?\u{201d}. It works once, for the next {mins} {unit}.\nNo Hopper yet? Get it free: {}",
+        hopper::discord::SITE
+    )
 }
 
 /// "or" between two ways in, with a line either side.
@@ -3849,45 +3242,23 @@ fn copy_state(s: &Store, f: &hopper::settings::FollowedRecipe, root: &Path) -> C
     CopyState::UpToDate
 }
 
-/// One followed copy and how it's doing: what the header's chip, the Packs
-/// page's card and the rail's badges are made from.
+/// One followed copy and how it's doing, for the Needs you line.
 struct SyncRow {
     root: PathBuf,
-    /// The pack's name, as the friends' list shows it.
-    name: String,
-    /// Whose changes it gets: the sender, or "the group".
-    who: String,
-    /// The group it's kept in step with, if any.
-    group: String,
     state: CopyState,
 }
 
-/// Every copy this PC still follows, the ones that need the player first.
+/// Every copy this PC still follows.
 fn sync_rows(s: &Store) -> Vec<SyncRow> {
-    let mut rows: Vec<SyncRow> = s
-        .settings()
+    s.settings()
         .followed_recipes
         .iter()
         .filter(|f| f.ended.is_empty())
         .map(|f| {
             let root = PathBuf::from(&f.root);
-            let name = f.name.clone();
-            let who = if s.group_copy(&root).is_some() { "the group".to_string() } else { name_or(&f.peer_name, "your friend") };
-            SyncRow { state: copy_state(s, f, &root), root, name, who, group: f.group.clone() }
+            SyncRow { state: copy_state(s, f, &root), root }
         })
-        .collect();
-    rows.sort_by_key(|r| r.state.rank());
-    rows
-}
-
-/// The badge for a tile whose packs need the player: red when one failed,
-/// amber when one waits for an answer.
-fn alert_of<'a>(rows: impl Iterator<Item = &'a SyncRow>, cx: &App) -> Option<TileMark> {
-    match rows.map(|r| r.state.rank()).min()? {
-        0 => Some(TileMark::Alert(cx.theme().danger)),
-        1 => Some(TileMark::Alert(cx.theme().warning)),
-        _ => None,
-    }
+        .collect()
 }
 
 /// Who changed a group pack last, and how: "Mia turned off 2 mods · 3 h
@@ -4030,7 +3401,7 @@ impl FriendsPanel {
         FriendDrag { id: id.to_string(), name: name.to_string().into(), from_group, spots: self.spots.clone(), grab: Point::default() }
     }
 
-    /// Starts dragging a row: the rail lights up the groups it can go to.
+    /// Starts dragging a row: the groups it can go to light up.
     fn start_drag<E: StatefulInteractiveElement>(&self, el: E, drag: FriendDrag, cx: &mut Context<Self>) -> E {
         let view = cx.entity();
         el.on_drag(drag, move |d, grab, _, cx| {
@@ -4269,39 +3640,8 @@ impl FriendsPanel {
         });
     }
 
-    /// A member's ⋯ on a group page: move or add them to another group,
-    /// or take them out. The keyboard's way to do what dragging does.
-    fn member_menu(&self, id: SharedString, g: &Group, d: FriendDrag, down: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mine = d.from_group.is_some();
-        let moves = if mine { self.group_choices(&d, true, cx) } else { Vec::new() };
-        let adds = self.group_choices(&d, false, cx);
-        let view = cx.entity();
-        let (g2, who) = (g.clone(), d.name.to_string());
-        Button::new(id)
-            .ghost()
-            .xsmall()
-            .icon(IconName::Ellipsis)
-            .tooltip("More")
-            .disabled(down)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, window, cx| {
-                if !moves.is_empty() {
-                    menu = group_submenu(menu, "Move to", &view, &moves, &d, false, window, cx);
-                }
-                if !adds.is_empty() {
-                    menu = group_submenu(menu, "Add to group", &view, &adds, &d, true, window, cx);
-                }
-                if mine {
-                    let (v, g, id, who) = (view.clone(), g2.clone(), d.id.clone(), who.clone());
-                    menu = menu.separator().item(PopupMenuItem::new(format!("Take {who} out…")).icon(IconName::UserMinus).on_click(move |_, window, cx| {
-                        v.update(cx, |t, cx| t.confirm_take_out(&g, id.clone(), who.clone(), window, cx))
-                    }));
-                }
-                menu
-            })
-    }
-
-    /// While a member of this PC's group is dragged, the top of its page
-    /// takes them out when they're dropped there.
+    /// While a member of this PC's group is dragged, a zone under the
+    /// group's head takes them out when they're dropped there.
     fn take_out_zone(&self, g: &Group, cx: &mut Context<Self>) -> Option<AnyElement> {
         let d = self.dragging.clone().filter(|d| d.from_group.as_deref() == Some(g.id.as_str()))?;
         let theme = cx.theme().clone();
@@ -4338,7 +3678,7 @@ impl FriendsPanel {
         )
     }
 
-    /// A rail tile a dragged friend can land on: dimmed when they can't,
+    /// A group's head (or New group) a dragged friend can land on: dimmed when they can't,
     /// tinted under the pointer when they can. `act` runs on the drop. It
     /// takes drops before the panel has drawn the drag (a quick flick),
     /// so `act` checks again.
@@ -4490,12 +3830,14 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn group_initials_read_like_discords() {
-        assert_eq!(initials("drunk gamblers"), "DG");
-        assert_eq!(initials("The Late Night Survival Crew"), "TL");
-        assert_eq!(initials("Builders"), "B");
-        assert_eq!(initials("  ünder  -dogs "), "ÜD");
-        assert_eq!(initials("!!"), "?");
+    fn the_discord_invite_says_the_code_the_time_and_where_to_get_hopper() {
+        let m = discord_message("ABCD 1234", 14);
+        assert!(m.contains("**ABCD 1234**"), "{m}");
+        assert!(m.contains("for the next 14 minutes."), "{m}");
+        assert!(m.ends_with(hopper::discord::SITE), "{m}");
+        // The last minute, and a code with seconds left, read as one minute.
+        assert!(discord_message("ABCD 1234", 1).contains("for the next 1 minute."));
+        assert!(discord_message("ABCD 1234", 0).contains("for the next 1 minute."));
     }
 
     /// Every string the Friends panel can show: its string literals, with
@@ -4538,7 +3880,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn the_panel_never_names_the_service() {
         let strings = panel_strings();
-        assert!(strings.iter().any(|s| s == "Open a friend to see the packs they share with you."));
+        assert!(strings.iter().any(|s| s == "Copy as Discord message"));
         assert!(strings.iter().any(|s| s == "Invite a friend, or join a friend with their code"));
         let words = ["relay", "mailbox", "sync server", "sync service", "token", "pair", "peer"];
         for s in &strings {
