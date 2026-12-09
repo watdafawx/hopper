@@ -1109,6 +1109,13 @@ impl AppView {
 
     /// Esc: closes the project panel open beside a list.
     fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // An open menu has the keyboard: this binding has no key context, so
+        // it ranks above the menu's own Esc and would take the key first.
+        // Passing it on lets the menu close, and only the menu.
+        if window.context_stack().iter().any(|c| c.contains("PopupMenu")) {
+            cx.propagate();
+            return;
+        }
         // The palette is on top: Esc closes only it, even when focus slipped
         // to the page below (a mod page that finished loading) so the
         // palette's own Esc binding never saw the key.
@@ -1140,7 +1147,7 @@ impl AppView {
                     return;
                 }
                 // The Friends panel, an author page or a config file.
-                if self.library.update(cx, |l, cx| l.close_dock(cx)) {
+                if self.library.update(cx, |l, cx| l.close_dock(window, cx)) {
                     return;
                 }
             }

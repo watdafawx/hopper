@@ -93,14 +93,20 @@ pub fn name_room(title: &str, facts: &[String]) -> f32 {
     title.max(facts).clamp(TITLE_MIN, 28.)
 }
 
-/// How much a main fact shrinks next to a quiet one's 1 (see [`fact`]).
-const FACT_SHRINK: f32 = 0.002;
+/// How much the main facts shrink, and how much more the quiet ones do (see
+/// [`fact`]). Flex hands a row's shortage out by shrink factor times size,
+/// and gives out only part of it when the factors left add up to under 1: a
+/// tiny main factor (it was 0.002) left the row short, so the last main fact
+/// was cut off mid-word with no "…". Each main fact keeps a whole factor; the
+/// quiet ones' is so much bigger that they give up all their room first.
+const FACT_SHRINK: f32 = 1.;
+const SOFT_SHRINK: f32 = 1000.;
 
 /// One fact under a hero's title: a colored icon and its text. When the
 /// name column is at its least (the actions took the rest), a fact that
 /// runs out of room ends in "…" instead of being cut mid-word. It gives way
-/// after the quiet facts ([`soft_fact`], shrink 1): with the shrink this
-/// small they are used up first, so "Minecraft 1.21.1" keeps its version
+/// after the quiet facts ([`soft_fact`]): with their shrink so much bigger
+/// they are used up first, so "Minecraft 1.21.1" keeps its version
 /// while a size or an author goes.
 pub fn fact(icon: IconName, color: Hsla, text: impl Into<SharedString>) -> Div {
     h_flex()
@@ -117,7 +123,7 @@ pub fn fact(icon: IconName, color: Hsla, text: impl Into<SharedString>) -> Div {
 /// clip keeps its icon from standing alone).
 pub fn soft_fact(icon: IconName, text: impl Into<SharedString>, cx: &App) -> Div {
     h_flex()
-        .flex_shrink(1.)
+        .flex_shrink(SOFT_SHRINK)
         .min_w_0()
         .overflow_hidden()
         .gap_1p5()

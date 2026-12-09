@@ -544,8 +544,12 @@ impl LibraryView {
 
     /// Esc: closes whatever is docked beside the page (a mod or author page,
     /// the Friends panel, a config file). False when nothing is docked.
-    pub fn close_dock(&mut self, cx: &mut Context<Self>) -> bool {
+    pub fn close_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(who) = self.dock_tenant(cx) else { return false };
+        // Friends goes back a step (popover, friend's page) before it closes.
+        if who == Dock::Friends && self.friends.update(cx, |f, cx| f.escape(window, cx)) {
+            return true;
+        }
         self.dismiss_dock(who, cx);
         true
     }
