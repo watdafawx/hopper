@@ -2020,9 +2020,10 @@ impl FriendsPanel {
             // Send now while changes wait to go out (the chip says so), else
             // Pull now (or Check now, in step), under the status. Always
             // shown: hidden, it left an empty strip in the status box.
-            // Nothing to pull under a quiet "sent" chip: the status would
-            // show friends' changes waiting, so no button there (and no
-            // empty strip: `note_box` adds the button row only with a button).
+            // Nothing to pull under a quiet "sent" or "waiting" chip: the
+            // status would show friends' changes waiting, so no button there
+            // (and no empty strip: `note_box` adds the button row only with a
+            // button).
             let pull = if unsent {
                 Some(self.send_button(SharedString::from(format!("my-pull:{i}")), cx).into_any_element())
             } else {
@@ -3164,13 +3165,14 @@ fn sends_now(st: &hopper::syncchip::SyncState) -> bool {
     matches!(st, SyncState::NotSent { .. } | SyncState::Offline { to_send: 1.. })
 }
 
-/// Under the quiet "N changes sent" chip everything has gone out and only
-/// friends' answers are missing: a plain Pull now / Check now has nothing to
-/// do there (friends' own changes would show as Behind). Buttons that do
-/// something else stay: Pull from, Download, Push.
+/// Under the quiet "N changes sent" and "Waiting for friends to update"
+/// chips everything has gone out and only friends are missing: a plain Pull
+/// now / Check now has nothing to do there (friends' own changes would show
+/// as Behind). Buttons that do something else stay: Pull from, Download, Push.
 fn pull_is_idle(sync: Option<&hopper::syncchip::SyncState>, st: &Status) -> bool {
     use hopper::syncchip::SyncState;
-    matches!(sync, Some(SyncState::Sending { held: false, .. })) && !matches!(st, Status::Parked { .. } | Status::ByHand { .. } | Status::ToPush { .. })
+    matches!(sync, Some(SyncState::Sending { held: false, .. } | SyncState::WaitingForUpdate { .. }))
+        && !matches!(st, Status::Parked { .. } | Status::ByHand { .. } | Status::ToPush { .. })
 }
 
 /// A followed pack in your own list: whose copy it is.
@@ -3870,12 +3872,16 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn no_pull_under_the_quiet_sent_chip() {
+    fn no_pull_under_the_quiet_chips() {
         use hopper::syncchip::SyncState;
         let sent = SyncState::Sending { changes: 2, held: false };
         let held = SyncState::Sending { changes: 2, held: true };
+        let waiting = SyncState::WaitingForUpdate { who: vec!["Mia".into()] };
         let step = Status::InStep { checked: None };
         assert!(pull_is_idle(Some(&sent), &step));
+        assert!(pull_is_idle(Some(&waiting), &step));
+        // A button that does something else stays.
+        assert!(!pull_is_idle(Some(&waiting), &Status::ByHand { mods: Vec::new() }));
         assert!(!pull_is_idle(Some(&held), &step));
         assert!(!pull_is_idle(Some(&SyncState::InSync { checked: None }), &step));
         assert!(!pull_is_idle(None, &step));
