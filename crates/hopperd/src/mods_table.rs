@@ -113,6 +113,9 @@ async fn changelogs(
         // The last check can lag a fresh file: the newest fitting one wins.
         let (entries, mut all, update) = install::changelogs_for_offer(&inst, a.project_id, a.file_id, update.as_ref(), false)?;
         all.retain(|f| f.is_server_pack != Some(true));
+        // A newer file than the list names goes into it: the table, the
+        // count and Update then agree with this view.
+        let list_changed = crate::mods_api::note_offer(&sid, &inst, a.project_id, &all);
         // File ids only order CurseForge files: GitHub and Modrinth files
         // are told apart by release tag and date (hopper_core::file_age).
         let have = hopper_core::file_age::Age::installed(&inst, a.project_id, a.file_id, &all);
@@ -169,6 +172,7 @@ async fn changelogs(
             "locked": a.locked, "from": a.file_name,
             "to": update.as_ref().map(|f| f.file_name.clone()),
             "behind": behind,
+            "list_changed": list_changed,
             "files_changes": files_on,
             "latest": latest.map(|(id, v)| json!({ "file_id": id.to_string(), "version": v })),
             "entries": rows, "others": others,

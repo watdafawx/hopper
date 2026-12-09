@@ -3765,28 +3765,14 @@ impl Store {
     /// of the project that lacks a fresh file. Joins the list so the mod
     /// shows as an update, and later checks keep it until it's installed.
     pub fn note_update(&mut self, root: &Path, files: &[hopper::cf::File], project_id: u64) -> bool {
-        let Some(inst) = self.instance(root) else { return false };
-        let Some(a) = inst.addons.iter().find(|a| a.project_id == project_id && !a.locked) else {
-            return false;
-        };
-        // A stale cache is CurseForge's; GitHub, Maven and link mods get
-        // their offers from their own source, which knows the file shape
-        // (`offer_from_list` leaves those alone).
-        let Some(f) = hopper::install::offer_from_list(&inst, project_id, a.file_id, None, false, files) else {
-            return false;
-        };
-        let new = Update {
-            project_id,
-            name: a.name.clone(),
-            from: a.file_name.clone(),
-            file: f.clone(),
-        };
+        let Some(inst) = self.instance(root).cloned() else { return false };
         let Some(list) = self.updates.get_mut(root).and_then(|u| u.list.as_mut()) else {
             return false;
         };
-        if list.iter().any(|u| u.project_id == project_id && !new.file.newer_than(&u.file)) {
+        let listed = list.iter().find(|u| u.project_id == project_id).map(|u| &u.file);
+        let Some(new) = hopper::update_list::missed_offer(&inst, project_id, files, listed) else {
             return false;
-        }
+        };
         list.retain(|u| u.project_id != project_id);
         list.push(new);
         true

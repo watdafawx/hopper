@@ -12,9 +12,10 @@
 //! The last list is also saved, so a fresh start shows the last known
 //! updates instead of none until the first check finishes.
 
+use crate::cf;
 use crate::file_age::Age;
 use crate::install::Update;
-use crate::instances::Addon;
+use crate::instances::{Addon, Instance};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -201,6 +202,20 @@ fn still_applies(u: &mut Update, addons: &[Addon]) -> bool {
     true
 }
 
+/// The offer a mod's fresh file list adds to the update list: its newest
+/// fitting file, when the last check missed the mod or `listed` an older one.
+/// CurseForge often answers the check from a stale cached copy of the project
+/// that lacks a fresh file. Locked mods get none, and neither do GitHub, Maven
+/// and link mods: their own source picks ([`crate::install::offer_from_list`]).
+pub fn missed_offer(inst: &Instance, project_id: u64, files: &[cf::File], listed: Option<&cf::File>) -> Option<Update> {
+    let a = inst.addons.iter().find(|a| a.project_id == project_id && !a.locked)?;
+    let file = crate::install::offer_from_list(inst, project_id, a.file_id, None, false, files)?;
+    if listed.is_some_and(|l| !file.newer_than(l)) {
+        return None;
+    }
+    Some(Update { project_id, name: a.name.clone(), from: a.file_name.clone(), file })
+}
+
 /// The installed file is older than an offered file (its id and release
 /// date). Only CurseForge's file ids grow over time; other sources go by
 /// release tag and date (see [`crate::file_age`]). Unknown counts as not
@@ -294,6 +309,30 @@ mod tests {
 
     fn addon(pid: u64, file: &str) -> Addon {
         Addon { project_id: pid, file_name: file.into(), ..Addon::default() }
+    }
+
+    /// A stale check offered 8.6 (or nothing) while the project's file list
+    /// has 8.7.
+    #[test]
+    fn a_fresh_file_list_adds_the_offer_the_check_missed() {
+        let mut a = addon(1, "mod-8.5.jar");
+        a.file_id = 85;
+        let mut inst = Instance { addons: vec![a], ..Instance::default() };
+        let file = |id: u64| File { id, mod_id: 1, file_name: format!("mod-{}.{}.jar", id / 10, id % 10), release_type: 1, ..File::default() };
+        let files = [file(86), file(87)];
+        let found = |inst: &Instance, listed: Option<u64>| missed_offer(inst, 1, &files, listed.map(file).as_ref()).map(|u| (u.file.id, u.from));
+        // Missed altogether, or listed an older file.
+        assert_eq!(found(&inst, None), Some((87, "mod-8.5.jar".to_string())));
+        assert_eq!(found(&inst, Some(86)).map(|f| f.0), Some(87));
+        // Already listed, or the list is ahead of this file list.
+        assert_eq!(found(&inst, Some(87)), None);
+        assert_eq!(found(&inst, Some(88)), None);
+        // A locked mod stays; a Modrinth one's offer is its own source's.
+        inst.addons[0].locked = true;
+        assert_eq!(found(&inst, None), None);
+        inst.addons[0].locked = false;
+        inst.addons[0].mr_version = "abc".into();
+        assert_eq!(found(&inst, None), None);
     }
 
     #[test]

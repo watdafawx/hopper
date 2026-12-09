@@ -253,6 +253,60 @@ pub(crate) fn follow_switch(id: &str, old_file: &str, before: &[Addon], inst: &I
     }
 }
 
+/// The Versions view read a project's fresh file list: a newer file the last
+/// check missed joins the server's list, so its row, the update count and
+/// Update all name it (as desktop's `note_update`). True when the list changed.
+pub(crate) fn note_offer(id: &str, inst: &Instance, project_id: u64, files: &[cf::File]) -> bool {
+    let pid = id_str(project_id);
+    // Only into a list there is: one made here would read as a finished
+    // check that found nothing else.
+    let Some(listed) = checks().as_ref().and_then(|m| m.get(id)).map(|(_, v)| {
+        v.iter().find(|u| u["project_id"].as_str() == Some(pid.as_str())).map(|u| cf::File {
+            id: u["file_id"].as_str().and_then(|f| f.parse().ok()).unwrap_or(0),
+            file_date: u["date"].as_str().unwrap_or("").to_string(),
+            ..Default::default()
+        })
+    }) else {
+        return false;
+    };
+    let Some(new) = hopper_core::update_list::missed_offer(inst, project_id, files, listed.as_ref()) else { return false };
+    let Some(a) = inst.addons.iter().find(|a| a.file_name == new.from) else { return false };
+    if new.same_file() {
+        return false;
+    }
+    // Built outside the lock: it may ask a site for a missing mod's name.
+    let offer = offer_json(inst, a, &new, pack_mod(&PackMods::of(inst), a), &mut HashMap::new());
+    let mut g = checks();
+    let Some(m) = g.as_mut() else { return false };
+    let Some((_, v)) = m.get_mut(id) else { return false };
+    v.retain(|u| u["project_id"].as_str() != Some(pid.as_str()));
+    v.push(offer);
+    save_checks(m);
+    true
+}
+
+/// Adds to a new check's offers what the last list had and the check lacks:
+/// a stale cached copy of a project hides a fresh file, so what an earlier
+/// check (or [`note_offer`]) found stays listed until installed, and the
+/// newer of two offers wins (as desktop does).
+fn keep_found(inst: &Instance, new: &mut Vec<Value>, last: &[Value]) {
+    let jar = |f: &str| f.trim_end_matches(".disabled").to_lowercase();
+    for old in last {
+        let (Some(pid), Some(from)) = (old["project_id"].as_str(), old["from_file"].as_str()) else { continue };
+        let Some(a) = inst.addons.iter().find(|a| !a.locked && id_str(a.project_id) == pid && jar(&a.file_name) == jar(from)) else { continue };
+        let have = hopper_core::file_age::Age::of_addon(a);
+        let age = |u: &Value| have.offer_like(u["file_id"].as_str().and_then(|f| f.parse().ok()).unwrap_or(0), u["date"].as_str().unwrap_or(""));
+        if !age(old).newer_than(&have) {
+            continue;
+        }
+        match new.iter_mut().find(|n| n["project_id"].as_str() == Some(pid)) {
+            Some(n) if age(old).newer_than(&age(n)) => *n = old.clone(),
+            Some(_) => {}
+            None => new.push(old.clone()),
+        }
+    }
+}
+
 fn keep_updates(id: &str, v: Vec<Value>) {
     let mut g = checks();
     let m = g.get_or_insert_with(HashMap::new);
@@ -950,48 +1004,13 @@ async fn updates(
         // Names of required mods the server lacks, looked up once; `None`
         // is one that's installed after all (from the other site).
         let mut names: HashMap<u64, Option<String>> = HashMap::new();
-        let list = offered(&inst, &pack, &ups)
+        let mut list = offered(&inst, &pack, &ups)
             .into_iter()
-            .map(|(u, a, pack)| {
-                let (from, to) = u.versions();
-                let risk = install::Risk::of(u);
-                let (mut issues, missing) = install::load_problems(&inst, &u.file);
-                for id in missing {
-                    let name = names.entry(id).or_insert_with(|| match hopper_core::source::get_mod(id) {
-                        Ok(m) if hopper_core::browse::installed_addon(&inst, &m).is_some_and(|a| a.enabled) => None,
-                        Ok(m) => Some(m.name),
-                        Err(_) => Some(String::new()),
-                    });
-                    match name {
-                        None => {}
-                        Some(n) if !n.is_empty() => issues.push(format!("needs {n}, which isn't installed")),
-                        Some(_) => issues.push("needs a mod that isn't installed".to_string()),
-                    }
-                }
-                // The turned-on mods this update would stop loading (desktop's
-                // "breaks X" chip): each needs this mod at a range the new
-                // version leaves.
-                let breaks: Vec<Value> = hopper_core::deps::broken_by(&inst.mods_dir(), &a.file_name, &from, &to)
-                    .into_iter()
-                    .map(|(name, needs)| json!({ "name": name, "needs": needs }))
-                    .collect();
-                json!({
-                    "project_id": id_str(u.project_id), "name": u.name, "from": from, "to": to, "file": u.file.file_name,
-                    "breaks": breaks,
-                    "file_id": id_str(u.file.id), "date": u.file.file_date, "release_type": u.file.release_type,
-                    "from_file": a.file_name,
-                    "risk": risk.key(), "issues": issues,
-                    // A test version in place of a release starts unticked.
-                    "pre_skip": risk == install::Risk::Pre && a.release_type <= 1,
-                    // From GitHub or a link: its file changed under the same
-                    // release. Shown, never installed by Update all.
-                    "changed": u.file.source.as_ref().is_some_and(|s| s.changed),
-                    // The pack ships this mod: offered on its own row only,
-                    // never in Update all or the update count.
-                    "pack": pack,
-                })
-            })
+            .map(|(u, a, pack)| offer_json(&inst, a, u, pack, &mut names))
             .collect::<Vec<_>>();
+        let last = checks().as_ref().and_then(|m| m.get(&e.id)).map(|(_, v)| v.clone()).unwrap_or_default();
+        keep_found(&inst, &mut list, &last);
+        refresh_breaks(&inst, &mut list);
         Ok((list, archived))
     })
     .await?;
@@ -999,6 +1018,48 @@ async fn updates(
     archived_cache().insert(id.clone(), (now_secs(), archived.clone()));
     let v = shown_offers(v, with_pack);
     Ok(Json(json!({ "updates": v, "archived": archived, "cached": false, "curseforge": cf::api_key().is_some(), "github_paused": hopper_core::sources::http::pause().map(|p| p.paused_note()) })))
+}
+
+/// One offer as the update list keeps it and the web UI reads it. `names`
+/// holds required mods already looked up.
+fn offer_json(inst: &Instance, a: &Addon, u: &install::Update, pack: bool, names: &mut HashMap<u64, Option<String>>) -> Value {
+    let (from, to) = u.versions();
+    let risk = install::Risk::of(u);
+    let (mut issues, missing) = install::load_problems(inst, &u.file);
+    for id in missing {
+        let name = names.entry(id).or_insert_with(|| match hopper_core::source::get_mod(id) {
+            Ok(m) if hopper_core::browse::installed_addon(inst, &m).is_some_and(|a| a.enabled) => None,
+            Ok(m) => Some(m.name),
+            Err(_) => Some(String::new()),
+        });
+        match name {
+            None => {}
+            Some(n) if !n.is_empty() => issues.push(format!("needs {n}, which isn't installed")),
+            Some(_) => issues.push("needs a mod that isn't installed".to_string()),
+        }
+    }
+    // The turned-on mods this update would stop loading (desktop's
+    // "breaks X" chip): each needs this mod at a range the new
+    // version leaves.
+    let breaks: Vec<Value> = hopper_core::deps::broken_by(&inst.mods_dir(), &a.file_name, &from, &to)
+        .into_iter()
+        .map(|(name, needs)| json!({ "name": name, "needs": needs }))
+        .collect();
+    json!({
+        "project_id": id_str(u.project_id), "name": u.name, "from": from, "to": to, "file": u.file.file_name,
+        "breaks": breaks,
+        "file_id": id_str(u.file.id), "date": u.file.file_date, "release_type": u.file.release_type,
+        "from_file": a.file_name,
+        "risk": risk.key(), "issues": issues,
+        // A test version in place of a release starts unticked.
+        "pre_skip": risk == install::Risk::Pre && a.release_type <= 1,
+        // From GitHub or a link: its file changed under the same
+        // release. Shown, never installed by Update all.
+        "changed": u.file.source.as_ref().is_some_and(|s| s.changed),
+        // The pack ships this mod: offered on its own row only,
+        // never in Update all or the update count.
+        "pack": pack,
+    })
 }
 
 /// Whether an update request may change this entry: a mod added on top,
@@ -1324,6 +1385,68 @@ version=\"{version}\"
         let pack = Some(PackMods::Listed([1, 2].into_iter().collect()));
         let offer = |id: u64, from: &str, pack: bool| serde_json::json!({ "project_id": id.to_string(), "from_file": from, "file_id": (id * 10).to_string(), "pack": pack });
         (inst, pack, vec![offer(1, "pack-1.0.jar", true), offer(2, "pack2-2.0.jar", true), offer(3, "mine-1.0.jar", false)])
+    }
+
+    /// A server with one CurseForge mod on 8.5, and files of it by id.
+    fn behind() -> (hopper_core::instances::Instance, impl Fn(u64) -> hopper_core::cf::File) {
+        use hopper_core::instances::{Addon, Instance};
+        let a = Addon { project_id: 1, file_id: 85, name: "Mod".into(), file_name: "mod-8.5.jar".into(), release_type: 1, ..Default::default() };
+        let file = |id: u64| hopper_core::cf::File { id, mod_id: 1, file_name: format!("mod-{}.{}.jar", id / 10, id % 10), release_type: 1, ..Default::default() };
+        (Instance { addons: vec![a], ..Default::default() }, file)
+    }
+
+    fn offer(pid: u64, file_id: u64) -> serde_json::Value {
+        serde_json::json!({ "project_id": pid.to_string(), "from_file": "mod-8.5.jar", "file_id": file_id.to_string(), "to": format!("8.{}", file_id % 10) })
+    }
+
+    fn listed(v: &[serde_json::Value]) -> Vec<(&str, &str)> {
+        v.iter().map(|u| (u["project_id"].as_str().unwrap(), u["file_id"].as_str().unwrap())).collect()
+    }
+
+    #[test]
+    fn a_newer_file_seen_in_versions_joins_the_list() {
+        let (inst, file) = behind();
+        let files = [file(86), file(87)];
+        // No list yet: none is made up.
+        assert!(!super::note_offer("fresh-none", &inst, 1, &files));
+        assert!(super::cached_updates("fresh-none").is_none());
+        // The check offered 8.6: the row now offers 8.7, which Update installs.
+        super::keep_updates("fresh-old", vec![offer(1, 86), offer(2, 20)]);
+        assert!(super::note_offer("fresh-old", &inst, 1, &files));
+        let v = super::cached_updates("fresh-old").unwrap();
+        assert_eq!(listed(&v), [("2", "20"), ("1", "87")]);
+        assert_eq!((v[1]["to"].as_str(), v[1]["from_file"].as_str()), (Some("8.7"), Some("mod-8.5.jar")));
+        assert_eq!(super::wanted(&inst, &None, &v, &[1], None)[0].2, Some(87));
+        // Opening it again changes nothing.
+        assert!(!super::note_offer("fresh-old", &inst, 1, &files));
+        // The check missed the mod altogether.
+        super::keep_updates("fresh-missed", Vec::new());
+        assert!(super::note_offer("fresh-missed", &inst, 1, &files));
+        assert_eq!(listed(&super::cached_updates("fresh-missed").unwrap()), [("1", "87")]);
+    }
+
+    #[test]
+    fn a_later_check_keeps_what_was_found_until_installed() {
+        let (mut inst, _) = behind();
+        let last = [offer(1, 87)];
+        let after = |inst: &hopper_core::instances::Instance, mut new: Vec<serde_json::Value>| {
+            super::keep_found(inst, &mut new, &last);
+            new.iter().map(|u| u["file_id"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        // The stale answer: nothing, or the older file.
+        assert_eq!(after(&inst, Vec::new()), ["87"]);
+        assert_eq!(after(&inst, vec![offer(1, 86)]), ["87"]);
+        // A newer answer wins.
+        assert_eq!(after(&inst, vec![offer(1, 88)]), ["88"]);
+        // Locked, installed, or removed: it goes.
+        inst.addons[0].locked = true;
+        assert!(after(&inst, Vec::new()).is_empty());
+        inst.addons[0].locked = false;
+        inst.addons[0].file_id = 87;
+        inst.addons[0].file_name = "mod-8.7.jar".into();
+        assert!(after(&inst, Vec::new()).is_empty());
+        inst.addons.clear();
+        assert!(after(&inst, Vec::new()).is_empty());
     }
 
     fn body(ids: &[u64], pack: bool) -> super::UpdateBody {
