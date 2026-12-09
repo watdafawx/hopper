@@ -198,40 +198,18 @@ pub fn best_file(
 
 /// [`best_file`]'s pick from a newest-first list: the newest release made
 /// for `mc` (see [`cf::File::fits`]), else the newest such file of any kind.
-/// A jar that also lists year-named Minecraft versions ([`cf::File::mixed_era`])
-/// is chosen only when no ordinary file is there: it might be one jar for
-/// every version, or a 26.x jar tagged for 1.21 by mistake, and the
-/// ordinary file is the safe pick either way.
-pub fn pick_best<'a>(files: &'a [cf::File], mc: &str) -> Option<&'a cf::File> {
-    let newest = |mixed: bool| {
-        let fit = || files.iter().filter(move |f| f.mixed_era(mc) == mixed);
-        fit().find(|f| f.release_type == 1).or_else(|| fit().next())
-    };
-    newest(false).or_else(|| newest(true))
+pub fn pick_best<'a>(files: &'a [cf::File], _mc: &str) -> Option<&'a cf::File> {
+    files.iter().find(|f| f.release_type == 1).or_else(|| files.first())
 }
 
 /// The newest file of `files` made for `mc`, no less stable than
 /// `max_release` allows, and newer than the installed `above`. Picks the
 /// update when CurseForge's index points at a file that doesn't fit.
-/// A [`cf::File::mixed_era`] jar only counts as an update for a mod that
-/// already has such a jar (an author's one-jar-for-all file); an instance on
-/// an ordinary file is never moved to one.
-pub fn pick_update<'a>(files: &'a [cf::File], mc: &str, max_release: u32, above: u64) -> Option<&'a cf::File> {
-    let newest = |mixed: bool| {
-        files
-            .iter()
-            .filter(|f| f.id > above && f.release_type <= max_release && f.mixed_era(mc) == mixed)
-            .max_by_key(|f| f.id)
-    };
-    newest(false).or_else(|| if may_take_mixed(files, mc, above) { newest(true) } else { None })
-}
-
-/// Whether a [`cf::File::mixed_era`] jar of `files` may be offered as an
-/// update to installed file `installed`: only when that one is such a jar
-/// too, so a mod on its ordinary 1.21 file is never moved to a jar that may
-/// have been tagged for 1.21 by mistake.
-pub fn may_take_mixed(files: &[cf::File], mc: &str, installed: u64) -> bool {
-    files.iter().any(|f| f.id == installed && f.mixed_era(mc))
+pub fn pick_update<'a>(files: &'a [cf::File], _mc: &str, max_release: u32, above: u64) -> Option<&'a cf::File> {
+    files
+        .iter()
+        .filter(|f| f.id > above && f.release_type <= max_release)
+        .max_by_key(|f| f.id)
 }
 
 /// Before a [`cf::File::mixed_era`] jar is placed: reads the jar itself and
@@ -1259,9 +1237,8 @@ pub fn check_updates(inst: &Instance, check: crate::sources::Check) -> anyhow::R
         .into_iter()
         .filter_map(|f| {
             let a = inst.addons.iter().find(|a| a.project_id == f.mod_id)?;
-            // CurseForge's index lists a file under every version its author
-            // tagged, so the newest "1.21.1" file can be a jar built for 26.2.
-            // Then the newest file that really fits is the update, if any.
+            // Recheck the full list for jars tagged across Minecraft eras,
+            // keeping the installed file's release-channel limit.
             let f = if f.mixed_era(&inst.game_version) {
                 let is_mod = a.class_id == 0 || a.class_id == cf::CLASS_MODS;
                 let l = if is_mod { loader_of(inst) } else { Loader::Any };
@@ -1362,9 +1339,8 @@ fn modrinth_updates(inst: &Instance) -> anyhow::Result<Vec<Update>> {
             let v = latest.get(&a.mr_sha1)?;
             let mut f = crate::modrinth::version_to_file(v);
             let max = channel.max(a.release_type).max(1);
-            // Same rule as CurseForge: a jar tagged for 1.21.x and 26.x is
-            // made for 26.x, so a 1.21 instance takes the newest one that
-            // fits, unless that's the one it has.
+            // Recheck the newest-first list for jars tagged across eras,
+            // keeping the installed file's release-channel limit.
             if f.mixed_era(&inst.game_version) {
                 let is_mod = a.class_id == 0 || a.class_id == cf::CLASS_MODS;
                 let l = if is_mod { loader_of(inst) } else { Loader::Any };
@@ -3466,14 +3442,12 @@ mod era_tests {
     }
 
     #[test]
-    fn old_instance_skips_jars_tagged_for_26() {
+    fn old_instance_picks_newest_jar_tagged_for_both() {
         let files = towers();
         // What CurseForge returns for gameVersion=1.21.1: every file tagged 1.21.1.
         let listed: Vec<cf::File> = files.into_iter().filter(|f| f.game_versions.iter().any(|v| v == "1.21.1")).collect();
         assert_eq!(listed.len(), 4);
-        // The ordinary 1.21.x file wins over the newer jars tagged for 26.x too.
-        assert_eq!(pick_best(&listed, "1.21.1").unwrap().id, 7375538);
-        // The 26.x jars are still listed and fit by their tags, but rank last.
+        assert_eq!(pick_best(&listed, "1.21.1").unwrap().id, 8396885);
         assert!(listed[0].fits("1.21.1", Loader::NeoForge) && listed[0].mixed_era("1.21.1"));
         assert!(listed[2].fits("1.21.1", Loader::NeoForge) && !listed[2].mixed_era("1.21.1"));
     }
@@ -3489,12 +3463,11 @@ mod era_tests {
     }
 
     #[test]
-    fn update_from_old_file_skips_26_jars() {
-        let files = towers();
-        // On v1.0.14: v1.0.15 is the update, not the 26.2 jar the index names.
-        assert_eq!(pick_update(&files, "1.21.1", 1, 7078283).unwrap().id, 7375538);
-        // Already on v1.0.15: nothing newer fits.
-        assert!(pick_update(&files, "1.21.1", 1, 7375538).is_none());
+    fn update_from_old_file_picks_newest_jar_tagged_for_both() {
+        let files: Vec<cf::File> = towers().into_iter().filter(|f| f.fits("1.21.1", Loader::NeoForge)).collect();
+        assert_eq!(pick_update(&files, "1.21.1", 1, 7078283).unwrap().id, 8396885);
+        assert_eq!(pick_update(&files, "1.21.1", 1, 7375538).unwrap().id, 8396885);
+        assert!(pick_update(&files, "1.21.1", 1, 8396885).is_none());
         // A 26.2 instance on v1.0.16 updates to v1.0.17.
         let on26: Vec<cf::File> = towers().into_iter().filter(|f| f.game_versions.iter().any(|v| v == "26.2")).collect();
         assert_eq!(pick_update(&on26, "26.2", 1, 7842394).unwrap().id, 8396885);
@@ -3512,7 +3485,8 @@ mod era_tests {
     fn beta_only_when_no_release_fits() {
         let mut beta = file(9, "M_1.21.1_beta.jar", &["1.21.1"]);
         beta.release_type = 2;
-        let files = vec![file(10, "M_26.1.jar", &["1.21.1", "26.1"]), beta];
+        let files = vec![file(10, "M_26.1.jar", &["26.1"]), beta];
+        let files: Vec<cf::File> = files.into_iter().filter(|f| f.fits("1.21.1", Loader::Any)).collect();
         assert_eq!(pick_best(&files, "1.21.1").unwrap().id, 9);
         assert!(pick_update(&files, "1.21.1", 1, 0).is_none());
         assert_eq!(pick_update(&files, "1.21.1", 2, 0).unwrap().id, 9);
@@ -3551,31 +3525,54 @@ mod era_tests {
     }
 
     #[test]
-    fn ordinary_file_beats_a_mixed_one_even_when_older() {
+    fn newer_many_version_jar_beats_older_ordinary_file() {
         // A proper 1.21 file (1.0.0) and the author's later one-jar (1.0.1).
         let proper = file(6999999, "m-1.0.0.jar", &["1.21", "1.21.1", "NeoForge"]);
         let files = vec![opengl(), proper];
-        assert_eq!(pick_best(&files, "1.21.1").unwrap().id, 6999999);
-        // Without the proper one the mixed jar is picked.
-        assert_eq!(pick_best(&files[..1], "1.21.1").unwrap().id, 7000001);
-        // An older release does not lose to a newer mixed beta/alpha either way round.
-        let mut beta = file(6999998, "m-0.9.jar", &["1.21.1"]);
-        beta.release_type = 2;
-        assert_eq!(pick_best(&[opengl(), beta], "1.21.1").unwrap().id, 6999998);
+        assert_eq!(pick_best(&files, "1.21.1").unwrap().id, 7000001);
+        assert_eq!(pick_update(&files, "1.21.1", 1, 6999999).unwrap().id, 7000001);
+        let inst = game("1.21.1", "neoforge-21.1.200");
+        assert_eq!(crate::browse::file_for(&files, cf::CLASS_MODS, &inst).unwrap().id, 7000001);
     }
 
     #[test]
-    fn update_to_a_mixed_jar_only_from_a_mixed_jar() {
+    fn newer_ordinary_file_beats_older_many_version_jar() {
+        let proper = file(7000002, "m-1.0.2.jar", &["1.21.1", "NeoForge"]);
+        let files = vec![proper, opengl()];
+        assert_eq!(pick_best(&files, "1.21.1").unwrap().id, 7000002);
+        assert_eq!(pick_update(&files, "1.21.1", 1, 6999999).unwrap().id, 7000002);
+        assert_eq!(pick_update(&files, "1.21.1", 1, 7000001).unwrap().id, 7000002);
+    }
+
+    #[test]
+    fn many_version_jar_respects_release_type_limits() {
+        let ordinary = file(6999999, "m-1.0.0.jar", &["1.21.1", "NeoForge"]);
+        for release_type in [2, 3] {
+            let mut many = opengl();
+            many.release_type = release_type;
+            let files = vec![many, ordinary.clone()];
+            assert_eq!(pick_best(&files, "1.21.1").unwrap().id, 6999999);
+            assert_eq!(pick_update(&files, "1.21.1", 1, 0).unwrap().id, 6999999);
+            assert!(pick_update(&files, "1.21.1", release_type - 1, 6999999).is_none());
+            assert_eq!(pick_update(&files, "1.21.1", release_type, 6999999).unwrap().id, 7000001);
+        }
+        let mut beta = ordinary;
+        beta.release_type = 2;
+        assert_eq!(pick_best(&[opengl(), beta], "1.21.1").unwrap().id, 7000001);
+    }
+
+    #[test]
+    fn update_from_many_version_jar_picks_newest() {
         let mut v2 = opengl();
         v2.id = 7000002;
         v2.file_name = "opengl_error_suppressor-neoforge-1.0.2.jar".into();
         let files = vec![v2.clone(), opengl()];
         // Has the one-jar 1.0.1: 1.0.2 is its update.
         assert_eq!(pick_update(&files, "1.21.1", 1, 7000001).unwrap().id, 7000002);
-        // Has an ordinary file: a mixed jar is never the update (the 26.x-tagged-by-mistake case).
+        // The installed ordinary file does not change the ranking.
         let proper = file(6999999, "m-1.0.0.jar", &["1.21", "1.21.1", "NeoForge"]);
         let files = vec![v2, opengl(), proper];
-        assert!(pick_update(&files, "1.21.1", 1, 6999999).is_none());
+        assert_eq!(pick_update(&files, "1.21.1", 1, 6999999).unwrap().id, 7000002);
     }
 
     #[test]

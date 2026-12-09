@@ -2082,12 +2082,9 @@ impl BrowseView {
                             .target(cx)
                             .filter(|t| cf_project && t.addons.iter().any(|a| a.project_id == id))
                         {
-                            let have = t.addons.iter().find(|a| a.project_id == id).map_or(0, |a| a.file_id);
-                            let mixed_ok = hopper::install::may_take_mixed(&files, &t.game_version, have);
                             let fit: Vec<cf::File> = files
                                 .iter()
                                 .filter(|f| f.fits(&t.game_version, hopper::install::loader_of(&t)))
-                                .filter(|f| mixed_ok || !f.mixed_era(&t.game_version))
                                 .cloned()
                                 .collect();
                             this.store.update(cx, |s, cx| {
@@ -5564,14 +5561,12 @@ impl BrowseView {
     fn newest_update(&self, m: &cf::Mod, t: &Instance) -> Option<&cf::File> {
         let a = t.addons.iter().find(|a| a.project_id == m.id)?;
         let Some(Load::Ready(files)) = self.file_lists.get(&m.id) else { return None };
-        let mixed_ok = hopper::install::may_take_mixed(files, &t.game_version, a.file_id);
         files
             .iter()
             .filter(|f| {
                 f.id != a.file_id
                     && file_age(f, a) == std::cmp::Ordering::Greater
                     && f.fits(&t.game_version, hopper::install::loader_of(t))
-                    && (mixed_ok || !f.mixed_era(&t.game_version))
             })
             .max_by(|x, y| x.file_date.cmp(&y.file_date).then(x.id.cmp(&y.id)))
     }

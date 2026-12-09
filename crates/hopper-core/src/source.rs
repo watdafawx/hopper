@@ -57,8 +57,7 @@ pub fn files_checked(id: u64, game_version: &str, loader: Loader, check: crate::
     };
     // The sites match the version tag alone. A jar tagged for both 1.21.x
     // and 26.x stays in the list ([`cf::File::mixed_era`]): its author may
-    // have made one jar for all of them. Picks rank it last and installs
-    // read the jar first.
+    // have made one jar for all of them. Installs read the jar first.
     Ok(files)
 }
 

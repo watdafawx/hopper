@@ -595,8 +595,7 @@ impl File {
     /// on a 1.x instance ([`Self::mixed_era`]) fits too: some authors ship
     /// one jar for 1.20.5 to 26.2 on purpose, and the site lists it under
     /// 1.21.1. Such a file is checked against its own metadata before it is
-    /// placed (`install::check_mixed_era`) and never picked by default over
-    /// an ordinary one ([`crate::install::pick_best`]).
+    /// placed (`install::check_mixed_era`).
     pub fn fits(&self, game_version: &str, loader: Loader) -> bool {
         let has = |t: &str| self.game_versions.iter().any(|v| v.eq_ignore_ascii_case(t));
         (game_version.is_empty() || has(game_version)) && (loader == Loader::Any || has(loader.name()))
@@ -607,7 +606,7 @@ impl File {
     /// them on purpose, or tagged a jar built for 26.x with every 1.21
     /// version by mistake: the year-named game changed the jar format, and
     /// NeoForge 21 rejects those jars ("no modLoader"). The tags can't tell
-    /// the two apart, so such a file is offered but ranks last, and the jar
+    /// the two apart, so such a file is offered, and the jar
     /// itself is read before it is installed. On a year-named instance it
     /// is simply the file built for it. Resource packs and shaders (zips)
     /// often do work across both, so they're left alone.
