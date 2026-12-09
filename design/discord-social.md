@@ -45,9 +45,14 @@ Sources: Discord docs, [platform compatibility](https://docs.discord.com/develop
 
 ## Terms, limits, approval
 
-- **Licence: unknown.** Terms (support-dev.discord.com article 30225844245271) gave 403; the marketing page says
-  "no cost". Need a human to read: redistribution of the DLL, open-source use, wrapping the C API from another
-  language, branding, data rules.
+- **Licence (SDK Terms, effective 2025-03-17, read 2026-12-09):** free; we may distribute the SDK "as integrated
+  into your Application" (2a) but not redistribute it on its own (2b ii). So the DLL never goes in this public
+  repo: release builds fetch it from a private place. No reverse engineering (2b i). Discord may review and test
+  the integration before launch and we must fix what they find (3a). Under-13s must not use it (3b). They may
+  change or pull the SDK at any time and force updates (4b).
+- **Test app:** "Hopper SDK Test" (id 1580151496673202208), Public Client on, redirect `http://127.0.0.1/callback`.
+  SDK 1.11.24259 is in `X:\Dev\discord-sdk\` (outside the repo); Windows x64 files in `win-x64\`
+  (`bin\release\discord_partner_sdk.dll` 9.6 MB, signed by Discord Inc.; `include\cdiscord.h` is the C API).
 - **Age:** features only for users 13+. Developers moderate all content in their app.
 - **Privacy:** "Games should never copy and store Discord friend information"; unlinking must remove Discord
   friends from the app. Hopper's own friends (relay) stay separate, which matches that rule.
@@ -150,6 +155,6 @@ Discord see no change, which fits opt-in and YAGNI.
 1. Is the goal finding friends or delivering the invite? Copy-as-message may already be enough.
 2. Willing to go through Comms Access (video demos, age protection, all four features)? Without it DMs are capped
    at 100 per 2 hours for the whole app.
-3. Who reads the SDK terms (403 for my tools) and decides if shipping a closed DLL with an MIT launcher is fine?
+3. Answered: the terms allow shipping the DLL inside Hopper, not in the repo (see Terms above).
 4. Do many Hopper players count as under 13? The SDK bars them.
 5. Which panel option, and should the simplification ship before any Discord work?
