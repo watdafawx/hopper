@@ -978,6 +978,8 @@
                 {#if m.locked}<span class="lk" title="Updates ignored. Right-click to allow them."><Lock size={11} /></span>{/if}
               </div>
               <div class="tags">
+                <!-- The tags wrap inside one line: what doesn't fit drops out of sight, last first, so the version chip keeps its room. -->
+                <span class="tagrow">
                 {#if isNew(m) && !yours(m)}<span class="chip tag okc">New</span>{/if}
                 {#if yours(m)}<span class="yours" title="Not from the pack: you added this"><span class="own"><Plus size={10} />Your mod</span></span>{/if}
                 {#if isUnknown(m)}<span class="chip tag">Unknown</span>{/if}
@@ -993,6 +995,7 @@
                 {#if srcOn && isUnknown(m) && !m.from_pack}<button class="srcp" onclick={(e) => { e.stopPropagation(); sourceFor = { follow: m }; }}>Add a source to get updates</button>{/if}
                 {#if srcOn && m.src_trusted === false}<button class="srcp" onclick={(e) => { e.stopPropagation(); trustSource(m); }}>Turn on updates from {m.src_publisher}</button>{/if}
                 {#if up?.changed}<span class="chip tag bad" title="The file of the installed release was replaced at its source without a new release. Hopper won't install it on its own; install it from Versions if you trust the change.">Changed at source</span>{/if}
+                </span>
                 {#if up}
                   <button class="vchip upc" class:warnv={breaking} class:lockv={vl} title={`${m.file}
 Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><span class="ell muted">{up.from}</span><ArrowRight size={10} /><b class="ell">{up.to}</b><span class="chev"><ChevronDown size={10} /></span></button>
@@ -1242,6 +1245,9 @@ Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><spa
   .unk { opacity: 0.75; }
   .lk { color: var(--muted); display: grid; }
   .tags { display: flex; gap: 4px; align-items: center; margin-top: 2px; min-width: 0; overflow: hidden; flex-wrap: nowrap; }
+  .tagrow { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 4px; height: 20px; overflow: hidden; min-width: 0; flex: 0 1 auto; }
+  /* Things to act on come first, so they are the last to drop out. */
+  .tagrow > button.warnc, .tagrow > .srcp, .tagrow > .bad { order: -1; }
   .tag { font-size: 10.5px; padding: 0 6px; flex: none; }
   .tag.gold { color: var(--ink-gold); background: var(--gold-dim); }
   .tag.warnc { color: var(--ink-gold); background: var(--gold-dim); }
@@ -1252,7 +1258,7 @@ Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><spa
   .brk img { border-radius: var(--radius-sm); flex: none; }
   .lockt:hover { color: var(--text); }
   /* The version chip: click to pick another version; with an update, installed → offered. */
-  .vchip { display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; max-width: 200px; min-width: 0; padding: 0 6px; border-radius: var(--radius-sm); font-size: 10.5px; line-height: 17px; background: #ffffff0d; color: var(--ink-muted); }
+  .vchip { display: inline-flex; align-items: center; gap: 4px; flex: none; max-width: min(200px, 100%); min-width: 0; padding: 0 6px; border-radius: var(--radius-sm); font-size: 10.5px; line-height: 17px; background: #ffffff0d; color: var(--ink-muted); }
   .vchip .chev { visibility: hidden; display: grid; color: var(--t-acc); flex: none; }
   .vchip:not(.plain):hover { background: var(--acc-dim); color: var(--ink-acc); }
   .vchip:hover .chev { visibility: visible; }
