@@ -2015,7 +2015,12 @@ impl FriendsPanel {
                 .flatten();
             let sync_st = kept_with_group.then(|| s.sync_state(&inst.root, s.sync_connected())).flatten();
             let unsent = sync_st.as_ref().is_some_and(sends_now);
-            let sync_line = sync_st.as_ref().map(|st| (hopper::syncchip::group_look(st, now()), s.sync_old_friends(&inst.root)));
+            // The waiting chip's line already names the old friends; a warn
+            // line each on top would say it twice.
+            let sync_line = sync_st.as_ref().map(|st| {
+                let old = if names_old_friends(st) { Vec::new() } else { s.sync_old_friends(&inst.root) };
+                (hopper::syncchip::group_look(st, now()), old)
+            });
             let row_id = SharedString::from(format!("my-pack:{i}"));
             // Send now while changes wait to go out (the chip says so), else
             // Pull now (or Check now, in step), under the status. Always
@@ -3353,6 +3358,10 @@ fn chip_line(chip: impl IntoElement, text: impl Into<SharedString>, cx: &App) ->
 
 /// A friend in the group whose Hopper is too old to take this PC's
 /// changes in (the only place besides the pack update that says so).
+fn names_old_friends(st: &hopper::syncchip::SyncState) -> bool {
+    matches!(st, hopper::syncchip::SyncState::WaitingForUpdate { .. })
+}
+
 fn out_of_date(name: &str) -> String {
     let who = if name.is_empty() { "A friend" } else { name };
     format!("{who}'s Hopper is out of date, so they don't get your changes until they update it.")
@@ -3885,6 +3894,13 @@ mod tests {
         assert!(!pull_is_idle(Some(&held), &step));
         assert!(!pull_is_idle(Some(&SyncState::InSync { checked: None }), &step));
         assert!(!pull_is_idle(None, &step));
+    }
+
+    #[::core::prelude::v1::test]
+    fn waiting_for_update_names_old_friends_only_once() {
+        use hopper::syncchip::SyncState;
+        assert!(names_old_friends(&SyncState::WaitingForUpdate { who: vec!["Mia".into()] }));
+        assert!(!names_old_friends(&SyncState::InSync { checked: None }));
     }
 
     #[::core::prelude::v1::test]
