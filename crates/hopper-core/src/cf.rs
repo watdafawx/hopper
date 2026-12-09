@@ -1066,6 +1066,16 @@ pub fn files(mod_id: u64, game_version: &str, loader: Loader) -> anyhow::Result<
     Ok(out)
 }
 
+/// The newest files only (one page): enough to tell what a project's latest
+/// release is without reading a big pack's whole history.
+pub fn newest_files(mod_id: u64, game_version: &str) -> anyhow::Result<Vec<File>> {
+    let mut q = vec![("pageSize", "50".to_string())];
+    if !game_version.is_empty() {
+        q.push(("gameVersion", game_version.to_string()));
+    }
+    Ok(get::<Page<File>>(&format!("/v1/mods/{mod_id}/files"), &q)?.data)
+}
+
 /// Whether to ask for another page after one of `got` items, with `have`
 /// collected out of `total`.
 fn more_pages(got: usize, have: usize, total: usize) -> bool {

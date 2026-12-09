@@ -1038,10 +1038,23 @@ pub fn pack_updates(packs: &[(PackRef, String, u32)]) -> anyhow::Result<Vec<(u64
         .collect();
     let mods = cf::get_mods(&ids)?;
     let mut newest = Vec::new();
+    let mut fresh: Vec<(u64, cf::File)> = Vec::new();
     for (p, game_version, channel) in packs {
         let Some(m) = mods.iter().find(|m| m.id == p.project_id) else {
             continue;
         };
+        // The project's own copy lags a fresh file by weeks: "latest files"
+        // there still names 8.6 when 8.7 is out. The newest files list is
+        // current, so it decides; the copy is only the fallback.
+        if p.file_id != 0
+            && let Ok(listed) = cf::newest_files(p.project_id, game_version)
+        {
+            let have = crate::file_age::Age::of_id_in(p.file_id, &listed);
+            if let Some(f) = crate::install::newest_offer(&listed, &have, (*channel).max(1), game_version, None) {
+                fresh.push((p.project_id, f));
+            }
+            continue;
+        }
         let best = m
             .latest_files_indexes
             .iter()
@@ -1061,6 +1074,7 @@ pub fn pack_updates(packs: &[(PackRef, String, u32)]) -> anyhow::Result<Vec<(u64
         .into_iter()
         .filter(|f| f.is_server_pack != Some(true))
         .map(|f| (f.mod_id, f))
+        .chain(fresh)
         .collect();
     // Modrinth packs: a version listed before the installed one is newer.
     for (p, game_version, channel) in packs

@@ -1894,7 +1894,7 @@ impl Store {
                 }
                 _ => {}
             },
-            Msg::PackUpdates(u) => self.pack_updates = u.into_iter().collect(),
+            Msg::PackUpdates(u) => self.pack_updates = merge_pack_offers(std::mem::take(&mut self.pack_updates), u),
             Msg::Translated => self.tr_tick.update(cx, |_, cx| cx.notify()),
             Msg::TrDownloaded(code) => {
                 self.translations.jobs.remove(code);
@@ -3479,6 +3479,22 @@ impl Store {
         });
     }
 
+    /// The pack's newest file as the versions list found it, when that is
+    /// newer than the offer: the update check reads a cached copy of the
+    /// project that can lag a fresh file, and every place that names the
+    /// update (sidebar chip, toolbar, Versions) reads this one offer.
+    pub fn note_pack_update(&mut self, root: &Path, offer: &hopper::cf::File) -> bool {
+        let Some(p) = self.instance(root).and_then(|i| i.pack.clone()) else { return false };
+        if newer_pack_file(&HashMap::from([(p.project_id, offer.clone())]), &p).is_none() {
+            return false;
+        }
+        if self.pack_updates.get(&p.project_id).is_some_and(|o| !offer.newer_than(o)) {
+            return false;
+        }
+        self.pack_updates.insert(p.project_id, offer.clone());
+        true
+    }
+
     /// A newer file of the instance's modpack, if there is one.
     pub fn pack_update(&self, inst: &Instance) -> Option<&hopper::cf::File> {
         newer_pack_file(&self.pack_updates, inst.pack.as_ref()?)
@@ -3753,18 +3769,10 @@ impl Store {
         let Some(a) = inst.addons.iter().find(|a| a.project_id == project_id && !a.locked) else {
             return false;
         };
-        let max = inst.settings.release_channel.max(a.release_type).max(1);
         // A stale cache is CurseForge's; GitHub, Maven and link mods get
-        // their offers from their own source, which knows the file shape.
-        let have = Age::of_addon(a);
-        if !have.id_orders() {
-            return false;
-        }
-        // A jar tagged for 1.x and 26.x may be built for 26.x only; the
-        // update check reads it before offering, so it isn't added here.
-        let fits = |f: &&hopper::cf::File| !f.mixed_era(&inst.game_version);
-        let Some(f) = hopper::file_age::newest(files.iter().filter(fits).filter(|f| f.release_type <= max && f.age().newer_than(&have)))
-        else {
+        // their offers from their own source, which knows the file shape
+        // (`offer_from_list` leaves those alone).
+        let Some(f) = hopper::install::offer_from_list(&inst, project_id, a.file_id, None, false, files) else {
             return false;
         };
         let new = Update {
@@ -5994,6 +6002,17 @@ fn test_seed() -> Option<TestSeed> {
     Some(seed)
 }
 
+/// The pack offers after a check: a fresher file the versions list showed
+/// stays over a check that read CurseForge's stale copy of the project.
+fn merge_pack_offers(mut kept: HashMap<u64, hopper::cf::File>, checked: Vec<(u64, hopper::cf::File)>) -> HashMap<u64, hopper::cf::File> {
+    for (id, f) in checked {
+        if !kept.get(&id).is_some_and(|o| o.newer_than(&f)) {
+            kept.insert(id, f);
+        }
+    }
+    kept
+}
+
 /// The checked-for pack file, unless the instance already has it or a newer
 /// one: the group or a follow can move the pack without going through
 /// `update_pack`, which is what clears the offer otherwise.
@@ -6003,7 +6022,7 @@ fn newer_pack_file<'a>(updates: &'a HashMap<u64, hopper::cf::File>, pack: &hoppe
 
 #[cfg(test)]
 mod pack_offer_tests {
-    use super::newer_pack_file;
+    use super::{merge_pack_offers, newer_pack_file};
     use hopper::{cf::File, instances::PackRef};
     use std::collections::HashMap;
 
@@ -6015,5 +6034,16 @@ mod pack_offer_tests {
         assert!(newer_pack_file(&updates, &at(86)).is_none());
         assert!(newer_pack_file(&updates, &at(90)).is_none());
         assert!(newer_pack_file(&updates, &PackRef { project_id: 8, file_id: 1, ..Default::default() }).is_none());
+    }
+
+    #[test]
+    fn a_check_from_the_stale_project_copy_keeps_the_fresher_offer() {
+        let file = |id, date: &str| File { id, file_date: date.into(), ..Default::default() };
+        let kept = HashMap::from([(7, file(87, "2026-12-08T10:00:00Z"))]);
+        let merged = merge_pack_offers(kept.clone(), vec![(7, file(86, "2026-11-18T10:00:00Z"))]);
+        assert_eq!(merged[&7].id, 87);
+        // A newer check replaces it; other packs' offers stay.
+        let merged = merge_pack_offers(kept, vec![(7, file(88, "2026-12-09T10:00:00Z")), (9, file(5, "2026-12-01T10:00:00Z"))]);
+        assert_eq!((merged[&7].id, merged[&9].id), (88, 5));
     }
 }

@@ -145,20 +145,31 @@ impl VersionsView {
                         }
                     }
                     let update = update.filter(|u| !have.id_orders() || u.age().newer_than(&have));
-                    let to = update.as_ref().map(|u| u.file_name.clone());
-                    hopper::install::changelogs(&inst, pid, installed, update.as_ref(), pack)
-                        .map(|r| (r, installed, on != 0, to))
+                    hopper::install::changelogs_for_offer(&inst, pid, installed, update.as_ref(), pack)
+                        .map(|(entries, all, offer)| ((entries, all), installed, on != 0, offer))
                 })
                 .await;
             this.update(cx, |this, cx| {
-                let r = r.map(|(r, installed, known, to)| {
+                let r = r.map(|(r, installed, known, offer)| {
                     if let Some(m) = this.server.as_mut() {
                         m.known = known;
                         this.installed_file = installed;
-                        this.to = to;
                         if let Some(f) = r.1.iter().find(|f| f.id == installed) {
                             this.from = f.display_name.clone();
                         }
+                    }
+                    // The header button, the target card and the instance's
+                    // other update labels all name the newest fitting file,
+                    // not the one a stale check kept.
+                    this.to = offer.as_ref().map(|f| f.file_name.clone());
+                    if let (Some(f), Some(root)) = (offer, this.root.clone())
+                        && pack
+                    {
+                        this.store.update(cx, |s, cx| {
+                            if s.note_pack_update(&root, &f) {
+                                cx.notify();
+                            }
+                        });
                     }
                     r
                 });
