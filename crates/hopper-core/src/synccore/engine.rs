@@ -220,7 +220,11 @@ impl Engine {
         let lamport = self.log.changes.values().map(|(c, _)| c.lamport).max().unwrap_or(0) + 1;
         // What this PC had, not what the group agrees: a held change must
         // not make a later removal look like a turn-off of something new.
-        let was = self.applied.get(&edit.key).cloned().unwrap_or_default();
+        let was = self.applied_of(&edit.key, &edit.now);
+        // The app now applies the mod under this text: the old one goes.
+        if let Some(old) = legacy_of(&edit.key) {
+            self.applied.remove(&old);
+        }
         let dot = Dot { author: self.me.clone(), n };
         let batch = if edit.batch.is_empty() { format!("{}:{n}", self.me) } else { edit.batch };
         // An undo from History names the record it undoes: the key's last.
@@ -393,7 +397,7 @@ impl Engine {
         let holding = j.regs.iter().any(|(key, reg)| {
             j.held.contains_key(&reg.winner.dot)
                 && !self.kept_here.contains(key)
-                && self.applied.get(key).cloned().unwrap_or_default() != reg.winner.now
+                && self.applied_of(key, &reg.winner.now) != reg.winner.now
         });
         !holding && self.lands().iter().all(|s| self.kept_here.contains(&s.key))
     }
@@ -760,7 +764,7 @@ impl Engine {
             if j.held.contains_key(&w.dot) {
                 continue;
             }
-            let from = self.applied.get(key).cloned().unwrap_or_default();
+            let from = self.applied_of(key, &w.now);
             if from == w.now || (*key == Key::Loader && !loader_follows(&from, &w.now)) {
                 continue;
             }
@@ -814,7 +818,7 @@ impl Engine {
         for (key, reg) in &j.regs {
             let w = &reg.winner;
             let Some(risks) = j.held.get(&w.dot) else { continue };
-            if self.applied.get(key).cloned().unwrap_or_default() == w.now {
+            if self.applied_of(key, &w.now) == w.now {
                 continue;
             }
             let wait = if risks.contains(&Risk::NewSource) {
@@ -851,6 +855,9 @@ impl Engine {
                 Outcome::Done => {
                     if let Some((c, _)) = self.log.changes.get(&r.by) {
                         self.applied.insert(r.key.clone(), c.now.clone());
+                        if let Some(old) = legacy_of(&r.key) {
+                            self.applied.remove(&old);
+                        }
                     }
                     self.retry.remove(&r.key);
                     self.blocked.remove(&r.key);
@@ -1114,7 +1121,7 @@ impl Engine {
     /// The registers of the records that count here: everything but what a
     /// member set to "Ignore" made (those stay in the log for acks).
     fn registers(&self) -> BTreeMap<Key, Register> {
-        if self.trust.values().any(|t| *t == Trust::Ignore) {
+        let mut regs = if self.trust.values().any(|t| *t == Trust::Ignore) {
             let mut log = Log::default();
             for (c, a) in self.log.changes.values() {
                 if self.trust.get(&c.dot.author) != Some(&Trust::Ignore) {
@@ -1124,6 +1131,34 @@ impl Engine {
             fold(&log)
         } else {
             fold(&self.log)
+        };
+        // A Modrinth mod recorded under its old text and its new one is one
+        // mod: the new text's records are the ones that count. Both landed
+        // as two jars (user report 2026-12-09: SeedGen turned off for the
+        // group stayed on beside its turned-off copy).
+        let old: Vec<Key> = regs.keys().filter_map(legacy_of).filter(|k| regs.contains_key(k)).collect();
+        for k in old {
+            regs.remove(&k);
+        }
+        regs
+    }
+
+    /// What this PC applied of `key`, a value about to become `to`. A
+    /// Modrinth mod applied under its old text (`cf:<num_id>`, see
+    /// [`local::legacy_mr_key`]) is that mod and that file: read as nothing
+    /// here, a change under the new text put a second jar beside it.
+    fn applied_of(&self, key: &Key, to: &Value) -> Value {
+        if let Some(v) = self.applied.get(key) {
+            return v.clone();
+        }
+        let Some(v) = legacy_of(key).and_then(|old| self.applied.get(&old)) else { return Value::Gone };
+        match (v, to) {
+            (Value::File { file, on }, Value::File { file: new, .. })
+                if new.strip_prefix("mr:").is_some_and(|id| *file == format!("cf:{}", crate::modrinth::num_id(id))) =>
+            {
+                Value::File { file: new.clone(), on: *on }
+            }
+            _ => v.clone(),
         }
     }
 
@@ -1236,6 +1271,15 @@ fn clash_other(reg: &Register) -> &Change {
         .iter()
         .find(|o| merge(&reg.winner, o) == Merge::Clash)
         .unwrap_or(&reg.open[0])
+}
+
+/// The old text of a Modrinth mod's key or lock ([`local::legacy_mr_key`]).
+fn legacy_of(key: &Key) -> Option<Key> {
+    match key {
+        Key::Mod(t) => local::legacy_mr_key(t).map(Key::Mod),
+        Key::Lock(t) => local::legacy_mr_key(t).map(Key::Lock),
+        _ => None,
+    }
 }
 
 fn clash_says(reg: &Register, other: &Change) -> String {

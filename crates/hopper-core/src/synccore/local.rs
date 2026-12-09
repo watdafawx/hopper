@@ -61,7 +61,7 @@ pub(crate) fn same(expected: &Value, found: &Value) -> bool {
 /// Legacy `cf:<num_id>` key for a Modrinth mod key (`mr:<id>`, `rp:mr:<id>`,
 /// `shader:mr:<id>`). Before Modrinth mods carried their real ids, group sync
 /// wrote their FNV hash (`modrinth::num_id`) under `cf:`.
-fn legacy_mr_key(t: &str) -> Option<String> {
+pub(crate) fn legacy_mr_key(t: &str) -> Option<String> {
     let (prefix, rest) = ["shader:", "rp:"]
         .iter()
         .find_map(|p| t.strip_prefix(p).map(|r| (*p, r)))
