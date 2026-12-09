@@ -47,6 +47,7 @@ cargo run -p hopperd -- --portable --port 8799 --home <scratch> --data <scratch>
 
 ## Always
 
+- **YAGNI:** build only what the current task needs. No speculative options, settings, caches, abstractions or "while I'm here" extras; prefer deleting or reusing code over adding it. If something might be useful later, note it in your report instead of building it.
 - **Apply everywhere & keep desktop + Hopper Server in step** (flows, wording, defaults). Share logic in `crates/hopper-core`.
 - **Instance <-> server parity:** build one shared view taking a source (instance / local server / remote Hopper Server), never a thinner second copy.
 - **Player-facing copy:** plain, short sentences; no internal names/jargon; file paths only when needed. Comments explain *why*.
