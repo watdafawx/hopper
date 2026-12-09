@@ -3356,12 +3356,13 @@ fn chip_line(chip: impl IntoElement, text: impl Into<SharedString>, cx: &App) ->
         .child(div().flex_1().min_w_0().text_xs().text_color(cx.theme().muted_foreground).child(text.into()))
 }
 
-/// A friend in the group whose Hopper is too old to take this PC's
-/// changes in (the only place besides the pack update that says so).
+/// The waiting state's line already names the friends on an old Hopper.
 fn names_old_friends(st: &hopper::syncchip::SyncState) -> bool {
     matches!(st, hopper::syncchip::SyncState::WaitingForUpdate { .. })
 }
 
+/// A friend in the group whose Hopper is too old to take this PC's
+/// changes in (the only place besides the pack update that says so).
 fn out_of_date(name: &str) -> String {
     let who = if name.is_empty() { "A friend" } else { name };
     format!("{who}'s Hopper is out of date, so they don't get your changes until they update it.")
