@@ -209,6 +209,23 @@ impl FriendsPanel {
         self.panel.cap_to(rem)
     }
 
+    /// Escape: a popover closes first, then a page goes back to the list.
+    /// False at the top level, where Escape closes the panel. Also called by
+    /// the app-level Escape, since focus is often outside the panel (after a
+    /// menu closed, or when a row that held it left the page).
+    pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.plus_pop || self.share_pop.is_some() {
+            self.set_plus(false, cx);
+            self.set_pop(None, cx);
+            true
+        } else if !matches!(self.page, Page::People | Page::Packs) {
+            self.open(Page::People, window, cx);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Opens the share popover of a pack (instance id), or closes it.
     fn set_pop(&mut self, pop: Option<String>, cx: &mut Context<Self>) {
         if pop.is_some() {
@@ -2545,18 +2562,8 @@ impl Render for FriendsPanel {
                     window.refresh();
                 }
             }))
-            // Escape on a page goes back to People.
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if e.keystroke.key != "escape" {
-                    return;
-                }
-                // A popover closes first, then the page goes back.
-                if this.plus_pop || this.share_pop.is_some() {
-                    this.set_plus(false, cx);
-                    this.set_pop(None, cx);
-                    cx.stop_propagation();
-                } else if this.page != Page::People {
-                    this.open(Page::People, window, cx);
+                if e.keystroke.key == "escape" && this.escape(window, cx) {
                     cx.stop_propagation();
                 }
             }))
