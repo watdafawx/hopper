@@ -1406,6 +1406,18 @@ impl FriendsPanel {
             .on_click(cx.listener(move |this, _, _, cx| this.store.update(cx, |s, cx| s.pull_group_now(&root, cx))))
     }
 
+    /// Send now: posts the changes the group hasn't taken yet, the same
+    /// button the chip's popover shows for them.
+    fn send_button(&self, id: SharedString, cx: &mut Context<Self>) -> Button {
+        Button::new(id)
+            .xsmall()
+            .outline()
+            .icon(IconName::Upload)
+            .label("Send now")
+            .tooltip("Sends your changes to the group now")
+            .on_click(cx.listener(move |this, _, _, cx| this.store.update(cx, |s, cx| s.sync_send_now(cx))))
+    }
+
     /// Update: brings a followed copy to the friend's newest version, after
     /// the same questions following asks.
     fn update_button(&self, id: SharedString, e: &Event, root: PathBuf, down: bool, cx: &mut Context<Self>) -> Button {
@@ -1999,15 +2011,20 @@ impl FriendsPanel {
             let state = kept_with_group
                 .then(|| s.group_status(&inst.root).map(|st| (st, s.group_pulling(&inst.root), s.group_pulled(&inst.root).map(|(t, _)| t.to_string()))))
                 .flatten();
-            let sync_line = kept_with_group
-                .then(|| s.sync_state(&inst.root, s.sync_connected()).map(|st| (hopper::syncchip::group_look(&st, now()), s.sync_old_friends(&inst.root))))
-                .flatten();
+            let sync_st = kept_with_group.then(|| s.sync_state(&inst.root, s.sync_connected())).flatten();
+            let unsent = sync_st.as_ref().is_some_and(sends_now);
+            let sync_line = sync_st.map(|st| (hopper::syncchip::group_look(&st, now()), s.sync_old_friends(&inst.root)));
             let row_id = SharedString::from(format!("my-pack:{i}"));
-            // Pull now (or Check now, in step) under the status. Always
+            // Send now while changes wait to go out (the chip says so), else
+            // Pull now (or Check now, in step), under the status. Always
             // shown: hidden, it left an empty strip in the status box.
-            let pull = state
-                .as_ref()
-                .map(|(st, pulling, _)| self.pull_button(SharedString::from(format!("my-pull:{i}")), inst.root.clone(), *pulling, st, cx).into_any_element());
+            let pull = if unsent {
+                Some(self.send_button(SharedString::from(format!("my-pull:{i}")), cx).into_any_element())
+            } else {
+                state
+                    .as_ref()
+                    .map(|(st, pulling, _)| self.pull_button(SharedString::from(format!("my-pull:{i}")), inst.root.clone(), *pulling, st, cx).into_any_element())
+            };
             let status: Vec<AnyElement> = match (&sync_line, &state) {
                 (Some((gl, old)), _) => std::iter::once(chip_line(widgets::chip(tone_color(gl.look.tone, cx)).child(gl.look.label.clone()), gl.line.clone(), cx).into_any_element())
                     .chain(old.iter().map(|n| warn_line(out_of_date(n), cx).into_any_element()))
@@ -3129,6 +3146,12 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// Changes wait to go out: the row's button is Send now, like the chip's popover.
+fn sends_now(st: &hopper::syncchip::SyncState) -> bool {
+    use hopper::syncchip::SyncState;
+    matches!(st, SyncState::NotSent { .. } | SyncState::Offline { to_send: 1.. })
+}
+
 /// "5 min ago", "2 h ago", "3 days ago", "4 months ago".
 pub(crate) fn ago(at: u64) -> String {
     let d = now().saturating_sub(at);
@@ -3266,7 +3289,8 @@ fn tone_color(tone: Tone, cx: &App) -> Hsla {
     let theme = cx.theme();
     match tone {
         Tone::Good => theme.success,
-        Tone::Busy => theme.primary,
+        // Blue like the header chip's "Sending": orange read as a warning.
+        Tone::Busy => theme.info,
         Tone::Warn => theme.warning,
         // Red text on its own dark tint reads too dim (3.8:1): lift it, as
         // the header's chip does.
@@ -3810,6 +3834,15 @@ mod tests {
 
     // `super::*` brings in gpui's `test` attribute, which expands to `#[test]`
     // again and loops; name the standard one.
+    #[::core::prelude::v1::test]
+    fn unsent_changes_get_send_now() {
+        use hopper::syncchip::SyncState;
+        assert!(sends_now(&SyncState::NotSent { changes: 2 }));
+        assert!(sends_now(&SyncState::Offline { to_send: 1 }));
+        assert!(!sends_now(&SyncState::Offline { to_send: 0 }));
+        assert!(!sends_now(&SyncState::InSync { checked: None }));
+    }
+
     #[::core::prelude::v1::test]
     fn ago_reads_like_a_person() {
         let t = now();
