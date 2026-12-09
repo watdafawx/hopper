@@ -968,7 +968,7 @@ impl Store {
         let what = match &last.key {
             Key::Loader => "the loader".to_string(),
             Key::Pack | Key::Game => "the pack".to_string(),
-            _ if n == 1 => "a mod".to_string(),
+            Key::Mod(k) | Key::Lock(k) if n == 1 => mod_name(root, &inst.addons, k).unwrap_or_else(|| "a mod".to_string()),
             _ => format!("{n} mods"),
         };
         Some((format!("{} {v} {what}", last.name), at))
@@ -1322,6 +1322,19 @@ impl Store {
         let id = g.only_from(&me)?.to_string();
         let name = self.mailbox_friends().iter().find(|f| f.id == id).map(|f| f.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "the group's maker".to_string());
         Some((id, name))
+    }
+}
+
+/// A mod's name by its key's text: this copy's list, History (a mod taken
+/// out is there), or what a site already said this session. `None` when
+/// nothing names it yet.
+fn mod_name(root: &Path, live: &[hopper::instances::Addon], key: &str) -> Option<String> {
+    use hopper::modnames::{Who, names, resolve_key, stem};
+    let past = names().past(root, Instant::now());
+    match resolve_key(key, live, &past, names()) {
+        Who::Here(a) | Who::Past(a) => Some(if a.name.is_empty() { stem(&a.file_name) } else { a.name.clone() }),
+        Who::Site(f) => Some(f.name),
+        Who::Asking | Who::Nothing { .. } => None,
     }
 }
 

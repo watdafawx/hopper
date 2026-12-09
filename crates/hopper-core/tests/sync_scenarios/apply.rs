@@ -117,3 +117,52 @@ fn c5_a_rate_limit_backs_off_per_key() {
     assert_eq!(g.value("B", &k), Value::Gone);
     assert_eq!(g.fetch_tries("B", &k), 1);
 }
+
+/// A Modrinth-only mod (Distant Horizons SeedGen) the group got under its
+/// old text, `cf:<num_id>`, from a Hopper before records named Modrinth
+/// mods by their ids. `id`, `version`: its Modrinth ids.
+fn seedgen() -> (Key, Key, String, String) {
+    let (id, version) = ("iUGLCJTI", "2DrfEi0d");
+    let old = Key::Mod(format!("cf:{}", hopper_core::modrinth::num_id(id)));
+    let now = Key::Mod(format!("mr:{id}"));
+    let old_file = format!("cf:{}", hopper_core::modrinth::num_id(version));
+    (old, now, old_file, format!("mr:{version}"))
+}
+
+/// User report 2026-12-09. A added SeedGen with an older Hopper (the
+/// record says `cf:<num_id>`), B took it in. A turned it off with today's
+/// Hopper (the record says `mr:<id>`): B must turn its one jar off, not put
+/// a second, turned-off copy beside the one that stays on and keeps
+/// crashing the game. Then A removes it: none may be left on B.
+#[test]
+fn a_mod_added_under_its_old_text_is_turned_off_and_removed_as_one_jar() {
+    let (old, now, old_file, file) = seedgen();
+    let mut g = three();
+    g.edit("A", old.clone(), Value::File { file: old_file, on: true });
+    g.settle();
+    assert_eq!(g.files_of("B", &now), 1);
+    g.edit("A", now.clone(), Value::File { file: file.clone(), on: false });
+    g.settle();
+    assert_eq!(g.files_of("B", &now), 1, "one jar of the mod on B");
+    assert_eq!(g.value("B", &now), Value::File { file, on: false });
+    g.edit("A", now.clone(), Value::Gone);
+    g.settle();
+    assert_eq!(g.files_of("B", &now), 0, "no copy left on B");
+    assert_eq!(g.status("B"), Status::InSync);
+}
+
+/// The same group, joined later: D gets the mod once, turned off, not a
+/// copy for each text the records used.
+#[test]
+fn a_joiner_gets_a_mod_recorded_under_both_texts_once() {
+    let (old, now, old_file, file) = seedgen();
+    let mut g = three();
+    g.edit("A", old, Value::File { file: old_file, on: true });
+    g.settle();
+    g.edit("A", now.clone(), Value::File { file: file.clone(), on: false });
+    g.settle();
+    g.join("D");
+    g.settle();
+    assert_eq!(g.files_of("D", &now), 1);
+    assert_eq!(g.value("D", &now), Value::File { file, on: false });
+}

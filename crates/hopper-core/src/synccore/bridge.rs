@@ -216,6 +216,13 @@ impl<'a> InstFetch<'a> {
                             claim(&inst.addons[i], &who);
                             changed = true;
                         }
+                        // A copy of it left on would keep a mod the group
+                        // turned off in the game.
+                        if in_mods {
+                            let name = format!("{}{}", self.file_name(&step.key, file), if *on { "" } else { ".disabled" });
+                            let addon = at.map(|i| inst.addons[i].clone());
+                            twins.extend(Twin::of(&inst.mods_dir().join(&name), &name, who.clone(), false, addon));
+                        }
                     } else if let Some(Ok(r)) = self.found.get(file) {
                         let mut new = install::addon_from(&r.project, &r.file, r.from_pack);
                         self.file_in_history(step, &who);
@@ -410,11 +417,22 @@ impl InstFetch<'_> {
                 loose.push(n);
             }
         }
+        // The twin's name in the other state (`x.jar` beside `x.jar.disabled`):
+        // its record names it too, so it isn't loose, yet it is a second copy.
+        for t in twins {
+            let other = match t.file.strip_suffix(".disabled") {
+                Some(on) => on.to_string(),
+                None => format!("{}.disabled", t.file),
+            };
+            if dir.join(&other).is_file() && !loose.iter().any(|l| l.eq_ignore_ascii_case(&other)) {
+                loose.push(other);
+            }
+        }
         let bare = |n: &str| n.trim_end_matches(".disabled").to_ascii_lowercase();
         let mut changed = false;
         for name in loose {
             // A twin's own file is never its copy.
-            if twins.iter().any(|t| bare(&t.file) == bare(&name)) {
+            if twins.iter().any(|t| t.file.eq_ignore_ascii_case(&name)) {
                 continue;
             }
             let path = dir.join(&name);
@@ -700,6 +718,56 @@ mod tests {
         let inst = instances::load(&root).unwrap();
         assert_eq!(inst.addons.len(), 1);
         assert_eq!(inst.addons[0].file_name, DH);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Runs one friend's jar step on the instance at `root`, as the app does.
+    fn run_step(root: &Path, step: Step) {
+        let inst = instances::load(root).unwrap();
+        let plan = ApplyPlan { steps: vec![step], ..Default::default() };
+        let jobs = crate::jobs::Jobs::default();
+        let job = jobs.start("t");
+        let fetch = InstFetch::prepare(&inst, &plan, true, "g", &job);
+        let report = super::super::apply::run(root, &plan, &fetch, &job);
+        assert_eq!(report.results[0].outcome, Outcome::Done);
+        fetch.finish(&plan, &report).unwrap();
+    }
+
+    /// User report 2026-12-09: a friend turned SeedGen off, but a copy of the
+    /// same file under another name stayed on and kept crashing the game. The
+    /// turn-off takes the copy to History with it.
+    #[test]
+    fn a_friends_turn_off_takes_a_loose_copy_of_the_same_file_too() {
+        use super::super::model::Dot;
+        let copy = "Distant Horizons SeedGen 0.9.1 for 1.21.1 (1).jar";
+        let root = dh_instance("twin-off", &[(copy, "dh 0.9.1")]);
+        let on = |on| Value::File { file: "mr:VERS0001".into(), on };
+        let step = Step { key: Key::Mod("mr:DHSEED01".into()), from: on(true), to: on(false), by: Dot { author: "mia".into(), n: 5 }, name: "Mia".into(), why: Why::Player };
+        run_step(&root, step);
+        assert_eq!(mods_of(&root), vec![format!("{DH}.disabled")], "the copy stayed on");
+        let inst = instances::load(&root).unwrap();
+        assert_eq!((inst.addons.len(), inst.addons[0].enabled), (1, false));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What the user's friends were left with: the tracked jar turned off
+    /// (`x.jar.disabled`) and the same file on as `x.jar`, which its record
+    /// names too, so it wasn't a loose jar. A friend's removal takes both.
+    #[test]
+    fn a_friends_removal_takes_the_same_file_left_on_under_its_own_name() {
+        use super::super::model::Dot;
+        let root = dh_instance("twin-same-name", &[]);
+        std::fs::write(root.join("mods").join(format!("{DH}.disabled")), "dh 0.9.1").unwrap();
+        let v = serde_json::json!({"name": "T", "format": instances::FORMAT, "addons": [
+            {"project_id": modrinth::num_id("DHSEED01"), "file_id": modrinth::num_id("VERS0001"), "mr_project": "DHSEED01", "mr_version": "VERS0001",
+             "file_name": DH, "name": "Distant Horizons SeedGen", "enabled": false}
+        ]});
+        std::fs::write(root.join(instances::HOPPER_FILE), serde_json::to_vec(&v).unwrap()).unwrap();
+        let step = Step { key: Key::Mod("mr:DHSEED01".into()), from: Value::File { file: "mr:VERS0001".into(), on: false }, to: Value::Gone, by: Dot { author: "mia".into(), n: 6 }, name: "Mia".into(), why: Why::Player };
+        run_step(&root, step);
+        assert!(mods_of(&root).is_empty(), "a copy stayed: {:?}", mods_of(&root));
+        let files: Vec<String> = crate::backups::history(&root).iter().flat_map(|s| s.files.iter()).map(|f| f.name.clone()).collect();
+        assert!(files.contains(&DH.to_string()) && files.contains(&format!("{DH}.disabled")), "both went to History: {files:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

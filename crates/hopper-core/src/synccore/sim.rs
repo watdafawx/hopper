@@ -193,8 +193,16 @@ impl Pc {
     /// Puts a value on disk and records that it was applied.
     fn land(&mut self, key: &Key, value: Value) {
         self.put_files(key, &value);
-        self.disk.insert(key.clone(), value.clone());
+        self.disk_put(key, value.clone());
         self.engine.applied.insert(key.clone(), value);
+    }
+
+    /// The scan's value of `key`. A scan names a mod by what it is now, so a
+    /// mod also known by its old text is one entry, not two.
+    fn disk_put(&mut self, key: &Key, value: Value) {
+        let jar = file_prefix(key);
+        self.disk.retain(|k, _| k == key || file_prefix(k) != jar);
+        self.disk.insert(key.clone(), value);
     }
 
     /// The real files of `key` match `value` (a file, or none).
@@ -211,7 +219,7 @@ impl Pc {
         }
         if let Value::File { file, on } = value {
             let _ = std::fs::create_dir_all(&dir);
-            let name = format!("{prefix}{}.jar{}", safe(file), if *on { "" } else { ".disabled" });
+            let name = format!("{prefix}{}.jar{}", safe(&jar_text(file)), if *on { "" } else { ".disabled" });
             let _ = std::fs::write(dir.join(name), "jar");
         }
     }
@@ -266,7 +274,7 @@ impl Pc {
             }
             let Some((c, _)) = self.engine.log.changes.get(&r.by) else { continue };
             let (now, why, mine) = (c.now.clone(), c.why.clone(), c.dot.author == self.engine.me);
-            self.disk.insert(r.key.clone(), now);
+            self.disk_put(&r.key, now);
             if let Why::PackUpdate { mode } = why {
                 self.pack_moved(&mode, mine);
             }
@@ -1037,7 +1045,7 @@ impl Fetch for SimFetch {
     }
 
     fn file_name(&self, key: &Key, file: &str) -> String {
-        format!("{}{}.jar", file_prefix(key), safe(file))
+        format!("{}{}.jar", file_prefix(key), safe(&jar_text(file)))
     }
 }
 
@@ -1101,7 +1109,27 @@ fn safe(s: &str) -> String {
 
 /// Every file of a key starts with this.
 fn file_prefix(key: &Key) -> String {
+    let key = match key {
+        Key::Mod(t) => Key::Mod(jar_text(t)),
+        Key::Lock(t) => Key::Lock(jar_text(t)),
+        k => k.clone(),
+    };
     format!("{}__", safe(&format!("{key:?}")))
+}
+
+/// A Modrinth mod's old text ("cf:<num_id>", before records named Modrinth
+/// mods by their ids) as its jar is named on disk: "mr:<id>". The jar is the
+/// same file whichever text a record used, as in the app, where a jar's name
+/// comes from the mod's entry, not from the record's key.
+fn jar_text(t: &str) -> String {
+    let (head, id) = t.rsplit_once("cf:").unwrap_or(("", t));
+    match id.parse::<u64>() {
+        Ok(n) if crate::modrinth::is_mr(n) => match crate::modrinth::real_id(n) {
+            Ok(real) => format!("{head}mr:{real}"),
+            Err(_) => t.to_string(),
+        },
+        _ => t.to_string(),
+    }
 }
 
 /// A History row's sentence.
