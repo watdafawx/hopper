@@ -664,7 +664,6 @@ fn jar_row(store: &Entity<Store>, ix: usize, row: hopper::leftout::JarRow, from:
         .w_full()
         .gap_2()
         .items_start()
-        .pl(rems(1.625))
         .child(Icon::new(IconName::TriangleAlert).xsmall().flex_none().mt(px(2.)).text_color(theme.warning))
         // Wraps instead of cutting off: the end says what to do next.
         .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).child(text))

@@ -597,7 +597,8 @@ impl PeersView {
                 // What's missing, by why: a download that failed is Hopper's
                 // to get again, a jar on no mod site is the friend's to send.
                 .children(missing.into_iter().map(|line| widgets::fine_print(line, cx).text_xs()))
-                .children(jar_lines.into_iter().flatten())
+                // Under the name, past the icon.
+                .children(jar_lines.into_iter().flatten().map(|l| div().pl(rems(1.625)).child(l)))
                 .into_any_element(),
         )
     }
