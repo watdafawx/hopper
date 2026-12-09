@@ -1879,7 +1879,9 @@ pub fn letter_tile(label: &str, color: Hsla, size: Rems, cx: &App) -> AnyElement
         .size(size)
         .rounded(cx.theme().radius)
         .bg(color.opacity(alpha::TINT * 2.))
-        .text_color(crate::theme::ink(color))
+        // Worked out on the muted fill the tile usually sits on (the worse
+        // case in both themes), so the initial reads at 4.5:1 or more.
+        .text_color(crate::theme::ink_on(color, cx.theme().muted, alpha::TINT * 2.))
         .text_size(rems(size.0 * 0.5))
         .font_semibold()
         // The UI font's tall ascent leaves a centred capital about 4% of the
