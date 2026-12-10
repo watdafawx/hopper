@@ -158,3 +158,56 @@ Discord see no change, which fits opt-in and YAGNI.
 3. Answered: the terms allow shipping the DLL inside Hopper, not in the repo (see Terms above).
 4. Do many Hopper players count as under 13? The SDK bars them.
 5. Which panel option, and should the simplification ship before any Discord work?
+
+## Spike results (2026-12-10, SDK 1.11.24259, test app, accounts fox08690 = A, foxdevacc = B)
+
+Spike: `X:\Dev\discord-sdk\spike` (throwaway Rust CLI, libloading + hand-written extern "C"; RUNBOOK.md there).
+
+- **Login:** PKCE Authorize + GetToken works with the Discord desktop app closed (SDK falls back to the browser
+  after RPC connect fails); token lasts 7 days. Scope `openid sdk.social_layer` (DMs included) granted to both
+  tester accounts without Comms Access approval.
+- **Q1 friends:** the relationships list includes Discord friends who never linked the app (`discord=Friend
+  game=None`). A friendship made while connected arrives as a live "relationship created" event.
+- **Q2a, unlinked friend:** rich presence with party + join secret, SendActivityInvite and SendUserMessage all
+  return ok. Discord adds a system note in the chat: "Your messages will appear on Discord because you are
+  chatting with a user who has connected their Discord account." So an unlinked friend gets invite + DM in the
+  normal Discord client.
+- **Q2b, linked friend running the app:** B gets "invite created" (valid=true) at once, the DM as a message
+  event (sentFromGame=true), and accepting returns the join secret intact (`HOP-TEST-1234`). Invite turns
+  valid=false when A's presence ends. RegisterLaunchCommand returns true (Join from Discord can launch Hopper;
+  not clicked in this run).
+- **Q3 errors:** none, apart from expected RPC connect errors (-4058) while the desktop app is closed.
+- **Takeaway:** the share/follow code can ride a game invite's join secret, and an invite or DM reaches
+  friends without Hopper. Remaining cost is approval work (Comms Access, video, age gate) and shipping the
+  9.6 MB DLL outside the repo.
+
+## Build plan (user go 2026-12-10: "go for the full feat")
+
+Decisions: run under the existing Hopper Discord app (`hopper::discord::APP_ID` 1567875545579126866; user turns on
+Social SDK, Public Client, redirect `http://127.0.0.1/callback` in the portal). DLL: private GitHub repo + Actions
+secret; release build embeds it in hopper.exe and unpacks it next to Hopper's data on first link. Never in this repo.
+
+Scope = the four features Comms Access asks for, nothing more:
+1. **Account linking:** Settings > Discord: Link Discord (opt-in, says 13+), shows linked name, Unlink (drops token
+   from the credential store and forgets Discord friends). Token + refresh in the keyring, never logged.
+2. **Rich presence:** linked players get presence from the SDK (party + join secret) instead of the
+   `discord-rich-presence` crate; same privacy rules (`hopper::discord`). Unlinked players keep today's path.
+3. **Game invites:** Invite sheet > Discord: friends list with Invite per friend; the invite's join secret is a
+   fresh Hopper friend code (`HOP-...`). Receiving: live "invite created" -> Needs-you line / toast with Accept;
+   Accept (or Join in Discord, which launches Hopper via RegisterLaunchCommand) -> join secret -> existing
+   `redeem` flow. DM only on a click (YAGNI: no DM at first unless approval asks for it).
+4. **Unified friends list:** People tab shows Discord friends not yet on Hopper in their own section with Invite;
+   Discord friends already Hopper friends show once (no duplicate rows). Nothing about Discord friends stored.
+
+Phases: (0) mock, (1) `crates/discord-social` (libloading FFI from the spike + worker thread + channel API,
+no GPUI), (2) desktop wiring + UI, (3) release workflow embeds DLL, (4) user: demo videos + Comms Access form.
+
+Mock (2026-12-10): https://claude.ai/artifact/L1fB5qjqUxBuBDjVJR2CD8. Picked (master, full auto):
+- Settings 1A: one Discord section, account row (Link / linked name + Unlink) on top, presence toggle under it.
+- Invite sheet: Code | Discord switch always visible; Discord list online first, Invite per row, "Already your
+  friend", row turns "Invited"; not-linked state shows Link Discord.
+- People 3A: bottom section "On Discord, not on Hopper yet" with Invite + Show all, only when linked; a friend on
+  both shows once with a small Discord badge.
+- Receiving 4C: toast + Needs-you chip + top row; Accept -> friend added ("New friend" tag).
+- Linked players get presence through the SDK (Discord app need not be open); unlinked keep today's path.
+- Buttons use the app's real button styles (mock used dark text on orange/green for contrast; ignore that).
