@@ -98,14 +98,14 @@ pub fn date(t: i64) -> String {
 
 /// A short local date for a sentence, "16 Nov".
 pub fn day_month(t: i64) -> String {
-    let (_, m, d) = civil_from_days((t + crate::hosting::schedule::utc_offset_secs()).div_euclid(86_400));
+    let (_, m, d) = civil_from_days((t + crate::time::utc_offset_secs()).div_euclid(86_400));
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     format!("{d} {}", MONTHS[(m as usize).clamp(1, 12) - 1])
 }
 
 /// This PC's local time, 24-hour, "14:54:12".
 pub fn clock(t: i64) -> String {
-    let local = t + crate::hosting::schedule::utc_offset_secs();
+    let local = t + crate::time::utc_offset_secs();
     let s = local.rem_euclid(86_400);
     format!("{:02}:{:02}:{:02}", s / 3600, s % 3600 / 60, s % 60)
 }
@@ -116,7 +116,7 @@ pub fn exact(t: i64) -> String {
     if t <= 0 {
         return String::new();
     }
-    let off = crate::hosting::schedule::utc_offset_secs();
+    let off = crate::time::utc_offset_secs();
     let days = (now_secs() + off).div_euclid(86_400) - (t + off).div_euclid(86_400);
     let day = match days {
         i64::MIN..=0 => "Today".to_string(),
@@ -131,13 +131,13 @@ pub fn exact_full(t: i64) -> String {
     if t <= 0 {
         return String::new();
     }
-    format!("{} {}", date(t + crate::hosting::schedule::utc_offset_secs()), clock(t))
+    format!("{} {}", date(t + crate::time::utc_offset_secs()), clock(t))
 }
 
 /// Seconds since the epoch for a date and time on this PC's clock (as game
 /// logs write them).
 pub fn local_secs(y: i64, m: i64, d: i64, h: i64, mi: i64, s: i64) -> i64 {
-    wall_secs(y, m, d, h, mi, s) - crate::hosting::schedule::utc_offset_secs()
+    wall_secs(y, m, d, h, mi, s) - crate::time::utc_offset_secs()
 }
 
 /// A date and time as written, counted in seconds without any time zone:
@@ -150,7 +150,7 @@ pub fn wall_secs(y: i64, m: i64, d: i64, h: i64, mi: i64, s: i64) -> i64 {
 /// Local date and time for a file name, the way Minecraft names crash
 /// reports: "2026-11-05_17.33.04".
 pub fn file_stamp(t: i64) -> String {
-    let local = t + crate::hosting::schedule::utc_offset_secs();
+    let local = t + crate::time::utc_offset_secs();
     let (y, m, d) = civil_from_days(local.div_euclid(86_400));
     let s = local.rem_euclid(86_400);
     format!("{y:04}-{m:02}-{d:02}_{:02}.{:02}.{:02}", s / 3600, s % 3600 / 60, s % 60)
@@ -165,7 +165,7 @@ pub fn now() -> i64 {
 /// "2026-11-14 15:04:05.123".
 pub fn log_stamp() -> String {
     let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    stamp(d.as_secs() as i64, d.subsec_millis(), crate::hosting::schedule::utc_offset_secs())
+    stamp(d.as_secs() as i64, d.subsec_millis(), crate::time::utc_offset_secs())
 }
 
 /// Runs `f` and logs how long it took: at `debug` always, at `info` when it
@@ -188,6 +188,53 @@ fn stamp(secs: i64, millis: u32, offset: i64) -> String {
     let (y, m, d) = civil_from_days(local.div_euclid(86_400));
     let s = local.rem_euclid(86_400);
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}.{millis:03}", s / 3600, s % 3600 / 60, s % 60)
+}
+
+/// Local time minus UTC, from what Windows says both are now.
+#[cfg(windows)]
+pub fn utc_offset_secs() -> i64 {
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemTimeRaw {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        millis: u16,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLocalTime(st: *mut SystemTimeRaw);
+        fn GetSystemTime(st: *mut SystemTimeRaw);
+    }
+    let (mut local, mut utc) = (SystemTimeRaw::default(), SystemTimeRaw::default());
+    // SAFETY: both fill the SYSTEMTIME they are given, which is a valid,
+    // writable struct of the right layout.
+    unsafe {
+        GetLocalTime(&mut local);
+        GetSystemTime(&mut utc);
+    }
+    let secs = |t: &SystemTimeRaw| {
+        crate::time::parse_iso(&format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}",
+            t.year, t.month, t.day, t.hour, t.minute
+        ))
+        .map(|s| s + t.second as i64)
+    };
+    match (secs(&local), secs(&utc)) {
+        // Offsets are whole minutes; rounding absorbs a second ticking
+        // between the two calls.
+        (Some(l), Some(u)) => ((l - u) as f64 / 60.0).round() as i64 * 60,
+        _ => 0,
+    }
+}
+
+#[cfg(not(windows))]
+pub fn utc_offset_secs() -> i64 {
+    0
 }
 
 #[cfg(test)]
@@ -224,7 +271,7 @@ mod tests {
 
     #[test]
     fn exact_times() {
-        let off = crate::hosting::schedule::utc_offset_secs();
+        let off = crate::time::utc_offset_secs();
         // 14:54:12 local on a day long ago, and one a moment ago.
         let t = days_from_civil(2026, 11, 3) * 86_400 + 14 * 3600 + 54 * 60 + 12 - off;
         assert_eq!(clock(t), "14:54:12");

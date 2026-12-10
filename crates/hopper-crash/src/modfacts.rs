@@ -1,6 +1,7 @@
 //! What the crash rules read from mod jars. They ask through this trait
-//! instead of calling [`crate::deps`] themselves, so they can live apart
-//! from Hopper's jar caches ([`crate::deps::Jars`] answers in the app).
+//! instead of reading jars themselves, so they can live apart from Hopper's
+//! jar caches (hopper-core's `deps::Jars` answers in the app;
+//! [`crate::modjar::Plain`] reads the jars directly).
 
 use std::collections::HashMap;
 use std::path::Path;

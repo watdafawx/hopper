@@ -16,9 +16,7 @@ use std::path::{Path, PathBuf};
 /// The journal an older Hopper's hunt kept, beside `hopper.json`.
 pub const FILE: &str = "hopper-bisect.json";
 
-/// A mod this many others need counts as a library (see
-/// [`crate::crashdetect`]).
-pub const LIBRARY_MIN: usize = 3;
+pub use hopper_crash::crashdetect::LIBRARY_MIN;
 
 pub fn path(root: &Path) -> PathBuf {
     root.join(FILE)

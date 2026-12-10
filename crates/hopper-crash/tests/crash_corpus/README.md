@@ -6,9 +6,9 @@ for a game, `crashdetect::server` for a server. A new rule or signature is
 checked against all of them, so fixing one crash can't quietly break another.
 
 ```bash
-cargo test -p hopper-core --test crash_corpus -- --nocapture
+cargo test -p hopper-crash --test crash_corpus -- --nocapture
 # with every suspect, its reason and what was weighed:
-CORPUS_WHY=1 cargo test -p hopper-core --test crash_corpus -- --nocapture
+CORPUS_WHY=1 cargo test -p hopper-crash --test crash_corpus -- --nocapture
 ```
 
 The test runs each case twice, with the older rules alone

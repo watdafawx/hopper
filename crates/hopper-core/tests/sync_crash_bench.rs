@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 fn corpus() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("crash_corpus")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../hopper-crash/tests/crash_corpus")
 }
 
 fn gunzip(p: &Path) -> String {

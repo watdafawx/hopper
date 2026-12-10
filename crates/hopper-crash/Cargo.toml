@@ -1,0 +1,22 @@
+[package]
+name = "hopper-crash"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Hopper's crash and stuck-start rules: which mod a crash points at, and why"
+
+[lib]
+name = "hopper_crash"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+zip.workspace = true
+log.workspace = true
+flate2.workspace = true
+regex.workspace = true
+
+[dev-dependencies]
+sha1_smol.workspace = true

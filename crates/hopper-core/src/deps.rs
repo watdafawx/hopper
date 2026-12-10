@@ -8,6 +8,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
+use hopper_crash::modjar::*;
+pub use hopper_crash::modjar::{accepts, own_version, provides, range_for, versions_in, wants};
+
 /// Ids every loader provides itself.
 const BUILTIN: &[&str] = &[
     "minecraft",
@@ -37,120 +40,6 @@ pub struct Missing {
     pub wrong_version: Option<(String, String)>,
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Toml {
-    mods: Vec<TomlMod>,
-    dependencies: HashMap<String, Vec<TomlDep>>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct TomlMod {
-    mod_id: String,
-    display_name: String,
-    version: String,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct TomlDep {
-    mod_id: String,
-    /// NeoForge: "required" | "optional" | "incompatible" | "discouraged".
-    #[serde(rename = "type")]
-    kind: String,
-    /// Forge: true when required.
-    mandatory: Option<bool>,
-    version_range: String,
-    side: String,
-    /// Why, on an incompatible one.
-    reason: String,
-}
-
-#[derive(Default)]
-struct JarInfo {
-    name: String,
-    provides: Vec<String>,
-    /// The mod ids this jar itself is (not nested).
-    own: Vec<String>,
-    /// (mod id, its version) for the mods this jar itself is (not nested).
-    versions: Vec<(String, String)>,
-    /// (mod id, version range)
-    requires: Vec<(String, String)>,
-    /// Optional mods: not needed, but when installed the loader still
-    /// holds them to the range. (mod id, version range)
-    optional: Vec<(String, String)>,
-    /// Mods it refuses to load beside: (mod id, version range, reason).
-    incompatible: Vec<(String, String, String)>,
-    /// What the loader reads to decide the jar is a mod.
-    meta: Meta,
-    /// A jar with both files: what its mods.toml declares (the fields
-    /// above are its neoforge.mods.toml's).
-    forge: Option<Box<TomlDeps>>,
-    /// A Forge/NeoForge jar that also carries fabric.mod.json: what that
-    /// says, for a Fabric or Quilt instance, which reads only it.
-    fabric: Option<Box<FabricSide>>,
-    /// Ids from nested jars (jar-in-jar), whichever metadata is read.
-    nested: Vec<String>,
-    /// (mod id, its version) for the nested jars' mods, so an
-    /// "incompatible" range can be checked against them.
-    nested_versions: Vec<(String, String)>,
-    /// Its mods come from a mods.toml (Forge or NeoForge).
-    toml: bool,
-}
-
-/// A jar's fabric.mod.json, read beside its mods.toml.
-#[derive(Default)]
-struct FabricSide {
-    provides: Vec<String>,
-    requires: Vec<(String, String)>,
-    incompatible: Vec<(String, String, String)>,
-}
-
-/// How the pack's loader reads its jars, judged from the jars themselves
-/// (callers of [`missing`] only have the mods folder).
-#[derive(Clone, Copy, Default)]
-struct View {
-    /// A Fabric or Quilt pack: dual jars are read by their fabric.mod.json.
-    fabric: bool,
-    /// Forge, or NeoForge before 1.20.5: a jar with both files is read by
-    /// its mods.toml, not its neoforge.mods.toml.
-    mods_toml: bool,
-    /// Sinytra Connector loads the Fabric-only jars.
-    connector: bool,
-}
-
-/// Whether Sinytra Connector is installed. Its mod ("connectormod") sits in
-/// a jar nested inside Connector's jar.
-fn has_connector(on: &[(PathBuf, Arc<JarInfo>)]) -> bool {
-    on.iter().any(|(_, j)| j.provides.iter().any(|p| p == "connector" || p == "connectormod"))
-}
-
-fn view(on: &[(PathBuf, Arc<JarInfo>)]) -> View {
-    let connector = has_connector(on);
-    // Most enabled jars Fabric-only: a Fabric or Quilt pack. Connector
-    // only runs on Forge and NeoForge, however many Fabric jars it loads.
-    let fabric_only = on.iter().filter(|(_, j)| j.meta.fabric && !j.toml).count();
-    let fabric = !connector && fabric_only > on.iter().filter(|(_, j)| j.toml).count();
-    // Jars made for one loader carry only that loader's file: more with
-    // only mods.toml than only neoforge.mods.toml is a Forge pack (or a
-    // NeoForge 1.20.1 one), which reads mods.toml (DeceasedCraft's Sodium
-    // Options API needs Reese's Sodium Options only in its neoforge.mods.toml).
-    let only = |forge: bool| on.iter().filter(|(_, j)| j.meta.mods_toml == forge && j.meta.neoforge.is_some() != forge).count();
-    View { fabric, mods_toml: only(true) > only(false), connector }
-}
-
-/// (provides, requires) as the pack's loader reads the jar: a Fabric or
-/// Quilt pack reads fabric.mod.json even where mods.toml is there too, and
-/// Forge reads mods.toml over neoforge.mods.toml.
-fn seen_as(j: &JarInfo, v: View) -> (Vec<String>, &[(String, String)]) {
-    match (&j.fabric, &j.forge) {
-        (Some(f), _) if v.fabric => (f.provides.iter().chain(&j.nested).cloned().collect(), &f.requires),
-        (_, Some(f)) if v.mods_toml => (j.provides.clone(), &f.0),
-        _ => (j.provides.clone(), &j.requires),
-    }
-}
-
 /// Mod ids the game sees that no jar's metadata declares: Embeddium
 /// answers to "sodium" while the game loads (ATM10 runs Iris on it), and
 /// Sinytra Connector loads Fabric mods with "-" in their ids as "_".
@@ -170,240 +59,6 @@ fn provided_ids(on: &[(PathBuf, Arc<JarInfo>)], v: View) -> HashSet<String> {
         set.insert("sodium".into());
     }
     set
-}
-
-/// (required, optional, incompatible), as in [`JarInfo`].
-type TomlDeps = (Vec<(String, String)>, Vec<(String, String)>, Vec<(String, String, String)>);
-
-/// A mods.toml `versionRange` as the loader reads it. FML parses it as a
-/// Maven range, where a version without brackets ("1.20.1-47.4.12") is only
-/// a recommendation that every version satisfies, so it becomes "*". Particle
-/// Effects 1.6.0 asks for Forge that way and loads on 47.4.10 (Cozy Zen).
-fn maven_range(r: &str) -> String {
-    let r = r.trim();
-    if r.is_empty() || r.starts_with(['[', '(']) { r.to_string() } else { "*".to_string() }
-}
-
-fn toml_deps(t: &Toml) -> TomlDeps {
-    let mut out = TomlDeps::default();
-    for deps in t.dependencies.values() {
-        for d in deps {
-            if d.side.eq_ignore_ascii_case("SERVER") {
-                continue;
-            }
-            let id = d.mod_id.to_lowercase();
-            // NeoForge reads a dependency without `type` as required (ATMons'
-            // Ars Technica needs Ars Nouveau that way).
-            let required = d.kind.eq_ignore_ascii_case("required")
-                || d.mandatory == Some(true)
-                || (d.kind.is_empty() && d.mandatory.is_none());
-            if required {
-                out.0.push((id, maven_range(&d.version_range)));
-            } else if d.kind.eq_ignore_ascii_case("incompatible") {
-                out.2.push((id, maven_range(&d.version_range), d.reason.clone()));
-            } else if d.kind.eq_ignore_ascii_case("optional") || d.mandatory == Some(false) {
-                out.1.push((id, maven_range(&d.version_range)));
-            }
-        }
-    }
-    out
-}
-
-/// Which loader metadata a jar carries.
-#[derive(Default, Clone, Copy)]
-struct Meta {
-    /// `META-INF/neoforge.mods.toml`: `Some(true)` when it reads as TOML
-    /// and names its `modLoader`.
-    neoforge: Option<bool>,
-    fabric: bool,
-    /// `META-INF/mods.toml` is there.
-    mods_toml: bool,
-    /// The manifest marks it a library or language provider (`FMLModType`).
-    fml_mod_type: bool,
-}
-
-/// What a fabric.mod.json says about the mod's ids and the mods it needs
-/// or refuses.
-fn fabric_side(v: &serde_json::Value) -> FabricSide {
-    let mut side = FabricSide::default();
-    side.provides.extend(v["id"].as_str().map(str::to_lowercase));
-    for p in v["provides"].as_array().into_iter().flatten().filter_map(|p| p.as_str()) {
-        side.provides.push(p.to_lowercase());
-    }
-    for (dep, range) in v["depends"].as_object().into_iter().flatten() {
-        side.requires.push((dep.to_lowercase(), range.to_string().trim_matches('"').to_string()));
-    }
-    // "breaks" stops the game; "conflicts" only warns.
-    for (dep, range) in v["breaks"].as_object().into_iter().flatten() {
-        side.incompatible.push((dep.to_lowercase(), range.to_string().trim_matches('"').to_string(), String::new()));
-    }
-    side
-}
-
-fn read(zip: &mut zip::ZipArchive<impl Read + std::io::Seek>, name: &str) -> Option<String> {
-    let mut e = zip.by_name(name).ok()?;
-    let mut s = String::new();
-    e.by_ref().take(512 * 1024).read_to_string(&mut s).ok()?;
-    Some(s)
-}
-
-fn inspect(zip: &mut zip::ZipArchive<impl Read + std::io::Seek>, depth: u8) -> JarInfo {
-    let mut info = JarInfo::default();
-    if let Some(text) = read(zip, "META-INF/neoforge.mods.toml") {
-        // Read loosely: a file this can't parse isn't judged.
-        let ok = match toml::from_str::<toml::Value>(&text) {
-            Ok(v) => v.get("modLoader").and_then(|l| l.as_str()).is_some_and(|l| !l.trim().is_empty()),
-            Err(_) => true,
-        };
-        info.meta.neoforge = Some(ok);
-    }
-    info.meta.fabric = zip.by_name("fabric.mod.json").is_ok();
-    info.meta.mods_toml = zip.by_name("META-INF/mods.toml").is_ok();
-    info.meta.fml_mod_type = ["META-INF/MANIFEST.MF", "META-INF/MANIFEST.mf"]
-        .iter()
-        .filter_map(|m| read(zip, m))
-        .any(|t| t.lines().any(|l| l.trim_start().starts_with("FMLModType:")));
-    for meta in ["META-INF/neoforge.mods.toml", "META-INF/mods.toml"] {
-        let Some(text) = read(zip, meta) else {
-            continue;
-        };
-        let Ok(t) = toml::from_str::<Toml>(&text) else {
-            continue;
-        };
-        // ${file.jarVersion} comes from the manifest, as the loader does.
-        let manifest = read(zip, "META-INF/MANIFEST.MF")
-            .and_then(|t| {
-                t.lines()
-                    .find_map(|l| l.trim().strip_prefix("Implementation-Version:").map(|v| v.trim().to_string()))
-            })
-            .filter(|v| !v.is_empty() && !v.contains("${"));
-        for m in &t.mods {
-            info.provides.push(m.mod_id.to_lowercase());
-            info.own.push(m.mod_id.to_lowercase());
-            let v = if m.version.contains("${") { manifest.clone().unwrap_or_default() } else { m.version.clone() };
-            if !v.is_empty() {
-                info.versions.push((m.mod_id.to_lowercase(), v));
-            }
-            if info.name.is_empty() {
-                info.name = m.display_name.clone();
-            }
-        }
-        info.toml = !t.mods.is_empty();
-        let (r, o, i) = toml_deps(&t);
-        (info.requires, info.optional, info.incompatible) = (r, o, i);
-        // Forge, and NeoForge before 1.20.5, read mods.toml instead.
-        if meta.contains("neoforge")
-            && let Some(t) = read(zip, "META-INF/mods.toml").and_then(|x| toml::from_str::<Toml>(&x).ok())
-        {
-            info.forge = Some(Box::new(toml_deps(&t)));
-        }
-        break;
-    }
-    // Multi-loader jars carry Fabric metadata too; on Forge and NeoForge
-    // only mods.toml counts, and a Fabric or Quilt instance reads only it.
-    let forge_jar = !info.provides.is_empty();
-    if let Some(text) = read(zip, "fabric.mod.json")
-        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
-    {
-        let side = fabric_side(&v);
-        let id = v["id"].as_str().map(str::to_lowercase);
-        if forge_jar {
-            info.fabric = Some(Box::new(side));
-        } else {
-            if let Some(id) = &id {
-                info.own.push(id.clone());
-                if let Some(ver) = v["version"].as_str().filter(|x| !x.contains("${")) {
-                    info.versions.push((id.clone(), ver.to_string()));
-                }
-            }
-            if info.name.is_empty() {
-                info.name = v["name"].as_str().unwrap_or_default().to_string();
-            }
-            info.provides = side.provides;
-            info.requires = side.requires;
-            info.incompatible = side.incompatible;
-        }
-    }
-    // Jar-in-jar: NeoForge's jarjar and Fabric's bundled jars provide ids too.
-    if depth < 2 {
-        let nested: Vec<String> = zip
-            .file_names()
-            .filter(|n| {
-                (n.starts_with("META-INF/jarjar/") || n.starts_with("META-INF/jars/"))
-                    && n.ends_with(".jar")
-            })
-            .map(str::to_string)
-            .collect();
-        for n in nested {
-            let mut buf = Vec::new();
-            if zip
-                .by_name(&n)
-                .and_then(|mut e| Ok(e.read_to_end(&mut buf)?))
-                .is_err()
-            {
-                continue;
-            }
-            if let Ok(mut z) = zip::ZipArchive::new(std::io::Cursor::new(buf)) {
-                let inner = inspect(&mut z, depth + 1);
-                info.nested.extend(inner.provides.iter().chain(&inner.nested).cloned());
-                info.nested_versions.extend(inner.versions.into_iter().chain(inner.nested_versions));
-                info.provides.extend(inner.provides.into_iter().chain(inner.nested));
-            }
-        }
-        // A jar with no mod of its own whose early loader adds a mod jar
-        // it carries elsewhere (Make it Compatible keeps it in
-        // META-INF/inner/): that jar is the mod, so crashes and names that
-        // say its id find this file.
-        if info.own.is_empty() && !info.meta.fabric {
-            let wrapped: Vec<String> = zip
-                .file_names()
-                .filter(|n| {
-                    n.starts_with("META-INF/")
-                        && n.ends_with(".jar")
-                        && !n.starts_with("META-INF/jarjar/")
-                        && !n.starts_with("META-INF/jars/")
-                })
-                .map(str::to_string)
-                .collect();
-            for n in wrapped {
-                let mut buf = Vec::new();
-                if zip.by_name(&n).and_then(|mut e| Ok(e.read_to_end(&mut buf)?)).is_err() {
-                    continue;
-                }
-                if let Ok(mut z) = zip::ZipArchive::new(std::io::Cursor::new(buf)) {
-                    let inner = inspect(&mut z, depth + 1);
-                    if info.name.is_empty() {
-                        info.name = inner.name;
-                    }
-                    info.own.extend(inner.own);
-                    info.versions.extend(inner.versions);
-                    info.provides.extend(inner.provides.into_iter().chain(inner.nested));
-                }
-            }
-        }
-    }
-    info
-}
-
-/// Each jar read so far, by path, with the size and modified time it had:
-/// the Mods tab's scan fills it, so a later check (what removing a mod
-/// breaks) reads only jars that changed instead of the whole pack again.
-type JarCache = HashMap<PathBuf, (u64, Option<std::time::SystemTime>, Arc<JarInfo>)>;
-static JARS: LazyLock<Mutex<JarCache>> = LazyLock::new(Default::default);
-
-fn jar(path: &Path) -> Option<Arc<JarInfo>> {
-    let meta = std::fs::metadata(path).ok()?;
-    let stamp = (meta.len(), meta.modified().ok());
-    let cache = || JARS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((len, at, info)) = cache().get(path)
-        && (*len, *at) == stamp
-    {
-        return Some(info.clone());
-    }
-    let mut z = zip::ZipArchive::new(std::fs::File::open(path).ok()?).ok()?;
-    let info = Arc::new(inspect(&mut z, 0));
-    cache().insert(path.to_path_buf(), (stamp.0, stamp.1, info.clone()));
-    Some(info)
 }
 
 /// Where a (Neo)Forge mod runs, from its mods.toml: "client" when every
@@ -455,11 +110,6 @@ pub fn jar_side(path: &Path) -> Option<&'static str> {
     read(&mut z, "fabric.mod.json").and_then(|t| side_from_fabric_json(&t))
 }
 
-/// The mod ids a jar provides (nested jars included).
-pub fn provides(path: &Path) -> Vec<String> {
-    jar(path).map(|j| j.provides.clone()).unwrap_or_default()
-}
-
 /// The mod ids a jar itself is, without the ones nested inside it, and
 /// its display name (empty when it has none).
 pub fn own_ids(path: &Path) -> (Vec<String>, String) {
@@ -499,31 +149,6 @@ fn own_cache() -> std::sync::MutexGuard<'static, crate::stampcache::StampCache<(
 /// Saves what [`own_ids`] read new since the last save.
 pub fn save_own_ids() {
     own_cache().save();
-}
-
-/// The version of the jar's own (first) mod, empty when it doesn't say.
-pub fn own_version(path: &Path) -> String {
-    jar(path).and_then(|j| j.versions.first().map(|v| v.1.clone())).unwrap_or_default()
-}
-
-/// The mod ids the jar at `path` names as needed or optional.
-pub fn wants(path: &Path) -> Vec<String> {
-    jar(path).map(|j| j.requires.iter().chain(&j.optional).map(|(i, _)| i.clone()).collect()).unwrap_or_default()
-}
-
-/// The version range the jar at `path` declares for mod `id` (needed or
-/// optional), when it declares one that limits anything.
-pub fn range_for(path: &Path, id: &str) -> Option<String> {
-    let j = jar(path)?;
-    let forge = j.forge.as_ref().map(|f| [&f.0, &f.1]);
-    let fabric = j.fabric.as_ref().map(|f| &f.requires);
-    [&j.requires, &j.optional]
-        .into_iter()
-        .chain(forge.into_iter().flatten())
-        .chain(fabric)
-        .flatten()
-        .find(|(i, r)| i.eq_ignore_ascii_case(id) && !matches!(r.trim(), "" | "*" | "[0,)" | ">=0"))
-        .map(|(_, r)| r.clone())
 }
 
 /// What one jar's metadata says about the mods it needs and refuses, read
@@ -735,26 +360,9 @@ fn enabled_jars(mods_dir: &Path) -> Vec<PathBuf> {
 /// is a library: an error often passes through its code without being its
 /// fault.
 pub fn dependents(mods_dir: &Path) -> HashMap<String, usize> {
-    let enabled: Vec<PathBuf> = std::fs::read_dir(mods_dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.to_string_lossy().to_lowercase().ends_with(".jar"))
-        .collect();
+    let enabled = hopper_crash::modjar::jar_files(mods_dir);
     let refs: Vec<&PathBuf> = enabled.iter().collect();
-    let mut out: HashMap<String, usize> = HashMap::new();
-    let on = read_all(&refs);
-    let v = view(&on);
-    for (_, j) in &on {
-        let mut seen = std::collections::HashSet::new();
-        for (id, _) in seen_as(j, v).1 {
-            if !j.own.contains(id) && seen.insert(id.clone()) {
-                *out.entry(id.clone()).or_default() += 1;
-            }
-        }
-    }
-    out
+    hopper_crash::modjar::dependents_of(&read_all(&refs))
 }
 
 /// Required mod ids no enabled jar in `mods_dir` provides.
@@ -1220,83 +828,6 @@ pub fn blockers(mods_dir: &Path, loader: &str, game: &str) -> Vec<Blocker> {
     out
 }
 
-/// A version as numbers plus whether it's a pre-release: the leading
-/// dotted numbers ("19.2.17" of "19.2.17+1.21.1", "1.11.8" of
-/// "1.11.8-1.21.1"), and a following -alpha/-beta/-rc/-pre/-snapshot, or a
-/// bare trailing "-" (Maven's "lowest pre-release of"). `None` when it
-/// doesn't start with a number.
-fn key(v: &str) -> Option<(Vec<u64>, bool)> {
-    let v = v.trim();
-    let end = v.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(v.len());
-    let nums: Vec<u64> = v[..end].trim_end_matches('.').split('.').filter_map(|p| p.parse().ok()).collect();
-    if nums.is_empty() {
-        return None;
-    }
-    let rest = v[end..].to_lowercase();
-    let pre = rest == "-"
-        || ["-alpha", "-beta", "-rc", "-pre", "-snapshot", ".alpha", ".beta"]
-            .iter()
-            .any(|t| rest.starts_with(t));
-    Some((nums, pre))
-}
-
-/// "1.21.1-4.4.9" → "4.4.9": a Minecraft prefix before the mod's own
-/// version.
-fn without_mc(v: &str) -> &str {
-    match v.trim().split_once('-') {
-        // A real Minecraft version (1.7 to 1.22), not "1.0.203".
-        Some((mc, rest)) if mc.matches('.').count() <= 2
-            && mc.strip_prefix("1.").and_then(|m| m.split('.').next()?.parse::<u32>().ok()).is_some_and(|m| (7..=22).contains(&m))
-            && rest.chars().next().is_some_and(|c| c.is_ascii_digit()) => rest,
-        _ => v,
-    }
-}
-
-/// `have` against a range bound. A Minecraft prefix on `have` is dropped
-/// unless the bound is written that way too (Botania's "1.20.1-450").
-fn cmp(have: &str, bound: &str) -> Option<std::cmp::Ordering> {
-    let b = without_mc(bound);
-    let a = if b != bound.trim() {
-        // "1.21.1-2.4.21": both sides lose the prefix.
-        without_mc(have)
-    } else if key(bound).is_some_and(|(n, _)| n.first() == Some(&1)) {
-        // "1.20.1" style bound: compare as written.
-        have
-    } else {
-        without_mc(have)
-    };
-    let ((mut x, xp), (mut y, yp)) = (key(a)?, key(b)?);
-    // A version cut short ("10.7.19" for 10.7.19.85) can't be judged.
-    if x.len() < y.len() && y.starts_with(&x) {
-        return None;
-    }
-    let n = x.len().max(y.len());
-    x.resize(n, 0);
-    y.resize(n, 0);
-    // Same numbers: a pre-release comes before the release.
-    Some(x.cmp(&y).then(yp.cmp(&xp)))
-}
-
-/// Whether version `have` fits `range`: a Maven range ("[4.4,)",
-/// The versions written in a file name or title: runs of numbers with dots
-/// ("ftb-xmod-compat-neoforge-21.1.14.jar" gives "21.1.14").
-pub fn versions_in(name: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    for c in name.chars().chain(std::iter::once(' ')) {
-        if c.is_ascii_digit() || (c == '.' && !cur.is_empty() && !cur.ends_with('.')) {
-            cur.push(c);
-        } else {
-            let v = cur.trim_end_matches('.').to_string();
-            if v.contains('.') {
-                out.push(v);
-            }
-            cur.clear();
-        }
-    }
-    out
-}
-
 /// Whether any of a mod's published files (`names`: file names or
 /// titles) has a version `range` accepts. `None` when the range isn't
 /// understood. False means the version asked for doesn't exist, usually a
@@ -1312,90 +843,6 @@ pub fn range_published(range: &str, names: &[String]) -> Option<bool> {
         }
     }
     understood.then_some(false)
-}
-
-/// "[1.0,2.0)", "4.4" meaning at least) or a Fabric one (">=0.116",
-/// "<2", "~1.2", "^1.2", "1.2.x", "*", several separated by spaces).
-/// `None` when the range isn't understood (no warning then).
-pub fn accepts(range: &str, have: &str) -> Option<bool> {
-    use std::cmp::Ordering::*;
-    let r = range.trim().trim_matches('"');
-    if r.is_empty() || r == "*" || have.trim().is_empty() {
-        return Some(true);
-    }
-    // "NONE", "any", "null", a file id: not a range.
-    if !r.contains(|c: char| c.is_ascii_digit()) || (!r.contains('.') && !r.starts_with(['[', '('])) {
-        return None;
-    }
-    // Fabric lists alternatives as a JSON array.
-    if r.starts_with('[') && r.contains('"') {
-        let alts: Vec<String> = serde_json::from_str(r).ok()?;
-        let res: Vec<Option<bool>> = alts.iter().map(|a| accepts(a, have)).collect();
-        if res.iter().any(|x| *x == Some(true)) {
-            return Some(true);
-        }
-        return if res.iter().all(|x| x.is_some()) { Some(false) } else { None };
-    }
-    // Maven: [a,b) (a,b] [a] ; several joined by "," between brackets.
-    if r.starts_with('[') || r.starts_with('(') {
-        let inner = &r[1..r.len().checked_sub(1)?];
-        let (lo_inc, hi_inc) = (r.starts_with('['), r.ends_with(']'));
-        let (lo, hi) = match inner.split_once(',') {
-            Some((l, h)) => (l.trim(), h.trim()),
-            None => (inner.trim(), inner.trim()),
-        };
-        if !lo.is_empty() {
-            match cmp(have, lo)? {
-                Less => return Some(false),
-                Equal if !lo_inc => return Some(false),
-                _ => {}
-            }
-        }
-        if !hi.is_empty() {
-            match cmp(have, hi)? {
-                Greater => return Some(false),
-                Equal if !hi_inc => return Some(false),
-                _ => {}
-            }
-        }
-        return Some(true);
-    }
-    // Fabric / semver comparators, all must hold.
-    let mut ok = true;
-    for part in r.split_whitespace() {
-        let (op, v) = ["<=", ">=", "<", ">", "=", "~", "^"]
-            .iter()
-            .find_map(|op| part.strip_prefix(op).map(|v| (*op, v)))
-            .unwrap_or(("", part));
-        let v = v.trim();
-        if v.is_empty() {
-            return None;
-        }
-        let o = cmp(have, v.trim_end_matches(".x").trim_end_matches(".*"))?;
-        let holds = match op {
-            ">=" => o != Less,
-            ">" => o == Greater,
-            "<=" => o != Greater,
-            "<" => o == Less,
-            "=" => o == Equal,
-            // ~1.2 and ^1.2 and "1.2.x": at least it, same leading part.
-            "~" | "^" | "" => {
-                let keep = if op == "^" { 1 } else { v.split('.').count().saturating_sub(1).max(1) };
-                let want: Vec<&str> = v.split('.').filter(|p| *p != "x" && *p != "*").collect();
-                let got: Vec<&str> = have.trim().split(['.', '-', '+']).collect();
-                let prefix_ok = want.iter().take(keep).zip(got.iter()).all(|(a, b)| a == b);
-                if op.is_empty() && !v.contains('x') && !v.contains('*') {
-                    // A bare version: that version (Fabric) or at least it (Forge soft).
-                    o != Less
-                } else {
-                    prefix_ok && o != Less
-                }
-            }
-            _ => return None,
-        };
-        ok &= holds;
-    }
-    Some(ok)
 }
 
 /// When the game last finished loading with the mods as they are now:
@@ -1437,11 +884,11 @@ fn log_started(log: &Path) -> Option<std::time::SystemTime> {
     m.created().ok().or_else(|| m.modified().ok())
 }
 
-/// The crash rules' jar facts ([`crate::modfacts::ModFacts`]), from this
-/// module's readers and caches.
+/// The crash rules' jar facts ([`hopper_crash::modfacts::ModFacts`]), from
+/// this module's readers and caches.
 pub struct Jars;
 
-impl crate::modfacts::ModFacts for Jars {
+impl hopper_crash::modfacts::ModFacts for Jars {
     fn own_ids(&self, jar: &Path) -> (Vec<String>, String) {
         own_ids(jar)
     }

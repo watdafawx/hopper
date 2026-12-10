@@ -10,6 +10,8 @@ description = "Hopper's logic, shared by Hopper desktop and Hopper Server"
 name = "hopper_core"
 
 [dependencies]
+# The crash rules (no ties to the rest of Hopper).
+hopper-crash.workspace = true
 rusqlite.workspace = true
 anyhow.workspace = true
 serde.workspace = true

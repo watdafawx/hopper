@@ -816,7 +816,7 @@ pub fn version_in_report(text: &str, id: &str) -> Option<String> {
 /// for its release says the older one inside).
 pub fn shown_version(facts: &dyn crate::modfacts::ModFacts, mods_dir: &Path, file: &str) -> String {
     let own = facts.own_version(&mods_dir.join(file));
-    let named = crate::deps::versions_in(file);
+    let named = crate::modjar::versions_in(file);
     match named.as_slice() {
         [v] if own.is_empty() || !file.contains(own.as_str()) => v.clone(),
         _ => own,
@@ -864,7 +864,7 @@ pub fn explain_mismatch(facts: &dyn crate::modfacts::ModFacts, mods_dir: &Path, 
     let range = owner_ids.iter().find_map(|id| facts.range_for(&mods_dir.join(caller), id));
     let mut steps = Vec::new();
     match &range {
-        Some(r) if !over.is_empty() && crate::deps::accepts(r, &over) == Some(false) => {
+        Some(r) if !over.is_empty() && crate::modjar::accepts(r, &over) == Some(false) => {
             steps.push(format!("Change {oname} to a version {cname} asks for ({r}), or update {cname} to one made for {ofull}."));
         }
         Some(r) => {
@@ -1039,7 +1039,7 @@ Caused by: org.spongepowered.asm.mixin.transformer.throwables.InvalidMixinExcept
         jar(&dir.join("addon-2.0.jar"), &toml("addon", "2.0", &[("lib", "[1.17,1.18)")]), &[]);
         jar(&dir.join("lib-1.18.0.jar"), &toml("lib", "1.18.0", &[]), &[]);
         let part = MissingPart { class: "me.lib.Item".into(), what: "a constructor of Item".into() };
-        let (why, steps, partner) = explain_mismatch(&crate::deps::Jars, &dir, &part, "addon-2.0.jar", Some("lib-1.18.0.jar")).unwrap();
+        let (why, steps, partner) = explain_mismatch(&crate::modjar::Plain, &dir, &part, "addon-2.0.jar", Some("lib-1.18.0.jar")).unwrap();
         assert_eq!(why, "addon mod 2.0 was made for a different version of lib mod (you have 1.18.0): it calls a constructor of Item, which lib mod 1.18.0 doesn't have.");
         assert!(steps[0].contains("[1.17,1.18)"), "{steps:?}");
         assert_eq!(partner.unwrap().version, "1.18.0");
@@ -1061,7 +1061,7 @@ Caused by: org.spongepowered.asm.mixin.transformer.throwables.InvalidMixinExcept
         let mods: Vec<String> = ["chipped-4.0.jar", "addon_chipped-2.0.jar", "other-1.0.jar"].map(String::from).to_vec();
         assert!(!jar_has_id(&dir.join("chipped-4.0.jar"), "chipped", "spruce_torch"));
         assert!(jar_has_id(&dir.join("chipped-4.0.jar"), "chipped", "oak_torch"));
-        assert_eq!(referencers(&crate::deps::Jars, &dir, &mods, "chipped", "chipped:spruce_torch", Some("chipped-4.0.jar")), ["addon_chipped-2.0.jar"]);
+        assert_eq!(referencers(&crate::modjar::Plain, &dir, &mods, "chipped", "chipped:spruce_torch", Some("chipped-4.0.jar")), ["addon_chipped-2.0.jar"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -68,7 +68,7 @@ pub fn first_time(text: &str) -> Option<i64> {
 
 /// When one log line says it was written (`[05Nov2026 07:52:26.119] …`).
 pub fn line_time(l: &str) -> Option<i64> {
-    Some(line_wall(l)? - crate::hosting::schedule::utc_offset_secs())
+    Some(line_wall(l)? - crate::time::utc_offset_secs())
 }
 
 /// A log line's time as written, with no time zone ([`crate::time::wall_secs`]).
@@ -143,7 +143,7 @@ mod tests {
 
     fn line(secs: i64, rest: &str) -> String {
         // The first line in the log's own format, on this PC's clock.
-        let local = secs + crate::hosting::schedule::utc_offset_secs();
+        let local = secs + crate::time::utc_offset_secs();
         let iso = crate::time::iso_from_secs(local);
         let mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][iso[5..7].parse::<usize>().unwrap() - 1];
         format!("[{}{mon}{} {}.000] [main/INFO] {rest}\n", &iso[8..10], &iso[0..4], &iso[11..19])

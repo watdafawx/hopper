@@ -4523,6 +4523,7 @@ dependencies = [
  "candle-transformers",
  "directories",
  "flate2",
+ "hopper-crash",
  "image",
  "keyring",
  "libc",
@@ -4557,6 +4558,20 @@ dependencies = [
  "windows-registry 0.6.1",
  "zip 2.4.2",
  "zstd",
+]
+
+[[package]]
+name = "hopper-crash"
+version = "0.105.1"
+dependencies = [
+ "flate2",
+ "log",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha1_smol",
+ "toml 0.8.23",
+ "zip 2.4.2",
 ]
 
 [[package]]
