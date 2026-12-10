@@ -28,6 +28,7 @@ pub mod configindex;
 pub mod configowner;
 pub mod configsync;
 pub mod configswitch;
+pub mod crashcard;
 pub mod crashconfig;
 pub mod crashdetect;
 pub mod crashengine;
