@@ -20,7 +20,7 @@ jobs:
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@v2
       - name: Library tests
-        run: cargo test -p hopper-core --lib
+        run: cargo test -p hopper-core -p hopper-crash --lib
       - name: Desktop speed budget (headless)
         run: cargo test -p hopper-core --test desktop_speed -- --ignored --nocapture
       - name: Build the app
@@ -99,7 +99,7 @@ jobs:
       - name: Library tests (not required yet)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
-        run: cargo test --release -p hopper-core --lib --message-format short
+        run: cargo test --release -p hopper-core -p hopper-crash --lib --message-format short
       - name: Package (Linux tarball)
         if: runner.os == 'Linux' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         run: |
