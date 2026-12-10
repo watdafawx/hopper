@@ -25,14 +25,11 @@ const GAP: Duration = Duration::from_secs(15);
 /// What Discord runs to start Hopper for a Join.
 pub const JOIN_ARG: &str = "--discord-join";
 
-/// Where the SDK's DLL is, if this build has one.
-// TODO(phase3): ensure_dll — swap for `discord_social::ensure_dll(data_dir)`
-// at merge; dev and test builds also take `HOPPER_DISCORD_SDK_DLL`.
+/// Where the SDK's DLL is, if this build has one: release exes carry it packed
+/// and unpack it once under the data folder; dev builds take
+/// `HOPPER_DISCORD_SDK_DLL`.
 fn dll_path() -> Option<PathBuf> {
-    if !(cfg!(debug_assertions) || crate::test_window()) {
-        return None;
-    }
-    std::env::var_os("HOPPER_DISCORD_SDK_DLL").map(PathBuf::from).filter(|p| p.is_file())
+    discord_social::ensure_dll(hopper::paths::dirs()?.data_dir())
 }
 
 /// What the app hears from the account.
