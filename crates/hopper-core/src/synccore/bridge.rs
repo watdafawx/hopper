@@ -74,7 +74,9 @@ fn resolve_link(link: &LinkRef, who: &str) -> Result<Resolved, String> {
     let src = link.source();
     // The id the sender's PC has for it, so both PCs name the mod alike.
     let id = crate::sources::project_id(&src);
-    let stem = link.file_name.trim_end_matches(".jar").to_string();
+    // Named the way a share code's pinned file is (`sources::install_pinned`):
+    // the file without its version, not "tweaks-1.2".
+    let stem = crate::scan::strip_version_suffix(&link.file_name);
     crate::sources::remember(id, &src, &stem);
     let project = crate::sources::mod_for(id, &src, &stem);
     let mut file = cf::File {
@@ -1243,5 +1245,122 @@ mod tests {
         assert!(is_jar_step(&f(on.clone(), Value::Gone)));
         assert!(!is_jar_step(&f(Value::PackDefault, on)));
         assert!(!is_jar_step(&f(Value::Gone, Value::PackOff)));
+    }
+
+    /// Sender -> receiver for a mod added from a GitHub link: what Mia's PC
+    /// records is resolved on Noah's PC, the file lands and the record is
+    /// read back from disk (as after a restart). Noah's mod follows the same
+    /// source under the same id, so it has a name, a page and updates.
+    #[test]
+    fn a_github_mod_from_a_friend_is_identified_after_it_lands() {
+        use super::super::model::Dot;
+        use crate::sources::{Kind, ModSource};
+        crate::actor::record_in_tests();
+        let src = ModSource {
+            kind: Kind::GitHub,
+            url: "Owner/Tweaks".into(),
+            pattern: crate::sources::pattern_of("tweaks-1.2.jar"),
+            seen: "v1.2".into(),
+            sha256: crate::javadl::sha256_hex(b"tweaks 1.2"),
+            publisher: "Owner/Tweaks".into(),
+            ..Default::default()
+        };
+        let mine = Addon { project_id: crate::sources::project_id(&src), file_name: "tweaks-1.2.jar".into(), name: "Tweaks".into(), enabled: true, source: Some(src.clone()), ..Default::default() };
+        let (key, file) = (key_of(&mine), super::super::local::file_of(&mine));
+        let root = std::env::temp_dir().join(format!("hopper-bridge-gh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        let v = serde_json::json!({"name": "T", "format": instances::FORMAT, "addons": []});
+        std::fs::write(root.join(instances::HOPPER_FILE), serde_json::to_vec(&v).unwrap()).unwrap();
+        let by = Dot { author: "mia".into(), n: 7 };
+        let step = Step { key: key.clone(), from: Value::Gone, to: Value::File { file: file.clone(), on: true }, by: by.clone(), name: "Mia".into(), why: Why::Player };
+        let plan = ApplyPlan { steps: vec![step.clone()], ..Default::default() };
+        let jobs = crate::jobs::Jobs::default();
+        let job = jobs.start("t");
+        let inst = instances::load(&root).unwrap();
+        let fetch = InstFetch::prepare(&inst, &plan, false, "g", &job);
+        assert!(matches!(fetch.found.get(&file), Some(Ok(_))), "the link resolved without asking GitHub");
+        // What `apply::run` would download.
+        std::fs::write(root.join("mods/tweaks-1.2.jar"), "tweaks 1.2").unwrap();
+        let report = ApplyReport { results: vec![super::super::apply::StepResult { key: step.key, by, outcome: Outcome::Done }] };
+        fetch.finish(&plan, &report).unwrap();
+        let inst = instances::load(&root).unwrap();
+        assert_eq!(inst.addons.len(), 1);
+        let theirs = &inst.addons[0];
+        assert_eq!(theirs.source.as_ref().map(|s| s.key()), Some(src.key()), "the source came along");
+        assert_eq!(theirs.project_id, mine.project_id);
+        assert_eq!(key_of(theirs), key);
+        assert_eq!(super::super::local::file_of(theirs), file, "read back as the file the group has");
+        assert_eq!(theirs.name, "tweaks", "named like a share code's pinned file, not \"tweaks-1.2\"");
+        assert!(crate::sources::known_source(theirs.project_id).is_some(), "the update check knows where to look");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Downloads nothing: writes the bytes a test says, names files like the
+    /// app's fetch.
+    struct Bytes<'a>(&'a InstFetch<'a>, &'static [u8]);
+
+    impl Fetch for Bytes<'_> {
+        fn fetch(&self, _file: &str, into: &Path) -> anyhow::Result<()> {
+            Ok(std::fs::write(into, self.1)?)
+        }
+
+        fn file_name(&self, key: &Key, file: &str) -> String {
+            self.0.file_name(key, file)
+        }
+    }
+
+    /// Jar Share then a source: Mia sent a jar on no mod site (Noah got it
+    /// as a plain jar, `src:<file>`), then she followed its GitHub repo. The
+    /// group hears the plain jar gone and the GitHub mod added, as one batch.
+    /// Noah ends with one copy of the mod, following the same source under
+    /// the same id as Mia's, not the plain jar.
+    #[test]
+    fn a_shared_jar_its_sender_then_follows_on_github_is_identified_here_too() {
+        use super::super::model::Dot;
+        use crate::sources::{Kind, ModSource};
+        crate::actor::record_in_tests();
+        const JAR: &[u8] = b"tweaks 1.2";
+        let src = ModSource {
+            kind: Kind::GitHub,
+            url: "Owner/Tweaks".into(),
+            pattern: crate::sources::pattern_of("tweaks-1.2.jar"),
+            seen: "v1.2".into(),
+            sha256: crate::javadl::sha256_hex(JAR),
+            publisher: "Owner/Tweaks".into(),
+            ..Default::default()
+        };
+        let mine = Addon { project_id: crate::sources::project_id(&src), file_name: "tweaks-1.2.jar".into(), name: "Tweaks".into(), enabled: true, source: Some(src.clone()), ..Default::default() };
+        for remove_first in [true, false] {
+            let root = std::env::temp_dir().join(format!("hopper-bridge-gh-js-{remove_first}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("mods")).unwrap();
+            std::fs::write(root.join("mods/tweaks-1.2.jar"), JAR).unwrap();
+            // What Jar Share's "Get it" left (`jarshare::install::add_entry`).
+            let v = serde_json::json!({"name": "T", "format": instances::FORMAT, "addons": [
+                {"file_name": "tweaks-1.2.jar", "name": "Tweaks", "enabled": true}
+            ]});
+            std::fs::write(root.join(instances::HOPPER_FILE), serde_json::to_vec(&v).unwrap()).unwrap();
+            let inst = instances::load(&root).unwrap();
+            let bare = Key::Mod("src:tweaks-1.2.jar".into());
+            assert_eq!(key_of(&inst.addons[0]), bare);
+            let by = Dot { author: "mia".into(), n: 8 };
+            let gone = Step { key: bare.clone(), from: Value::File { file: "tweaks-1.2.jar".into(), on: true }, to: Value::Gone, by: by.clone(), name: "Mia".into(), why: Why::Player };
+            let add = Step { key: key_of(&mine), from: Value::Gone, to: Value::File { file: super::super::local::file_of(&mine), on: true }, by: Dot { n: 9, ..by }, name: "Mia".into(), why: Why::Player };
+            let steps = if remove_first { vec![gone, add] } else { vec![add, gone] };
+            let plan = ApplyPlan { steps, ..Default::default() };
+            let jobs = crate::jobs::Jobs::default();
+            let job = jobs.start("t");
+            let fetch = InstFetch::prepare(&inst, &plan, true, "g", &job);
+            let report = super::super::apply::run(&root, &plan, &Bytes(&fetch, JAR), &job);
+            assert!(report.results.iter().all(|r| r.outcome == Outcome::Done), "{remove_first}: {:?}", report.results);
+            fetch.finish(&plan, &report).unwrap();
+            let inst = instances::load(&root).unwrap();
+            let rows: Vec<(String, Key)> = inst.addons.iter().map(|a| (a.file_name.clone(), key_of(a))).collect();
+            assert_eq!(rows, vec![("tweaks-1.2.jar".to_string(), key_of(&mine))], "{remove_first}: one copy, the GitHub one");
+            assert_eq!(inst.addons[0].project_id, mine.project_id);
+            assert_eq!(mods_of(&root), vec!["tweaks-1.2.jar".to_string()], "{remove_first}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 }

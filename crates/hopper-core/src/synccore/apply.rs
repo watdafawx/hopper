@@ -235,6 +235,11 @@ pub fn run_with(fs: &dyn Fs, root: &Path, plan: &ApplyPlan, fetch: &dyn Fetch, j
         let moves = moves_of(step, shape, staged, fetch);
         entries.push((i, Entry { key: step.key.clone(), by: step.by.clone(), moves, made: 0, state: State::Pending }));
     }
+    // Removals swap first. A mod that changed its key keeps its file name (a
+    // shared jar its sender then followed on GitHub: the plain jar's key goes,
+    // the GitHub one comes, same file). Put in first, the new file landed over
+    // the old one and the removal then took it away.
+    entries.sort_by_key(|(i, _)| plan.steps[*i].to != Value::Gone);
 
     // 2. The journal, then 3. the swap.
     if !entries.is_empty() {
