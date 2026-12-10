@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/hopper-core", "crates/hopperd", "crates/discord-social"]
+members = [".", "crates/hopper-core", "crates/hopperd"]
 default-members = ["."]
 resolver = "3"
 
@@ -78,9 +78,6 @@ lsp-types = "0.97"
 raw-window-handle = "0.6"
 # Discord Rich Presence over the Discord app's local pipe (no login, no SDK).
 discord-rich-presence = "1.1"
-# A linked Discord account: friends, presence and game invites (the SDK's
-# DLL loads at run time; builds without it say so in Settings).
-discord-social = { path = "crates/discord-social" }
 
 [target.'cfg(windows)'.dependencies]
 # The small window that fetches website-only CurseForge files (WebView2).

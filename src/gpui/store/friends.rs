@@ -550,102 +550,23 @@ impl Store {
         .detach();
     }
 
-    /// Joins with a friend's invite code (typed, or from a Discord invite
-    /// sent by Discord user `discord`).
-    pub fn join_friend(&mut self, code: &str, discord: Option<u64>, cx: &mut Context<Self>) {
+    /// Joins with a friend's invite code.
+    pub fn join_friend(&mut self, code: &str, cx: &mut Context<Self>) {
         let code = code.trim().to_string();
         if code.is_empty() {
             return;
         }
-        // Their id, for the "New friend" tag on their row.
-        let joined = Arc::new(std::sync::Mutex::new(String::new()));
-        let id = joined.clone();
         self.mailbox_do(
             move |mb| {
                 let (f, _) = mb.join(&code)?;
-                *id.lock().unwrap_or_else(|e| e.into_inner()) = f.id.clone();
                 Ok(format!(
                     "{} is now your friend. Their packs show here when they share one.",
                     if f.name.is_empty() { "Your friend" } else { &f.name }
                 ))
             },
-            move |s, cx| {
-                let id = std::mem::take(&mut *joined.lock().unwrap_or_else(|e| e.into_inner()));
-                if id.is_empty() {
-                    return;
-                }
-                // Known at once, before their Hopper shares its Discord id.
-                if let (Some(d), Some(social)) = (discord, crate::discord_social::get(cx)) {
-                    social.update(cx, |x, cx| x.met(id.clone(), d, cx));
-                }
-                if !s.new_friends.contains(&id) {
-                    s.new_friends.push(id);
-                }
-            },
+            |_, _| {},
             cx,
         );
-    }
-
-    /// Shares the linked Discord id with this PC's friends (empty: Unlink),
-    /// so their Hopper doesn't list the player twice. Sent once per change.
-    pub fn share_discord(&mut self, id: String, cx: &mut Context<Self>) {
-        self.discord_want = Some(id);
-        self.send_discord(cx);
-    }
-
-    /// Sends the Discord id when the mailbox hasn't taken it yet; called
-    /// again once the mailbox is up and after each feed answer.
-    pub(super) fn send_discord(&mut self, cx: &mut Context<Self>) {
-        let (Some(mb), Some(want)) = (self.mailbox.clone(), self.discord_want.clone()) else { return };
-        if self.discord_sent.as_ref() == Some(&want) {
-            return;
-        }
-        // Marked sent now so the next feed answer doesn't send it twice.
-        self.discord_sent = Some(want.clone());
-        let (name, mc_id) = self.mailbox_profile();
-        cx.spawn(async move |this, cx| {
-            let w = want.clone();
-            let r = cx.background_spawn(async move { mb.update_profile(&name, &mc_id, Some(&w)) }).await;
-            if let Err(e) = r {
-                log::warn!("mailbox: sharing the Discord id: {e:#}");
-                this.update(cx, |s, _| {
-                    if s.discord_sent.as_ref() == Some(&want) {
-                        s.discord_sent = None;
-                    }
-                })
-                .ok();
-            }
-        })
-        .detach();
-    }
-
-    /// Friends added by a code this run, until the panel closes.
-    pub fn is_new_friend(&self, id: &str) -> bool {
-        self.new_friends.iter().any(|f| f == id)
-    }
-
-    pub fn forget_new_friends(&mut self) {
-        self.new_friends.clear();
-    }
-
-    /// A new plain invite code for a Discord invite: one per friend
-    /// invited, since a code lets one friend in. It becomes the open invite
-    /// (the Code side shows it) but isn't copied. `None` when friends can't
-    /// be added now; the player is told why.
-    pub fn fresh_invite(&mut self, cx: &mut Context<Self>) -> Option<Task<anyhow::Result<String>>> {
-        let mb = self.mailbox_or_say(cx)?;
-        if self.friends_full() {
-            cx.emit(StoreEvent::Notice("Your friend list is full. Remove a friend to add someone new.".into(), true));
-            return None;
-        }
-        Some(cx.spawn(async move |this, cx| {
-            let (code, secs) = cx.background_spawn(async move { mb.invite_for("") }).await.map_err(|e| anyhow::anyhow!(mailbox::says(&e)))?;
-            this.update(cx, |s, cx| {
-                s.keep_invite(Invite { code: code.clone(), until: Instant::now() + Duration::from_secs(secs), inst: String::new() });
-                cx.notify();
-            })?;
-            Ok(code)
-        }))
     }
 
     /// Removes a friend. Packs followed from them keep their last version;
@@ -981,9 +902,6 @@ impl Store {
                             true,
                         ));
                     }
-                    // A (re)loaded account may be a new one: tell it again.
-                    s.discord_sent = None;
-                    s.send_discord(cx);
                     cx.notify();
                 })
                 .is_err()
@@ -1017,8 +935,6 @@ impl Store {
                                 if newest > handled {
                                     s.update_settings(|st| st.mailbox_handled = newest, cx);
                                 }
-                                // A Discord id that didn't go out before.
-                                s.send_discord(cx);
                                 cx.notify();
                             })
                             .is_err()

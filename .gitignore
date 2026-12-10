@@ -7,5 +7,3 @@
 /mockups
 /CLAUDE.local.md
 /AGENTS.local.md
-# Discord Social SDK: its terms forbid shipping the DLL on its own, so no copy goes in the repo.
-discord_partner_sdk.*

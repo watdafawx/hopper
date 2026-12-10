@@ -2230,18 +2230,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "discord-social"
-version = "0.104.7"
-dependencies = [
- "flate2",
- "keyring",
- "libloading",
- "log",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4504,7 +4492,6 @@ dependencies = [
  "base64 0.22.1",
  "directories",
  "discord-rich-presence",
- "discord-social",
  "env_logger",
  "gpui-kit",
  "hopper-core",

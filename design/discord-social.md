@@ -1,5 +1,12 @@
 # Discord Social SDK and a simpler Friends panel
 
+**Dropped 2026-12-10.** Built and tested with two real accounts (shipped
+switched off in 0.104.7), then removed: Discord's Comms Access review needs
+Ask to Join, a full Discord friends list and per-feature videos, too much for
+what it adds over invite codes + "Copy as Discord message". The working code
+is at tag `v0.104.7` (`crates/discord-social`, `src/gpui/discord_social.rs`,
+`src/gpui/discord_link.rs`). The relay still accepts `discord_id` (unused).
+
 Status: research + mock, 2026-12-09. No code changed. Mock (Design Artifact,
 one artboard per option): https://claude.ai/artifact/CMpkNUM8eSdGYx4TQkV766
 
