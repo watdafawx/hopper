@@ -1,12 +1,12 @@
-//! A group's shared settings, for the Friends panel: the list of mods whose
-//! settings the group shares, a summary card for when there are many, and
-//! the Manage dialog to stop several at once.
+//! A group's shared settings, for the Friends panel: the mods whose settings
+//! the group shares (summed up in the group's settings), and the "Mod
+//! settings you share" dialog that lists them and stops several at once.
 //!
-//! The counting, filtering and picking are plain functions at the top so
-//! they can be tested; the dialog below only draws them.
+//! The counting, wording and picking are plain functions at the top so they
+//! can be tested; the dialog below only draws them.
 
 use crate::drag_pick;
-use crate::friends::{FriendsEvent, FriendsPanel, ago, name_or};
+use crate::friends::{FriendsEvent, FriendsPanel, ago};
 use crate::store::Store;
 use crate::widgets;
 use gpui_kit::assets::IconName;
@@ -23,12 +23,9 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-/// From this many shared mods on, the panel shows a summary card instead of
-/// one row per mod (a row is ~60 px: twenty of them push the People list off
-/// the screen).
-pub(crate) const SUMMARY_FROM: usize = 3;
-/// How many mod icons the summary card shows before "+K more".
-pub(crate) const ICONS_SHOWN: usize = 6;
+/// How many mod icons the group's settings show beside the count (three
+/// keep the row's words and button in a narrow panel).
+pub(crate) const ICONS_SHOWN: usize = 3;
 /// An icon with its 2 px ring, and how far apart the icons sit: each
 /// overlaps the next by 8 px.
 pub(crate) const ICON_RING: f32 = 28.;
@@ -46,10 +43,14 @@ pub(crate) struct SharedMod {
     pub name: String,
     pub icon: Option<PathBuf>,
     pub project: u64,
-    /// How many of its settings the group changed.
+    /// The settings files the group changed a setting in, by file name: the
+    /// muted line under the name. A file no mod owns is an entry of its own,
+    /// named "Settings file", with the file here.
+    pub files: Vec<String>,
+    /// How many of its settings the group changed, and how many of those
+    /// this PC changed.
     pub changed: usize,
-    /// Who started sharing it: "you" or a friend's name.
-    pub who: String,
+    pub mine: usize,
     /// The pack copy it is in.
     pub instance: String,
     /// When a setting last changed (0 when the data has no time).
@@ -67,11 +68,11 @@ pub(crate) fn shared_mods(s: &Store, gid: &str) -> Vec<SharedMod> {
         let Some(inst) = s.instances().iter().find(|i| i.id == c.local) else { continue };
         for (m, mc) in c.configs.shared() {
             let a = inst.addons.iter().find(|a| addon_key(a) == *m);
-            let (name, icon, project) = match (a, hopper::configsync::key_file(m)) {
-                (Some(a), _) => (a.name.clone(), s.image(&a.icon).map(|p| p.to_path_buf()), a.project_id),
-                // A settings file no mod owns is named by its file.
-                (None, Some(rel)) => (rel.rsplit('/').next().unwrap_or(rel).to_string(), None, 0),
-                (None, None) => ("A mod you don't have".to_string(), None, 0),
+            let (name, icon, project, files) = match (a, hopper::configsync::key_file(m)) {
+                (Some(a), _) => (a.name.clone(), s.image(&a.icon).map(|p| p.to_path_buf()), a.project_id, file_names(mc)),
+                // A settings file no mod owns: the file goes on the second line.
+                (None, Some(rel)) => ("Settings file".to_string(), None, 0, vec![base_name(rel)]),
+                (None, None) => ("A mod you don't have".to_string(), None, 0, file_names(mc)),
             };
             out.push(SharedMod {
                 id: format!("{}\u{1f}{m}", inst.root.display()),
@@ -80,8 +81,9 @@ pub(crate) fn shared_mods(s: &Store, gid: &str) -> Vec<SharedMod> {
                 name,
                 icon,
                 project,
+                files,
                 changed: c.configs.count(m),
-                who: if mc.shared.by == me { "you".to_string() } else { name_or(&mc.shared.name, "a friend") },
+                mine: changed_by(mc, &me),
                 instance: inst.name.clone(),
                 last: last_change(mc),
             });
@@ -90,95 +92,67 @@ pub(crate) fn shared_mods(s: &Store, gid: &str) -> Vec<SharedMod> {
     out
 }
 
+fn base_name(rel: &str) -> String {
+    rel.rsplit('/').next().unwrap_or(rel).to_string()
+}
+
+/// The files of `mc` with a setting the group changed, by file name.
+fn file_names(mc: &ModCfg) -> Vec<String> {
+    mc.set.iter().filter(|(_, f)| !f.is_empty()).map(|(rel, _)| base_name(rel)).collect()
+}
+
+/// How many settings of this mod `who` changed last.
+pub(crate) fn changed_by(mc: &ModCfg, who: &str) -> usize {
+    if who.is_empty() {
+        return 0;
+    }
+    mc.set.values().flat_map(|f| f.values()).filter(|v| v.by == who).count()
+}
+
 /// When the newest setting of this mod changed (0 when none, or no time).
 pub(crate) fn last_change(mc: &ModCfg) -> u64 {
     mc.set.values().flat_map(|f| f.values()).map(|v| v.at).max().unwrap_or(0)
 }
 
-/// Whether `n` shared mods are shown as a summary card.
-pub(crate) fn summarised(n: usize) -> bool {
-    n >= SUMMARY_FROM
+/// "1 mod", "8 mods": the count beside the icons.
+pub(crate) fn mods_label(n: usize) -> String {
+    if n == 1 { "1 mod".to_string() } else { format!("{n} mods") }
 }
 
-/// Settings changed across all the mods.
-pub(crate) fn total_changed(items: &[SharedMod]) -> usize {
-    items.iter().map(|m| m.changed).sum()
-}
-
-/// The card's line: how many settings changed, and that friends get them.
-pub(crate) fn changed_line(total: usize) -> String {
-    match total {
-        0 => "No settings changed yet. Your friends get changes right away.".to_string(),
-        1 => "1 setting changed. Your friends get it right away.".to_string(),
-        n => format!("{n} settings changed. Your friends get them right away."),
+/// The Status chip's words, and whether it is tinted (settings changed) or
+/// neutral. Keeping your own settings comes first: the group's don't apply.
+pub(crate) fn status_label(changed: usize, mine: usize, kept: bool) -> (String, bool) {
+    let n = |k: usize| if k == 1 { "1 setting".to_string() } else { format!("{k} settings") };
+    match (kept, changed) {
+        (true, _) => ("Keeping yours".to_string(), false),
+        (_, 0) => ("Default settings".to_string(), false),
+        (_, c) if mine == c => (format!("You changed {}", n(c)), true),
+        (_, c) => (format!("{} changed", n(c)), true),
     }
 }
 
-/// "+3 more" for the mods past the icons shown; None when they all show.
-pub(crate) fn more_label(mods: usize) -> Option<String> {
-    (mods > ICONS_SHOWN).then(|| format!("+{} more", mods - ICONS_SHOWN))
-}
-
-/// The Changed column: "3 settings", "1 setting", or a dash.
-pub(crate) fn settings_label(n: usize) -> String {
-    match n {
-        0 => "\u{2013}".to_string(),
-        1 => "1 setting".to_string(),
-        n => format!("{n} settings"),
+/// The muted line under a mod's name: its changed files, and the pack when
+/// the same mod shows twice (shared from two of the group's packs).
+pub(crate) fn second_line(m: &SharedMod, twin: bool) -> Option<String> {
+    let mut bits: Vec<String> = Vec::new();
+    if !m.files.is_empty() {
+        bits.push(m.files.join(", "));
     }
-}
-
-/// What the Manage dialog's list shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Filter {
-    All,
-    Changed,
-    /// Shared, but nobody changed a setting yet.
-    Waiting,
-}
-
-impl Filter {
-    pub fn index(self) -> usize {
-        match self {
-            Filter::All => 0,
-            Filter::Changed => 1,
-            Filter::Waiting => 2,
-        }
+    if twin {
+        bits.push(m.instance.clone());
     }
-
-    pub fn from_index(i: usize) -> Self {
-        match i {
-            1 => Filter::Changed,
-            2 => Filter::Waiting,
-            _ => Filter::All,
-        }
-    }
-
-    fn keeps(self, m: &SharedMod) -> bool {
-        match self {
-            Filter::All => true,
-            Filter::Changed => m.changed > 0,
-            Filter::Waiting => m.changed == 0,
-        }
-    }
+    (!bits.is_empty()).then(|| bits.join(" \u{b7} "))
 }
 
-/// How many mods each filter shows: (All, Changed, No changes yet).
-pub(crate) fn counts(items: &[SharedMod]) -> (usize, usize, usize) {
-    let changed = items.iter().filter(|m| m.changed > 0).count();
-    (items.len(), changed, items.len() - changed)
-}
-
-/// The indexes of the mods the filter and the search words show, in order.
-/// A mod shows when its name holds every word.
-pub(crate) fn visible(items: &[SharedMod], filter: Filter, words: &[String]) -> Vec<usize> {
+/// The indexes of the mods the search words show, in order. A mod shows
+/// when its name and files hold every word.
+pub(crate) fn visible(items: &[SharedMod], words: &[String]) -> Vec<usize> {
     items
         .iter()
         .enumerate()
-        .filter(|(_, m)| filter.keeps(m))
         .filter(|(_, m)| {
-            let name = m.name.to_lowercase();
-            words.iter().all(|w| name.contains(w.as_str()))
+            let hay = format!("{} {}", m.name, m.files.join(" ")).to_lowercase();
+            words.iter().all(|w| hay.contains(w.as_str()))
         })
         .map(|(i, _)| i)
         .collect()
@@ -233,7 +207,7 @@ impl Ticks {
         }
     }
 
-    /// Forgets ticks of mods that aren't in `order` (filtered out, or gone):
+    /// Forgets ticks of mods that aren't in `order` (searched out, or gone):
     /// "Stop sharing selected" only acts on what's in view.
     pub fn keep_only(&mut self, order: &[String]) {
         self.picked.retain(|p| order.contains(p));
@@ -243,17 +217,17 @@ impl Ticks {
     }
 }
 
-// ---- the Manage dialog -----------------------------------------------------------
+// ---- the dialog -------------------------------------------------------------------
 
-/// Opens "Shared settings · <group>": every shared mod in a table, to stop
-/// sharing several at once.
+/// Opens "Mod settings you share": every shared mod of the group in one
+/// list, to see what changed and stop sharing several at once.
 pub(crate) fn open(store: Entity<Store>, panel: Entity<FriendsPanel>, gid: String, gname: String, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| Manage {
         store,
         panel,
         gid,
+        gname,
         search: cx.new(|cx| InputState::new(window, cx).placeholder("Search mods")),
-        filter: Filter::All,
         ticks: Ticks::default(),
         paint: drag_pick::Paint::default(),
     });
@@ -268,7 +242,7 @@ pub(crate) fn open(store: Entity<Store>, panel: Entity<FriendsPanel>, gid: Strin
         let picked = view.read(cx).ticks.picked.len();
         let v = view.clone();
         dialog
-            .title(format!("Shared settings \u{b7} {gname}"))
+            .title("Mod settings you share")
             .w(rems(40.).to_pixels(window.rem_size()))
             .margin_top(rems(widgets::DIALOG_TOP).to_pixels(window.rem_size()))
             .child(view.clone())
@@ -307,8 +281,8 @@ struct Manage {
     /// The Friends panel, which opens a mod's page beside the dialog.
     panel: Entity<FriendsPanel>,
     gid: String,
+    gname: String,
     search: Entity<InputState>,
-    filter: Filter,
     ticks: Ticks,
     paint: drag_pick::Paint,
 }
@@ -319,7 +293,7 @@ impl Manage {
     }
 
     fn order(&self, items: &[SharedMod], cx: &App) -> Vec<usize> {
-        visible(items, self.filter, &widgets::search_words(&self.search.read(cx).value()))
+        visible(items, &widgets::search_words(&self.search.read(cx).value()))
     }
 
     /// Drops ticks on mods the list no longer shows.
@@ -344,6 +318,10 @@ impl Manage {
     }
 }
 
+/// The Status column's width: fits "You changed 12 settings" in a chip.
+const STATUS_W: f32 = 10.5;
+const LAST_W: f32 = 6.5;
+
 impl Render for Manage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -352,7 +330,6 @@ impl Render for Manage {
         let order = self.order(&items, cx);
         let ids: Rc<Vec<String>> = Rc::new(order.iter().map(|&i| items[i].id.clone()).collect());
         self.ticks.keep_only(&ids);
-        let (all, changed, waiting) = counts(&items);
         let any_last = items.iter().any(|m| m.last > 0);
         let group: SharedString = "shared-pick".into();
 
@@ -374,13 +351,16 @@ impl Render for Manage {
                 })
             }))
             .child(div().flex_1().min_w_0().child("Mod"))
-            .child(div().w(rems(6.5)).flex_none().child("Changed"))
-            .when(any_last, |r| r.child(div().w(rems(7.5)).flex_none().child("Last change")));
+            .child(div().w(rems(STATUS_W)).flex_none().child("Status"))
+            .when(any_last, |r| r.child(div().w(rems(LAST_W)).flex_none().child("Last change")));
 
         let mut rows = Vec::new();
         for (r, &ix) in order.iter().enumerate() {
             let m = items[ix].clone();
             let on = self.ticks.picked.contains(&m.id);
+            let twin = items.iter().filter(|o| o.key == m.key).count() > 1;
+            let below = second_line(&m, twin);
+            let (status, tinted) = status_label(m.changed, m.mine, self.store.read(cx).settings_kept(&m.root, &m.key));
             let set = {
                 let (me, id) = (me.clone(), m.id.clone());
                 Rc::new(move |v: usize, window: &mut Window, cx: &mut App| {
@@ -405,7 +385,7 @@ impl Render for Manage {
                 })
             };
             let (s1, s2, paint, g2) = (set.clone(), set.clone(), self.paint.clone(), group.clone());
-            let (c_row, c_changed, c_last) = (click.clone(), click.clone(), click);
+            let (c_row, c_status, c_last) = (click.clone(), click.clone(), click);
             let panel = self.panel.clone();
             let tick = {
                 let (down_paint, group, set) = (self.paint.clone(), group.clone(), set.clone());
@@ -433,6 +413,7 @@ impl Render for Manage {
                     }
                 }
             };
+            let chip = widgets::chip(if tinted { theme.success } else { theme.muted_foreground }).child(status);
             rows.push(
                 drag_pick::paint_row(h_flex().id(("shared-row", r)), &self.paint, group.clone(), move |v, w, cx| s1(v, w, cx))
                     .gap_2()
@@ -448,27 +429,32 @@ impl Render for Manage {
                         }
                     })
                     .child(tick)
-                    .child(div().flex_1().min_w_0().text_sm().child(widgets::mod_link(
-                        ("shared-name", r),
-                        m.name.clone(),
-                        m.icon.as_deref(),
-                        m.project,
-                        move |p, _, cx| panel.update(cx, |_, cx| cx.emit(FriendsEvent::Project(p))),
-                        cx,
-                    )))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_sm().child(widgets::mod_link(
+                                ("shared-name", r),
+                                m.name.clone(),
+                                m.icon.as_deref(),
+                                m.project,
+                                move |p, _, cx| panel.update(cx, |_, cx| cx.emit(FriendsEvent::Project(p))),
+                                cx,
+                            )))
+                            .children(below.map(|t| widgets::caption(t, cx).text_xs())),
+                    )
                     .child(
                         div()
-                            .w(rems(6.5))
+                            .w(rems(STATUS_W))
                             .flex_none()
-                            .text_sm()
-                            .when(m.changed == 0, |d| d.text_color(theme.muted_foreground))
-                            .on_mouse_down(MouseButton::Left, cell_click(c_changed))
-                            .child(settings_label(m.changed)),
+                            .flex()
+                            .on_mouse_down(MouseButton::Left, cell_click(c_status))
+                            .child(chip),
                     )
                     .when(any_last, |r| {
                         r.child(
                             div()
-                                .w(rems(7.5))
+                                .w(rems(LAST_W))
                                 .flex_none()
                                 .text_sm()
                                 .text_color(theme.muted_foreground)
@@ -486,7 +472,7 @@ impl Render for Manage {
             let (title, body) = if items.is_empty() {
                 ("Nothing is shared now", "No mod's settings are shared with this group.")
             } else {
-                ("No mods match", "Try another word, or another filter.")
+                ("No mods match", "Try another word.")
             };
             widgets::empty_state(IconName::Search, title, Some(body.into()), cx).into_any_element()
         } else {
@@ -504,25 +490,11 @@ impl Render for Manage {
         v_flex()
             .w_full()
             .gap_3()
+            .child(widgets::fine_print(
+                format!("When you change one of these mods' settings, {} gets the change right away.", self.gname),
+                cx,
+            ))
             .child(widgets::search_input(&self.search).small().cleanable(true))
-            .child(
-                widgets::Segmented::new("shared-filter")
-                    .selected_index(self.filter.index())
-                    .child(widgets::SegItem::new().label(format!("All {all}")))
-                    .child(widgets::SegItem::new().label(format!("Changed {changed}")))
-                    .child(widgets::SegItem::new().label(format!("No changes yet {waiting}")))
-                    .on_click({
-                        let me = me.clone();
-                        move |i: &usize, window, cx| {
-                            me.update(cx, |m, cx| {
-                                m.filter = Filter::from_index(*i);
-                                m.prune(cx);
-                                cx.notify();
-                            });
-                            window.refresh();
-                        }
-                    }),
-            )
             .child(v_flex().w_full().child(head).child(body))
             .child(widgets::fine_print(
                 "Drag across rows or Shift-click to pick several. Stopping keeps your own settings as they are.",
@@ -546,8 +518,9 @@ mod tests {
             name: name.to_string(),
             icon: None,
             project: 0,
+            files: Vec::new(),
             changed,
-            who: "you".into(),
+            mine: 0,
             instance: "Pack".into(),
             last: 0,
         }
@@ -558,64 +531,43 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn summary_starts_at_three() {
-        assert!(!summarised(0));
-        assert!(!summarised(2));
-        assert!(summarised(3));
-        assert!(summarised(4));
-        assert!(summarised(20));
+    fn mods_label_pluralises() {
+        assert_eq!(mods_label(1), "1 mod");
+        assert_eq!(mods_label(8), "8 mods");
     }
 
     #[::core::prelude::v1::test]
-    fn changed_line_counts_and_pluralises() {
-        assert_eq!(changed_line(1), "1 setting changed. Your friends get it right away.");
-        assert_eq!(changed_line(12), "12 settings changed. Your friends get them right away.");
-        assert!(changed_line(0).starts_with("No settings changed yet"));
+    fn status_says_who_changed_what_in_words() {
+        assert_eq!(status_label(0, 0, false), ("Default settings".to_string(), false));
+        assert_eq!(status_label(3, 3, false), ("You changed 3 settings".to_string(), true));
+        assert_eq!(status_label(1, 1, false), ("You changed 1 setting".to_string(), true));
+        // Someone else changed some: not "You".
+        assert_eq!(status_label(3, 1, false), ("3 settings changed".to_string(), true));
+        assert_eq!(status_label(1, 0, false), ("1 setting changed".to_string(), true));
+        // Keeping your own settings wins over what the group changed.
+        assert_eq!(status_label(4, 0, true), ("Keeping yours".to_string(), false));
     }
 
     #[::core::prelude::v1::test]
-    fn total_changed_sums_every_mod() {
-        assert_eq!(total_changed(&[m("A", 3), m("B", 0), m("C", 4)]), 7);
-        assert_eq!(total_changed(&[]), 0);
+    fn second_line_shows_files_and_the_pack_only_for_twins() {
+        let mut a = m("Create", 2);
+        assert_eq!(second_line(&a, false), None);
+        a.files = ids(&["create-common.toml", "create-client.toml"]);
+        assert_eq!(second_line(&a, false).as_deref(), Some("create-common.toml, create-client.toml"));
+        assert_eq!(second_line(&a, true).as_deref(), Some("create-common.toml, create-client.toml \u{b7} Pack"));
+        assert_eq!(second_line(&m("Jade", 0), true).as_deref(), Some("Pack"));
     }
 
     #[::core::prelude::v1::test]
-    fn more_label_only_past_the_icons() {
-        assert_eq!(more_label(ICONS_SHOWN), None);
-        assert_eq!(more_label(ICONS_SHOWN + 8).as_deref(), Some("+8 more"));
-    }
-
-    #[::core::prelude::v1::test]
-    fn settings_label_says_dash_one_or_many() {
-        assert_eq!(settings_label(0), "\u{2013}");
-        assert_eq!(settings_label(1), "1 setting");
-        assert_eq!(settings_label(3), "3 settings");
-    }
-
-    #[::core::prelude::v1::test]
-    fn filters_count_and_split_the_mods() {
-        let items = [m("A", 2), m("B", 0), m("C", 1), m("D", 0), m("E", 0)];
-        assert_eq!(counts(&items), (5, 2, 3));
-        assert_eq!(visible(&items, Filter::All, &[]), vec![0, 1, 2, 3, 4]);
-        assert_eq!(visible(&items, Filter::Changed, &[]), vec![0, 2]);
-        assert_eq!(visible(&items, Filter::Waiting, &[]), vec![1, 3, 4]);
-    }
-
-    #[::core::prelude::v1::test]
-    fn search_needs_every_word_in_the_name() {
-        let items = [m("Create Aeronautics", 1), m("Create", 0), m("Jade", 2)];
-        assert_eq!(visible(&items, Filter::All, &["create".into()]), vec![0, 1]);
-        assert_eq!(visible(&items, Filter::All, &["create".into(), "aero".into()]), vec![0]);
-        assert!(visible(&items, Filter::All, &["zzz".into()]).is_empty());
-        // The filter and the search both apply.
-        assert_eq!(visible(&items, Filter::Changed, &["create".into()]), vec![0]);
-    }
-
-    #[::core::prelude::v1::test]
-    fn filter_index_round_trips() {
-        for f in [Filter::All, Filter::Changed, Filter::Waiting] {
-            assert_eq!(Filter::from_index(f.index()), f);
-        }
+    fn search_needs_every_word_in_the_name_or_files() {
+        let mut file = m("Settings file", 1);
+        file.files = ids(&["jei-client.ini"]);
+        let items = [m("Create Aeronautics", 1), m("Create", 0), m("Jade", 2), file];
+        assert_eq!(visible(&items, &[]), vec![0, 1, 2, 3]);
+        assert_eq!(visible(&items, &["create".into()]), vec![0, 1]);
+        assert_eq!(visible(&items, &["create".into(), "aero".into()]), vec![0]);
+        assert_eq!(visible(&items, &["jei".into()]), vec![3]);
+        assert!(visible(&items, &["zzz".into()]).is_empty());
     }
 
     #[::core::prelude::v1::test]
@@ -646,7 +598,7 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn select_all_toggles_and_filtering_drops_hidden_ticks() {
+    fn select_all_toggles_and_searching_drops_hidden_ticks() {
         let order = ids(&["a", "b", "c"]);
         let mut t = Ticks::default();
         t.set("a", true);
@@ -664,18 +616,25 @@ mod tests {
         assert!(e.picked.is_empty());
     }
 
+    fn val(at: u64, by: &str) -> Val {
+        Val { v: "1".into(), at, by: by.into(), ..Default::default() }
+    }
+
     #[::core::prelude::v1::test]
     fn last_change_is_the_newest_setting() {
-        let val = |at| Val { v: "1".into(), at, ..Default::default() };
         let mut mc = ModCfg::default();
         assert_eq!(last_change(&mc), 0);
         let mut f = BTreeMap::new();
-        f.insert("a".to_string(), val(100));
-        f.insert("b".to_string(), val(300));
+        f.insert("a".to_string(), val(100, "me"));
+        f.insert("b".to_string(), val(300, "me"));
         mc.set.insert("x.toml".to_string(), f);
         let mut g = BTreeMap::new();
-        g.insert("c".to_string(), val(200));
-        mc.set.insert("y.toml".to_string(), g);
+        g.insert("c".to_string(), val(200, "mia"));
+        mc.set.insert("config/y.toml".to_string(), g);
         assert_eq!(last_change(&mc), 300);
+        assert_eq!(changed_by(&mc, "me"), 2);
+        assert_eq!(changed_by(&mc, "mia"), 1);
+        assert_eq!(changed_by(&mc, ""), 0);
+        assert_eq!(file_names(&mc), ids(&["config/y.toml", "x.toml"]).iter().map(|r| base_name(r)).collect::<Vec<_>>());
     }
 }
