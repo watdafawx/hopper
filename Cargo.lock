@@ -2230,6 +2230,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "discord-social"
+version = "0.104.6"
+dependencies = [
+ "keyring",
+ "libloading",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

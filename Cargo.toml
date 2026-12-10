@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/hopper-core", "crates/hopperd"]
+members = [".", "crates/hopper-core", "crates/hopperd", "crates/discord-social"]
 default-members = ["."]
 resolver = "3"
 
