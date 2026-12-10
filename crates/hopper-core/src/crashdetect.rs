@@ -18,12 +18,28 @@
 //! - `OutOfMemoryError` and a Java crash file: a note, no mod.
 
 use regex::Regex;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-pub use crate::crashcard::{Certainty, Changed, Crash, CrashKind, Fact, Partner, Stopped, Suspect};
+pub use crate::crashcard::{Certainty, Changed, Crash, CrashKind, Fact, Partner, Stopped, Suspect, Switch};
+
+/// What the rules get from the app for a folder: what its jars say, its
+/// History, when its mods were added, and the config settings that work
+/// around a crash. The rules ask only once a crash needs them.
+pub struct Env<'a> {
+    pub facts: &'a dyn crate::modfacts::ModFacts,
+    /// The folder's History.
+    pub history: &'a dyn Fn(&Path) -> Vec<crate::crashengine::HistorySet>,
+    /// When each jar was added (file name -> seconds), as the instance noted.
+    pub added: &'a dyn Fn(&Path) -> std::collections::HashMap<String, i64>,
+    /// For (folder, report, log, suspects, server): the settings that work
+    /// around the crash as the crash had them, and those changed since.
+    pub switches: &'a dyn Fn(&Path, &str, &str, &[Suspect], bool) -> (Vec<Switch>, Vec<Switch>),
+    /// Whether a mod's older copy (or History's note for it) is still kept.
+    pub kept: &'a dyn Fn(&Path) -> bool,
+}
 
 /// Kept beside the instance until the next game that ends normally.
 pub const FILE: &str = ".hopper-crash.json";
@@ -56,17 +72,6 @@ pub fn follow_up_note(c: &Crash) -> Option<String> {
         Some(f) => format!("{first} The cause above comes from the log of that start ({f})."),
         None => format!("{first} The cause above comes from the log of that start."),
     })
-}
-
-/// Settings in the crash's mods' configs that work around it (see
-/// crashconfig.rs): those still as the crash had them, and those changed
-/// since (the crash is worked around until the next game says otherwise).
-/// Only the Certain and Likely mods' configs are read for what the crash
-/// names; a mixin whose failure is the error points at its own mod.
-fn switches(root: &Path, text: &str, log: &str, suspects: &[Suspect], server: bool) -> (Vec<crate::configswitch::Switch>, Vec<crate::configswitch::Switch>) {
-    let ids: Vec<String> =
-        suspects.iter().filter(|s| s.certainty <= Certainty::Likely && !s.mod_id.is_empty()).map(|s| s.mod_id.clone()).collect();
-    crate::crashconfig::suggest(root, text, log, &ids, server)
 }
 
 fn re(p: &str) -> Regex {
@@ -814,7 +819,7 @@ fn tail(p: &Path, max: u64) -> String {
 /// Whether the game in `root` that started at `started` crashed, and what
 /// its crash names. `mods` are the jars in the mods folder (file names) and
 /// `ids` gives each jar's own mod ids, to match what the crash says.
-pub fn detect(root: &Path, started: i64, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> Option<Crash> {
+pub fn detect_with(env: &Env, root: &Path, started: i64, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> Option<Crash> {
     let mut report = crate::logs::crash_reports(root)
         .into_iter()
         .find(|p| modified_secs(p).is_some_and(|t| t >= started));
@@ -843,7 +848,7 @@ pub fn detect(root: &Path, started: i64, mods: &[String], ids: impl Fn(&str) -> 
     let loading = loading_lines(&log_path);
     // Backups made after this crash (by a fix) aren't what changed before it.
     let before = report.as_deref().and_then(modified_secs).unwrap_or(now);
-    let (mut suspects, stopped) = analyze(&crate::deps::Jars, &history(root), &crate::instances::added_dates(root), root, &text, &log, &loading, before, mods, &ids);
+    let (mut suspects, stopped) = analyze(env, root, &text, &log, &loading, before, mods, &ids);
     let native_text = native.as_deref().map(|n| tail(n, 64 << 10)).unwrap_or_default();
     let mut advice = crate::crashsigs::advice(&text, &log, &native_text, false);
     if crate::crashsigs::driver_crash(&native_text).is_some() {
@@ -866,7 +871,7 @@ pub fn detect(root: &Path, started: i64, mods: &[String], ids: impl Fn(&str) -> 
         (None, Some(n)) => native_line(&tail(n, 64 << 10)),
         _ => String::new(),
     };
-    let (switches, switched_off) = switches(root, &text, &log, &suspects, false);
+    let (switches, switched_off) = (env.switches)(root, &text, &log, &suspects, false);
     // The report's own time, as the crash list shows it (Java's crash
     // file has none Hopper trusts: when it was found).
     let when = report.as_deref().and_then(modified_secs).unwrap_or(now);
@@ -878,7 +883,7 @@ pub fn detect(root: &Path, started: i64, mods: &[String], ids: impl Fn(&str) -> 
 /// count as libraries, which frames name a mod), so an older card doesn't
 /// keep an old guess. `None` when its report is gone or isn't a crash
 /// report, or nothing changed.
-pub fn reread(root: &Path, saved: &Crash, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> Option<Crash> {
+pub fn reread_with(env: &Env, root: &Path, saved: &Crash, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> Option<Crash> {
     let is_report = saved.source.extension().is_some_and(|e| e == "txt") && saved.source.is_file();
     // A card that named nothing is read again too: today's rules may name a
     // mod (a loop the report couldn't show).
@@ -897,18 +902,18 @@ pub fn reread(root: &Path, saved: &Crash, mods: &[String], ids: impl Fn(&str) ->
     let log = if same_run { before_crash(&tail(&log_path, 2 << 20)).to_string() } else { String::new() };
     let before = modified_secs(&saved.source).unwrap_or(saved.when);
     let text = tail(&saved.source, 2 << 20);
-    let (mut suspects, stopped) = analyze(&crate::deps::Jars, &history(root), &crate::instances::added_dates(root), root, &text, &log, &loading, before, mods, &ids);
+    let (mut suspects, stopped) = analyze(env, root, &text, &log, &loading, before, mods, &ids);
     let mut advice = crate::crashsigs::advice(&text, &log, "", saved.server);
     if !saved.server {
         pack_trigger(root, &text, before, &mut suspects, &mut advice);
     }
-    let (switches, switched_off) = switches(root, &text, &log, &suspects, saved.server);
+    let (switches, switched_off) = (env.switches)(root, &text, &log, &suspects, saved.server);
     // A change already put back (its older copy left backups for the mods
     // folder) stays on the card, to say so.
     for s in suspects.iter_mut().filter(|s| s.changed.is_none()) {
         let kept = saved.suspects.iter().find(|o| o.file_name == s.file_name).and_then(|o| o.changed.clone());
         if let Some(ch) = kept
-            && !crate::backups::exists(&ch.backup)
+            && !(env.kept)(&ch.backup)
             && ch.backup.file_name().is_some_and(|n| root.join("mods").join(n).exists())
         {
             s.changed = Some(ch);
@@ -930,15 +935,15 @@ pub fn reread(root: &Path, saved: &Crash, mods: &[String], ids: impl Fn(&str) ->
 /// What a crash report names, for a report Hopper didn't see the game
 /// write (the game ran from another launcher, or Hopper was closed).
 /// The game log counts only when it is from the same run.
-pub fn from_report(root: &Path, report: &Path, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> Option<Crash> {
-    from_report_as(root, report, mods, &ids, false)
+pub fn from_report_with(env: &Env, root: &Path, report: &Path, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> Option<Crash> {
+    from_report_as(env, root, report, mods, &ids, false)
 }
 
 /// [`from_report`] for a game or (`server`) a dedicated server. The log is
 /// the one of the report's own start, found by time: latest.log, or an
 /// older one the next start packed away. A report whose error only followed
 /// from an earlier one names the cause only there.
-fn from_report_as(root: &Path, report: &Path, mods: &[String], ids: &impl Fn(&str) -> Vec<String>, server: bool) -> Option<Crash> {
+fn from_report_as(env: &Env, root: &Path, report: &Path, mods: &[String], ids: &impl Fn(&str) -> Vec<String>, server: bool) -> Option<Crash> {
     let written = modified_secs(report)?;
     let text = tail(report, 2 << 20);
     if headline(&text).is_empty() {
@@ -952,7 +957,7 @@ fn from_report_as(root: &Path, report: &Path, mods: &[String], ids: &impl Fn(&st
         }
         None => (String::new(), String::new()),
     };
-    let (mut suspects, stopped) = analyze(&crate::deps::Jars, &history(root), &crate::instances::added_dates(root), root, &text, &log, &loading, written, mods, ids);
+    let (mut suspects, stopped) = analyze(env, root, &text, &log, &loading, written, mods, ids);
     let kind = if !suspects.is_empty() {
         CrashKind::Mods
     } else if text.contains("OutOfMemoryError") {
@@ -964,7 +969,7 @@ fn from_report_as(root: &Path, report: &Path, mods: &[String], ids: &impl Fn(&st
     if !server {
         pack_trigger(root, &text, written, &mut suspects, &mut advice);
     }
-    let (switches, switched_off) = switches(root, &text, &log, &suspects, server);
+    let (switches, switched_off) = (env.switches)(root, &text, &log, &suspects, server);
     let log_file = run.filter(|r| !r.is_latest() && !log.is_empty()).map(|r| r.rel);
     let follow_up = text.contains(UNDO_FRAME);
     Some(Crash {
@@ -988,10 +993,10 @@ fn from_report_as(root: &Path, report: &Path, mods: &[String], ids: &impl Fn(&st
 /// What crash help makes of the newest crash in an instance or server
 /// folder, with everything it weighed, as text (for `hopper
 /// --crash-explain <folder>`: checking a new crash against the rules).
-pub fn explain(root: &Path) -> String {
+pub fn explain_with(env: &Env, root: &Path) -> String {
     let dir = root.join("mods");
     let c = if root.join("server.properties").is_file() {
-        server(root)
+        server_with(env, root)
     } else {
         let mods: Vec<String> = fs::read_dir(&dir)
             .into_iter()
@@ -1003,7 +1008,7 @@ pub fn explain(root: &Path) -> String {
         crate::logs::crash_reports(root)
             .into_iter()
             .next()
-            .and_then(|r| from_report(root, &r, &mods, |f| crate::deps::own_ids(&dir.join(f)).0))
+            .and_then(|r| from_report_with(env, root, &r, &mods, |f| env.facts.own_ids(&dir.join(f)).0))
     };
     let Some(c) = c else { return format!("No crash found in {}.
 ", root.display()) };
@@ -1086,7 +1091,7 @@ pub const CLIENT_ONLY_WHY: &str =
 /// (`hs_err_pid*.log`), when it's from the run `logs/latest.log` holds (the
 /// log names it, or ended within a minute of it). A server that ran on, or
 /// started again since, hasn't crashed.
-pub fn server(root: &Path) -> Option<Crash> {
+pub fn server_with(env: &Env, root: &Path) -> Option<Crash> {
     let log_path = root.join("logs").join("latest.log");
     let log_end = modified_secs(&log_path)?;
     let log = tail(&log_path, 2 << 20);
@@ -1155,7 +1160,7 @@ pub fn server(root: &Path) -> Option<Crash> {
         .filter(|n| n.ends_with(".jar") || n.ends_with(".jar.disabled"))
         .collect();
     let own: std::collections::HashMap<String, Vec<String>> =
-        mods.iter().map(|m| (m.clone(), crate::deps::own_ids(&dir.join(m)).0)).collect();
+        mods.iter().map(|m| (m.clone(), env.facts.own_ids(&dir.join(m)).0)).collect();
     let ids = |f: &str| own.get(f).cloned().unwrap_or_default();
     let text = report.as_deref().map(|p| tail(p, 2 << 20)).unwrap_or_default();
     // latest.log may be a later start's (the server was started again after
@@ -1163,7 +1168,7 @@ pub fn server(root: &Path) -> Option<Crash> {
     let log = if log_names_report { before_crash(&log) } else { "" };
     let loading = if log_names_report { loading_lines(&log_path) } else { String::new() };
     let when = report.as_deref().or(native.as_deref()).and_then(modified_secs).unwrap_or(log_end);
-    let (mut suspects, stopped) = analyze(&crate::deps::Jars, &history(root), &crate::instances::added_dates(root), root, &text, log, &loading, when, &mods, &ids);
+    let (mut suspects, stopped) = analyze(env, root, &text, log, &loading, when, &mods, &ids);
     client_only(root, &text, log, &mut suspects, &mods, &ids);
     for s in &mut suspects {
         s.why = s
@@ -1186,7 +1191,7 @@ pub fn server(root: &Path) -> Option<Crash> {
         (None, Some(n)) => native_line(&tail(n, 64 << 10)),
         _ => String::new(),
     };
-    let (switches, switched_off) = switches(root, &text, log, &suspects, true);
+    let (switches, switched_off) = (env.switches)(root, &text, log, &suspects, true);
     let advice = crate::crashsigs::advice(&text, log, &native.as_deref().map(|n| tail(n, 64 << 10)).unwrap_or_default(), true);
     let source = report.or(native).unwrap_or_default();
     let failed_name = issue_name(&text);
@@ -1196,7 +1201,7 @@ pub fn server(root: &Path) -> Option<Crash> {
 /// Any crash report of a dedicated server, read like [`server`] reads the
 /// last one: the newest one of the current run gets the full reading (with
 /// its log); an older one is read from the report alone (its log is gone).
-pub fn server_report(root: &Path, report: &Path) -> Option<Crash> {
+pub fn server_report_with(env: &Env, root: &Path, report: &Path) -> Option<Crash> {
     if crate::stuckfile::is_stuck(report) {
         return crate::stuckfile::read(report, true);
     }
@@ -1204,18 +1209,18 @@ pub fn server_report(root: &Path, report: &Path) -> Option<Crash> {
     // costs more: it reads the whole log).
     let newest = crate::logs::crash_reports(root).into_iter().find(|p| p.extension().is_some_and(|e| e == "txt") && !crate::stuckfile::is_stuck(p));
     if newest.as_deref() == Some(report)
-        && let Some(c) = server(root)
+        && let Some(c) = server_with(env, root)
         && c.source == report
     {
         return Some(c);
     }
-    report_only(root, report)
+    report_only(env, root, report)
 }
 
 /// Any crash report of a game (an instance), read with the log of its own
 /// start when that is still there. For the lists of reports; the crash
 /// Hopper saw the game end with has its own reading ([`detect`]).
-pub fn game_report(root: &Path, report: &Path) -> Option<Crash> {
+pub fn game_report_with(env: &Env, root: &Path, report: &Path) -> Option<Crash> {
     if crate::stuckfile::is_stuck(report) {
         return crate::stuckfile::read(report, false);
     }
@@ -1227,12 +1232,12 @@ pub fn game_report(root: &Path, report: &Path) -> Option<Crash> {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| n.ends_with(".jar") || n.ends_with(".jar.disabled"))
         .collect();
-    from_report_as(root, report, &mods, &|f: &str| crate::deps::own_ids(&dir.join(f)).0, false)
+    from_report_as(env, root, report, &mods, &|f: &str| env.facts.own_ids(&dir.join(f)).0, false)
 }
 
 /// A server's report read from the report and its start's log, when that
 /// log is still there.
-fn report_only(root: &Path, report: &Path) -> Option<Crash> {
+fn report_only(env: &Env, root: &Path, report: &Path) -> Option<Crash> {
     let dir = root.join("mods");
     let mods: Vec<String> = fs::read_dir(&dir)
         .into_iter()
@@ -1241,7 +1246,7 @@ fn report_only(root: &Path, report: &Path) -> Option<Crash> {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| n.ends_with(".jar") || n.ends_with(".jar.disabled"))
         .collect();
-    let mut c = from_report_as(root, report, &mods, &|f: &str| crate::deps::own_ids(&dir.join(f)).0, true)?;
+    let mut c = from_report_as(env, root, report, &mods, &|f: &str| env.facts.own_ids(&dir.join(f)).0, true)?;
     for s in &mut c.suspects {
         s.why = s.why.replace("while the game was loading", "while the server was loading").replace("the game ran its", "the server ran its");
     }
@@ -1415,13 +1420,6 @@ pub fn story(root: &Path, c: &Crash, name: &dyn Fn(&str) -> String) -> Story {
         _ => c.headline.split_once(" · ").map_or(c.headline.as_str(), |(_, e)| e).to_string(),
     };
     Story { timeline, others, error }
-}
-
-/// A jar's name when it gives itself one (mods.toml / fabric.mod.json), so a
-/// card can say "Unknown mod" instead of a file stem like "auditdep-1.0".
-pub fn jar_known_name(mods_dir: &Path, file: &str) -> Option<String> {
-    let (_, name) = crate::deps::own_ids(&mods_dir.join(file));
-    (!name.is_empty()).then_some(name)
 }
 
 /// Drops the files in `c.turned_off` that are switched on again, whoever did
@@ -1642,86 +1640,6 @@ fn stuck_tick(lines: &[&str], out: &mut Vec<Raw>) {
 /// A thread dump's frame: `at TRANSFORMER/somemod@1.0/com.x.Y.z(Y.java:1)`.
 static DUMP_FRAME: LazyLock<Regex> = LazyLock::new(|| re(r"^at\s+(?:[\w-]+/)?([\w.-]+)@[^/\s]+/\S+\("));
 
-/// A config of a mod a server crash names that isn't the same as in the
-/// paired instance: one setting (the switch for the item the crash names:
-/// "fe_seed: instance false, server true"), or the whole file.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ConfigDiff {
-    pub mod_id: String,
-    /// The file, relative to both folders with `/` (`config/x-common.toml`).
-    pub file: String,
-    /// The setting that differs, with its value in the instance and on the
-    /// server; `None` when the files differ somewhere else.
-    pub setting: Option<(crate::configswitch::Switch, bool, bool)>,
-}
-
-/// The configs of the mods a server crash names (Certain and Likely) that
-/// differ from the paired instance's: first the settings for the item the
-/// crash names, then whole files. `server_text` reads a file of the server
-/// (relative path), there or through Hopper Server.
-pub fn config_differs(inst_root: &Path, c: &Crash, server_text: impl Fn(&str) -> Option<String>) -> Vec<ConfigDiff> {
-    let texts = |rels: &[String]| rels.iter().filter_map(|r| server_text(r).map(|t| (r.clone(), t))).collect();
-    config_differs_with(inst_root, c, |_| std::collections::HashMap::new(), texts)
-}
-
-/// [`config_differs`] for a server that is far away (Hopper Server): its
-/// files' content hashes come in one request (`server_hashes`, as
-/// [`crate::hopperd::Client::hashes`]), and the text of the files whose
-/// hash differs from the instance's copy in one more (`server_texts`, as
-/// [`crate::hopperd::Client::read_texts`]; a file left out of its answer
-/// isn't compared). A file the server has no hash for is read as before.
-/// The result is the same either way.
-pub fn config_differs_with(
-    inst_root: &Path,
-    c: &Crash,
-    server_hashes: impl Fn(&[String]) -> std::collections::HashMap<String, String>,
-    server_texts: impl Fn(&[String]) -> std::collections::HashMap<String, String>,
-) -> Vec<ConfigDiff> {
-    let norm = |t: &str| t.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
-    let mut out: Vec<ConfigDiff> = Vec::new();
-    let on = c.switches.iter().map(|s| (s, true));
-    let off = c.switched_off.iter().map(|s| (s, false));
-    for (s, server) in on.chain(off) {
-        let Some(mine) = fs::read_to_string(inst_root.join(&s.file)).ok().and_then(|t| crate::configswitch::value_in(&t, &s.key)) else {
-            continue;
-        };
-        if mine != server && !out.iter().any(|d| d.file == s.file) {
-            out.push(ConfigDiff { mod_id: s.mod_id.clone(), file: s.file.clone(), setting: Some((s.clone(), mine, server)) });
-        }
-    }
-    let mut wanted: Vec<(String, String)> = Vec::new();
-    for s in c.suspects.iter().filter(|s| s.certainty <= Certainty::Likely && !s.mod_id.is_empty() && !s.client_only) {
-        for rel in crate::modconfig::files_for(inst_root, std::slice::from_ref(&s.mod_id)).into_iter().take(8) {
-            if out.iter().any(|d| d.file == rel) || wanted.iter().any(|w| w.1 == rel) || !crate::configdiff::safe_rel(&rel) {
-                continue;
-            }
-            wanted.push((s.mod_id.clone(), rel));
-        }
-    }
-    let rels: Vec<String> = wanted.iter().map(|w| w.1.clone()).collect();
-    let theirs_hash = if rels.is_empty() { Default::default() } else { server_hashes(&rels) };
-    let mut differ: Vec<(String, String, String)> = Vec::new();
-    for (mod_id, rel) in wanted {
-        let Ok(mine) = fs::read_to_string(inst_root.join(&rel)) else { continue };
-        // The very same bytes: nothing to read from the server.
-        if theirs_hash.get(&rel).is_some_and(|h| *h == sha1_smol::Sha1::from(mine.as_bytes()).hexdigest()) {
-            continue;
-        }
-        differ.push((mod_id, rel, mine));
-    }
-    // Every file still in question in one ask, not one ask per file: a big
-    // pack's crash named enough mods to hit Hopper Server's rate limit.
-    let rels: Vec<String> = differ.iter().map(|d| d.1.clone()).collect();
-    let theirs_text = if rels.is_empty() { Default::default() } else { server_texts(&rels) };
-    for (mod_id, rel, mine) in differ {
-        let Some(theirs) = theirs_text.get(&rel) else { continue };
-        if norm(&mine) != norm(theirs) {
-            out.push(ConfigDiff { mod_id, file: rel, setting: None });
-        }
-    }
-    out
-}
-
 /// Client-only mods on a dedicated server, from what they leave in the
 /// crash report and the log's last lines before it (a client class loaded
 /// on the server, a client mixin that failed, a client class missing; see
@@ -1790,28 +1708,8 @@ pub fn is_newer(report: &Path, saved: &Crash) -> bool {
     modified_secs(report).is_some_and(|t| t > old)
 }
 
-/// The mods a crash report (and the game log) points at, most likely first.
-/// `loading` is what [`loading_lines`] kept of the whole game log.
-/// Only backups set aside by `before` (the crash) count as what changed.
-/// The instance's History as the rules read it.
-pub fn history(root: &Path) -> Vec<crate::crashengine::HistorySet> {
-    crate::backups::list(root)
-        .into_iter()
-        .map(|s| crate::crashengine::HistorySet {
-            when: s.when,
-            files: s
-                .files
-                .iter()
-                .map(|f| crate::crashengine::HistoryFile { path: f.path.clone(), name: f.name.clone(), restore_to: f.restore_to.clone(), now: f.now.clone(), title: f.title() })
-                .collect(),
-        })
-        .collect()
-}
-
 fn analyze(
-    facts: &dyn crate::modfacts::ModFacts,
-    history: &[crate::crashengine::HistorySet],
-    added: &std::collections::HashMap<String, i64>,
+    env: &Env,
     root: &Path,
     text: &str,
     log: &str,
@@ -1820,6 +1718,7 @@ fn analyze(
     mods: &[String],
     ids: &impl Fn(&str) -> Vec<String>,
 ) -> (Vec<Suspect>, Option<Stopped>) {
+    let (facts, history, added) = (env.facts, &(env.history)(root), &(env.added)(root));
     let mut raws = signals(text);
     crate::crashsigs::report_signals(text, &mut raws);
     // The report's own loader list names the mod that failed first: the
@@ -2163,32 +2062,6 @@ fn mixin_target(facts: &dyn crate::modfacts::ModFacts, root: &Path, text: &str, 
     }
 }
 
-/// A suspect's steps to show. `newer`: whether a newer version of it is
-/// out, when the app knows (from its own update check; `None`: unknown).
-/// With none out, "Update <mod>" goes, and the "Or …" step after it leads.
-pub fn steps_shown(s: &Suspect, mods_dir: &Path, newer: Option<bool>) -> Vec<String> {
-    if newer != Some(false) {
-        return s.steps.clone();
-    }
-    let name = jar_name(mods_dir, &s.file_name).to_lowercase();
-    let mut out: Vec<String> = s
-        .steps
-        .iter()
-        .filter(|t| {
-            let l = t.to_lowercase();
-            !(l.starts_with(&format!("update {name}")) || l.starts_with(&format!("or update {name}")))
-        })
-        .cloned()
-        .collect();
-    if let Some(first) = out.first_mut()
-        && let Some(rest) = first.strip_prefix("Or ")
-    {
-        let mut c = rest.chars();
-        *first = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
-    }
-    out
-}
-
 /// Mods start in parallel, and some mod's setup code reads a shared list
 /// another mod's setup changes at the same moment (a
 /// `ConcurrentModificationException`). The loader then names whichever mod
@@ -2311,64 +2184,11 @@ fn default_steps(s: &Suspect, name: &str) -> Vec<String> {
     }
 }
 
-/// A jar's name for people when the instance's list has none: the name the
-/// jar gives itself, else its file name without ".jar".
-pub fn jar_name(mods_dir: &Path, file: &str) -> String {
-    jar_name_with(&crate::deps::Jars, mods_dir, file)
-}
-
 /// [`jar_name`] from the given jar facts.
 pub fn jar_name_with(facts: &dyn crate::modfacts::ModFacts, mods_dir: &Path, file: &str) -> String {
     let bare = file.trim_end_matches(".disabled");
     let (_, name) = facts.own_ids(&mods_dir.join(file));
     if name.is_empty() { bare.trim_end_matches(".jar").to_string() } else { name }
-}
-
-/// Puts the older copy of a changed mod back: the jar there now goes to
-/// `.hopper-backups` first (so Backups can undo this), then the older copy
-/// returns to the mods folder. The restored jar's path.
-pub fn put_back(root: &Path, c: &Changed) -> anyhow::Result<PathBuf> {
-    let saved = crate::backups::list(root)
-        .into_iter()
-        .flat_map(|s| s.files)
-        .find(|f| f.path == c.backup)
-        .ok_or_else(|| anyhow::anyhow!("The older copy of {} isn't in History any more.", c.name))?;
-    let now = root.join("mods").join(&c.file_name);
-    if now.is_file() {
-        let dir = root.join(crate::sync::BACKUP_DIR).join(crate::time::now().to_string());
-        fs::create_dir_all(&dir)?;
-        crate::retention::schedule(root);
-        let aside = dir.join(&c.file_name);
-        if fs::rename(&now, &aside).is_err() {
-            fs::copy(&now, &aside)?;
-            fs::remove_file(&now)?;
-        }
-        crate::backups::record(&dir, &aside, &format!("mods/{}", c.file_name));
-    }
-    crate::backups::restore(root, &saved)
-}
-
-/// Turns these jars off in a server folder, as Hopper Server does: through
-/// the folder's mod list when it has one (its entry follows), else by
-/// renaming each to `.disabled`.
-pub fn turn_off_in(root: &Path, files: &[String]) -> anyhow::Result<()> {
-    let mut inst = crate::instances::load(root).filter(|i| i.unreadable.is_none());
-    for f in files {
-        let bare = f.trim_end_matches(".disabled");
-        let listed = inst
-            .as_mut()
-            .and_then(|i| Some((i.addons.iter().position(|a| a.file_name.eq_ignore_ascii_case(bare) && a.folder() == "mods")?, i)));
-        match listed {
-            Some((idx, i)) => crate::install::set_enabled(i, idx, false).map_err(crate::install::explain_locked)?,
-            None => {
-                let p = root.join("mods").join(bare);
-                if p.is_file() {
-                    fs::rename(&p, root.join("mods").join(format!("{bare}.disabled")))?;
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 /// `Skipping Mod Construction task for mod x because a dependency threw an exception.`
@@ -2926,7 +2746,7 @@ impl LiveWatch {
     }
 
     /// One look at the game in `root`, which started at `started`.
-    pub fn look(&mut self, root: &Path, started: i64, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> LiveNews {
+    pub fn look(&mut self, env: &Env, root: &Path, started: i64, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> LiveNews {
         let g = self.games.entry(root.to_path_buf()).or_default();
         if g.started != started {
             *g = LiveGame { started, ..Default::default() };
@@ -2940,7 +2760,7 @@ impl LiveWatch {
             && g.reported.as_ref() != Some(&p)
         {
             g.reported = Some(p);
-            news.crash = detect(root, started, mods, &ids);
+            news.crash = detect_with(env, root, started, mods, &ids);
         }
         // New log lines: mixin failures.
         let log = root.join("logs").join("latest.log");
@@ -3034,6 +2854,8 @@ pub fn clear(root: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The app's side (crashapp.rs), as callers use it.
+    use crate::crashdetect::{LiveWatch, config_differs, config_differs_with, detect, from_report, history, jar_name, put_back, reread, server, server_report, steps_shown};
 
     #[test]
     fn verdict_names_every_sure_mod_and_skips_knock_ons() {

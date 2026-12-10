@@ -30,7 +30,12 @@ pub mod configsync;
 pub mod configswitch;
 pub mod crashcard;
 pub mod crashconfig;
+// crashdetect.rs holds the rules, crashapp.rs their ties to the app; callers
+// see both as `crashdetect`.
+#[path = "crashapp.rs"]
 pub mod crashdetect;
+#[path = "crashdetect.rs"]
+mod crashrules;
 pub mod crashengine;
 pub mod crashfiles;
 pub mod crashgroup;
