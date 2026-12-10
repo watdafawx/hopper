@@ -10,7 +10,7 @@
 
 use crate::crashdetect::{Certainty, Fact, Suspect};
 use regex::Regex;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 fn re(p: &str) -> Regex {
@@ -53,6 +53,32 @@ pub struct Input<'a> {
     pub mods: &'a [String],
     /// What the jars say about themselves.
     pub facts: &'a dyn crate::modfacts::ModFacts,
+    /// History, as [`HistorySet`]s (any order).
+    pub history: &'a [HistorySet],
+    /// When each jar was added (file name -> seconds), as the instance noted.
+    pub added: &'a std::collections::HashMap<String, i64>,
+}
+
+/// One History entry, as the rules read it: when it was made and the
+/// files it set aside.
+#[derive(Clone, Debug, Default)]
+pub struct HistorySet {
+    pub when: i64,
+    pub files: Vec<HistoryFile>,
+}
+
+/// One file History set aside.
+#[derive(Clone, Debug, Default)]
+pub struct HistoryFile {
+    /// The kept copy.
+    pub path: PathBuf,
+    pub name: String,
+    /// Where it goes back to, relative to the instance ("mods/x.jar").
+    pub restore_to: String,
+    /// The file of the same project in the instance now.
+    pub now: Option<String>,
+    /// Its name for people.
+    pub title: String,
 }
 
 /// One frame of the report's trace, as the rules see it.
@@ -558,8 +584,8 @@ pub fn weigh(
 
     // Mods added or updated since the last game that worked.
     if let Some(good) = crate::crashdetect::last_good_run(inp.root) {
-        let added = crate::instances::added_dates(inp.root);
-        let sets: Vec<crate::backups::Set> = crate::backups::list(inp.root).into_iter().filter(|s| s.when > good).collect();
+        let added = inp.added;
+        let sets: Vec<&HistorySet> = inp.history.iter().filter(|s| s.when > good).collect();
         for c in cands.iter_mut().filter(|c| c.score >= POSSIBLE) {
             let bare = c.s.file_name.trim_end_matches(".disabled");
             if added.get(bare).is_some_and(|t| *t > good) {

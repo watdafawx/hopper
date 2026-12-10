@@ -1057,7 +1057,7 @@ pub fn detect(root: &Path, started: i64, mods: &[String], ids: impl Fn(&str) -> 
     let loading = loading_lines(&log_path);
     // Backups made after this crash (by a fix) aren't what changed before it.
     let before = report.as_deref().and_then(modified_secs).unwrap_or(now);
-    let (mut suspects, stopped) = analyze(&crate::deps::Jars, root, &text, &log, &loading, before, mods, &ids);
+    let (mut suspects, stopped) = analyze(&crate::deps::Jars, &history(root), &crate::instances::added_dates(root), root, &text, &log, &loading, before, mods, &ids);
     let native_text = native.as_deref().map(|n| tail(n, 64 << 10)).unwrap_or_default();
     let mut advice = crate::crashsigs::advice(&text, &log, &native_text, false);
     if crate::crashsigs::driver_crash(&native_text).is_some() {
@@ -1111,7 +1111,7 @@ pub fn reread(root: &Path, saved: &Crash, mods: &[String], ids: impl Fn(&str) ->
     let log = if same_run { before_crash(&tail(&log_path, 2 << 20)).to_string() } else { String::new() };
     let before = modified_secs(&saved.source).unwrap_or(saved.when);
     let text = tail(&saved.source, 2 << 20);
-    let (mut suspects, stopped) = analyze(&crate::deps::Jars, root, &text, &log, &loading, before, mods, &ids);
+    let (mut suspects, stopped) = analyze(&crate::deps::Jars, &history(root), &crate::instances::added_dates(root), root, &text, &log, &loading, before, mods, &ids);
     let mut advice = crate::crashsigs::advice(&text, &log, "", saved.server);
     if !saved.server {
         pack_trigger(root, &text, before, &mut suspects, &mut advice);
@@ -1166,7 +1166,7 @@ fn from_report_as(root: &Path, report: &Path, mods: &[String], ids: &impl Fn(&st
         }
         None => (String::new(), String::new()),
     };
-    let (mut suspects, stopped) = analyze(&crate::deps::Jars, root, &text, &log, &loading, written, mods, ids);
+    let (mut suspects, stopped) = analyze(&crate::deps::Jars, &history(root), &crate::instances::added_dates(root), root, &text, &log, &loading, written, mods, ids);
     let kind = if !suspects.is_empty() {
         CrashKind::Mods
     } else if text.contains("OutOfMemoryError") {
@@ -1377,7 +1377,7 @@ pub fn server(root: &Path) -> Option<Crash> {
     let log = if log_names_report { before_crash(&log) } else { "" };
     let loading = if log_names_report { loading_lines(&log_path) } else { String::new() };
     let when = report.as_deref().or(native.as_deref()).and_then(modified_secs).unwrap_or(log_end);
-    let (mut suspects, stopped) = analyze(&crate::deps::Jars, root, &text, log, &loading, when, &mods, &ids);
+    let (mut suspects, stopped) = analyze(&crate::deps::Jars, &history(root), &crate::instances::added_dates(root), root, &text, log, &loading, when, &mods, &ids);
     client_only(root, &text, log, &mut suspects, &mods, &ids);
     for s in &mut suspects {
         s.why = s
@@ -2007,8 +2007,25 @@ pub fn is_newer(report: &Path, saved: &Crash) -> bool {
 /// The mods a crash report (and the game log) points at, most likely first.
 /// `loading` is what [`loading_lines`] kept of the whole game log.
 /// Only backups set aside by `before` (the crash) count as what changed.
+/// The instance's History as the rules read it.
+pub fn history(root: &Path) -> Vec<crate::crashengine::HistorySet> {
+    crate::backups::list(root)
+        .into_iter()
+        .map(|s| crate::crashengine::HistorySet {
+            when: s.when,
+            files: s
+                .files
+                .iter()
+                .map(|f| crate::crashengine::HistoryFile { path: f.path.clone(), name: f.name.clone(), restore_to: f.restore_to.clone(), now: f.now.clone(), title: f.title() })
+                .collect(),
+        })
+        .collect()
+}
+
 fn analyze(
     facts: &dyn crate::modfacts::ModFacts,
+    history: &[crate::crashengine::HistorySet],
+    added: &std::collections::HashMap<String, i64>,
     root: &Path,
     text: &str,
     log: &str,
@@ -2112,7 +2129,6 @@ fn analyze(
     demote_libraries(&mut suspects, &facts.dependents(&root.join("mods")), ids, &named);
     // A loop's mods added lately: the change that likely brought it.
     if !loop_mods.is_empty() {
-        let added = crate::instances::added_dates(root);
         let now = crate::time::now();
         for s in suspects.iter_mut().filter(|s| loop_mods.iter().any(|m| m.eq_ignore_ascii_case(&s.mod_id))) {
             if let Some(note) = added.get(s.file_name.trim_end_matches(".disabled")).and_then(|t| crate::crashloop::added_note(*t, now)) {
@@ -2127,7 +2143,7 @@ fn analyze(
     let mut index: Option<std::rc::Rc<crate::modindex::ModIndex>> = None;
     let mut get = || index.get_or_insert_with(|| std::rc::Rc::new(crate::modindex::ModIndex::load(root, mods))).clone();
     if engine {
-        let input = crate::crashengine::Input { text, log, root, mods, facts };
+        let input = crate::crashengine::Input { text, log, root, mods, facts, history, added };
         crate::crashengine::weigh(&input, &mut suspects, ids, &mut get);
     }
     // Once loading had failed, or the report's error came while the loader
@@ -2192,7 +2208,7 @@ fn analyze(
     }
     // What the loader names may say which other mod it wanted: if that one
     // changed lately, the change is the likely trigger.
-    let sets: Vec<crate::backups::Set> = crate::backups::list(root).into_iter().filter(|s| s.when <= before).collect();
+    let sets: Vec<crate::crashengine::HistorySet> = history.iter().filter(|s| s.when <= before).cloned().collect();
     for s in suspects.iter_mut().filter(|s| s.certainty == Certainty::Certain) {
         s.changed = what_changed(facts, root, s, mods, &sets);
     }
@@ -2244,7 +2260,7 @@ pub const MIXIN_TARGET: &str = "mixin_target";
 /// - else B changed lately (a History entry): say so, turn A off first,
 ///   and undoing B's change second (it may help: A may be older still);
 /// - else: A was made for another version of B; turn it off.
-fn mixin_target(facts: &dyn crate::modfacts::ModFacts, root: &Path, text: &str, before: i64, miss: &crate::crashengine::MixinMiss, owner: &str, suspects: &mut Vec<Suspect>, sets: &[crate::backups::Set]) {
+fn mixin_target(facts: &dyn crate::modfacts::ModFacts, root: &Path, text: &str, before: i64, miss: &crate::crashengine::MixinMiss, owner: &str, suspects: &mut Vec<Suspect>, sets: &[crate::crashengine::HistorySet]) {
     let Some(a) = suspects.iter().position(|s| s.mod_id.eq_ignore_ascii_case(&miss.mod_id) && !s.knock_on) else { return };
     if suspects[a].file_name == owner {
         return;
@@ -2288,7 +2304,7 @@ fn mixin_target(facts: &dyn crate::modfacts::ModFacts, root: &Path, text: &str, 
                     && f.name.to_ascii_lowercase().trim_end_matches(".disabled").ends_with(".jar")
                     && f.name.trim_end_matches(".disabled") != owner
                     && (f.now.as_deref() == Some(owner)
-                        || f.title().eq_ignore_ascii_case(&oname)
+                        || f.title.eq_ignore_ascii_case(&oname)
                         || facts.own_ids(&f.path).0.iter().any(|i| owner_ids.contains(i)))
             })?;
             let from = crate::undo::version_of(f.name.trim_end_matches(".disabled"));
@@ -2755,14 +2771,14 @@ fn unbound_read_of(why: &str) -> Option<(&str, &str)> {
 
 /// The jar `file`'s own older copy in History (one of `sets`, newest
 /// first wins), when its version differs: the mod itself was updated.
-fn own_change(facts: &dyn crate::modfacts::ModFacts, dir: &Path, file: &str, sets: &[&crate::backups::Set]) -> Option<Changed> {
+fn own_change(facts: &dyn crate::modfacts::ModFacts, dir: &Path, file: &str, sets: &[&crate::crashengine::HistorySet]) -> Option<Changed> {
     let path = dir.join(file);
     let (ids, name) = facts.own_ids(&path);
     if ids.is_empty() {
         return None;
     }
     let to = facts.own_version(&path);
-    let mut newest: Vec<&&crate::backups::Set> = sets.iter().collect();
+    let mut newest: Vec<&&crate::crashengine::HistorySet> = sets.iter().collect();
     newest.sort_by_key(|s| std::cmp::Reverse(s.when));
     newest.into_iter().find_map(|set| {
         let f = set.files.iter().find(|f| {
@@ -2789,12 +2805,12 @@ fn own_change(facts: &dyn crate::modfacts::ModFacts, dir: &Path, file: &str, set
 /// cause (Likely: the evidence is indirect), with B as its partner and the
 /// rollback as the fix; B drops to Possible. Returns (B's id, A's id) when
 /// it swapped them. Nothing changes without such an update.
-fn updated_reader(facts: &dyn crate::modfacts::ModFacts, root: &Path, before: i64, suspects: &mut Vec<Suspect>, sets: &[crate::backups::Set]) -> Option<(String, String)> {
+fn updated_reader(facts: &dyn crate::modfacts::ModFacts, root: &Path, before: i64, suspects: &mut Vec<Suspect>, sets: &[crate::crashengine::HistorySet]) -> Option<(String, String)> {
     let dir = root.join("mods");
     let ri = suspects.iter().position(only_read)?;
     let (full, ns) = unbound_read_of(&suspects[ri].why).map(|(f, n)| (f.to_string(), n.to_string()))?;
     let oi = suspects.iter().position(|s| s.mod_id.eq_ignore_ascii_case(&ns) && s.why.starts_with(UNBOUND_OWNER_WHY))?;
-    let recent: Vec<&crate::backups::Set> = sets.iter().filter(|s| s.when > before - RECENT).collect();
+    let recent: Vec<&crate::crashengine::HistorySet> = sets.iter().filter(|s| s.when > before - RECENT).collect();
     let needs = facts.wants(&dir.join(&suspects[ri].file_name)).iter().any(|i| i.eq_ignore_ascii_case(&ns));
     if !needs || own_change(facts, &dir, &suspects[oi].file_name, &recent).is_some() {
         return None;
@@ -3019,7 +3035,7 @@ fn mentions(text: &str, name: &str) -> bool {
 /// Another installed mod that `s`'s reason names (by display name or mod
 /// id) and that Hopper set an older copy of aside in `.hopper-backups`
 /// (it was updated or replaced), newest copy first.
-fn what_changed(facts: &dyn crate::modfacts::ModFacts, root: &Path, s: &Suspect, mods: &[String], sets: &[crate::backups::Set]) -> Option<Changed> {
+fn what_changed(facts: &dyn crate::modfacts::ModFacts, root: &Path, s: &Suspect, mods: &[String], sets: &[crate::crashengine::HistorySet]) -> Option<Changed> {
     if sets.is_empty() || s.why.is_empty() {
         return None;
     }
@@ -3813,7 +3829,7 @@ java.lang.IllegalStateException: Forbidden & Arcanus machine content requires 2.
             facts: Vec::new(),
             ..Default::default()
         };
-        let c = what_changed(&crate::deps::Jars, &root, &s, &list, &crate::backups::list(&root)).expect("a change");
+        let c = what_changed(&crate::deps::Jars, &root, &s, &list, &history(&root)).expect("a change");
         assert_eq!(
             (c.file_name.as_str(), c.name.as_str(), c.from.as_str(), c.to.as_str(), c.when),
             ("forbidden_arcanus-1.21.1-2.6.2.jar", "Forbidden Arcanus", "2.6.1", "2.6.2", 1792845542)
@@ -3828,7 +3844,7 @@ java.lang.IllegalStateException: Forbidden & Arcanus machine content requires 2.
         fs::rename(mods.join("forbidden_arcanus-2.6.1.jar"), set.join("forbidden_arcanus-2.6.1.jar")).ok();
         // Valhelsia Core is named too, but has no older copy: no change.
         let _ = fs::remove_dir_all(root.join(".hopper-backups"));
-        assert_eq!(what_changed(&crate::deps::Jars, &root, &s, &list, &crate::backups::list(&root)), None);
+        assert_eq!(what_changed(&crate::deps::Jars, &root, &s, &list, &history(&root)), None);
         // Names and ids as whole words, however they're written.
         assert!(mentions("needs Valhelsia Core 1.1.", "valhelsia_core"));
         assert!(mentions("Forbidden & Arcanus requires", "Forbidden Arcanus"));
