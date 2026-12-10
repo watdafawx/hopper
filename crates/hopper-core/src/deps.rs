@@ -1437,6 +1437,31 @@ fn log_started(log: &Path) -> Option<std::time::SystemTime> {
     m.created().ok().or_else(|| m.modified().ok())
 }
 
+/// The crash rules' jar facts ([`crate::modfacts::ModFacts`]), from this
+/// module's readers and caches.
+pub struct Jars;
+
+impl crate::modfacts::ModFacts for Jars {
+    fn own_ids(&self, jar: &Path) -> (Vec<String>, String) {
+        own_ids(jar)
+    }
+    fn own_version(&self, jar: &Path) -> String {
+        own_version(jar)
+    }
+    fn wants(&self, jar: &Path) -> Vec<String> {
+        wants(jar)
+    }
+    fn provides(&self, jar: &Path) -> Vec<String> {
+        provides(jar)
+    }
+    fn range_for(&self, jar: &Path, id: &str) -> Option<String> {
+        range_for(jar, id)
+    }
+    fn dependents(&self, mods_dir: &Path) -> HashMap<String, usize> {
+        dependents(mods_dir)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
