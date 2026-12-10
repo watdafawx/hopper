@@ -2231,7 +2231,7 @@ dependencies = [
 
 [[package]]
 name = "discord-social"
-version = "0.104.6"
+version = "0.104.7"
 dependencies = [
  "flate2",
  "keyring",
@@ -4496,7 +4496,7 @@ dependencies = [
 
 [[package]]
 name = "hopper"
-version = "0.104.6"
+version = "0.104.7"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4527,7 +4527,7 @@ dependencies = [
 
 [[package]]
 name = "hopper-core"
-version = "0.104.6"
+version = "0.104.7"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
