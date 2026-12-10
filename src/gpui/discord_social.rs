@@ -7,8 +7,8 @@
 //!
 //! The SDK loads only when needed: at start when this PC linked before
 //! (`Settings::discord_linked`) or Hopper was started by a Join in Discord,
-//! else when the player presses Link. A build without the SDK shows
-//! "Discord linking isn't in this build" and nothing else.
+//! else when the player presses Link. Without the SDK, or while linking isn't
+//! open yet (`open`), none of it shows.
 
 use crate::discord_link::{self, Conn, Effect, Incoming, LinkState};
 use crate::store::{Store, SyncStatus};
@@ -25,10 +25,22 @@ const GAP: Duration = Duration::from_secs(15);
 /// What Discord runs to start Hopper for a Join.
 pub const JOIN_ARG: &str = "--discord-join";
 
-/// Where the SDK's DLL is, if this build has one: release exes carry it packed
-/// and unpack it once under the data folder; dev builds take
-/// `HOPPER_DISCORD_SDK_DLL`.
+/// Discord lets only the app's testers link until it approves Hopper for
+/// everyone, so linking stays hidden until then; testers turn it on with
+/// `HOPPER_DISCORD_SOCIAL=1`. Flip to `true` once Discord approves.
+const OPEN_TO_ALL: bool = false;
+
+fn open() -> bool {
+    OPEN_TO_ALL || std::env::var_os("HOPPER_DISCORD_SOCIAL").is_some_and(|v| v == "1")
+}
+
+/// Where the SDK's DLL is, if this build has one and linking is open: release
+/// exes carry it packed and unpack it once under the data folder; dev builds
+/// take `HOPPER_DISCORD_SDK_DLL`.
 fn dll_path() -> Option<PathBuf> {
+    if !open() {
+        return None;
+    }
     discord_social::ensure_dll(hopper::paths::dirs()?.data_dir())
 }
 

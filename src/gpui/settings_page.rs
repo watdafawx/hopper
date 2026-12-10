@@ -2822,8 +2822,7 @@ impl SettingsPage {
         };
         vec![Block::card(
             None,
-            vec![
-                account,
+            account.into_iter().chain([
                 main,
                 Row::new("discord-pack").muted(off).control(self.switch("discord-pack", d.show_pack, |st, v| st.discord.show_pack = v, cx)),
                 Row::new("discord-browsing")
@@ -2836,25 +2835,24 @@ impl SettingsPage {
                     .control(div().w(rems(14.)).child(Input::new(&self.texts[&Text::DiscordAddress]).small()))
                     .note(self.note(Text::DiscordAddress, cx)),
                 Row::new("discord-idle").muted(off).control(self.switch("discord-idle", d.hide_idle, |st, v| st.discord.hide_idle = v, cx)),
-            ],
+            ])
+            .collect(),
         )]
     }
 
     /// The Discord account row: Link Discord (13+), linking, or the linked
-    /// name with Unlink. A build without Discord linking says so.
-    fn discord_account(&self, s: &hopper::settings::Settings, cx: &mut Context<Self>) -> Row {
+    /// name with Unlink. None while linking isn't open in this build.
+    fn discord_account(&self, s: &hopper::settings::Settings, cx: &mut Context<Self>) -> Option<Row> {
         use crate::discord_link::{self as dl, Conn};
         let theme = cx.theme().clone();
         let row = Row::new("discord-account");
-        let Some(social) = crate::discord_social::get(cx).filter(|x| x.read(cx).available()) else {
-            return row.desc("Discord linking isn't in this build.");
-        };
+        let social = crate::discord_social::get(cx).filter(|x| x.read(cx).available())?;
         let conn = social.read(cx).state.conn.clone();
         let link = {
             let social = social.clone();
             Button::new("discord-link").primary().label("Link Discord").on_click(move |_, _, cx| social.update(cx, |x, cx| x.link(cx)))
         };
-        match conn {
+        Some(match conn {
             Conn::Ready(me) => {
                 let name = dl::shown(&me.display, &me.username);
                 let face = crate::friends::face(&self.store, "", &name, rems(2.25), cx);
@@ -2884,7 +2882,7 @@ impl SettingsPage {
                 .control(link)
                 .note(Some(status_line(IconName::TriangleAlert, e, theme.warning))),
             Conn::Off => row.control(link).note(Some(widgets::fine_print("You need to be 13 or older to link Discord.", cx).into_any_element())),
-        }
+        })
     }
 
     fn appearance(&self, s: &hopper::settings::Settings, window: &mut Window, cx: &mut Context<Self>) -> Vec<Block> {
