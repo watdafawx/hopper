@@ -879,15 +879,15 @@ impl Client {
     /// The server's crash reports, newest first: (path in the server
     /// folder, modified unix seconds, Hopper's one-line verdict when it read
     /// that one).
-    pub fn crashes(&self, id: &str) -> anyhow::Result<Vec<(String, u64, Option<String>, bool)>> {
+    pub fn crashes(&self, id: &str) -> anyhow::Result<Vec<(String, u64, Option<String>, bool, Option<String>)>> {
         let v = self.get(&format!("/servers/{}/crashes", enc(id)))?;
         Ok(v["crashes"]
             .as_array()
             .map(|a| {
                 a.iter()
                     .map(|c| {
-                        let verdict = c["verdict"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
-                        (c["path"].as_str().unwrap_or_default().to_string(), c["modified"].as_u64().unwrap_or(0), verdict, c["follow"].as_bool().unwrap_or(false))
+                        let text = |k: &str| c[k].as_str().filter(|s| !s.is_empty()).map(str::to_string);
+                        (c["path"].as_str().unwrap_or_default().to_string(), c["modified"].as_u64().unwrap_or(0), text("verdict"), c["follow"].as_bool().unwrap_or(false), text("context"))
                     })
                     .collect()
             })

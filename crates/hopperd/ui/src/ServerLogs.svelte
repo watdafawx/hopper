@@ -7,7 +7,7 @@
   // followed while the server runs (LogText).
   import { FileWarning, RefreshCw, FileText, Share2, ChevronRight, Trash2 } from '@lucide/svelte';
   import { api, post } from './lib/api.js';
-  import { exactLabel, fullDate, plural } from './lib/worlds.js';
+  import { exactLabel, fullDate, plural, whenLabel } from './lib/worlds.js';
   import { bytes } from './lib/format.js';
   import { confirmIt } from './lib/dialog.svelte.js';
   import { say } from './lib/toast.svelte.js';
@@ -59,6 +59,9 @@
       const top = list.find((c) => !c.lead)?.path || '';
       const arrived = known && top && !known.has(top);
       if (arrived || !list.some((c) => c.path === picked)) picked = (list.some((c) => c.path === want) ? want : '') || top;
+      // "See why" on an old crash: its row shows.
+      const wanted = want && picked === want && list.find((c) => c.path === want);
+      if (wanted && lastOf(wanted) < cutoff) agedOpen = true;
       known = new Set(list.map((c) => c.path));
       sel.retain(list.map((c) => c.path));
       if (picked && !sel.has(picked) && !sel.many) sel.setOne(picked);
@@ -149,7 +152,7 @@
   // ---- picking several (Ctrl / Shift, as a file explorer; lib/selection) ----
   // The reports picked; with one, it is the one shown.
   const sel = new Selection();
-  const order = $derived(rows.map((c) => c.path));
+  const order = $derived([...recentRows, ...(agedOpen ? agedRows : [])].map((c) => c.path));
   /** The picked reports with their follow-ups, each once, in list order. */
   const pickedGroups = (paths) => [...new Set(paths.flatMap((p) => {
     const c = list?.find((x) => x.path === p);
@@ -207,11 +210,49 @@
     return row?.times > 1 ? { n: row.times, first: row.first } : null;
   };
   const toggle = (p) => (opened = { ...opened, [p]: !opened[p] });
+  // Crashes whose last time is over a week ago fold away under "Older
+  // crashes" at the bottom (display only: nothing is deleted).
+  const WEEK = 7 * 86400;
+  const cutoff = $derived.by(() => (list, Date.now() / 1000 - WEEK));
+  const lastOf = (c) => (c.lead ? list?.find((x) => x.path === c.lead)?.modified : c.modified) || 0;
+  const recentRows = $derived(rows.filter((c) => lastOf(c) >= cutoff));
+  const agedRows = $derived(rows.filter((c) => lastOf(c) < cutoff));
+  const agedN = $derived(agedRows.filter((c) => !c.lead).length);
+  let agedOpen = $state(false);
+  // "This week · 3 crashes": reports of the last 7 days, follow-ups aside.
+  const weekN = $derived((list || []).filter((c) => !c.follow_up && c.modified >= cutoff).length);
+  // The newest crash's row says so.
+  const latest = $derived(list?.find((c) => !c.lead)?.path || '');
   // A row's title and how sure (the panel's `row`: "likely X" reads "X" with
   // a Probably chip, as desktop's list).
   const titleOf = (c) => (c.follow_up ? c.title : c.row?.title || c.verdict || fileOf(c.path));
   const sureOf = (c) => (c.follow_up || c.lead ? null : c.row?.certainty || null);
 </script>
+
+<!-- One crash row: the verdict (with "Latest" on the newest), then its time
+     and a few words ("after updating Large Meals", "happened 3 times"). -->
+{#snippet repRow(c)}
+  {@const on = sel.many ? sel.has(c.path) : picked === c.path}
+  <div class="repw" role="presentation" oncontextmenu={(e) => { e.preventDefault(); sel.many && sel.has(c.path) ? delPicked() : delReport(c); }}>
+    <button class="rep row-hover" class:fu={c.lead} class:row-sel={on} role="option" aria-selected={on} data-sel-key={c.path} title={c.path} onclick={(e) => repClick(c, e)}>
+      <span class="top">
+        <span class="small v" title={titleOf(c)} class:muted={!c.verdict || c.lead}>{titleOf(c)}</span>
+        {#if c.path === latest}<span class="chip acc">Latest</span>{/if}
+      </span>
+      <span class="meta">
+        <span class="tiny muted" title={fullDate(c.modified)}>{whenLabel(c.modified)}{#if c.times > 1}{` · happened ${c.times} times`}{:else if c.context}{` · ${c.context}`}{/if}</span>
+        {#if sureOf(c)}<span class="chip sure {sureOf(c).toLowerCase()}">{c.row.word}</span>{/if}
+      </span>
+    </button>
+    <button class="btn sm ghost icon del" title={c.group?.length ? 'Delete this report and the ones folded under it' : 'Delete this report'} onclick={() => delReport(c)}><Trash2 size={13} /></button>
+  </div>
+  {#if c.fold}
+    <button class="fold row-hover" aria-expanded={!!opened[c.path]} onclick={() => toggle(c.path)}>
+      <ChevronRight size={12} class={opened[c.path] ? 'open' : ''} />
+      <span class="tiny muted">{opened[c.path] ? 'Hide them' : c.fold}</span>
+    </button>
+  {/if}
+{/snippet}
 
 <div class="logs">
   <div class="utabs sub" role="tablist" aria-label="Crashes and logs">
@@ -223,33 +264,22 @@
   {#if view === 'crashes'}
     <div class="split">
       <div class="list" role="listbox" tabindex="-1" aria-multiselectable="true" aria-label="Crash reports" onkeydown={crashKey}>
-        <div class="row lh"><b>{list?.length === 1 ? '1 crash' : `${list?.length || 0} crashes`}</b><span class="sp"></span><button class="btn sm ghost" title="Deletes every crash report of this server" disabled={!list?.length} onclick={() => clearAll('crashes', list.length)}><Trash2 size={13} />Clear all</button><button class="btn sm ghost icon" title="Look again" onclick={loadList}><RefreshCw size={13} /></button></div>
+        <div class="row lh"><b>This week · {weekN === 1 ? '1 crash' : `${weekN} crashes`}</b><span class="sp"></span><button class="btn sm ghost" title="Deletes every crash report of this server" disabled={!list?.length} onclick={() => clearAll('crashes', list.length)}><Trash2 size={13} />Clear all</button><button class="btn sm ghost icon" title="Look again" onclick={loadList}><RefreshCw size={13} /></button></div>
         {#if listErr}<div class="small err">{listErr}</div>{/if}
         {#if list === null}
           {#each [0, 1, 2] as k (k)}<div class="skel"><i></i></div>{/each}
         {:else if !list.length}
           <div class="empty-state"><div class="es-ic"><FileWarning size={18} /></div><b>No crash reports</b><p>If the server crashes, its report shows here with what Hopper makes of it.</p></div>
         {:else}
-          {#each rows as c (c.path)}
-            {@const on = sel.many ? sel.has(c.path) : picked === c.path}
-            <div class="repw" role="presentation" oncontextmenu={(e) => { e.preventDefault(); sel.many && sel.has(c.path) ? delPicked() : delReport(c); }}>
-              <button class="rep row-hover" class:fu={c.lead} class:row-sel={on} role="option" aria-selected={on} data-sel-key={c.path} title={c.path} onclick={(e) => repClick(c, e)}>
-                <span class="small v" title={titleOf(c)} class:muted={!c.verdict || c.lead}>{titleOf(c)}</span>
-                <span class="meta">
-                  <span class="tiny muted" title={fullDate(c.modified)}>{exactLabel(c.modified)}</span>
-                  {#if sureOf(c)}<span class="chip sure {sureOf(c).toLowerCase()}">{c.row.word}</span>{/if}
-                  {#if c.times > 1}<span class="chip crashed" title={`The same crash ${c.times} times in a row`}>×{c.times}</span>{/if}
-                </span>
-              </button>
-              <button class="btn sm ghost icon del" title={c.group?.length ? 'Delete this report and the ones folded under it' : 'Delete this report'} onclick={() => delReport(c)}><Trash2 size={13} /></button>
-            </div>
-            {#if c.fold}
-              <button class="fold row-hover" aria-expanded={!!opened[c.path]} onclick={() => toggle(c.path)}>
-                <ChevronRight size={12} class={opened[c.path] ? 'open' : ''} />
-                <span class="tiny muted">{opened[c.path] ? 'Hide them' : c.fold}</span>
-              </button>
-            {/if}
-          {/each}
+          {#each recentRows as c (c.path)}{@render repRow(c)}{/each}
+          {#if agedN}
+            <button class="aged row-hover" aria-expanded={agedOpen} onclick={() => (agedOpen = !agedOpen)}>
+              <ChevronRight size={13} class={agedOpen ? 'open' : ''} />
+              <span class="small">Older crashes ({agedN})</span>
+            </button>
+            <div class="tiny muted agednote">Crashes older than 7 days fold away here. They come back up if they happen again.</div>
+            {#if agedOpen}{#each agedRows as c (c.path)}{@render repRow(c)}{/each}{/if}
+          {/if}
           {#if sel.many}<SelectionBar n={sel.size} onDelete={delPicked} onClear={clearPicked} />{/if}
         {/if}
       </div>
@@ -291,10 +321,6 @@
           </div>
         {:else if list?.length}
           <div class="muted small">Pick a crash report to see what Hopper makes of it.</div>
-        {/if}
-        <!-- The report's own text fills the rest (desktop's crash_list::report_pane). -->
-        {#if picked && (read || readErr)}
-          {#key picked}<LogText {server} path={picked} {onShare} {openFile} report />{/key}
         {/if}
       </div>
       {#if peek}<ModPeek {server} mod={peek} onClose={() => (peek = null)} onChanged={() => {}} onUpdate={() => { peek = null; openMods(); }} />{/if}
@@ -347,22 +373,25 @@
   .grow { flex: 1; min-width: 0; }
   .fu { padding-left: 22px; }
   .fold { display: flex; align-items: center; gap: 4px; padding: 4px 8px 4px 22px; border-radius: var(--radius); width: 100%; color: var(--muted); text-align: left; }
-  .fold :global(.open) { transform: rotate(90deg); }
+  .fold :global(.open), .aged :global(.open) { transform: rotate(90deg); }
+  .top { display: flex; align-items: flex-start; gap: 8px; width: 100%; }
+  .top .v { flex: 1; min-width: 0; }
+  .top .chip { flex: none; margin-top: 1px; }
+  .aged { display: flex; align-items: center; gap: 6px; margin-top: 10px; padding: 6px 8px; border-radius: var(--radius); width: 100%; color: var(--text); text-align: left; font-weight: 600; }
+  .agednote { padding: 0 8px 6px 27px; white-space: normal; }
   .v { white-space: normal; overflow-wrap: anywhere; font-weight: 600; color: var(--text); font-size: 13.5px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .sure.certain { color: var(--ink-green); background: var(--green-dim); }
   .sure.likely { color: var(--ink-gold); background: var(--gold-dim); }
   .v.muted { color: var(--muted); }
-  /* The card takes what it needs (scrolling past most of the page); the report fills the rest. */
-  .read { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
-  .cardw { flex: none; max-height: 62%; overflow: auto; }
+  /* The card stands alone ("Open report" shows the report's own text). */
+  .read { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; overflow: auto; }
+  .cardw { flex: none; }
   .col { display: flex; flex-direction: column; gap: 6px; }
   .acts { gap: 6px; flex-wrap: wrap; }
   @media (max-width: 900px) {
     .split { flex-direction: column; overflow: auto; }
     .list { width: auto; max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--line); padding: 0 0 10px; }
-    .read { flex: none; }
-    .cardw { max-height: none; }
-    .read :global(.term) { height: 420px; flex: none; }
+    .read { flex: none; overflow: visible; }
   }
 </style>

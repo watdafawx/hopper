@@ -235,6 +235,10 @@ pub struct Crash {
     /// card says "got stuck starting".
     #[serde(default)]
     pub stuck: bool,
+    /// The mod the report's first loading issue names ([`issue_name`]),
+    /// for a title when no mod in the folder matched.
+    #[serde(default)]
+    pub failed_name: String,
 }
 
 /// The quiet line under a crash card whose report only has a follow-up
@@ -1077,7 +1081,11 @@ pub fn detect(root: &Path, started: i64, mods: &[String], ids: impl Fn(&str) -> 
         _ => String::new(),
     };
     let (switches, switched_off) = switches(root, &text, &log, &suspects, false);
-    Some(Crash { when: now, source, headline, kind, suspects, turned_off: Vec::new(), stopped, switches, switched_off, server: false, lingered: 0, advice, ..Default::default() })
+    // The report's own time, as the crash list shows it (Java's crash
+    // file has none Hopper trusts: when it was found).
+    let when = report.as_deref().and_then(modified_secs).unwrap_or(now);
+    let failed_name = issue_name(&text);
+    Some(Crash { when, source, headline, kind, suspects, turned_off: Vec::new(), stopped, switches, switched_off, server: false, lingered: 0, advice, failed_name, ..Default::default() })
 }
 
 /// A saved crash read again from its report with today's rules (which mods
@@ -1186,6 +1194,7 @@ fn from_report_as(root: &Path, report: &Path, mods: &[String], ids: &impl Fn(&st
         advice,
         log_file,
         follow_up,
+        failed_name: issue_name(&text),
         ..Default::default()
     })
 }
@@ -1394,7 +1403,8 @@ pub fn server(root: &Path) -> Option<Crash> {
     let (switches, switched_off) = switches(root, &text, log, &suspects, true);
     let advice = crate::crashsigs::advice(&text, log, &native.as_deref().map(|n| tail(n, 64 << 10)).unwrap_or_default(), true);
     let source = report.or(native).unwrap_or_default();
-    Some(Crash { when, source, headline, kind, suspects, turned_off: Vec::new(), stopped, switches, switched_off, server: true, lingered, advice, ..Default::default() })
+    let failed_name = issue_name(&text);
+    Some(Crash { when, source, headline, kind, suspects, turned_off: Vec::new(), stopped, switches, switched_off, server: true, lingered, advice, failed_name, ..Default::default() })
 }
 
 /// Any crash report of a dedicated server, read like [`server`] reads the
@@ -1482,9 +1492,35 @@ pub fn stuck_line(headline: &str, what: &str) -> String {
 /// The mod the card names as the likely cause: the first suspect (they come
 /// most likely first) that isn't a knock-on or a mod that only read another
 /// mod's value. Whatever it is sure of is shown beside it, so a guess is
-/// named as one.
+/// named as one. Views name [`lead`], which puts the mod that stopped
+/// loading first.
 pub fn lead_suspect(c: &Crash) -> Option<&Suspect> {
     c.suspects.iter().find(|s| !s.knock_on && !only_read(s))
+}
+
+/// The one mod every view of a crash names first: the list row, the card's
+/// headline, its main button and the "stopped loading" banner. The mod that
+/// stopped loading when the crash followed from that, else
+/// [`lead_suspect`].
+pub fn lead(c: &Crash) -> Option<&Suspect> {
+    c.stopped
+        .as_ref()
+        .and_then(|st| c.suspects.iter().find(|s| s.file_name == st.file_name && !s.knock_on && !only_read(s)))
+        .or_else(|| lead_suspect(c))
+}
+
+/// Whether suspect `s` is the mod that stopped loading.
+pub fn is_stopped(c: &Crash, s: &Suspect) -> bool {
+    c.stopped.as_ref().is_some_and(|st| st.file_name == s.file_name)
+}
+
+/// The update the lead's crash followed, when rolling it back is the fix:
+/// the lead's own update, or the mod its error names (Mekanism Magic
+/// stopping over a Forbidden & Arcanus update). Not an add-on made for an
+/// older version of the mod it changes (Vista): turning the add-on off
+/// comes first there, and undoing the update only may help.
+pub fn lead_rollback(c: &Crash) -> Option<&Changed> {
+    lead(c).and_then(|s| s.changed.as_ref().filter(|ch| ch.file_name == s.file_name || s.partner.is_none()))
 }
 
 /// The card's one-click button: "Turn off Create". A guess says "this mod"
@@ -1499,19 +1535,100 @@ pub fn turn_off_label(name: &str, certainty: Certainty, count: usize) -> String 
     }
 }
 
-/// The card's first line, in plain words. `stopped`: the mod failed while
-/// the game was loading and the crash followed.
-pub fn plain_headline(c: &Crash, name: Option<&str>, stopped: bool) -> String {
+/// The card's first line, in plain words, about [`lead`] (`name` is its
+/// name): "X failed to load." when it stopped loading, else "X crashed the
+/// game.".
+pub fn plain_headline(c: &Crash, name: Option<&str>) -> String {
     let what = if c.server { "server" } else { "game" };
     if c.stuck {
         return format!("The {what} stopped responding while starting.");
     }
-    match (lead_suspect(c), name) {
+    match (lead(c), name) {
         (Some(s), Some(n)) if s.certainty != Certainty::Possible => {
-            if stopped { format!("{n} stopped the {what} from starting.") } else { format!("{n} crashed the {what}.") }
+            if is_stopped(c, s) { format!("{n} failed to load.") } else { format!("{n} crashed the {what}.") }
         }
         _ => format!("The {what} crashed, and Hopper is not sure which mod caused it."),
     }
+}
+
+/// The sentence under the headline: for a lead whose own update broke it
+/// against the mod it needs, "It was updated today and no longer works with
+/// your Farmer's Delight."; else `None` (the card shows the lead's reason).
+pub fn plain_explain(c: &Crash) -> Option<String> {
+    let s = lead(c)?;
+    let ch = s.changed.as_ref().filter(|ch| ch.file_name == s.file_name)?;
+    let p = s.partner.as_ref()?;
+    let when = crate::time::relative_secs(ch.when).to_lowercase();
+    Some(format!("It was updated {when} and no longer works with your {}.", p.name))
+}
+
+/// The list row's short context beside its time, "after updating Large
+/// Meals", when the lead's own update broke it.
+pub fn row_context(c: &Crash) -> Option<String> {
+    lead_rollback(c).filter(|ch| !ch.name.is_empty()).map(|ch| format!("after updating {}", ch.name))
+}
+
+/// The card's details, the same in both apps: a short timeline, the other
+/// mods that only failed because the lead did, and the game's own error.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Story {
+    pub timeline: Vec<Moment>,
+    /// Jars that failed only because the lead did (they need no fix).
+    pub others: Vec<String>,
+    /// The key error line, as the game wrote it.
+    pub error: String,
+}
+
+/// One line of [`Story::timeline`]: a short time ("Today", "16:55",
+/// "Before") and a plain sentence.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Moment {
+    pub when: String,
+    pub text: String,
+}
+
+/// [`Story`] for crash `c` of the game or server in `root`. `name` gives a
+/// jar's name for people.
+pub fn story(root: &Path, c: &Crash, name: &dyn Fn(&str) -> String) -> Story {
+    let what = if c.server { "server" } else { "game" };
+    let Some(l) = lead(c) else {
+        return Story { error: c.headline.split_once(" · ").map_or(c.headline.as_str(), |(_, e)| e).to_string(), ..Default::default() };
+    };
+    let stopped = is_stopped(c, l);
+    let mut timeline = Vec::new();
+    let ch = l.changed.as_ref();
+    if let Some(ch) = ch {
+        let v = if ch.from.is_empty() || ch.to.is_empty() { ".".to_string() } else { format!(", {} → {}.", ch.from, ch.to) };
+        let day = crate::time::exact(ch.when).split(" · ").next().unwrap_or_default().to_string();
+        timeline.push(Moment { when: day, text: format!("{} was updated{v}", ch.name) });
+    }
+    let at = crate::time::clock(c.when).get(..5).unwrap_or_default().to_string();
+    let lname = name(&l.file_name);
+    let text = if stopped {
+        format!("{lname} failed while the {what} was loading, so the {what} stopped.")
+    } else if l.certainty == Certainty::Possible {
+        format!("The {what} crashed.")
+    } else {
+        format!("{lname} crashed the {what}.")
+    };
+    timeline.push(Moment { when: at, text });
+    if let Some(ch) = ch
+        && last_good_run(root).is_some_and(|t| t > 0 && t < ch.when)
+    {
+        timeline.push(Moment { when: "Before".into(), text: "The last start before the update worked.".into() });
+    }
+    let partner = l.partner.as_ref().map(|p| p.file_name.as_str()).filter(|_| stopped);
+    let others = c
+        .suspects
+        .iter()
+        .filter(|s| s.file_name != l.file_name && (s.knock_on || only_read(s) || Some(s.file_name.as_str()) == partner))
+        .map(|s| s.file_name.clone())
+        .collect();
+    let error = match &c.stopped {
+        Some(st) if stopped && !st.error.is_empty() => st.error.clone(),
+        _ => c.headline.split_once(" · ").map_or(c.headline.as_str(), |(_, e)| e).to_string(),
+    };
+    Story { timeline, others, error }
 }
 
 /// A jar's name when it gives itself one (mods.toml / fabric.mod.json), so a
@@ -1538,6 +1655,11 @@ pub fn forget_turned_back_on(c: &mut Crash, is_on: impl Fn(&str) -> bool) -> boo
 /// another mod's value). The card words that button "Turn off this mod", so
 /// a guess is never passed off as a finding.
 pub fn turn_off_offer(c: &Crash) -> Vec<&Suspect> {
+    // Rolling back the update is the fix: turning off is the second choice,
+    // for that mod alone.
+    if lead_rollback(c).is_some() {
+        return lead(c).filter(|s| !s.client_only && !s.timing).into_iter().collect();
+    }
     let sure = to_turn_off(c);
     if !sure.is_empty() {
         return sure;
@@ -1549,42 +1671,103 @@ pub fn turn_off_offer(c: &Crash) -> Vec<&Suspect> {
         .collect()
 }
 
-/// One line for a crash, naming every mod it's sure of: "Mystical
-/// Agriculture Plus failed to load", "A, B and C failed to load", "likely
-/// X", else the report's headline. `name` gives a jar's name for people.
+/// One line for a crash, naming [`lead`] first: "Mystical Agriculture Plus
+/// failed to load", "A and B failed to load", "A and 2 more failed to
+/// load", "likely X", else a plain title ([`plain_title`]). `name` gives a
+/// jar's name for people.
 pub fn verdict(c: &Crash, name: &dyn Fn(&Suspect) -> String) -> String {
     if c.stuck {
         // A stuck start isn't a crash: say so first.
         let likely: Vec<String> = c.suspects.iter().filter(|s| s.certainty <= Certainty::Likely && !s.knock_on).map(|s| name(s)).collect();
         return if likely.is_empty() { "Stuck start".into() } else { format!("Stuck start: likely {}", likely.join(", ")) };
     }
-    let certain: Vec<&Suspect> = c.suspects.iter().filter(|s| s.certainty == Certainty::Certain && !s.knock_on).collect();
-    let list = |v: &[&Suspect]| -> String {
-        let names: Vec<String> = v.iter().map(|s| name(s)).collect();
-        match names.as_slice() {
-            [] => String::new(),
-            [a] => a.clone(),
-            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    // The lead first, so the row names the mod the card does.
+    let lead = lead(c).filter(|s| s.certainty != Certainty::Possible);
+    let first = |v: &mut Vec<&Suspect>| {
+        if let Some(l) = lead
+            && let Some(i) = v.iter().position(|s| s.file_name == l.file_name)
+        {
+            let s = v.remove(i);
+            v.insert(0, s);
         }
     };
+    // "A", "A and B", "A and 2 more".
+    let list = |v: &[&Suspect]| -> String {
+        match v {
+            [] => String::new(),
+            [a] => name(a),
+            [a, b] => format!("{} and {}", name(a), name(b)),
+            [a, rest @ ..] => format!("{} and {} more", name(a), rest.len()),
+        }
+    };
+    let mut certain: Vec<&Suspect> = c.suspects.iter().filter(|s| s.certainty == Certainty::Certain && !s.knock_on).collect();
+    first(&mut certain);
+    // A likely lead that stopped loading (its update broke it).
+    if let Some(l) = lead.filter(|l| l.certainty == Certainty::Likely && is_stopped(c, l)) {
+        let mut v = vec![l];
+        v.extend(certain.iter().copied().filter(|s| s.file_name != l.file_name));
+        return format!("likely {} failed to load", list(&v));
+    }
     match certain.as_slice() {
         [s] if s.client_only => format!("{} is client-only", name(s)),
         [] => {
-            let likely: Vec<&Suspect> = c.suspects.iter().filter(|s| s.certainty == Certainty::Likely && !s.knock_on).collect();
+            let mut likely: Vec<&Suspect> = c.suspects.iter().filter(|s| s.certainty == Certainty::Likely && !s.knock_on).collect();
+            first(&mut likely);
             if !likely.is_empty() {
                 format!("likely {}", list(&likely))
             } else if !c.advice.is_empty() {
                 c.advice.split_inclusive(['.', ':']).next().unwrap_or(&c.advice).trim_end_matches([':', ' ']).to_string()
             } else {
-                c.headline.clone()
+                plain_title(c)
             }
         }
-        v if v.iter().all(|s| s.partner.is_some()) && v.len() == 1 => {
-            let p = v[0].partner.as_ref().map(|p| p.name.clone()).unwrap_or_default();
-            format!("{} doesn't match {p}", name(v[0]))
+        [s] if s.partner.is_some() => {
+            let p = s.partner.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+            format!("{} doesn't match {p}", name(s))
         }
         v => format!("{} failed to load", list(v)),
     }
+}
+
+/// A crash's title when no mod in the folder is named: the mod the
+/// report's first loading issue names ("Large Meals failed to load"), "A
+/// mod failed to load" for the loader's own "Mod loading failures have
+/// occurred" without one, else the report's headline. Never the loader's
+/// bare description.
+pub fn plain_title(c: &Crash) -> String {
+    if !c.failed_name.is_empty() {
+        return format!("{} failed to load", c.failed_name);
+    }
+    let desc = c.headline.split(" · ").next().unwrap_or_default();
+    if LOADER_DESCRIPTIONS.iter().any(|d| desc.starts_with(d)) { "A mod failed to load".into() } else { c.headline.clone() }
+}
+
+/// The loader's own crash descriptions, which name no mod.
+const LOADER_DESCRIPTIONS: [&str; 2] = ["Mod loading failures have occurred", "Mod loading has failed"];
+
+/// The display name the report's first loading issue gives the mod that
+/// failed (`Failure message: Large Meals (largemeals) has failed to load
+/// correctly` → "Large Meals"). Empty when there is none.
+pub fn issue_name(text: &str) -> String {
+    let mut lines = text.lines();
+    while let Some(l) = lines.next() {
+        if !LOADING_ISSUE.is_match(l.trim_start()) {
+            continue;
+        }
+        for l in lines.by_ref().take(30) {
+            let t = l.trim();
+            if t.starts_with("-- ") {
+                break;
+            }
+            if let Some(m) = t.strip_prefix("Failure message:")
+                && let Some((display, _)) = m.trim().split_once(" (")
+                && !display.is_empty()
+            {
+                return display.to_string();
+            }
+        }
+    }
+    String::new()
 }
 
 /// Whether a crash report is Minecraft's watchdog firing after the server
@@ -2026,6 +2209,9 @@ fn analyze(
             mixin_target(root, text, before, &miss, &owner, &mut suspects, &sets);
         }
     }
+    // The mod reading an unbound value was updated lately and its owner
+    // wasn't: the update is the likely cause, not the owner.
+    let swapped = updated_reader(root, before, &mut suspects, &sets);
     // The mod that owns an unbound value: say what to do about it.
     for s in suspects.iter_mut().filter(|s| s.why.starts_with(UNBOUND_OWNER_WHY) && s.steps.is_empty()) {
         let name = jar_name(&root.join("mods"), &s.file_name);
@@ -2034,7 +2220,7 @@ fn analyze(
             format!("Or turn off {name} and start again (mods that need it go too)."),
         ];
     }
-    let stopped = stopped(root, loading, &suspects, mods, ids, &owns);
+    let stopped = stopped(root, loading, &suspects, mods, ids, &owns, swapped.as_ref());
     let dir = root.join("mods");
     for s in suspects.iter_mut().filter(|s| s.steps.is_empty()) {
         s.steps = default_steps(s, &jar_name(&dir, &s.file_name));
@@ -2384,10 +2570,23 @@ static SKIPPED: LazyLock<Regex> =
 /// The first mod the loader says failed, as a story for the card, with
 /// the mods skipped because of it. Those lines are only in `debug.log`
 /// (of the same run as `latest.log`).
-fn stopped(root: &Path, loading: &str, suspects: &[Suspect], mods: &[String], ids: &impl Fn(&str) -> Vec<String>, owns: Owns) -> Option<Stopped> {
+/// `swapped`: (owner, reader) of an unbound value whose reader's update is
+/// the cause ([`updated_reader`]): the reader is the one that stopped it.
+fn stopped(
+    root: &Path,
+    loading: &str,
+    suspects: &[Suspect],
+    mods: &[String],
+    ids: &impl Fn(&str) -> Vec<String>,
+    owns: Owns,
+    swapped: Option<&(String, String)>,
+) -> Option<Stopped> {
     let (_, failed, _) = loading_failures_by(loading, owns);
     let (raw, error) = failed.into_iter().next()?;
-    let s = suspects.iter().find(|s| s.certainty == Certainty::Certain && s.mod_id.eq_ignore_ascii_case(&raw.mod_id))?;
+    let s = match swapped {
+        Some((owner, reader)) if owner.eq_ignore_ascii_case(&raw.mod_id) => suspects.iter().find(|s| s.mod_id.eq_ignore_ascii_case(reader))?,
+        _ => suspects.iter().find(|s| s.certainty == Certainty::Certain && s.mod_id.eq_ignore_ascii_case(&raw.mod_id))?,
+    };
     let logs = root.join("logs");
     let same_run = match (modified_secs(&logs.join("debug.log")), modified_secs(&logs.join("latest.log"))) {
         (Some(a), Some(b)) => (a - b).abs() < 300,
@@ -2539,6 +2738,106 @@ pub fn only_read(s: &Suspect) -> bool {
     s.certainty == Certainty::Possible && s.why.starts_with(UNBOUND_READER_WHY)
 }
 
+/// The value (`ns:path`) and its mod's id in a reader's reason
+/// ([`loading_failures_by`]).
+fn unbound_read_of(why: &str) -> Option<(&str, &str)> {
+    let rest = why.strip_prefix(UNBOUND_READER_WHY)?.trim_start();
+    let (full, rest) = rest.split_once(" when it failed. That belongs to ")?;
+    let (ns, _) = rest.split_once(',')?;
+    Some((full, ns))
+}
+
+/// The jar `file`'s own older copy in History (one of `sets`, newest
+/// first wins), when its version differs: the mod itself was updated.
+fn own_change(dir: &Path, file: &str, sets: &[&crate::backups::Set]) -> Option<Changed> {
+    let path = dir.join(file);
+    let (ids, name) = crate::deps::own_ids(&path);
+    if ids.is_empty() {
+        return None;
+    }
+    let to = crate::deps::own_version(&path);
+    let mut newest: Vec<&&crate::backups::Set> = sets.iter().collect();
+    newest.sort_by_key(|s| std::cmp::Reverse(s.when));
+    newest.into_iter().find_map(|set| {
+        let f = set.files.iter().find(|f| {
+            f.restore_to.starts_with("mods/")
+                && f.name.to_ascii_lowercase().trim_end_matches(".disabled").ends_with(".jar")
+                && crate::deps::own_ids(&f.path).0.iter().any(|i| ids.contains(i))
+        })?;
+        let from = crate::deps::own_version(&f.path);
+        (from.is_empty() || from != to).then(|| Changed {
+            file_name: file.to_string(),
+            name: if name.is_empty() { ids[0].clone() } else { name.clone() },
+            from,
+            to: to.clone(),
+            when: set.when,
+            backup: f.path.clone(),
+        })
+    })
+}
+
+/// "Trying to access unbound value" names a value of mod B that mod A read.
+/// Usually B is broken (it never registered its own value). But when A
+/// needs B, was updated lately (History has its older copy) and B wasn't,
+/// the new A reads something this B doesn't have: A's update is the likely
+/// cause (Likely: the evidence is indirect), with B as its partner and the
+/// rollback as the fix; B drops to Possible. Returns (B's id, A's id) when
+/// it swapped them. Nothing changes without such an update.
+fn updated_reader(root: &Path, before: i64, suspects: &mut Vec<Suspect>, sets: &[crate::backups::Set]) -> Option<(String, String)> {
+    let dir = root.join("mods");
+    let ri = suspects.iter().position(only_read)?;
+    let (full, ns) = unbound_read_of(&suspects[ri].why).map(|(f, n)| (f.to_string(), n.to_string()))?;
+    let oi = suspects.iter().position(|s| s.mod_id.eq_ignore_ascii_case(&ns) && s.why.starts_with(UNBOUND_OWNER_WHY))?;
+    let recent: Vec<&crate::backups::Set> = sets.iter().filter(|s| s.when > before - RECENT).collect();
+    let needs = crate::deps::wants(&dir.join(&suspects[ri].file_name)).iter().any(|i| i.eq_ignore_ascii_case(&ns));
+    if !needs || own_change(&dir, &suspects[oi].file_name, &recent).is_some() {
+        return None;
+    }
+    let change = own_change(&dir, &suspects[ri].file_name, &recent)?;
+    let reader_id = suspects[ri].mod_id.clone();
+    let oname = jar_name(&dir, &suspects[oi].file_name);
+    let rname = jar_name(&dir, &suspects[ri].file_name);
+    let when = crate::time::relative_secs(change.when).to_lowercase();
+    let versions = if change.from.is_empty() || change.to.is_empty() { String::new() } else { format!(" ({} → {})", change.from, change.to) };
+    let back = if change.from.is_empty() { "the version you had before".to_string() } else { change.from.clone() };
+    let partner = Partner {
+        file_name: suspects[oi].file_name.clone(),
+        name: oname.clone(),
+        version: crate::crashengine::shown_version(&dir, &suspects[oi].file_name),
+    };
+    let r = &mut suspects[ri];
+    r.certainty = Certainty::Likely;
+    r.why = format!("It was updated {when}{versions} and no longer works with your {oname}: it reads {full}, which this {oname} doesn't have.");
+    r.facts.insert(0, Fact { rule: crate::crashengine::MISMATCH.into(), weight: 0, text: format!("{oname} didn't change, and {rname} needs it: the update is what changed.") });
+    r.steps = vec![
+        format!("Roll {rname} back to {back}: the crash started with this update."),
+        format!("Or turn off {rname} until it's updated for your {oname}."),
+    ];
+    r.partner = Some(partner);
+    r.changed = Some(change);
+    let o = &mut suspects[oi];
+    o.certainty = Certainty::Possible;
+    o.changed = None;
+    o.steps.clear();
+    o.why = format!("The value {full} is its own, but it didn't change lately. {rname} was updated and reads it, so that update is the likely cause.");
+    o.facts.retain(|f| f.rule != crate::crashengine::HINT);
+    // Later failures said they came after the owner; they came after the reader.
+    for (from, to) in [
+        (format!(" {ns} had already failed"), format!(" {reader_id} had already failed")),
+        (format!("fix {ns} first"), format!("fix {reader_id} first")),
+        (format!("from {ns} failing first"), format!("from {reader_id} failing first")),
+    ] {
+        for s in suspects.iter_mut() {
+            s.why = s.why.replace(&from, &to);
+            for f in &mut s.facts {
+                f.text = f.text.replace(&from, &to);
+            }
+        }
+    }
+    suspects.sort_by_key(|s| s.certainty);
+    Some((ns, reader_id))
+}
+
 /// [`loading_failures_all`], knowing which mods are installed (`owns`).
 /// `Trying to access unbound value: ResourceKey[<registry> / <ns>:<path>]`
 /// names a value mod `<ns>` declared but never registered. The loader
@@ -2600,7 +2899,7 @@ fn loading_failures_by(text: &str, owns: Owns) -> (bool, Vec<(Raw, String)>, Vec
         let (certainty, why) = match &after {
             Some(first) if NOT_REGISTERED.is_match(&msg) => (
                 Certainty::Likely,
-                format!("It failed while the game was loading, after {first} had already failed in the same step, and its error only says something wasn't there: \"{}\". That can follow from {first} failing first.", cut(&msg, 300)),
+                format!("{KNOCK_ON_SAME_STEP} {first} had already failed in the same step, and its error only says something wasn't there: \"{}\". That can follow from {first} failing first.", cut(&msg, 300)),
             ),
             _ if msg.is_empty() => (Certainty::Certain, "It failed while the game was loading, so the rest couldn't finish loading.".to_string()),
             _ => (Certainty::Certain, format!("It failed while the game was loading: \"{}\"", cut(&msg, 300))),
@@ -2657,7 +2956,8 @@ fn knock_on_by(raws: &mut Vec<Raw>, loading: &str, owns: Owns) {
         if f.certainty != Certainty::Certain
             && let Some(e) = raws.iter_mut().find(|e| same(e, &f.mod_id, &f.jar))
         {
-            e.certainty = Certainty::Likely;
+            // The loader's own list names the reader too: it still only read.
+            e.certainty = if f.why.starts_with(UNBOUND_READER_WHY) { Certainty::Possible } else { Certainty::Likely };
             e.why = f.why;
             continue;
         }
@@ -2671,10 +2971,13 @@ fn knock_on_by(raws: &mut Vec<Raw>, loading: &str, owns: Owns) {
 const KNOCK_ON_WHY: &str = "It crashed after";
 const KNOCK_ON_EARLIER: &str = "Loading had already failed before this crash,";
 const KNOCK_ON_UNDO: &str = "It failed while the loader was putting the registries back after";
+/// A later failure in the same loading step that only says something
+/// wasn't there: it follows from the first one, so it needs no fix.
+const KNOCK_ON_SAME_STEP: &str = "It failed while the game was loading, after";
 
 /// Whether a reason says the error only followed from another failure.
 fn is_knock_on_why(why: &str) -> bool {
-    [KNOCK_ON_WHY, KNOCK_ON_EARLIER, KNOCK_ON_UNDO].iter().any(|p| why.starts_with(p))
+    [KNOCK_ON_WHY, KNOCK_ON_EARLIER, KNOCK_ON_UNDO, KNOCK_ON_SAME_STEP].iter().any(|p| why.starts_with(p))
 }
 
 /// Text as plain words, to match names however a mod writes them:
@@ -2928,7 +3231,14 @@ mod tests {
     fn verdict_names_every_sure_mod_and_skips_knock_ons() {
         let name = |s: &Suspect| s.mod_id.to_uppercase();
         let mut c = Crash { suspects: vec![sus("a.jar", "a", Certainty::Certain), sus("b.jar", "b", Certainty::Certain), sus("c.jar", "c", Certainty::Certain)], ..Default::default() };
-        assert_eq!(verdict(&c, &name), "A, B and C failed to load");
+        assert_eq!(verdict(&c, &name), "A and 2 more failed to load");
+        // The mod that stopped loading comes first, like on the card.
+        c.stopped = Some(Stopped { file_name: "c.jar".into(), mod_id: "c".into(), ..Default::default() });
+        assert_eq!(verdict(&c, &name), "C and 2 more failed to load");
+        c.stopped = None;
+        c.suspects[2].knock_on = true;
+        assert_eq!(verdict(&c, &name), "A and B failed to load");
+        c.suspects[2].knock_on = false;
         c.suspects[1].knock_on = true;
         c.suspects[2].certainty = Certainty::Likely;
         assert_eq!(verdict(&c, &name), "A failed to load");
@@ -2980,12 +3290,14 @@ mod tests {
     #[test]
     fn the_headline_is_plain_and_does_not_claim_a_guess() {
         let mut c = Crash { suspects: vec![sus("a.jar", "a", Certainty::Certain)], ..Default::default() };
-        assert_eq!(plain_headline(&c, Some("Audit Mod"), true), "Audit Mod stopped the game from starting.");
-        assert_eq!(plain_headline(&c, Some("Audit Mod"), false), "Audit Mod crashed the game.");
+        assert_eq!(plain_headline(&c, Some("Audit Mod")), "Audit Mod crashed the game.");
+        c.stopped = Some(Stopped { file_name: "a.jar".into(), mod_id: "a".into(), ..Default::default() });
+        assert_eq!(plain_headline(&c, Some("Audit Mod")), "Audit Mod failed to load.");
+        c.stopped = None;
         c.suspects[0].certainty = Certainty::Possible;
-        assert_eq!(plain_headline(&c, Some("Audit Mod"), false), "The game crashed, and Hopper is not sure which mod caused it.");
+        assert_eq!(plain_headline(&c, Some("Audit Mod")), "The game crashed, and Hopper is not sure which mod caused it.");
         c.stuck = true;
-        assert_eq!(plain_headline(&c, Some("Audit Mod"), false), "The game stopped responding while starting.");
+        assert_eq!(plain_headline(&c, Some("Audit Mod")), "The game stopped responding while starting.");
         // The first suspect that is only a knock-on is not the lead.
         let mut k = sus("k.jar", "k", Certainty::Possible);
         k.knock_on = true;
@@ -3965,6 +4277,133 @@ java.lang.IllegalStateException: Forbidden & Arcanus machine content requires 2.
         assert!(st.error.contains("sussysniffers:sniffer_variant"), "{}", st.error);
         let sv = c.suspects.iter().find(|s| s.mod_id == "screenshot_viewer").expect("the report's own error");
         assert!(sv.knock_on, "{sv:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The TNP crash as a player sent it on 2026-12-10, renamed: Large Meals
+    /// (needs Farmer's Delight) was updated 1.0.1 → 1.1.0 a few minutes
+    /// before, and its new code reads `farmersdelight:shepherds_pie_block`,
+    /// which this Farmer's Delight doesn't have. MineColonies failed in the
+    /// same step after it, and the report's own error (GlitchCore's config)
+    /// only followed. Every view tells one story: Large Meals, roll it back.
+    fn large_meals_root(tag: &str, updated: bool) -> (PathBuf, PathBuf, Vec<String>) {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("hopper-crash-largemeals-{tag}-{updated}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["crash-reports", "logs", "mods"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let dir = root.join("mods");
+        fake_jar(&dir.join("glitchcore-neoforge-1.21.1-2.1.0.0.jar"), "glitchcore", "GlitchCore", "2.1.0.0");
+        fake_jar(&dir.join("minecolonies-1.1.1000-1.21.1.jar"), "minecolonies", "MineColonies", "1.1.1000");
+        fake_jar(&dir.join("FarmersDelight-1.21.1-1.2.9.jar"), "farmersdelight", "Farmer's Delight", "1.21.1-1.2.9");
+        let meals = |p: &Path, ver: &str| {
+            let mut z = zip::ZipWriter::new(fs::File::create(p).unwrap());
+            z.start_file::<_, ()>("META-INF/neoforge.mods.toml", Default::default()).unwrap();
+            write!(
+                z,
+                "modLoader=\"javafml\"\n[[mods]]\nmodId=\"largemeals\"\nversion=\"{ver}\"\ndisplayName=\"Large Meals\"\n\
+                 [[dependencies.largemeals]]\nmodId=\"farmersdelight\"\ntype=\"required\"\nversionRange=\"[1.2,)\"\nordering=\"AFTER\"\nside=\"BOTH\"\n"
+            )
+            .unwrap();
+            z.finish().unwrap();
+        };
+        meals(&dir.join("largemeals-1.21.1-1.1.0.jar"), "1.21.1-1.1.0");
+        if updated {
+            let set = root.join(crate::sync::BACKUP_DIR).join((crate::time::now() - 1200).to_string());
+            fs::create_dir_all(&set).unwrap();
+            let old = set.join("largemeals-1.21.1-1.0.1.jar");
+            meals(&old, "1.21.1-1.0.1");
+            crate::backups::record(&set, &old, "mods/largemeals-1.21.1-1.0.1.jar");
+        }
+        let rename = |t: &str| {
+            t.replace("additional_attributes", "largemeals")
+                .replace("neoforge:entity_data_serializers / sussysniffers:sniffer_variant", "minecraft:block / farmersdelight:shepherds_pie_block")
+                .replace("screenshot_viewer", "glitchcore")
+        };
+        let log = rename(TNP_UNBOUND_LOG).replace(
+            "[06Nov2026 00:12:39.888] [Render thread/FATAL]",
+            "[06Nov2026 00:12:35.700] [modloading-sync-worker/ERROR] [net.neoforged.fml.ModContainer/LOADING]: Caught exception during event net.neoforged.neoforge.registries.RegisterEvent@1a2b3c4d dispatch for modid minecolonies\n\
+             java.lang.NullPointerException: Registry Object not present: minecolonies:blockhutcook\n\
+             [06Nov2026 00:12:39.888] [Render thread/FATAL]",
+        );
+        let report = root.join("crash-reports/crash-2026-12-10_16.55.12-client.txt");
+        fs::write(&report, rename(TNP_UNBOUND_REPORT)).unwrap();
+        fs::write(root.join("logs/latest.log"), log).unwrap();
+        let at = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+        set_mtime(&report, at);
+        set_mtime(&root.join("logs/latest.log"), at);
+        let mods: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        (root, report, mods)
+    }
+
+    #[test]
+    fn an_updated_reader_of_an_unbound_value_is_the_cause() {
+        let (root, report, mods) = large_meals_root("reader", true);
+        let dir = root.join("mods");
+        let c = from_report(&root, &report, &mods, |f| crate::deps::own_ids(&dir.join(f)).0).unwrap();
+        let got: Vec<(&str, Certainty, bool)> = c.suspects.iter().map(|s| (s.mod_id.as_str(), s.certainty, s.knock_on)).collect();
+        let l = lead(&c).unwrap_or_else(|| panic!("a lead: {got:?}"));
+        assert_eq!((l.mod_id.as_str(), l.certainty), ("largemeals", Certainty::Likely), "{got:?}");
+        assert_eq!(l.partner.as_ref().map(|p| p.name.as_str()), Some("Farmer's Delight"));
+        let ch = l.changed.as_ref().expect("its own update");
+        assert_eq!((ch.from.as_str(), ch.to.as_str()), ("1.21.1-1.0.1", "1.21.1-1.1.0"));
+        assert_eq!(lead_rollback(&c).map(|ch| ch.file_name.as_str()), Some("largemeals-1.21.1-1.1.0.jar"));
+        // The card, the row and the banner name the same mod.
+        assert_eq!(c.stopped.as_ref().map(|s| s.mod_id.as_str()), Some("largemeals"), "{got:?}");
+        let name = |s: &Suspect| jar_name(&dir, &s.file_name);
+        let v = verdict(&c, &name);
+        assert!(v.starts_with("likely Large Meals"), "{v}");
+        assert!(v.ends_with("failed to load"), "{v}");
+        assert_eq!(plain_headline(&c, Some("Large Meals")), "Large Meals failed to load.");
+        assert_eq!(plain_explain(&c).as_deref(), Some("It was updated today and no longer works with your Farmer's Delight."));
+        // Rolling back is the fix: turning off offers the lead at most.
+        let offer: Vec<&str> = turn_off_offer(&c).iter().map(|s| s.mod_id.as_str()).collect();
+        assert!(offer.len() <= 1 && offer.iter().all(|i| *i == "largemeals"), "{offer:?}");
+        // The owner is only touched; the others only followed.
+        let fd = c.suspects.iter().find(|s| s.mod_id == "farmersdelight").expect("the owner is named");
+        assert_eq!(fd.certainty, Certainty::Possible, "{fd:?}");
+        for id in ["glitchcore", "minecolonies"] {
+            let s = c.suspects.iter().find(|s| s.mod_id == id).unwrap_or_else(|| panic!("{id}: {got:?}"));
+            assert!(s.knock_on, "{s:?}");
+        }
+        let st = story(&root, &c, &|f| jar_name(&dir, f));
+        assert_eq!(st.timeline[0].text, "Large Meals was updated, 1.21.1-1.0.1 → 1.21.1-1.1.0.");
+        assert_eq!(st.timeline[0].when, "Today");
+        assert!(st.error.contains("farmersdelight:shepherds_pie_block"), "{}", st.error);
+        for f in ["glitchcore-neoforge-1.21.1-2.1.0.0.jar", "minecolonies-1.1.1000-1.21.1.jar", "FarmersDelight-1.21.1-1.2.9.jar"] {
+            assert!(st.others.iter().any(|o| o == f), "{f}: {:?}", st.others);
+        }
+        // The main button works: the older copy is back, the newer one aside.
+        let back = put_back(&root, lead_rollback(&c).unwrap()).expect("rolls back");
+        assert_eq!(back, dir.join("largemeals-1.21.1-1.0.1.jar"));
+        assert!(back.is_file() && !dir.join("largemeals-1.21.1-1.1.0.jar").exists());
+        let _ = fs::remove_dir_all(&root);
+
+        // No update in History: the owner stays the cause, as before.
+        let (root, report, mods) = large_meals_root("reader", false);
+        let dir = root.join("mods");
+        let c = from_report(&root, &report, &mods, |f| crate::deps::own_ids(&dir.join(f)).0).unwrap();
+        assert_eq!(lead(&c).map(|s| (s.mod_id.as_str(), s.certainty)), Some(("farmersdelight", Certainty::Certain)));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// One story on every fixture: the row's verdict, the card's headline
+    /// and the "stopped loading" banner name the same lead.
+    #[test]
+    fn the_row_the_card_and_the_banner_name_the_same_mod() {
+        let (root, report, mods) = large_meals_root("story", true);
+        let dir = root.join("mods");
+        let c = from_report(&root, &report, &mods, |f| crate::deps::own_ids(&dir.join(f)).0).unwrap();
+        let name = |s: &Suspect| jar_name(&dir, &s.file_name);
+        let l = lead(&c).unwrap();
+        let n = name(l);
+        assert!(verdict(&c, &name).trim_start_matches("likely ").starts_with(&n));
+        assert!(plain_headline(&c, Some(&n)).starts_with(&n));
+        assert_eq!(c.stopped.as_ref().map(|s| s.file_name.as_str()), Some(l.file_name.as_str()));
+        let row = crate::crashgroup::row_verdict(&verdict(&c, &name));
+        assert!(row.title.starts_with(&n), "{}", row.title);
+        assert_eq!(row.certainty, Some(l.certainty));
         let _ = fs::remove_dir_all(&root);
     }
 

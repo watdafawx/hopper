@@ -2038,7 +2038,11 @@ impl LibraryView {
         let mut notices: Vec<Notice> = Vec::new();
         notices.extend(self.crash_banner(&inst, cx));
         notices.extend(cf_change);
-        notices.extend(self.addons.update(cx, |a, cx| a.notices(root, cx)));
+        let logs = self.tab == InstTab::Logs;
+        notices.extend(self.addons.update(cx, |a, cx| {
+            a.crash_hidden = logs;
+            a.notices(root, cx)
+        }));
         notices.extend(hint);
         notices
     }
@@ -2062,7 +2066,7 @@ impl LibraryView {
         if !c.turned_off.is_empty() || self.store.read(cx).notice_hidden(&key) {
             return None;
         }
-        let lead = hopper::crashdetect::lead_suspect(&c);
+        let lead = hopper::crashdetect::lead(&c);
         let name_of = |f: &str| {
             inst.addons
                 .iter()

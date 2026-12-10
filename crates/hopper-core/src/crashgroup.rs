@@ -198,7 +198,8 @@ pub fn row_verdict(v: &str) -> RowVerdict {
     }
     // The verdict's Certain shapes (crashdetect::verdict); a follow-up's
     // advice line never ends this way.
-    let certain = !is_follow_up_verdict(v) && (v.ends_with(" failed to load") || v.ends_with(" is client-only") || v.contains(" doesn't match "));
+    // "A mod failed to load" names no mod: nothing to be sure of.
+    let certain = !is_follow_up_verdict(v) && v != "A mod failed to load" && (v.ends_with(" failed to load") || v.ends_with(" is client-only") || v.contains(" doesn't match "));
     RowVerdict { title: cap(v), certainty: certain.then_some(Certainty::Certain) }
 }
 
@@ -213,6 +214,11 @@ mod tests {
         assert_eq!((r.title.as_str(), r.certainty), ("AE2 Crafting Optimizer", Some(Certainty::Likely)));
         assert_eq!(row_verdict("Sodium failed to load").certainty, Some(Certainty::Certain));
         assert_eq!(row_verdict("Embeddium is client-only").certainty, Some(Certainty::Certain));
+        let l = row_verdict("likely Large Meals failed to load");
+        assert_eq!((l.title.as_str(), l.certainty), ("Large Meals failed to load", Some(Certainty::Likely)));
+        let m = row_verdict("GlitchCore and 2 more failed to load");
+        assert_eq!((m.title.as_str(), m.certainty), ("GlitchCore and 2 more failed to load", Some(Certainty::Certain)));
+        assert_eq!(row_verdict("A mod failed to load").certainty, None);
         assert_eq!(row_verdict(LEAD).certainty, Some(Certainty::Certain));
         let s = row_verdict("Stuck start: likely Distant Horizons");
         assert_eq!((s.title.as_str(), s.certainty), ("Stuck start: Distant Horizons", Some(Certainty::Likely)));

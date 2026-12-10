@@ -395,6 +395,52 @@ pub fn what_happened(c: &Crash, st: &Stopped, changed: Option<(&Changed, &str)>,
         .into_any_element()
 }
 
+/// The card's Details, the same for games and servers: what happened in
+/// order (a short time on the left), the mods that only failed because the
+/// lead did, and the game's own error line (scrolls sideways).
+pub fn story_details(st: &hopper::crashdetect::Story, link: Link, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let head = |t: &'static str| div().text_sm().font_semibold().child(t);
+    let timeline = (!st.timeline.is_empty()).then(|| {
+        v_flex().gap_2().child(head("What happened")).children(st.timeline.iter().map(|m| {
+            h_flex()
+                .gap_3()
+                .items_start()
+                .child(widgets::caption(m.when.clone(), cx).text_xs().w(rems(4.5)).flex_none().mt_0p5())
+                .child(div().flex_1().min_w_0().text_sm().whitespace_normal().child(m.text.clone()))
+        }))
+    });
+    let others = (!st.others.is_empty()).then(|| {
+        v_flex()
+            .gap_2()
+            .child(head("Other mods that failed"))
+            .child(widgets::caption("These stopped because the first one did. They don't need fixing.", cx).whitespace_normal())
+            .child(h_flex().gap_2().flex_wrap().children(st.others.iter().enumerate().map(|(i, f)| {
+                h_flex()
+                    .px_2()
+                    .py_0p5()
+                    .rounded(crate::theme::radius_sm())
+                    .bg(theme.secondary)
+                    .text_sm()
+                    .child(link(f, &format!("other:{i}"), cx))
+            })))
+    });
+    let error = (!st.error.is_empty()).then(|| {
+        v_flex().gap_2().child(head("Error from the game")).child(
+            div()
+                .id("crash-error-line")
+                .w_full()
+                .px_3()
+                .py_2()
+                .rounded(theme.radius)
+                .bg(theme.secondary)
+                .overflow_x_scroll()
+                .child(div().text_xs().font_family(theme.mono_font_family.clone()).whitespace_nowrap().child(st.error.clone())),
+        )
+    });
+    v_flex().gap_4().children(timeline).children(others).children(error).into_any_element()
+}
+
 /// The note for a crash that names no mod.
 pub fn note(c: &Crash) -> Option<String> {
     use hopper::crashdetect::CrashKind;
