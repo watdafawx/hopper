@@ -700,6 +700,10 @@ pub struct Store {
     mailbox_invites: Vec<friends::Invite>,
     /// Friends added by a code this run: "New friend" until the panel closes.
     new_friends: Vec<String>,
+    /// The linked Discord id friends should see (`""` after Unlink), and
+    /// the one the mailbox last took (see `share_discord`).
+    discord_want: Option<String>,
+    discord_sent: Option<String>,
     /// What was last published to the mailbox, to publish on real changes.
     mailbox_sig: u64,
     /// A publish failed then; waits a minute before trying again.
@@ -1100,6 +1104,8 @@ impl Store {
             friend_reads: Default::default(),
             mailbox_invites: Vec::new(),
             new_friends: Vec::new(),
+            discord_want: None,
+            discord_sent: None,
             mailbox_sig: 0,
             publish_failed_at: None,
             sent_sigs: HashMap::new(),
@@ -2204,7 +2210,7 @@ impl Store {
             let (name, mc_id) = self.mailbox_profile();
             cx.spawn(async move |_, cx| {
                 let _ = cx
-                    .background_spawn(async move { mb.update_profile(&name, &mc_id) })
+                    .background_spawn(async move { mb.update_profile(&name, &mc_id, None) })
                     .await;
             })
             .detach();

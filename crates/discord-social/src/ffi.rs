@@ -67,6 +67,10 @@ pub const PLATFORM_DESKTOP: i32 = 1;
 pub const RELATIONSHIP_FRIEND: i32 = 1;
 // Discord_StatusType: Online 0, Offline 1, Blocked 2, Idle 3, Dnd 4, Invisible 5, Streaming 6.
 pub const PRESENCE_ONLINE: [i32; 4] = [0, 3, 4, 6];
+// Discord_ErrorType: HTTPError 2, Aborted 7, AuthorizationFailed 8.
+pub const ERROR_HTTP: i32 = 2;
+pub const ERROR_ABORTED: i32 = 7;
+pub const ERROR_AUTHORIZATION: i32 = 8;
 
 macro_rules! api {
     ($($name:ident : fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
@@ -100,6 +104,8 @@ api! {
     ClientResult_ToString: fn(*mut H, *mut DString);
     ClientResult_Successful: fn(*mut H) -> bool;
     ClientResult_Error: fn(*mut H, *mut DString);
+    ClientResult_Type: fn(*mut H) -> i32;
+    ClientResult_Status: fn(*mut H) -> i32;
 
     Client_Init: fn(*mut H);
     Client_Drop: fn(*mut H);

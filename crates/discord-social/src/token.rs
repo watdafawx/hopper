@@ -55,24 +55,39 @@ pub(crate) trait TokenStore {
     fn delete(&self) -> Result<(), String>;
 }
 
+/// The credential entry's user name: plain `token` for a normal install (so
+/// links made before stay), and one per data folder for a copy started with
+/// `HOPPER_DATA_DIR`, so two test copies never share or delete one sign-in.
+pub(crate) fn keyring_user(data_dir: Option<&str>) -> String {
+    let dir = data_dir.map(|d| d.trim().trim_end_matches(['\\', '/']).to_lowercase()).filter(|d| !d.is_empty());
+    match dir {
+        None => "token".into(),
+        // Windows paths ignore case; a short hash keeps the path itself out
+        // of Credential Manager.
+        Some(d) => format!("token:{:016x}", d.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))),
+    }
+}
+
 /// Windows Credential Manager, one entry holding the record as JSON.
 #[cfg(windows)]
-pub(crate) struct KeyringStore;
+pub(crate) struct KeyringStore {
+    /// From [`keyring_user`].
+    pub user: String,
+}
 
 #[cfg(windows)]
 impl KeyringStore {
     const SERVICE: &'static str = "hopper-discord";
-    const USER: &'static str = "token";
 
-    fn entry() -> Result<keyring::Entry, String> {
-        keyring::Entry::new(Self::SERVICE, Self::USER).map_err(|e| format!("Credential Manager: {e}"))
+    fn entry(&self) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(Self::SERVICE, &self.user).map_err(|e| format!("Credential Manager: {e}"))
     }
 }
 
 #[cfg(windows)]
 impl TokenStore for KeyringStore {
     fn load(&self) -> Result<Option<TokenRecord>, String> {
-        match Self::entry()?.get_password() {
+        match self.entry()?.get_password() {
             Ok(json) => serde_json::from_str(&json)
                 .map(Some)
                 // serde's message can quote the input; keep it out of the error.
@@ -84,11 +99,11 @@ impl TokenStore for KeyringStore {
 
     fn save(&self, token: &TokenRecord) -> Result<(), String> {
         let json = serde_json::to_string(token).map_err(|e| e.to_string())?;
-        Self::entry()?.set_password(&json).map_err(|e| format!("Credential Manager: {e}"))
+        self.entry()?.set_password(&json).map_err(|e| format!("Credential Manager: {e}"))
     }
 
     fn delete(&self) -> Result<(), String> {
-        match Self::entry()?.delete_credential() {
+        match self.entry()?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(format!("Credential Manager: {e}")),
         }
@@ -125,6 +140,19 @@ mod tests {
         assert!(!t.needs_refresh(605800 - 3601));
         assert!(t.needs_refresh(605800 - 3600));
         assert!(t.needs_refresh(700000));
+    }
+
+    #[test]
+    fn each_data_folder_gets_its_own_sign_in() {
+        // A normal install keeps the entry links were saved under before.
+        assert_eq!(keyring_user(None), "token");
+        assert_eq!(keyring_user(Some("  ")), "token");
+        let a = keyring_user(Some(r"C:\Temp\hv-a"));
+        assert!(a.starts_with("token:") && a.len() == "token:".len() + 16, "{a}");
+        assert!(!a.contains("hv-a"), "the path stays out of the entry: {a}");
+        // The same folder however it's written; another folder, another entry.
+        assert_eq!(keyring_user(Some(r"c:\temp\HV-A\")), a);
+        assert_ne!(keyring_user(Some(r"C:\Temp\hv-b")), a);
     }
 
     #[test]

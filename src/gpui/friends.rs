@@ -344,7 +344,7 @@ impl FriendsPanel {
         if code.is_empty() {
             return;
         }
-        self.store.update(cx, |s, cx| s.join_friend(&code, cx));
+        self.store.update(cx, |s, cx| s.join_friend(&code, None, cx));
         // Codes work once, so there's nothing to retry with.
         self.join_code.update(cx, |i, cx| i.set_value("", window, cx));
         self.set_plus(false, cx);
@@ -1011,12 +1011,24 @@ impl FriendsPanel {
             Conn::Ready(_) => {}
             Conn::Connecting => return v_flex().child(widgets::skeleton_rows(4, rems(2.5), cx)).into_any_element(),
             Conn::Linking => {
+                let s = social.clone();
                 return v_flex()
                     .items_center()
+                    .text_center()
                     .gap_2()
                     .py_4()
                     .child(div().text_sm().font_medium().child("Linking Discord…"))
                     .child(widgets::fine_print("Finish in Discord or your browser, then come back here.", cx))
+                    // As in Settings: stops the sign-in, nothing else.
+                    .child(Button::new("discord-cancel-pop").ghost().label("Cancel").on_click(move |_, _, cx| s.update(cx, |s, cx| s.unlink(cx))))
+                    .into_any_element();
+            }
+            Conn::Reconnecting => {
+                return v_flex()
+                    .items_center()
+                    .text_center()
+                    .py_4()
+                    .child(widgets::fine_print(dl::RECONNECTING, cx))
                     .into_any_element();
             }
             Conn::Off | Conn::Error(_) => return discord_link_prompt(social, &conn, cx),
@@ -1057,9 +1069,7 @@ impl FriendsPanel {
         let _ = window;
         let theme = cx.theme().clone();
         let Some(social) = crate::discord_social::get(cx) else { return div().into_any_element() };
-        // Hopper doesn't know its friends' Discord ids yet, so nobody shows
-        // as "Already your friend" until it does.
-        let state = dl::row_state(f, &social.read(cx).state.invited, &[]);
+        let state = dl::row_state(f, &social.read(cx).state.invited, &social.read(cx).on_hopper(cx));
         let name = dl::shown(&f.display, &f.username);
         let head = self.head("", &name, rems(1.75), cx);
         let id = f.id;
@@ -1104,7 +1114,7 @@ impl FriendsPanel {
             return None;
         }
         let rest: Vec<discord_social::Friend> =
-            dl::not_on_hopper(&st.friends, &[]).into_iter().filter(|f| hits(&dl::shown(&f.display, &f.username), words)).cloned().collect();
+            dl::not_on_hopper(&st.friends, &social.read(cx).on_hopper(cx)).into_iter().filter(|f| hits(&dl::shown(&f.display, &f.username), words)).cloned().collect();
         if rest.is_empty() {
             return None;
         }
@@ -2896,7 +2906,7 @@ fn discord_message(code: &str, mins_left: u64) -> String {
 fn discord_link_prompt(social: &Entity<crate::discord_social::Social>, conn: &crate::discord_link::Conn, cx: &App) -> AnyElement {
     let s = social.clone();
     let failed = match conn {
-        crate::discord_link::Conn::Error(e) => Some(format!("Couldn't link Discord: {e}")),
+        crate::discord_link::Conn::Error(e) => Some(e.clone()),
         _ => None,
     };
     widgets::empty_state(
@@ -2969,9 +2979,9 @@ pub fn on_discord(
         }
         SocialEvent::Untoast(key) => window.remove_notification1::<DiscordInvite>(SharedString::from(key.clone()), cx),
         // An invite code joins as a friend; a share code (a pack) installs.
-        SocialEvent::Join(code) => {
+        SocialEvent::Join(code, from) => {
             if !crate::store::redeem(store, code, window, cx) {
-                store.update(cx, |s, cx| s.join_friend(code, cx));
+                store.update(cx, |s, cx| s.join_friend(code, *from, cx));
             }
         }
         SocialEvent::Failed(text) => window.push_notification(Notification::warning(text.clone()), cx),

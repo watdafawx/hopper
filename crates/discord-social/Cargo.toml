@@ -13,6 +13,8 @@ publish = false
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+# The SDK's own error texts go to Hopper's log, never to the screen.
+log.workspace = true
 # Unpacks the embedded SDK DLL (build.rs compresses it) in release builds.
 flate2.workspace = true
 

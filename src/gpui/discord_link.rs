@@ -7,10 +7,13 @@
 //! Discord's terms: nothing about Discord friends is stored. This state
 //! lives for the session and unlinking empties it.
 
-use discord_social::{Event, Friend, Invite, Party, Presence, Status, User};
+use discord_social::{Event, Friend, Invite, Party, Presence, Problem, Status, User};
 
 /// What Invite sends with the game invite.
 pub const INVITE_MESSAGE: &str = "Join me on Hopper";
+
+/// Shown while a linked account's connection is coming back by itself.
+pub const RECONNECTING: &str = "Lost the connection to Discord. Trying again…";
 
 /// The connection, for Settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -22,9 +25,22 @@ pub enum Conn {
     Linking,
     /// Connecting with the saved sign-in.
     Connecting,
+    /// The connection dropped; it comes back by itself.
+    Reconnecting,
     Ready(User),
-    /// Linking or connecting failed; Discord's own words.
+    /// Linking or connecting failed: a sentence for the player.
     Error(String),
+}
+
+/// Why linking stopped, in words for the player (the SDK's own text and
+/// code are in the log).
+pub fn says(p: Problem) -> &'static str {
+    match p {
+        Problem::LinkFailed => "Linking didn't finish. Try again.",
+        Problem::Unreachable => "Couldn't reach Discord. Check your internet, then try again.",
+        Problem::SignedOut => "Discord signed Hopper out. Link Discord again.",
+        Problem::Storage => "Hopper couldn't keep your Discord sign-in on this PC. Try linking again.",
+    }
 }
 
 /// An invite someone sent the player, until it's answered or gone.
@@ -63,8 +79,11 @@ pub enum Effect {
     Untoast(String),
     /// Redeem this code: an invite was accepted, here or in Discord.
     Join(String),
-    /// Something failed; Discord's own words.
+    /// Something failed; Discord's own words, for the log.
     Failed(String),
+    /// Tell Hopper friends this Discord id (empty after Unlink), so their
+    /// Hopper doesn't list the player twice.
+    Share(String),
 }
 
 #[derive(Debug, Default)]
@@ -76,6 +95,9 @@ pub struct LinkState {
     pub incoming: Vec<Incoming>,
     /// Friends invited this run: their row says Invited.
     pub invited: Vec<u64>,
+    /// Hopper friends met through an accepted Discord invite this run (their
+    /// Hopper id, their Discord id), for before their Hopper shares it.
+    pub met: Vec<(String, u64)>,
     /// The launch command is registered for this run.
     registered: bool,
 }
@@ -91,7 +113,28 @@ impl LinkState {
     pub fn unlinked(&mut self) -> Vec<Effect> {
         let gone = self.incoming.drain(..).map(|i| Effect::Untoast(i.key())).collect::<Vec<_>>();
         *self = LinkState { registered: self.registered, ..Default::default() };
-        std::iter::once(Effect::SaveLinked(false)).chain(gone).collect()
+        [Effect::SaveLinked(false), Effect::Share(String::new())].into_iter().chain(gone).collect()
+    }
+
+    /// Accepting an invite from Discord user `discord` made `hopper` (their
+    /// Hopper id) a friend.
+    pub fn met(&mut self, hopper: String, discord: u64) {
+        self.met.retain(|(h, _)| *h != hopper);
+        self.met.push((hopper, discord));
+    }
+
+    /// Drops invites from people who are already Hopper friends; the keys
+    /// of their toasts.
+    pub fn drop_known(&mut self, on_hopper: &[u64]) -> Vec<String> {
+        let mut gone = Vec::new();
+        self.incoming.retain(|i| {
+            let known = on_hopper.contains(&i.from.id);
+            if known {
+                gone.push(i.key());
+            }
+            !known
+        });
+        gone
     }
 
     /// The linked account, once connected.
@@ -158,9 +201,16 @@ impl LinkState {
                 self.conn = Conn::Connecting;
                 Vec::new()
             }
+            Status::Reconnecting => {
+                self.conn = Conn::Reconnecting;
+                Vec::new()
+            }
             Status::Ready(u) => {
+                // Every connect: the store only sends it when it changed.
+                let share = (u.id != 0).then(|| Effect::Share(u.id.to_string()));
                 self.conn = Conn::Ready(u);
-                if std::mem::replace(&mut self.registered, true) { Vec::new() } else { vec![Effect::RegisterLaunch] }
+                let register = (!std::mem::replace(&mut self.registered, true)).then_some(Effect::RegisterLaunch);
+                share.into_iter().chain(register).collect()
             }
             Status::Disconnected => {
                 // Straight from Off (Connect found no saved sign-in): this PC
@@ -169,8 +219,8 @@ impl LinkState {
                 self.conn = Conn::Off;
                 if none_saved { vec![Effect::SaveLinked(false)] } else { Vec::new() }
             }
-            Status::Error(e) => {
-                self.conn = Conn::Error(e);
+            Status::Error(p) => {
+                self.conn = Conn::Error(says(p).into());
                 Vec::new()
             }
         }
@@ -210,9 +260,20 @@ pub fn by_online(friends: &[Friend]) -> (Vec<&Friend>, Vec<&Friend>) {
     friends.iter().partition(|f| f.online)
 }
 
+/// The Discord ids of the player's Hopper friends: the one their Hopper
+/// shares (`discord_id`, while they have Discord linked), else the one an
+/// accepted Discord invite showed this run (`met`).
+pub fn on_hopper(friends: &[hopper::mailbox::Friend], met: &[(String, u64)]) -> Vec<u64> {
+    friends
+        .iter()
+        .filter_map(|f| {
+            f.discord_id.parse::<u64>().ok().filter(|id| *id != 0).or_else(|| met.iter().find(|(h, _)| *h == f.id).map(|(_, d)| *d))
+        })
+        .collect()
+}
+
 /// People tab: Discord friends who aren't Hopper friends yet. `on_hopper`
-/// holds the Discord ids Hopper knows for its friends (none are recorded
-/// yet, so today it's everyone).
+/// holds the Discord ids of Hopper friends ([`on_hopper`]).
 pub fn not_on_hopper<'a>(friends: &'a [Friend], on_hopper: &[u64]) -> Vec<&'a Friend> {
     friends.iter().filter(|f| !on_hopper.contains(&f.id)).collect()
 }
@@ -283,12 +344,27 @@ mod tests {
         s.linking();
         assert!(s.apply(Event::Status(Status::Connecting)).is_empty());
         assert_eq!(s.conn, Conn::Linking);
-        assert_eq!(s.apply(Event::Status(Status::Ready(user(1, "Mikey")))), [Effect::RegisterLaunch]);
+        assert_eq!(
+            s.apply(Event::Status(Status::Ready(user(1, "Mikey")))),
+            [Effect::Share("1".into()), Effect::RegisterLaunch]
+        );
         assert_eq!(s.apply(Event::Linked(user(1, "Mikey"))), [Effect::SaveLinked(true)]);
         assert_eq!(s.me().map(|u| u.id), Some(1));
-        // Reconnects don't register again.
+        // Reconnects share the id again (the store skips repeats) but don't register again.
         s.apply(Event::Status(Status::Connecting));
-        assert!(s.apply(Event::Status(Status::Ready(user(1, "Mikey")))).is_empty());
+        assert_eq!(s.apply(Event::Status(Status::Ready(user(1, "Mikey")))), [Effect::Share("1".into())]);
+        // An account Discord couldn't name has no id to share.
+        assert!(s.apply(Event::Status(Status::Ready(User::default()))).is_empty());
+    }
+
+    #[test]
+    fn a_dropped_connection_says_it_is_trying_again() {
+        let mut s = LinkState::default();
+        s.apply(Event::Status(Status::Ready(user(1, "a"))));
+        assert!(s.apply(Event::Status(Status::Reconnecting)).is_empty());
+        assert_eq!(s.conn, Conn::Reconnecting);
+        assert!(!s.ready());
+        assert_eq!(RECONNECTING, "Lost the connection to Discord. Trying again…");
     }
 
     #[test]
@@ -303,11 +379,18 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_link_shows_discords_words() {
+    fn a_failed_link_says_it_plainly() {
         let mut s = LinkState::default();
         s.linking();
-        s.apply(Event::Status(Status::Error("access_denied".into())));
-        assert_eq!(s.conn, Conn::Error("access_denied".into()));
+        s.apply(Event::Status(Status::Error(Problem::LinkFailed)));
+        assert_eq!(s.conn, Conn::Error("Linking didn't finish. Try again.".into()));
+        s.apply(Event::Status(Status::Error(Problem::SignedOut)));
+        assert_eq!(s.conn, Conn::Error("Discord signed Hopper out. Link Discord again.".into()));
+        // No SDK words or codes reach the player.
+        for p in [Problem::LinkFailed, Problem::Unreachable, Problem::SignedOut, Problem::Storage] {
+            let t = says(p);
+            assert!(t.ends_with('.') && !t.contains('(') && !t.contains('_'), "{t}");
+        }
         assert_eq!(s.apply(Event::Error("Rate limited".into())), [Effect::Failed("Rate limited".into())]);
     }
 
@@ -341,12 +424,43 @@ mod tests {
         s.apply(Event::Friends(vec![friend(2, "b", true)]));
         s.apply(Event::InviteReceived { from: user(7, "k"), invite: invite(5, true) });
         s.invited.push(2);
+        s.met("hop-b".into(), 2);
         let fx = s.apply(Event::Unlinked);
-        assert_eq!(fx, [Effect::SaveLinked(false), Effect::Untoast("1:5".into())]);
-        assert!(s.friends.is_empty() && s.incoming.is_empty() && s.invited.is_empty());
+        assert_eq!(fx, [Effect::SaveLinked(false), Effect::Share(String::new()), Effect::Untoast("1:5".into())]);
+        assert!(s.friends.is_empty() && s.incoming.is_empty() && s.invited.is_empty() && s.met.is_empty());
         assert_eq!(s.conn, Conn::Off);
         // Linking again in the same run doesn't register the command twice.
-        assert!(s.apply(Event::Status(Status::Ready(user(1, "a")))).is_empty());
+        assert_eq!(s.apply(Event::Status(Status::Ready(user(1, "a")))), [Effect::Share("1".into())]);
+    }
+
+    fn hopper_friend(id: &str, discord: &str) -> hopper::mailbox::Friend {
+        hopper::mailbox::Friend { id: id.into(), discord_id: discord.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn hopper_friends_are_matched_by_shared_or_met_discord_ids() {
+        let friends = [hopper_friend("a", "11"), hopper_friend("b", ""), hopper_friend("c", ""), hopper_friend("d", "junk")];
+        // b was met through an invite this run; c and d say nothing usable.
+        let met = [("b".to_string(), 22), ("gone".to_string(), 99)];
+        assert_eq!(on_hopper(&friends, &met), [11, 22]);
+        // What their Hopper shares wins over what an invite showed.
+        assert_eq!(on_hopper(&[hopper_friend("b", "33")], &met), [33]);
+        let discord = [friend(11, "Ann", true), friend(22, "Bo", true), friend(44, "Cy", false)];
+        let ids: Vec<u64> = not_on_hopper(&discord, &on_hopper(&friends, &met)).iter().map(|f| f.id).collect();
+        assert_eq!(ids, [44]);
+    }
+
+    #[test]
+    fn invites_from_hopper_friends_are_dropped() {
+        let mut s = LinkState::default();
+        s.apply(Event::InviteReceived { from: user(7, "Kira"), invite: invite(5, true) });
+        assert!(s.drop_known(&[8]).is_empty());
+        assert_eq!(s.incoming.len(), 1);
+        assert_eq!(s.drop_known(&[7]), ["1:5"]);
+        assert!(s.incoming.is_empty());
+        s.met("hop-k".into(), 7);
+        s.met("hop-k".into(), 8);
+        assert_eq!(s.met, [("hop-k".to_string(), 8)]);
     }
 
     #[test]

@@ -2870,6 +2870,7 @@ impl SettingsPage {
             }
             // Linked before: signing in again with what Discord gave us.
             Conn::Connecting if s.discord_linked => row.desc("Connecting to Discord…").control(unlink_button(&social)),
+            Conn::Reconnecting => row.desc(dl::RECONNECTING).control(unlink_button(&social)),
             Conn::Linking | Conn::Connecting => {
                 let social = social.clone();
                 row.desc("Finish linking in Discord or your browser.").control(
@@ -2881,7 +2882,7 @@ impl SettingsPage {
             }
             Conn::Error(e) => row
                 .control(link)
-                .note(Some(status_line(IconName::TriangleAlert, format!("Couldn't link Discord: {e}"), theme.warning))),
+                .note(Some(status_line(IconName::TriangleAlert, e, theme.warning))),
             Conn::Off => row.control(link).note(Some(widgets::fine_print("You need to be 13 or older to link Discord.", cx).into_any_element())),
         }
     }

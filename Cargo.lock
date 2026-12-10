@@ -2236,6 +2236,7 @@ dependencies = [
  "flate2",
  "keyring",
  "libloading",
+ "log",
  "serde",
  "serde_json",
 ]

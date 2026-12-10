@@ -3,7 +3,7 @@
 
 use crate::ffi::*;
 use crate::token::{TokenRecord, now};
-use crate::worker::{AuthCode, Backend, Raw, SDK_DISCONNECTED};
+use crate::worker::{AuthCode, Backend, ErrorKind, Raw, SDK_DISCONNECTED, SdkError};
 use crate::{Friend, Invite, LoadError, Presence, User};
 use std::path::Path;
 use std::ptr::null_mut;
@@ -63,15 +63,27 @@ unsafe fn get(f: unsafe extern "C" fn(*mut H, *mut DString), h: *mut H) -> Strin
     }
 }
 
-/// A callback's ClientResult as Ok or the SDK's own error text; drops it.
-unsafe fn result(r: *mut H) -> Result<(), String> {
+/// A callback's ClientResult as Ok or what went wrong; drops it.
+unsafe fn result(r: *mut H) -> Result<(), SdkError> {
     let a = api();
     unsafe {
         let out = if (a.ClientResult_Successful)(r) {
             Ok(())
         } else {
             let e = get(a.ClientResult_Error, r);
-            Err(if e.is_empty() { get(a.ClientResult_ToString, r) } else { e })
+            let text = if e.is_empty() { get(a.ClientResult_ToString, r) } else { e };
+            let ty = (a.ClientResult_Type)(r);
+            // A refused token answers 400 (invalid_grant), 401 or 403.
+            let refused = ty == ERROR_AUTHORIZATION
+                || (ty == ERROR_HTTP && matches!((a.ClientResult_Status)(r), 400 | 401 | 403));
+            let kind = if ty == ERROR_ABORTED {
+                ErrorKind::Aborted
+            } else if refused {
+                ErrorKind::Refused
+            } else {
+                ErrorKind::Other
+            };
+            Err(SdkError { kind, text })
         };
         (a.ClientResult_Drop)(r);
         out
@@ -121,7 +133,7 @@ unsafe extern "C" fn on_status(status: i32, error: i32, detail: i32, _: Ud) {
         };
         format!("{name} ({detail})")
     };
-    push(Raw::Status { status, error });
+    push(Raw::Status { status, error, detail });
 }
 
 unsafe extern "C" fn on_auth(r: *mut H, code: DString, redirect: DString, _: Ud) {

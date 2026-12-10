@@ -166,7 +166,7 @@ lock = threading.RLock()
 
 def _fresh_state():
     return {
-        "users": {},      # id -> {name, token_hash, created, last_seen, mc_id}
+        "users": {},      # id -> {name, token_hash, created, last_seen, mc_id, discord_id?}
         "friends": {},    # id -> [id]
         "invites": {},    # code -> {owner, expires, inst}
         "events": {},     # id -> [event]; see make_event
@@ -552,6 +552,8 @@ def public(uid):
         "id": uid,
         "name": u.get("name", ""),
         "mc_id": u.get("mc_id", ""),
+        # So a friend's Hopper knows which of its Discord friends this is.
+        "discord_id": u.get("discord_id", ""),
         "online": now() - seen <= ONLINE_SECS,
         "last_seen": seen,
     }
@@ -575,7 +577,7 @@ def friends_rev(uid):
             continue
         seen = u.get("last_seen", 0)
         on = t - seen <= ONLINE_SECS
-        parts.append([x, u.get("name", ""), u.get("mc_id", ""), on, 0 if on else seen])
+        parts.append([x, u.get("name", ""), u.get("mc_id", ""), u.get("discord_id", ""), on, 0 if on else seen])
     parts.append(MAX_FRIENDS)
     raw = json.dumps(parts, separators=(",", ":")).encode("utf-8", "replace")
     return hashlib.sha256(raw).hexdigest()[:16]
@@ -933,7 +935,7 @@ def group_view(gid, g, uid):
         # the invited PC says yes.
         owner = g["owner"]
         if owner in state["users"]:
-            out["members"] = [dict(public(owner), joined=True, in_step=False)]
+            out["members"] = [dict(public(owner), joined=True, in_step=False, discord_id="")]
         return out
     out["members"] = [member_view(uid, m, s) for m, s in g["members"].items() if m in state["users"]]
     out["packs"] = [
@@ -2092,11 +2094,21 @@ class Handler(BaseHTTPRequestHandler):
             if not me:
                 return 404, {"error": "unknown account"}
             name = text(body.get("name"), 64).strip()
-            before = (me.get("name"), me.get("mc_id"))
+            before = (me.get("name"), me.get("mc_id"), me.get("discord_id", ""))
             if name:
                 me["name"] = name
             me["mc_id"] = text(body.get("mc_id"), 64)
-            if (me.get("name"), me.get("mc_id")) != before:
+            # Only a Hopper that has Discord linked or just unlinked it sends
+            # this; without the key the id stays as it was.
+            if "discord_id" in body:
+                d = text(body.get("discord_id"), 20)
+                if d and not (d.isascii() and d.isdigit()):
+                    return 400, {"error": "bad discord id"}
+                if d:
+                    me["discord_id"] = d
+                else:
+                    me.pop("discord_id", None)
+            if (me.get("name"), me.get("mc_id"), me.get("discord_id", "")) != before:
                 wake_friends(uid)
             return 200, {"ok": True}
         if path == "/v1/invite":

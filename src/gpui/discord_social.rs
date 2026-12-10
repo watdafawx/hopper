@@ -38,8 +38,9 @@ pub enum SocialEvent {
     Toast(Incoming),
     /// Take this invite's toast down.
     Untoast(String),
-    /// Redeem this code now (Friends is connected).
-    Join(String),
+    /// Redeem this code now (Friends is connected); from an accepted invite
+    /// of this Discord user, when known.
+    Join(String, Option<u64>),
     /// Something the player did failed.
     Failed(String),
 }
@@ -61,8 +62,11 @@ pub struct Social {
     /// What Discord was last sent, and when.
     sent: Option<Option<Presence>>,
     sent_at: Option<Instant>,
-    /// Codes from accepted invites, waiting for Friends to connect.
-    joins: Vec<String>,
+    /// Codes from accepted invites (and who sent each, when known), waiting
+    /// for Friends to connect.
+    joins: Vec<(String, Option<u64>)>,
+    /// The sender of the invite accepted last, until its code arrives.
+    accepting: Option<u64>,
     /// The player did something just now: a failure is worth a toast.
     acted: Option<Instant>,
 }
@@ -100,6 +104,7 @@ pub fn init(store: Entity<Store>, cx: &mut App) -> Entity<Social> {
             sent: None,
             sent_at: None,
             joins: Vec::new(),
+            accepting: None,
             acted: None,
         };
         let seeded = s.fake.as_ref().is_some_and(|f| f.linked);
@@ -127,7 +132,9 @@ impl Social {
         }
         let Some(dll) = self.dll.clone() else { return false };
         let app_id = hopper::discord::APP_ID.parse().unwrap_or(0);
-        match Discord::load(&dll, app_id) {
+        // A copy on its own data folder (tests) keeps its own sign-in.
+        let data_dir = std::env::var("HOPPER_DATA_DIR").ok();
+        match Discord::load(&dll, app_id, data_dir.as_deref()) {
             Ok(d) => {
                 log::info!("discord-social: loaded");
                 self.sdk = Some(d);
@@ -136,7 +143,7 @@ impl Social {
             }
             Err(e) => {
                 log::warn!("discord-social: {e}");
-                self.state.conn = Conn::Error(e.to_string());
+                self.state.conn = Conn::Error("Discord couldn't start on this PC.".into());
                 cx.notify();
                 false
             }
@@ -174,10 +181,19 @@ impl Social {
             (None, Some(sdk)) => sdk.poll(),
             _ => Vec::new(),
         };
-        let changed = !events.is_empty();
+        let mut changed = !events.is_empty();
         for e in events {
             for fx in self.state.apply(e) {
                 self.effect(fx, cx);
+            }
+        }
+        // An invite from someone who is (or just became) a Hopper friend
+        // has nothing left to offer.
+        if !self.state.incoming.is_empty() {
+            let known = self.on_hopper(cx);
+            for key in self.state.drop_known(&known) {
+                cx.emit(SocialEvent::Untoast(key));
+                changed = true;
             }
         }
         if self.party.as_ref().is_some_and(|(_, until)| Instant::now() >= *until) {
@@ -188,8 +204,8 @@ impl Social {
         }
         // Accepted codes wait until Friends can take them.
         if !self.joins.is_empty() && self.store.read(cx).sync_status() != SyncStatus::Connecting {
-            for code in std::mem::take(&mut self.joins) {
-                cx.emit(SocialEvent::Join(code));
+            for (code, from) in std::mem::take(&mut self.joins) {
+                cx.emit(SocialEvent::Join(code, from));
             }
         }
         if changed {
@@ -212,6 +228,9 @@ impl Social {
                 Ok(exe) => self.send(Command::RegisterLaunchCommand { exe, args: vec![JOIN_ARG.into()] }, cx),
                 Err(e) => log::warn!("discord-social: no exe path: {e}"),
             },
+            // From a Hopper friend: they're friends already, so no toast
+            // (`tick` takes it off the list).
+            Effect::Toast(i) if self.on_hopper(cx).contains(&i.from.id) => {}
             Effect::Toast(i) => cx.emit(SocialEvent::Toast(i)),
             Effect::Untoast(k) => cx.emit(SocialEvent::Untoast(k)),
             Effect::Join(code) => {
@@ -219,14 +238,18 @@ impl Social {
                 if self.store.read(cx).sync_status() == SyncStatus::Off {
                     self.store.update(cx, |s, cx| s.set_peer_sync(true, cx));
                 }
-                self.joins.push(code);
+                self.joins.push((code, self.accepting.take()));
             }
             Effect::Failed(e) => {
+                // Discord's words and codes stay in the log.
                 log::warn!("discord-social: {e}");
+                // A failed accept brings no code: don't pin its sender on a later join.
+                self.accepting = None;
                 if self.acted.is_some_and(|t| t.elapsed() < Duration::from_secs(20)) {
-                    cx.emit(SocialEvent::Failed(format!("Discord couldn't do that: {e}")));
+                    cx.emit(SocialEvent::Failed("Discord couldn't do that just now. Try again in a minute.".into()));
                 }
             }
+            Effect::Share(id) => self.store.update(cx, |s, cx| s.share_discord(id, cx)),
         }
     }
 
@@ -295,10 +318,24 @@ impl Social {
         .detach();
     }
 
+    /// The Discord ids of the player's Hopper friends, to keep them out of
+    /// the Discord lists.
+    pub fn on_hopper(&self, cx: &App) -> Vec<u64> {
+        discord_link::on_hopper(self.store.read(cx).mailbox_friends(), &self.state.met)
+    }
+
+    /// Joining with an accepted invite's code made `hopper` a friend: they
+    /// are Discord user `discord`.
+    pub fn met(&mut self, hopper: String, discord: u64, cx: &mut Context<Self>) {
+        self.state.met(hopper, discord);
+        cx.notify();
+    }
+
     /// Accept on an invite: Discord hands back its code, which joins.
     pub fn accept(&mut self, key: &str, cx: &mut Context<Self>) {
         if let Some(i) = self.state.answered(key) {
             self.acted = Some(Instant::now());
+            self.accepting = Some(i.invite.sender_id);
             self.send(Command::AcceptInvite(i.invite), cx);
             cx.emit(SocialEvent::Untoast(key.to_string()));
             cx.notify();
@@ -352,15 +389,19 @@ impl Social {
 /// `{"linked": true, "me": {"id":1,"username":"mikey_fox","display":"Mikey"},
 ///   "friends": [{"id":2,"username":"kira","display":"Kira","online":true}],
 ///   "invite": {"id":7,"username":"tomas","display":"Tomás"},
-///   "join_secret": "ABCD1234"}`
+///   "join_secret": "ABCD1234", "drop": false, "hold_link": false}`
 /// Link links at once as `me`; the invite arrives a moment after Ready;
-/// accepting it gives `join_secret` (a real invite code to test joining).
+/// accepting it gives `join_secret` (a real invite code to test joining);
+/// `drop` loses the connection 3 s after Ready and keeps trying;
+/// `hold_link` leaves Link waiting, as if the sign-in page were still open.
 struct Fake {
     linked: bool,
     me: discord_social::User,
     friends: Vec<discord_social::Friend>,
     invite: Option<discord_social::User>,
     join_secret: String,
+    drop: bool,
+    hold_link: bool,
     queue: VecDeque<(Instant, Event)>,
 }
 
@@ -400,6 +441,8 @@ impl Fake {
             friends,
             invite: d.get("invite").map(user),
             join_secret: d["join_secret"].as_str().unwrap_or("").into(),
+            drop: d["drop"].as_bool().unwrap_or(false),
+            hold_link: d["hold_link"].as_bool().unwrap_or(false),
             queue: VecDeque::new(),
         })
     }
@@ -412,6 +455,8 @@ impl Fake {
     fn answer(&mut self, cmd: &Command) {
         use discord_social::Status;
         match cmd {
+            // Stays in "Linking…" as if the Discord sign-in page were still open.
+            Command::Link if self.hold_link => {}
             Command::Connect | Command::Link => {
                 self.push(Duration::ZERO, Event::Status(Status::Connecting));
                 self.push(Duration::from_millis(400), Event::Status(Status::Ready(self.me.clone())));
@@ -423,6 +468,9 @@ impl Fake {
                     let mut invite = discord_social::Invite::default();
                     (invite.sender_id, invite.channel_id, invite.message_id, invite.valid) = (from.id, 1, 1, true);
                     self.push(Duration::from_secs(2), Event::InviteReceived { from, invite });
+                }
+                if self.drop {
+                    self.push(Duration::from_secs(3), Event::Status(Status::Reconnecting));
                 }
             }
             Command::Unlink => {

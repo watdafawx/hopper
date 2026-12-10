@@ -1136,6 +1136,28 @@ class HardeningTest(Base):
         self.assertTrue(members[self.a.id]["online"])
         self.assertGreater(members[self.b.id]["last_seen"], 0)
 
+    def test_discord_ids_reach_friends_only_and_go_on_unlink(self):
+        self.a.befriend(self.b)
+        self.a.befriend(self.c)
+        self.c.post("/v1/profile", {"name": "hopper-test-c", "mc_id": "", "discord_id": "123456789012345678"})
+        mine = {f["id"]: f for f in self.a.get("/v1/friends")["friends"]}
+        self.assertEqual(mine[self.c.id]["discord_id"], "123456789012345678")
+        self.assertEqual(mine[self.b.id]["discord_id"], "")
+        # A name change from a Hopper without the key keeps the id.
+        self.c.post("/v1/profile", {"name": "renamed", "mc_id": ""})
+        mine = {f["id"]: f for f in self.a.get("/v1/friends")["friends"]}
+        self.assertEqual(mine[self.c.id]["discord_id"], "123456789012345678")
+        # B and C aren't friends: B never sees it, not even in a group.
+        gid = self.make_group(self.a, [self.b, self.c])
+        self.b.post("/v1/groups/%s/accept" % gid)
+        self.c.post("/v1/groups/%s/accept" % gid)
+        members = {m["id"]: m for m in self.b.groups()[gid]["members"]}
+        self.assertEqual(members[self.c.id].get("discord_id", ""), "")
+        self.assertEqual(self.c.post("/v1/profile", {"name": "x", "mc_id": "", "discord_id": "12ab"})["status"], 400)
+        self.c.post("/v1/profile", {"name": "x", "mc_id": "", "discord_id": ""})
+        mine = {f["id"]: f for f in self.a.get("/v1/friends")["friends"]}
+        self.assertEqual(mine[self.c.id]["discord_id"], "")
+
     # -- M7: tokens and the state file
 
     def test_tokens_are_stored_as_hashes_and_the_file_is_private(self):

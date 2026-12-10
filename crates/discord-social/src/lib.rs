@@ -123,9 +123,26 @@ pub enum Command {
 pub enum Status {
     Disconnected,
     Connecting,
+    /// A linked session dropped; the worker connects again by itself, with
+    /// longer waits between tries, until it works or the sign-in is refused.
+    Reconnecting,
     Ready(User),
-    /// Sign-in or connection failed; the text is the SDK's own.
-    Error(String),
+    /// Sign-in or connection failed for good (the SDK's words go to the log).
+    Error(Problem),
+}
+
+/// Why linking or the connection stopped, for the app to put in words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// The sign-in in Discord or the browser didn't finish.
+    LinkFailed,
+    /// Discord couldn't be reached while linking.
+    Unreachable,
+    /// Discord no longer takes the saved sign-in (revoked or expired); the
+    /// saved tokens are deleted, so the player links again.
+    SignedOut,
+    /// The OS credential store couldn't read or keep the sign-in.
+    Storage,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,7 +160,7 @@ pub enum Event {
     InviteGone(Invite),
     /// Accepting an invite, or Join in Discord, gave this secret.
     JoinSecret(String),
-    /// A command failed; the text is the SDK's own.
+    /// A command failed; the text is the SDK's own, for the log only.
     Error(String),
 }
 
@@ -175,16 +192,19 @@ pub struct Discord {
 
 impl Discord {
     /// Loads the SDK from `dll_path` and starts the worker for Discord
-    /// application `app_id`. Tokens are kept in the OS credential store.
+    /// application `app_id`. Tokens are kept in the OS credential store,
+    /// one entry per `data_dir` when Hopper runs on its own data folder
+    /// (`HOPPER_DATA_DIR`), so test copies don't share a sign-in.
     #[cfg(windows)]
-    pub fn load(dll_path: &Path, app_id: u64) -> Result<Discord, LoadError> {
+    pub fn load(dll_path: &Path, app_id: u64, data_dir: Option<&str>) -> Result<Discord, LoadError> {
         sdk::load_api(dll_path)?;
-        Ok(worker::spawn(move || sdk::SdkBackend::new(app_id), token::KeyringStore))
+        let store = token::KeyringStore { user: token::keyring_user(data_dir) };
+        Ok(worker::spawn(move || sdk::SdkBackend::new(app_id), store))
     }
 
     /// Not on Windows: the SDK isn't wired up here yet.
     #[cfg(not(windows))]
-    pub fn load(_dll_path: &Path, _app_id: u64) -> Result<Discord, LoadError> {
+    pub fn load(_dll_path: &Path, _app_id: u64, _data_dir: Option<&str>) -> Result<Discord, LoadError> {
         Err(LoadError::Missing)
     }
 

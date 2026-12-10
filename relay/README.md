@@ -58,10 +58,10 @@ All routes except `register` and `health` need
 | Route | What |
 |---|---|
 | `POST /v1/register` | `{name}` → `{id, token}` |
-| `POST /v1/profile` | `{name, mc_id}` |
+| `POST /v1/profile` | `{name, mc_id, discord_id?}` (`discord_id`: digits, `""` clears it; left out, it stays) |
 | `POST /v1/invite` | `{inst?}` → `{code, expires}` (seconds) (one use, 15 min) |
 | `POST /v1/join` | `{code}` → `{friend, inst}`; 409 `friends_full` / `their_friends_full` |
-| `GET /v1/friends` | `{friends: [{id,name,mc_id,online,last_seen}], max}` |
+| `GET /v1/friends` | `{friends: [{id,name,mc_id,discord_id,online,last_seen}], max}` |
 | `POST /v1/remove` | `{id}`; also leaves each other's groups |
 | `POST /v1/recipes` | `{to: [ids], groups: [ids], inst, key, name, code, left_out, marks?, configs?}` → `{seq, sent, skipped}`; one event per person |
 | `POST /v1/revoke` | `{inst, to: [ids], groups: [ids], reason}` (`unshared` / `deleted`) |

@@ -43,6 +43,9 @@ pub struct Friend {
     pub online: bool,
     /// Unix seconds the mailbox last heard from them; 0 from an old one.
     pub last_seen: u64,
+    /// Their Discord user id while they have Discord linked; empty from an
+    /// older Hopper or mailbox.
+    pub discord_id: String,
 }
 
 /// The friend list as `GET /v1/friends` gives it.
@@ -515,8 +518,14 @@ impl Mailbox {
     }
 
     /// Tells the mailbox this PC's Minecraft name and UUID after a sign-in.
-    pub fn update_profile(&self, name: &str, mc_id: &str) -> anyhow::Result<()> {
-        self.call("/v1/profile", serde_json::json!({ "name": name, "mc_id": mc_id }))?;
+    /// `discord_id` (only friends see it): the linked Discord account, or
+    /// empty after Unlink; `None` leaves it as it is.
+    pub fn update_profile(&self, name: &str, mc_id: &str, discord_id: Option<&str>) -> anyhow::Result<()> {
+        let mut body = serde_json::json!({ "name": name, "mc_id": mc_id });
+        if let Some(d) = discord_id {
+            body["discord_id"] = d.into();
+        }
+        self.call("/v1/profile", body)?;
         Ok(())
     }
 
@@ -1099,6 +1108,10 @@ mod tests {
             "friends": [{"id": "aa", "name": "FOX", "online": true, "last_seen": 5}], "max": 100, "rev": "ab12"
         }));
         assert_eq!((l.friends.len(), l.max, l.rev.as_deref()), (1, 100, Some("ab12")));
+        // An older mailbox sends no Discord id.
+        assert_eq!(l.friends[0].discord_id, "");
+        let l = FriendList::from_json(&serde_json::json!({"friends": [{"id": "aa", "discord_id": "123"}]}));
+        assert_eq!(l.friends[0].discord_id, "123");
         assert_eq!(FriendList::from_json(&serde_json::json!({"friends": []})).rev, None);
     }
 
@@ -1340,14 +1353,14 @@ mod tests {
         assert_eq!(friend.name, "hopper-test-a");
         assert_eq!(inst, "pack-1");
         let mc_id = "069a79f444e94726a5befca90e38aaf5";
-        a.update_profile("Notch", mc_id).unwrap();
+        a.update_profile("Notch", mc_id, Some("42")).unwrap();
         let f = b
             .friends()
             .unwrap()
             .into_iter()
             .find(|f| f.id == a.account().id)
             .unwrap();
-        assert_eq!((f.name.as_str(), f.mc_id.as_str()), ("Notch", mc_id));
+        assert_eq!((f.name.as_str(), f.mc_id.as_str(), f.discord_id.as_str()), ("Notch", mc_id, "42"));
         // Single use.
         assert_eq!(failure(&b.join(&code).unwrap_err()), Failure::InviteUnknown);
         let to = [b.account().id.clone()];

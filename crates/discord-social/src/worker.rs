@@ -1,9 +1,12 @@
 //! The worker thread: turns [`Command`]s into SDK calls and SDK callbacks into
 //! [`Event`]s. The SDK side sits behind [`Backend`] so the flow (link, token
-//! refresh, unlink, invites) is tested without the DLL.
+//! refresh, reconnect, unlink, invites) is tested without the DLL.
+//!
+//! The SDK's own error texts and codes go to the log only; the app gets a
+//! [`Problem`] to put in plain words.
 
 use crate::token::{TokenRecord, TokenStore, now};
-use crate::{Command, Discord, Event, Friend, Invite, Presence, SCOPES, Status, User};
+use crate::{Command, Discord, Event, Friend, Invite, Presence, Problem, SCOPES, Status, User};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -12,6 +15,14 @@ const PUMP: Duration = Duration::from_millis(10);
 /// Presence changes of many friends can fire callbacks in bursts; one list a
 /// second is plenty for the UI.
 const FRIENDS_EVERY: Duration = Duration::from_secs(1);
+/// After a dropped session: the first wait before connecting again. Each
+/// failed try doubles it, up to [`RETRY_MAX`].
+const RETRY_FIRST: Duration = Duration::from_secs(2);
+const RETRY_MAX: Duration = Duration::from_secs(60);
+/// Close codes that mean Discord didn't take the token (not authenticated,
+/// authentication failed): the next try refreshes it first, and a refused
+/// refresh ends the link.
+const CLOSE_AUTH: [i32; 2] = [4003, 4004];
 
 /// The SDK client's connection states (`Discord_Client_Status`).
 pub(crate) const SDK_DISCONNECTED: i32 = 0;
@@ -25,25 +36,43 @@ pub(crate) struct AuthCode {
     pub redirect: String,
 }
 
+/// What kind of failure an SDK call reported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ErrorKind {
+    /// Stopped on purpose (a sign-in cancelled).
+    Aborted,
+    /// Discord refused the token or the sign-in (revoked, expired, denied).
+    Refused,
+    /// Anything else: the network, Discord busy, ...
+    Other,
+}
+
+/// A failed SDK call: its kind, and the SDK's own text for the log.
+pub(crate) struct SdkError {
+    pub kind: ErrorKind,
+    pub text: String,
+}
+
 /// What the SDK reported, collected while its callbacks run.
 pub(crate) enum Raw {
-    /// The client's connection state; `error` is the SDK's text, empty if none.
-    Status { status: i32, error: String },
-    Authorized(Result<AuthCode, String>),
+    /// The client's connection state; `error` is the SDK's text, empty if
+    /// none, and `detail` its code (a close code for UnexpectedClose).
+    Status { status: i32, error: String, detail: i32 },
+    Authorized(Result<AuthCode, SdkError>),
     /// A token exchange (sign-in or refresh) finished.
-    Token(Result<TokenRecord, String>),
+    Token(Result<TokenRecord, SdkError>),
     /// The SDK took the access token.
-    TokenSet(Result<(), String>),
+    TokenSet(Result<(), SdkError>),
     /// The SDK says the access token is about to expire.
     TokenExpiring,
     /// Presence, invite or revoke finished; only failures matter.
-    Done(Result<(), String>),
+    Done(Result<(), SdkError>),
     /// A friend was added, removed or changed status.
     FriendsChanged,
     InviteCreated(Invite),
     InviteUpdated(Invite),
     /// A join secret from accepting an invite or joining from Discord.
-    Join(Result<String, String>),
+    Join(Result<String, SdkError>),
 }
 
 /// The SDK calls the worker makes. Calls that finish later report back as a
@@ -109,6 +138,12 @@ pub(crate) struct Worker<B, S> {
     last: Option<Status>,
     friends_dirty: bool,
     friends_sent: Option<Instant>,
+    /// Failed tries since a linked session dropped; 0 while not reconnecting.
+    lost: u32,
+    /// When to try connecting again.
+    retry_at: Option<Instant>,
+    /// The next try refreshes the token first (Discord didn't take it).
+    refresh_next: bool,
 }
 
 impl<B: Backend, S: TokenStore> Worker<B, S> {
@@ -123,6 +158,9 @@ impl<B: Backend, S: TokenStore> Worker<B, S> {
             last: None,
             friends_dirty: false,
             friends_sent: None,
+            lost: 0,
+            retry_at: None,
+            refresh_next: false,
         }
     }
 
@@ -131,22 +169,72 @@ impl<B: Backend, S: TokenStore> Worker<B, S> {
     }
 
     fn status(&mut self, s: Status) {
-        if s == Status::Connecting && self.last == Some(Status::Connecting) {
+        // While a dropped session comes back, the SDK's Connecting is part of it.
+        let s = if s == Status::Connecting && self.lost > 0 { Status::Reconnecting } else { s };
+        if matches!(s, Status::Connecting | Status::Reconnecting) && self.last.as_ref() == Some(&s) {
             return;
         }
         self.last = Some(s.clone());
         self.emit(Event::Status(s));
     }
 
-    /// Sign-in or connection failed: back to not connected, with the reason.
-    fn fail(&mut self, text: String) {
+    /// Stops reconnecting, if it was.
+    fn settle(&mut self) {
+        self.lost = 0;
+        self.retry_at = None;
+        self.refresh_next = false;
+    }
+
+    /// Sign-in or connection failed for good: back to not connected, with why.
+    fn fail(&mut self, p: Problem, raw: &str) {
+        log::warn!("discord-social: {p:?}: {raw}");
         self.linking = false;
-        self.status(Status::Error(text));
+        self.settle();
+        self.status(Status::Error(p));
+    }
+
+    /// A linked session dropped, or a try to bring it back failed: try again
+    /// after a wait that grows with each failure.
+    fn lost(&mut self, raw: &str, refresh: bool) {
+        log::info!("discord-social: connection lost ({raw}); trying again");
+        self.ready = false;
+        self.lost += 1;
+        self.refresh_next |= refresh;
+        let wait = RETRY_FIRST.saturating_mul(1 << (self.lost - 1).min(5)).min(RETRY_MAX);
+        self.retry_at = Some(Instant::now() + wait);
+        self.status(Status::Reconnecting);
+    }
+
+    /// Discord refused the saved sign-in: it's useless now, so it goes, and
+    /// the player links again.
+    fn signed_out(&mut self, raw: &str) {
+        if let Err(e) = self.store.delete() {
+            log::warn!("discord-social: {e}");
+        }
+        self.token = None;
+        self.ready = false;
+        self.emit(Event::Friends(Vec::new()));
+        self.fail(Problem::SignedOut, raw);
+    }
+
+    /// A token exchange or hand-over failed.
+    fn token_failed(&mut self, e: SdkError) {
+        if self.linking {
+            self.fail(Problem::LinkFailed, &e.text);
+        } else if e.kind == ErrorKind::Refused {
+            self.signed_out(&e.text);
+        } else if self.token.is_some() {
+            // Maybe the network; the next try refreshes in case it was the token.
+            self.lost(&e.text, true);
+        } else {
+            self.fail(Problem::Unreachable, &e.text);
+        }
     }
 
     pub(crate) fn handle(&mut self, cmd: Command) {
         match cmd {
             Command::Link => {
+                self.settle();
                 self.linking = true;
                 self.status(Status::Connecting);
                 self.b.authorize(SCOPES);
@@ -176,11 +264,16 @@ impl<B: Backend, S: TokenStore> Worker<B, S> {
         }
         let token = match self.store.load() {
             Ok(Some(t)) => t,
-            Ok(None) => return self.status(Status::Disconnected),
-            Err(e) => return self.fail(e),
+            Ok(None) => {
+                // Unlinked meanwhile (or never linked).
+                self.settle();
+                return self.status(Status::Disconnected);
+            }
+            Err(e) => return self.fail(Problem::Storage, &e),
         };
+        self.retry_at = None;
         self.status(Status::Connecting);
-        if token.needs_refresh(now()) {
+        if std::mem::take(&mut self.refresh_next) || token.needs_refresh(now()) {
             self.b.refresh_token(&token.refresh);
         } else {
             self.b.update_token(&token.access);
@@ -198,6 +291,7 @@ impl<B: Backend, S: TokenStore> Worker<B, S> {
         }
         self.b.disconnect();
         self.ready = false;
+        self.settle();
         let token = self.token.take().or_else(|| self.store.load().ok().flatten());
         if let Err(e) = self.store.delete() {
             self.emit(Event::Error(e));
@@ -216,6 +310,9 @@ impl<B: Backend, S: TokenStore> Worker<B, S> {
         for raw in self.b.run_callbacks() {
             self.on_raw(raw);
         }
+        if self.retry_at.is_some_and(|t| Instant::now() >= t) {
+            self.connect();
+        }
         let due = self.friends_sent.is_none_or(|t| t.elapsed() >= FRIENDS_EVERY);
         if self.ready && self.friends_dirty && due {
             self.send_friends();
@@ -232,8 +329,17 @@ impl<B: Backend, S: TokenStore> Worker<B, S> {
 
     fn on_raw(&mut self, raw: Raw) {
         match raw {
-            Raw::Authorized(Ok(code)) => self.b.get_token(&code),
-            Raw::Authorized(Err(e)) => self.fail(e),
+            // Only the sign-in still running; one cancelled meanwhile is over.
+            Raw::Authorized(Ok(code)) if self.linking => self.b.get_token(&code),
+            Raw::Authorized(Err(e)) if self.linking => {
+                if e.kind == ErrorKind::Aborted {
+                    self.linking = false;
+                    self.status(Status::Disconnected);
+                } else {
+                    self.fail(Problem::LinkFailed, &e.text);
+                }
+            }
+            Raw::Authorized(_) => {}
             Raw::Token(Ok(t)) => {
                 // Still connect when saving fails; the player only has to link again next start.
                 if let Err(e) = self.store.save(&t) {
@@ -242,22 +348,22 @@ impl<B: Backend, S: TokenStore> Worker<B, S> {
                 self.b.update_token(&t.access);
                 self.token = Some(t);
             }
-            Raw::Token(Err(e)) => self.fail(e),
+            Raw::Token(Err(e)) => self.token_failed(e),
             Raw::TokenSet(Ok(())) => {
                 // A refresh while connected only swaps the token.
                 if !self.ready {
                     self.b.connect();
                 }
             }
-            Raw::TokenSet(Err(e)) => self.fail(e),
+            Raw::TokenSet(Err(e)) => self.token_failed(e),
             Raw::TokenExpiring => {
                 if let Some(t) = &self.token {
                     self.b.refresh_token(&t.refresh);
                 }
             }
-            Raw::Status { status, error } => self.on_status(status, error),
+            Raw::Status { status, error, detail } => self.on_status(status, error, detail),
             Raw::Done(Ok(())) => {}
-            Raw::Done(Err(e)) => self.emit(Event::Error(e)),
+            Raw::Done(Err(e)) => self.emit(Event::Error(e.text)),
             Raw::FriendsChanged => self.friends_dirty = true,
             Raw::InviteCreated(invite) => {
                 if invite.valid {
@@ -274,14 +380,15 @@ impl<B: Backend, S: TokenStore> Worker<B, S> {
                 }
             }
             Raw::Join(Ok(secret)) => self.emit(Event::JoinSecret(secret)),
-            Raw::Join(Err(e)) => self.emit(Event::Error(e)),
+            Raw::Join(Err(e)) => self.emit(Event::Error(e.text)),
         }
     }
 
-    fn on_status(&mut self, status: i32, error: String) {
+    fn on_status(&mut self, status: i32, error: String, detail: i32) {
         match status {
             SDK_READY => {
                 self.ready = true;
+                self.settle();
                 let user = self.b.current_user().unwrap_or_default();
                 self.status(Status::Ready(user.clone()));
                 if std::mem::take(&mut self.linking) {
@@ -292,7 +399,13 @@ impl<B: Backend, S: TokenStore> Worker<B, S> {
             SDK_DISCONNECTED => {
                 let was_ready = std::mem::take(&mut self.ready);
                 if !error.is_empty() {
-                    self.fail(error);
+                    if self.linking || self.token.is_none() {
+                        self.fail(Problem::Unreachable, &error);
+                    } else {
+                        self.lost(&error, CLOSE_AUTH.contains(&detail));
+                    }
+                } else if self.retry_at.is_some() {
+                    // Waiting to try again: still Reconnecting.
                 } else if was_ready || self.last != Some(Status::Disconnected) {
                     self.status(Status::Disconnected);
                 }
@@ -418,6 +531,10 @@ mod tests {
         User { id: 7, username: "me".into(), display: "Me".into() }
     }
 
+    fn err(kind: ErrorKind, text: &str) -> SdkError {
+        SdkError { kind, text: text.into() }
+    }
+
     fn setup(stored: Option<TokenRecord>) -> (Worker<FakeBackend, MemStore>, FakeBackend, mpsc::Receiver<Event>) {
         let fake = FakeBackend::default();
         let (tx, rx) = mpsc::channel();
@@ -430,7 +547,7 @@ mod tests {
     }
 
     fn ready(w: &mut Worker<FakeBackend, MemStore>, fake: &FakeBackend) {
-        fake.push(Raw::Status { status: SDK_READY, error: String::new() });
+        fake.push(Raw::Status { status: SDK_READY, error: String::new(), detail: 0 });
         w.pump();
     }
 
@@ -455,7 +572,7 @@ mod tests {
         assert_eq!(w.store.0.borrow().as_ref().unwrap().refresh, "RT");
 
         fake.push(Raw::TokenSet(Ok(())));
-        fake.push(Raw::Status { status: 1, error: String::new() });
+        fake.push(Raw::Status { status: 1, error: String::new(), detail: 0 });
         w.pump();
         assert_eq!(fake.calls(), ["connect"]);
 
@@ -469,12 +586,12 @@ mod tests {
     }
 
     #[test]
-    fn denied_sign_in_reports_the_sdk_text() {
+    fn denied_sign_in_says_linking_failed() {
         let (mut w, fake, rx) = setup(None);
         w.handle(Command::Link);
-        fake.push(Raw::Authorized(Err("access_denied".into())));
+        fake.push(Raw::Authorized(Err(err(ErrorKind::Refused, "access_denied"))));
         w.pump();
-        assert_eq!(events(&rx).last(), Some(&Event::Status(Status::Error("access_denied".into()))));
+        assert_eq!(events(&rx).last(), Some(&Event::Status(Status::Error(Problem::LinkFailed))));
         // A later Ready (e.g. Connect) is not mistaken for the end of a Link.
         w.handle(Command::Connect);
         ready(&mut w, &fake);
@@ -538,29 +655,165 @@ mod tests {
             [Event::Friends(vec![]), Event::Unlinked, Event::Status(Status::Disconnected)]
         );
         // The SDK's own Disconnected afterwards doesn't repeat the status.
-        fake.push(Raw::Status { status: SDK_DISCONNECTED, error: String::new() });
+        fake.push(Raw::Status { status: SDK_DISCONNECTED, error: String::new(), detail: 0 });
         w.pump();
         assert!(events(&rx).is_empty());
     }
 
     #[test]
-    fn unlink_during_sign_in_cancels_it() {
-        let (mut w, fake, _rx) = setup(None);
+    fn unlink_during_sign_in_cancels_it_quietly() {
+        let (mut w, fake, rx) = setup(None);
         w.handle(Command::Link);
         fake.calls();
+        events(&rx);
         w.handle(Command::Unlink);
         assert_eq!(fake.calls(), ["abort", "disconnect"]);
+        assert_eq!(events(&rx).last(), Some(&Event::Status(Status::Disconnected)));
+        // The SDK then reports the aborted sign-in: no error for the player.
+        fake.push(Raw::Authorized(Err(err(ErrorKind::Aborted, "authorize aborted"))));
+        fake.push(Raw::Status { status: SDK_DISCONNECTED, error: String::new(), detail: 0 });
+        w.pump();
+        assert!(events(&rx).is_empty());
+        assert!(fake.calls().is_empty(), "no token is asked for");
     }
 
     #[test]
-    fn connection_lost_reports_the_sdk_error() {
+    fn a_sign_in_aborted_in_discord_goes_back_quietly() {
+        let (mut w, fake, rx) = setup(None);
+        w.handle(Command::Link);
+        events(&rx);
+        fake.push(Raw::Authorized(Err(err(ErrorKind::Aborted, "authorize aborted"))));
+        w.pump();
+        assert_eq!(events(&rx), [Event::Status(Status::Disconnected)]);
+    }
+
+    /// Connected with a stored token, then the session drops with `detail`.
+    fn dropped(detail: i32) -> (Worker<FakeBackend, MemStore>, FakeBackend, mpsc::Receiver<Event>) {
         let (mut w, fake, rx) = setup(Some(token("AT", "RT", 604800)));
         w.handle(Command::Connect);
-        ready(&mut w, &fake);
-        events(&rx);
-        fake.push(Raw::Status { status: SDK_DISCONNECTED, error: "UnexpectedClose".into() });
+        fake.push(Raw::TokenSet(Ok(())));
         w.pump();
-        assert_eq!(events(&rx), [Event::Status(Status::Error("UnexpectedClose".into()))]);
+        ready(&mut w, &fake);
+        fake.calls();
+        events(&rx);
+        fake.push(Raw::Status { status: SDK_DISCONNECTED, error: "UnexpectedClose (x)".into(), detail });
+        w.pump();
+        (w, fake, rx)
+    }
+
+    /// Makes the waiting retry due now and runs it.
+    fn retry_now(w: &mut Worker<FakeBackend, MemStore>) {
+        w.retry_at = Some(Instant::now());
+        w.pump();
+    }
+
+    #[test]
+    fn a_dropped_session_reconnects_by_itself_with_growing_waits() {
+        let (mut w, fake, rx) = dropped(1006);
+        assert_eq!(events(&rx), [Event::Status(Status::Reconnecting)]);
+        let first = w.retry_at.unwrap().saturating_duration_since(Instant::now());
+        assert!(first <= RETRY_FIRST && first > Duration::from_secs(1), "{first:?}");
+        // Nothing happens before the wait is over.
+        w.pump();
+        assert!(fake.calls().is_empty());
+
+        // First try: the stored token as is (the close wasn't about it).
+        retry_now(&mut w);
+        assert_eq!(fake.calls(), ["update AT"]);
+        fake.push(Raw::Status { status: 1, error: String::new(), detail: 0 });
+        fake.push(Raw::Status { status: SDK_DISCONNECTED, error: "ConnectionFailed (0)".into(), detail: 0 });
+        w.pump();
+        // Still one Reconnecting for the player; the SDK's Connecting is part of it.
+        assert!(events(&rx).is_empty());
+        let second = w.retry_at.unwrap().saturating_duration_since(Instant::now());
+        assert!(second > first, "{second:?} after {first:?}");
+
+        retry_now(&mut w);
+        fake.push(Raw::TokenSet(Ok(())));
+        w.pump();
+        assert_eq!(fake.calls(), ["update AT", "connect"]);
+        ready(&mut w, &fake);
+        assert!(matches!(events(&rx)[..], [Event::Status(Status::Ready(_)), Event::Friends(_)]));
+        assert_eq!((w.lost, w.retry_at), (0, None));
+    }
+
+    #[test]
+    fn waits_stop_growing_at_a_minute() {
+        let (mut w, fake, _rx) = dropped(1006);
+        for _ in 0..10 {
+            retry_now(&mut w);
+            fake.push(Raw::Status { status: SDK_DISCONNECTED, error: "ConnectionFailed (0)".into(), detail: 0 });
+            w.pump();
+        }
+        let wait = w.retry_at.unwrap().saturating_duration_since(Instant::now());
+        assert!(wait <= RETRY_MAX && wait > RETRY_MAX - Duration::from_secs(1), "{wait:?}");
+    }
+
+    #[test]
+    fn a_refused_token_after_a_drop_ends_the_link() {
+        // 4003: Discord didn't take the token, so the next try refreshes it.
+        let (mut w, fake, rx) = dropped(4003);
+        events(&rx);
+        retry_now(&mut w);
+        assert_eq!(fake.calls(), ["refresh RT"]);
+        // The grant was revoked: the refresh is refused.
+        fake.push(Raw::Token(Err(err(ErrorKind::Refused, "invalid_grant"))));
+        w.pump();
+        assert_eq!(events(&rx), [Event::Friends(vec![]), Event::Status(Status::Error(Problem::SignedOut))]);
+        assert!(w.store.0.borrow().is_none(), "the dead sign-in is deleted");
+        assert_eq!(w.retry_at, None);
+    }
+
+    #[test]
+    fn a_refresh_that_fails_on_the_network_keeps_trying() {
+        let (mut w, fake, rx) = dropped(4004);
+        events(&rx);
+        retry_now(&mut w);
+        assert_eq!(fake.calls(), ["refresh RT"]);
+        fake.push(Raw::Token(Err(err(ErrorKind::Other, "NetworkError"))));
+        w.pump();
+        assert!(events(&rx).is_empty(), "still Reconnecting");
+        assert!(w.retry_at.is_some());
+        assert!(w.store.0.borrow().is_some());
+        // And the next try refreshes again.
+        retry_now(&mut w);
+        assert_eq!(fake.calls(), ["refresh RT"]);
+    }
+
+    #[test]
+    fn offline_at_start_keeps_trying_with_the_saved_sign_in() {
+        let (mut w, fake, rx) = setup(Some(token("AT", "RT", 604800)));
+        w.handle(Command::Connect);
+        fake.push(Raw::TokenSet(Ok(())));
+        fake.push(Raw::Status { status: SDK_DISCONNECTED, error: "ConnectionFailed (0)".into(), detail: 0 });
+        w.pump();
+        assert_eq!(events(&rx), [Event::Status(Status::Connecting), Event::Status(Status::Reconnecting)]);
+        assert!(w.retry_at.is_some());
+    }
+
+    #[test]
+    fn unlink_while_reconnecting_stops_the_tries() {
+        let (mut w, fake, rx) = dropped(1006);
+        events(&rx);
+        w.handle(Command::Unlink);
+        fake.calls();
+        assert_eq!(w.retry_at, None);
+        assert_eq!(events(&rx).last(), Some(&Event::Status(Status::Disconnected)));
+        w.pump();
+        assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn a_connection_failure_while_linking_says_unreachable() {
+        let (mut w, fake, rx) = setup(None);
+        w.handle(Command::Link);
+        fake.push(Raw::Authorized(Ok(AuthCode { code: "C".into(), redirect: String::new() })));
+        fake.push(Raw::Token(Ok(token("AT", "RT", 604800))));
+        fake.push(Raw::TokenSet(Ok(())));
+        fake.push(Raw::Status { status: SDK_DISCONNECTED, error: "ConnectionFailed (0)".into(), detail: 0 });
+        w.pump();
+        assert_eq!(events(&rx).last(), Some(&Event::Status(Status::Error(Problem::Unreachable))));
+        assert_eq!(w.retry_at, None);
     }
 
     #[test]
@@ -608,7 +861,7 @@ mod tests {
         w.handle(Command::Invite { user_id: 9, message: "Join me".into() });
         w.handle(Command::SetPresence(Presence { join_secret: Some("HOP-1".into()), ..Default::default() }));
         assert_eq!(fake.calls(), ["invite 9 Join me", "presence Some(\"HOP-1\")"]);
-        fake.push(Raw::Done(Err("Rate limited".into())));
+        fake.push(Raw::Done(Err(err(ErrorKind::Other, "Rate limited"))));
         w.pump();
         assert_eq!(events(&rx), [Event::Error("Rate limited".into())]);
     }
