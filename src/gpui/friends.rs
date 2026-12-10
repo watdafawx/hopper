@@ -1234,7 +1234,16 @@ impl FriendsPanel {
             _ => None,
         };
         let copy_note = shown.as_ref().filter(|_| group.is_none()).and_then(|f| f.2.note(&who));
-        let changed = shown.as_ref().and_then(|f| changed_by(s, &f.0));
+        let changed = shown.as_ref().and_then(|f| changed_by(s, &f.0).map(|c| (f.0.clone(), c)));
+        // A removed mod only a site can name: asked once off the UI thread
+        // (asking again does nothing), the next draw reads the name.
+        let changed = changed.map(|(root, (text, ask))| {
+            if let Some(key) = ask {
+                let store = self.store.clone();
+                cx.defer(move |cx| crate::group_pack::want_names(&store, &root, vec![key], cx));
+            }
+            text
+        });
         let sub = match by {
             Some(by) if sub.is_empty() => format!("From {by}"),
             Some(by) => format!("From {by} · {}", sub[..1].to_lowercase() + &sub[1..]),
@@ -3299,10 +3308,11 @@ fn sync_rows(s: &Store) -> Vec<SyncRow> {
 
 /// Who changed a group pack last, and how: "Mia turned off 2 mods · 3 h
 /// ago". Changes this PC made aren't news, so they're skipped.
-fn changed_by(s: &Store, root: &Path) -> Option<String> {
-    let (text, at) = s.sync_changed_by(root)?;
+/// The mod's key too when only a site can name it yet.
+fn changed_by(s: &Store, root: &Path) -> Option<(String, Option<String>)> {
+    let (text, at, ask) = s.sync_changed_by(root)?;
     let when = if at > 0 { format!(" · {}", ago(at)) } else { String::new() };
-    Some(format!("{text}{when}"))
+    Some((format!("{text}{when}"), ask))
 }
 
 /// A warning under a pack's name: a small triangle and a short sentence.

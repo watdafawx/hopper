@@ -909,7 +909,9 @@ impl Store {
     /// when in unix seconds). Their latest change that still stands counts,
     /// with the others of its batch the same way. Changes this PC made aren't
     /// news, and neither is what others did to a mod kept only on this PC.
-    pub fn sync_changed_by(&self, root: &Path) -> Option<(String, u64)> {
+    /// The third part is a mod key only a site can name: the screen asks for
+    /// it (`modnames::lookup`) and the line reads by name once it is in.
+    pub fn sync_changed_by(&self, root: &Path) -> Option<(String, u64, Option<String>)> {
         let slot = self.sync.slots.values().find(|s| s.root == root)?;
         let inst = self.instance(root)?;
         let kept = only_here_keys(inst);
@@ -942,13 +944,24 @@ impl Store {
             .iter()
             .filter(|(c, _)| matches!(c.key, Key::Mod(_) | Key::Lock(_)) && c.dot.author == last.dot.author && c.batch == last.batch && verb(c) == v)
             .count();
+        let mut ask = None;
         let what = match &last.key {
             Key::Loader => "the loader".to_string(),
             Key::Pack | Key::Game => "the pack".to_string(),
-            Key::Mod(k) | Key::Lock(k) if n == 1 => mod_name(root, &inst.addons, k).unwrap_or_else(|| "a mod".to_string()),
+            Key::Mod(k) | Key::Lock(k) if n == 1 => {
+                // The file the change names, from either side: a removed mod's
+                // file is only in what it was.
+                let file = [&last.now, &last.was].into_iter().find_map(|v| if let Value::File { file, .. } = v { Some(file.as_str()) } else { None });
+                let past = hopper::modnames::names().past(root, Instant::now());
+                let (name, wants) = mod_name(k, file, &inst.addons, &past, hopper::modnames::names());
+                if wants {
+                    ask = Some(k.clone());
+                }
+                name.unwrap_or_else(|| "a mod".to_string())
+            }
             _ => format!("{n} mods"),
         };
-        Some((format!("{} {v} {what}", last.name), at))
+        Some((format!("{} {v} {what}", last.name), at, ask))
     }
 
     /// Who locked the mod last (a lock record's author), when it wasn't this PC.
@@ -1303,16 +1316,21 @@ impl Store {
 }
 
 /// A mod's name by its key's text: this copy's list, History (a mod taken
-/// out is there), or what a site already said this session. `None` when
-/// nothing names it yet.
-fn mod_name(root: &Path, live: &[hopper::instances::Addon], key: &str) -> Option<String> {
-    use hopper::modnames::{Who, names, resolve_key, stem};
-    let past = names().past(root, Instant::now());
-    match resolve_key(key, live, &past, names()) {
+/// out is there), or what a site already said this session; else the words of
+/// the file the change names (a removed mod's jar). `None` when nothing names
+/// it. The flag says a site could still name it, so the caller asks.
+fn mod_name(key: &str, file: Option<&str>, live: &[hopper::instances::Addon], past: &[hopper::instances::Addon], names: &hopper::modnames::Names) -> (Option<String>, bool) {
+    use hopper::modnames::{Who, resolve_file, resolve_key, stem};
+    let of = |who: Who<'_>| match who {
         Who::Here(a) | Who::Past(a) => Some(if a.name.is_empty() { stem(&a.file_name) } else { a.name.clone() }),
         Who::Site(f) => Some(f.name),
+        Who::Nothing { words, .. } if !words.is_empty() => Some(words),
         Who::Asking | Who::Nothing { .. } => None,
-    }
+    };
+    let by_key = resolve_key(key, live, past, names);
+    let wants = matches!(by_key, Who::Asking | Who::Nothing { site: Some(_), .. });
+    let name = of(by_key).or_else(|| file.and_then(|f| of(resolve_file(f.trim_end_matches(".disabled"), live, past))));
+    (name, wants)
 }
 
 fn failed(plan: &ApplyPlan, why: &str) -> ApplyReport {
@@ -1322,8 +1340,35 @@ fn failed(plan: &ApplyPlan, why: &str) -> ApplyReport {
 #[cfg(test)]
 mod tests {
     // Named imports: the glob would bring in gpui's own `test` attribute.
-    use super::{PREFIX, parse_inst};
+    use super::{PREFIX, mod_name, parse_inst};
+    use hopper::instances::Addon;
+    use hopper::modnames::{Found, Names};
     use hopper::synccore;
+
+    fn jar(project: u64, name: &str, file: &str) -> Addon {
+        Addon { project_id: project, name: name.into(), file_name: file.into(), enabled: true, ..Default::default() }
+    }
+
+    #[test]
+    fn a_removed_mod_is_named_from_history() {
+        let past = [jar(7, "Sodium", "sodium-1.jar")];
+        assert_eq!(mod_name("cf:7", None, &[], &past, &Names::default()), (Some("Sodium".into()), false));
+    }
+
+    #[test]
+    fn a_removed_mod_only_a_site_knows_is_asked_then_named() {
+        let names = Names::default();
+        assert_eq!(mod_name("cf:9", None, &[], &[], &names), (None, true));
+        names.put("cf:9", Found { name: "Lithium".into(), icon: String::new(), project: 9 });
+        assert_eq!(mod_name("cf:9", None, &[], &[], &names), (Some("Lithium".into()), false));
+    }
+
+    #[test]
+    fn a_removed_mod_with_no_name_anywhere_reads_by_its_jar() {
+        assert_eq!(mod_name("cf:9", Some("lithium-2.jar"), &[], &[], &Names::default()), (Some("lithium-2".into()), true));
+        assert_eq!(mod_name("src:jade-1.2.jar", None, &[], &[], &Names::default()), (Some("jade-1.2".into()), false));
+        assert_eq!(mod_name("cf:9", None, &[], &[], &Names::default()).0, None);
+    }
 
     #[test]
     fn one_instance_in_two_groups_is_two_copies_with_their_own_events() {
