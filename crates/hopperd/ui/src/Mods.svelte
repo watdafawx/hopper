@@ -1,4 +1,5 @@
 <script>
+  import { fitTags } from './lib/fitTags.js';
   import { followConfigs } from './lib/configs.svelte.js';
   import { onChange } from './lib/changes.svelte.js';
   import { markSeen as markHistorySeen } from './lib/historySeen.svelte.js';
@@ -978,8 +979,8 @@
                 {#if m.locked}<span class="lk" title="Updates ignored. Right-click to allow them."><Lock size={11} /></span>{/if}
               </div>
               <div class="tags">
-                <!-- The tags wrap inside one line: what doesn't fit drops out of sight, last first, so the version chip keeps its room. -->
-                <span class="tagrow">
+                <!-- The version chip keeps its room: tags that don't fit whole fold into "+n", last first. -->
+                <span class="tagrow" use:fitTags>
                 {#if isNew(m) && !yours(m)}<span class="chip tag okc">New</span>{/if}
                 {#if yours(m)}<span class="yours" title="Not from the pack: you added this"><span class="own"><Plus size={10} />Your mod</span></span>{/if}
                 {#if isUnknown(m)}<span class="chip tag">Unknown</span>{/if}
@@ -995,6 +996,7 @@
                 {#if srcOn && isUnknown(m) && !m.from_pack}<button class="srcp" onclick={(e) => { e.stopPropagation(); sourceFor = { follow: m }; }}>Add a source to get updates</button>{/if}
                 {#if srcOn && m.src_trusted === false}<button class="srcp" onclick={(e) => { e.stopPropagation(); trustSource(m); }}>Turn on updates from {m.src_publisher}</button>{/if}
                 {#if up?.changed}<span class="chip tag bad" title="The file of the installed release was replaced at its source without a new release. Hopper won't install it on its own; install it from Versions if you trust the change.">Changed at source</span>{/if}
+                <span class="chip tag fold" style="visibility: hidden"></span>
                 </span>
                 {#if up}
                   <button class="vchip upc" class:warnv={breaking} class:lockv={vl} title={`${m.file}
@@ -1245,7 +1247,8 @@ Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><spa
   .unk { opacity: 0.75; }
   .lk { color: var(--muted); display: grid; }
   .tags { display: flex; gap: 4px; align-items: center; margin-top: 2px; min-width: 0; overflow: hidden; flex-wrap: nowrap; }
-  .tagrow { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 4px; height: 20px; overflow: hidden; min-width: 0; flex: 0 1 auto; }
+  .tagrow { position: relative; display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; height: 20px; overflow: hidden; min-width: 0; flex: 0 1 auto; }
+  .tagrow > .fold { position: absolute; top: 50%; transform: translateY(-50%); left: 0; }
   /* Things to act on come first, so they are the last to drop out. */
   .tagrow > button.warnc, .tagrow > .srcp, .tagrow > .bad { order: -1; }
   .tag { font-size: 10.5px; padding: 0 6px; flex: none; }
