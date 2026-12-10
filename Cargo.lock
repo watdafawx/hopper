@@ -2233,6 +2233,7 @@ dependencies = [
 name = "discord-social"
 version = "0.104.6"
 dependencies = [
+ "flate2",
  "keyring",
  "libloading",
  "serde",

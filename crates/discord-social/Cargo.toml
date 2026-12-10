@@ -13,6 +13,11 @@ publish = false
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+# Unpacks the embedded SDK DLL (build.rs compresses it) in release builds.
+flate2.workspace = true
+
+[build-dependencies]
+flate2.workspace = true
 
 # The SDK is Windows-only for now; elsewhere the crate is a stub whose load()
 # says Discord isn't available, so CI's Linux and macOS builds still compile.

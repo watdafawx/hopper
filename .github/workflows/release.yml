@@ -29,6 +29,30 @@ jobs:
         run: |
           $v = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           if ("v$v" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} doesn't match Cargo.toml version $v" }
+      - name: Fetch the Discord SDK
+        # Discord's terms allow the SDK DLL only inside Hopper, never on its
+        # own: it comes from a private repo, goes into the exe at build time
+        # (crates/discord-social/build.rs) and stays in RUNNER_TEMP, outside
+        # dist\, so no release asset carries it. Forks without the deploy key
+        # build without Discord.
+        shell: bash
+        env:
+          DISCORD_SDK_DEPLOY_KEY: ${{ secrets.DISCORD_SDK_DEPLOY_KEY }}
+        run: |
+          if [ -z "$DISCORD_SDK_DEPLOY_KEY" ]; then
+            echo "::notice::DISCORD_SDK_DEPLOY_KEY is not set; building without Discord."
+            exit 0
+          fi
+          key="$RUNNER_TEMP/discord_sdk_key"
+          printf '%s\n' "$DISCORD_SDK_DEPLOY_KEY" > "$key"
+          chmod 600 "$key"
+          ssh-keyscan -t ed25519,rsa github.com > "$RUNNER_TEMP/discord_sdk_known_hosts" 2>/dev/null
+          GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/discord_sdk_known_hosts -o StrictHostKeyChecking=yes" \
+            git clone --depth 1 git@github.com:watdafawx/hopper-discord-sdk.git "$RUNNER_TEMP/discord-sdk"
+          rm -f "$key"
+          dll="$RUNNER_TEMP/discord-sdk/1.11.24259/win-x64/discord_partner_sdk.dll"
+          test -f "$dll"
+          echo "HOPPER_DISCORD_SDK_DLL=$(cygpath -w "$dll")" >> "$GITHUB_ENV"
       - name: Build
         # The Azure app id for Microsoft sign-in, and Hopper's CurseForge
         # application key (built in scrambled), when the repo has the secrets.
