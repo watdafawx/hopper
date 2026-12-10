@@ -150,6 +150,12 @@ pub struct FriendsPanel {
     /// Take-outs waiting for Undo: (group, friend, token).
     pending_out: Vec<(String, String, u64)>,
     out_token: u64,
+    /// The Invite sheet's side: 0 a code, 1 Discord friends.
+    invite_side: usize,
+    /// The Discord side's search.
+    discord_search: Entity<InputState>,
+    /// People's "On Discord" section shows everyone, not the first few.
+    discord_all: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -159,7 +165,8 @@ impl FriendsPanel {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search friends and packs"));
         let pack_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search their packs"));
         let nearby = cx.new(|cx| PeersView::new(store.clone(), window, cx));
-        let subs = vec![
+        let discord_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search your Discord friends"));
+        let mut subs = vec![
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.observe(&search, |_, _, cx| cx.notify()),
             cx.observe(&pack_search, |_, _, cx| cx.notify()),
@@ -168,7 +175,11 @@ impl FriendsPanel {
                     this.join(window, cx);
                 }
             }),
+            cx.observe(&discord_search, |_, _, cx| cx.notify()),
         ];
+        if let Some(social) = crate::discord_social::get(cx) {
+            subs.push(cx.observe(&social, |_, _, cx| cx.notify()));
+        }
         Self {
             store,
             panel: widgets::SidePanel::new(widgets::DOCK),
@@ -194,6 +205,9 @@ impl FriendsPanel {
             spots: Rc::default(),
             pending_out: Vec::new(),
             out_token: 0,
+            invite_side: 0,
+            discord_search,
+            discord_all: false,
             _subs: subs,
         }
     }
@@ -294,6 +308,8 @@ impl FriendsPanel {
             // It opens on the list again.
             self.leave_page(cx);
             self.page = Page::People;
+            self.discord_all = false;
+            self.store.update(cx, |s, _| s.forget_new_friends());
         }
         cx.notify();
     }
@@ -679,6 +695,46 @@ impl FriendsPanel {
         let down = matches!(self.store.read(cx).sync_status(), SyncStatus::Down(_));
         let place = widgets::anchored_popover(anchor, window);
         let me = cx.entity();
+        // Code | Discord, when this build can link Discord.
+        let social = crate::discord_social::get(cx).filter(|s| s.read(cx).available());
+        let side = if social.is_some() && !join_only { self.invite_side } else { 0 };
+        let switch = social.as_ref().filter(|_| !join_only).map(|_| {
+            let v = me.clone();
+            div().pb_1().child(
+                widgets::Segmented::new("invite-side")
+                    .selected_index(side)
+                    .child(widgets::SegItem::new().label("Code"))
+                    .child(widgets::SegItem::new().label("Discord"))
+                    .on_click(move |ix: &usize, _, cx| {
+                        v.update(cx, |t, cx| {
+                            t.invite_side = *ix;
+                            cx.notify();
+                        })
+                    }),
+            )
+        });
+        if let (1, Some(social)) = (side, social) {
+            let body = self.discord_side(&social, down, window, cx);
+            let pop = v_flex()
+                .id("plus-pop")
+                .occlude()
+                .gap_2()
+                .p_2()
+                .rounded(theme.radius_lg)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .shadow_lg()
+                .on_mouse_down_out(move |e: &MouseDownEvent, _, cx| {
+                    if anchor.contains(&e.position) {
+                        return;
+                    }
+                    me.update(cx, |t, cx| t.set_plus(false, cx))
+                })
+                .children(switch)
+                .child(body);
+            return Some(place.apply(pop, 18.5, 18.5, window).into_any_element());
+        }
         let invite = (!join_only).then(|| self.invite_block(down, cx));
         let nearby = (!join_only).then(|| {
             h_flex().pt_1().border_t_1().border_color(theme.border).child(
@@ -712,6 +768,7 @@ impl FriendsPanel {
                 }
                 me.update(cx, |t, cx| t.set_plus(false, cx))
             })
+            .children(switch)
             .when_some(invite, |p, i| p.child(i).child(or_line(cx)))
             .child(join)
             .children(nearby);
@@ -945,6 +1002,189 @@ impl FriendsPanel {
             .into_any_element()
     }
 
+    /// The Invite sheet's Discord side: Link Discord, or the linked
+    /// account's friends (online first) with Invite on each.
+    fn discord_side(&mut self, social: &Entity<crate::discord_social::Social>, down: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        use crate::discord_link::{self as dl, Conn};
+        let conn = social.read(cx).state.conn.clone();
+        match conn {
+            Conn::Ready(_) => {}
+            Conn::Connecting => return v_flex().child(widgets::skeleton_rows(4, rems(2.5), cx)).into_any_element(),
+            Conn::Linking => {
+                return v_flex()
+                    .items_center()
+                    .gap_2()
+                    .py_4()
+                    .child(div().text_sm().font_medium().child("Linking Discord…"))
+                    .child(widgets::fine_print("Finish in Discord or your browser, then come back here.", cx))
+                    .into_any_element();
+            }
+            Conn::Off | Conn::Error(_) => return discord_link_prompt(social, &conn, cx),
+        }
+        let words = widgets::search_words(&self.discord_search.read(cx).value());
+        let st = &social.read(cx).state;
+        let friends: Vec<discord_social::Friend> =
+            st.friends.iter().filter(|f| hits(&dl::shown(&f.display, &f.username), &words)).cloned().collect();
+        let searchable = st.friends.len() > 6 || !words.is_empty();
+        let (on, off) = dl::by_online(&friends);
+        let mut list = v_flex().id("discord-friends").max_h(rems(20.)).overflow_y_scrollbar();
+        for (title, part) in [("Online", &on), ("Offline", &off)] {
+            if part.is_empty() {
+                continue;
+            }
+            list = list.child(cap(title, Some(part.len()), None, cx).px_1());
+            for f in part {
+                list = list.child(self.discord_row(f, true, down, window, cx));
+            }
+        }
+        if friends.is_empty() {
+            let says = if words.is_empty() { "Your Discord friends show up here.".to_string() } else { "No Discord friend matches that.".to_string() };
+            list = list.child(div().px_1().py_2().child(widgets::fine_print(says, cx)));
+        }
+        v_flex()
+            .gap_1()
+            .when(searchable, |c| c.child(widgets::search_input(&self.discord_search).small().cleanable(true)))
+            .child(list)
+            .child(div().px_1().pt_1().child(widgets::fine_print("Hopper sends an invite in Discord only when you press Invite.", cx)))
+            .into_any_element()
+    }
+
+    /// A Discord friend: their initial, name, how they are, and Invite (or
+    /// Invited, or a tick for a Hopper friend). `in_pop`: in the Invite
+    /// sheet, which has its own padding.
+    fn discord_row(&self, f: &discord_social::Friend, in_pop: bool, down: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        use crate::discord_link::{self as dl, RowState};
+        let _ = window;
+        let theme = cx.theme().clone();
+        let Some(social) = crate::discord_social::get(cx) else { return div().into_any_element() };
+        // Hopper doesn't know its friends' Discord ids yet, so nobody shows
+        // as "Already your friend" until it does.
+        let state = dl::row_state(f, &social.read(cx).state.invited, &[]);
+        let name = dl::shown(&f.display, &f.username);
+        let head = self.head("", &name, rems(1.75), cx);
+        let id = f.id;
+        let right: AnyElement = match state {
+            RowState::Invite => Button::new(SharedString::from(format!("discord-invite:{in_pop}:{id}")))
+                .xsmall()
+                .outline()
+                .label("Invite")
+                .disabled(down)
+                .tooltip(if down { CANT_CONNECT } else { "Sends them an invite in Discord. When they accept, you're friends in Hopper." })
+                .on_click(move |_, _, cx| social.update(cx, |s, cx| s.invite(id, cx)))
+                .into_any_element(),
+            RowState::Invited => widgets::chip(theme.success).child("Invited").into_any_element(),
+            RowState::Friend => Icon::new(IconName::Check).small().flex_none().text_color(theme.muted_foreground).into_any_element(),
+        };
+        h_flex()
+            .id(SharedString::from(format!("discord-row:{in_pop}:{id}")))
+            .gap_2()
+            .map(|r| if in_pop { r.px_1() } else { r.px_3() })
+            .py_1p5()
+            .rounded(theme.radius)
+            .hover(|s| widgets::row_hover(s, cx))
+            .child(with_dot(head, f.online, cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_sm().font_medium().truncate().child(name))
+                    .child(widgets::caption(dl::friend_line(f, &state), cx).text_xs().truncate()),
+            )
+            .child(right)
+            .into_any_element()
+    }
+
+    /// People's bottom section for a linked player: Discord friends not on
+    /// Hopper yet, the first few, then Show all.
+    fn discord_people(&self, words: &[String], down: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::discord_link as dl;
+        let social = crate::discord_social::get(cx)?;
+        let st = &social.read(cx).state;
+        if !st.ready() {
+            return None;
+        }
+        let rest: Vec<discord_social::Friend> =
+            dl::not_on_hopper(&st.friends, &[]).into_iter().filter(|f| hits(&dl::shown(&f.display, &f.username), words)).cloned().collect();
+        if rest.is_empty() {
+            return None;
+        }
+        let refs: Vec<&discord_social::Friend> = rest.iter().collect();
+        let rows: Vec<AnyElement> = dl::people_rows(&refs, self.discord_all).into_iter().map(|f| self.discord_row(f, false, down, window, cx)).collect();
+        let more = (!self.discord_all && rest.len() > dl::PEOPLE_FIRST).then(|| {
+            div().px_1p5().child(
+                Button::new("discord-show-all")
+                    .ghost()
+                    .small()
+                    .label(format!("Show all {}", rest.len()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.discord_all = true;
+                        cx.notify();
+                    })),
+            )
+        });
+        Some(v_flex().pt_1().child(cap("On Discord, not on Hopper yet", Some(rest.len()), None, cx)).children(rows).children(more).into_any_element())
+    }
+
+    /// Invites from Discord waiting for an answer, as rows at the top.
+    fn discord_invites(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(social) = crate::discord_social::get(cx) else { return Vec::new() };
+        let incoming = social.read(cx).state.incoming.clone();
+        let theme = cx.theme().clone();
+        incoming
+            .into_iter()
+            .enumerate()
+            .map(|(i, inv)| {
+                let name = inv.name();
+                let (a, d) = (social.clone(), social.clone());
+                let (ka, kd) = (inv.key(), inv.key());
+                v_flex()
+                    .id(("discord-incoming", i))
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .mx_2()
+                    .mt_2()
+                    .rounded(theme.radius)
+                    .bg(theme.primary.opacity(widgets::alpha::TINT))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(self.head("", &name, rems(1.75), cx))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().text_sm().font_medium().child(format!("{name} invited you to be friends on Hopper")))
+                                    .child(div().text_xs().text_color(theme.foreground.opacity(0.8)).child("Sent from Discord")),
+                            ),
+                    )
+                    // Same buttons, same order as the toast.
+                    .child(
+                        h_flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new(("discord-decline", i))
+                                    .small()
+                                    .outline()
+                                    .label("No thanks")
+                                    .tooltip("Say no. They won't be told.")
+                                    .on_click(move |_, _, cx| d.update(cx, |s, cx| s.dismiss(&kd, cx))),
+                            )
+                            .child(
+                                Button::new(("discord-accept", i))
+                                    .small()
+                                    .primary()
+                                    .label("Accept")
+                                    .tooltip("Become friends in Hopper")
+                                    .on_click(move |_, _, cx| a.update(cx, |s, cx| s.accept(&ka, cx))),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect()
+    }
+
     /// Everyone in the list ([`hopper::mailbox::everyone`]): friends, then
     /// people who aren't: members of your groups and anyone sharing a pack
     /// outside them. Each with every pack they share with you, groups'
@@ -1059,6 +1299,7 @@ impl FriendsPanel {
         // As their page's New dot: changed since the page was last open,
         // and not followed.
         let seen = s.friend_seen(&p.id);
+        let new_friend = s.is_new_friend(&p.id);
         let news = p.packs.iter().filter(|e| e.at > seen && s.followers_of(&e.from, &e.inst).is_empty()).count();
         let online = !down && p.friend.as_ref().is_some_and(|f| f.online);
         let mc_id = p.friend.as_ref().map(|f| f.mc_id.clone()).filter(|m| !m.is_empty()).or_else(|| member.map(|m| m.mc_id.clone())).unwrap_or_default();
@@ -1092,6 +1333,7 @@ impl FriendsPanel {
             )
             .when(!joined, |r| r.child(widgets::chip(theme.muted_foreground).child("Invited")))
             .when(news > 0, |r| r.child(widgets::chip(theme.primary).child(format!("{news} new"))))
+            .when(new_friend && news == 0, |r| r.child(widgets::chip(theme.primary).child("New friend")))
             .children(menu)
             .when(joined, |r| r.child(Icon::new(IconName::ChevronRight).small().flex_none().text_color(theme.muted_foreground)))
             .into_any_element()
@@ -2182,7 +2424,13 @@ impl FriendsPanel {
         }
         if self.nobody(cx) {
             self.page = Page::People;
-            return (None, self.empty(down, cx));
+            // No friends yet: an invite from Discord and Discord friends
+            // to invite matter most here.
+            let discord = self.discord_people(&[], down, window, cx);
+            // The pitch above is inset px_4; the rows' own px_3 plus px_1 lines them up.
+            let discord = discord.map(|d| div().px_1().child(d));
+            let body = v_flex().pb_2().children(self.discord_invites(cx)).child(self.empty(down, cx)).children(discord);
+            return (None, body.into_any_element());
         }
         let people = self.people(&recipes, &groups, down, cx);
         if let Page::Friend(id) = self.page.clone() {
@@ -2207,6 +2455,7 @@ impl FriendsPanel {
         let mut list = v_flex().pb_2().when(searchable, |c| c.child(search_box(&self.search)));
         let mut shown = 0;
         if words.is_empty() {
+            list = list.children(self.discord_invites(cx));
             for (gi, g) in groups.iter().enumerate().filter(|(_, g)| !g.me.joined) {
                 list = list.child(div().pt_2().child(self.invitation(gi, g, down, cx)));
                 shown += 1;
@@ -2254,7 +2503,12 @@ impl FriendsPanel {
             list = list.child(cap("Not in a group", Some(rest.len()), None, cx));
         }
         list = list.children(rest);
+        let discord = self.discord_people(&words, down, window, cx);
         if !words.is_empty() {
+            if let Some(d) = discord {
+                shown += 1;
+                list = list.child(d);
+            }
             let s = self.store.read(cx);
             let found: Vec<(Event, String)> = people
                 .iter()
@@ -2298,7 +2552,7 @@ impl FriendsPanel {
             },
             cx,
         );
-        list.child(new_group).into_any_element()
+        list.children(discord).child(new_group).into_any_element()
     }
 
     /// The one line under the tabs when something needs the player: packs
@@ -2332,6 +2586,20 @@ impl FriendsPanel {
             });
             let color = if failed { theme.danger } else { theme.warning };
             return Some(needs_bar(color, IconName::TriangleAlert, text, show, cx));
+        }
+        let invites = crate::discord_social::get(cx).map(|s| s.read(cx).state.incoming.clone()).unwrap_or_default();
+        if !invites.is_empty() && self.page != Page::People {
+            let text = match invites.as_slice() {
+                [one] => format!("{} invited you on Discord", one.name()),
+                many => format!("{} invites from Discord", many.len()),
+            };
+            let show = Button::new("needs-discord-show")
+                .xsmall()
+                .outline()
+                .label("Show")
+                .on_click(cx.listener(|this, _, window, cx| this.open(Page::People, window, cx)))
+                .into_any_element();
+            return Some(needs_bar(theme.primary, IconName::UserPlus, text, Some(show), cx));
         }
         if !to_push.is_empty() {
             let text = match to_push.as_slice() {
@@ -2542,7 +2810,10 @@ impl Render for FriendsPanel {
         let down = matches!(status, SyncStatus::Down(_));
         let live = s.friends_live();
         let body: AnyElement = match &status {
-            SyncStatus::Off => self.off(cx),
+            SyncStatus::Off => {
+                let invites = self.discord_invites(cx);
+                if invites.is_empty() { self.off(cx) } else { v_flex().size_full().children(invites).child(self.off(cx)).into_any_element() }
+            }
             SyncStatus::Connecting if !heard && self.page != Page::Nearby => {
                 v_flex().p_3().child(widgets::skeleton_rows(5, rems(2.75), cx)).into_any_element()
             }
@@ -2618,6 +2889,93 @@ fn discord_message(code: &str, mins_left: u64) -> String {
         "Want to play the same Minecraft packs? Add me as a friend in Hopper: open Friends and paste **{code}** under \u{201c}Got a code from a friend?\u{201d}. It works once, for the next {mins} {unit}.\nNo Hopper yet? Get it free: {}",
         hopper::discord::SITE
     )
+}
+
+/// The Invite sheet's Discord side before linking: what linking gives,
+/// Link Discord, the age rule, and why the last try failed.
+fn discord_link_prompt(social: &Entity<crate::discord_social::Social>, conn: &crate::discord_link::Conn, cx: &App) -> AnyElement {
+    let s = social.clone();
+    let failed = match conn {
+        crate::discord_link::Conn::Error(e) => Some(format!("Couldn't link Discord: {e}")),
+        _ => None,
+    };
+    widgets::empty_state(
+        IconName::MessageCircle,
+        "Invite friends from Discord",
+        Some("Link Discord to pick friends from a list. Hopper only sends an invite when you press Invite.".into()),
+        cx,
+    )
+    .child(Button::new("discord-link-pop").primary().label("Link Discord").on_click(move |_, _, cx| s.update(cx, |s, cx| s.link(cx))))
+    .child(widgets::fine_print("You need to be 13 or older.", cx))
+    .when_some(failed, |c, e| c.child(div().text_xs().text_color(cx.theme().danger).child(e)))
+    .into_any_element()
+}
+
+/// What the app does with the linked account's news: the invite toast
+/// (Accept, No thanks), taking it down, joining with an accepted invite's
+/// code, and failures the player caused.
+pub fn on_discord(
+    store: &Entity<Store>,
+    social: &Entity<crate::discord_social::Social>,
+    e: &crate::discord_social::SocialEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use crate::discord_social::SocialEvent;
+    struct DiscordInvite;
+    match e {
+        SocialEvent::Toast(inv) => {
+            let key = SharedString::from(inv.key());
+            let name = inv.name();
+            let (store, social) = (store.clone(), social.clone());
+            let n = Notification::new().id1::<DiscordInvite>(key.clone()).autohide(false).content(move |_, _, cx| {
+                let (a, d) = (social.clone(), social.clone());
+                let (ka, kd) = (key.to_string(), key.to_string());
+                let head = face(&store, "", &name, rems(1.75), cx);
+                v_flex()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(head)
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().text_sm().font_medium().child(format!("{name} invited you to be friends on Hopper")))
+                                    .child(widgets::caption("Sent from Discord", cx).text_xs()),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(Button::new("discord-toast-no").label("No thanks").small().outline().on_click(cx.listener(
+                                move |note, _, window, cx| {
+                                    d.update(cx, |s, cx| s.dismiss(&kd, cx));
+                                    note.dismiss(window, cx);
+                                },
+                            )))
+                            .child(Button::new("discord-toast-accept").label("Accept").small().primary().on_click(cx.listener(
+                                move |note, _, window, cx| {
+                                    a.update(cx, |s, cx| s.accept(&ka, cx));
+                                    note.dismiss(window, cx);
+                                },
+                            ))),
+                    )
+                    .into_any_element()
+            });
+            window.push_notification(n, cx);
+        }
+        SocialEvent::Untoast(key) => window.remove_notification1::<DiscordInvite>(SharedString::from(key.clone()), cx),
+        // An invite code joins as a friend; a share code (a pack) installs.
+        SocialEvent::Join(code) => {
+            if !crate::store::redeem(store, code, window, cx) {
+                store.update(cx, |s, cx| s.join_friend(code, cx));
+            }
+        }
+        SocialEvent::Failed(text) => window.push_notification(Notification::warning(text.clone()), cx),
+    }
 }
 
 /// "or" between two ways in, with a line either side.

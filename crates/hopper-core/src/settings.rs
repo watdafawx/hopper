@@ -277,6 +277,10 @@ pub struct Settings {
     pub minimize_while_playing: bool,
     /// What Discord shows of what you're doing (Settings › Discord).
     pub discord: crate::discord::Prefs,
+    /// This PC linked a Discord account (Settings › Discord), so Hopper
+    /// connects to Discord at start. Only the flag: the sign-in itself is in
+    /// the credential store, and nothing about Discord friends is kept.
+    pub discord_linked: bool,
     /// Record FPS, frame times, CPU, RAM, GPU and GC of each game run, to
     /// compare Java argument presets.
     pub record_sessions: bool,
@@ -774,6 +778,7 @@ impl Default for Settings {
             open_links_browser: String::new(),
             minimize_while_playing: false,
             discord: Default::default(),
+            discord_linked: false,
             record_sessions: false,
             stuck_start_secs: crate::stuckstart::DEFAULT_SECS,
             mods_server_column: true,
@@ -1546,6 +1551,18 @@ mod tests {
         let old = UpdateHold { offer: String::new(), ..hold };
         assert!(old.applies("mod-2.1.jar", true));
         assert!(!old.applies("mod-2.1.jar", false));
+    }
+
+    /// Discord is linked only after the player links it; an older settings
+    /// file (no flag) reads as not linked, and the flag survives a save.
+    #[test]
+    fn discord_starts_unlinked_and_the_flag_round_trips() {
+        assert!(!Settings::default().discord_linked);
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!old.discord_linked);
+        let linked = Settings { discord_linked: true, ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&linked).unwrap()).unwrap();
+        assert!(back.discord_linked);
     }
 
     /// A new user shares nothing and records nothing until they turn it on;

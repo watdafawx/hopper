@@ -201,6 +201,8 @@ impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = cx.new(Store::new);
         crate::memlog::start(store.clone(), cx);
+        // Before the pages: Settings and Friends read the linked account.
+        let social = crate::discord_social::init(store.clone(), cx);
         // The start-up scans are done by now: give their free heap pages back.
         cx.spawn(async move |_, cx| {
             cx.background_executor().timer(std::time::Duration::from_secs(25)).await;
@@ -226,6 +228,11 @@ impl AppView {
             cx.observe(&servers, |this, _, cx| this.track(cx)),
             cx.observe(&settings, |this, _, cx| this.track(cx)),
             cx.observe(&store, |_, _, cx| cx.notify()),
+            // An invite from Discord: the title bar's Friends dot.
+            cx.observe(&social, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&social, window, |this, social, e: &crate::discord_social::SocialEvent, window, cx| {
+                crate::friends::on_discord(&this.store, social, e, window, cx)
+            }),
             // The hero drift stops while unfocused; a redraw starts it again.
             // Coming back also reads the friend list if it is getting old.
             {
@@ -1727,7 +1734,8 @@ impl AppView {
                                     // there (a friend's pack changed, a group
                                     // invitation): a dot, until the panel is opened.
                                     let open = self.page == Page::Library && self.library.read(cx).friends_open();
-                                    let news = !open && self.store.read(cx).friends_news();
+                                    let invited = crate::discord_social::get(cx).is_some_and(|s| !s.read(cx).state.incoming.is_empty());
+                                    let news = !open && (self.store.read(cx).friends_news() || invited);
                                     // Shared packs with changes not sent yet
                                     // (offline, or the send failed): a count,
                                     // shown even with the panel open.

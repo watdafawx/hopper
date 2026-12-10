@@ -290,6 +290,7 @@ const ENTRIES: &[Entry] = &[
     e(C::Content, "open-links-browser", "Other links open in", "Your browser before Hopper.", "browser chrome firefox edge default"),
     e(C::Content, "open-links-windows", "Pick Hopper in Windows", "", "default apps windows settings browser"),
     e(C::Friends, "push-by-hand", "Share my changes", "Right away, or held until you press Push. You still get everyone else's changes.", "friends groups sync share push send changes manual right away hold"),
+    e(C::Discord, "discord-account", "Discord account", "Pick your Discord friends from a list and invite them to Hopper.", "discord link account sign in unlink friends invite"),
     e(C::Discord, "discord", "Show what I'm doing on Discord", "Off until you turn it on. Your Discord friends see the pack you're playing. Needs the Discord app open on this PC.", "discord rich presence status activity profile friends playing"),
     e(C::Discord, "discord-pack", "Show the pack", "Its name and icon. Off, friends see \"Playing Minecraft\".", "discord pack name icon modpack"),
     e(C::Discord, "discord-browsing", "Show what I'm browsing", "\"Browsing modpacks on CurseForge\", or the mod you're looking at. Never what you search for.", "discord browse search mods"),
@@ -740,6 +741,9 @@ impl SettingsPage {
         }
         let launchers = cx.new(|_| crate::launchers_list::LaunchersList::new(store.clone()));
         subs.push(cx.observe(&launchers, |_, _, cx| cx.notify()));
+        if let Some(social) = crate::discord_social::get(cx) {
+            subs.push(cx.observe(&social, |_, _, cx| cx.notify()));
+        }
         let relays = cx.new(|cx| crate::relays_list::RelaysList::new(store.clone(), cx));
         subs.push(cx.observe(&relays, |_, _, cx| cx.notify()));
         subs.push(cx.subscribe(&relays, |_, _, e: &crate::relays_list::RelaysEvent, cx| match e {
@@ -2806,14 +2810,20 @@ impl SettingsPage {
     fn discord(&self, s: &hopper::settings::Settings, cx: &mut Context<Self>) -> Vec<Block> {
         let d = &s.discord;
         let off = !d.enabled;
+        let account = self.discord_account(s, cx);
+        // Linked, the status goes through the account: no Discord app needed.
+        let sdk = crate::discord_social::sdk_presence(cx);
         let main = Row::new("discord").control(self.switch("discord", d.enabled, |st, v| st.discord.enabled = v, cx));
         let main = match crate::discord::status(d.enabled) {
+            _ if sdk && d.enabled => main.desc("Your Discord friends see the pack you're playing."),
+            _ if sdk => main.desc("Off until you turn it on. Your Discord friends see the pack you're playing."),
             Some(line) => main.desc(line),
             None => main,
         };
         vec![Block::card(
             None,
             vec![
+                account,
                 main,
                 Row::new("discord-pack").muted(off).control(self.switch("discord-pack", d.show_pack, |st, v| st.discord.show_pack = v, cx)),
                 Row::new("discord-browsing")
@@ -2828,6 +2838,52 @@ impl SettingsPage {
                 Row::new("discord-idle").muted(off).control(self.switch("discord-idle", d.hide_idle, |st, v| st.discord.hide_idle = v, cx)),
             ],
         )]
+    }
+
+    /// The Discord account row: Link Discord (13+), linking, or the linked
+    /// name with Unlink. A build without Discord linking says so.
+    fn discord_account(&self, s: &hopper::settings::Settings, cx: &mut Context<Self>) -> Row {
+        use crate::discord_link::{self as dl, Conn};
+        let theme = cx.theme().clone();
+        let row = Row::new("discord-account");
+        let Some(social) = crate::discord_social::get(cx).filter(|x| x.read(cx).available()) else {
+            return row.desc("Discord linking isn't in this build.");
+        };
+        let conn = social.read(cx).state.conn.clone();
+        let link = {
+            let social = social.clone();
+            Button::new("discord-link").primary().label("Link Discord").on_click(move |_, _, cx| social.update(cx, |x, cx| x.link(cx)))
+        };
+        match conn {
+            Conn::Ready(me) => {
+                let name = dl::shown(&me.display, &me.username);
+                let face = crate::friends::face(&self.store, "", &name, rems(2.25), cx);
+                row.lead(face)
+                    .title(
+                        h_flex()
+                            .gap_2()
+                            .child(div().min_w_0().truncate().child(name))
+                            .child(widgets::chip(theme.success).xsmall().child("Linked")),
+                    )
+                    .desc(format!("{} on Discord. Unlink and Hopper forgets your Discord friends.", me.username))
+                    .control(unlink_button(&social))
+            }
+            // Linked before: signing in again with what Discord gave us.
+            Conn::Connecting if s.discord_linked => row.desc("Connecting to Discord…").control(unlink_button(&social)),
+            Conn::Linking | Conn::Connecting => {
+                let social = social.clone();
+                row.desc("Finish linking in Discord or your browser.").control(
+                    h_flex()
+                        .gap_2()
+                        .child(Button::new("discord-linking").primary().label("Linking…").disabled(true))
+                        .child(Button::new("discord-cancel").ghost().label("Cancel").on_click(move |_, _, cx| social.update(cx, |x, cx| x.unlink(cx)))),
+                )
+            }
+            Conn::Error(e) => row
+                .control(link)
+                .note(Some(status_line(IconName::TriangleAlert, format!("Couldn't link Discord: {e}"), theme.warning))),
+            Conn::Off => row.control(link).note(Some(widgets::fine_print("You need to be 13 or older to link Discord.", cx).into_any_element())),
+        }
     }
 
     fn appearance(&self, s: &hopper::settings::Settings, window: &mut Window, cx: &mut Context<Self>) -> Vec<Block> {
@@ -3728,6 +3784,8 @@ impl Block {
 /// right, and maybe more under both.
 struct Row {
     id: &'static str,
+    /// Instead of the entry's label (a linked account's name).
+    title: Option<AnyElement>,
     /// Before the label (the switch that turns a Minecraft option on).
     lead: Option<AnyElement>,
     /// The label greyed out (an option that's off).
@@ -3742,6 +3800,7 @@ impl Row {
     fn new(id: &'static str) -> Self {
         Self {
             id,
+            title: None,
             lead: None,
             muted: false,
             desc: None,
@@ -3754,6 +3813,11 @@ impl Row {
     /// A description other than the usual one.
     fn desc(mut self, d: impl Into<SharedString>) -> Self {
         self.desc = Some(d.into());
+        self
+    }
+
+    fn title(mut self, t: impl IntoElement) -> Self {
+        self.title = Some(t.into_any_element());
         self
     }
 
@@ -3821,7 +3885,10 @@ impl Row {
                     .text_sm()
                     .font_medium()
                     .when(self.muted, |d| d.text_color(theme.muted_foreground))
-                    .child(e.label),
+                    .map(|d| match self.title {
+                        Some(t) => d.child(t),
+                        None => d.child(e.label),
+                    }),
             )
             .when(!desc.is_empty(), |c| {
                 c.child(
@@ -3899,6 +3966,27 @@ const PANEL_SWITCH_TIP: &str = "On: this panel is checked and its servers are li
 /// "1 server", "8 servers".
 fn servers_text(n: usize) -> String {
     if n == 1 { "1 server".into() } else { format!("{n} servers") }
+}
+
+/// Unlink Discord, after a confirm.
+fn unlink_button(social: &Entity<crate::discord_social::Social>) -> Button {
+    let social = social.clone();
+    Button::new("discord-unlink").outline().label("Unlink").on_click(move |_, window, cx| {
+        let social = social.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let social = social.clone();
+            alert
+                .title("Unlink Discord?")
+                .description("Hopper forgets your Discord friends.")
+                .confirm()
+                .ok_text("Unlink")
+                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    social.update(cx, |x, cx| x.unlink(cx));
+                    true
+                })
+        });
+    })
 }
 
 fn status_line(icon: IconName, text: String, color: Hsla) -> AnyElement {

@@ -4502,6 +4502,7 @@ dependencies = [
  "base64 0.22.1",
  "directories",
  "discord-rich-presence",
+ "discord-social",
  "env_logger",
  "gpui-kit",
  "hopper-core",
