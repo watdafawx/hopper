@@ -1805,6 +1805,9 @@ impl FriendsPanel {
         // next one covers its edge and the row's width is the real one (a
         // negative margin leaves the row too wide). Each is ringed in the
         // card's colour so the edges stay apart.
+        // The group card's translucent fill over the dock's colour, so the
+        // ring matches the card it sits on.
+        let ring = theme.sidebar.blend(theme.secondary.opacity(0.4));
         let shown = items.len().min(shared_settings::ICONS_SHOWN);
         let icons = items.iter().take(shown).enumerate().map(|(i, m)| {
             div()
@@ -1816,7 +1819,7 @@ impl FriendsPanel {
                         .flex_none()
                         .rounded(theme.radius)
                         .border_2()
-                        .border_color(theme.background)
+                        .border_color(ring)
                         .child(widgets::thumb(m.icon.as_deref(), rems(1.5), cx)),
                 )
         });

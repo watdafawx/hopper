@@ -441,7 +441,7 @@ impl Render for Manage {
                                 move |p, _, cx| panel.update(cx, |_, cx| cx.emit(FriendsEvent::Project(p))),
                                 cx,
                             )))
-                            .children(below.map(|t| widgets::caption(t, cx).text_xs())),
+                            .children(below.map(|t| widgets::caption(t, cx).text_xs().pl(widgets::MOD_NAME_INDENT))),
                     )
                     .child(
                         div()

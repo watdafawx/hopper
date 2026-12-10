@@ -657,22 +657,26 @@ impl ServerLogsView {
             .collect();
         let is_back = self.fixed.contains(&r.rel);
         if changed.is_some() || !off_mods.is_empty() {
-            let mut fix = crash_view::fix_box(cx);
+            // With a lead the fixes sit loose under the cause, as on an
+            // instance's card; the "stopped loading" story keeps its box.
+            let small = lead.is_none();
+            let mut fix = if small { crash_view::fix_box(cx) } else { v_flex().gap_3() };
             if let (Some(ch), true) = (&changed, is_back) {
-                fix = fix.child(widgets::done_mark(
+                let done = widgets::done_mark(
                     "srv-log-put-back-done",
                     format!("{} is back", if ch.from.is_empty() { "The older version".to_string() } else { ch.from.clone() }),
                     true,
                     cx,
-                ));
-                fix = fix.child(widgets::caption("Start the server to try again. Backups has the newer one.", cx).text_xs());
+                );
+                let note = widgets::caption("Start the server to try again. Backups has the newer one.", cx).text_xs();
+                fix = if small { fix.child(done).child(note) } else { fix.child(h_flex().gap_2().child(done).child(note)) };
             } else {
-                let mut buttons = h_flex().gap_2().flex_wrap();
+                let mut buttons = h_flex().when(small, |b| b.gap_2()).when(!small, |b| b.gap_2p5()).flex_wrap();
                 if let Some(ch) = changed.clone() {
                     let rel = r.rel.clone();
                     buttons = buttons.child(
                         Button::new("srv-log-put-back")
-                            .small()
+                            .when(small, |b| b.small())
                             .primary()
                             .icon(IconName::Undo2)
                             .label(if ch.from.is_empty() { "Roll back to the older version".to_string() } else { format!("Roll back to {}", ch.from) })
@@ -694,7 +698,7 @@ impl ServerLogsView {
                     let main = changed.is_none() && lead.is_some();
                     buttons = buttons.child(
                         Button::new("srv-log-turn-off")
-                            .small()
+                            .when(small, |b| b.small())
                             .when(main, |b| b.primary())
                             .when(!main, |b| b.outline())
                             .icon(IconName::PowerOff)
