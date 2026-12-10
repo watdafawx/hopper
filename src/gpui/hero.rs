@@ -99,8 +99,18 @@ pub fn name_room(title: &str, facts: &[String]) -> f32 {
 /// tiny main factor (it was 0.002) left the row short, so the last main fact
 /// was cut off mid-word with no "…". Each main fact keeps a whole factor; the
 /// quiet ones' is so much bigger that they give up all their room first.
-const FACT_SHRINK: f32 = 1.;
-const SOFT_SHRINK: f32 = 1000.;
+const SOFT_SHRINK: f32 = 1_000_000.;
+
+/// Which main fact gives way first, as Hopper Server's header does: the pack
+/// version, then the loader, the Minecraft version last. Always at least 1
+/// (see above).
+fn fact_shrink(icon: &IconName) -> f32 {
+    match icon {
+        IconName::Box => 1.,
+        IconName::Blocks => 30.,
+        _ => 1000.,
+    }
+}
 
 /// One fact under a hero's title: a colored icon and its text. When the
 /// name column is at its least (the actions took the rest), a fact that
@@ -110,8 +120,10 @@ const SOFT_SHRINK: f32 = 1000.;
 /// while a size or an author goes.
 pub fn fact(icon: IconName, color: Hsla, text: impl Into<SharedString>) -> Div {
     h_flex()
-        .flex_shrink(FACT_SHRINK)
+        .flex_shrink(fact_shrink(&icon))
         .min_w_0()
+        // A fact with no room left goes whole, not its icon alone.
+        .overflow_hidden()
         .gap_1p5()
         .child(Icon::new(icon).xsmall().text_color(color).flex_none())
         .child(div().min_w_0().truncate().child(text.into()))
@@ -519,4 +531,18 @@ pub fn render_compact(h: Hero, cx: &App) -> AnyElement {
         .child(content)
         .h(rems(HERO_COMPACT))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    // Named, not `super::*`: that would bring GPUI's `test` macro in over the std one.
+    use super::{fact_shrink, IconName, SOFT_SHRINK};
+
+    #[test]
+    fn facts_give_way_pack_then_loader_then_minecraft() {
+        let (mc, loader, pack) = (fact_shrink(&IconName::Box), fact_shrink(&IconName::Blocks), fact_shrink(&IconName::Tag));
+        assert!(pack > loader && loader > mc);
+        assert!(mc >= 1., "a main fact keeps a whole factor, or the row is left short");
+        assert!(pack < SOFT_SHRINK, "the quiet facts still go first");
+    }
 }
