@@ -223,7 +223,7 @@ fn mod_info_of(who: hopper::modnames::Who<'_>, s: &Store) -> crate::sync_cards::
 /// rest are looked for in the copy's other instances and then asked about on
 /// CurseForge and Modrinth, all together, off the UI thread. Asking again
 /// for the same keys does nothing, so every draw may call it.
-fn want_names(store: &Entity<Store>, root: &Path, keys: Vec<String>, cx: &mut App) {
+pub fn want_names(store: &Entity<Store>, root: &Path, keys: Vec<String>, cx: &mut App) {
     use hopper::modnames::{Found, Live, Who, by_key, lookup, names, resolve_key};
     let (names, now) = (names(), std::time::Instant::now());
     let past = names.past(root, now);
