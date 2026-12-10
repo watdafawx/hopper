@@ -43,14 +43,17 @@ jobs:
             echo "::notice::DISCORD_SDK_DEPLOY_KEY is not set; building without Discord."
             exit 0
           fi
-          key="$RUNNER_TEMP/discord_sdk_key"
+          # RUNNER_TEMP is a Windows path (D:\a\_temp); ssh reads its
+          # backslashes as escapes, so use the Unix form throughout.
+          tmp="$(cygpath -u "$RUNNER_TEMP")"
+          key="$tmp/discord_sdk_key"
           printf '%s\n' "$DISCORD_SDK_DEPLOY_KEY" > "$key"
           chmod 600 "$key"
-          ssh-keyscan -t ed25519,rsa github.com > "$RUNNER_TEMP/discord_sdk_known_hosts" 2>/dev/null
-          GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/discord_sdk_known_hosts -o StrictHostKeyChecking=yes" \
-            git clone --depth 1 git@github.com:watdafawx/hopper-discord-sdk.git "$RUNNER_TEMP/discord-sdk"
+          ssh-keyscan -t ed25519,rsa github.com > "$tmp/discord_sdk_known_hosts" 2>/dev/null
+          GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=$tmp/discord_sdk_known_hosts -o StrictHostKeyChecking=yes" \
+            git clone --depth 1 git@github.com:watdafawx/hopper-discord-sdk.git "$tmp/discord-sdk"
           rm -f "$key"
-          dll="$RUNNER_TEMP/discord-sdk/1.11.24259/win-x64/discord_partner_sdk.dll"
+          dll="$tmp/discord-sdk/1.11.24259/win-x64/discord_partner_sdk.dll"
           test -f "$dll"
           echo "HOPPER_DISCORD_SDK_DLL=$(cygpath -w "$dll")" >> "$GITHUB_ENV"
       - name: Build
