@@ -1001,10 +1001,13 @@
                 {#if up}
                   <button class="vchip upc" class:warnv={breaking} class:lockv={vl} title={`${m.file}
 Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><span class="ell muted">{up.from}</span><ArrowRight size={10} /><b class="ell">{up.to}</b><span class="chev"><ChevronDown size={10} /></span></button>
+                  <!-- Lock / breaks chips after the version chip fold into their own "+n" like the tags before it. -->
+                  {#if vl || breaking}<span class="tagrow post" use:fitTags>
                   {#if vl}<button class="chip tag lockt" title="{up.to} is locked: you keep this version. Click to unlock." onclick={(e) => { e.stopPropagation(); lockVersion(m, false); }}><Lock size={10} />{up.to} locked</button>
                   {:else if breaking}
                     {#if brk.length}{@const bm = byName(brk[0].name)}<button class="chip tag brk" title={brk.map((b) => `${b.name} needs ${b.needs}`).join('; ')} onclick={(e) => { e.stopPropagation(); if (bm) peek(bm); }}>breaks {#if bm?.icon}<img src={bm.icon} alt="" width="12" height="12" />{/if}<span class="ell">{brk[0].name}</span>{#if brk.length > 1}<span>+{brk.length - 1}</span>{/if}</button>{/if}
                     <button class="chip tag lockt" title="Keep this version: the update stays listed, but only installs with Shift+click" onclick={(e) => { e.stopPropagation(); lockVersion(m, true); }}><Lock size={10} />Lock {up.to}</button>{/if}
+                  <span class="chip tag fold" style="visibility: hidden"></span></span>{/if}
                 {:else if ver}
                   {#if m.source}<button class="vchip" title={`${m.file}
 Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><span class="ell">{ver}</span><span class="chev"><ChevronDown size={10} /></span></button>
@@ -1247,7 +1250,10 @@ Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><spa
   .unk { opacity: 0.75; }
   .lk { color: var(--muted); display: grid; }
   .tags { display: flex; gap: 4px; align-items: center; margin-top: 2px; min-width: 0; overflow: hidden; flex-wrap: nowrap; }
-  .tagrow { position: relative; display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; height: 20px; overflow: hidden; min-width: 0; flex: 0 1 auto; }
+  /* The tag rows give up their room first (big shrink factor), so the version chip keeps its width and only ever squeezes by the 4px gap when both rows are empty. */
+  .tagrow { position: relative; display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; height: 20px; overflow: hidden; min-width: 0; flex: 0 1000 auto; }
+  .tagrow.post { flex-shrink: 100; }
+  .tagrow > .brk { flex: none; }
   .tagrow > .fold { position: absolute; top: 50%; transform: translateY(-50%); left: 0; }
   /* Things to act on come first, so they are the last to drop out. */
   .tagrow > button.warnc, .tagrow > .srcp, .tagrow > .bad { order: -1; }
@@ -1261,7 +1267,7 @@ Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><spa
   .brk img { border-radius: var(--radius-sm); flex: none; }
   .lockt:hover { color: var(--text); }
   /* The version chip: click to pick another version; with an update, installed → offered. */
-  .vchip { display: inline-flex; align-items: center; gap: 4px; flex: none; max-width: min(200px, 100%); min-width: 0; padding: 0 6px; border-radius: var(--radius-sm); font-size: 10.5px; line-height: 17px; background: #ffffff0d; color: var(--ink-muted); }
+  .vchip { display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; max-width: min(200px, 100%); min-width: 0; padding: 0 6px; border-radius: var(--radius-sm); font-size: 10.5px; line-height: 17px; background: #ffffff0d; color: var(--ink-muted); }
   .vchip .chev { visibility: hidden; display: grid; color: var(--t-acc); flex: none; }
   .vchip:not(.plain):hover { background: var(--acc-dim); color: var(--ink-acc); }
   .vchip:hover .chev { visibility: visible; }

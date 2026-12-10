@@ -423,11 +423,11 @@
         {/if}
       </div>
     {/if}
-    <div class="tmeasure" aria-hidden="true" bind:this={measure} bind:clientWidth={measureW}>
+    <div class="tclip" aria-hidden="true"><div class="tmeasure" bind:this={measure} bind:clientWidth={measureW}>
       {#each TABS as [t, label, Icon] (t)}
         <button tabindex="-1"><Icon size={14} /><span class="lb">{label}</span>{t === 'logs' && unseen(id) ? '    ' : ''}{t === 'players' && online != null ? ` ${online}` : ''}</button>
       {/each}
-    </div>
+    </div></div>
   </nav>
 
 
@@ -569,7 +569,9 @@
   .vlink:hover { color: var(--t-acc); }
   .tabs { display: flex; align-items: center; gap: 20px; padding: 0 18px; border-bottom: 1px solid var(--line); margin-bottom: 14px; position: relative; }
   .trow { display: flex; gap: 20px; flex: 1; min-width: 0; overflow-x: auto; }
-  .tmeasure { position: absolute; left: 0; top: 0; visibility: hidden; pointer-events: none; display: flex; gap: 20px; width: max-content; }
+  /* The hidden tab measuring row is wider than the page; clip it in a zero-size box so it adds nothing to the scroll width. */
+  .tclip { position: absolute; left: 0; top: 0; width: 0; height: 0; overflow: hidden; }
+  .tmeasure { visibility: hidden; pointer-events: none; display: flex; gap: 20px; width: max-content; }
   .more-tabs { display: inline-flex; align-items: center; gap: 4px; padding: 9px 0; color: var(--subtle); font-weight: 500; white-space: nowrap; }
   .more-tabs:hover { color: var(--text); }
   .tabs button { display: inline-flex; align-items: center; gap: 6px; padding: 9px 0; color: var(--subtle); font-weight: 500; white-space: nowrap; }
