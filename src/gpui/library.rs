@@ -2711,6 +2711,12 @@ impl LibraryView {
                 .when(!lv.tiny, |d| d.px_2p5())
                 .py_3()
                 .text_sm()
+                // An icon-only tab is as tall as one with words, so the bar
+                // keeps its height whichever tab is open (the Server tab opens
+                // from the header and has no word in the strip).
+                .line_height(rems(1.375))
+                .min_h(rems(2.875)) // line + the 2 x 0.75rem padding
+                .items_center()
                 .font_weight(FontWeight::MEDIUM)
                 .clickable(cx)
                 .text_color(if active { theme.foreground } else { theme.muted_foreground })
