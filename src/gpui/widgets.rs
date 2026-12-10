@@ -3481,6 +3481,9 @@ pub fn fade_out(id: impl Into<ElementId>, el: impl IntoElement) -> AnyElement {
         .into_any_element()
 }
 
+/// Where a mod's name starts from the row's left: the icon (1.25 rem) and the gap after it.
+pub const MOD_NAME_INDENT: Rems = rems(1.625);
+
 /// A mod's icon and name, the way every list shows a mod. Callers add the
 /// click that opens its page (`.on_click`) where it has one.
 pub fn mod_name(id: impl Into<ElementId>, name: impl Into<SharedString>, icon: Option<&Path>, cx: &App) -> Stateful<Div> {
