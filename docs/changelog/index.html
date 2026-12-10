@@ -148,6 +148,17 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-105-2"><div class="relhead"><h2>Hopper 0.105.2</h2><span class="when">11 Dec 2026</span></div>
+<p class="lede">The instance tab bar stops jumping, and crash detection moves into its own part of the code.</p>
+<article class="cl">
+      <h3>Instance tab bar keeps its height</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop. Hopper Server has no instance page.</dd><dt>Before</dt><dd>When the tabs showed as icons, opening the Server tab made the bar shorter than on Mods, so the page jumped when you switched tabs.</dd><dt>After</dt><dd>The bar is the same height on every tab.</dd></dl><ul class="files"><li>src/gpui/library.rs</li></ul><div class="shots"><figure class="cshot"><a href="img/0.105.2-tabbar-server-before.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.105.2-tabbar-server-before.jpg" alt="Server tab before: shorter tab bar" loading="lazy"></a><figcaption>Server tab, before.</figcaption></figure><figure class="cshot"><a href="img/0.105.2-tabbar-server-after.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.105.2-tabbar-server-after.jpg" alt="Server tab after: bar as tall as on Mods" loading="lazy"></a><figcaption>Server tab, after.</figcaption></figure><figure class="cshot"><a href="img/0.105.2-tabbar-mods-after.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.105.2-tabbar-mods-after.jpg" alt="Mods tab after, same bar height" loading="lazy"></a><figcaption>Mods tab, after.</figcaption></figure></div>
+      <div><span class="tag ok">seen on screen</span><ul class="tested"><li>Test build on rig with a throwaway instance and paired server, light and dark, zoom 140 and 200.</li><li>Measured: bar bottom on Mods vs Server 529/528 px at zoom 140 and 723/723 px at zoom 200 (before: 20 and 28 px apart).</li><li>Not seen: the narrowest window, where every tab is a dot.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Behind the scenes: crash detection in its own crate</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server (shared code).</dd><dt>After</dt><dd>Nothing changes on screen. The crash rules now live in their own package, so changes to them build and test in seconds.</dd></dl><ul class="files"><li>crates/hopper-crash/</li><li>crates/hopper-core/src/crashapp.rs</li></ul>
+      <div><span class="tag warn">checked by tests only</span><ul class="tested"><li>Every crash case in the test set gives the same result as before.</li><li>Tests: the full test run passes.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-105-1"><div class="relhead"><h2>Hopper 0.105.1 · Hopper Server 0.86.1</h2><span class="when">10 Dec 2026</span></div>
 <p class="lede">Polish after 0.105.0: server crash cards match instance ones, and Hopper Server's pages stop scrolling sideways.</p>
 <article class="cl">
