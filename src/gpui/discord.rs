@@ -73,19 +73,27 @@ pub(crate) fn start(cx: &mut Context<AppView>) -> Hook {
     let app_started = now();
     let poll_tx = tx.clone();
     let poll = cx.spawn(async move |this, cx| {
-        let mut last: Option<(Doing, Option<Activity>)> = None;
+        // The last activity, and whether it went through the linked account.
+        let mut last: Option<(Doing, Option<Activity>, bool)> = None;
         loop {
             let alive = this
                 .update(cx, |this, cx| {
                     let prefs = this.store.read(cx).settings().discord.clone();
                     let (doing, game_started) = doing(this, cx);
                     let act = hopper::discord::activity(&doing, &prefs, Times { app_started, game_started });
-                    if last.as_ref().is_some_and(|(_, a)| *a == act) {
+                    // A linked player's presence goes through their account
+                    // (the Discord app needn't be open); the pipe shows nothing.
+                    let sdk = crate::discord_social::sdk_presence(cx);
+                    if last.as_ref().is_some_and(|(_, a, s)| *a == act && *s == sdk) {
                         return;
                     }
-                    let urgent = last.as_ref().is_none_or(|(d, _)| doing.big_change(d));
-                    let _ = poll_tx.send(Msg::Show(act.clone(), urgent));
-                    last = Some((doing, act));
+                    let urgent = last.as_ref().is_none_or(|(d, _, s)| doing.big_change(d) || *s != sdk);
+                    if let Some(social) = crate::discord_social::get(cx) {
+                        let shown = if sdk { act.as_ref() } else { None };
+                        social.update(cx, |s, cx| s.show(shown, urgent, cx));
+                    }
+                    let _ = poll_tx.send(Msg::Show(if sdk { None } else { act.clone() }, urgent));
+                    last = Some((doing, act, sdk));
                 })
                 .is_ok();
             if !alive {

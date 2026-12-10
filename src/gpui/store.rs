@@ -698,6 +698,8 @@ pub struct Store {
     friend_reads: friends::FriendReads,
     /// Open invite codes, one per purpose (plain, or following a pack).
     mailbox_invites: Vec<friends::Invite>,
+    /// Friends added by a code this run: "New friend" until the panel closes.
+    new_friends: Vec<String>,
     /// What was last published to the mailbox, to publish on real changes.
     mailbox_sig: u64,
     /// A publish failed then; waits a minute before trying again.
@@ -1097,6 +1099,7 @@ impl Store {
             groups_at: None,
             friend_reads: Default::default(),
             mailbox_invites: Vec::new(),
+            new_friends: Vec::new(),
             mailbox_sig: 0,
             publish_failed_at: None,
             sent_sigs: HashMap::new(),

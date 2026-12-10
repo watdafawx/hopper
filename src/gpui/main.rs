@@ -29,6 +29,8 @@ mod datapacks;
 mod dialogs;
 mod first_choices;
 mod discord;
+mod discord_link;
+mod discord_social;
 mod drag_pick;
 mod files_changes;
 mod fetch_progress;

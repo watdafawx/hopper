@@ -550,23 +550,61 @@ impl Store {
         .detach();
     }
 
-    /// Joins with a friend's invite code.
+    /// Joins with a friend's invite code (typed, or from a Discord invite).
     pub fn join_friend(&mut self, code: &str, cx: &mut Context<Self>) {
         let code = code.trim().to_string();
         if code.is_empty() {
             return;
         }
+        // Their id, for the "New friend" tag on their row.
+        let joined = Arc::new(std::sync::Mutex::new(String::new()));
+        let id = joined.clone();
         self.mailbox_do(
             move |mb| {
                 let (f, _) = mb.join(&code)?;
+                *id.lock().unwrap_or_else(|e| e.into_inner()) = f.id.clone();
                 Ok(format!(
                     "{} is now your friend. Their packs show here when they share one.",
                     if f.name.is_empty() { "Your friend" } else { &f.name }
                 ))
             },
-            |_, _| {},
+            move |s, _| {
+                let id = std::mem::take(&mut *joined.lock().unwrap_or_else(|e| e.into_inner()));
+                if !id.is_empty() && !s.new_friends.contains(&id) {
+                    s.new_friends.push(id);
+                }
+            },
             cx,
         );
+    }
+
+    /// Friends added by a code this run, until the panel closes.
+    pub fn is_new_friend(&self, id: &str) -> bool {
+        self.new_friends.iter().any(|f| f == id)
+    }
+
+    pub fn forget_new_friends(&mut self) {
+        self.new_friends.clear();
+    }
+
+    /// A new plain invite code for a Discord invite: one per friend
+    /// invited, since a code lets one friend in. It becomes the open invite
+    /// (the Code side shows it) but isn't copied. `None` when friends can't
+    /// be added now; the player is told why.
+    pub fn fresh_invite(&mut self, cx: &mut Context<Self>) -> Option<Task<anyhow::Result<String>>> {
+        let mb = self.mailbox_or_say(cx)?;
+        if self.friends_full() {
+            cx.emit(StoreEvent::Notice("Your friend list is full. Remove a friend to add someone new.".into(), true));
+            return None;
+        }
+        Some(cx.spawn(async move |this, cx| {
+            let (code, secs) = cx.background_spawn(async move { mb.invite_for("") }).await.map_err(|e| anyhow::anyhow!(mailbox::says(&e)))?;
+            this.update(cx, |s, cx| {
+                s.keep_invite(Invite { code: code.clone(), until: Instant::now() + Duration::from_secs(secs), inst: String::new() });
+                cx.notify();
+            })?;
+            Ok(code)
+        }))
     }
 
     /// Removes a friend. Packs followed from them keep their last version;
