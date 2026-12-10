@@ -12,6 +12,8 @@ export function fitCount(ends, width, chipW, gap = 4) {
 export function fitTags(node) {
   const more = node.querySelector(':scope > .fold');
   function run() {
+    // Measure with the row in flow; it is taken out again below when nothing shows.
+    node.style.display = '';
     const box = node.getBoundingClientRect();
     const x0 = box.left;
     const edge = (el) => el.getBoundingClientRect().right - x0;
@@ -20,7 +22,8 @@ export function fitTags(node) {
     more.style.visibility = 'hidden';
     const width = box.width;
     const ends = tags.map(edge);
-    if (!tags.length || ends[ends.length - 1] <= width) return;
+    if (!tags.length) { node.style.display = 'none'; return; }
+    if (ends[ends.length - 1] <= width) return;
     const names = (from) => tags.slice(from).map((t) => t.textContent.trim()).join(', ');
     more.textContent = `+${tags.length}`;
     const k = fitCount(ends, width, more.getBoundingClientRect().width);
@@ -30,9 +33,14 @@ export function fitTags(node) {
     const left = k ? ends[k - 1] + 4 : 0;
     more.style.left = `${left}px`;
     if (left + more.getBoundingClientRect().width <= width) more.style.visibility = '';
+    // Nothing shows: take the row (and its gap) out, so the version chip starts at the same x on every row.
+    else if (!k) node.style.display = 'none';
   }
   const ro = new ResizeObserver(run);
   ro.observe(node);
+  // A row taken out of flow has no size to observe: its container's size and children bring it back.
+  const host = node.parentElement;
+  if (host) ro.observe(host);
   const mo = new MutationObserver(run);
   mo.observe(node, { childList: true });
   run();
