@@ -27,6 +27,8 @@ use std::time::Duration;
 const WITH_VERDICT: usize = 25;
 /// New verdicts worked out per pass on this PC (each reads a report).
 const VERDICTS_PER_PASS: usize = 3;
+/// Crashes older than this fold away under "Older crashes" (seconds).
+const OLDER_AFTER: i64 = 7 * 86_400;
 
 /// The tab's own tabs, the same for instances and servers.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -62,6 +64,8 @@ pub struct Report {
     pub verdict: Option<String>,
     /// Its text says it only followed from an earlier error.
     pub follow_up: bool,
+    /// A few words beside its time: "after updating Large Meals".
+    pub context: Option<String>,
 }
 
 /// What a game's or server's crash list holds; each view keeps one.
@@ -72,13 +76,15 @@ pub struct CrashList {
     pub reports: Option<Result<Vec<Report>, String>>,
     /// Verdicts on this PC's reports already worked out, by report and
     /// time (a report doesn't change once written).
-    verdicts: HashMap<(String, i64), String>,
+    verdicts: HashMap<(String, i64), (String, Option<String>)>,
     /// The report shown beside the list.
     pub picked: Option<String>,
     /// The reports picked with Ctrl / Shift (the shown one alone else).
     pub sel: Selection,
     /// Rows whose folded reports show.
     folds_open: HashSet<String>,
+    /// "Older crashes" is open.
+    older_open: bool,
     pub focus: FocusHandle,
     /// The older logs; `None` until the pane first opens.
     pub old: Option<Result<Vec<log_files::OldLog>, String>>,
@@ -105,6 +111,7 @@ impl CrashList {
             picked: None,
             sel: Selection::new(),
             folds_open: HashSet::new(),
+            older_open: false,
             focus: cx.focus_handle(),
             old: None,
             old_sel: Selection::new(),
@@ -124,6 +131,7 @@ impl CrashList {
         self.picked = None;
         self.sel.clear();
         self.folds_open.clear();
+        self.older_open = false;
         self.old = None;
         self.old_sel.clear();
         self.shared.clear();
@@ -328,11 +336,11 @@ fn roles(list: &[Report]) -> Vec<Role> {
 /// ones already done, returned with the new ones); Hopper Server sends its
 /// own.
 #[allow(clippy::type_complexity)]
-fn list_reports(root: &Path, mut known: HashMap<(String, i64), String>, server: bool) -> Result<(Vec<Report>, HashMap<(String, i64), String>), String> {
+fn list_reports(root: &Path, mut known: HashMap<(String, i64), (String, Option<String>)>, server: bool) -> Result<(Vec<Report>, HashMap<(String, i64), (String, Option<String>)>), String> {
     if let Some(l) = hopper::hopperd::locate(root) {
         let (c, id, _) = l.map_err(|e| format!("{e:#}"))?;
         let list = c.crashes(&id).map_err(|e| format!("{e:#}"))?;
-        let reports = list.into_iter().map(|(rel, modified, verdict, follow_up)| Report { rel, modified: modified as i64, verdict, follow_up }).collect();
+        let reports = list.into_iter().map(|(rel, modified, verdict, follow_up, context)| Report { rel, modified: modified as i64, verdict, follow_up, context }).collect();
         return Ok((reports, known));
     }
     // Over SFTP / FTP: fetch what changed into Hopper's copy first.
@@ -352,7 +360,7 @@ fn list_reports(root: &Path, mut known: HashMap<(String, i64), String>, server: 
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_secs() as i64);
-            Report { rel: format!("crash-reports/{}", p.file_name().unwrap_or_default().to_string_lossy()), modified, verdict: None, follow_up: false }
+            Report { rel: format!("crash-reports/{}", p.file_name().unwrap_or_default().to_string_lossy()), modified, verdict: None, follow_up: false, context: None }
         })
         .collect();
     reports.sort_by(|a, b| b.modified.cmp(&a.modified).then(b.rel.cmp(&a.rel)));
@@ -369,12 +377,15 @@ fn list_reports(root: &Path, mut known: HashMap<(String, i64), String>, server: 
                 budget -= 1;
                 let path = root.join(&r.rel);
                 let c = if server { hopper::crashdetect::server_report(root, &path) } else { hopper::crashdetect::game_report(root, &path) };
-                let v = c.map(|c| hopper::crashdetect::verdict(&c, &|s| hopper::crashdetect::jar_name(&mods, &s.file_name))).unwrap_or_default();
+                let v = c
+                    .map(|c| (hopper::crashdetect::verdict(&c, &|s| hopper::crashdetect::jar_name(&mods, &s.file_name)), hopper::crashdetect::row_context(&c)))
+                    .unwrap_or_default();
                 known.insert(key, v.clone());
                 v
             }
         };
-        r.verdict = Some(v).filter(|v| !v.is_empty());
+        r.verdict = Some(v.0).filter(|v| !v.is_empty());
+        r.context = v.1;
     }
     // Marks the first pass done (no report has an empty path).
     known.entry((String::new(), 0)).or_default();
@@ -518,10 +529,28 @@ pub fn list_column<V: Host>(this: &mut V, stacked: bool, cx: &mut Context<V>) ->
     let many = l.sel.many();
     let sel_order = l.sel.in_order(&order);
     let is_sel = |rel: &str| l.sel.contains(rel);
+    // Crashes whose newest report is over a week old fold away at the
+    // bottom (only out of sight: nothing is deleted).
+    let cutoff = hopper::time::now() - OLDER_AFTER;
+    let top = |i: usize| match roles[i] {
+        Role::FollowUp(Some(l)) | Role::Repeat(l) => l,
+        _ => i,
+    };
+    let is_old = |i: usize| list[top(i)].modified < cutoff;
+    let older_groups = (0..list.len()).filter(|&i| top(i) == i && is_old(i)).count();
+    let older_open = l.older_open || picked.as_ref().is_some_and(|p| list.iter().position(|r| &r.rel == p).is_some_and(is_old));
+    let this_week = list.iter().filter(|r| r.modified >= cutoff).count();
+    let latest = first_shown(&list);
     let mut rows: Vec<AnyElement> = Vec::new();
+    let mut old_rows: Vec<AnyElement> = Vec::new();
     for (i, r) in list.iter().enumerate().filter(|(i, _)| shown(*i)) {
+        let rows = if is_old(i) { &mut old_rows } else { &mut rows };
         let sel = if many { is_sel(&r.rel) } else { picked.as_ref() == Some(&r.rel) };
         let folded = matches!(roles[i], Role::FollowUp(Some(_)) | Role::Repeat(_));
+        let newest = latest.as_ref() == Some(&r.rel);
+        // A few words beside the time: what the crash followed, or how often.
+        let n = hopper::crashgroup::times(&roles, i);
+        let context = r.context.clone().filter(|_| !folded).or_else(|| (n > 1).then(|| format!("happened {n} times")));
         // The row names the mod it blames, with how sure Hopper is beside
         // the time (the same chip words as the card's).
         let (title, sure) = match &roles[i] {
@@ -534,7 +563,6 @@ pub fn list_column<V: Host>(this: &mut V, stacked: bool, cx: &mut Context<V>) ->
                 None => (file_name(&r.rel).to_string(), None),
             },
         };
-        let n = hopper::crashgroup::times(&roles, i);
         let rel = r.rel.clone();
         // Right-click on a picked row acts on every picked row.
         let menu_group = if many && sel { picked_groups(&sel_order, &groups) } else { group_of(i) };
@@ -561,30 +589,29 @@ pub fn list_column<V: Host>(this: &mut V, stacked: bool, cx: &mut Context<V>) ->
                         .child(title),
                 )
                 .child(
+                    // Time and context are one text that wraps inside itself,
+                    // so a narrow list never starts a line with a lone "·".
                     h_flex()
                         .gap_2()
-                        .flex_wrap()
-                        .items_center()
+                        .items_start()
+                        .when(newest, |d| d.child(div().flex_none().child(widgets::chip(theme.primary).child("Latest"))))
                         .child(
-                            widgets::caption(log_files::when(r.modified), cx)
+                            div()
+                                .child(match context {
+                                    Some(t) => format!("{} · {t}", log_files::when(r.modified)),
+                                    None => log_files::when(r.modified),
+                                })
+                                .text_color(theme.muted_foreground)
                                 .id(("crash-when", i))
+                                .flex_1()
+                                .min_w_0()
                                 .tooltip({
                                     let full = hopper::time::exact_full(r.modified);
                                     move |w, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(w, cx)
                                 })
                                 .text_xs(),
                         )
-                        .children(sure.map(|c| certainty_chip(c, cx)))
-                        .when(n > 1, |d| {
-                            let tip = format!("The same crash {n} times in a row");
-                            d.child(
-                                div()
-                                    .id(("crash-times", i))
-                                    .flex_none()
-                                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-                                    .child(widgets::chip(theme.danger).child(format!("×{n}"))),
-                            )
-                        }),
+                        .children(sure.map(|c| div().flex_none().child(certainty_chip(c, cx)))),
                 )
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     window.focus(&this.list().focus, cx);
@@ -660,7 +687,6 @@ pub fn list_column<V: Host>(this: &mut V, stacked: bool, cx: &mut Context<V>) ->
         selection::floating("crash-bulk", bar)
     });
     let key_order = order.clone();
-    let total = list.len();
     let side = div()
         .id("crash-list")
         .size_full()
@@ -679,7 +705,11 @@ pub fn list_column<V: Host>(this: &mut V, stacked: bool, cx: &mut Context<V>) ->
                                 .text_xs()
                                 .font_semibold()
                                 .text_color(theme.muted_foreground)
-                                .child(if total == 1 { "1 crash".to_string() } else { format!("{total} crashes") }),
+                                .child(match this_week {
+                                    0 => "None this week".to_string(),
+                                    1 => "This week · 1 crash".to_string(),
+                                    n => format!("This week · {n} crashes"),
+                                }),
                         )
                         .child(
                         Button::new("crash-clear")
@@ -692,6 +722,38 @@ pub fn list_column<V: Host>(this: &mut V, stacked: bool, cx: &mut Context<V>) ->
                     ),
                 )
                 .children(rows)
+                .when(older_groups > 0, |d| {
+                    d.child(
+                        h_flex()
+                            .id("crash-older")
+                            .mt_2()
+                            .gap_1()
+                            .px_2()
+                            .py_1()
+                            .rounded(theme.radius)
+                            .clickable(cx)
+                            .hover(|s| widgets::row_hover(s, cx))
+                            .child(Icon::new(if older_open { IconName::ChevronDown } else { IconName::ChevronRight }).xsmall().text_color(theme.muted_foreground))
+                            .child(div().text_xs().font_semibold().text_color(theme.muted_foreground).child(format!("Older crashes ({older_groups})")))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let l = this.list_mut();
+                                l.older_open = !l.older_open;
+                                cx.notify();
+                            })),
+                    )
+                    .when(older_open, |d| {
+                        d.child(
+                            // Not `caption`: it truncates, and this note wraps.
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .px_2()
+                                .pb_1()
+                                .child("Crashes older than 7 days fold away here. They come back up if they happen again."),
+                        )
+                        .children(old_rows)
+                    })
+                })
                 // Room under the last row for the bulk bar.
                 .when(many, |d| d.pb(rems(4.))),
         )
@@ -1269,53 +1331,6 @@ pub fn details_row<V: 'static>(open: bool, on: impl Fn(&mut V, &mut Context<V>) 
         .into_any_element()
 }
 
-/// The crash report's own text under the card: a head with "Jump to the
-/// error" and "Copy", then the lines (the caller's `LineSelect` view).
-pub fn report_pane<V: Host>(lines: AnyElement, has_error: bool, on: impl Fn(&mut V, LogAct, &mut Context<V>) + 'static, cx: &mut Context<V>) -> AnyElement {
-    let theme = cx.theme();
-    let on = std::rc::Rc::new(on);
-    let (j, c) = (on.clone(), on);
-    v_flex()
-        .w_full()
-        .flex_1()
-        .min_h(rems(12.))
-        .rounded(theme.radius_lg)
-        .border_1()
-        .border_color(theme.border)
-        .overflow_hidden()
-        .child(
-            h_flex()
-                .gap_2()
-                .px_3()
-                .py_1p5()
-                .border_b_1()
-                .border_color(theme.border)
-                .bg(theme.secondary)
-                .child(Icon::new(IconName::FileText).small().text_color(theme.muted_foreground))
-                .child(div().text_sm().font_medium().child("The report"))
-                .child(div().flex_1())
-                .child(
-                    Button::new("report-jump")
-                        .xsmall()
-                        .ghost()
-                        .icon(IconName::ArrowDown)
-                        .label("Jump to the error")
-                        .disabled(!has_error)
-                        .on_click(cx.listener(move |this, _, _, cx| j(this, LogAct::JumpError, cx))),
-                )
-                .child(
-                    Button::new("report-copy")
-                        .xsmall()
-                        .ghost()
-                        .icon(IconName::Copy)
-                        .label("Copy")
-                        .on_click(cx.listener(move |this, _, _, cx| c(this, LogAct::Copy, cx))),
-                ),
-        )
-        .child(v_flex().flex_1().min_h_0().p_1().child(lines))
-        .into_any_element()
-}
-
 /// "Open report" for a crash report file.
 pub fn open_button(path: PathBuf) -> AnyElement {
     Button::new("crash-open-report")
@@ -1349,7 +1364,7 @@ mod tests {
     use super::{Report, pick_after_poll};
 
     fn rep(rel: &str, modified: i64) -> Report {
-        Report { rel: rel.into(), modified, verdict: None, follow_up: false }
+        Report { rel: rel.into(), modified, verdict: None, follow_up: false, context: None }
     }
 
     #[test]

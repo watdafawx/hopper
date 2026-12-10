@@ -21,6 +21,8 @@
   const alive = $derived(['running', 'starting', 'stopping'].includes(server.state));
   const settled = $derived(server.state === 'crashed' || server.state === 'stopped');
   let crash = $state(null);
+  // The panel's read: the lead (the mod every view names first), its headline and rollback.
+  let info = $state(null);
   let mods = $state([]);
   let busy = $state(false);
   let back = $state(false);
@@ -33,6 +35,7 @@
       const m = r.crash ? (await api(`${base}/mods/list`)).mods || [] : [];
       if (n !== seq) return;
       crash = r.crash;
+      info = r;
       mods = m;
       if (r.crash) crashes[server.id] = r.crash.when;
       else delete crashes[server.id];
@@ -62,12 +65,12 @@
   }
 
   const bare = (f) => (f || '').toLowerCase().replace(/\.disabled$/, '');
-  const st = $derived(crash?.stopped && (crash.suspects || []).some((s) => s.file_name === crash.stopped.file_name) ? crash.stopped : null);
-  const stoppedSuspect = $derived(st ? crash.suspects.find((s) => s.file_name === st.file_name) : null);
-  const changed = $derived(stoppedSuspect?.changed || null);
-  const mod = $derived(st ? mods.find((m) => bare(m.file) === bare(st.file_name)) : null);
-  const modName = $derived(st ? mod?.name || st.file_name.replace(/\.disabled$/, '').replace(/\.jar$/, '') : '');
-  const what = $derived(st ? `${modName} stopped it from starting` : crash?.headline || '');
+  const leadFile = $derived(info?.lead || '');
+  // The lead's own update: rolling it back is the fix.
+  const changed = $derived(info?.rollback || null);
+  const mod = $derived(leadFile ? mods.find((m) => bare(m.file) === bare(leadFile)) : null);
+  const modName = $derived(leadFile ? mod?.name || leadFile.replace(/\.disabled$/, '').replace(/\.jar$/, '') : '');
+  const what = $derived(info?.headline || crash?.headline || '');
   const rollLabel = $derived(changed ? (changed.from ? `Roll back ${modName || 'the mod'} to ${changed.from}` : `Roll back ${modName || 'the mod'}`) : '');
 
   async function putBack() {
@@ -86,7 +89,7 @@
 </script>
 
 {#if crash && settled && !hidden}
-  <Notice id="srv-crash" tier="stop" run="crashed" title="The server crashed" subject={what} since={crash.when} closable closeKey={crashCloseKey(server.id, crash)} details={st ? crashDetails : null}>
+  <Notice id="srv-crash" tier="stop" run="crashed" title="The server crashed" subject={what} since={crash.when} closable closeKey={crashCloseKey(server.id, crash)} details={leadFile ? crashDetails : null}>
     {#snippet primary(fit)}
       {#if changed && !back}
         <button class={mainClass(fit)} disabled={busy || alive} title={alive ? 'Stop the server first' : `${fit.narrow ? rollLabel + '. ' : ''}Swaps in the older copy. The newer one goes to Mods › History.`} onclick={putBack}><Undo2 size={13} />{fit.narrow ? `Roll back ${modName || 'the mod'}` : rollLabel}</button>
@@ -99,7 +102,7 @@
 {/if}
 
 {#snippet crashDetails()}
-  {#if st}<span class="mod">{#if mod?.icon}<img src={mod.icon} alt="" width="16" height="16" />{:else}<span class="ph"></span>{/if}<b>{modName}</b> stopped it from starting</span>{/if}
+  {#if leadFile}<span class="mod">{#if mod?.icon}<img src={mod.icon} alt="" width="16" height="16" />{:else}<span class="ph"></span>{/if}<b>{modName}</b></span>{#if info.explain}<span> {info.explain}</span>{/if}{/if}
 {/snippet}
 
 <style>

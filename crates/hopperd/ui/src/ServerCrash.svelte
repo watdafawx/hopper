@@ -1,10 +1,12 @@
 <script>
   // After a crashed start: the panel's read of the crash, laid out like
-  // Hopper desktop's crash card (logs.rs crash_card, logs/crash_story.rs):
-  // when a mod stopped the server from starting and the crash came after,
-  // the fix first, then "What happened" in order; otherwise the headline
-  // and each mod it names, most certain first, with Certain / Likely /
-  // Possible and why. Mod names carry their icon and open the mod peek.
+  // Hopper desktop's calm crash card (logs/crash_lead.rs): when the crash
+  // names a mod, a plain headline, the most likely cause, one main fix
+  // (roll back its update, else turn it off) and Details with the story
+  // and every mod it names. The panel picks the lead, the fix and the story
+  // (crashdetect::lead and friends), so both apps say the same. Otherwise
+  // the headline and each mod it names, most certain first, with Certain /
+  // Likely / Possible and why. Mod names carry their icon and open the mod peek.
   // With `given` (a report picked in Logs & crashes: {crash, report, names,
   // lingered}) it shows that one instead, read-only: no fixes from an old
   // report.
@@ -13,7 +15,6 @@
   import { api, post } from './lib/api.js';
   import { followJob } from './lib/jobs.js';
   import { removeMods, setOn } from './lib/modops.js';
-  import { relative } from './lib/worlds.js';
   import { say } from './lib/toast.svelte.js';
   import { confirmIt } from './lib/dialog.svelte.js';
   import { exactLabel, fullDate } from './lib/worlds.js';
@@ -44,6 +45,10 @@
   // Looked at again when the server stops or crashes (a new start's result).
   const settled = $derived(server.state === 'crashed' || server.state === 'stopped');
   let crash = $state(null);
+  // The panel's read for the card: lead, headline, explain, rollback, offer, story.
+  let info = $state(null);
+  // Details (the story and every mod the crash names) open.
+  let details = $state(false);
   // What Hopper changed for each setting turned off since (lines: [isNew, text]).
   let changes = $state([]);
   // A changed setting being sent to players (the push dialog's items).
@@ -79,6 +84,7 @@
       if (crash?.when !== r.crash?.when) back = null;
       picking = false;
       crash = r.crash;
+      info = r;
       report = r.report;
       lingered = r.lingered || null;
       changes = r.changes || [];
@@ -95,6 +101,8 @@
   async function loadGiven(g) {
     const n = ++seq;
     crash = g.crash;
+    info = g;
+    details = false;
     report = g.report;
     lingered = g.lingered || null;
     needsNow = g.needs || {};
@@ -185,34 +193,31 @@
   const isOn = (file) => modOf(file)?.enabled !== false;
 
   const suspects = $derived(crash?.suspects || []);
-  // The mod that stopped the server, when the crash came after it.
-  const st = $derived(crash?.stopped && suspects.some((s) => s.file_name === crash.stopped.file_name) ? crash.stopped : null);
-  const rootSuspect = $derived(st ? suspects.find((s) => s.file_name === st.file_name) : null);
-  // The change the error names; once put back from here the crash no
-  // longer names it, so the card keeps it to say so.
-  const changed = $derived(rootSuspect?.changed || (st && back ? back.ch : null));
+  // The mod every view names first (crashdetect::lead), as the panel read it.
+  const lead = $derived(info?.lead ? suspects.find((s) => s.file_name === info.lead) || null : null);
+  // The lead's own update: rolling it back is the main fix.
+  const rollback = $derived(info?.rollback || null);
   // A mod made for an older version of the mod it changes, after that mod
   // was updated: undoing the update is the second choice, after turning
   // the mod off (same as the desktop card).
-  const undoUpdate = $derived(st ? null : suspects.find((s) => s.partner && s.changed)?.changed || null);
-  // Certain and Likely, apart from errors that only followed from another mod's failure (knock-on: never turned off).
+  const undoUpdate = $derived(rollback ? null : suspects.find((s) => s.partner && s.changed)?.changed || null);
   // Plain words for how sure the engine is, same as the desktop app (Sure / Probably / Maybe).
   const wordOf = (c) => ({ Certain: 'Sure', Likely: 'Probably', Possible: 'Maybe' })[c] || c;
   const dotsOf = (c) => ({ Certain: 3, Likely: 2, Possible: 1 })[c] || 1;
   const likely = $derived(suspects.filter((s) => s.certainty !== 'Possible' && !s.knock_on));
-  // Turned off, or removed: Certain and Likely mods still on and here, apart from client-only ones (they go) and a timing problem inside a mod (start again first, same as hopper-core's `to_turn_off`).
-  const toTurnOff = $derived(likely.filter((s) => !s.client_only && !s.timing && modOf(s.file_name) && isOn(s.file_name)));
-  const offAlready = $derived(likely.filter((s) => !s.client_only && !s.timing && modOf(s.file_name) && !isOn(s.file_name)));
-  // The report's own error, after the mod that stopped loading.
-  // Mods the loader named only because they read the stopped mod's unbound
-  // value (same test as hopper-core's only_read).
-  const onlyRead = (s) => s.certainty === 'Possible' && (s.why || '').startsWith('It was reading');
-  const readers = $derived(suspects.filter(onlyRead));
-  const knock = $derived(suspects.filter((s) => (s.knock_on || s.certainty === 'Possible') && !onlyRead(s) && s.file_name !== crash?.stopped?.file_name));
-  const knockOn = $derived(knock.some((s) => s.knock_on));
-  // The rest of the mods the crash names, beside the one that stopped it.
-  const others = $derived(st ? suspects.filter((s) => s.file_name !== st.file_name && !onlyRead(s)) : []);
-  const knockError = $derived((crash?.headline || '').split(' · ').slice(1).join(' · ') || crash?.headline || '');
+  // What "Turn off" acts on (crashdetect::turn_off_offer): the ones still on and here, and the ones off since.
+  const offer = $derived((info?.offer || []).map((f) => suspects.find((s) => s.file_name === f)).filter((s) => s && modOf(s.file_name)));
+  const toTurnOff = $derived(offer.filter((s) => isOn(s.file_name)));
+  const offAlready = $derived(offer.filter((s) => !isOn(s.file_name)));
+  // The button's words, as crashdetect::turn_off_label: a guess or a long name says "this mod".
+  const offLabel = $derived.by(() => {
+    if (toTurnOff.length > 1) return `Turn off ${toTurnOff.length} mods…`;
+    const n = nameOf(toTurnOff[0]?.file_name);
+    return lead?.certainty === 'Possible' || n.length > 28 ? 'Turn off this mod' : `Turn off ${n}`;
+  });
+  // A config switch's button is filled only when no other fix is.
+  const swPri = $derived(!(lead && (rollback || toTurnOff.length)));
+  const story = $derived(info?.story || null);
   // A cause that isn't one mod, said by the crash itself, comes first.
   const note = $derived(
     crash?.advice ||
@@ -222,10 +227,12 @@
       Unknown: "Hopper couldn't tell which mod. The crash report has the details.",
     }[crash?.kind] || null,
   );
-  const versions = (ch) => (ch.from && ch.to ? ` (${ch.from} → ${ch.to})` : '');
   // Mod ids in a reason read as names.
   // The ids of mods it says are missing too (their names come from the panel).
   const named = (why) => readIds(suspects.reduce((w, s) => (s.mod_id && (modOf(s.file_name) || given?.names?.[s.file_name]) ? w.replaceAll(` ${s.mod_id} `, ` ${nameOf(s.file_name)} `).replaceAll(` ${s.mod_id},`, ` ${nameOf(s.file_name)},`).replaceAll(` ${s.mod_id}.`, ` ${nameOf(s.file_name)}.`) : w), why || ''), needNames);
+
+  // One mod: one click. Several: the list to tick first.
+  const offClick = () => (toTurnOff.length === 1 ? turnOff([toTurnOff[0].file_name]) : (picking = true));
 
   // Only the mods ticked in the list "Turn off…" opened.
   async function turnOff(files) {
@@ -415,7 +422,7 @@
 
 {#snippet actions()}
   {#if toTurnOff.length}
-    {#if !picking}<button class="btn sm" disabled={busy} title="Shows which mods first, and why. Turn them back on in Mods." onclick={() => (picking = true)}><PowerOff size={13} />{toTurnOff.length === 1 ? `Turn off ${nameOf(toTurnOff[0].file_name)}…` : `Turn off ${toTurnOff.length} mods…`}</button>{/if}
+    {#if !picking}<button class="btn sm" disabled={busy} title="You can turn it back on in Mods, and History can undo it." onclick={offClick}><PowerOff size={13} />{offLabel}</button>{/if}
   {:else if offAlready.length}
     <span class="done"><Check size={13} />{offAlready.length === 1 ? `${nameOf(offAlready[0].file_name)} is off` : `${offAlready.length} mods are off`}</span>
     <span class="tiny muted">Start the server to try again.</span>
@@ -427,7 +434,7 @@
     <div class="sw">
       {#if isItem(sw)}
         <div class="line">
-          <span>{(i === 0 && !first && (toTurnOff.length || changed)) || (first && i > 0) ? 'Or keep' : 'Keep'}</span>{#if fileOfMod(sw.mod_id)}{@render mod(fileOfMod(sw.mod_id))}{:else}{@render idMod(sw.mod_id)}{/if}<span>and turn off only the item that broke:</span><code>{sw.key} = true</code><span class="tiny muted">in {sw.file}, line {sw.line}</span>
+          <span>{(i === 0 && !first && (toTurnOff.length || rollback)) || (first && i > 0) ? 'Or keep' : 'Keep'}</span>{#if fileOfMod(sw.mod_id)}{@render mod(fileOfMod(sw.mod_id))}{:else}{@render idMod(sw.mod_id)}{/if}<span>and turn off only the item that broke:</span><code>{sw.key} = true</code><span class="tiny muted">in {sw.file}, line {sw.line}</span>
         </div>
         <div class="row acts">
           <button class="btn sm" disabled={busy || alive} title={alive ? 'Stop the server first: it may write its config back when it stops.' : 'Sets it to false after you confirm. The old config goes to Backups.'} onclick={() => switchOff(sw)}><PowerOff size={13} />Turn off {sw.label}…</button>
@@ -440,7 +447,7 @@
         </div>
         {#if sw.why}<div class="tiny muted">{sw.why}</div>{/if}
         <div class="row acts">
-          <button class="btn sm" class:pri={i === 0} disabled={busy || alive} title={alive ? 'Stop the server first: it may write its config back when it stops.' : 'Changes this one setting. The old file goes to Backups, and Undo puts it back.'} onclick={() => switchOff(sw)}><PowerOff size={13} />{action(sw)}</button>
+          <button class="btn sm" class:pri={i === 0 && swPri} disabled={busy || alive} title={alive ? 'Stop the server first: it may write its config back when it stops.' : 'Changes this one setting. The old file goes to Backups, and Undo puts it back.'} onclick={() => switchOff(sw)}><PowerOff size={13} />{action(sw)}</button>
           <button class="btn sm ghost" title="Opens the file in the editor" onclick={() => openFile(sw.file)}><FileText size={13} />Open config</button>
         </div>
       {/if}
@@ -483,70 +490,67 @@
           {/if}
         </div>
       {/if}
-      {#if report}<button class="btn sm" title="Opens the crash report file" onclick={() => openFile(report)}><FileText size={13} />Open report</button>{/if}
+      {#if report && !lead}<button class="btn sm" title="Opens the crash report file" onclick={() => openFile(report)}><FileText size={13} />Open report</button>{/if}
       {#if !given}<button class="btn sm ghost icon" title="Look again" disabled={checking} onclick={load}><RefreshCw size={13} /></button>{/if}
     </div>
 
-    {#if st}
-      <div class="line">{@render mod(st.file_name)}<span>stopped the server from starting</span>{@render tag('Certain')}</div>
-      {#if canFix && (changed || toTurnOff.length || offAlready.length || switches.length || switchedOff.length)}
-        <div class="fix">
-          {#if changed}
-            {@const isBack = back && back.name === changed.name}
-            <div class="line strong">{@render mod(isBack ? back.file : changed.file_name)}<span>was updated {relative(changed.when)}{versions(changed)}</span></div>
-            <div class="row acts">
-              {#if isBack}
-                <span class="done"><Check size={13} />{back.from || 'The older version'} is back</span>
-                <span class="tiny muted">Start the server to try again. Mods › History has the newer one.</span>
-              {:else}
-                <button class="btn sm pri" disabled={busy || alive} title={alive ? 'Stop the server first' : 'Swaps in the copy Hopper kept. The newer one goes to Mods › History, so you can undo this there.'} onclick={() => putBack(changed)}><Undo2 size={13} />{changed.from ? `Roll back to ${changed.from}` : 'Roll back to the older version'}</button>
-                {@render actions()}
-                <span class="tiny muted">{changed.to ? `${changed.to} goes to Backups.` : 'The newer one goes to Backups.'}</span>
-              {/if}
-            </div>
-            {@render picker()}
-          {:else if first}
-            {@render switchRows()}
-            {#if toTurnOff.length || offAlready.length}<div class="row acts or"><span class="tiny muted">Or</span>{@render actions()}</div>{@render picker()}{/if}
-          {:else if toTurnOff.length || offAlready.length}
-            <div class="row acts">{@render actions()}</div>
-            {@render picker()}
+    {#if lead}
+      <h2 class="hl">{info.headline}</h2>
+      <p class="reason">{info.explain || named(lead.why)}</p>
+      <div class="cause">
+        <span class="muted">{lead.certainty === 'Possible' ? 'Best guess' : 'Most likely cause'}</span>{@render mod(lead.file_name)}{@render tag(lead.certainty)}
+      </div>
+      {#if canFix}
+        {#if back}
+          <div class="row acts"><span class="done"><Check size={13} />{back.from || 'The older version'} is back</span><span class="tiny muted">Start the server to try again. Undo from Mods › History.</span></div>
+        {:else if rollback || toTurnOff.length || undoUpdate}
+          <div class="row acts">
+            {#if rollback}<button class="btn pri" disabled={busy || alive} title={alive ? 'Stop the server first' : 'Swaps in the copy Hopper kept. The newer one goes to Mods › History, so you can undo this there.'} onclick={() => putBack(rollback)}><Undo2 size={14} />{rollback.from ? `Roll back to ${rollback.from}` : 'Roll back to the older version'}</button>{/if}
+            {#if toTurnOff.length && !picking}<button class="btn" class:pri={!rollback} disabled={busy} title="You can turn it back on in Mods, and History can undo it." onclick={offClick}><PowerOff size={14} />{offLabel}</button>{/if}
+            {#if undoUpdate}<button class="btn" disabled={busy || alive} title={alive ? 'Stop the server first' : `Puts back ${undoUpdate.name} ${undoUpdate.from} from History. It may help.`} onclick={() => putBack(undoUpdate)}><Undo2 size={14} />Undo the {undoUpdate.name} update</button>{/if}
+          </div>
+          {#if rollback || toTurnOff.length}<div class="tiny muted safe">{rollback ? 'Rolling back is safe. The newer version goes to History, so you can undo it there.' : 'Turning it off is safe. You can turn it back on in Mods, and History can undo it.'}</div>{/if}
+          {@render picker()}
+        {:else if offAlready.length}
+          <div class="row acts">{@render actions()}</div>
+        {/if}
+        {#if !rollback && (switches.length || switchedOff.length)}<div class="switches">{@render switchRows()}</div>{/if}
+      {/if}
+      <div class="row acts dt">
+        <button class="btn sm ghost dbtn" aria-expanded={details} onclick={() => (details = !details)}>{#if details}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}Details</button>
+        {#if report}<button class="btn sm" title="Opens the crash report file" onclick={() => openFile(report)}><FileText size={13} />Open report</button>{/if}
+      </div>
+      {#if details}
+        <div class="story">
+          {#if story?.timeline?.length}
+            <section>
+              <b class="sh">What happened</b>
+              {#each story.timeline as m, k (k)}<div class="moment"><span class="mw">{m.when}</span><span class="mt">{m.text}</span></div>{/each}
+            </section>
           {/if}
-          {#if changed || !first}{@render switchRows()}{/if}
+          {#if story?.others?.length}
+            <section>
+              <b class="sh">Other mods that failed</b>
+              <div class="tiny muted wrap">These stopped because the first one did. They don't need fixing.</div>
+              <div class="others">{#each story.others as o (o.file)}<span class="other">{@render mod(o.file, o.name)}</span>{/each}</div>
+            </section>
+          {/if}
+          {#if story?.error}
+            <section>
+              <b class="sh">Error from the game</b>
+              <pre class="errline">{story.error}</pre>
+            </section>
+          {/if}
+          {#if suspects.length}
+            <section>
+              <b class="sh">Mods in this crash, most likely first</b>
+              <div class="rows">{#each fold(suspects) as s (s.file_name)}{@render susRow(s)}{/each}</div>
+              {@render moreBtn(suspects.length)}
+            </section>
+          {/if}
         </div>
       {/if}
-      <b class="what">What happened</b>
-      <ol class="steps">
-        {#if changed}
-          <li><span class="n">1</span><div class="line">{@render mod(back && back.name === changed.name ? back.file : changed.file_name)}<span>{changed.from && changed.to ? `was updated from ${changed.from} to ${changed.to}, ${relative(changed.when)}.` : `was updated ${relative(changed.when)}.`}</span></div></li>
-        {/if}
-        <li>
-          <span class="n cause">{changed ? 2 : 1}</span>
-          <div>
-            <div class="line">{@render mod(st.file_name)}{@render tag('Certain')}<span>{st.error ? 'stopped loading with this error:' : 'failed while the server was loading.'}</span></div>
-            {#if st.error}<div class="tiny muted quote">"{st.error}"</div>{/if}
-            {#each readers as s (s.file_name)}<div class="line muted">{@render mod(s.file_name)}<span>was reading it when it failed.</span>{@render tag('Possible')}</div>{/each}
-            {#if rootSuspect}{@render help(rootSuspect)}{/if}
-          </div>
-        </li>
-        {#if st.skipped?.length}
-          <li><span class="n">{changed ? 3 : 2}</span><div class="line"><span>Loading went on broken. {st.skipped.length === 1 ? '1 mod that needs it was' : `${st.skipped.length} mods that need it were`} skipped:</span>{#each st.skipped as f (f)}{@render mod(f)}{/each}</div></li>
-        {/if}
-        {#if knock.length}
-          <li class="knock">
-            <span class="n">{1 + (changed ? 1 : 0) + 1 + (st.skipped?.length ? 1 : 0)}</span>
-            <div>
-              <div class="line"><span>Then the server crashed in</span>{#each knock as s (s.file_name)}{@render mod(s.file_name)}{/each}<span>{knockOn ? `(waiting on another mod, probably not the cause). That's the report's own error, which only followed from step ${changed ? 2 : 1}:` : "(Maybe). That's the report's own error, which only followed from another mod:"}</span></div>
-              {#if knockError}<div class="tiny muted">{knockError}</div>{/if}
-            </div>
-          </li>
-        {/if}
-      </ol>
-      {#if others.length}
-        <b class="what">Other mods in this crash</b>
-        <div class="rows">{#each fold(others) as s (s.file_name)}{@render susRow(s)}{/each}</div>
-        {@render moreBtn(others.length)}
-      {/if}
+      {#if note}<div class="note">{note}</div>{/if}
     {:else}
       {#if crash.headline}<div class="headline">{crash.headline}</div>{/if}
       {#if likely.length}
@@ -598,22 +602,31 @@
   .line > :global(*) { margin-right: 5px; vertical-align: middle; }
   .strong { font-weight: 600; }
   .headline { font-size: 13px; font-weight: 500; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  .fix { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: var(--radius); border: 1px solid #f9731659; background: #f9731612; }
   .acts { gap: 6px; flex-wrap: wrap; align-items: center; }
-  .what { font-size: 13px; font-weight: 600; padding-top: 4px; }
-  .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-  .steps li { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; }
-  .steps li > div { flex: 1; min-width: 0; }
-  .n { flex: none; width: 20px; height: 20px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 11.5px; background: #a1a1aa33; color: var(--subtle); }
-  .n.cause { background: var(--red); color: #fff; }
-  .knock { color: var(--subtle); }
-  .quote { white-space: normal; }
+  /* The calm card (desktop's crash_lead): headline, reason, the cause box, one main fix. */
+  .hl { margin: 2px 0 0; font-size: 20px; line-height: 28px; font-weight: 600; overflow-wrap: anywhere; }
+  .reason { margin: 0; font-size: 14px; line-height: 21px; color: var(--muted); overflow-wrap: anywhere; }
+  .cause { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--base); font-size: 13px; }
+  .cause > .muted { font-size: 13px; }
+  .safe { white-space: normal; }
+  .dt { padding-top: 2px; }
+  .dbtn { gap: 4px; padding-left: 6px; }
+  .story { display: flex; flex-direction: column; gap: 16px; padding-top: 2px; }
+  .story section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .sh { font-size: 13px; font-weight: 600; }
+  .moment { display: flex; gap: 12px; align-items: baseline; font-size: 13px; line-height: 20px; }
+  .mw { flex: none; width: 4.5rem; font-size: 12px; color: var(--muted); }
+  .mt { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .wrap { white-space: normal; }
+  .others { display: flex; flex-wrap: wrap; gap: 8px; }
+  .other { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--text) 8%, transparent); }
+  .errline { margin: 0; padding: 8px 12px; border-radius: var(--radius); background: color-mix(in srgb, var(--text) 8%, transparent); font-family: var(--mono, Consolas, monospace); font-size: 12px; line-height: 18px; white-space: pre; overflow-x: auto; }
   .rows { display: flex; flex-direction: column; }
   .sus { display: flex; gap: 12px; align-items: flex-start; padding: 4px 0; }
   .who { flex: none; width: 14rem; min-width: 0; }
-  .grade { flex: none; width: 5rem; }
+  .grade { flex: none; min-width: 5rem; }
   .why { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
-  .why .tiny, .quote, .steps .tiny { white-space: normal; overflow-wrap: anywhere; }
+  .why .tiny { white-space: normal; overflow-wrap: anywhere; }
   .need { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--ink-gold); }
   .need .ver { font-family: var(--mono, monospace); }
   .need .muted { color: var(--muted); }

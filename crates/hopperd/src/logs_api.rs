@@ -80,9 +80,33 @@ async fn text(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, P
     Ok(Json(v))
 }
 
+/// What the crash card shows the same way in both apps, worked out by the
+/// engine so the web UI never picks its own lead: `lead` (its jar),
+/// `headline`, `explain`, `rollback` (the lead's own update to undo, or
+/// null), `offer` (the jars "Turn off" acts on), `story` (Details, with
+/// `others` as `{file, name}`) and `title` (the list's verdict).
+pub(crate) fn card(root: &std::path::Path, c: &hopper_core::crashdetect::Crash) -> Value {
+    use hopper_core::crashdetect as cd;
+    let mods = root.join("mods");
+    let name = |f: &str| cd::jar_name(&mods, f);
+    let lead = cd::lead(c);
+    let story = cd::story(root, c, &name);
+    let others: Vec<Value> = story.others.iter().map(|f| json!({ "file": f, "name": name(f) })).collect();
+    json!({
+        "lead": lead.map(|s| &s.file_name),
+        "headline": cd::plain_headline(c, lead.map(|s| name(&s.file_name)).as_deref()),
+        "explain": cd::plain_explain(c),
+        "rollback": cd::lead_rollback(c),
+        "offer": cd::turn_off_offer(c).iter().map(|s| &s.file_name).collect::<Vec<_>>(),
+        "story": { "timeline": story.timeline, "others": others, "error": story.error },
+        "title": hopper_core::crashgroup::row_verdict(&cd::verdict(c, &|s| name(&s.file_name))).title,
+    })
+}
+
 /// Verdicts already worked out, by report and its size and time: a crash
-/// report doesn't change once written.
-type Verdicts = std::collections::HashMap<(std::path::PathBuf, u64, u64), String>;
+/// report doesn't change once written. With each, the row's few words
+/// beside its time ("after updating Large Meals").
+type Verdicts = std::collections::HashMap<(std::path::PathBuf, u64, u64), (String, Option<String>)>;
 static VERDICTS: std::sync::LazyLock<std::sync::Mutex<Verdicts>> = std::sync::LazyLock::new(Default::default);
 
 /// How many of the newest reports get a verdict in the list.
@@ -113,25 +137,28 @@ async fn crashes(State(app): State<Arc<App>>, headers: HeaderMap, method: Method
                 let p = e.root.join(&f.path);
                 let key = (p.clone(), f.size, f.modified);
                 let cached = VERDICTS.lock().unwrap_or_else(|x| x.into_inner()).get(&key).cloned();
-                let verdict = match cached {
-                    Some(v) => Some(v),
+                let (verdict, context) = match cached {
+                    Some((v, ctx)) => (Some(v), ctx),
                     None if i < WITH_VERDICT && budget == 0 => {
                         pending = true;
-                        None
+                        (None, None)
                     }
                     None if i < WITH_VERDICT => {
                         budget -= 1;
                         let v = hopper_core::crashdetect::server_report(&e.root, &p)
-                            .map(|c| hopper_core::crashdetect::verdict(&c, &|s| hopper_core::crashdetect::jar_name(&mods, &s.file_name)))
+                            .map(|c| {
+                                let v = hopper_core::crashdetect::verdict(&c, &|s| hopper_core::crashdetect::jar_name(&mods, &s.file_name));
+                                (v, hopper_core::crashdetect::row_context(&c))
+                            })
                             .unwrap_or_default();
                         VERDICTS.lock().unwrap_or_else(|x| x.into_inner()).insert(key, v.clone());
-                        Some(v)
+                        (Some(v.0), v.1)
                     }
-                    None => None,
+                    None => (None, None),
                 };
                 // Read from the report's own text (the verdict can't tell).
                 let follow = i < WITH_VERDICT && f.path.ends_with(".txt") && hopper_core::crashgroup::is_follow_up_text(&hopper_core::logs::tail(&p, 2 << 20));
-                json!({ "path": f.path, "size": f.size, "modified": f.modified, "verdict": verdict, "follow": follow })
+                json!({ "path": f.path, "size": f.size, "modified": f.modified, "verdict": verdict, "context": context, "follow": follow })
             })
             .collect::<Vec<_>>();
         // Follow-up reports (their error only came while the loader undid
@@ -224,7 +251,11 @@ async fn crash_read(State(app): State<Arc<App>>, headers: HeaderMap, method: Met
         let follow_note = c.as_ref().and_then(hopper_core::crashdetect::follow_up_note);
         // What each mod the crash says is missing is now: installed since, the game or its loader, or still missing.
         let needs = c.as_ref().map(|c| hopper_core::crashdetect::need_statuses(&mods, c)).unwrap_or_default();
-        Ok(json!({ "crash": c, "report": rel, "names": names, "needs": needs, "lingered": lingered, "follow_note": follow_note }))
+        let mut v = json!({ "crash": c, "report": rel, "names": names, "needs": needs, "lingered": lingered, "follow_note": follow_note });
+        if let (Some(Value::Object(extra)), Some(o)) = (c.as_ref().map(|c| card(&e.root, c)), v.as_object_mut()) {
+            o.extend(extra);
+        }
+        Ok(v)
     })
     .await
     .map_err(bad)?

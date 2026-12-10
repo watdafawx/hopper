@@ -1297,7 +1297,7 @@ impl AddonsView {
             !blockers.iter().any(|b| b.file_name.eq_ignore_ascii_case(st.file_name.trim_end_matches(".disabled")))
         });
         // The crash is this table's instance's (`sync`).
-        let stop = stop.filter(|_| self.root.as_ref() == Some(&inst.root));
+        let stop = stop.filter(|_| self.root.as_ref() == Some(&inst.root) && !self.crash_hidden);
         if blockers.is_empty() && stop.is_none() {
             return None;
         }

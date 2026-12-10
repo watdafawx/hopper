@@ -32,7 +32,7 @@ impl LogsView {
     /// The lead of the crash card, or `None` when the crash names no mod to
     /// act on (then the card keeps its plain note).
     pub(super) fn crash_lead(&mut self, root: &Path, c: &Crash, latest: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let lead = hopper::crashdetect::lead_suspect(c)?;
+        let lead = hopper::crashdetect::lead(c)?;
         let theme = cx.theme().clone();
         let store = self.store.read(cx);
         let inst = store.instance(root);
@@ -45,14 +45,21 @@ impl LogsView {
                 .or_else(|| hopper::crashdetect::jar_known_name(&root.join("mods"), f))
         };
         let known = name_of(&lead.file_name);
-        let stopped = c.stopped.as_ref().is_some_and(|st| st.file_name == lead.file_name);
         let what = crash_view::what(c);
-        let headline = hopper::crashdetect::plain_headline(c, Some(known.as_deref().unwrap_or("An unknown mod")), stopped);
+        let headline = hopper::crashdetect::plain_headline(c, Some(known.as_deref().unwrap_or("An unknown mod")));
         // The reason, with mod ids as names. A stuck start says how long it
-        // was quiet instead.
+        // was quiet instead; an update that broke the mod says just that.
         let named: Vec<(String, String)> = c.suspects.iter().filter(|s| !s.mod_id.is_empty()).filter_map(|s| Some((s.mod_id.clone(), name_of(&s.file_name)?))).collect();
         let why = named.iter().fold(lead.why.clone(), |w, (id, n)| w.replace(&format!(" {id},"), &format!(" {n},")).replace(&format!(" {id} "), &format!(" {n} ")));
-        let reason = if c.stuck { hopper::crashdetect::stuck_line(&c.headline, what) } else { why };
+        let reason = if c.stuck { hopper::crashdetect::stuck_line(&c.headline, what) } else { hopper::crashdetect::plain_explain(c).unwrap_or(why) };
+        // The lead's own update broke it: rolling it back is the main fix.
+        let mods = root.join("mods");
+        let rollback = hopper::crashdetect::lead_rollback(c).cloned();
+        // Put back already: the older copy left History for the mods folder.
+        let rolled = rollback.as_ref().is_some_and(|ch| {
+            !hopper::backups::exists(&ch.backup) && ch.backup.file_name().is_some_and(|n| mods.join(n).exists())
+        });
+        let roll = rollback.is_some();
 
         let waiting = c.suspects.iter().filter(|s| s.knock_on).count();
         let offer: Vec<&hopper::crashdetect::Suspect> = hopper::crashdetect::turn_off_offer(c).into_iter().filter(|s| latest && on(&s.file_name)).collect();
@@ -161,14 +168,39 @@ impl LogsView {
                         })),
                 )
                 .into_any_element()
+        } else if rolled {
+            let from = rollback.as_ref().map(|ch| ch.from.clone()).filter(|f| !f.is_empty()).unwrap_or_else(|| "The older version".into());
+            h_flex()
+                .gap_2()
+                .child(widgets::done_mark("crash-put-back-done", format!("{from} is back"), true, cx))
+                .child(widgets::caption("Play to try again. Undo from History.", cx).text_xs())
+                .into_any_element()
         } else {
+            let r5 = root.to_path_buf();
             h_flex()
                 .gap_2p5()
                 .flex_wrap()
+                .when_some(rollback.clone(), |r, ch| {
+                    let label = if ch.from.is_empty() { "Roll back to the older version".to_string() } else { format!("Roll back to {}", ch.from) };
+                    r.child(
+                        Button::new("crash-put-back")
+                            .primary()
+                            .icon(IconName::Undo2)
+                            .label(label)
+                            .tooltip("Swaps in the copy Hopper kept. The newer one goes to History, so you can undo this there.")
+                            .disabled(playing)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let store = this.store.clone();
+                                crate::crash_help::put_back_changed(&store, &r5, &ch, window, cx);
+                                cx.notify();
+                            })),
+                    )
+                })
                 .when(!offer.is_empty(), |r| {
                     r.child(
                         Button::new("crash-turn-off")
-                            .primary()
+                            .when(roll, |b| b.outline())
+                            .when(!roll, |b| b.primary())
                             .icon(IconName::PowerOff)
                             .label(label)
                             .tooltip("You can turn it back on in Mods, and History can undo it.")
@@ -197,7 +229,8 @@ impl LogsView {
                             })),
                     )
                 })
-                .child(match found {
+                // The update broke it: a newer one isn't the fix.
+                .when(!roll, |r| r.child(match found {
                     Found::Update(u) => {
                         let (root_u, text) = (r4.clone(), format!("Update {}", known.clone().unwrap_or_else(|| "it".into())));
                         Button::new("crash-update")
@@ -227,7 +260,7 @@ impl LogsView {
                             cx.notify();
                         }))
                         .into_any_element(),
-                })
+                }))
                 .child(
                     Button::new("crash-open-mods")
                         .ghost()
@@ -240,6 +273,10 @@ impl LogsView {
             "Turned off. Play to see if it fixed the crash. You can turn it back on any time, and History can undo it.".to_string()
         } else if c.stuck {
             "If it is not stuck, just wait. Turning a mod off is safe, and History can undo it.".to_string()
+        } else if roll && !rolled {
+            "Rolling back is safe. The newer version goes to History, so you can undo it there.".to_string()
+        } else if rolled {
+            String::new()
         } else if offer.is_empty() {
             String::new()
         } else {

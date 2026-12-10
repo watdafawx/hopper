@@ -230,6 +230,21 @@ fn run(engine: bool) -> Vec<Row> {
         } else {
             crashdetect::from_report(&root, &report, &mods, |f| hopper_core::deps::own_ids(&dir.join(f)).0)
         };
+        // One story: the row, the card's headline and the "stopped loading"
+        // banner name the same mod first.
+        if let Some(c) = crash.as_ref().filter(|c| !c.stuck) {
+            let jar = |s: &crashdetect::Suspect| crashdetect::jar_name(&dir, &s.file_name);
+            if let Some(l) = crashdetect::lead(c).filter(|l| l.certainty != crashdetect::Certainty::Possible) {
+                let n = jar(l);
+                let v = crashdetect::verdict(c, &jar);
+                let row = hopper_core::crashgroup::row_verdict(&v);
+                assert!(row.title.to_lowercase().starts_with(&n.to_lowercase()) || l.client_only, "{name}: row \"{}\" doesn't lead with {n}", row.title);
+                assert!(crashdetect::plain_headline(c, Some(&n)).starts_with(&n), "{name}: headline");
+                if let Some(st) = &c.stopped {
+                    assert_eq!(crashdetect::is_stopped(c, l), st.file_name == l.file_name, "{name}: banner");
+                }
+            }
+        }
         rows.push(Row { name, case, crash });
     }
     let _ = fs::remove_dir_all(&base);

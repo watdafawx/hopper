@@ -960,10 +960,13 @@ async fn crash(
             let newer = ups.as_ref().and_then(|u| (pid != 0).then(|| u.contains(&pid)));
             s.steps = hopper_core::crashdetect::steps_shown(s, &mods, newer);
         }
-        Some(c)
+        // The lead, headline, rollback, offer and story, as Logs & crashes gets them.
+        let card = crate::logs_api::card(&root, &c);
+        Some((c, card))
     })
     .await
     .map_err(bad)?;
+    let (c, card) = c.unzip();
     let report = c
         .as_ref()
         .and_then(|c| c.source.strip_prefix(&e.root).ok())
@@ -975,7 +978,11 @@ async fn crash(
         c.as_ref().map(|c| c.switched_off.iter().map(|s| hopper_core::configswitch::applied_diff(&e.root, s)).collect()).unwrap_or_default();
     // What each mod the crash says is missing is now (installed since, the game or its loader, still missing).
     let needs = c.as_ref().map(|c| hopper_core::crashdetect::need_statuses(&e.root.join("mods"), c)).unwrap_or_default();
-    Ok(Json(json!({ "crash": c, "report": report, "lingered": lingered, "changes": changes, "needs": needs })))
+    let mut v = json!({ "crash": c, "report": report, "lingered": lingered, "changes": changes, "needs": needs });
+    if let (Some(Value::Object(card)), Some(o)) = (card, v.as_object_mut()) {
+        o.extend(card);
+    }
+    Ok(Json(v))
 }
 
 #[derive(serde::Deserialize)]

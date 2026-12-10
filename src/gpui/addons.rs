@@ -1083,6 +1083,9 @@ pub struct AddonsView {
     /// its error names (with the older copy), for the top notice. None
     /// once that mod is off or the older copy is back.
     pub(crate) crash_stop: Option<(hopper::crashdetect::Stopped, Option<hopper::crashdetect::Changed>)>,
+    /// The page shows Logs & crashes, whose card tells the crash: the top
+    /// notice leaves it out.
+    pub(crate) crash_hidden: bool,
     /// Modrinth is being asked where untagged mods run (one ask at a time).
     pub(crate) sides_busy: bool,
     /// Clicks and pointer, for when Updated rows may go.
@@ -1209,6 +1212,7 @@ impl AddonsView {
             settle: Default::default(),
             crashed: HashMap::new(),
             crash_stop: None,
+            crash_hidden: false,
             sides_busy: false,
             dep_jobs: HashMap::new(),
             dep_done: HashSet::new(),

@@ -583,7 +583,7 @@ impl Render for LogsView {
 impl LogsView {
     /// The crash reports: the instance's notices on top, then the list with
     /// the picked report's card beside it.
-    fn crashes_pane(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn crashes_pane(&mut self, root: &Path, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // What Hopper read from the last crash, when it was one of Hopper's
         // games ("Roll back X" for a mod an older version of it fixes).
         let detected = self.store.update(cx, |s, _| {
@@ -637,8 +637,8 @@ impl LogsView {
         };
         // The Crash Assistant line sits under the card, small and grey.
         let card = v_flex().w_full().gap_3().child(card).child(self.help.clone()).into_any_element();
-        let report = self.report_view(root, window, cx);
-        let split = crash_list::split(self, card, report, "This instance hasn't crashed. If it does, the report and what Hopper makes of it show up here.", cx);
+        // The report's own text opens with "Open report"; the card stands alone.
+        let split = crash_list::split(self, card, None,"This instance hasn't crashed. If it does, the report and what Hopper makes of it show up here.", cx);
         v_flex()
             .flex_1()
             .min_h_0()
@@ -823,8 +823,11 @@ impl LogsView {
                     .into_any_element(),
             );
         }
+        // With a lead, Open report sits beside Details instead.
         if has_report {
-            buttons.push(crash_list::open_button(source.clone()));
+            if !has_lead {
+                buttons.push(crash_list::open_button(source.clone()));
+            }
         } else if source.is_file() {
             let p = source.clone();
             buttons.push(Button::new("crash-open-file").small().outline().label("Open file").on_click(move |_, _, _| open_path(&p)).into_any_element());
@@ -874,14 +877,31 @@ impl LogsView {
                 .child(widgets::caption("Mods in this crash, most likely first:", cx).text_xs())
                 .child(v_flex().children(rows))
         });
+        // With a lead, Details tells the story the same way in both apps;
+        // the engine's own list follows it.
+        let told = has_lead.then(|| {
+            let mods = root.join("mods");
+            let story = hopper::crashdetect::story(root, c, &|f| hopper::crashdetect::jar_name(&mods, f));
+            let store3 = self.store.clone();
+            let link_of = |file: &str, key: &str, cx: &App| crash_story::mod_ref(&store3, root, file, key, cx);
+            crate::crash_view::story_details(&story, &link_of, cx)
+        });
         let detail_body = v_flex()
             .gap_2()
-            .children(raw_headline.filter(|_| listed))
+            .children(told)
+            .children(raw_headline.filter(|_| listed && !has_lead))
             .children(likely_line.filter(|_| listed && !has_lead))
-            .children(list.filter(|_| listed))
-            .children(story_body)
+            .children(list.filter(|_| listed || has_lead))
+            .children(story_body.filter(|_| !has_lead))
             .when_some(note.clone().filter(|_| has_lead), |d, n| d.child(div().text_sm().child(n)));
         let (inline_body, folded_body) = if has_lead { (None, Some(detail_body)) } else { (Some(detail_body), None) };
+        // The lead's own rollback is its main button: no second fix box.
+        let story_fix = story_fix.filter(|_| !(has_lead && hopper::crashdetect::lead_rollback(c).is_some()));
+        let details_button = if has_lead && has_report {
+            h_flex().w_full().gap_2().child(div().flex_1().min_w_0().child(details_button)).child(crash_list::open_button(source.clone())).into_any_element()
+        } else {
+            details_button
+        };
         crash_list::frame(cx)
             .child(crash_list::card_head(title, c.when, times, buttons, cx))
             .children(lead)
@@ -1043,18 +1063,6 @@ impl LogsView {
             job.note(format!("Installed {}", added.join(", ")));
             Ok(crate::store::Msg::added(inst.root.clone(), &before, None))
         });
-    }
-
-    /// The picked crash report's own text, under its card.
-    fn report_view(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let rel = self.crashes.picked.clone()?;
-        let log = self.log.as_ref().filter(|l| l.path == root.join(&rel))?;
-        if log.lines.is_empty() {
-            return None;
-        }
-        let has_error = self.first_error_row().is_some();
-        let lines = crate::line_select::view(self, "report-lines", None, window, cx);
-        Some(crash_list::report_pane(lines, has_error, |this: &mut Self, a, cx| this.log_act(a, cx), cx))
     }
 
     /// A log tab: one toolbar, then the log filling the rest.
