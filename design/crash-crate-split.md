@@ -2,9 +2,45 @@
 
 Goal: move the crash engine (~11k lines) out of `crates/hopper-core` into
 `crates/hopper-crash`, with no behaviour change and no cycle (hopper-core
-depends on it, never the other way). **Status: stopped after the map.** The
-cut needs a wide seam and a rewrite of `crashdetect.rs`, not a move; options
-below.
+depends on it, never the other way). **Status: built as option B, staged
+(2026-12-10).** What was built is under "As built"; the map and options
+below are what it was decided from.
+
+## As built
+
+`crates/hopper-crash` (no hopper-core dependency; regex, serde, serde_json,
+toml, zip, log, flate2) holds crashcard, crashdetect (the rules), crashengine,
+crashgroup, crashloop, crashpacks, crashscan (the signatures), crashsigs,
+crashtrace, logs, modfacts, modindex, modjar, runlog, stuckfile and time, plus
+`crashdetect_fixtures/` and the `crash_corpus` test. hopper-core re-exports
+them under the old paths (`hopper_core::crashengine`, `::time`, ...), so
+src/gpui and hopperd didn't change.
+
+Stayed in hopper-core: `crashapp.rs` (the app's side, declared as
+`crashdetect`: `APP`, detect/reread/from_report/server/... wrappers,
+`LiveWatch`, put_back, turn_off_in, config_differs, steps_shown, history),
+crashscan's `last_crash*` (Hopper Server and remote folders), crashconfig,
+crashfiles, stuckstart, and `deps` (its caches: own_ids on disk, threaded
+reads).
+
+Seams:
+- `modfacts::ModFacts`: own_ids, own_version, wants, provides, range_for,
+  dependents. `deps::Jars` (cached) in the app, `modjar::Plain` in tests.
+- `crashdetect::Env`: `facts`, `history(root) -> Vec<HistorySet>`,
+  `added(root) -> HashMap<file, secs>`, `switches(...)` (config
+  suggestions) and `kept(backup)`; every rule entry point has a `_with(env,
+  ...)` form. History comes in as plain `crashengine::HistorySet`s.
+- `modjar`: the pure jar reader moved out of `deps` (Toml, JarInfo, view,
+  versions_in, accepts, ...); `deps` builds on it.
+- `time::utc_offset_secs` moved from `hosting::schedule`; `LIBRARY_MIN`
+  from `bisect` (re-exported there).
+
+Tests: the rules' own tests run in hopper-crash with an empty Env. The nine
+that need History, Hopper's mod list or config files moved to crashapp.rs
+unchanged; two were split (the rule half stays, the History half is
+`the_older_copy_from_history_is_put_back` and
+`the_live_watch_warns_only_about_real_mixin_failures`). All 139 earlier crash
+test names still exist, plus those two; the corpus table is identical.
 
 ## What each module uses from the rest of hopper-core
 
@@ -83,15 +119,21 @@ behaviour-neutral and checked with the corpus (`CORPUS=1`) before the next:
   when hopper-core's tests are wanted; the win is mainly for
   `cargo test -p hopper-crash`.
 
+After the split (same machine; the hopper-crash "cold" build is its own
+crate from scratch with `CARGO_INCREMENTAL=0`, deps cached):
+- `test -p hopper-crash --lib --no-run`, cold: 8s.
+- The same after touching `crashgroup.rs`: 2s (was 25s through hopper-core).
+- `test -p hopper-core --lib --no-run` after touching a rule
+  (`hopper-crash/src/crashdetect.rs`): 15s; after `crashgroup.rs`: 19s.
+
 ## Tooling that hard-codes paths (for the master)
 
 - `.github/workflows/ci.yml` runs `cargo test -p hopper-core --lib` (lines
-  23, 102): after a move, the crash unit tests stop running in CI unless a
-  `-p hopper-crash` step is added (workflow edit, master only).
-- `X:\Dev\tools\cargo-test-changed.ps1` maps changed folders to packages
-  ("most specific package folder wins"); a new `crates/hopper-crash` should
-  map to hopper-crash + hopper-core + hopper + hopperd - check it.
-- `.claude/skills/hopper-crash-engine/SKILL.md` names
-  `crates/hopper-core/src/crashdetect.rs` etc.; update on move.
-- Fixtures are relative to the source files (`include_str!("crashdetect_fixtures/...")`,
-  `crashconfig.rs` reaches `../crashdetect_fixtures`); they move with them.
+  23, 102): the crash unit tests and the corpus need their own step,
+  `cargo test -p hopper-crash` (lib + crash_corpus; CI sets `CI`, which
+  turns the corpus on). Workflow edit, master only.
+- `X:\Dev\tools\cargo-test-changed.ps1` already maps `crates/hopper-crash`
+  to hopper, hopper-core, hopper-crash and hopperd.
+- Fixtures sit beside the rules; hopper-core's tests reach them as
+  `../../hopper-crash/src/crashdetect_fixtures/` (crashapp.rs, crashconfig.rs)
+  and `sync_crash_bench` reads `../hopper-crash/tests/crash_corpus`.

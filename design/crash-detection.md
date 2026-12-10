@@ -297,11 +297,12 @@ and modified time, so a changed jar is read again and the rest come from the
 file. A namespace with two owners (an addon in its parent's) belongs to
 none; a mod id equal to the namespace wins first. `PackageIndex` reads it.
 
-**Corpus** (`crates/hopper-core/tests/crash_corpus/`, see its README): 20 real
+**Corpus** (`crates/hopper-crash/tests/crash_corpus/`, see its README): 20 real
 crashes (13 problems), anonymised, replayed through `from_report` / `server`
 with fake jars made from each mod list. It prints the older rules alone next
 to the engine and fails if a case either got right goes wrong. Add every new
-crash there first.
+crash there first. Run it with
+`CORPUS=1 cargo test -p hopper-crash --test crash_corpus`.
 
 `hopper --crash-explain <folder> > out.txt` prints a folder's newest crash
 with every fact weighed.
@@ -431,7 +432,9 @@ not its id.
 
 ## Code
 
-- `src/crashdetect.rs`: library, no UI. `detect(inst, started) -> Option<Crash>`,
+- `crates/hopper-crash/src/crashdetect.rs`: the rules, no UI and no ties to
+  the rest of Hopper (see `design/crash-crate-split.md`); the app's side is
+  `crates/hopper-core/src/crashapp.rs`. `detect(inst, started) -> Option<Crash>`,
   plus `signals(text) -> Vec<RawHit>` with pure string parsing for tests.
 - `src/gpui/crash_card.rs`: the card on the Logs tab.
 - Store: when a running instance disappears, spawn `detect` in the
