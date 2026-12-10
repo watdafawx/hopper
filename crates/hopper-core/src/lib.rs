@@ -2,6 +2,12 @@
 //! logs and launching. Shared by Hopper desktop (src/gpui) and Hopper
 //! Server (crates/hopperd).
 
+// Moved to hopper-crash; re-exported so their paths stay as they were.
+pub use hopper_crash::{
+    crashcard, crashengine, crashgroup, crashloop, crashpacks, crashsigs, crashtrace, logs, modfacts, modindex, runlog,
+    stuckfile, time,
+};
+
 pub mod account;
 pub mod applog;
 pub mod actor;
@@ -29,15 +35,12 @@ pub mod configowner;
 pub mod configsync;
 pub mod configswitch;
 pub mod crashconfig;
+// The crash rules live in hopper-crash; crashapp.rs ties them to the app
+// (History, caches, config suggestions) under the old `crashdetect` path.
+#[path = "crashapp.rs"]
 pub mod crashdetect;
-pub mod crashengine;
 pub mod crashfiles;
-pub mod crashgroup;
-pub mod crashloop;
-pub mod crashpacks;
 pub mod crashscan;
-pub mod crashsigs;
-pub mod crashtrace;
 pub mod joinfail;
 pub mod depcheck;
 pub mod deps;
@@ -85,7 +88,6 @@ pub mod loader_installer;
 pub mod launch_native;
 pub mod links;
 pub mod modlinks;
-pub mod logs;
 pub mod mclogs;
 pub mod memory;
 pub mod mcoptions;
@@ -97,7 +99,6 @@ pub mod modnames;
 pub mod modref;
 pub mod modconfig;
 pub mod modfetch;
-pub mod modindex;
 pub mod modpack;
 pub mod modrinth;
 pub mod modsides;
@@ -123,8 +124,6 @@ pub mod revert;
 pub mod rigsync;
 pub mod synctiming;
 pub mod report;
-pub mod runlog;
-pub mod stuckfile;
 pub mod scan;
 pub mod server;
 pub mod server_update;
@@ -152,7 +151,6 @@ pub mod stuckstart;
 pub mod sync;
 pub mod synccore;
 pub mod heap;
-pub mod time;
 pub mod tls;
 #[cfg(feature = "translate")]
 pub mod translate;

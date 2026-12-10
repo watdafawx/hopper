@@ -114,7 +114,7 @@ fn starts_launch(first: &str, started: i64) -> bool {
         // No time to go by: every loader's first line comes from `main`.
         return first.contains("[main/");
     };
-    let start = (started + crate::hosting::schedule::utc_offset_secs()).rem_euclid(86_400);
+    let start = (started + crate::time::utc_offset_secs()).rem_euclid(86_400);
     // Across midnight: the smallest difference either way round.
     let d = (t - start).rem_euclid(86_400);
     let d = if d > 43_200 { d - 86_400 } else { d };

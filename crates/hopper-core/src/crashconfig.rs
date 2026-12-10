@@ -599,7 +599,7 @@ mod tests {
                       [MixinTraceReforged] Mixins in Stack Trace:\n\tnet.minecraft.client.Minecraft:\n\t\torg.embeddedt.modernfix.common.mixin.bugfix.world_leaks.MinecraftMixin (modernfix-modernfix.mixins.json)\n";
         assert!(suggest(&root, listed, "", &["othermod".into()], false).0.is_empty());
         // The real TNP client mixin crash: other mods' mixins.
-        assert!(suggest(&root, &fixture("../crashdetect_fixtures/tnp-client-mixin-crash.txt"), "", &["modernfix".into()], false).0.is_empty());
+        assert!(suggest(&root, &fixture("../../../hopper-crash/src/crashdetect_fixtures/tnp-client-mixin-crash.txt"), "", &["modernfix".into()], false).0.is_empty());
         // A number that isn't a limit setting's value.
         assert!(suggest(&root, "Payload may not be larger than 4096 bytes", "", &["examplebags".into()], false).0.is_empty());
         // A compat package for a mod the setting isn't about.

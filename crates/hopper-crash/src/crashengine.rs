@@ -10,7 +10,7 @@
 
 use crate::crashdetect::{Certainty, Fact, Suspect};
 use regex::Regex;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 fn re(p: &str) -> Regex {
@@ -51,6 +51,34 @@ pub struct Input<'a> {
     pub root: &'a Path,
     /// The jars in its mods folder.
     pub mods: &'a [String],
+    /// What the jars say about themselves.
+    pub facts: &'a dyn crate::modfacts::ModFacts,
+    /// History, as [`HistorySet`]s (any order).
+    pub history: &'a [HistorySet],
+    /// When each jar was added (file name -> seconds), as the instance noted.
+    pub added: &'a std::collections::HashMap<String, i64>,
+}
+
+/// One History entry, as the rules read it: when it was made and the
+/// files it set aside.
+#[derive(Clone, Debug, Default)]
+pub struct HistorySet {
+    pub when: i64,
+    pub files: Vec<HistoryFile>,
+}
+
+/// One file History set aside.
+#[derive(Clone, Debug, Default)]
+pub struct HistoryFile {
+    /// The kept copy.
+    pub path: PathBuf,
+    pub name: String,
+    /// Where it goes back to, relative to the instance ("mods/x.jar").
+    pub restore_to: String,
+    /// The file of the same project in the instance now.
+    pub now: Option<String>,
+    /// Its name for people.
+    pub title: String,
 }
 
 /// One frame of the report's trace, as the rules see it.
@@ -340,7 +368,7 @@ pub fn weigh(
         inp.mods
             .iter()
             .find(|m| ids(m).iter().any(|i| i.eq_ignore_ascii_case(id)))
-            .map(|m| crate::deps::own_ids(&inp.root.join("mods").join(m)).1)
+            .map(|m| inp.facts.own_ids(&inp.root.join("mods").join(m)).1)
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| id.to_string())
     };
@@ -426,9 +454,9 @@ pub fn weigh(
         let path = full.split_once(':').map_or(full.as_str(), |(_, p)| p);
         let has = jar_has_id(&dir.join(&ofile), &ns, path);
         let oname = name(&oid);
-        let over = shown_version(&dir, &ofile);
+        let over = shown_version(inp.facts, &dir, &ofile);
         let ofull = if over.is_empty() { oname.clone() } else { format!("{oname} {over}") };
-        let refs = referencers(&dir, inp.mods, &ns, &full, Some(&ofile));
+        let refs = referencers(inp.facts, &dir, inp.mods, &ns, &full, Some(&ofile));
         for f in &refs {
             let id = ids(f).into_iter().next().unwrap_or_else(|| f.trim_end_matches(".jar").to_string());
             let rname = name(&id);
@@ -556,15 +584,15 @@ pub fn weigh(
 
     // Mods added or updated since the last game that worked.
     if let Some(good) = crate::crashdetect::last_good_run(inp.root) {
-        let added = crate::instances::added_dates(inp.root);
-        let sets: Vec<crate::backups::Set> = crate::backups::list(inp.root).into_iter().filter(|s| s.when > good).collect();
+        let added = inp.added;
+        let sets: Vec<&HistorySet> = inp.history.iter().filter(|s| s.when > good).collect();
         for c in cands.iter_mut().filter(|c| c.score >= POSSIBLE) {
             let bare = c.s.file_name.trim_end_matches(".disabled");
             if added.get(bare).is_some_and(|t| *t > good) {
                 c.fact(CHANGED, 15, "It was added after your last game that worked.".into());
             } else if sets.iter().any(|s| {
                 s.files.iter().any(|f| {
-                    f.restore_to.starts_with("mods/") && crate::deps::own_ids(&f.path).0.iter().any(|i| i.eq_ignore_ascii_case(&c.s.mod_id))
+                    f.restore_to.starts_with("mods/") && inp.facts.own_ids(&f.path).0.iter().any(|i| i.eq_ignore_ascii_case(&c.s.mod_id))
                 })
             }) {
                 c.fact(CHANGED, 15, "It was updated after your last game that worked.".into());
@@ -786,9 +814,9 @@ pub fn version_in_report(text: &str, id: &str) -> Option<String> {
 /// A jar's version for people: the one its metadata gives, unless the
 /// file name has one other version (a jar whose metadata wasn't updated
 /// for its release says the older one inside).
-pub fn shown_version(mods_dir: &Path, file: &str) -> String {
-    let own = crate::deps::own_version(&mods_dir.join(file));
-    let named = crate::deps::versions_in(file);
+pub fn shown_version(facts: &dyn crate::modfacts::ModFacts, mods_dir: &Path, file: &str) -> String {
+    let own = facts.own_version(&mods_dir.join(file));
+    let named = crate::modjar::versions_in(file);
     match named.as_slice() {
         [v] if own.is_empty() || !file.contains(own.as_str()) => v.clone(),
         _ => own,
@@ -813,13 +841,13 @@ fn platform_of(class: &str) -> Option<&'static str> {
 /// steps, and the other mod. `caller` is the jar whose code asked,
 /// `owner` the jar the class should be in (`None`: the game's or the
 /// loader's, or no installed jar has its package).
-pub fn explain_mismatch(mods_dir: &Path, part: &MissingPart, caller: &str, owner: Option<&str>) -> Option<(String, Vec<String>, Option<crate::crashdetect::Partner>)> {
+pub fn explain_mismatch(facts: &dyn crate::modfacts::ModFacts, mods_dir: &Path, part: &MissingPart, caller: &str, owner: Option<&str>) -> Option<(String, Vec<String>, Option<crate::crashdetect::Partner>)> {
     let name_of = |f: &str| {
-        let n = crate::deps::own_ids(&mods_dir.join(f)).1;
+        let n = facts.own_ids(&mods_dir.join(f)).1;
         if n.is_empty() { f.trim_end_matches(".disabled").trim_end_matches(".jar").to_string() } else { n }
     };
     let cname = name_of(caller);
-    let cver = shown_version(mods_dir, caller);
+    let cver = shown_version(facts, mods_dir, caller);
     let cfull = if cver.is_empty() { cname.clone() } else { format!("{cname} {cver}") };
     let Some(owner) = owner.filter(|o| *o != caller) else {
         let p = platform_of(&part.class)?;
@@ -828,15 +856,15 @@ pub fn explain_mismatch(mods_dir: &Path, part: &MissingPart, caller: &str, owner
         return Some((why, steps, None));
     };
     let oname = name_of(owner);
-    let over = shown_version(mods_dir, owner);
+    let over = shown_version(facts, mods_dir, owner);
     let ofull = if over.is_empty() { oname.clone() } else { format!("{oname} {over}") };
     let have = if over.is_empty() { String::new() } else { format!(" (you have {over})") };
     let why = format!("{cfull} was made for a different version of {oname}{have}: it calls {}, which {ofull} doesn't have.", part.what);
-    let owner_ids = crate::deps::own_ids(&mods_dir.join(owner)).0;
-    let range = owner_ids.iter().find_map(|id| crate::deps::range_for(&mods_dir.join(caller), id));
+    let owner_ids = facts.own_ids(&mods_dir.join(owner)).0;
+    let range = owner_ids.iter().find_map(|id| facts.range_for(&mods_dir.join(caller), id));
     let mut steps = Vec::new();
     match &range {
-        Some(r) if !over.is_empty() && crate::deps::accepts(r, &over) == Some(false) => {
+        Some(r) if !over.is_empty() && crate::modjar::accepts(r, &over) == Some(false) => {
             steps.push(format!("Change {oname} to a version {cname} asks for ({r}), or update {cname} to one made for {ofull}."));
         }
         Some(r) => {
@@ -909,13 +937,13 @@ pub fn jar_mentions(jar: &Path, needle: &str) -> bool {
 /// no mod in the trace: those whose name or needs point at the namespace's
 /// mod (an addon of it), and that have the id in their files. Most packs
 /// have only a few such addons, so only those are opened.
-pub fn referencers(mods_dir: &Path, mods: &[String], ns: &str, full: &str, owner: Option<&str>) -> Vec<String> {
+pub fn referencers(facts: &dyn crate::modfacts::ModFacts, mods_dir: &Path, mods: &[String], ns: &str, full: &str, owner: Option<&str>) -> Vec<String> {
     let path = full.split_once(':').map_or(full, |(_, p)| p);
     mods.iter()
         .filter(|f| f.ends_with(".jar") && Some(f.as_str()) != owner)
         .filter(|f| {
             let p = mods_dir.join(f);
-            f.to_ascii_lowercase().contains(ns) || crate::deps::range_for(&p, ns).is_some() || crate::deps::wants(&p).iter().any(|w| w == ns)
+            f.to_ascii_lowercase().contains(ns) || facts.range_for(&p, ns).is_some() || facts.wants(&p).iter().any(|w| w == ns)
         })
         .take(40)
         .filter(|f| {
@@ -1011,7 +1039,7 @@ Caused by: org.spongepowered.asm.mixin.transformer.throwables.InvalidMixinExcept
         jar(&dir.join("addon-2.0.jar"), &toml("addon", "2.0", &[("lib", "[1.17,1.18)")]), &[]);
         jar(&dir.join("lib-1.18.0.jar"), &toml("lib", "1.18.0", &[]), &[]);
         let part = MissingPart { class: "me.lib.Item".into(), what: "a constructor of Item".into() };
-        let (why, steps, partner) = explain_mismatch(&dir, &part, "addon-2.0.jar", Some("lib-1.18.0.jar")).unwrap();
+        let (why, steps, partner) = explain_mismatch(&crate::modjar::Plain, &dir, &part, "addon-2.0.jar", Some("lib-1.18.0.jar")).unwrap();
         assert_eq!(why, "addon mod 2.0 was made for a different version of lib mod (you have 1.18.0): it calls a constructor of Item, which lib mod 1.18.0 doesn't have.");
         assert!(steps[0].contains("[1.17,1.18)"), "{steps:?}");
         assert_eq!(partner.unwrap().version, "1.18.0");
@@ -1033,7 +1061,7 @@ Caused by: org.spongepowered.asm.mixin.transformer.throwables.InvalidMixinExcept
         let mods: Vec<String> = ["chipped-4.0.jar", "addon_chipped-2.0.jar", "other-1.0.jar"].map(String::from).to_vec();
         assert!(!jar_has_id(&dir.join("chipped-4.0.jar"), "chipped", "spruce_torch"));
         assert!(jar_has_id(&dir.join("chipped-4.0.jar"), "chipped", "oak_torch"));
-        assert_eq!(referencers(&dir, &mods, "chipped", "chipped:spruce_torch", Some("chipped-4.0.jar")), ["addon_chipped-2.0.jar"]);
+        assert_eq!(referencers(&crate::modjar::Plain, &dir, &mods, "chipped", "chipped:spruce_torch", Some("chipped-4.0.jar")), ["addon_chipped-2.0.jar"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

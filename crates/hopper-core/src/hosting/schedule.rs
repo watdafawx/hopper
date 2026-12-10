@@ -18,6 +18,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use crate::time::utc_offset_secs;
+
 const SCHEDULE_FILE: &str = ".hopper-schedule.json";
 /// How often the scheduler looks at the servers.
 pub const TICK: Duration = Duration::from_secs(20);
@@ -149,53 +151,6 @@ impl LocalTime {
     pub fn hhmm(self) -> String {
         hhmm(self.minute_of_day())
     }
-}
-
-/// Local time minus UTC, from what Windows says both are now.
-#[cfg(windows)]
-pub(crate) fn utc_offset_secs() -> i64 {
-    #[repr(C)]
-    #[derive(Default)]
-    struct SystemTimeRaw {
-        year: u16,
-        month: u16,
-        day_of_week: u16,
-        day: u16,
-        hour: u16,
-        minute: u16,
-        second: u16,
-        millis: u16,
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetLocalTime(st: *mut SystemTimeRaw);
-        fn GetSystemTime(st: *mut SystemTimeRaw);
-    }
-    let (mut local, mut utc) = (SystemTimeRaw::default(), SystemTimeRaw::default());
-    // SAFETY: both fill the SYSTEMTIME they are given, which is a valid,
-    // writable struct of the right layout.
-    unsafe {
-        GetLocalTime(&mut local);
-        GetSystemTime(&mut utc);
-    }
-    let secs = |t: &SystemTimeRaw| {
-        crate::time::parse_iso(&format!(
-            "{:04}-{:02}-{:02}T{:02}:{:02}",
-            t.year, t.month, t.day, t.hour, t.minute
-        ))
-        .map(|s| s + t.second as i64)
-    };
-    match (secs(&local), secs(&utc)) {
-        // Offsets are whole minutes; rounding absorbs a second ticking
-        // between the two calls.
-        (Some(l), Some(u)) => ((l - u) as f64 / 60.0).round() as i64 * 60,
-        _ => 0,
-    }
-}
-
-#[cfg(not(windows))]
-pub(crate) fn utc_offset_secs() -> i64 {
-    0
 }
 
 /// The next daily restart after `now`, if the schedule has one.

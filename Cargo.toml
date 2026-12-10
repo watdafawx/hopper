@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/hopper-core", "crates/hopperd"]
+members = [".", "crates/hopper-core", "crates/hopper-crash", "crates/hopperd"]
 default-members = ["."]
 resolver = "3"
 
@@ -13,6 +13,7 @@ license = "MIT"
 
 [workspace.dependencies]
 hopper-core = { path = "crates/hopper-core" }
+hopper-crash = { path = "crates/hopper-crash" }
 rusqlite = { version = "0.32", features = ["bundled"] }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

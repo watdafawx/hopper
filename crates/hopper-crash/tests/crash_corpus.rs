@@ -2,16 +2,47 @@
 //! same code the crash card uses, so a new rule can't quietly break an old
 //! case. See `tests/crash_corpus/README.md`.
 //!
-//! `cargo test -p hopper-core --test crash_corpus -- --nocapture` prints the
+//! `cargo test -p hopper-crash --test crash_corpus -- --nocapture` prints the
 //! table. A case with `pass = true` must name its expected mod first (at
 //! least as sure as `at_least`); the others are tracked, not enforced.
 
-use hopper_core::crashdetect::{self, Certainty, Crash};
+use hopper_crash::crashdetect::{self, Certainty, Crash, Env, Suspect, Switch};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+
+// The cases are bare instance folders (no History, no Hopper list, no
+// configs), so the app's side of the rules is empty here, as it is in the
+// app for such a folder.
+fn no_history(_: &Path) -> Vec<hopper_crash::crashengine::HistorySet> {
+    Vec::new()
+}
+fn no_dates(_: &Path) -> HashMap<String, i64> {
+    HashMap::new()
+}
+fn no_switches(_: &Path, _: &str, _: &str, _: &[Suspect], _: bool) -> (Vec<Switch>, Vec<Switch>) {
+    Default::default()
+}
+fn kept(p: &Path) -> bool {
+    p.exists()
+}
+const ENV: Env<'static> =
+    Env { facts: &hopper_crash::modjar::Plain, history: &no_history, added: &no_dates, switches: &no_switches, kept: &kept };
+
+fn server(root: &Path) -> Option<Crash> {
+    crashdetect::server_with(&ENV, root)
+}
+fn server_report(root: &Path, report: &Path) -> Option<Crash> {
+    crashdetect::server_report_with(&ENV, root, report)
+}
+fn from_report(root: &Path, report: &Path, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> Option<Crash> {
+    crashdetect::from_report_with(&ENV, root, report, mods, ids)
+}
+fn jar_name(mods_dir: &Path, file: &str) -> String {
+    crashdetect::jar_name_with(&hopper_crash::modjar::Plain, mods_dir, file)
+}
 
 #[derive(Deserialize)]
 struct Case {
@@ -226,18 +257,18 @@ fn run(engine: bool) -> Vec<Row> {
         }
         let dir = root.join("mods");
         let crash = if case.side == "server" {
-            crashdetect::server(&root)
+            server(&root)
         } else {
-            crashdetect::from_report(&root, &report, &mods, |f| hopper_core::deps::own_ids(&dir.join(f)).0)
+            from_report(&root, &report, &mods, |f| hopper_crash::modjar::own_ids(&dir.join(f)).0)
         };
         // One story: the row, the card's headline and the "stopped loading"
         // banner name the same mod first.
         if let Some(c) = crash.as_ref().filter(|c| !c.stuck) {
-            let jar = |s: &crashdetect::Suspect| crashdetect::jar_name(&dir, &s.file_name);
+            let jar = |s: &crashdetect::Suspect| jar_name(&dir, &s.file_name);
             if let Some(l) = crashdetect::lead(c).filter(|l| l.certainty != crashdetect::Certainty::Possible) {
                 let n = jar(l);
                 let v = crashdetect::verdict(c, &jar);
-                let row = hopper_core::crashgroup::row_verdict(&v);
+                let row = hopper_crash::crashgroup::row_verdict(&v);
                 assert!(row.title.to_lowercase().starts_with(&n.to_lowercase()) || l.client_only, "{name}: row \"{}\" doesn't lead with {n}", row.title);
                 assert!(crashdetect::plain_headline(c, Some(&n)).starts_with(&n), "{name}: headline");
                 if let Some(st) = &c.stopped {
@@ -352,18 +383,18 @@ fn a_follow_up_report_does_not_hide_the_report_that_explains_the_start() {
         fs::File::options().write(true).open(f).unwrap().set_modified(now).unwrap();
     }
 
-    let c = crashdetect::server(&root).expect("the server crashed");
+    let c = server(&root).expect("the server crashed");
     assert_eq!(c.source, first, "the crash is the report that names the mod, not its follow-up");
     assert_eq!(c.suspects.first().map(|s| s.mod_id.as_str()), Some("mysticalagricultureplus"));
 
     // Read on its own (a later start has replaced the log), the follow-up is
     // still a follow-up: the list folds it.
     fs::remove_file(logs.join("latest.log")).unwrap();
-    let name = |s: &crashdetect::Suspect| crashdetect::jar_name(&mods, &s.file_name);
-    let f = crashdetect::server_report(&root, &follow).expect("the follow-up reads");
+    let name = |s: &crashdetect::Suspect| jar_name(&mods, &s.file_name);
+    let f = server_report(&root, &follow).expect("the follow-up reads");
     let fv = crashdetect::verdict(&f, &name);
-    assert!(hopper_core::crashgroup::is_follow_up_verdict(&fv), "follow-up verdict was: {fv}");
-    let e = crashdetect::server_report(&root, &first).expect("the explaining report reads");
-    assert!(!hopper_core::crashgroup::is_follow_up_verdict(&crashdetect::verdict(&e, &name)));
+    assert!(hopper_crash::crashgroup::is_follow_up_verdict(&fv), "follow-up verdict was: {fv}");
+    let e = server_report(&root, &first).expect("the explaining report reads");
+    assert!(!hopper_crash::crashgroup::is_follow_up_verdict(&crashdetect::verdict(&e, &name)));
     let _ = fs::remove_dir_all(&root);
 }

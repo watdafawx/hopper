@@ -18,128 +18,31 @@
 //! - `OutOfMemoryError` and a Java crash file: a note, no mod.
 
 use regex::Regex;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+pub use crate::crashcard::{Certainty, Changed, Crash, CrashKind, Fact, Partner, Stopped, Suspect, Switch};
+
+/// What the rules get from the app for a folder: what its jars say, its
+/// History, when its mods were added, and the config settings that work
+/// around a crash. The rules ask only once a crash needs them.
+pub struct Env<'a> {
+    pub facts: &'a dyn crate::modfacts::ModFacts,
+    /// The folder's History.
+    pub history: &'a dyn Fn(&Path) -> Vec<crate::crashengine::HistorySet>,
+    /// When each jar was added (file name -> seconds), as the instance noted.
+    pub added: &'a dyn Fn(&Path) -> std::collections::HashMap<String, i64>,
+    /// For (folder, report, log, suspects, server): the settings that work
+    /// around the crash as the crash had them, and those changed since.
+    pub switches: &'a dyn Fn(&Path, &str, &str, &[Suspect], bool) -> (Vec<Switch>, Vec<Switch>),
+    /// Whether a mod's older copy (or History's note for it) is still kept.
+    pub kept: &'a dyn Fn(&Path) -> bool,
+}
+
 /// Kept beside the instance until the next game that ends normally.
 pub const FILE: &str = ".hopper-crash.json";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum Certainty {
-    Certain,
-    Likely,
-    Possible,
-}
-
-impl Default for Certainty {
-    fn default() -> Self {
-        Certainty::Possible
-    }
-}
-
-impl Certainty {
-    pub fn label(self) -> &'static str {
-        match self {
-            Certainty::Certain => "Certain",
-            Certainty::Likely => "Likely",
-            Certainty::Possible => "Possible",
-        }
-    }
-
-    /// The word a player reads on a crash card: Sure, Probably, Maybe.
-    /// (`label` stays for the engine's own notes and the web panel's tags.)
-    pub fn word(self) -> &'static str {
-        match self {
-            Certainty::Certain => "Sure",
-            Certainty::Likely => "Probably",
-            Certainty::Possible => "Maybe",
-        }
-    }
-
-    /// How many of the meter's three dots are filled for this word.
-    pub fn dots(self) -> usize {
-        match self {
-            Certainty::Certain => 3,
-            Certainty::Likely => 2,
-            Certainty::Possible => 1,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CrashKind {
-    /// Mods are named.
-    Mods,
-    /// Java ran out of memory.
-    Memory,
-    /// Java itself crashed (a driver or native library).
-    Native,
-    #[default]
-    Unknown,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Suspect {
-    /// The jar in the instance's mods folder (as named on disk).
-    pub file_name: String,
-    /// Its mod id, when the crash says it.
-    pub mod_id: String,
-    pub certainty: Certainty,
-    /// One plain sentence.
-    pub why: String,
-    /// What it needs that isn't installed: (mod id, versions).
-    #[serde(default)]
-    pub needs: Vec<(String, String)>,
-    /// Another mod its error names that changed lately, with its older copy.
-    #[serde(default)]
-    pub changed: Option<Changed>,
-    /// A client-only mod on a dedicated server: it goes, not just off.
-    #[serde(default)]
-    pub client_only: bool,
-    /// What Hopper weighed for it, strongest first: the card's "Why" list
-    /// (see [`crate::crashengine`]). Empty on cards saved before it.
-    #[serde(default)]
-    pub facts: Vec<Fact>,
-    /// The error only followed from another mod's failure (the report's
-    /// own error after loading had failed): shown as "knock-on", never
-    /// turned off.
-    #[serde(default)]
-    pub knock_on: bool,
-    /// What to do about it, in order, one plain sentence each.
-    #[serde(default)]
-    pub steps: Vec<String>,
-    /// The other mod its error is about (the one whose code it called and
-    /// didn't find), to name beside it.
-    #[serde(default)]
-    pub partner: Option<Partner>,
-    /// A timing problem inside this mod (two mods used it at the same
-    /// moment while loading): starting again often fixes it, so the card
-    /// doesn't offer to turn it off first.
-    #[serde(default)]
-    pub timing: bool,
-}
-
-/// A second mod a suspect's error names: its jar, name and version.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Partner {
-    pub file_name: String,
-    pub name: String,
-    pub version: String,
-}
-
-/// One thing a crash says about a mod, and how much it counted for or
-/// against it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Fact {
-    /// The rule that found it (`crashengine::IN_MESSAGE`, …).
-    pub rule: String,
-    /// Points for the mod (negative: against it; 0: where it is, only).
-    pub weight: i32,
-    /// One plain sentence.
-    pub text: String,
-}
 
 /// When a game here last ended without a crash (seconds since the epoch),
 /// beside the instance.
@@ -156,91 +59,6 @@ pub fn last_good_run(root: &Path) -> Option<i64> {
     fs::read_to_string(root.join(GOOD_RUN_FILE)).ok()?.trim().parse().ok()
 }
 
-/// A mod that changed before the crash, which a suspect's error names:
-/// "Forbidden & Arcanus was updated Oct 24 (2.6.1 → 2.6.2)".
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Changed {
-    /// The jar in the mods folder now.
-    pub file_name: String,
-    /// Its display name (or mod id).
-    pub name: String,
-    /// The older copy's version and the installed one's (either may be empty).
-    pub from: String,
-    pub to: String,
-    /// When the older copy was set aside (seconds since the epoch).
-    pub when: i64,
-    /// The older copy, in `.hopper-backups`.
-    pub backup: PathBuf,
-}
-
-/// A mod that failed while the game was loading, when the crash came
-/// after (a knock-on effect): the story the crash card tells.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Stopped {
-    /// Its jar in the mods folder.
-    pub file_name: String,
-    pub mod_id: String,
-    /// Its own error message (empty when the log has none).
-    pub error: String,
-    /// Mods the loader skipped because they need it (jars), from
-    /// `logs/debug.log`.
-    pub skipped: Vec<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Crash {
-    /// When the game ended (seconds since the epoch).
-    pub when: i64,
-    /// The file the findings came from.
-    pub source: PathBuf,
-    /// The report's description and its error line.
-    pub headline: String,
-    pub kind: CrashKind,
-    /// Most certain first.
-    pub suspects: Vec<Suspect>,
-    /// Suspects the player turned off from the crash card, to turn back on.
-    #[serde(default)]
-    pub turned_off: Vec<String>,
-    /// The mod that stopped loading, when the crash followed from that.
-    #[serde(default)]
-    pub stopped: Option<Stopped>,
-    /// Settings in the blamed mods' configs that turn off the item the
-    /// crash names (a workaround that keeps the mod).
-    #[serde(default)]
-    pub switches: Vec<crate::configswitch::Switch>,
-    /// Switches turned off from the card or the config editor since, to
-    /// say so and turn back on.
-    #[serde(default)]
-    pub switched_off: Vec<crate::configswitch::Switch>,
-    /// A dedicated server's crash (the cards say "server", not "game").
-    #[serde(default)]
-    pub server: bool,
-    /// Seconds Java kept running after the server stopped from this crash,
-    /// until Minecraft's watchdog ended it (0: it exited).
-    #[serde(default)]
-    pub lingered: i64,
-    /// One plain sentence about a cause that isn't one mod, with what to do
-    /// (the wrong Java, a graphics driver, a world entry whose mod is gone).
-    #[serde(default)]
-    pub advice: String,
-    /// The older log of the report's start the findings were read from
-    /// ("logs/2026-11-05-7.log.gz"), when it wasn't the current latest.log.
-    #[serde(default)]
-    pub log_file: Option<String>,
-    /// The report's own error only followed from an earlier one (it came
-    /// while the loader undid the registries): it isn't the cause.
-    #[serde(default)]
-    pub follow_up: bool,
-    /// Not a crash: a stuck start's saved thread dump (stuckfile.rs). The
-    /// card says "got stuck starting".
-    #[serde(default)]
-    pub stuck: bool,
-    /// The mod the report's first loading issue names ([`issue_name`]),
-    /// for a title when no mod in the folder matched.
-    #[serde(default)]
-    pub failed_name: String,
-}
-
 /// The quiet line under a crash card whose report only has a follow-up
 /// error, saying where the cause shown came from. `None` when the report
 /// isn't one, or nothing better than it was found (its advice says so).
@@ -254,33 +72,6 @@ pub fn follow_up_note(c: &Crash) -> Option<String> {
         Some(f) => format!("{first} The cause above comes from the log of that start ({f})."),
         None => format!("{first} The cause above comes from the log of that start."),
     })
-}
-
-impl Crash {
-    /// The line the crash card adds when Java didn't exit after the crash.
-    pub fn lingered_note(&self) -> Option<String> {
-        if self.lingered <= 0 {
-            return None;
-        }
-        let how_long = if self.lingered < 90 {
-            format!("{} seconds", self.lingered)
-        } else {
-            let m = (self.lingered + 30) / 60;
-            if m == 1 { "a minute".into() } else { format!("{m} minutes") }
-        };
-        Some(format!("After it stopped, Java kept running for {how_long}, until Minecraft's watchdog ended it."))
-    }
-}
-
-/// Settings in the crash's mods' configs that work around it (see
-/// crashconfig.rs): those still as the crash had them, and those changed
-/// since (the crash is worked around until the next game says otherwise).
-/// Only the Certain and Likely mods' configs are read for what the crash
-/// names; a mixin whose failure is the error points at its own mod.
-fn switches(root: &Path, text: &str, log: &str, suspects: &[Suspect], server: bool) -> (Vec<crate::configswitch::Switch>, Vec<crate::configswitch::Switch>) {
-    let ids: Vec<String> =
-        suspects.iter().filter(|s| s.certainty <= Certainty::Likely && !s.mod_id.is_empty()).map(|s| s.mod_id.clone()).collect();
-    crate::crashconfig::suggest(root, text, log, &ids, server)
 }
 
 fn re(p: &str) -> Regex {
@@ -365,7 +156,7 @@ pub fn need_status(mods: &Path, id: &str) -> NeedStatus {
     let want = loose(id);
     let have = fs::read_dir(mods).into_iter().flatten().flatten().any(|e| {
         let n = e.file_name().to_string_lossy().into_owned();
-        n.ends_with(".jar") && loose(&n).contains(&want) && crate::deps::provides(&e.path()).iter().any(|p| p == id)
+        n.ends_with(".jar") && loose(&n).contains(&want) && crate::modjar::provides(&e.path()).iter().any(|p| p == id)
     });
     if have { NeedStatus::Installed } else { NeedStatus::Missing }
 }
@@ -862,7 +653,10 @@ fn fabric_signals(lines: &[&str], out: &mut Vec<Raw>) {
     }
 }
 
-/// A library (a mod at least [`crate::bisect::LIBRARY_MIN`] others need,
+/// A mod this many others need counts as a library.
+pub const LIBRARY_MIN: usize = 3;
+
+/// A library (a mod at least [`LIBRARY_MIN`] others need,
 /// like Architectury or Cloth Config) is rarely the cause just because the
 /// error passed through its code: it does work for the mods that call it.
 /// Such a suspect drops to possible, and the first other mod in the chain
@@ -882,13 +676,13 @@ fn demote_libraries(suspects: &mut [Suspect], dependents: &std::collections::Has
     let users = |s: &Suspect| -> usize { own_ids(s).iter().map(|i| dependents.get(i).copied().unwrap_or(0)).max().unwrap_or(0) };
     let pass_through = |s: &Suspect| crate::crashtrace::is_pass_through(&s.mod_id) || ids(&s.file_name).iter().any(|i| crate::crashtrace::is_pass_through(i));
     let its_own = |s: &Suspect| own_ids(s).iter().any(|i| named.iter().any(|n| n.eq_ignore_ascii_case(i)));
-    let is_library = |s: &Suspect| (users(s) >= crate::bisect::LIBRARY_MIN || pass_through(s)) && !its_own(s);
+    let is_library = |s: &Suspect| (users(s) >= LIBRARY_MIN || pass_through(s)) && !its_own(s);
     let mut library: Option<String> = None;
     for s in suspects.iter_mut().filter(|s| s.certainty == Certainty::Likely) {
         let n = users(s);
         if is_library(s) {
             s.certainty = Certainty::Possible;
-            s.why = if n >= crate::bisect::LIBRARY_MIN {
+            s.why = if n >= LIBRARY_MIN {
                 format!("A library {n} of your mods use: the error happened in its code, but the mod that used it is more often the cause.")
             } else {
                 "A library: the error happened in its code, but the mod that used it is more often the cause.".into()
@@ -1028,7 +822,7 @@ fn tail(p: &Path, max: u64) -> String {
 /// Whether the game in `root` that started at `started` crashed, and what
 /// its crash names. `mods` are the jars in the mods folder (file names) and
 /// `ids` gives each jar's own mod ids, to match what the crash says.
-pub fn detect(root: &Path, started: i64, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> Option<Crash> {
+pub fn detect_with(env: &Env, root: &Path, started: i64, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> Option<Crash> {
     let mut report = crate::logs::crash_reports(root)
         .into_iter()
         .find(|p| modified_secs(p).is_some_and(|t| t >= started));
@@ -1057,7 +851,7 @@ pub fn detect(root: &Path, started: i64, mods: &[String], ids: impl Fn(&str) -> 
     let loading = loading_lines(&log_path);
     // Backups made after this crash (by a fix) aren't what changed before it.
     let before = report.as_deref().and_then(modified_secs).unwrap_or(now);
-    let (mut suspects, stopped) = analyze(root, &text, &log, &loading, before, mods, &ids);
+    let (mut suspects, stopped) = analyze(env, root, &text, &log, &loading, before, mods, &ids);
     let native_text = native.as_deref().map(|n| tail(n, 64 << 10)).unwrap_or_default();
     let mut advice = crate::crashsigs::advice(&text, &log, &native_text, false);
     if crate::crashsigs::driver_crash(&native_text).is_some() {
@@ -1080,7 +874,7 @@ pub fn detect(root: &Path, started: i64, mods: &[String], ids: impl Fn(&str) -> 
         (None, Some(n)) => native_line(&tail(n, 64 << 10)),
         _ => String::new(),
     };
-    let (switches, switched_off) = switches(root, &text, &log, &suspects, false);
+    let (switches, switched_off) = (env.switches)(root, &text, &log, &suspects, false);
     // The report's own time, as the crash list shows it (Java's crash
     // file has none Hopper trusts: when it was found).
     let when = report.as_deref().and_then(modified_secs).unwrap_or(now);
@@ -1092,7 +886,7 @@ pub fn detect(root: &Path, started: i64, mods: &[String], ids: impl Fn(&str) -> 
 /// count as libraries, which frames name a mod), so an older card doesn't
 /// keep an old guess. `None` when its report is gone or isn't a crash
 /// report, or nothing changed.
-pub fn reread(root: &Path, saved: &Crash, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> Option<Crash> {
+pub fn reread_with(env: &Env, root: &Path, saved: &Crash, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> Option<Crash> {
     let is_report = saved.source.extension().is_some_and(|e| e == "txt") && saved.source.is_file();
     // A card that named nothing is read again too: today's rules may name a
     // mod (a loop the report couldn't show).
@@ -1111,18 +905,18 @@ pub fn reread(root: &Path, saved: &Crash, mods: &[String], ids: impl Fn(&str) ->
     let log = if same_run { before_crash(&tail(&log_path, 2 << 20)).to_string() } else { String::new() };
     let before = modified_secs(&saved.source).unwrap_or(saved.when);
     let text = tail(&saved.source, 2 << 20);
-    let (mut suspects, stopped) = analyze(root, &text, &log, &loading, before, mods, &ids);
+    let (mut suspects, stopped) = analyze(env, root, &text, &log, &loading, before, mods, &ids);
     let mut advice = crate::crashsigs::advice(&text, &log, "", saved.server);
     if !saved.server {
         pack_trigger(root, &text, before, &mut suspects, &mut advice);
     }
-    let (switches, switched_off) = switches(root, &text, &log, &suspects, saved.server);
+    let (switches, switched_off) = (env.switches)(root, &text, &log, &suspects, saved.server);
     // A change already put back (its older copy left backups for the mods
     // folder) stays on the card, to say so.
     for s in suspects.iter_mut().filter(|s| s.changed.is_none()) {
         let kept = saved.suspects.iter().find(|o| o.file_name == s.file_name).and_then(|o| o.changed.clone());
         if let Some(ch) = kept
-            && !crate::backups::exists(&ch.backup)
+            && !(env.kept)(&ch.backup)
             && ch.backup.file_name().is_some_and(|n| root.join("mods").join(n).exists())
         {
             s.changed = Some(ch);
@@ -1144,15 +938,15 @@ pub fn reread(root: &Path, saved: &Crash, mods: &[String], ids: impl Fn(&str) ->
 /// What a crash report names, for a report Hopper didn't see the game
 /// write (the game ran from another launcher, or Hopper was closed).
 /// The game log counts only when it is from the same run.
-pub fn from_report(root: &Path, report: &Path, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> Option<Crash> {
-    from_report_as(root, report, mods, &ids, false)
+pub fn from_report_with(env: &Env, root: &Path, report: &Path, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> Option<Crash> {
+    from_report_as(env, root, report, mods, &ids, false)
 }
 
 /// [`from_report`] for a game or (`server`) a dedicated server. The log is
 /// the one of the report's own start, found by time: latest.log, or an
 /// older one the next start packed away. A report whose error only followed
 /// from an earlier one names the cause only there.
-fn from_report_as(root: &Path, report: &Path, mods: &[String], ids: &impl Fn(&str) -> Vec<String>, server: bool) -> Option<Crash> {
+fn from_report_as(env: &Env, root: &Path, report: &Path, mods: &[String], ids: &impl Fn(&str) -> Vec<String>, server: bool) -> Option<Crash> {
     let written = modified_secs(report)?;
     let text = tail(report, 2 << 20);
     if headline(&text).is_empty() {
@@ -1166,7 +960,7 @@ fn from_report_as(root: &Path, report: &Path, mods: &[String], ids: &impl Fn(&st
         }
         None => (String::new(), String::new()),
     };
-    let (mut suspects, stopped) = analyze(root, &text, &log, &loading, written, mods, ids);
+    let (mut suspects, stopped) = analyze(env, root, &text, &log, &loading, written, mods, ids);
     let kind = if !suspects.is_empty() {
         CrashKind::Mods
     } else if text.contains("OutOfMemoryError") {
@@ -1178,7 +972,7 @@ fn from_report_as(root: &Path, report: &Path, mods: &[String], ids: &impl Fn(&st
     if !server {
         pack_trigger(root, &text, written, &mut suspects, &mut advice);
     }
-    let (switches, switched_off) = switches(root, &text, &log, &suspects, server);
+    let (switches, switched_off) = (env.switches)(root, &text, &log, &suspects, server);
     let log_file = run.filter(|r| !r.is_latest() && !log.is_empty()).map(|r| r.rel);
     let follow_up = text.contains(UNDO_FRAME);
     Some(Crash {
@@ -1202,10 +996,10 @@ fn from_report_as(root: &Path, report: &Path, mods: &[String], ids: &impl Fn(&st
 /// What crash help makes of the newest crash in an instance or server
 /// folder, with everything it weighed, as text (for `hopper
 /// --crash-explain <folder>`: checking a new crash against the rules).
-pub fn explain(root: &Path) -> String {
+pub fn explain_with(env: &Env, root: &Path) -> String {
     let dir = root.join("mods");
     let c = if root.join("server.properties").is_file() {
-        server(root)
+        server_with(env, root)
     } else {
         let mods: Vec<String> = fs::read_dir(&dir)
             .into_iter()
@@ -1217,7 +1011,7 @@ pub fn explain(root: &Path) -> String {
         crate::logs::crash_reports(root)
             .into_iter()
             .next()
-            .and_then(|r| from_report(root, &r, &mods, |f| crate::deps::own_ids(&dir.join(f)).0))
+            .and_then(|r| from_report_with(env, root, &r, &mods, |f| env.facts.own_ids(&dir.join(f)).0))
     };
     let Some(c) = c else { return format!("No crash found in {}.
 ", root.display()) };
@@ -1244,7 +1038,7 @@ pub fn explain(root: &Path) -> String {
 /// What the game or server logs as it writes its crash report. After it
 /// comes the shutdown, where mods can fail too (a config that won't
 /// unload): those errors follow from the crash, so the scan stops here.
-pub(crate) const CRASH_SAVED: [&str; 3] = ["Preparing crash report with UUID", "This crash report has been saved to", "Crash report saved to"];
+pub const CRASH_SAVED: [&str; 3] = ["Preparing crash report with UUID", "This crash report has been saved to", "Crash report saved to"];
 
 /// A log up to the line where the crash report is written.
 pub fn before_crash(log: &str) -> &str {
@@ -1300,7 +1094,7 @@ pub const CLIENT_ONLY_WHY: &str =
 /// (`hs_err_pid*.log`), when it's from the run `logs/latest.log` holds (the
 /// log names it, or ended within a minute of it). A server that ran on, or
 /// started again since, hasn't crashed.
-pub fn server(root: &Path) -> Option<Crash> {
+pub fn server_with(env: &Env, root: &Path) -> Option<Crash> {
     let log_path = root.join("logs").join("latest.log");
     let log_end = modified_secs(&log_path)?;
     let log = tail(&log_path, 2 << 20);
@@ -1369,7 +1163,7 @@ pub fn server(root: &Path) -> Option<Crash> {
         .filter(|n| n.ends_with(".jar") || n.ends_with(".jar.disabled"))
         .collect();
     let own: std::collections::HashMap<String, Vec<String>> =
-        mods.iter().map(|m| (m.clone(), crate::deps::own_ids(&dir.join(m)).0)).collect();
+        mods.iter().map(|m| (m.clone(), env.facts.own_ids(&dir.join(m)).0)).collect();
     let ids = |f: &str| own.get(f).cloned().unwrap_or_default();
     let text = report.as_deref().map(|p| tail(p, 2 << 20)).unwrap_or_default();
     // latest.log may be a later start's (the server was started again after
@@ -1377,7 +1171,7 @@ pub fn server(root: &Path) -> Option<Crash> {
     let log = if log_names_report { before_crash(&log) } else { "" };
     let loading = if log_names_report { loading_lines(&log_path) } else { String::new() };
     let when = report.as_deref().or(native.as_deref()).and_then(modified_secs).unwrap_or(log_end);
-    let (mut suspects, stopped) = analyze(root, &text, log, &loading, when, &mods, &ids);
+    let (mut suspects, stopped) = analyze(env, root, &text, log, &loading, when, &mods, &ids);
     client_only(root, &text, log, &mut suspects, &mods, &ids);
     for s in &mut suspects {
         s.why = s
@@ -1400,7 +1194,7 @@ pub fn server(root: &Path) -> Option<Crash> {
         (None, Some(n)) => native_line(&tail(n, 64 << 10)),
         _ => String::new(),
     };
-    let (switches, switched_off) = switches(root, &text, log, &suspects, true);
+    let (switches, switched_off) = (env.switches)(root, &text, log, &suspects, true);
     let advice = crate::crashsigs::advice(&text, log, &native.as_deref().map(|n| tail(n, 64 << 10)).unwrap_or_default(), true);
     let source = report.or(native).unwrap_or_default();
     let failed_name = issue_name(&text);
@@ -1410,7 +1204,7 @@ pub fn server(root: &Path) -> Option<Crash> {
 /// Any crash report of a dedicated server, read like [`server`] reads the
 /// last one: the newest one of the current run gets the full reading (with
 /// its log); an older one is read from the report alone (its log is gone).
-pub fn server_report(root: &Path, report: &Path) -> Option<Crash> {
+pub fn server_report_with(env: &Env, root: &Path, report: &Path) -> Option<Crash> {
     if crate::stuckfile::is_stuck(report) {
         return crate::stuckfile::read(report, true);
     }
@@ -1418,18 +1212,18 @@ pub fn server_report(root: &Path, report: &Path) -> Option<Crash> {
     // costs more: it reads the whole log).
     let newest = crate::logs::crash_reports(root).into_iter().find(|p| p.extension().is_some_and(|e| e == "txt") && !crate::stuckfile::is_stuck(p));
     if newest.as_deref() == Some(report)
-        && let Some(c) = server(root)
+        && let Some(c) = server_with(env, root)
         && c.source == report
     {
         return Some(c);
     }
-    report_only(root, report)
+    report_only(env, root, report)
 }
 
 /// Any crash report of a game (an instance), read with the log of its own
 /// start when that is still there. For the lists of reports; the crash
 /// Hopper saw the game end with has its own reading ([`detect`]).
-pub fn game_report(root: &Path, report: &Path) -> Option<Crash> {
+pub fn game_report_with(env: &Env, root: &Path, report: &Path) -> Option<Crash> {
     if crate::stuckfile::is_stuck(report) {
         return crate::stuckfile::read(report, false);
     }
@@ -1441,12 +1235,12 @@ pub fn game_report(root: &Path, report: &Path) -> Option<Crash> {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| n.ends_with(".jar") || n.ends_with(".jar.disabled"))
         .collect();
-    from_report_as(root, report, &mods, &|f: &str| crate::deps::own_ids(&dir.join(f)).0, false)
+    from_report_as(env, root, report, &mods, &|f: &str| env.facts.own_ids(&dir.join(f)).0, false)
 }
 
 /// A server's report read from the report and its start's log, when that
 /// log is still there.
-fn report_only(root: &Path, report: &Path) -> Option<Crash> {
+fn report_only(env: &Env, root: &Path, report: &Path) -> Option<Crash> {
     let dir = root.join("mods");
     let mods: Vec<String> = fs::read_dir(&dir)
         .into_iter()
@@ -1455,7 +1249,7 @@ fn report_only(root: &Path, report: &Path) -> Option<Crash> {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| n.ends_with(".jar") || n.ends_with(".jar.disabled"))
         .collect();
-    let mut c = from_report_as(root, report, &mods, &|f: &str| crate::deps::own_ids(&dir.join(f)).0, true)?;
+    let mut c = from_report_as(env, root, report, &mods, &|f: &str| env.facts.own_ids(&dir.join(f)).0, true)?;
     for s in &mut c.suspects {
         s.why = s.why.replace("while the game was loading", "while the server was loading").replace("the game ran its", "the server ran its");
     }
@@ -1629,13 +1423,6 @@ pub fn story(root: &Path, c: &Crash, name: &dyn Fn(&str) -> String) -> Story {
         _ => c.headline.split_once(" · ").map_or(c.headline.as_str(), |(_, e)| e).to_string(),
     };
     Story { timeline, others, error }
-}
-
-/// A jar's name when it gives itself one (mods.toml / fabric.mod.json), so a
-/// card can say "Unknown mod" instead of a file stem like "auditdep-1.0".
-pub fn jar_known_name(mods_dir: &Path, file: &str) -> Option<String> {
-    let (_, name) = crate::deps::own_ids(&mods_dir.join(file));
-    (!name.is_empty()).then_some(name)
 }
 
 /// Drops the files in `c.turned_off` that are switched on again, whoever did
@@ -1856,86 +1643,6 @@ fn stuck_tick(lines: &[&str], out: &mut Vec<Raw>) {
 /// A thread dump's frame: `at TRANSFORMER/somemod@1.0/com.x.Y.z(Y.java:1)`.
 static DUMP_FRAME: LazyLock<Regex> = LazyLock::new(|| re(r"^at\s+(?:[\w-]+/)?([\w.-]+)@[^/\s]+/\S+\("));
 
-/// A config of a mod a server crash names that isn't the same as in the
-/// paired instance: one setting (the switch for the item the crash names:
-/// "fe_seed: instance false, server true"), or the whole file.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ConfigDiff {
-    pub mod_id: String,
-    /// The file, relative to both folders with `/` (`config/x-common.toml`).
-    pub file: String,
-    /// The setting that differs, with its value in the instance and on the
-    /// server; `None` when the files differ somewhere else.
-    pub setting: Option<(crate::configswitch::Switch, bool, bool)>,
-}
-
-/// The configs of the mods a server crash names (Certain and Likely) that
-/// differ from the paired instance's: first the settings for the item the
-/// crash names, then whole files. `server_text` reads a file of the server
-/// (relative path), there or through Hopper Server.
-pub fn config_differs(inst_root: &Path, c: &Crash, server_text: impl Fn(&str) -> Option<String>) -> Vec<ConfigDiff> {
-    let texts = |rels: &[String]| rels.iter().filter_map(|r| server_text(r).map(|t| (r.clone(), t))).collect();
-    config_differs_with(inst_root, c, |_| std::collections::HashMap::new(), texts)
-}
-
-/// [`config_differs`] for a server that is far away (Hopper Server): its
-/// files' content hashes come in one request (`server_hashes`, as
-/// [`crate::hopperd::Client::hashes`]), and the text of the files whose
-/// hash differs from the instance's copy in one more (`server_texts`, as
-/// [`crate::hopperd::Client::read_texts`]; a file left out of its answer
-/// isn't compared). A file the server has no hash for is read as before.
-/// The result is the same either way.
-pub fn config_differs_with(
-    inst_root: &Path,
-    c: &Crash,
-    server_hashes: impl Fn(&[String]) -> std::collections::HashMap<String, String>,
-    server_texts: impl Fn(&[String]) -> std::collections::HashMap<String, String>,
-) -> Vec<ConfigDiff> {
-    let norm = |t: &str| t.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
-    let mut out: Vec<ConfigDiff> = Vec::new();
-    let on = c.switches.iter().map(|s| (s, true));
-    let off = c.switched_off.iter().map(|s| (s, false));
-    for (s, server) in on.chain(off) {
-        let Some(mine) = fs::read_to_string(inst_root.join(&s.file)).ok().and_then(|t| crate::configswitch::value_in(&t, &s.key)) else {
-            continue;
-        };
-        if mine != server && !out.iter().any(|d| d.file == s.file) {
-            out.push(ConfigDiff { mod_id: s.mod_id.clone(), file: s.file.clone(), setting: Some((s.clone(), mine, server)) });
-        }
-    }
-    let mut wanted: Vec<(String, String)> = Vec::new();
-    for s in c.suspects.iter().filter(|s| s.certainty <= Certainty::Likely && !s.mod_id.is_empty() && !s.client_only) {
-        for rel in crate::modconfig::files_for(inst_root, std::slice::from_ref(&s.mod_id)).into_iter().take(8) {
-            if out.iter().any(|d| d.file == rel) || wanted.iter().any(|w| w.1 == rel) || !crate::configdiff::safe_rel(&rel) {
-                continue;
-            }
-            wanted.push((s.mod_id.clone(), rel));
-        }
-    }
-    let rels: Vec<String> = wanted.iter().map(|w| w.1.clone()).collect();
-    let theirs_hash = if rels.is_empty() { Default::default() } else { server_hashes(&rels) };
-    let mut differ: Vec<(String, String, String)> = Vec::new();
-    for (mod_id, rel) in wanted {
-        let Ok(mine) = fs::read_to_string(inst_root.join(&rel)) else { continue };
-        // The very same bytes: nothing to read from the server.
-        if theirs_hash.get(&rel).is_some_and(|h| *h == sha1_smol::Sha1::from(mine.as_bytes()).hexdigest()) {
-            continue;
-        }
-        differ.push((mod_id, rel, mine));
-    }
-    // Every file still in question in one ask, not one ask per file: a big
-    // pack's crash named enough mods to hit Hopper Server's rate limit.
-    let rels: Vec<String> = differ.iter().map(|d| d.1.clone()).collect();
-    let theirs_text = if rels.is_empty() { Default::default() } else { server_texts(&rels) };
-    for (mod_id, rel, mine) in differ {
-        let Some(theirs) = theirs_text.get(&rel) else { continue };
-        if norm(&mine) != norm(theirs) {
-            out.push(ConfigDiff { mod_id, file: rel, setting: None });
-        }
-    }
-    out
-}
-
 /// Client-only mods on a dedicated server, from what they leave in the
 /// crash report and the log's last lines before it (a client class loaded
 /// on the server, a client mixin that failed, a client class missing; see
@@ -2004,10 +1711,8 @@ pub fn is_newer(report: &Path, saved: &Crash) -> bool {
     modified_secs(report).is_some_and(|t| t > old)
 }
 
-/// The mods a crash report (and the game log) points at, most likely first.
-/// `loading` is what [`loading_lines`] kept of the whole game log.
-/// Only backups set aside by `before` (the crash) count as what changed.
 fn analyze(
+    env: &Env,
     root: &Path,
     text: &str,
     log: &str,
@@ -2016,6 +1721,7 @@ fn analyze(
     mods: &[String],
     ids: &impl Fn(&str) -> Vec<String>,
 ) -> (Vec<Suspect>, Option<Stopped>) {
+    let (facts, history, added) = (env.facts, &(env.history)(root), &(env.added)(root));
     let mut raws = signals(text);
     crate::crashsigs::report_signals(text, &mut raws);
     // The report's own loader list names the mod that failed first: the
@@ -2108,10 +1814,9 @@ fn analyze(
         suspects.push(Suspect { file_name: file, mod_id: r.mod_id, certainty: r.certainty, why: r.why, needs: r.needs, changed: None, client_only: false, facts: Vec::new(), ..Default::default() });
     }
     let named: Vec<String> = crate::crashengine::messages(text).iter().flat_map(|m| crate::crashengine::namespaced_ids(m)).map(|(ns, _)| ns).collect();
-    demote_libraries(&mut suspects, &crate::deps::dependents(&root.join("mods")), ids, &named);
+    demote_libraries(&mut suspects, &facts.dependents(&root.join("mods")), ids, &named);
     // A loop's mods added lately: the change that likely brought it.
     if !loop_mods.is_empty() {
-        let added = crate::instances::added_dates(root);
         let now = crate::time::now();
         for s in suspects.iter_mut().filter(|s| loop_mods.iter().any(|m| m.eq_ignore_ascii_case(&s.mod_id))) {
             if let Some(note) = added.get(s.file_name.trim_end_matches(".disabled")).and_then(|t| crate::crashloop::added_note(*t, now)) {
@@ -2126,7 +1831,7 @@ fn analyze(
     let mut index: Option<std::rc::Rc<crate::modindex::ModIndex>> = None;
     let mut get = || index.get_or_insert_with(|| std::rc::Rc::new(crate::modindex::ModIndex::load(root, mods))).clone();
     if engine {
-        let input = crate::crashengine::Input { text, log, root, mods };
+        let input = crate::crashengine::Input { text, log, root, mods, facts, history, added };
         crate::crashengine::weigh(&input, &mut suspects, ids, &mut get);
     }
     // Once loading had failed, or the report's error came while the loader
@@ -2179,7 +1884,7 @@ fn analyze(
             let Some(s) = suspects.iter_mut().find(|s| s.mod_id.eq_ignore_ascii_case(&caller) && s.partner.is_none() && !s.knock_on) else { continue };
             let idx = get();
             let owner = idx.jar_of_class(&part.class).map(str::to_string);
-            let Some((why, steps, partner)) = crate::crashengine::explain_mismatch(&dir, &part, &s.file_name, owner.as_deref()) else { continue };
+            let Some((why, steps, partner)) = crate::crashengine::explain_mismatch(facts, &dir, &part, &s.file_name, owner.as_deref()) else { continue };
             s.facts.insert(0, Fact { rule: crate::crashengine::MISMATCH.into(), weight: 0, text: why.clone() });
             s.why = why;
             s.steps = steps;
@@ -2187,13 +1892,13 @@ fn analyze(
         }
     }
     if engine {
-        loading_race(text, &mut suspects, &root.join("mods"), mods, ids);
+        loading_race(facts, text, &mut suspects, &root.join("mods"), mods, ids);
     }
     // What the loader names may say which other mod it wanted: if that one
     // changed lately, the change is the likely trigger.
-    let sets: Vec<crate::backups::Set> = crate::backups::list(root).into_iter().filter(|s| s.when <= before).collect();
+    let sets: Vec<crate::crashengine::HistorySet> = history.iter().filter(|s| s.when <= before).cloned().collect();
     for s in suspects.iter_mut().filter(|s| s.certainty == Certainty::Certain) {
-        s.changed = what_changed(root, s, mods, &sets);
+        s.changed = what_changed(facts, root, s, mods, &sets);
     }
     // A mixin that didn't find a part of another mod's class: that mod
     // changed, or is another version than the mixin was made for.
@@ -2206,15 +1911,15 @@ fn analyze(
         }) {
             let idx = get();
             let Some(owner) = idx.jar_of_class(&miss.class).map(str::to_string) else { continue };
-            mixin_target(root, text, before, &miss, &owner, &mut suspects, &sets);
+            mixin_target(facts, root, text, before, &miss, &owner, &mut suspects, &sets);
         }
     }
     // The mod reading an unbound value was updated lately and its owner
     // wasn't: the update is the likely cause, not the owner.
-    let swapped = updated_reader(root, before, &mut suspects, &sets);
+    let swapped = updated_reader(facts, root, before, &mut suspects, &sets);
     // The mod that owns an unbound value: say what to do about it.
     for s in suspects.iter_mut().filter(|s| s.why.starts_with(UNBOUND_OWNER_WHY) && s.steps.is_empty()) {
-        let name = jar_name(&root.join("mods"), &s.file_name);
+        let name = jar_name_with(facts, &root.join("mods"), &s.file_name);
         s.steps = vec![
             format!("Update {name}: a broken version, or one that doesn't match your other mods, usually causes this."),
             format!("Or turn off {name} and start again (mods that need it go too)."),
@@ -2223,7 +1928,7 @@ fn analyze(
     let stopped = stopped(root, loading, &suspects, mods, ids, &owns, swapped.as_ref());
     let dir = root.join("mods");
     for s in suspects.iter_mut().filter(|s| s.steps.is_empty()) {
-        s.steps = default_steps(s, &jar_name(&dir, &s.file_name));
+        s.steps = default_steps(s, &jar_name_with(facts, &dir, &s.file_name));
     }
     (suspects, stopped)
 }
@@ -2243,17 +1948,17 @@ pub const MIXIN_TARGET: &str = "mixin_target";
 /// - else B changed lately (a History entry): say so, turn A off first,
 ///   and undoing B's change second (it may help: A may be older still);
 /// - else: A was made for another version of B; turn it off.
-fn mixin_target(root: &Path, text: &str, before: i64, miss: &crate::crashengine::MixinMiss, owner: &str, suspects: &mut Vec<Suspect>, sets: &[crate::backups::Set]) {
+fn mixin_target(facts: &dyn crate::modfacts::ModFacts, root: &Path, text: &str, before: i64, miss: &crate::crashengine::MixinMiss, owner: &str, suspects: &mut Vec<Suspect>, sets: &[crate::crashengine::HistorySet]) {
     let Some(a) = suspects.iter().position(|s| s.mod_id.eq_ignore_ascii_case(&miss.mod_id) && !s.knock_on) else { return };
     if suspects[a].file_name == owner {
         return;
     }
     let dir = root.join("mods");
-    let caller = jar_name(&dir, &suspects[a].file_name);
-    let oname = jar_name(&dir, owner);
-    let owner_ids = crate::deps::own_ids(&dir.join(owner)).0;
-    let report_ver = |t: &str| owner_ids.iter().find_map(|id| crate::crashengine::version_in_report(t, id)).map(|v| crate::undo::version_of(&v));
-    let now_ver = report_ver(text).unwrap_or_else(|| crate::crashengine::shown_version(&dir, owner));
+    let caller = jar_name_with(facts, &dir, &suspects[a].file_name);
+    let oname = jar_name_with(facts, &dir, owner);
+    let owner_ids = facts.own_ids(&dir.join(owner)).0;
+    let report_ver = |t: &str| owner_ids.iter().find_map(|id| crate::crashengine::version_in_report(t, id)).map(|v| crate::modjar::version_of(&v));
+    let now_ver = report_ver(text).unwrap_or_else(|| crate::crashengine::shown_version(facts, &dir, owner));
     let member = &miss.member;
     // The versions of B this mixin already failed on: earlier reports with
     // the same miss (the crash list groups these as "×2").
@@ -2287,10 +1992,10 @@ fn mixin_target(root: &Path, text: &str, before: i64, miss: &crate::crashengine:
                     && f.name.to_ascii_lowercase().trim_end_matches(".disabled").ends_with(".jar")
                     && f.name.trim_end_matches(".disabled") != owner
                     && (f.now.as_deref() == Some(owner)
-                        || f.title().eq_ignore_ascii_case(&oname)
-                        || crate::deps::own_ids(&f.path).0.iter().any(|i| owner_ids.contains(i)))
+                        || f.title.eq_ignore_ascii_case(&oname)
+                        || facts.own_ids(&f.path).0.iter().any(|i| owner_ids.contains(i)))
             })?;
-            let from = crate::undo::version_of(f.name.trim_end_matches(".disabled"));
+            let from = crate::modjar::version_of(f.name.trim_end_matches(".disabled"));
             (from != now_ver).then(|| Changed { file_name: owner.to_string(), name: oname.clone(), from, to: now_ver.clone(), when: set.when, backup: f.path.clone() })
         })
     };
@@ -2360,32 +2065,6 @@ fn mixin_target(root: &Path, text: &str, before: i64, miss: &crate::crashengine:
     }
 }
 
-/// A suspect's steps to show. `newer`: whether a newer version of it is
-/// out, when the app knows (from its own update check; `None`: unknown).
-/// With none out, "Update <mod>" goes, and the "Or …" step after it leads.
-pub fn steps_shown(s: &Suspect, mods_dir: &Path, newer: Option<bool>) -> Vec<String> {
-    if newer != Some(false) {
-        return s.steps.clone();
-    }
-    let name = jar_name(mods_dir, &s.file_name).to_lowercase();
-    let mut out: Vec<String> = s
-        .steps
-        .iter()
-        .filter(|t| {
-            let l = t.to_lowercase();
-            !(l.starts_with(&format!("update {name}")) || l.starts_with(&format!("or update {name}")))
-        })
-        .cloned()
-        .collect();
-    if let Some(first) = out.first_mut()
-        && let Some(rest) = first.strip_prefix("Or ")
-    {
-        let mut c = rest.chars();
-        *first = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
-    }
-    out
-}
-
 /// Mods start in parallel, and some mod's setup code reads a shared list
 /// another mod's setup changes at the same moment (a
 /// `ConcurrentModificationException`). The loader then names whichever mod
@@ -2394,7 +2073,7 @@ pub fn steps_shown(s: &Suspect, mods_dir: &Path, newer: Option<bool>) -> Vec<Str
 /// is the likely cause (a timing problem inside it, often gone on the next
 /// start), and the named mods only were loading at that moment.
 /// An error thrown in the named mod's own code is left alone.
-fn loading_race(text: &str, suspects: &mut Vec<Suspect>, dir: &Path, mods: &[String], ids: &impl Fn(&str) -> Vec<String>) {
+fn loading_race(facts: &dyn crate::modfacts::ModFacts, text: &str, suspects: &mut Vec<Suspect>, dir: &Path, mods: &[String], ids: &impl Fn(&str) -> Vec<String>) {
     let lines: Vec<&str> = text.lines().collect();
     // (loader-named mod id, mod id or jar of the code that threw)
     let mut pairs: Vec<(String, String, String)> = Vec::new();
@@ -2449,9 +2128,9 @@ fn loading_race(text: &str, suspects: &mut Vec<Suspect>, dir: &Path, mods: &[Str
         if victims.is_empty() {
             continue;
         }
-        let lib = jar_name(dir, &suspects[b].file_name);
-        let version = crate::crashengine::shown_version(dir, &suspects[b].file_name);
-        let names: Vec<String> = victims.iter().map(|v| jar_name(dir, &suspects[*v].file_name)).collect();
+        let lib = jar_name_with(facts, dir, &suspects[b].file_name);
+        let version = crate::crashengine::shown_version(facts, dir, &suspects[b].file_name);
+        let names: Vec<String> = victims.iter().map(|v| jar_name_with(facts, dir, &suspects[*v].file_name)).collect();
         let list = match names.as_slice() {
             [a] => a.clone(),
             [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
@@ -2508,59 +2187,11 @@ fn default_steps(s: &Suspect, name: &str) -> Vec<String> {
     }
 }
 
-/// A jar's name for people when the instance's list has none: the name the
-/// jar gives itself, else its file name without ".jar".
-pub fn jar_name(mods_dir: &Path, file: &str) -> String {
+/// [`jar_name`] from the given jar facts.
+pub fn jar_name_with(facts: &dyn crate::modfacts::ModFacts, mods_dir: &Path, file: &str) -> String {
     let bare = file.trim_end_matches(".disabled");
-    let (_, name) = crate::deps::own_ids(&mods_dir.join(file));
+    let (_, name) = facts.own_ids(&mods_dir.join(file));
     if name.is_empty() { bare.trim_end_matches(".jar").to_string() } else { name }
-}
-
-/// Puts the older copy of a changed mod back: the jar there now goes to
-/// `.hopper-backups` first (so Backups can undo this), then the older copy
-/// returns to the mods folder. The restored jar's path.
-pub fn put_back(root: &Path, c: &Changed) -> anyhow::Result<PathBuf> {
-    let saved = crate::backups::list(root)
-        .into_iter()
-        .flat_map(|s| s.files)
-        .find(|f| f.path == c.backup)
-        .ok_or_else(|| anyhow::anyhow!("The older copy of {} isn't in History any more.", c.name))?;
-    let now = root.join("mods").join(&c.file_name);
-    if now.is_file() {
-        let dir = root.join(crate::sync::BACKUP_DIR).join(crate::time::now().to_string());
-        fs::create_dir_all(&dir)?;
-        crate::retention::schedule(root);
-        let aside = dir.join(&c.file_name);
-        if fs::rename(&now, &aside).is_err() {
-            fs::copy(&now, &aside)?;
-            fs::remove_file(&now)?;
-        }
-        crate::backups::record(&dir, &aside, &format!("mods/{}", c.file_name));
-    }
-    crate::backups::restore(root, &saved)
-}
-
-/// Turns these jars off in a server folder, as Hopper Server does: through
-/// the folder's mod list when it has one (its entry follows), else by
-/// renaming each to `.disabled`.
-pub fn turn_off_in(root: &Path, files: &[String]) -> anyhow::Result<()> {
-    let mut inst = crate::instances::load(root).filter(|i| i.unreadable.is_none());
-    for f in files {
-        let bare = f.trim_end_matches(".disabled");
-        let listed = inst
-            .as_mut()
-            .and_then(|i| Some((i.addons.iter().position(|a| a.file_name.eq_ignore_ascii_case(bare) && a.folder() == "mods")?, i)));
-        match listed {
-            Some((idx, i)) => crate::install::set_enabled(i, idx, false).map_err(crate::install::explain_locked)?,
-            None => {
-                let p = root.join("mods").join(bare);
-                if p.is_file() {
-                    fs::rename(&p, root.join("mods").join(format!("{bare}.disabled")))?;
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 /// `Skipping Mod Construction task for mod x because a dependency threw an exception.`
@@ -2749,22 +2380,22 @@ fn unbound_read_of(why: &str) -> Option<(&str, &str)> {
 
 /// The jar `file`'s own older copy in History (one of `sets`, newest
 /// first wins), when its version differs: the mod itself was updated.
-fn own_change(dir: &Path, file: &str, sets: &[&crate::backups::Set]) -> Option<Changed> {
+fn own_change(facts: &dyn crate::modfacts::ModFacts, dir: &Path, file: &str, sets: &[&crate::crashengine::HistorySet]) -> Option<Changed> {
     let path = dir.join(file);
-    let (ids, name) = crate::deps::own_ids(&path);
+    let (ids, name) = facts.own_ids(&path);
     if ids.is_empty() {
         return None;
     }
-    let to = crate::deps::own_version(&path);
-    let mut newest: Vec<&&crate::backups::Set> = sets.iter().collect();
+    let to = facts.own_version(&path);
+    let mut newest: Vec<&&crate::crashengine::HistorySet> = sets.iter().collect();
     newest.sort_by_key(|s| std::cmp::Reverse(s.when));
     newest.into_iter().find_map(|set| {
         let f = set.files.iter().find(|f| {
             f.restore_to.starts_with("mods/")
                 && f.name.to_ascii_lowercase().trim_end_matches(".disabled").ends_with(".jar")
-                && crate::deps::own_ids(&f.path).0.iter().any(|i| ids.contains(i))
+                && facts.own_ids(&f.path).0.iter().any(|i| ids.contains(i))
         })?;
-        let from = crate::deps::own_version(&f.path);
+        let from = facts.own_version(&f.path);
         (from.is_empty() || from != to).then(|| Changed {
             file_name: file.to_string(),
             name: if name.is_empty() { ids[0].clone() } else { name.clone() },
@@ -2783,27 +2414,27 @@ fn own_change(dir: &Path, file: &str, sets: &[&crate::backups::Set]) -> Option<C
 /// cause (Likely: the evidence is indirect), with B as its partner and the
 /// rollback as the fix; B drops to Possible. Returns (B's id, A's id) when
 /// it swapped them. Nothing changes without such an update.
-fn updated_reader(root: &Path, before: i64, suspects: &mut Vec<Suspect>, sets: &[crate::backups::Set]) -> Option<(String, String)> {
+fn updated_reader(facts: &dyn crate::modfacts::ModFacts, root: &Path, before: i64, suspects: &mut Vec<Suspect>, sets: &[crate::crashengine::HistorySet]) -> Option<(String, String)> {
     let dir = root.join("mods");
     let ri = suspects.iter().position(only_read)?;
     let (full, ns) = unbound_read_of(&suspects[ri].why).map(|(f, n)| (f.to_string(), n.to_string()))?;
     let oi = suspects.iter().position(|s| s.mod_id.eq_ignore_ascii_case(&ns) && s.why.starts_with(UNBOUND_OWNER_WHY))?;
-    let recent: Vec<&crate::backups::Set> = sets.iter().filter(|s| s.when > before - RECENT).collect();
-    let needs = crate::deps::wants(&dir.join(&suspects[ri].file_name)).iter().any(|i| i.eq_ignore_ascii_case(&ns));
-    if !needs || own_change(&dir, &suspects[oi].file_name, &recent).is_some() {
+    let recent: Vec<&crate::crashengine::HistorySet> = sets.iter().filter(|s| s.when > before - RECENT).collect();
+    let needs = facts.wants(&dir.join(&suspects[ri].file_name)).iter().any(|i| i.eq_ignore_ascii_case(&ns));
+    if !needs || own_change(facts, &dir, &suspects[oi].file_name, &recent).is_some() {
         return None;
     }
-    let change = own_change(&dir, &suspects[ri].file_name, &recent)?;
+    let change = own_change(facts, &dir, &suspects[ri].file_name, &recent)?;
     let reader_id = suspects[ri].mod_id.clone();
-    let oname = jar_name(&dir, &suspects[oi].file_name);
-    let rname = jar_name(&dir, &suspects[ri].file_name);
+    let oname = jar_name_with(facts, &dir, &suspects[oi].file_name);
+    let rname = jar_name_with(facts, &dir, &suspects[ri].file_name);
     let when = crate::time::relative_secs(change.when).to_lowercase();
     let versions = if change.from.is_empty() || change.to.is_empty() { String::new() } else { format!(" ({} → {})", change.from, change.to) };
     let back = if change.from.is_empty() { "the version you had before".to_string() } else { change.from.clone() };
     let partner = Partner {
         file_name: suspects[oi].file_name.clone(),
         name: oname.clone(),
-        version: crate::crashengine::shown_version(&dir, &suspects[oi].file_name),
+        version: crate::crashengine::shown_version(facts, &dir, &suspects[oi].file_name),
     };
     let r = &mut suspects[ri];
     r.certainty = Certainty::Likely;
@@ -3013,25 +2644,25 @@ fn mentions(text: &str, name: &str) -> bool {
 /// Another installed mod that `s`'s reason names (by display name or mod
 /// id) and that Hopper set an older copy of aside in `.hopper-backups`
 /// (it was updated or replaced), newest copy first.
-fn what_changed(root: &Path, s: &Suspect, mods: &[String], sets: &[crate::backups::Set]) -> Option<Changed> {
+fn what_changed(facts: &dyn crate::modfacts::ModFacts, root: &Path, s: &Suspect, mods: &[String], sets: &[crate::crashengine::HistorySet]) -> Option<Changed> {
     if sets.is_empty() || s.why.is_empty() {
         return None;
     }
     let why = &s.why;
     let dir = root.join("mods");
     for m in mods.iter().filter(|m| m.to_ascii_lowercase().ends_with(".jar") && **m != s.file_name) {
-        let (ids, name) = crate::deps::own_ids(&dir.join(m));
+        let (ids, name) = facts.own_ids(&dir.join(m));
         let named = mentions(why, &name) || ids.iter().any(|i| !NOT_MODS.contains(&i.as_str()) && mentions(why, i));
         if !named || ids.is_empty() {
             continue;
         }
-        let to = crate::deps::own_version(&dir.join(m));
+        let to = facts.own_version(&dir.join(m));
         for set in sets {
             for f in set.files.iter().filter(|f| f.restore_to.starts_with("mods/") && f.name.to_ascii_lowercase().ends_with(".jar")) {
-                if !crate::deps::own_ids(&f.path).0.iter().any(|i| ids.contains(i)) {
+                if !facts.own_ids(&f.path).0.iter().any(|i| ids.contains(i)) {
                     continue;
                 }
-                let from = crate::deps::own_version(&f.path);
+                let from = facts.own_version(&f.path);
                 if !from.is_empty() && from == to {
                     continue; // the same version: not a change
                 }
@@ -3118,7 +2749,7 @@ impl LiveWatch {
     }
 
     /// One look at the game in `root`, which started at `started`.
-    pub fn look(&mut self, root: &Path, started: i64, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> LiveNews {
+    pub fn look(&mut self, env: &Env, root: &Path, started: i64, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> LiveNews {
         let g = self.games.entry(root.to_path_buf()).or_default();
         if g.started != started {
             *g = LiveGame { started, ..Default::default() };
@@ -3132,7 +2763,7 @@ impl LiveWatch {
             && g.reported.as_ref() != Some(&p)
         {
             g.reported = Some(p);
-            news.crash = detect(root, started, mods, &ids);
+            news.crash = detect_with(env, root, started, mods, &ids);
         }
         // New log lines: mixin failures.
         let log = root.join("logs").join("latest.log");
@@ -3226,6 +2857,44 @@ pub fn clear(root: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+
+    // What the app keeps (History, added dates, config suggestions) is
+    // empty here: tests that need it live with the app glue in hopper-core
+    // (crashapp.rs), or pass their own Env.
+    fn no_history(_: &Path) -> Vec<crate::crashengine::HistorySet> {
+        Vec::new()
+    }
+    fn no_dates(_: &Path) -> HashMap<String, i64> {
+        HashMap::new()
+    }
+    fn no_switches(_: &Path, _: &str, _: &str, _: &[Suspect], _: bool) -> (Vec<Switch>, Vec<Switch>) {
+        Default::default()
+    }
+    fn kept(p: &Path) -> bool {
+        p.exists()
+    }
+    pub(super) const TEST: Env<'static> =
+        Env { facts: &crate::modjar::Plain, history: &no_history, added: &no_dates, switches: &no_switches, kept: &kept };
+
+    fn detect(root: &Path, started: i64, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> Option<Crash> {
+        detect_with(&TEST, root, started, mods, ids)
+    }
+    fn reread(root: &Path, saved: &Crash, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> Option<Crash> {
+        reread_with(&TEST, root, saved, mods, ids)
+    }
+    fn from_report(root: &Path, report: &Path, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> Option<Crash> {
+        from_report_with(&TEST, root, report, mods, ids)
+    }
+    fn server(root: &Path) -> Option<Crash> {
+        server_with(&TEST, root)
+    }
+    fn server_report(root: &Path, report: &Path) -> Option<Crash> {
+        server_report_with(&TEST, root, report)
+    }
+    fn jar_name(mods_dir: &Path, file: &str) -> String {
+        jar_name_with(&crate::modjar::Plain, mods_dir, file)
+    }
 
     #[test]
     fn verdict_names_every_sure_mod_and_skips_knock_ons() {
@@ -3410,7 +3079,7 @@ net.neoforged.fml.ModLoadingException: Loading errors encountered:\n\
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|n| n.ends_with(".jar") || n.ends_with(".jar.disabled"))
             .collect();
-        let c = detect(&root, 0, &mods, |f| crate::deps::own_ids(&dir.join(f)).0).expect("a crash");
+        let c = detect(&root, 0, &mods, |f| crate::modjar::own_ids(&dir.join(f)).0).expect("a crash");
         println!("headline: {}", c.headline);
         for s in &c.suspects {
             println!("{:?} {} ({}): {}", s.certainty, s.file_name, s.mod_id, s.why);
@@ -3464,7 +3133,7 @@ source: {}", c.headline, c.source.display());
             .collect();
         let saved = load(&root).expect("a saved crash");
         println!("saved: {:?}", saved.suspects.iter().map(|s| (s.certainty, s.file_name.clone())).collect::<Vec<_>>());
-        match reread(&root, &saved, &mods, |f| crate::deps::own_ids(&dir.join(f)).0) {
+        match reread(&root, &saved, &mods, |f| crate::modjar::own_ids(&dir.join(f)).0) {
             Some(c) => println!(
                 "reread: {:?}",
                 c.suspects.iter().map(|s| (s.certainty, s.file_name.clone(), s.changed.as_ref().map(|ch| (ch.from.clone(), ch.to.clone())))).collect::<Vec<_>>()
@@ -3478,7 +3147,7 @@ source: {}", c.headline, c.source.display());
     #[ignore]
     fn dependents_live() {
         let Ok(dir) = std::env::var("HOPPER_DEPS_DIR") else { return };
-        let d = crate::deps::dependents(Path::new(&dir));
+        let d = crate::modfacts::ModFacts::dependents(&crate::modjar::Plain, Path::new(&dir));
         for id in ["architectury", "cloth_config", "geckolib", "sable", "create"] {
             println!("{id}: {}", d.get(id).copied().unwrap_or(0));
         }
@@ -3633,26 +3302,26 @@ A detailed walkthrough of the error
         let mut w = LiveWatch::default();
         fs::write(root.join("logs/latest.log"), "[main/INFO]: starting
 ").unwrap();
-        let n = w.look(&root, started, &mods, ids);
+        let n = w.look(&TEST, &root, started, &mods, ids);
         assert!(n.crash.is_none() && n.warnings.is_empty());
         // A mixin failure appears.
         let mut log = fs::read_to_string(root.join("logs/latest.log")).unwrap();
         log.push_str("[main/ERROR] [mixin/]: Mixin apply for mod coolmod failed coolmod.mixins.json:A
 ");
         fs::write(root.join("logs/latest.log"), &log).unwrap();
-        let n = w.look(&root, started, &mods, ids);
+        let n = w.look(&TEST, &root, started, &mods, ids);
         assert_eq!(n.warnings.len(), 1);
         assert_eq!(n.warnings[0].file_name, "coolmod-1.0.jar");
         // Not again.
         log.push_str("[main/ERROR] [mixin/]: Mixin apply for mod coolmod failed coolmod.mixins.json:B
 ");
         fs::write(root.join("logs/latest.log"), &log).unwrap();
-        assert!(w.look(&root, started, &mods, ids).warnings.is_empty());
+        assert!(w.look(&TEST, &root, started, &mods, ids).warnings.is_empty());
         // A crash report while it's open: told once.
         fs::write(root.join("crash-reports/crash-now-fml.txt"), LOADING).unwrap();
-        let n = w.look(&root, started, &mods, ids);
+        let n = w.look(&TEST, &root, started, &mods, ids);
         assert_eq!(n.crash.unwrap().suspects[0].file_name, mods[1]);
-        assert!(w.look(&root, started, &mods, ids).crash.is_none());
+        assert!(w.look(&TEST, &root, started, &mods, ids).crash.is_none());
         assert!(w.reported(&root).is_some());
         let _ = fs::remove_dir_all(&root);
     }
@@ -3791,7 +3460,16 @@ java.lang.IllegalStateException: Forbidden & Arcanus machine content requires 2.
         jar(&mods.join("forbidden_arcanus-1.21.1-2.6.2.jar"), "forbidden_arcanus", "Forbidden Arcanus", "2.6.2");
         jar(&mods.join("valhelsia_core-1.1.5.jar"), "valhelsia_core", "Valhelsia Core", "1.1.5");
         jar(&set.join("forbidden_arcanus-2.6.1.jar"), "forbidden_arcanus", "Forbidden Arcanus", "2.6.1");
-        fs::write(set.join(crate::backups::ORIGINS), r#"{"forbidden_arcanus-2.6.1.jar":"mods/forbidden_arcanus-2.6.1.jar"}"#).unwrap();
+        // History as the app hands it over (putting it back is tested there).
+        let sets = [crate::crashengine::HistorySet {
+            when: 1792845542,
+            files: vec![crate::crashengine::HistoryFile {
+                path: set.join("forbidden_arcanus-2.6.1.jar"),
+                name: "forbidden_arcanus-2.6.1.jar".into(),
+                restore_to: "mods/forbidden_arcanus-2.6.1.jar".into(),
+                ..Default::default()
+            }],
+        }];
         let list: Vec<String> = ["mekanism_magic-1.0.7.jar", "forbidden_arcanus-1.21.1-2.6.2.jar", "valhelsia_core-1.1.5.jar"]
             .map(String::from)
             .to_vec();
@@ -3807,22 +3485,14 @@ java.lang.IllegalStateException: Forbidden & Arcanus machine content requires 2.
             facts: Vec::new(),
             ..Default::default()
         };
-        let c = what_changed(&root, &s, &list, &crate::backups::list(&root)).expect("a change");
+        let c = what_changed(&crate::modjar::Plain, &root, &s, &list, &sets).expect("a change");
         assert_eq!(
             (c.file_name.as_str(), c.name.as_str(), c.from.as_str(), c.to.as_str(), c.when),
             ("forbidden_arcanus-1.21.1-2.6.2.jar", "Forbidden Arcanus", "2.6.1", "2.6.2", 1792845542)
         );
-        // Putting it back swaps the two: 2.6.1 in mods, 2.6.2 in backups.
-        let back = put_back(&root, &c).unwrap();
-        assert_eq!(back, mods.join("forbidden_arcanus-2.6.1.jar"));
-        assert!(!mods.join("forbidden_arcanus-1.21.1-2.6.2.jar").exists());
-        let aside: Vec<String> = crate::backups::list(&root).into_iter().flat_map(|s| s.files).map(|f| f.restore_to).collect();
-        assert_eq!(aside, ["mods/forbidden_arcanus-1.21.1-2.6.2.jar"]);
-        assert!(put_back(&root, &c).is_err(), "the older copy is used up");
-        fs::rename(mods.join("forbidden_arcanus-2.6.1.jar"), set.join("forbidden_arcanus-2.6.1.jar")).ok();
+        assert_eq!(c.backup, set.join("forbidden_arcanus-2.6.1.jar"));
         // Valhelsia Core is named too, but has no older copy: no change.
-        let _ = fs::remove_dir_all(root.join(".hopper-backups"));
-        assert_eq!(what_changed(&root, &s, &list, &crate::backups::list(&root)), None);
+        assert_eq!(what_changed(&crate::modjar::Plain, &root, &s, &list, &[]), None);
         // Names and ids as whole words, however they're written.
         assert!(mentions("needs Valhelsia Core 1.1.", "valhelsia_core"));
         assert!(mentions("Forbidden & Arcanus requires", "Forbidden Arcanus"));
@@ -3856,183 +3526,8 @@ java.lang.IllegalStateException: Forbidden & Arcanus machine content requires 2.
         root
     }
 
-    const LOOP_REPORT: &str = include_str!("crashdetect_fixtures/emi-loop-crash.txt");
-    const LOOP_LOG: &str = include_str!("crashdetect_fixtures/emi-loop-latest.log");
-
-    /// TNP Limitless 8's client, 2026-11-03, cut down: a StackOverflowError
-    /// whose report is DataResult$Error.lambda$ap$2 a thousand times. Just
-    /// before it, Collapsible Groups (a beta added that day) had EMI
-    /// serialize every item without the game's registries; each failure
-    /// chained another error, and Silent Gear's nested gear data made the
-    /// chain deep enough to overflow.
-    #[test]
-    fn a_loop_the_report_cannot_name_is_read_from_the_log() {
-        let mods = [
-            ("collapsible_groups-neoforge-2.0.0-beta6.jar", "collapsible_groups", "Collapsible Groups"),
-            ("emi-1.1.24+1.21.1+neoforge.jar", "emi", "EMI"),
-            ("silent-gear-1.21.1-neoforge-4.0.20.jar", "silentgear", "Silent Gear"),
-            ("cc-tweaked-1.21.1-forge-1.120.2.jar", "computercraft", "CC: Tweaked"),
-            ("MysticalAgriculturePlus-2.0.1.jar", "mysticalagricultureplus", "Mystical Agriculture Plus"),
-            // Wraps every tick of the game (a mixin): in every trace, never the cause.
-            ("smoothloading-neoforge-1.21.1-0.1.6-alpha.1.jar", "smoothloading", "Smooth Loading"),
-        ];
-        let root = server_root("emi-loop", &mods, ("crash-2026-11-03_06.15.27-client.txt", LOOP_REPORT), LOOP_LOG);
-        // Hopper's list says when each mod went in: Collapsible Groups today.
-        let today = crate::time::now_iso();
-        let hopper = serde_json::json!({ "addons": [
-            { "file_name": mods[0].0, "date_added": today },
-            { "file_name": mods[2].0, "date_added": "2026-01-01T00:00:00Z" },
-        ] });
-        fs::write(root.join(crate::instances::HOPPER_FILE), hopper.to_string()).unwrap();
-        let jars: Vec<String> = mods.iter().map(|m| m.0.to_string()).collect();
-        let dir = root.join("mods");
-        let report = root.join("crash-reports/crash-2026-11-03_06.15.27-client.txt");
-        let c = from_report(&root, &report, &jars, |f| crate::deps::own_ids(&dir.join(f)).0).unwrap();
-        assert_eq!(c.kind, CrashKind::Mods);
-        let got: Vec<(&str, Certainty)> = c.suspects.iter().map(|s| (s.mod_id.as_str(), s.certainty)).collect();
-        assert_eq!(
-            got,
-            [
-                ("collapsible_groups", Certainty::Likely),
-                ("mysticalagricultureplus", Certainty::Possible),
-                ("silentgear", Certainty::Possible),
-            ],
-            "EMI and DataFixerUpper only passed the work on; the report's blamed frame names no mod"
-        );
-        let why = &c.suspects[0].why;
-        assert!(why.contains("stuck in a loop inside DataFixerUpper"), "{why}");
-        assert!(why.contains("test version (2.0.0-beta6)"), "{why}");
-        assert!(why.ends_with("You added it today."), "{why}");
-        assert!(c.suspects[2].why.contains("trigger, not the cause") && !c.suspects[2].why.contains("added"), "{}", c.suspects[2].why);
-        assert!(c.advice.is_empty(), "the suspects say it: {}", c.advice);
-        // A card saved by an older Hopper that named nothing is read again.
-        let old = Crash { source: report.clone(), headline: c.headline.clone(), kind: CrashKind::Unknown, ..Default::default() };
-        let again = reread(&root, &old, &jars, |f| crate::deps::own_ids(&dir.join(f)).0).expect("today's rules name a mod");
-        assert_eq!(again.kind, CrashKind::Mods);
-        assert_eq!(again.suspects, c.suspects);
-        // Hopper Server reads a server's crash the same way.
-        let s = server(&root).expect("this run's report");
-        assert_eq!(s.suspects.iter().map(|s| s.mod_id.as_str()).collect::<Vec<_>>(), ["collapsible_groups", "mysticalagricultureplus", "silentgear"]);
-        assert!(s.suspects[0].why.starts_with("The server got stuck in a loop"), "{}", s.suspects[0].why);
-
-        // Without the log's errors: no mod, but the card says what happened.
-        fs::write(root.join("logs/latest.log"), "[03Nov2026 06:15:20.000] [Render thread/INFO] [x/]: nothing\n").unwrap();
-        let c = from_report(&root, &report, &jars, |f| crate::deps::own_ids(&dir.join(f)).0).unwrap();
-        assert!(c.suspects.is_empty(), "{:?}", c.suspects);
-        assert!(c.advice.contains("loop inside DataFixerUpper") && c.advice.contains("added or updated last"), "{}", c.advice);
-        let _ = fs::remove_dir_all(&root);
-    }
-
     const TNP_REPORT: &str = include_str!("crashdetect_fixtures/tnp-server-crash.txt");
-    const TNP_LOG: &str = include_str!("crashdetect_fixtures/tnp-server-latest.log");
     const TNP_FML: &str = include_str!("crashdetect_fixtures/tnp-fml-crash.txt");
-    const TNP_SERVER_CFG: &str = include_str!("crashdetect_fixtures/tnp-server-mysticalagricultureplus-common.toml");
-    const TNP_INSTANCE_CFG: &str = include_str!("crashdetect_fixtures/tnp-instance-mysticalagricultureplus-common.toml");
-
-    /// TNP Limitless 8's server, 2026-10-28, cut down: Mystical Agriculture
-    /// Plus failed while the server started. While it shut down (after the
-    /// report was written), Small Ships' config failed to unload: the old
-    /// scan blamed that one. Stuck threads kept the log going for minutes.
-    #[test]
-    fn a_server_crash_names_the_mod_and_not_the_shutdown() {
-        let mods = [
-            ("MysticalAgriculturePlus-1.0.1.jar", "mysticalagricultureplus", "Mystical Agriculture Plus"),
-            ("cc-tweaked-1.21.1-forge-1.120.2.jar", "computercraft", "CC: Tweaked"),
-            ("smallships-neoforge-1.21.1-2.0.2.jar", "smallships", "Small Ships"),
-        ];
-        let root = server_root("tnp", &mods, ("crash-2026-10-28_22.47.24-server.txt", TNP_REPORT), TNP_LOG);
-        let cfg = "config/mysticalagricultureplus-common.toml";
-        fs::create_dir_all(root.join("config")).unwrap();
-        fs::write(root.join(cfg), TNP_SERVER_CFG).unwrap();
-        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
-        fs::File::options().write(true).open(root.join("logs/latest.log")).unwrap().set_modified(later).unwrap();
-        let c = server(&root).expect("the log names the report: this run's crash");
-        assert!(c.server);
-        assert_eq!(c.kind, CrashKind::Mods);
-        let got: Vec<(&str, Certainty)> = c.suspects.iter().map(|s| (s.mod_id.as_str(), s.certainty)).collect();
-        assert_eq!(got, [("mysticalagricultureplus", Certainty::Certain), ("computercraft", Certainty::Possible)]);
-        assert!(c.suspects[0].why.contains("creative tab next to mysticalagricultureplus:fe_seeds"), "{}", c.suspects[0].why);
-        assert!(c.suspects[1].why.contains("set off the step where mysticalagricultureplus failed"), "{}", c.suspects[1].why);
-        assert!(c.stopped.is_none(), "the report itself names it: no knock-on story");
-        assert!(!c.suspects.iter().any(|s| s.client_only));
-        assert!(c.headline.contains("fe_seeds does not exist"));
-        assert!(!before_crash(TNP_LOG).contains("smallships") && TNP_LOG.contains("smallships"));
-        assert!(!loading_lines(&root.join("logs/latest.log")).contains("smallships"));
-
-        // The player turned the FE Seed off in the pack for this crash; the
-        // server still has it on.
-        let keys: Vec<&str> = c.switches.iter().map(|s| s.key.as_str()).collect();
-        assert_eq!(keys, ["fe_seed"]);
-        let inst = root.with_file_name(format!("{}-instance", root.file_name().unwrap().to_string_lossy()));
-        let _ = fs::remove_dir_all(&inst);
-        fs::create_dir_all(inst.join("config")).unwrap();
-        fs::write(inst.join(cfg), TNP_INSTANCE_CFG).unwrap();
-        let d = config_differs(&inst, &c, |rel| fs::read_to_string(root.join(rel)).ok());
-        assert_eq!(d.len(), 1);
-        assert_eq!(d[0].file, cfg);
-        let (sw, mine, theirs) = d[0].setting.clone().expect("the setting, not just the file");
-        assert_eq!((sw.key.as_str(), mine, theirs), ("fe_seed", false, true));
-        // The same in both: nothing to say.
-        fs::write(inst.join(cfg), TNP_SERVER_CFG).unwrap();
-        assert!(config_differs(&inst, &c, |rel| fs::read_to_string(root.join(rel)).ok()).is_empty());
-        let _ = fs::remove_dir_all(&inst);
-
-        // Started again since: a new log that doesn't name the report.
-        fs::write(root.join("logs/latest.log"), "[29Oct2026 10:00:00.000] [main/INFO] [x/]: Starting\n").unwrap();
-        fs::File::options().write(true).open(root.join("logs/latest.log")).unwrap().set_modified(later).unwrap();
-        assert!(server(&root).is_none());
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn config_differs_asks_the_server_for_text_only_where_the_hash_differs() {
-        use std::cell::Cell;
-        use std::collections::HashMap;
-        let inst = std::env::temp_dir().join(format!("hopper-cfgdiff-hash-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&inst);
-        fs::create_dir_all(inst.join("config")).unwrap();
-        let mine = "a = 1\nb = 2\n";
-        fs::write(inst.join("config/mymod-common.toml"), mine).unwrap();
-        let c = Crash {
-            suspects: vec![Suspect { mod_id: "mymod".into(), certainty: Certainty::Likely, ..Default::default() }],
-            ..Default::default()
-        };
-        let rel = "config/mymod-common.toml";
-        let sha = |t: &str| sha1_smol::Sha1::from(t.as_bytes()).hexdigest();
-        let reads = Cell::new(0);
-        // Counts asks, not files: every file in question goes in one.
-        let text = |t: &'static str| {
-            let reads = &reads;
-            move |rels: &[String]| {
-                reads.set(reads.get() + 1);
-                rels.iter().map(|r| (r.clone(), t.to_string())).collect::<HashMap<_, _>>()
-            }
-        };
-        let hashes = |h: String| move |_: &[String]| HashMap::from([(rel.to_string(), h.clone())]);
-
-        // Same hash: same bytes, so no text crosses the wire and no difference.
-        assert!(config_differs_with(&inst, &c, hashes(sha(mine)), text("never")).is_empty());
-        assert_eq!(reads.get(), 0);
-        // Another hash: the text is read and compared (a different value is a difference).
-        let d = config_differs_with(&inst, &c, hashes(sha("x")), text("a = 1\nb = 3\n"));
-        assert_eq!((d.len(), reads.get()), (1, 1));
-        // Another hash but the same words (line endings): read, not a difference.
-        reads.set(0);
-        assert!(config_differs_with(&inst, &c, hashes(sha("x")), text("a = 1\r\nb = 2\r\n")).is_empty());
-        assert_eq!(reads.get(), 1);
-        // No hash for the file (an older server): read as before.
-        reads.set(0);
-        let d = config_differs_with(&inst, &c, |_| HashMap::new(), text("a = 9\n"));
-        assert_eq!((d.len(), reads.get()), (1, 1));
-        // Several files of the mod differ: still one ask for their text.
-        fs::write(inst.join("config/mymod-server.toml"), mine).unwrap();
-        fs::write(inst.join("config/mymod-client.toml"), mine).unwrap();
-        reads.set(0);
-        let d = config_differs_with(&inst, &c, |_| HashMap::new(), text("a = 9\n"));
-        assert_eq!(reads.get(), 1);
-        assert!(d.len() >= 2, "{d:?}");
-        let _ = fs::remove_dir_all(&inst);
-    }
 
     const TNP_WATCHDOG: &str = include_str!("crashdetect_fixtures/tnp-watchdog-after-stop.txt");
     const TNP_WATCHDOG_RUN: &str = include_str!("crashdetect_fixtures/tnp-watchdog-run.log");
@@ -4210,13 +3705,13 @@ java.lang.IllegalStateException: Forbidden & Arcanus machine content requires 2.
             z.finish().unwrap();
         }
         fs::remove_file(&inner).unwrap();
-        assert_eq!(crate::deps::own_ids(&dir.join("make-it-compatible-sable-1.3.0.jar")).0, ["micsable"]);
+        assert_eq!(crate::modjar::own_ids(&dir.join("make-it-compatible-sable-1.3.0.jar")).0, ["micsable"]);
 
         let report = root.join("crash-reports/crash-2026-10-29_15.21.16-client.txt");
         fs::write(&report, TNP_MIXIN_REPORT).unwrap();
         fs::write(root.join("logs/latest.log"), TNP_MIXIN_LOG).unwrap();
         let mods: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        let c = from_report(&root, &report, &mods, |f| crate::deps::own_ids(&dir.join(f)).0).unwrap();
+        let c = from_report(&root, &report, &mods, |f| crate::modjar::own_ids(&dir.join(f)).0).unwrap();
         let got: Vec<(&str, Certainty)> = c.suspects.iter().map(|s| (s.file_name.as_str(), s.certainty)).collect();
         assert_eq!(got, [("make-it-compatible-sable-1.3.0.jar", Certainty::Certain), ("ip_aeronautics-2.7.0.jar", Certainty::Possible)]);
         assert_eq!(c.suspects[0].why, MIXIN_ERROR_WHY);
@@ -4264,7 +3759,7 @@ java.lang.IllegalStateException: Forbidden & Arcanus machine content requires 2.
         set_mtime(&report, at);
         set_mtime(&root.join("logs/latest.log"), at);
         let mods: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        let c = from_report(&root, &report, &mods, |f| crate::deps::own_ids(&dir.join(f)).0).unwrap();
+        let c = from_report(&root, &report, &mods, |f| crate::modjar::own_ids(&dir.join(f)).0).unwrap();
         let got: Vec<(&str, Certainty)> = c.suspects.iter().map(|s| (s.file_name.as_str(), s.certainty)).collect();
         assert_eq!(got[0], ("sussysniffers-1.21.1-0.1.3.jar", Certainty::Certain), "{got:?}");
         let reader = c.suspects.iter().find(|s| s.mod_id == "additional_attributes").expect("the reader is still named");
@@ -4277,133 +3772,6 @@ java.lang.IllegalStateException: Forbidden & Arcanus machine content requires 2.
         assert!(st.error.contains("sussysniffers:sniffer_variant"), "{}", st.error);
         let sv = c.suspects.iter().find(|s| s.mod_id == "screenshot_viewer").expect("the report's own error");
         assert!(sv.knock_on, "{sv:?}");
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    /// The TNP crash as a player sent it on 2026-12-10, renamed: Large Meals
-    /// (needs Farmer's Delight) was updated 1.0.1 → 1.1.0 a few minutes
-    /// before, and its new code reads `farmersdelight:shepherds_pie_block`,
-    /// which this Farmer's Delight doesn't have. MineColonies failed in the
-    /// same step after it, and the report's own error (GlitchCore's config)
-    /// only followed. Every view tells one story: Large Meals, roll it back.
-    fn large_meals_root(tag: &str, updated: bool) -> (PathBuf, PathBuf, Vec<String>) {
-        use std::io::Write;
-        let root = std::env::temp_dir().join(format!("hopper-crash-largemeals-{tag}-{updated}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        for d in ["crash-reports", "logs", "mods"] {
-            fs::create_dir_all(root.join(d)).unwrap();
-        }
-        let dir = root.join("mods");
-        fake_jar(&dir.join("glitchcore-neoforge-1.21.1-2.1.0.0.jar"), "glitchcore", "GlitchCore", "2.1.0.0");
-        fake_jar(&dir.join("minecolonies-1.1.1000-1.21.1.jar"), "minecolonies", "MineColonies", "1.1.1000");
-        fake_jar(&dir.join("FarmersDelight-1.21.1-1.2.9.jar"), "farmersdelight", "Farmer's Delight", "1.21.1-1.2.9");
-        let meals = |p: &Path, ver: &str| {
-            let mut z = zip::ZipWriter::new(fs::File::create(p).unwrap());
-            z.start_file::<_, ()>("META-INF/neoforge.mods.toml", Default::default()).unwrap();
-            write!(
-                z,
-                "modLoader=\"javafml\"\n[[mods]]\nmodId=\"largemeals\"\nversion=\"{ver}\"\ndisplayName=\"Large Meals\"\n\
-                 [[dependencies.largemeals]]\nmodId=\"farmersdelight\"\ntype=\"required\"\nversionRange=\"[1.2,)\"\nordering=\"AFTER\"\nside=\"BOTH\"\n"
-            )
-            .unwrap();
-            z.finish().unwrap();
-        };
-        meals(&dir.join("largemeals-1.21.1-1.1.0.jar"), "1.21.1-1.1.0");
-        if updated {
-            let set = root.join(crate::sync::BACKUP_DIR).join((crate::time::now() - 1200).to_string());
-            fs::create_dir_all(&set).unwrap();
-            let old = set.join("largemeals-1.21.1-1.0.1.jar");
-            meals(&old, "1.21.1-1.0.1");
-            crate::backups::record(&set, &old, "mods/largemeals-1.21.1-1.0.1.jar");
-        }
-        let rename = |t: &str| {
-            t.replace("additional_attributes", "largemeals")
-                .replace("neoforge:entity_data_serializers / sussysniffers:sniffer_variant", "minecraft:block / farmersdelight:shepherds_pie_block")
-                .replace("screenshot_viewer", "glitchcore")
-        };
-        let log = rename(TNP_UNBOUND_LOG).replace(
-            "[06Nov2026 00:12:39.888] [Render thread/FATAL]",
-            "[06Nov2026 00:12:35.700] [modloading-sync-worker/ERROR] [net.neoforged.fml.ModContainer/LOADING]: Caught exception during event net.neoforged.neoforge.registries.RegisterEvent@1a2b3c4d dispatch for modid minecolonies\n\
-             java.lang.NullPointerException: Registry Object not present: minecolonies:blockhutcook\n\
-             [06Nov2026 00:12:39.888] [Render thread/FATAL]",
-        );
-        let report = root.join("crash-reports/crash-2026-12-10_16.55.12-client.txt");
-        fs::write(&report, rename(TNP_UNBOUND_REPORT)).unwrap();
-        fs::write(root.join("logs/latest.log"), log).unwrap();
-        let at = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
-        set_mtime(&report, at);
-        set_mtime(&root.join("logs/latest.log"), at);
-        let mods: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        (root, report, mods)
-    }
-
-    #[test]
-    fn an_updated_reader_of_an_unbound_value_is_the_cause() {
-        let (root, report, mods) = large_meals_root("reader", true);
-        let dir = root.join("mods");
-        let c = from_report(&root, &report, &mods, |f| crate::deps::own_ids(&dir.join(f)).0).unwrap();
-        let got: Vec<(&str, Certainty, bool)> = c.suspects.iter().map(|s| (s.mod_id.as_str(), s.certainty, s.knock_on)).collect();
-        let l = lead(&c).unwrap_or_else(|| panic!("a lead: {got:?}"));
-        assert_eq!((l.mod_id.as_str(), l.certainty), ("largemeals", Certainty::Likely), "{got:?}");
-        assert_eq!(l.partner.as_ref().map(|p| p.name.as_str()), Some("Farmer's Delight"));
-        let ch = l.changed.as_ref().expect("its own update");
-        assert_eq!((ch.from.as_str(), ch.to.as_str()), ("1.21.1-1.0.1", "1.21.1-1.1.0"));
-        assert_eq!(lead_rollback(&c).map(|ch| ch.file_name.as_str()), Some("largemeals-1.21.1-1.1.0.jar"));
-        // The card, the row and the banner name the same mod.
-        assert_eq!(c.stopped.as_ref().map(|s| s.mod_id.as_str()), Some("largemeals"), "{got:?}");
-        let name = |s: &Suspect| jar_name(&dir, &s.file_name);
-        let v = verdict(&c, &name);
-        assert!(v.starts_with("likely Large Meals"), "{v}");
-        assert!(v.ends_with("failed to load"), "{v}");
-        assert_eq!(plain_headline(&c, Some("Large Meals")), "Large Meals failed to load.");
-        assert_eq!(plain_explain(&c).as_deref(), Some("It was updated today and no longer works with your Farmer's Delight."));
-        // Rolling back is the fix: turning off offers the lead at most.
-        let offer: Vec<&str> = turn_off_offer(&c).iter().map(|s| s.mod_id.as_str()).collect();
-        assert!(offer.len() <= 1 && offer.iter().all(|i| *i == "largemeals"), "{offer:?}");
-        // The owner is only touched; the others only followed.
-        let fd = c.suspects.iter().find(|s| s.mod_id == "farmersdelight").expect("the owner is named");
-        assert_eq!(fd.certainty, Certainty::Possible, "{fd:?}");
-        for id in ["glitchcore", "minecolonies"] {
-            let s = c.suspects.iter().find(|s| s.mod_id == id).unwrap_or_else(|| panic!("{id}: {got:?}"));
-            assert!(s.knock_on, "{s:?}");
-        }
-        let st = story(&root, &c, &|f| jar_name(&dir, f));
-        assert_eq!(st.timeline[0].text, "Large Meals was updated, 1.21.1-1.0.1 → 1.21.1-1.1.0.");
-        assert_eq!(st.timeline[0].when, "Today");
-        assert!(st.error.contains("farmersdelight:shepherds_pie_block"), "{}", st.error);
-        for f in ["glitchcore-neoforge-1.21.1-2.1.0.0.jar", "minecolonies-1.1.1000-1.21.1.jar", "FarmersDelight-1.21.1-1.2.9.jar"] {
-            assert!(st.others.iter().any(|o| o == f), "{f}: {:?}", st.others);
-        }
-        // The main button works: the older copy is back, the newer one aside.
-        let back = put_back(&root, lead_rollback(&c).unwrap()).expect("rolls back");
-        assert_eq!(back, dir.join("largemeals-1.21.1-1.0.1.jar"));
-        assert!(back.is_file() && !dir.join("largemeals-1.21.1-1.1.0.jar").exists());
-        let _ = fs::remove_dir_all(&root);
-
-        // No update in History: the owner stays the cause, as before.
-        let (root, report, mods) = large_meals_root("reader", false);
-        let dir = root.join("mods");
-        let c = from_report(&root, &report, &mods, |f| crate::deps::own_ids(&dir.join(f)).0).unwrap();
-        assert_eq!(lead(&c).map(|s| (s.mod_id.as_str(), s.certainty)), Some(("farmersdelight", Certainty::Certain)));
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    /// One story on every fixture: the row's verdict, the card's headline
-    /// and the "stopped loading" banner name the same lead.
-    #[test]
-    fn the_row_the_card_and_the_banner_name_the_same_mod() {
-        let (root, report, mods) = large_meals_root("story", true);
-        let dir = root.join("mods");
-        let c = from_report(&root, &report, &mods, |f| crate::deps::own_ids(&dir.join(f)).0).unwrap();
-        let name = |s: &Suspect| jar_name(&dir, &s.file_name);
-        let l = lead(&c).unwrap();
-        let n = name(l);
-        assert!(verdict(&c, &name).trim_start_matches("likely ").starts_with(&n));
-        assert!(plain_headline(&c, Some(&n)).starts_with(&n));
-        assert_eq!(c.stopped.as_ref().map(|s| s.file_name.as_str()), Some(l.file_name.as_str()));
-        let row = crate::crashgroup::row_verdict(&verdict(&c, &name));
-        assert!(row.title.starts_with(&n), "{}", row.title);
-        assert_eq!(row.certainty, Some(l.certainty));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -4530,7 +3898,7 @@ java.lang.IllegalStateException: Forbidden & Arcanus machine content requires 2.
             fake_jar(&dir.join(file), id, name, "1.0");
         }
         let mods: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        let ids = |f: &str| crate::deps::own_ids(&dir.join(f)).0;
+        let ids = |f: &str| crate::modjar::own_ids(&dir.join(f)).0;
         // Files get the times the game gave them (its report's own time on
         // this PC's clock), never "now": the fixture's day may still be ahead
         // somewhere when the test runs.
@@ -4613,7 +3981,7 @@ java.lang.IllegalStateException: Forbidden & Arcanus machine content requires 2.
         fs::write(&report, TAB_REPORT).unwrap();
         fs::write(root.join("logs/latest.log"), TAB_LOG).unwrap();
         let mods: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        let c = from_report(&root, &report, &mods, |f| crate::deps::own_ids(&dir.join(f)).0).unwrap();
+        let c = from_report(&root, &report, &mods, |f| crate::modjar::own_ids(&dir.join(f)).0).unwrap();
         let got: Vec<(&str, Certainty)> = c.suspects.iter().map(|s| (s.mod_id.as_str(), s.certainty)).collect();
         assert_eq!(got[0], ("litematicatool", Certainty::Certain), "{:#?}", c.suspects);
         assert_eq!(c.suspects[0].file_name, "LitematicaTool-neoforge-2.0.0.jar");
@@ -4628,7 +3996,7 @@ java.lang.IllegalStateException: Forbidden & Arcanus machine content requires 2.
 
         // Read again later (the card's reread), the answer holds.
         let saved = Crash { suspects: Vec::new(), ..c.clone() };
-        let again = reread(&root, &saved, &mods, |f| crate::deps::own_ids(&dir.join(f)).0).unwrap();
+        let again = reread(&root, &saved, &mods, |f| crate::modjar::own_ids(&dir.join(f)).0).unwrap();
         assert_eq!(again.suspects, c.suspects);
 
         // The log without the client's copy: the server thread's trace,
@@ -4743,7 +4111,7 @@ java.lang.NoSuchMethodError: 'void com.example.corelib.api.Registry.add(java.lan
         let rp = root.join("crash-reports/crash-2026-10-31_12.00.00-client.txt");
         fs::write(&rp, report).unwrap();
         let mods: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        let c = from_report(&root, &rp, &mods, |f| crate::deps::own_ids(&dir.join(f)).0).unwrap();
+        let c = from_report(&root, &rp, &mods, |f| crate::modjar::own_ids(&dir.join(f)).0).unwrap();
         let got: Vec<(&str, Certainty)> = c.suspects.iter().map(|s| (s.file_name.as_str(), s.certainty)).collect();
         assert_eq!(got, [("addon-2.0.jar", Certainty::Likely), ("corelib-3.0.jar", Certainty::Possible)]);
         assert_eq!(c.suspects[0].why, "Addon 2.0 was made for a different version of Core Lib (you have 3.0): it calls the method Registry.add, which Core Lib 3.0 doesn't have.");
@@ -4755,7 +4123,7 @@ java.lang.NoSuchMethodError: 'void com.example.corelib.api.Registry.add(java.lan
 java.lang.UnsupportedClassVersionError: com/example/addon/Setup has been compiled by a more recent version of the Java Runtime (class file version 65.0), this version of the Java Runtime only recognizes class file versions up to 61.0\n\
 \tat java.base/java.lang.ClassLoader.defineClass1(Native Method) ~[?:?] {}\n";
         fs::write(&rp, report).unwrap();
-        let c = from_report(&root, &rp, &mods, |f| crate::deps::own_ids(&dir.join(f)).0).unwrap();
+        let c = from_report(&root, &rp, &mods, |f| crate::modjar::own_ids(&dir.join(f)).0).unwrap();
         assert_eq!((c.suspects[0].file_name.as_str(), c.suspects[0].certainty), ("addon-2.0.jar", Certainty::Likely));
         assert!(c.advice.contains("needs Java 21, but it ran on Java 17"), "{}", c.advice);
         let _ = fs::remove_dir_all(&root);
@@ -4842,7 +4210,7 @@ java.lang.RuntimeException: Attempted to load class com/example/fancyhud/client/
         let report = root.join("crash-reports/crash-2026-11-01_04.07.15-client.txt");
         fs::write(&report, LOOT_CRATE_REPORT).unwrap();
         let mods: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        let c = from_report(&root, &report, &mods, |f| crate::deps::own_ids(&dir.join(f)).0).unwrap();
+        let c = from_report(&root, &report, &mods, |f| crate::modjar::own_ids(&dir.join(f)).0).unwrap();
         let first = &c.suspects[0];
         assert_eq!((first.file_name.as_str(), first.certainty), ("ftb-quests-neoforge-2101.1.37.jar", Certainty::Certain), "{:#?}", c.suspects);
         for words in ["fired one of its own events", "Architectury's event system", "using an item (Loot Crate)", "this version (2101.1.37)", "Architectury 13.0.11", "Update it", "update the pack", "don't use the Loot Crate"] {
@@ -4875,7 +4243,7 @@ java.lang.RuntimeException: Attempted to load class com/example/fancyhud/client/
         let rp = root.join("crash-reports/crash-2026-10-31_12.00.00-client.txt");
         let run = |error: &str, frames: &str| {
             fs::write(&rp, format!("---- Minecraft Crash Report ----\nDescription: Ticking entity\n\n{error}\n{frames}\tat java.base/java.lang.Thread.run(Thread.java:1583) [?:?] {{}}\n")).unwrap();
-            let c = from_report(&root, &rp, &mods, |f| crate::deps::own_ids(&dir.join(f)).0).unwrap();
+            let c = from_report(&root, &rp, &mods, |f| crate::modjar::own_ids(&dir.join(f)).0).unwrap();
             c.suspects.iter().map(|s| (s.file_name.clone(), s.certainty, s.why.clone())).collect::<Vec<_>>()
         };
         let addon_frame = "\tat TRANSFORMER/addon@2.0/com.example.addon.Setup.tick(Setup.java:40) ~[addon-2.0.jar%23300!/:2.0] {}\n";
@@ -4954,7 +4322,7 @@ java.lang.RuntimeException: Attempted to load class com/example/fancyhud/client/
         let p = root.join("crash-reports/crash-2026-11-03_12.00.00-client.txt");
         fs::write(&p, report).unwrap();
         let list: Vec<String> = mods.iter().map(|m| m.0.to_string()).collect();
-        let c = from_report(&root, &p, &list, |f| crate::deps::own_ids(&dir.join(f)).0).unwrap();
+        let c = from_report(&root, &p, &list, |f| crate::modjar::own_ids(&dir.join(f)).0).unwrap();
         let _ = fs::remove_dir_all(&root);
         c
     }
@@ -5094,7 +4462,7 @@ net.neoforged.neoforge.logging.CrashReportExtender$ModLoadingCrashException: Mod
         let dir = root.join("mods");
         let report = crate::logs::crash_reports(&root).into_iter().next().unwrap();
         let mods: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        let c = from_report(&root, &report, &mods, |f| crate::deps::own_ids(&dir.join(f)).0).unwrap();
+        let c = from_report(&root, &report, &mods, |f| crate::modjar::own_ids(&dir.join(f)).0).unwrap();
         println!("{}", c.headline);
         for s in &c.suspects {
             println!("   {:?} {} [{}] {}", s.certainty, s.mod_id, s.file_name, s.why);
@@ -5102,74 +4470,7 @@ net.neoforged.neoforge.logging.CrashReportExtender$ModLoadingCrashException: Mod
         println!("   advice: {}", c.advice);
     }
 
-    /// Prints what the real crash reports of every instance name.
-    /// `cargo test real_crash_reports -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn real_crash_reports() {
-        for inst in crate::instances::discover(Path::new(r"G:\Games\Minecraft\Curse\Instances")) {
-            for p in crate::logs::crash_reports(&inst.root).into_iter().take(4) {
-                let text = fs::read_to_string(&p).unwrap_or_default();
-                println!("{} / {}", inst.name, p.file_name().unwrap().to_string_lossy());
-                println!("   {}", headline(&text));
-                let mut ids = Vec::new();
-                for r in signals(&text) {
-                    println!("   {:?} {} [{}] {}", r.certainty, r.mod_id, r.jar, r.why);
-                    if r.certainty <= Certainty::Likely {
-                        ids.push(r.mod_id.clone());
-                    }
-                }
-                let (on, off) = crate::crashconfig::suggest(&inst.root, &text, "", &ids, false);
-                for sw in on.iter().chain(&off) {
-                    println!("      setting ({}): {} = {} -> {} ({}) at {}:{}", sw.score, sw.key, sw.from_text(), sw.to_text(), sw.label, sw.file, sw.line);
-                }
-            }
-        }
-    }
-
-    const VISTA_REPORT: &str = include_str!("crashdetect_fixtures/atm10-vista-mixin-crash.txt");
-    const VISTA_AGAIN_REPORT: &str = include_str!("crashdetect_fixtures/atm10-vista-mixin-again-crash.txt");
     const VISTA_LOG: &str = include_str!("crashdetect_fixtures/atm10-vista-mixin-latest.log");
-
-    /// A jar with mod metadata, a version and these (empty) classes.
-    fn versioned_jar(p: &Path, id: &str, name: &str, ver: &str, classes: &[&str]) {
-        use std::io::Write;
-        let mut z = zip::ZipWriter::new(fs::File::create(p).unwrap());
-        z.start_file::<_, ()>("META-INF/neoforge.mods.toml", Default::default()).unwrap();
-        write!(z, "modLoader=\"javafml\"\n[[mods]]\nmodId=\"{id}\"\nversion=\"{ver}\"\ndisplayName=\"{name}\"\n").unwrap();
-        for c in classes {
-            z.start_file::<_, ()>(format!("{}.class", c.replace('.', "/")), Default::default()).unwrap();
-            z.write_all(b"\xca\xfe\xba\xbe").unwrap();
-        }
-        z.finish().unwrap();
-    }
-
-    /// All the Mods 10, 2026-11-12: Vista: Advanced Player's mixin, with
-    /// `@Shadow projectorID`, and Vista installed at `vista_ver`; History
-    /// holds the Vista jar `set_aside`, set aside 4 hours before.
-    fn vista_root(tag: &str, vista_ver: &str, set_aside: &str) -> (PathBuf, Vec<String>) {
-        let root = std::env::temp_dir().join(format!("hopper-vista-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        for d in ["crash-reports", "logs", "mods"] {
-            fs::create_dir_all(root.join(d)).unwrap();
-        }
-        let dir = root.join("mods");
-        let vista = format!("vista-1.21.1-{vista_ver}-neoforge.jar");
-        let class = "net.mehvahdjukaar.vista.client.video_source.WebUrlVideoSource";
-        versioned_jar(&dir.join(&vista), "vista", "Vista", &format!("1.21.1-{vista_ver}"), &[class, "net.mehvahdjukaar.vista.common.wave_gate.WaveGateBlockEntity"]);
-        versioned_jar(&dir.join("vista-advanced-player-1.21.1-1.0.1.jar"), "vista_advanced_player", "Vista: Advanced Player", "1.0.1", &["com.animenkin.vistaplus.mixin.WebUrlVideoSourceMixin"]);
-        versioned_jar(&dir.join("connectivity-1.21.1-7.7.jar"), "connectivity", "Connectivity Mod", "7.7", &["com.connectivity.Connectivity"]);
-        let old_ver = set_aside.split('-').nth(2).unwrap_or_default();
-        // 20 minutes back, not hours: the card says "today", and a few hours
-        // back crossed midnight for runs in the small hours.
-        let set = root.join(crate::sync::BACKUP_DIR).join((crate::time::now() - 1200).to_string());
-        fs::create_dir_all(&set).unwrap();
-        let old = set.join(set_aside);
-        versioned_jar(&old, "vista", "Vista", &format!("1.21.1-{old_ver}"), &[class]);
-        crate::backups::record(&set, &old, &format!("mods/{set_aside}"));
-        let mods: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        (root, mods)
-    }
 
     /// The "While you last played" box: only Vista: Advanced Player's
     /// mixin failed. Connectivity's refmap warning (181 mods print one), its
@@ -5188,89 +4489,6 @@ net.neoforged.neoforge.logging.CrashReportExtender$ModLoadingCrashException: Mod
             .collect();
         assert!(harmless.contains("connectivity.refmap.json") && harmless.contains("redirect$zzl000$connectivity"));
         assert!(mixin_failures(&harmless).is_empty(), "{:?}", mixin_failures(&harmless));
-
-        // The live watch, end to end, on a copy of the log.
-        let (root, mods) = vista_root("live", "5.6.8", "vista-1.21.1-5.6.5-neoforge.jar");
-        fs::write(root.join("logs/latest.log"), VISTA_LOG).unwrap();
-        let dir = root.join("mods");
-        let news = LiveWatch::default().look(&root, crate::time::now() - 600, &mods, |f| crate::deps::own_ids(&dir.join(f)).0);
-        let warned: Vec<&str> = news.warnings.iter().map(|s| s.file_name.as_str()).collect();
-        assert_eq!(warned, ["vista-advanced-player-1.21.1-1.0.1.jar"]);
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    /// The first crash: Vista was updated 5.6.5 → 5.6.8 at 02:55, and its
-    /// add-on's mixin looks for a field 5.6.8 doesn't have. The add-on is
-    /// certain; Vista only changed (possible, not "its code was running").
-    /// Turning the add-on off comes first; undoing the Vista update is the
-    /// second, "may help" option.
-    #[test]
-    fn a_mixin_into_an_updated_mod_names_the_update() {
-        let (root, mods) = vista_root("updated", "5.6.8", "vista-1.21.1-5.6.5-neoforge.jar");
-        let report = root.join("crash-reports/crash-2026-11-12_06.32.00-client.txt");
-        fs::write(&report, VISTA_REPORT).unwrap();
-        fs::write(root.join("logs/latest.log"), VISTA_LOG).unwrap();
-        let dir = root.join("mods");
-        let c = from_report(&root, &report, &mods, |f| crate::deps::own_ids(&dir.join(f)).0).unwrap();
-        let addon = &c.suspects[0];
-        assert_eq!((addon.file_name.as_str(), addon.certainty), ("vista-advanced-player-1.21.1-1.0.1.jar", Certainty::Certain));
-        // In the first 20 minutes after midnight the update was yesterday.
-        let why = |day: &str| format!("Vista was updated {day} (5.6.5 → 5.6.8). Vista: Advanced Player was made for an older Vista.");
-        assert!(addon.why == why("today") || addon.why == why("yesterday"), "{}", addon.why);
-        assert!(addon.steps[0].starts_with("Turn off Vista: Advanced Player"), "{:?}", addon.steps);
-        assert!(addon.steps[1].starts_with("Or undo the Vista update (back to 5.6.5). This may help"), "{:?}", addon.steps);
-        assert!(!addon.steps.iter().any(|s| s.starts_with("Update ")), "{:?}", addon.steps);
-        let ch = addon.changed.as_ref().expect("the Vista update");
-        assert_eq!((ch.file_name.as_str(), ch.from.as_str(), ch.to.as_str()), ("vista-1.21.1-5.6.8-neoforge.jar", "5.6.5", "5.6.8"));
-        assert_eq!(addon.partner.as_ref().map(|p| p.name.as_str()), Some("Vista"));
-        assert!(addon.facts.iter().any(|f| f.text == "It looks for projectorID in Vista, which this Vista no longer has."), "{:?}", addon.facts);
-        assert!(addon.facts.iter().any(|f| f.text.contains("here in the world")), "the crash came in the world, not at start");
-        let vista = c.suspects.iter().find(|s| s.file_name.starts_with("vista-1.21.1")).expect("Vista is named");
-        assert_eq!(vista.certainty, Certainty::Possible);
-        assert!(vista.why.starts_with("Changed by an update: Vista 5.6.8 doesn't have projectorID"), "{}", vista.why);
-        assert!(!vista.why.contains("was running"), "{}", vista.why);
-        assert!(vista.steps.is_empty() && vista.changed.is_none());
-        assert_eq!(to_turn_off(&c).iter().map(|s| s.file_name.as_str()).collect::<Vec<_>>(), ["vista-advanced-player-1.21.1-1.0.1.jar"]);
-        let name = |s: &Suspect| jar_name(&dir, &s.file_name);
-        assert_eq!(verdict(&c, &name), "Vista: Advanced Player doesn't match Vista", "not \"failed to load\": it crashed in the world");
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    /// The second crash, 06:50: the player put Vista 5.6.5 back and the
-    /// same mixin failed the same way. The add-on fits neither version: no
-    /// rollback offer, just turn it off.
-    #[test]
-    fn the_same_mixin_failing_after_a_rollback_drops_the_rollback() {
-        let (root, mods) = vista_root("again", "5.6.5", "vista-1.21.1-5.6.8-neoforge.jar");
-        let first = root.join("crash-reports/crash-2026-11-12_06.32.00-client.txt");
-        fs::write(&first, VISTA_REPORT).unwrap();
-        set_mtime(&first, std::time::SystemTime::now() - std::time::Duration::from_secs(1110));
-        let report = root.join("crash-reports/crash-2026-11-12_06.50.30-client.txt");
-        fs::write(&report, VISTA_AGAIN_REPORT).unwrap();
-        let dir = root.join("mods");
-        let c = from_report(&root, &report, &mods, |f| crate::deps::own_ids(&dir.join(f)).0).unwrap();
-        let addon = &c.suspects[0];
-        assert_eq!((addon.file_name.as_str(), addon.certainty), ("vista-advanced-player-1.21.1-1.0.1.jar", Certainty::Certain));
-        assert_eq!(addon.why, "Vista: Advanced Player doesn't work with this Vista (tried 5.6.8 and 5.6.5). Turn it off until it's updated.");
-        assert_eq!(addon.steps, ["Turn off Vista: Advanced Player until it's updated. Vista can stay."]);
-        assert!(addon.changed.is_none(), "no rollback offer");
-        assert!(addon.facts.iter().any(|f| f.text == "It looks for projectorID in Vista, which neither Vista 5.6.8 nor 5.6.5 has."), "{:?}", addon.facts);
-        let vista = c.suspects.iter().find(|s| s.file_name.starts_with("vista-1.21.1")).expect("Vista is named");
-        assert_eq!(vista.certainty, Certainty::Possible);
-        assert!(vista.why.contains("Nothing is wrong with Vista itself"), "{}", vista.why);
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn update_steps_go_when_no_newer_version_is_out() {
-        let dir = std::env::temp_dir().join(format!("hopper-steps-{}", std::process::id()));
-        let s = Suspect {
-            file_name: "coolmod.jar".into(),
-            steps: vec!["Update coolmod: a newer version may fix this.".into(), "Or turn off coolmod and start again (mods that need it go too).".into()],
-            ..Default::default()
-        };
-        assert_eq!(steps_shown(&s, &dir, None), s.steps, "unknown: kept");
-        assert_eq!(steps_shown(&s, &dir, Some(true)), s.steps);
-        assert_eq!(steps_shown(&s, &dir, Some(false)), ["Turn off coolmod and start again (mods that need it go too)."]);
+        // The live watch, end to end, is tested with the app (crashapp.rs).
     }
 }

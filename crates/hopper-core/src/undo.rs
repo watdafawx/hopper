@@ -16,6 +16,8 @@ use crate::jobs::Job;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub use hopper_crash::modjar::version_of;
+
 /// The file to put back is no longer on its site.
 #[derive(Debug, Clone)]
 pub struct Gone {
@@ -92,35 +94,6 @@ pub fn brought_by(sets: &[crate::backups::Set], file_name: &str) -> Option<(i64,
             })
             .map(|f| (set.when, f.clone()))
     })
-}
-
-/// The version a file name says, without the Minecraft version and loader
-/// most names carry too ("jei-1.21.1-neoforge-19.21.0.247.jar" → "19.21.0.247").
-pub fn version_of(file_name: &str) -> String {
-    let base = file_name.strip_suffix(".disabled").unwrap_or(file_name);
-    let base = base.strip_suffix(".jar").or_else(|| base.strip_suffix(".zip")).unwrap_or(base);
-    let parts: Vec<&str> = base.split(['-', '_', '+', ' ']).filter(|p| !p.is_empty()).collect();
-    let numeric = |p: &str| {
-        let p = p.trim_start_matches(['v', 'V']);
-        p.starts_with(|c: char| c.is_ascii_digit())
-    };
-    let loader = |p: &str| matches!(p.to_lowercase().as_str(), "neoforge" | "forge" | "fabric" | "quilt" | "mc");
-    // "1.21.1", "mc1.21": the game's version, not the mod's.
-    let game = |p: &str| {
-        let p = p.to_lowercase();
-        let p = p.strip_prefix("mc").unwrap_or(&p);
-        let mut it = p.split('.');
-        it.next() == Some("1") && it.next().is_some_and(|m| m.parse::<u32>().is_ok_and(|m| (7..=30).contains(&m))) && it.all(|x| x.parse::<u32>().is_ok())
-    };
-    let start = parts.iter().position(|p| numeric(p) || p.to_lowercase().starts_with("mc1"));
-    let Some(start) = start else { return base.to_string() };
-    let tail: Vec<&str> = parts[start..].iter().copied().filter(|p| !loader(p)).collect();
-    let own: Vec<&str> = tail.iter().copied().filter(|p| !game(p)).collect();
-    match (own.is_empty(), tail.is_empty()) {
-        (false, _) => own.join("-"),
-        (true, false) => tail.join("-"),
-        _ => base.to_string(),
-    }
 }
 
 type Choices = fn(&Ref) -> anyhow::Result<Vec<cf::File>>;

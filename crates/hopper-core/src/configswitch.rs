@@ -2,126 +2,18 @@
 //! crash says `somemod:fe_seeds`, and somemod's config has `fe_seed = true`;
 //! or the crash failed in ModernFix's `perf.dynamic_resources` mixin, and
 //! `modernfix-mixins.properties` lists `mixin.perf.dynamic_resources`.
-//! What finds them is in crashconfig.rs; this file holds what one is and
-//! how it's changed (through the config editor's format-preserving write,
-//! so only the value's own characters change, and back again).
+//! What finds them is in crashconfig.rs, what one is in crashcard.rs; this
+//! file holds how it's changed (through the config editor's
+//! format-preserving write, so only the value's own characters change, and
+//! back again).
 
 use crate::configedit::{self, Entry, Format};
 use regex::Regex;
-use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
 
-/// What part of the crash a setting answers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SwitchKind {
-    /// An item or block the crash names (`somemod:fe_seeds`). Turning it
-    /// off deletes the ones already in worlds.
-    #[default]
-    Item,
-    /// A mixin the crash failed in, switched off in the mod's mixin options.
-    Mixin,
-    /// The mod's support for another mod (`compat.jei`), whose code crashed.
-    Module,
-    /// A limit the error says was hit, set in the mod's config: raised.
-    Limit,
-}
-
-/// A setting that works around the crash.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Switch {
-    /// The mod the setting belongs to.
-    pub mod_id: String,
-    /// What the crash names that the setting is about: the item
-    /// (`fe_seeds`), the mixin, the module (`jei`) or the limit's number.
-    pub item: String,
-    /// The config file, relative to the instance or server with `/`.
-    pub file: String,
-    /// 1-based line of the setting (where it is added, for one the file
-    /// only lists in a comment).
-    pub line: usize,
-    /// The setting's name (`fe_seed`, `mixin.perf.dynamic_resources`).
-    pub key: String,
-    /// The thing it switches, for people: from the config's own comment
-    /// ("FE Seed"), else the key in words ("Dynamic resources").
-    pub label: String,
-    #[serde(default)]
-    pub kind: SwitchKind,
-    /// The table the setting is in (`["seeds", "groups", "energy"]`).
-    #[serde(default)]
-    pub path: Vec<String>,
-    /// Its value when the crash happened, as text (empty: `true`).
-    #[serde(default)]
-    pub from: String,
-    /// The value that works around the crash (empty: `false`).
-    #[serde(default)]
-    pub to: String,
-    /// The file only lists the setting in a comment (ModernFix's
-    /// "Available options"): turning it off adds `key=false` at the end,
-    /// as the file says to.
-    #[serde(default)]
-    pub add: bool,
-    /// What in the crash points at this setting, in words.
-    #[serde(default)]
-    pub why: String,
-    /// How specific the match is (0–100); only strong ones are offered.
-    #[serde(default)]
-    pub score: u8,
-    /// A server's setting that players' games read too (a common or client
-    /// config): the card offers to send the change to players.
-    #[serde(default)]
-    pub shared: bool,
-}
-
-impl Switch {
-    /// The value it had at the crash.
-    pub fn from_text(&self) -> &str {
-        if self.from.is_empty() { "true" } else { &self.from }
-    }
-
-    /// The value that works around the crash.
-    pub fn to_text(&self) -> &str {
-        if self.to.is_empty() { "false" } else { &self.to }
-    }
-
-    /// The file's name without folders.
-    pub fn file_name(&self) -> &str {
-        self.file.rsplit('/').next().unwrap_or(&self.file)
-    }
-
-    /// The button: "Turn off Dynamic resources", "Raise Max packet size to 2097152".
-    pub fn action(&self) -> String {
-        match self.kind {
-            SwitchKind::Limit => format!("Raise {} to {}", self.label, self.to_text()),
-            _ => format!("Turn off {}", self.label),
-        }
-    }
-
-    /// The suggestion as one line: "Turn off Dynamic resources in ModernFix
-    /// (modernfix-mixins.properties · mixin.perf.dynamic_resources)".
-    pub fn sentence(&self, mod_name: &str) -> String {
-        let what = match self.kind {
-            SwitchKind::Limit => format!("Raise {} in {mod_name} to {}", self.label, self.to_text()),
-            _ => format!("Turn off {} in {mod_name}", self.label),
-        };
-        format!("{what} ({} · {})", self.file_name(), self.key)
-    }
-
-    /// Done: "Dynamic resources is off", "Max packet size is 2097152".
-    pub fn done(&self) -> String {
-        match self.kind {
-            SwitchKind::Limit => format!("{} is {}", self.label, self.to_text()),
-            _ => format!("{} is off", self.label),
-        }
-    }
-
-    /// Whether changing it deletes things already in worlds.
-    pub fn deletes(&self) -> bool {
-        self.kind == SwitchKind::Item
-    }
-}
+pub use crate::crashcard::{Switch, SwitchKind};
 
 /// `#Enable or disable the FE Seed (tier 2 to 6, …)` (the `#` already gone).
 static ENABLE_COMMENT: LazyLock<Regex> = LazyLock::new(|| {
