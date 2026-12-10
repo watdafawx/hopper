@@ -148,6 +148,17 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-104-9"><div class="relhead"><h2>Hopper 0.104.9</h2><span class="when">10 Dec 2026</span></div>
+<p class="lede">Two group sync fixes: a mod a friend moves to its GitHub page arrives as that mod, and the Friends panel names removed mods.</p>
+<article class="cl">
+      <h3>Group sync: a shared file that moves to GitHub stays</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop. Hopper Server has no group sync.</dd><dt>Before</dt><dd>When a friend shared a mod as a plain file and then switched it to follow its GitHub page, your copy could vanish: the new file landed first and removing the old one took it away. A mod from a friend's GitHub link was named with its version number ("tweaks-1.2").</dd><dt>After</dt><dd>The old copy goes first, then the GitHub mod arrives, named and ready for updates ("tweaks").</dd></dl><ul class="files"><li>crates/hopper-core/src/synccore/apply.rs</li><li>crates/hopper-core/src/synccore/bridge.rs</li></ul>
+      <div><span class="tag warn">checked by tests only</span><ul class="tested"><li>New tests send a GitHub mod from one copy of Hopper to another, and a shared file whose sender then follows it on GitHub, in both orders.</li><li>Tests: the full test run passes.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Friends panel: the last change names the mod</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop. Hopper Server has no such line.</dd><dt>Before</dt><dd>After a friend removed a mod you no longer had, the group's line read "Mia removed a mod".</dd><dt>After</dt><dd>It names the mod from History or CurseForge/Modrinth ("Mia removed Sodium"), or from its file when nothing else knows it.</dd></dl><ul class="files"><li>src/gpui/store/sync_engine.rs</li><li>src/gpui/friends.rs</li></ul>
+      <div><span class="tag warn">checked by tests only</span><ul class="tested"><li>Three new tests: a name only in History, a name only a site knows, and the file-name fallback. Not seen on screen: it needs a real group.</li><li>Tests: the full test run passes.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-104-8"><div class="relhead"><h2>Hopper 0.104.8</h2><span class="when">10 Dec 2026</span></div>
 <p class="lede">Behind the scenes: the Discord linking groundwork from 0.104.7 is taken out again, and Hopper is about 4.6 MB smaller.</p>
 <article class="cl">
