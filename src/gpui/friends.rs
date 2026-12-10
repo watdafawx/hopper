@@ -1535,17 +1535,7 @@ impl FriendsPanel {
         let asked = others.len() - in_it;
         let mine = s.instances().iter().filter(|i| !i.id.is_empty() && s.settings().shares_with_group(&i.id, &g.id)).count();
         let theirs = recipes.iter().filter(|e| e.from != me && e.groups.contains(&g.id)).count();
-        let mut sub = format!("{in_it} friend{}", if in_it == 1 { "" } else { "s" });
-        if asked > 0 {
-            sub += &format!(" · {asked} not joined yet");
-        }
-        if theirs > 0 {
-            sub += &format!(" · {theirs} pack{}", if theirs == 1 { "" } else { "s" });
-        }
-        if mine > 0 {
-            sub += &format!(" · gets {mine} of your packs");
-        }
-        sub
+        group_caption(in_it, asked, theirs, mine)
     }
 
     /// A group's ⋯: rename, add friends, delete (its maker), or leave.
@@ -1553,6 +1543,8 @@ impl FriendsPanel {
         let s = self.store.read(cx);
         let mine = g.owner == s.mailbox_id();
         let can_add = mine && s.mailbox_friends().iter().any(|f| !g.members.iter().any(|m| m.id == f.id));
+        // Stop sharing every mod's settings at once (the dialog stops some).
+        let targets: Vec<(PathBuf, String)> = shared_settings::shared_mods(s, &g.id).into_iter().map(|m| (m.root, m.key)).collect();
         let (view, g2) = (cx.entity(), g.clone());
         Button::new(("group-menu", ix))
             .ghost()
@@ -1560,8 +1552,32 @@ impl FriendsPanel {
             .icon(IconName::Ellipsis)
             .tooltip("More")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let (v1, v2, v3, v4) = (view.clone(), view.clone(), view.clone(), view.clone());
-                let (g1, g3, g4) = (g2.clone(), g2.clone(), g2.clone());
+                let (v1, v2, v3, v4, v5) = (view.clone(), view.clone(), view.clone(), view.clone(), view.clone());
+                let (g1, g3, g4, g5) = (g2.clone(), g2.clone(), g2.clone(), g2.clone());
+                let menu = if targets.is_empty() {
+                    menu
+                } else {
+                    let targets = targets.clone();
+                    menu.item(PopupMenuItem::new("Stop sharing mod settings…").icon(IconName::CircleOff).on_click(move |_, window, cx| {
+                        let (targets, gname, n) = (targets.clone(), g5.name.clone(), targets.len());
+                        let what = if n == 1 { "1 mod".to_string() } else { format!("{n} mods") };
+                        v5.update(cx, |t, cx| {
+                            t.confirm_group(
+                                format!("Stop sharing settings for {what}?"),
+                                format!("Hopper stops sharing the settings of {what} with {gname}. Everyone keeps their settings as they are now, yours too."),
+                                "Stop all",
+                                Rc::new(move |s: &mut Store, cx: &mut Context<Store>| {
+                                    for (root, key) in &targets {
+                                        s.set_settings_shared(root, key, false, cx);
+                                    }
+                                }),
+                                window,
+                                cx,
+                            )
+                        })
+                    }))
+                    .separator()
+                };
                 let menu = if mine {
                     menu.item(PopupMenuItem::new("Rename…").icon(IconName::Pencil).on_click(move |_, window, cx| {
                         let id = g1.id.clone();
@@ -1612,19 +1628,59 @@ impl FriendsPanel {
             })
     }
 
-    /// A group's section head on the People tab: its name and line, the
-    /// settings button and its ⋯. A friend dragged onto it joins it.
+    /// A joined group on the People tab: one bordered card holding its head,
+    /// its settings while open, the take-out zone while a member is dragged,
+    /// and its people.
+    fn group_card(&self, ix: usize, g: &Group, recipes: &[Event], rows: Vec<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let line = theme.border;
+        let divider = move || div().h_px().flex_none().bg(line);
+        let head = self.group_head(ix, g, recipes, cx);
+        let settings = (self.open_group.as_deref() == Some(g.id.as_str())).then(|| self.group_settings(g, cx));
+        let zone = self.take_out_zone(g, cx);
+        v_flex()
+            .mx_2()
+            .mt_2()
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.secondary.opacity(0.4))
+            .child(head)
+            .when_some(settings, |c, s| c.child(divider()).child(s))
+            .when_some(zone, |c, z| c.child(div().pb_2().child(z)))
+            // The rows sit 4 px in from the card's edge, so their hover wash
+            // stays clear of its rounded corners; their own 12 px padding
+            // brings faces in line with the group's icon.
+            .when(!rows.is_empty(), |c| c.child(divider()).child(v_flex().p_1().children(rows)))
+            .into_any_element()
+    }
+
+    /// A group card's head: its icon, name and line, the settings button and
+    /// its ⋯. A friend dragged onto it joins it.
     fn group_head(&self, ix: usize, g: &Group, recipes: &[Event], cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
         let sub = self.group_line(g, recipes, cx);
         let open = self.open_group.as_deref() == Some(g.id.as_str());
         let gid = g.id.clone();
+        // The same size as a person's face below it, so the names line up.
+        let icon = div()
+            .flex_none()
+            .size(rems(1.75))
+            .rounded(theme.radius)
+            .bg(theme.primary.opacity(widgets::alpha::TINT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Icon::new(IconName::Users).small().text_color(crate::theme::chip_ink(theme.primary)));
         let head = h_flex()
             .id(("group-head", ix))
-            .gap_1()
-            .pl_3()
+            .gap_2()
+            .pl_4()
             .pr_2()
-            .pt_2p5()
-            .pb_1()
+            .py_2()
+            .rounded_tl(theme.radius_lg)
+            .rounded_tr(theme.radius_lg)
+            .child(icon)
             .child(
                 v_flex()
                     .flex_1()
@@ -1651,35 +1707,28 @@ impl FriendsPanel {
             .into_any_element()
     }
 
-    /// A group's settings, under its head while open: keeping packs the
-    /// same as the group, whose changes to take, Push, and the mods whose
-    /// settings it shares.
+    /// A group's settings, in its card under the head while open: "Shared
+    /// packs" (keeping them in sync, whose changes to take, when yours go
+    /// out) and "Mod settings you share".
     fn group_settings(&self, g: &Group, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let s = self.store.read(cx);
         let owner_name = g.members.iter().find(|m| m.id == g.owner).map(|m| name_or(&m.name, "A friend")).unwrap_or_else(|| "A friend".into());
         let (owner_only, push_by_hand) = (s.group_owner_only(&g.id), s.push_by_hand());
         let step_id = g.id.clone();
+        let title = |t: &str| div().text_sm().font_medium().child(t.to_string());
+        let section = |t: &'static str| widgets::caption(t, cx).text_xs().font_medium();
+        let (packs_cap, mods_cap) = (section("Shared packs"), section("Mod settings you share"));
         // "Take changes from": not on the maker's own PC, where it means
-        // nothing.
+        // nothing. The choice drops under its label when the panel is narrow.
         let take_from = owner_only.map(|only| {
             let gid = g.id.clone();
-            let says = if only {
-                format!("Only {owner_name}: other people's changes wait until you pull them.")
-            } else {
-                "Everyone: anyone's change comes to your copy by itself.".to_string()
-            };
             h_flex()
-                .gap_3()
+                .flex_wrap()
+                .gap_x_3()
+                .gap_y_1()
                 .items_center()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_0p5()
-                        .child(div().text_sm().font_medium().child("Take changes from"))
-                        .child(widgets::fine_print(says, cx)),
-                )
+                .child(title("Take changes from").flex_1().min_w(rems(7.)))
                 .child(
                     widgets::Segmented::new("group-take-from")
                         .selected_index(usize::from(only))
@@ -1694,80 +1743,68 @@ impl FriendsPanel {
         // The per-PC choice lives in Settings; the group says it.
         let push_line = push_by_hand.then(|| {
             h_flex()
-                .gap_2()
+                .gap_3()
                 .items_center()
-                .child(div().flex_1().min_w_0().child(widgets::fine_print("Your changes go out when you press Push.", cx)))
+                .child(v_flex().flex_1().min_w_0().gap_0p5().child(title("Send my changes")).child(widgets::fine_print("When you press Push.", cx)))
                 .child(
                     Button::new("group-push-setting")
                         .xsmall()
-                        .outline()
-                        .icon(IconName::Settings)
-                        .label("Change in Settings")
+                        .ghost()
+                        .label("Change")
+                        .tooltip("Change this in Settings")
                         .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::app::OpenPushSetting), cx)),
                 )
         });
-        let shared = self.shared_settings_block(g, cx);
-        v_flex()
-            .pb_1()
+        let packs = v_flex()
+            .px_4()
+            .pt_2p5()
+            .pb_3()
+            .gap_2p5()
+            .child(packs_cap)
             .child(
-                v_flex()
-                    .mx_3()
-                    .mt_1()
-                    .p_3()
+                h_flex()
                     .gap_3()
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(theme.border)
+                    .items_start()
                     .child(
-                        h_flex()
-                            .gap_3()
-                            .items_start()
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_0p5()
-                                    .child(div().text_sm().font_medium().child("Keep my packs the same as the group"))
-                                    .child(widgets::fine_print(
-                                        "Hopper asks before getting a pack someone shares with the group. Once you have one, when anyone changes a mod in it, your copy changes too. Your other instances don't change.",
-                                        cx,
-                                    )),
-                            )
-                            .child(crate::switch::Switch::new("group-step").checked(g.me.in_step).on_click({
-                                let store = self.store.clone();
-                                move |v: &bool, _, cx| {
-                                    let (id, v) = (step_id.clone(), *v);
-                                    store.update(cx, |s, cx| s.set_in_step(&id, v, cx))
-                                }
-                            })),
+                        v_flex().flex_1().min_w_0().gap_0p5().child(title("Keep shared packs in sync")).child(widgets::fine_print(
+                            "When someone in the group changes a mod in a shared pack, your copy changes too. Your other packs are never touched.",
+                            cx,
+                        )),
                     )
-                    .children(take_from)
-                    .children(push_line),
+                    .child(crate::switch::Switch::new("group-step").checked(g.me.in_step).on_click({
+                        let store = self.store.clone();
+                        move |v: &bool, _, cx| {
+                            let (id, v) = (step_id.clone(), *v);
+                            store.update(cx, |s, cx| s.set_in_step(&id, v, cx))
+                        }
+                    })),
             )
-            .children(shared)
+            .children(take_from)
+            .children(push_line);
+        let mods = self.shared_settings_block(g, cx);
+        v_flex()
+            .child(packs)
+            .when_some(mods, |c, m| {
+                c.child(div().h_px().flex_none().bg(theme.border))
+                    .child(v_flex().px_4().pt_2p5().pb_3().gap_2p5().child(mods_cap).child(m))
+            })
             .into_any_element()
     }
 
-    /// The "Shared settings" section: one row per shared mod while there
-    /// are a few, a summary card with Manage and Stop all once there are
-    /// many (a row is ~60 px, so twenty would push People out of view).
-    fn shared_settings_block(&self, g: &Group, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// "Mod settings you share": a few of the mods' icons, how many there
+    /// are, and See list (the dialog, where they are stopped). None when the
+    /// group shares no mod's settings.
+    fn shared_settings_block(&self, g: &Group, cx: &mut Context<Self>) -> Option<AnyElement> {
         let items = shared_settings::shared_mods(self.store.read(cx), &g.id);
         if items.is_empty() {
-            return Vec::new();
-        }
-        if !shared_settings::summarised(items.len()) {
-            return std::iter::once(cap("Shared settings", Some(items.len()), None, cx).into_any_element())
-                .chain(self.shared_settings_rows(&items, cx))
-                .collect();
+            return None;
         }
         let theme = cx.theme().clone();
-        let n = items.len();
         let (gid, gname) = (g.id.clone(), g.name.clone());
         // Overlapping icons: each sits in a slot narrower than itself, so the
         // next one covers its edge and the row's width is the real one (a
         // negative margin leaves the row too wide). Each is ringed in the
-        // panel's colour so the edges stay apart.
+        // card's colour so the edges stay apart.
         let shown = items.len().min(shared_settings::ICONS_SHOWN);
         let icons = items.iter().take(shown).enumerate().map(|(i, m)| {
             div()
@@ -1783,122 +1820,36 @@ impl FriendsPanel {
                         .child(widgets::thumb(m.icon.as_deref(), rems(1.5), cx)),
                 )
         });
-        let targets: Vec<(PathBuf, String)> = items.iter().map(|m| (m.root.clone(), m.key.clone())).collect();
-        let (g2, n2) = (gname.clone(), n);
-        vec![
-            cap_with("Shared settings", Some(format!("{n} mods")), None, cx).into_any_element(),
+        Some(
             v_flex()
-                .mx_3()
-                .mt_1()
-                .p_3()
-                .gap_2()
-                .rounded(theme.radius_lg)
-                .border_1()
-                .border_color(theme.border)
+                .gap_1()
                 .child(
                     h_flex()
                         .gap_2()
                         .items_center()
-                        .child(h_flex().items_center().children(icons))
-                        .children(shared_settings::more_label(n).map(|t| widgets::caption(t, cx).text_xs())),
-                )
-                .child(div().text_sm().child(shared_settings::changed_line(shared_settings::total_changed(&items))))
-                .child(
-                    h_flex()
-                        .gap_2()
+                        .child(h_flex().flex_none().items_center().children(icons))
+                        .child(div().flex_1().min_w_0().text_sm().font_medium().truncate().child(shared_settings::mods_label(items.len())))
                         .child(
                             Button::new("gs-manage")
                                 .xsmall()
                                 .outline()
-                                .label("Manage…")
-                                .tooltip("See every shared mod and stop several at once")
+                                .label("See list")
+                                .tooltip("See each mod, what changed, and stop sharing some")
                                 .on_click(cx.listener(move |this, _, window, cx| this.manage_shared(gid.clone(), gname.clone(), window, cx))),
-                        )
-                        .child(
-                            Button::new("gs-stop-all")
-                                .xsmall()
-                                .outline()
-                                .text_color(theme.muted_foreground)
-                                .label("Stop all")
-                                .tooltip("Stop sharing every mod's settings with this group")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    let targets = targets.clone();
-                                    this.confirm_group(
-                                        format!("Stop sharing settings for {n2} mods?"),
-                                        format!(
-                                            "Hopper stops sharing the settings of {n2} mods with {g2}. Everyone keeps their settings as they are now, yours too."
-                                        ),
-                                        "Stop all",
-                                        Rc::new(move |s: &mut Store, cx: &mut Context<Store>| {
-                                            for (root, key) in &targets {
-                                                s.set_settings_shared(root, key, false, cx);
-                                            }
-                                        }),
-                                        window,
-                                        cx,
-                                    )
-                                })),
                         ),
                 )
+                .child(widgets::fine_print("Your config changes for these go to the group right away.", cx))
                 .into_any_element(),
-        ]
+        )
     }
 
-    /// Opens the Manage dialog for the group's shared settings.
+    /// Opens the "Mod settings you share" dialog for the group.
     fn manage_shared(&mut self, gid: String, gname: String, window: &Window, cx: &mut Context<Self>) {
         let handle = window.window_handle();
         let (store, panel) = (self.store.clone(), cx.entity());
         cx.defer(move |cx| {
             handle.update(cx, |_, window, cx| shared_settings::open(store, panel, gid, gname, window, cx)).ok();
         });
-    }
-
-    /// One row per shared mod: who started sharing it, and Stop.
-    fn shared_settings_rows(&self, items: &[shared_settings::SharedMod], cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let s = self.store.read(cx);
-        let mut out = Vec::new();
-        for (ix, m) in items.iter().enumerate() {
-            let what = match m.changed {
-                0 => format!("Shared by {} \u{b7} no settings changed yet", m.who),
-                1 => format!("Shared by {} \u{b7} 1 setting changed", m.who),
-                n => format!("Shared by {} \u{b7} {n} settings changed", m.who),
-            };
-            let kept = s.settings_kept(&m.root, &m.key);
-            let (root, key, store, view) = (m.root.clone(), m.key.clone(), self.store.clone(), cx.entity());
-            out.push(
-                h_flex()
-                    .id(SharedString::from(format!("gs:{ix}")))
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .hover(|s| widgets::row_hover(s, cx))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().text_sm().child(widgets::mod_link(
-                                ("gs-name", ix),
-                                m.name.clone(),
-                                m.icon.as_deref(),
-                                m.project,
-                                move |p, _, cx| view.update(cx, |_, cx| cx.emit(FriendsEvent::Project(p))),
-                                cx,
-                            )))
-                            .child(widgets::caption(format!("{what} \u{b7} {}", m.instance), cx).text_xs().truncate()),
-                    )
-                    .when(kept, |r| r.child(widgets::chip(cx.theme().muted_foreground).child("Keeping yours")))
-                    .child(
-                        Button::new(SharedString::from(format!("gs-stop:{ix}")))
-                            .xsmall()
-                            .outline()
-                            .label("Stop")
-                            .tooltip("Stop sharing this mod's settings. Everyone keeps theirs as they are now.")
-                            .on_click(move |_, _, cx| store.update(cx, |s, cx| s.set_settings_shared(&root, &key, false, cx))),
-                    )
-                    .into_any_element(),
-            );
-        }
-        out
     }
 
     /// No friends, nothing shared and no group yet: what Friends does, the
@@ -2247,10 +2198,7 @@ impl FriendsPanel {
                 continue;
             }
             shown += rows.len();
-            let head = self.group_head(gi, g, recipes, cx);
-            let settings = (self.open_group.as_deref() == Some(g.id.as_str())).then(|| self.group_settings(g, cx));
-            let zone = self.take_out_zone(g, cx);
-            list = list.child(head).children(settings).children(zone).children(rows);
+            list = list.child(self.group_card(gi, g, recipes, rows, cx));
         }
         let rest: Vec<AnyElement> = people
             .iter()
@@ -2688,6 +2636,23 @@ fn pack_name(e: &Event) -> String {
 fn hits(text: &str, words: &[String]) -> bool {
     let lower = text.to_lowercase();
     words.iter().all(|w| lower.contains(w.as_str()))
+}
+
+/// A group's line under its name: "Group · 3 friends · 1 not joined yet ·
+/// 2 shared packs · gets 1 of your packs". The word "Group" first, so the
+/// card can't be taken for a friend.
+fn group_caption(in_it: usize, asked: usize, theirs: usize, mine: usize) -> String {
+    let mut sub = format!("Group · {in_it} friend{}", if in_it == 1 { "" } else { "s" });
+    if asked > 0 {
+        sub += &format!(" · {asked} not joined yet");
+    }
+    if theirs > 0 {
+        sub += &format!(" · {theirs} shared pack{}", if theirs == 1 { "" } else { "s" });
+    }
+    if mine > 0 {
+        sub += &format!(" · gets {mine} of your packs");
+    }
+    sub
 }
 
 /// A section's caption: its title and count, and something on the right
@@ -3979,6 +3944,14 @@ mod tests {
         assert!(out_of_date("Sam").starts_with("Sam's Hopper is out of date"));
         assert!(out_of_date("").starts_with("A friend's Hopper"));
         assert!(out_of_date("Sam").contains("update"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_groups_line_starts_with_group_and_skips_zeros() {
+        assert_eq!(group_caption(1, 0, 0, 0), "Group · 1 friend");
+        assert_eq!(group_caption(3, 0, 2, 0), "Group · 3 friends · 2 shared packs");
+        assert_eq!(group_caption(2, 1, 1, 3), "Group · 2 friends · 1 not joined yet · 1 shared pack · gets 3 of your packs");
+        assert_eq!(group_caption(0, 2, 0, 0), "Group · 0 friends · 2 not joined yet");
     }
 
     #[::core::prelude::v1::test]
