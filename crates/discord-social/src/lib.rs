@@ -19,8 +19,11 @@
 mod ffi;
 #[cfg(windows)]
 mod sdk;
+mod embed;
 mod token;
 mod worker;
+
+pub use embed::ensure_dll;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
