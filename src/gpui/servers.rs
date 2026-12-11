@@ -2303,7 +2303,13 @@ impl ServersView {
                     .into_any_element()
             }
         };
-        let n_jars = self.rows().len();
+        // The Mods table's "All" once it lists this server: its refresh reads
+        // the folder again and this page's own scan doesn't, so the two
+        // counts drifted apart.
+        let n_jars = match self.store.read(cx).instance(&s.root).filter(|_| self.mods_shown.as_ref() == Some(&s.root)) {
+            Some(i) => crate::addons::shown_count(i, hopper::cf::CLASS_MODS) + self.mods_table.read(cx).loose_count(),
+            None => self.rows().len(),
+        };
         let theme = cx.theme().clone();
         // The header: like an instance's, with the server's picture.
         let light = status_color(status, pstats.as_ref(), cx);
