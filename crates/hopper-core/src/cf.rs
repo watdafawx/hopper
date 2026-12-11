@@ -471,9 +471,16 @@ mod git_host_tests {
 pub struct Category {
     pub id: u64,
     pub name: String,
+    #[serde(deserialize_with = "null_as_empty")]
     pub icon_url: String,
     pub class_id: Option<u32>,
     pub is_class: Option<bool>,
+}
+
+/// CurseForge sends `null` for some text, such as the category icons of a
+/// deleted project, and one such project fails a whole batch of them.
+fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1643,6 +1650,21 @@ pub fn fetch_range(url: &str, start: u64, end: u64) -> anyhow::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What CurseForge really sends for a deleted project (id 100889), next
+    /// to a live one: the whole answer must still read.
+    #[test]
+    fn a_deleted_project_does_not_fail_the_batch() {
+        let json = r#"{"data":[
+            {"id":100889,"name":"Deleted project","logo":null,"allowModDistribution":null,
+             "links":{"websiteUrl":"","wikiUrl":null,"issuesUrl":null,"sourceUrl":null},
+             "authors":[{"id":1,"name":"a","url":"","avatarUrl":null}],
+             "categories":[{"id":423,"name":"Map and Information","iconUrl":null}]},
+            {"id":2,"name":"Live"}]}"#;
+        let mods = serde_json::from_str::<Data<Vec<Mod>>>(json).unwrap().data;
+        assert_eq!(mods.len(), 2);
+        assert_eq!(mods[0].categories[0].icon_url, "");
+    }
 
     /// A download page lives under its project's class folder only: a
     /// resource pack's under `mc-mods/` is a 404 (checked on the site).
