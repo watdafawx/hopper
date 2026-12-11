@@ -1399,6 +1399,13 @@ impl ServersView {
         let peek = mods_table.read(cx).peek().clone();
         let mut subs = subs;
         subs.push(crate::browse::observe_peek(&peek, cx, |_, cx| cx.notify()));
+        // The open tab's view is cached; the page around it isn't (its hero
+        // animates), so the tab misses the page's changes unless told.
+        subs.push(cx.observe_self(|this, cx| {
+            if let Some(tab) = this.tab_view() {
+                App::notify(cx, tab);
+            }
+        }));
         subs.push(cx.observe(&mods_table, |this, t, cx| {
             let sig = t.read(cx).notice_sig(cx);
             if sig != this.notice_sig {
@@ -1899,7 +1906,25 @@ impl ServersView {
         {
             return widgets::empty_state(IconName::TriangleAlert, "Can't read this server's mods", Some(e.into()), cx).into_any_element();
         }
-        self.mods_table.clone().into_any_element()
+        crate::library::cached(self.mods_table.clone())
+    }
+
+    /// The open tab's cached view. None for the tabs drawn with the page,
+    /// and for the panels the page observes (telling those would loop).
+    fn tab_view(&self) -> Option<EntityId> {
+        Some(match self.tab {
+            TAB_MODS => self.mods_table.entity_id(),
+            TAB_CONFIGS => self.configs.entity_id(),
+            TAB_WORLDS => self.worlds.entity_id(),
+            TAB_DATAPACKS => self.dp_table.entity_id(),
+            TAB_LOGS => self.logs.entity_id(),
+            TAB_FILES => self.p_files.entity_id(),
+            TAB_PLAYERS => self.p_players.entity_id(),
+            TAB_SCHEDULE => self.p_schedule.entity_id(),
+            TAB_BACKUPS => self.p_backups.entity_id(),
+            TAB_SETTINGS => self.p_settings.entity_id(),
+            _ => return None,
+        })
     }
 
     /// The picked server's way in for the Worlds tab: its panel on a Hopper
@@ -2546,12 +2571,12 @@ impl ServersView {
                     Some(Err(e)) => widgets::empty_state(IconName::TriangleAlert, "Can't reach this panel", Some(e.clone().into()), cx)
                         .into_any_element(),
                     _ => match self.tab {
-                        TAB_FILES => self.p_files.clone().into_any_element(),
+                        TAB_FILES => crate::library::cached(self.p_files.clone()),
                         TAB_MODS => self.mods_area(s, cx),
-                        TAB_PLAYERS => self.p_players.clone().into_any_element(),
-                        TAB_BACKUPS => self.p_backups.clone().into_any_element(),
-                        TAB_SCHEDULE => self.p_schedule.clone().into_any_element(),
-                        _ => self.p_settings.clone().into_any_element(),
+                        TAB_PLAYERS => crate::library::cached(self.p_players.clone()),
+                        TAB_BACKUPS => crate::library::cached(self.p_backups.clone()),
+                        TAB_SCHEDULE => crate::library::cached(self.p_schedule.clone()),
+                        _ => crate::library::cached(self.p_settings.clone()),
                     },
                 };
                 c.child(div().flex_1().min_h_0().when(self.tab == TAB_MODS, |d| d.mx(rems(-MODS_INSET))).child(body))
@@ -2637,7 +2662,7 @@ impl ServersView {
                     Some(source) => {
                         let root = s.root.clone();
                         self.configs.update(cx, |v, cx| v.show_server(root, crate::config_view::ServerSide { source, running }, cx));
-                        self.configs.clone().into_any_element()
+                        crate::library::cached(self.configs.clone())
                     }
                     None => match &self.target {
                         Some(Err(e)) => widgets::empty_state(IconName::TriangleAlert, "Can't reach this panel", Some(e.clone().into()), cx).into_any_element(),
@@ -2650,26 +2675,26 @@ impl ServersView {
             .when(self.tab == TAB_WORLDS, |c| {
                 let body: AnyElement = match (&self.target, self.world_target()) {
                     (Some(Err(e)), _) => widgets::empty_state(IconName::TriangleAlert, "Can't reach this panel", Some(e.clone().into()), cx).into_any_element(),
-                    (_, Some(_)) => self.worlds.clone().into_any_element(),
+                    (_, Some(_)) => crate::library::cached(self.worlds.clone()),
                     _ => widgets::skeleton_rows(4, rems(5.), cx).into_any_element(),
                 };
                 // The world cards run to the page's edges, as on an instance.
                 c.child(div().flex_1().min_h_0().mx(rems(-1.5)).child(body))
             })
             .when(self.tab == TAB_DATAPACKS, |c| {
-                let body = self.dp_table.clone().into_any_element();
+                let body = crate::library::cached(self.dp_table.clone());
                 c.child(div().flex_1().min_h_0().child(body))
             })
             .when(self.tab == TAB_LOGS, |c| {
                 let root = s.root.clone();
                 self.logs.update(cx, |v, cx| v.show(root, cx));
-                c.child(div().flex_1().min_h_0().child(self.logs.clone()))
+                c.child(div().flex_1().min_h_0().child(crate::library::cached(self.logs.clone())))
             })
             .when(!remote && matches!(self.tab, TAB_FILES | TAB_PLAYERS | TAB_SCHEDULE), |c| {
                 let body: AnyElement = match self.tab {
-                    TAB_FILES => self.p_files.clone().into_any_element(),
-                    TAB_PLAYERS => self.p_players.clone().into_any_element(),
-                    _ => self.p_schedule.clone().into_any_element(),
+                    TAB_FILES => crate::library::cached(self.p_files.clone()),
+                    TAB_PLAYERS => crate::library::cached(self.p_players.clone()),
+                    _ => crate::library::cached(self.p_schedule.clone()),
                 };
                 c.child(div().flex_1().min_h_0().child(body))
             })
@@ -2694,7 +2719,7 @@ impl ServersView {
                         .overflow_y_scrollbar()
                         .into_any_element()
                 } else {
-                    self.p_backups.clone().into_any_element()
+                    crate::library::cached(self.p_backups.clone())
                 };
                 c.child(v_flex().flex_1().min_h_0().gap_2().child(tabs).child(div().flex_1().min_h_0().child(body)))
             })

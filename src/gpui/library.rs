@@ -202,7 +202,7 @@ fn updates_tab(c: &[usize; 4]) -> Option<InstTab> {
 
 /// A tab's view, cached: it re-renders when it changes, not on every frame
 /// of the header's and underline's motion.
-fn cached(view: impl Into<AnyView>) -> AnyElement {
+pub(crate) fn cached(view: impl Into<AnyView>) -> AnyElement {
     view.into()
         .cached(StyleRefinement::default().size_full())
         .into_any_element()
@@ -774,6 +774,13 @@ impl LibraryView {
         let logo_layer = cx.new(|cx| crate::logos::LogoLayer::new(store.clone(), logos, window, cx));
         // Back in the window: the header's server dot is read once.
         let mut subs = subs;
+        // The open tab's view is cached; the page around it no longer is (its
+        // hero animates), so the tab misses the page's changes unless told.
+        subs.push(cx.observe_self(|this, cx| {
+            if let Some(tab) = this.tab_view() {
+                App::notify(cx, tab);
+            }
+        }));
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.server.update(cx, |p, cx| p.refresh_state(cx));
@@ -2943,6 +2950,21 @@ impl LibraryView {
         }
     }
 
+    /// The open tab's cached view. Not Overview (drawn with the page) nor
+    /// Server: the page observes that panel, so telling it would loop.
+    fn tab_view(&self) -> Option<EntityId> {
+        Some(match self.tab {
+            InstTab::Mods | InstTab::ResourcePacks | InstTab::Shaders | InstTab::Datapacks => self.addons.entity_id(),
+            InstTab::Worlds => self.worlds.entity_id(),
+            InstTab::Configs => self.configs.entity_id(),
+            InstTab::Screenshots => self.shots.entity_id(),
+            InstTab::Settings => self.settings.entity_id(),
+            InstTab::Logs => self.logs.entity_id(),
+            InstTab::Performance => self.perf.entity_id(),
+            InstTab::Overview | InstTab::Server => return None,
+        })
+    }
+
     /// The paired rig server compared in place, or a picker to pair one.
     fn server_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(root) = self.selected.clone() else {
@@ -3484,7 +3506,14 @@ impl Render for LibraryView {
                 )
             })
             .clone();
-        let page = AnyView::from(page).cached(StyleRefinement::default().flex_1().min_w_0().h_full());
+        // Cached while the hero rests. While it moves, each of its frames
+        // would miss the cache and redraw every cached tab inside; left
+        // uncached, a hero frame only re-lays out the page around the tab.
+        let page = if crate::hero_drift::moving(cx) {
+            div().flex_1().min_w_0().h_full().child(AnyView::from(page)).into_any_element()
+        } else {
+            AnyView::from(page).cached(StyleRefinement::default().flex_1().min_w_0().h_full()).into_any_element()
+        };
         // Cached too: its redraws (a GIF in the description) are its own.
         let peek = peek.map(|p| {
             AnyView::from(p).cached(StyleRefinement::default().w(rems(peek_w)).flex_none().h_full())

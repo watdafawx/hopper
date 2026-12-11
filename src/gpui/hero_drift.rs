@@ -242,6 +242,13 @@ fn awake() -> bool {
     true
 }
 
+/// Whether a hero's backdrop pumps frames right now. Each pumped frame
+/// redraws every cached view around the hero, so pages cache themselves
+/// only while it rests.
+pub fn moving(cx: &App) -> bool {
+    !STILL.load(Ordering::Relaxed) && !cx.reduce_motion() && awake()
+}
+
 /// Where the drift is now: (phase, push, swell), advanced to this moment.
 fn tick() -> (f32, f32, f32) {
     let Ok(mut d) = drift().lock() else { return (0., 0., 0.) };

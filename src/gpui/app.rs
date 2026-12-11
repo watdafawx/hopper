@@ -1850,10 +1850,11 @@ impl Render for AppView {
         crate::fetch_progress::follow_app(window, cx);
         // Cached: a page re-renders only when it (or what it reads) changes,
         // not on every frame of a dialog or spinner animating above it.
-        // Browse and the Library cache their own columns instead (`part.rs`):
-        // GPUI redraws everything inside a cached view that redraws, so
-        // their cached columns would never be reused when a GIF in a
-        // description or a logo moves on.
+        // Browse and the Library cache their own columns instead (`part.rs`),
+        // as do Servers its tabs while its hero moves: GPUI redraws
+        // everything inside a cached view that redraws, so their cached
+        // parts would never be reused when a GIF in a description, a logo or
+        // the hero's backdrop moves on.
         let page: AnyView = match self.page {
             Page::Library => self.library.clone().into(),
             Page::Browse => self.browse.clone().into(),
@@ -1862,6 +1863,7 @@ impl Render for AppView {
         };
         let page = match self.page {
             Page::Browse | Page::Library => page.into_any_element(),
+            Page::Servers if crate::hero_drift::moving(cx) => page.into_any_element(),
             _ => page.cached(StyleRefinement::default().size_full()).into_any_element(),
         };
         let title = self.title_bar(window, cx);
