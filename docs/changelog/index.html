@@ -148,6 +148,13 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-86-3"><div class="relhead"><h2>Hopper Server 0.86.3</h2><span class="when">11 Dec 2026</span></div>
+<p class="lede">Hopper Server's own updates download from a fast mirror.</p>
+<article class="cl">
+      <h3>Hopper Server updates download from a fast mirror</h3><dl class="ft"><dt>Apps</dt><dd>Hopper Server (Windows and Linux). The desktop app got the same in 0.105.4.</dd><dt>Before</dt><dd>Hopper Server downloaded its own updates from GitHub, which is very slow for some players.</dd><dt>After</dt><dd>It asks a fast mirror first and uses GitHub only if the mirror can't be reached. Every download is checked against a signature and a checksum before it is installed. The list of older versions to roll back to still comes from GitHub.</dd></dl><ul class="files"><li>crates/hopperd/src/autoupdate.rs</li><li>crates/hopper-core/src/updmirror.rs</li><li>scripts/publish-mirror.ps1</li><li>.github/workflows/hopperd-release.yml</li></ul>
+      <div><span class="tag warn">checked by tests only</span><ul class="tested"><li>Tests cover bad signatures, a changed file, an old update replayed, a mirror that is down or slow, and the fallback to GitHub, including a full install on a temporary copy.</li><li>The same mirror measured on the desktop: a 37 MB update took 7.6 s from the mirror, while GitHub gave 16 MB in 150 s.</li><li>Not seen: a real Hopper Server updating from the mirror, a Linux build, and the new release step on GitHub. The first update after this one is the first to use it.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-105-4"><div class="relhead"><h2>Hopper 0.105.4</h2><span class="when">11 Dec 2026</span></div>
 <p class="lede">Hopper's own updates download from a fast mirror.</p>
 <article class="cl">
