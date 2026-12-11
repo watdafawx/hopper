@@ -2,28 +2,20 @@
 //! release whose tag is newer than this build, with a Windows exe (or a zip
 //! holding one) attached, or any earlier release to go back to.
 //!
-//! For Hopper's own repository the update check asks a mirror first
-//! ([`MIRROR`], static files on Cloudflare): GitHub is slow for some
-//! players. The mirror's `latest.json` is a manifest signed with
-//! [`MIRROR_KEY`]; anything that doesn't verify, or no answer within a few
+//! For Hopper's own repository the update check asks the update mirror
+//! first ([`crate::updmirror`], folder `hopper/`): GitHub is slow for some
+//! players. Anything that doesn't verify, or no answer within a few
 //! seconds, falls back to GitHub. The manifest names the release zip and
 //! its sha256, which the download must match from the mirror and from
 //! GitHub alike.
 
+use crate::updmirror;
 use anyhow::{Context as _, bail};
-use base64::Engine as _;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
 /// This build's version.
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
-
-/// Where the update mirror serves `latest.json` and the release zips.
-pub const MIRROR: &str = "https://updates.kyuubi.dev/hopper";
-
-/// The ed25519 public key (raw 32 bytes, base64) the mirror's manifest is
-/// signed with. `scripts/publish-mirror.ps1` reads it from here too.
-pub const MIRROR_KEY: &str = "+dGGJ5MIVd2eEQWoV5lI1Ts3i6U0KJxU+fd9+D5kfDg=";
 
 /// A Hopper release, ready to download.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,15 +35,6 @@ pub struct Release {
     pub fallback: String,
 }
 
-/// The mirror's `latest.json`: the manifest's exact bytes and their
-/// signature, both base64. One file, so a half-done upload can't pair a
-/// new manifest with an old signature.
-#[derive(Deserialize)]
-struct Signed {
-    manifest: String,
-    signature: String,
-}
-
 /// What the mirror says the newest Hopper is.
 #[derive(Deserialize)]
 struct Manifest {
@@ -65,23 +48,17 @@ struct Manifest {
 
 /// The manifest in `body` if its signature verifies with `key` and it is
 /// well formed.
+#[cfg(test)]
 fn verify_manifest(body: &[u8], key: &[u8; 32]) -> anyhow::Result<Manifest> {
-    use ed25519_dalek::{Signature, VerifyingKey};
-    let b64 = base64::engine::general_purpose::STANDARD;
-    let signed: Signed = serde_json::from_slice(body).context("reading latest.json")?;
-    let manifest = b64.decode(signed.manifest.trim()).context("decoding the manifest")?;
-    let sig = b64.decode(signed.signature.trim()).context("decoding the signature")?;
-    let sig = Signature::from_slice(&sig).map_err(|_| anyhow::anyhow!("the signature isn't 64 bytes"))?;
-    VerifyingKey::from_bytes(key)
-        .and_then(|k| k.verify_strict(&manifest, &sig))
-        .map_err(|_| anyhow::anyhow!("the signature doesn't match"))?;
-    let m: Manifest = serde_json::from_slice(&manifest).context("reading the manifest")?;
+    checked(updmirror::open(body, key)?)
+}
+
+fn checked(m: Manifest) -> anyhow::Result<Manifest> {
     // `file` becomes part of two URLs: a plain zip name only.
-    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
-    if !m.file.ends_with(".zip") || !m.file.chars().all(plain) || m.file.starts_with('.') {
+    if !m.file.ends_with(".zip") || !updmirror::plain_name(&m.file) {
         bail!("the manifest names an odd file: {}", m.file);
     }
-    if m.sha256.len() != 64 || !m.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+    if !updmirror::is_sha256(&m.sha256) {
         bail!("the manifest's sha256 isn't 64 hex digits");
     }
     if m.size == 0 || !is_hopper_tag(&m.version) {
@@ -92,26 +69,7 @@ fn verify_manifest(body: &[u8], key: &[u8; 32]) -> anyhow::Result<Manifest> {
 
 /// The mirror's newest release (any version; the caller compares).
 fn from_mirror(base: &str, key: &[u8; 32]) -> anyhow::Result<Release> {
-    use std::sync::OnceLock;
-    use std::time::Duration;
-    // A few seconds in all, no retry: GitHub is the fallback.
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    let agent = AGENT.get_or_init(|| {
-        crate::net::agent(
-            ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(5)))
-                .user_agent(concat!("Hopper/", env!("CARGO_PKG_VERSION")))
-                .build(),
-        )
-    });
-    let body = agent
-        .get(format!("{base}/latest.json"))
-        .call()?
-        .body_mut()
-        .with_config()
-        .limit(1 << 20)
-        .read_to_vec()?;
-    let m = verify_manifest(&body, key)?;
+    let m = checked(updmirror::fetch(base, key)?)?;
     let v = m.version.trim_start_matches(['v', 'V']).to_string();
     Ok(Release {
         name: format!("Hopper {v}"),
@@ -254,8 +212,7 @@ fn api(base: &str, repo: &str, path: &str) -> anyhow::Result<ureq::http::Respons
 /// The newest release of `repo` ("owner/name") if it is newer than this
 /// build and has something to install.
 pub fn check(repo: &str) -> anyhow::Result<Option<Release>> {
-    let key = base64::engine::general_purpose::STANDARD.decode(MIRROR_KEY).ok().and_then(|k| k.try_into().ok());
-    check_from(repo, MIRROR, &key.expect("MIRROR_KEY is 32 bytes"), GITHUB_API)
+    check_from(repo, &format!("{}/hopper", updmirror::HOST), &updmirror::key(), GITHUB_API)
 }
 
 fn check_from(repo: &str, mirror: &str, key: &[u8; 32], github: &str) -> anyhow::Result<Option<Release>> {
@@ -559,6 +516,7 @@ mod tests {
 
     // ---- The update mirror ----
 
+    use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD as B64;
     use ed25519_dalek::{Signer as _, SigningKey};
     use std::sync::{Arc, Mutex};
@@ -705,7 +663,7 @@ mod tests {
         assert_eq!(m.notes, "Mirror test notes ✨ é\n\n- One\n- Two");
         assert!(verify_manifest(body, &key_bytes()).is_err());
         // The built-in key decodes.
-        assert_eq!(B64.decode(MIRROR_KEY).unwrap().len(), 32);
+        assert_eq!(B64.decode(updmirror::KEY).unwrap().len(), 32);
     }
 
     fn github_release(base: &str, version: &str) -> Vec<u8> {

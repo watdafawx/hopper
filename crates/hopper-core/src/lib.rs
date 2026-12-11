@@ -156,6 +156,7 @@ pub mod tls;
 pub mod translate;
 pub mod undo;
 pub mod update_list;
+pub mod updmirror;
 pub mod waker;
 pub mod webfetch;
 pub mod words;

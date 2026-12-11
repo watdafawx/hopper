@@ -4585,6 +4585,7 @@ dependencies = [
  "base64 0.22.1",
  "crc32fast",
  "directories",
+ "ed25519-dalek",
  "env_logger",
  "flate2",
  "futures-util",

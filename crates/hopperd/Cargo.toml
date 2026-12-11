@@ -95,4 +95,6 @@ winresource = "0.1"
 
 [dev-dependencies]
 zip.workspace = true
+# Signing test manifests for the update mirror (hopper-core verifies them).
+ed25519-dalek = { version = "3", default-features = false }
 http-body-util = "0.1"

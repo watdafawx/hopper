@@ -1,23 +1,34 @@
-# Puts a Hopper desktop release on the update mirror (a Cloudflare R2
-# bucket): the release zip, then latest.json, a manifest signed with the
-# mirror key. Hopper asks the mirror before GitHub and falls back to GitHub
-# whenever latest.json doesn't verify (crates/hopper-core/src/selfupdate.rs).
-# The release workflow runs it after each release; it also works by hand
-# for a past tag:
+# Puts a release on the update mirror (a Cloudflare R2 bucket): the release
+# files, then latest.json, a manifest signed with the mirror key. Hopper and
+# Hopper Server ask the mirror before GitHub and fall back to GitHub whenever
+# latest.json doesn't verify (crates/hopper-core/src/updmirror.rs, used by
+# selfupdate.rs and crates/hopperd/src/autoupdate.rs). The release workflows
+# run it after each release; it also works by hand for a past tag:
 #
 #   ./scripts/publish-mirror.ps1 -Tag v0.105.3            # zip + notes from the GitHub release
 #   ./scripts/publish-mirror.ps1 -Tag v0.105.3 -Zip dist\hopper-0.105.3-win64.zip
 #   ./scripts/publish-mirror.ps1 -Tag v0.105.3 -DryRun    # everything but the upload
+#   ./scripts/publish-mirror.ps1 -Product hopperd -Tag hopperd-v0.86.2
+#   ./scripts/publish-mirror.ps1 -Product hopperd -Tag hopperd-v0.86.2 -Dir dist -NotesFile notes.md -DryRun
+#
+# Hopper desktop (folder hopper/): one zip; manifest version, published,
+# notes, file, size, sha256. Hopper Server (folder hopperd/): its three
+# downloads; manifest version, published, notes, files: [{asset, file, size,
+# sha256}].
 #
 # Env: MIRROR_SIGNING_KEY (the ed25519 private key, PKCS8 PEM text); to
 # upload also R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_ENDPOINT, R2_BUCKET.
-# Needs OpenSSL 3 (Git for Windows ships it), gh unless -Zip and -NotesFile
-# are given, and the AWS CLI to upload.
+# Needs OpenSSL 3 (Git for Windows ships it), gh unless the files and
+# -NotesFile are given, and the AWS CLI to upload.
 
 param(
     [Parameter(Mandatory)][string]$Tag,
-    # The release zip; default: downloaded from the GitHub release.
+    [ValidateSet('hopper', 'hopperd')][string]$Product = 'hopper',
+    # Hopper desktop's release zip; default: downloaded from the GitHub release.
     [string]$Zip,
+    # The folder holding Hopper Server's three downloads; default: downloaded
+    # from the GitHub release.
+    [string]$Dir,
     # The notes as a file; default: the GitHub release's body.
     [string]$NotesFile,
     [string]$Repo = 'watdafawx/hopper',
@@ -26,25 +37,47 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-if ($Tag -notmatch '^v(\d+\.\d+\.\d+)$') { throw "Expected a Hopper desktop tag like v1.2.3, got $Tag" }
-$version = $Matches[1]
-$file = "hopper-$version-win64.zip"
+if ($Product -eq 'hopper') {
+    if ($Tag -notmatch '^v(\d+\.\d+\.\d+)$') { throw "Expected a Hopper desktop tag like v1.2.3, got $Tag" }
+    $version = $Matches[1]
+    $assets = @('win64.zip')
+    $names = @("hopper-$version-win64.zip")
+} else {
+    if ($Tag -notmatch '^hopperd-v(\d+\.\d+\.\d+)$') { throw "Expected a Hopper Server tag like hopperd-v1.2.3, got $Tag" }
+    $version = $Matches[1]
+    # The same names hopperd's asset_suffix picks.
+    $assets = @('windows-x64.zip', 'linux-x64.tar.gz', 'linux-arm64.tar.gz')
+    $names = $assets | ForEach-Object { "hopperd-$version-$_" }
+}
 if (-not $env:MIRROR_SIGNING_KEY) { throw 'MIRROR_SIGNING_KEY is not set' }
 
 $openssl = (Get-Command openssl -ErrorAction SilentlyContinue).Source
-if (-not $openssl) { $openssl = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe' }
-if (-not (Test-Path $openssl)) { throw 'OpenSSL not found (install Git for Windows or put openssl on PATH)' }
+if (-not $openssl -and $env:ProgramFiles) { $openssl = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe' }
+if (-not $openssl -or -not (Test-Path $openssl)) { throw 'OpenSSL not found (install Git for Windows or put openssl on PATH)' }
 
 $work = Join-Path ([IO.Path]::GetTempPath()) "hopper-mirror-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory $work | Out-Null
 try {
-    if (-not $Zip) {
-        gh release download $Tag --repo $Repo --pattern $file --dir $work
-        $Zip = Join-Path $work $file
+    # The release files, by the names the apps fall back to on GitHub.
+    if ($Product -eq 'hopper') {
+        if (-not $Zip) {
+            gh release download $Tag --repo $Repo --pattern $names[0] --dir $work
+            $Zip = Join-Path $work $names[0]
+        }
+        $Zip = (Resolve-Path $Zip).Path
+        if ((Split-Path $Zip -Leaf) -ne $names[0]) { throw "Expected the zip to be named $($names[0]), got $Zip" }
+        $files = @($Zip)
+    } else {
+        if (-not $Dir) {
+            $Dir = Join-Path $work 'files'
+            foreach ($n in $names) { gh release download $Tag --repo $Repo --pattern $n --dir $Dir }
+        }
+        $files = $names | ForEach-Object {
+            $p = Join-Path $Dir $_
+            if (-not (Test-Path $p)) { throw "Missing $_ in $Dir" }
+            (Resolve-Path $p).Path
+        }
     }
-    $Zip = (Resolve-Path $Zip).Path
-    # Hopper falls back to this name on GitHub, so it must be the release's.
-    if ((Split-Path $Zip -Leaf) -ne $file) { throw "Expected the zip to be named $file, got $Zip" }
 
     if ($NotesFile) {
         $notes = Get-Content -Raw $NotesFile
@@ -54,18 +87,27 @@ try {
         $published = gh release view $Tag --repo $Repo --json publishedAt --jq .publishedAt
     }
 
-    $manifest = [ordered]@{
-        version   = $version
-        published = $published
-        notes     = "$notes".Trim()
-        file      = $file
-        size      = (Get-Item $Zip).Length
-        sha256    = (Get-FileHash -Algorithm SHA256 $Zip).Hash.ToLowerInvariant()
-    } | ConvertTo-Json -Compress
+    $entries = @(for ($i = 0; $i -lt $files.Count; $i++) {
+        [ordered]@{
+            asset  = $assets[$i]
+            file   = $names[$i]
+            size   = (Get-Item $files[$i]).Length
+            sha256 = (Get-FileHash -Algorithm SHA256 $files[$i]).Hash.ToLowerInvariant()
+        }
+    })
+    $manifest = [ordered]@{ version = $version; published = $published; notes = "$notes".Trim() }
+    if ($Product -eq 'hopper') {
+        $manifest.file = $entries[0].file
+        $manifest.size = $entries[0].size
+        $manifest.sha256 = $entries[0].sha256
+    } else {
+        $manifest.files = @($entries)
+    }
+    $manifest = $manifest | ConvertTo-Json -Compress -Depth 4
     $manifestPath = Join-Path $work 'manifest.json'
     [IO.File]::WriteAllBytes($manifestPath, [Text.Encoding]::UTF8.GetBytes($manifest))
 
-    # Sign the exact bytes, and check the key is the one Hopper trusts.
+    # Sign the exact bytes, and check the key is the one the apps trust.
     $key = Join-Path $work 'key.pem'
     [IO.File]::WriteAllText($key, $env:MIRROR_SIGNING_KEY)
     $sig = Join-Path $work 'manifest.sig'
@@ -76,10 +118,10 @@ try {
     & $openssl pkeyutl -verify -pubin -inkey $pub -keyform DER -rawin -in $manifestPath -sigfile $sig | Out-Null
     $pubBytes = [IO.File]::ReadAllBytes($pub)
     $pubB64 = [Convert]::ToBase64String($pubBytes[($pubBytes.Length - 32)..($pubBytes.Length - 1)])
-    $src = Get-Content -Raw (Join-Path $PSScriptRoot '..\crates\hopper-core\src\selfupdate.rs')
-    $trusted = [regex]::Match($src, 'pub const MIRROR_KEY: &str = "([^"]+)"').Groups[1].Value
+    $src = Get-Content -Raw (Join-Path $PSScriptRoot '../crates/hopper-core/src/updmirror.rs')
+    $trusted = [regex]::Match($src, 'pub const KEY: &str = "([^"]+)"').Groups[1].Value
     if ($pubB64 -ne $trusted) {
-        $msg = "MIRROR_SIGNING_KEY's public key ($pubB64) isn't Hopper's MIRROR_KEY ($trusted): Hopper would ignore this manifest"
+        $msg = "MIRROR_SIGNING_KEY's public key ($pubB64) isn't the apps' mirror KEY ($trusted): they would ignore this manifest"
         if ($DryRun) { Write-Warning $msg } else { throw $msg }
     }
 
@@ -92,9 +134,9 @@ try {
     [IO.File]::WriteAllBytes($latestPath, [Text.Encoding]::UTF8.GetBytes($latest))
 
     if ($DryRun) {
-        "Dry run: would upload $file ($((Get-Item $Zip).Length) bytes), then latest.json, to the bucket's hopper/ folder."
+        "Dry run: would upload $($names -join ', '), then latest.json, to the bucket's $Product/ folder."
         'Manifest:'
-        $manifest | ConvertFrom-Json | ConvertTo-Json
+        $manifest | ConvertFrom-Json | ConvertTo-Json -Depth 4
         'latest.json:'
         $latest
         return
@@ -114,12 +156,15 @@ try {
     $saved = @{}
     foreach ($k in $aws.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $aws[$k]) }
     try {
-        $dest = "s3://$($env:R2_BUCKET)/hopper"
-        # The zip first: latest.json must never name a file that isn't there.
-        aws s3 cp $Zip "$dest/$file" --endpoint-url $env:R2_ENDPOINT --content-type application/zip --only-show-errors
+        $dest = "s3://$($env:R2_BUCKET)/$Product"
+        # The files first: latest.json must never name a file that isn't there.
+        for ($i = 0; $i -lt $files.Count; $i++) {
+            $type = if ($names[$i].EndsWith('.zip')) { 'application/zip' } else { 'application/gzip' }
+            aws s3 cp $files[$i] "$dest/$($names[$i])" --endpoint-url $env:R2_ENDPOINT --content-type $type --only-show-errors
+        }
         # no-cache: Cloudflare must never serve an old manifest.
         aws s3 cp $latestPath "$dest/latest.json" --endpoint-url $env:R2_ENDPOINT --content-type application/json --cache-control no-cache --only-show-errors
-        "Mirror: Hopper $version published."
+        "Mirror: $Product $version published."
     } finally {
         foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
     }

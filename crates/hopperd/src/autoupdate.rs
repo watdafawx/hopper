@@ -9,10 +9,16 @@
 //! be renamed, not overwritten; Linux renames the new file over it, see
 //! `updswap`) and restarts once no job is running. Minecraft servers keep
 //! running through it.
-//! The download comes from GitHub's HTTPS release; its length and the
-//! SHA-256 GitHub lists for the asset (`digest`; releases without one are
-//! checked by length only, and that is logged) must match, and it must be a
-//! program for this OS and CPU (Windows and Linux alike).
+//! The check asks the update mirror first ([`hopper_core::updmirror`],
+//! folder `hopperd/`; GitHub is slow for some players): a signed manifest
+//! naming each download with its size and SHA-256. Anything wrong with it
+//! falls back to GitHub; a mirror download that fails or doesn't match is
+//! fetched once more from GitHub (the same file). From GitHub's HTTPS
+//! release the length and the SHA-256 GitHub lists for the asset (`digest`;
+//! releases without one are checked by length only, and that is logged)
+//! must match. Either way it must be a program for this OS and CPU
+//! (Windows and Linux alike). The release list (the version window, rolling
+//! back) always comes from GitHub.
 //! - On Linux: the panel starts the new program in its own place (same
 //!   process id, so systemd keeps watching it). If that fails under systemd
 //!   it exits with 75 and the unit restarts it (`Restart=on-failure`).
@@ -203,18 +209,73 @@ struct GhAsset {
     digest: Option<String>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Release {
     version: String,
     url: String,
     size: u64,
-    /// The download's SHA-256 as GitHub lists it; `None` for releases
-    /// without one (then only the length is checked).
+    /// The download's SHA-256 (the mirror's manifest, or as GitHub lists
+    /// it); `None` for releases without one (then only the length is
+    /// checked).
     sha256: Option<String>,
     notes: String,
     page: String,
     /// 2026-10-18T09:08:51Z.
     published: String,
+    /// The same file on GitHub, tried when `url` (the mirror) fails; empty
+    /// for a GitHub release.
+    fallback: String,
+}
+
+/// What the mirror's `hopperd/latest.json` says the newest release is.
+#[derive(Deserialize)]
+struct Manifest {
+    version: String,
+    published: String,
+    notes: String,
+    files: Vec<ManifestFile>,
+}
+
+/// One download of that release: `asset` is the name's end
+/// ("windows-x64.zip"), `file` the whole name, as on GitHub.
+#[derive(Deserialize)]
+struct ManifestFile {
+    asset: String,
+    file: String,
+    size: u64,
+    sha256: String,
+}
+
+/// The release in a mirror manifest, with the download for `asset` (an
+/// [`asset_suffix`]). Odd names, sizes, checksums or versions in any entry
+/// refuse the whole manifest.
+fn from_manifest(m: Manifest, base: &str, asset: &str) -> anyhow::Result<Release> {
+    let v = &m.version;
+    if !v.starts_with(|c: char| c.is_ascii_digit()) || !v.chars().all(|c| c.is_ascii_digit() || c == '.') || v.ends_with('.') {
+        bail!("the manifest's version isn't a Hopper Server one: {v}");
+    }
+    for f in &m.files {
+        // `file` becomes part of two URLs: only the release's own names.
+        let known = ["windows-x64.zip", "linux-x64.tar.gz", "linux-arm64.tar.gz"].contains(&f.asset.as_str());
+        if !known || f.file != format!("hopperd-{v}-{}", f.asset) || !hopper_core::updmirror::plain_name(&f.file) {
+            bail!("the manifest names an odd file: {}", f.file);
+        }
+        if f.size == 0 || !hopper_core::updmirror::is_sha256(&f.sha256) {
+            bail!("the manifest has no size or sha256 for {}", f.file);
+        }
+    }
+    let want = asset.trim_start_matches('-');
+    let f = m.files.iter().find(|f| f.asset == want).with_context(|| format!("the manifest has no {want}"))?;
+    Ok(Release {
+        url: format!("{base}/{}", f.file),
+        size: f.size,
+        sha256: Some(f.sha256.to_ascii_lowercase()),
+        fallback: format!("https://github.com/{REPO}/releases/download/{TAG}{v}/{}", f.file),
+        page: format!("https://github.com/{REPO}/releases/tag/{TAG}{v}"),
+        notes: m.notes,
+        published: m.published,
+        version: m.version,
+    })
 }
 
 /// Hopper Server's releases with a download ending in `suffix`, newest
@@ -234,6 +295,7 @@ fn parse_releases(all: Vec<GhRelease>, suffix: &str) -> Vec<Release> {
                 notes: r.body.unwrap_or_default(),
                 page: r.html_url,
                 published: r.published_at.unwrap_or_default(),
+                fallback: String::new(),
             })
         })
         .collect();
@@ -255,7 +317,15 @@ fn releases(fresh: bool) -> anyhow::Result<Vec<Release>> {
     {
         return Ok(list.clone());
     }
-    let url = format!("https://api.github.com/repos/{REPO}/releases?per_page=50");
+    releases_from(GITHUB_API, REPO)
+}
+
+const GITHUB_API: &str = "https://api.github.com";
+
+/// `repo`'s Hopper Server releases from GitHub (`api`), remembered for
+/// [`releases`].
+fn releases_from(api: &str, repo: &str) -> anyhow::Result<Vec<Release>> {
+    let url = format!("{api}/repos/{repo}/releases?per_page=50");
     let all: Vec<GhRelease> = hopper_core::cf::agent()
         .get(&url)
         .header("Accept", "application/vnd.github+json")
@@ -272,8 +342,26 @@ fn releases(fresh: bool) -> anyhow::Result<Vec<Release>> {
 /// The newest Hopper Server release newer than this build, with a download
 /// for this computer.
 fn newest() -> anyhow::Result<Option<Release>> {
-    let cur = current();
-    Ok(releases(true)?.into_iter().find(|r| hopper_core::selfupdate::is_newer(&r.version, &cur)))
+    let mirror = format!("{}/hopperd", hopper_core::updmirror::HOST);
+    let asset = asset_suffix(std::env::consts::OS, std::env::consts::ARCH);
+    newest_from(REPO, &mirror, &hopper_core::updmirror::key(), GITHUB_API, asset, &current())
+}
+
+/// [`newest`] from `repo`: the mirror first (Hopper Server's own releases,
+/// on a computer with a download), then GitHub's list.
+fn newest_from(repo: &str, mirror: &str, key: &[u8; 32], api: &str, asset: Option<&str>, cur: &str) -> anyhow::Result<Option<Release>> {
+    use hopper_core::selfupdate::is_newer;
+    if let Some(asset) = asset
+        && repo == REPO
+    {
+        match hopper_core::updmirror::fetch(mirror, key).and_then(|m| from_manifest(m, mirror, asset)) {
+            // An older signed manifest (replayed, or a stale mirror) is
+            // never offered, and GitHub isn't asked.
+            Ok(r) => return Ok(Some(r).filter(|r| is_newer(&r.version, cur))),
+            Err(e) => log::info!("update mirror: {e:#}; asking GitHub"),
+        }
+    }
+    Ok(releases_from(api, repo)?.into_iter().find(|r| is_newer(&r.version, cur)))
 }
 
 /// Whether auto-update leaves `version` alone: it's at or below the version
@@ -338,19 +426,17 @@ fn exe_from_zip(zip: &Path) -> anyhow::Result<Vec<u8>> {
 }
 
 /// Downloads `r` (to `tmp`, removed after) and returns the program in it
-/// (hopperd.exe from the zip, hopperd from the tar.gz). Only GitHub's
-/// release over HTTPS; its length and, when GitHub lists one, its SHA-256
+/// (hopperd.exe from the zip, hopperd from the tar.gz). From the mirror or
+/// GitHub's release over HTTPS (a failed or wrong mirror download is
+/// fetched once more from GitHub); its length and, when listed, its SHA-256
 /// must match; and the file must be a program for this OS and CPU.
 fn fetch(r: &Release, tmp: &Path) -> anyhow::Result<Vec<u8>> {
-    hopper_core::cf::download_checked(&r.url, tmp, &hopper_core::cf::Expect { len: r.size, ..Default::default() }, None, |_| {})
-        .context("downloading the update")?;
-    match crate::updswap::verify_sha256(tmp, r.sha256.as_deref()) {
-        Ok(crate::updswap::Checked::Matched) => {}
-        Ok(crate::updswap::Checked::NotListed) => log::info!("Hopper Server {}: GitHub lists no checksum for this download; only its size was checked", r.version),
-        Err(e) => {
-            let _ = std::fs::remove_file(tmp);
-            return Err(e);
+    match download(r, &r.url, tmp) {
+        Err(e) if !r.fallback.is_empty() => {
+            log::warn!("Hopper Server {} from {}: {e:#}; trying GitHub", r.version, r.url);
+            download(r, &r.fallback, tmp)?;
         }
+        d => d?,
     }
     let bytes = if cfg!(windows) { exe_from_zip(tmp) } else { crate::updswap::file_from_targz(tmp, "hopperd") };
     let _ = std::fs::remove_file(tmp);
@@ -359,27 +445,51 @@ fn fetch(r: &Release, tmp: &Path) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// `r`'s file from `url` to `tmp`, checked against its length and SHA-256;
+/// nothing is left at `tmp` when that fails.
+fn download(r: &Release, url: &str, tmp: &Path) -> anyhow::Result<()> {
+    hopper_core::cf::download_checked(url, tmp, &hopper_core::cf::Expect { len: r.size, ..Default::default() }, None, |_| {})
+        .context("downloading the update")?;
+    match crate::updswap::verify_sha256(tmp, r.sha256.as_deref()) {
+        Ok(crate::updswap::Checked::Matched) => Ok(()),
+        Ok(crate::updswap::Checked::NotListed) => {
+            log::info!("Hopper Server {}: GitHub lists no checksum for this download; only its size was checked", r.version);
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(tmp);
+            Err(e)
+        }
+    }
+}
+
 /// Downloads `r` and puts it in place of the running exe.
 fn install(r: &Release) -> anyhow::Result<PathBuf> {
     let exe = exe_path()?;
+    install_at(r, &exe)?;
+    Ok(exe)
+}
+
+/// [`install`] over the program at `exe`.
+fn install_at(r: &Release, exe: &Path) -> anyhow::Result<()> {
     if !cfg!(windows) {
         // The new file replaces the old in one rename; the running copy
         // keeps going until the restart.
-        let bytes = fetch(r, &crate::updswap::beside(&exe, ".download"))?;
-        crate::updswap::swap_in(&exe, &bytes)?;
-        return Ok(exe);
+        let bytes = fetch(r, &crate::updswap::beside(exe, ".download"))?;
+        crate::updswap::swap_in(exe, &bytes)?;
+        return Ok(());
     }
     let bytes = fetch(r, &exe.with_extension("download"))?;
     let staged = exe.with_extension("new.exe");
     let old = exe.with_extension("old.exe");
     std::fs::write(&staged, &bytes).context("saving the update")?;
     let _ = std::fs::remove_file(&old);
-    rename_retrying(&exe, &old).context("moving the running copy aside")?;
-    if let Err(e) = rename_retrying(&staged, &exe) {
-        let _ = rename_retrying(&old, &exe);
+    rename_retrying(exe, &old).context("moving the running copy aside")?;
+    if let Err(e) = rename_retrying(&staged, exe) {
+        let _ = rename_retrying(&old, exe);
         return Err(e).context("putting the update in place");
     }
-    Ok(exe)
+    Ok(())
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -1126,5 +1236,345 @@ mod tests {
         }
         assert_eq!(super::exe_from_zip(&zip).unwrap(), b"MZ new");
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+/// The update mirror: the signed manifest, falling back to GitHub, and the
+/// download with its retry (on temp files and a loopback test server).
+#[cfg(test)]
+mod mirror_tests {
+    use super::*;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as B64;
+    use ed25519_dalek::{Signer as _, SigningKey};
+    use sha2::Digest as _;
+
+    /// A throwaway key for the tests (never the real one).
+    fn test_key() -> SigningKey {
+        SigningKey::from_bytes(&[7u8; 32])
+    }
+
+    fn key_bytes() -> [u8; 32] {
+        test_key().verifying_key().to_bytes()
+    }
+
+    fn sha(b: &[u8]) -> String {
+        format!("{:x}", sha2::Sha256::digest(b))
+    }
+
+    /// A manifest for `version` listing all three downloads with `body`.
+    fn manifest_json(version: &str, body: &[u8]) -> serde_json::Value {
+        let files: Vec<Value> = ["windows-x64.zip", "linux-x64.tar.gz", "linux-arm64.tar.gz"]
+            .iter()
+            .map(|a| json!({ "asset": a, "file": format!("hopperd-{version}-{a}"), "size": body.len(), "sha256": sha(body) }))
+            .collect();
+        json!({ "version": version, "published": "2026-12-11T10:00:00Z", "notes": "Fixed a thing.", "files": files })
+    }
+
+    fn envelope(manifest: &[u8], sig: &[u8]) -> Vec<u8> {
+        serde_json::to_vec(&json!({"manifest": B64.encode(manifest), "signature": B64.encode(sig)})).unwrap()
+    }
+
+    fn signed(m: &serde_json::Value) -> Vec<u8> {
+        let m = serde_json::to_vec(m).unwrap();
+        envelope(&m, &test_key().sign(&m).to_bytes())
+    }
+
+    fn open(body: &[u8], key: &[u8; 32], asset: &str) -> anyhow::Result<Release> {
+        from_manifest(hopper_core::updmirror::open(body, key)?, "https://m/hopperd", asset)
+    }
+
+    #[test]
+    fn the_signed_manifest_must_verify_and_name_this_computers_download() {
+        let m = manifest_json("0.90.0", b"abc");
+        let key = key_bytes();
+        let r = open(&signed(&m), &key, "-linux-arm64.tar.gz").unwrap();
+        assert_eq!(r.version, "0.90.0");
+        assert_eq!(r.url, "https://m/hopperd/hopperd-0.90.0-linux-arm64.tar.gz");
+        assert_eq!(r.fallback, "https://github.com/watdafawx/hopper/releases/download/hopperd-v0.90.0/hopperd-0.90.0-linux-arm64.tar.gz");
+        assert_eq!(r.page, "https://github.com/watdafawx/hopper/releases/tag/hopperd-v0.90.0");
+        assert_eq!((r.size, r.sha256.as_deref(), r.notes.as_str()), (3, Some(sha(b"abc").as_str()), "Fixed a thing."));
+        assert_eq!(r.published, "2026-12-11T10:00:00Z");
+        assert!(open(&signed(&m), &key, "-windows-x64.zip").unwrap().url.ends_with("hopperd-0.90.0-windows-x64.zip"));
+        // One byte changed after signing, another key, a cut or missing signature.
+        let bytes = serde_json::to_vec(&m).unwrap();
+        let sig = test_key().sign(&bytes).to_bytes();
+        let mut tampered = bytes.clone();
+        tampered[5] ^= 1;
+        assert!(open(&envelope(&tampered, &sig), &key, "-windows-x64.zip").is_err());
+        let other = SigningKey::from_bytes(&[9u8; 32]);
+        assert!(open(&envelope(&bytes, &other.sign(&bytes).to_bytes()), &key, "-windows-x64.zip").is_err());
+        assert!(open(&envelope(&bytes, &sig[..63]), &key, "-windows-x64.zip").is_err());
+        assert!(open(&envelope(&bytes, b""), &key, "-windows-x64.zip").is_err());
+        assert!(open(&bytes, &key, "-windows-x64.zip").is_err());
+        // Signed, but wrong inside.
+        let edit = |f: &dyn Fn(&mut serde_json::Value)| {
+            let mut m = manifest_json("0.90.0", b"abc");
+            f(&mut m);
+            open(&signed(&m), &key, "-windows-x64.zip")
+        };
+        // No entry for this computer.
+        let e = edit(&|m| m["files"].as_array_mut().unwrap().retain(|f| f["asset"] != "windows-x64.zip")).unwrap_err();
+        assert!(format!("{e:#}").contains("no windows-x64.zip"), "{e:#}");
+        assert!(open(&signed(&manifest_json("0.90.0", b"abc")), &key, "-linux-riscv64.tar.gz").is_err());
+        // Odd file names, in any entry.
+        for odd in ["../hopperd-0.90.0-windows-x64.zip", "hopperd-0.89.0-windows-x64.zip", "x.zip", "hopperd-0.90.0-windows-x64.zip?x"] {
+            assert!(edit(&|m| m["files"][0]["file"] = json!(odd)).is_err(), "{odd}");
+        }
+        assert!(edit(&|m| m["files"][2]["file"] = json!("../evil")).is_err());
+        assert!(edit(&|m| m["files"][0]["asset"] = json!("../windows-x64.zip")).is_err());
+        // Bad sha256, no size.
+        assert!(edit(&|m| m["files"][1]["sha256"] = json!("abc")).is_err());
+        assert!(edit(&|m| m["files"][0]["sha256"] = json!("g".repeat(64))).is_err());
+        assert!(edit(&|m| m["files"][0]["size"] = json!(0)).is_err());
+        // Not a Hopper Server version (a desktop tag, a hopperd tag, junk).
+        for v in ["v0.90.0", "hopperd-v0.90.0", "0.90.0-x", "", "0.90."] {
+            assert!(edit(&|m| m["version"] = json!(v)).is_err(), "{v}");
+        }
+        // Hopper desktop's manifest (one `file`, no `files`) isn't one.
+        let desktop = json!({ "version": "0.106.0", "published": "", "notes": "", "file": "hopper-0.106.0-win64.zip", "size": 3, "sha256": sha(b"abc") });
+        assert!(open(&signed(&desktop), &key, "-windows-x64.zip").is_err());
+    }
+
+    /// A manifest signed by `scripts/publish-mirror.ps1 -Product hopperd`
+    /// (`openssl pkeyutl -sign -rawin`) with a throwaway key verifies.
+    #[test]
+    fn the_scripts_manifest_verifies() {
+        // `-Tag hopperd-v0.86.2 -Dir <fake files> -NotesFile <notes> -DryRun`
+        // output (Git for Windows' OpenSSL 3), and that key's public half.
+        let key: [u8; 32] = B64.decode("tw0yxfLSWe9JxJeFD34f4Xzpmj1igERqxSW/4mQGUeU=").unwrap().try_into().unwrap();
+        let body = br#"{"manifest":"eyJ2ZXJzaW9uIjoiMC44Ni4yIiwicHVibGlzaGVkIjoiMjAyNi0xMi0xMVQyMDo0NjoyNFoiLCJub3RlcyI6IlNlcnZlciBub3RlcyDinKggw6lcblxuLSBPbmUiLCJmaWxlcyI6W3siYXNzZXQiOiJ3aW5kb3dzLXg2NC56aXAiLCJmaWxlIjoiaG9wcGVyZC0wLjg2LjItd2luZG93cy14NjQuemlwIiwic2l6ZSI6MjAsInNoYTI1NiI6Ijk2OTEzMjMzZjk4OTUyZGFkNjIzZWE3YjgzMmI1ZTMwMGFkM2I0NjhjOGJiMjYzODkxOTRjZjA5ZGVhOTg2MmIifSx7ImFzc2V0IjoibGludXgteDY0LnRhci5neiIsImZpbGUiOiJob3BwZXJkLTAuODYuMi1saW51eC14NjQudGFyLmd6Iiwic2l6ZSI6MjEsInNoYTI1NiI6ImE5YzNmNDBiNTM4NTVlZGJkMzRhNTMxMmRhOWI1ZmE1NzQ0MDFhODdmOTEzZDM2MzA0YTIzODc3OTYyZWExNjMifSx7ImFzc2V0IjoibGludXgtYXJtNjQudGFyLmd6IiwiZmlsZSI6ImhvcHBlcmQtMC44Ni4yLWxpbnV4LWFybTY0LnRhci5neiIsInNpemUiOjIzLCJzaGEyNTYiOiIyZWJiOTZkYjgxOGFiOGMxOTg3N2Y3YTMyYTFiZjhmODIxYzY5NGUyMjYwNjlmMjYxZDU2ODBhY2QzZGQ4MjcxIn1dfQ==","signature":"USkXHqc/JsJqrrZRk7/NDN9jr3lzJTpeh0WfuaUhfLYjGOM3qe3cQKBoudwoHENfizidgOH/FdKB0ohm192yDA=="}"#;
+        for (asset, size) in [("-windows-x64.zip", 20), ("-linux-x64.tar.gz", 21), ("-linux-arm64.tar.gz", 23)] {
+            let r = open(body, &key, asset).unwrap();
+            assert_eq!((r.version.as_str(), r.size), ("0.86.2", size), "{asset}");
+            assert!(r.url.ends_with(&format!("hopperd-0.86.2{asset}")), "{asset}");
+        }
+        assert_eq!(open(body, &key, "-windows-x64.zip").unwrap().notes, "Server notes ✨ é\n\n- One");
+        assert!(open(body, &key_bytes(), "-windows-x64.zip").is_err());
+    }
+
+    /// The real key is the one the desktop's mirror uses too.
+    #[test]
+    fn the_built_in_key_decodes() {
+        assert_eq!(hopper_core::updmirror::key(), B64.decode(hopper_core::updmirror::KEY).unwrap()[..]);
+    }
+
+    // ---- A tiny HTTP server on a free loopback port --------------------------------------------
+
+    #[derive(Clone)]
+    enum Reply {
+        Ok(Vec<u8>),
+        Status(u16),
+        /// A body cut off before its stated length.
+        Cut(Vec<u8>),
+        Hang,
+    }
+
+    struct Server {
+        base: String,
+        hits: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Server {
+        fn hit(&self, path: &str) -> bool {
+            self.hits.lock().unwrap().iter().any(|h| h.starts_with(path))
+        }
+    }
+
+    fn serve(routes: Vec<(String, Reply)>) -> Server {
+        use std::io::{BufRead as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(Mutex::new(Vec::new()));
+        let seen = hits.clone();
+        std::thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let (routes, seen) = (routes.clone(), seen.clone());
+                std::thread::spawn(move || {
+                    let mut r = std::io::BufReader::new(conn.try_clone().unwrap());
+                    let mut line = String::new();
+                    r.read_line(&mut line).unwrap();
+                    let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+                    loop {
+                        let mut h = String::new();
+                        if r.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                            break;
+                        }
+                    }
+                    seen.lock().unwrap().push(path.clone());
+                    let reply = routes.iter().find(|(p, _)| path.split('?').next() == Some(p.as_str())).map(|(_, r)| r.clone());
+                    let mut c = conn;
+                    let head = |status: u16, len: usize| format!("HTTP/1.1 {status} X\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n");
+                    let _ = match reply.unwrap_or(Reply::Status(404)) {
+                        Reply::Ok(b) => c.write_all(head(200, b.len()).as_bytes()).and_then(|_| c.write_all(&b)),
+                        Reply::Status(s) => c.write_all(head(s, 0).as_bytes()),
+                        Reply::Cut(b) => c.write_all(head(200, b.len() + 1000).as_bytes()).and_then(|_| c.write_all(&b)),
+                        Reply::Hang => {
+                            std::thread::sleep(Duration::from_secs(30));
+                            Ok(())
+                        }
+                    };
+                });
+            }
+        });
+        Server { base, hits }
+    }
+
+    fn route(p: &str, r: Reply) -> (String, Reply) {
+        (p.to_string(), r)
+    }
+
+    /// GitHub's list with one release that has this computer's download.
+    fn github_list(version: &str) -> Reply {
+        let name = format!("hopperd-{version}{}", suffix());
+        Reply::Ok(serde_json::to_vec(&json!([{ "tag_name": format!("hopperd-v{version}"), "assets": [{ "name": name, "browser_download_url": "http://x/gh", "size": 3 }] }])).unwrap())
+    }
+
+    const RELEASES: &str = "/repos/watdafawx/hopper/releases";
+    const WIN: Option<&str> = Some("-windows-x64.zip");
+
+    #[test]
+    fn the_mirror_offers_only_a_newer_release() {
+        let s = serve(vec![
+            route("/new/latest.json", Reply::Ok(signed(&manifest_json("2.0.0", b"abc")))),
+            route("/old/latest.json", Reply::Ok(signed(&manifest_json("0.9.0", b"abc")))),
+            route("/same/latest.json", Reply::Ok(signed(&manifest_json("1.0.0", b"abc")))),
+            route(RELEASES, github_list("3.0.0")),
+        ]);
+        let key = key_bytes();
+        let new = format!("{}/new", s.base);
+        let r = newest_from(REPO, &new, &key, &s.base, WIN, "1.0.0").unwrap().unwrap();
+        assert_eq!(r.version, "2.0.0");
+        assert_eq!(r.url, format!("{new}/hopperd-2.0.0-windows-x64.zip"));
+        assert!(r.fallback.starts_with("https://github.com/watdafawx/hopper/releases/download/hopperd-v2.0.0/"));
+        // Older (a replayed manifest) or the same: up to date, GitHub isn't asked.
+        for old in ["/old", "/same"] {
+            assert!(newest_from(REPO, &format!("{}{old}", s.base), &key, &s.base, WIN, "1.0.0").unwrap().is_none(), "{old}");
+        }
+        assert!(!s.hit("/repos/"));
+    }
+
+    #[test]
+    fn a_bad_or_missing_mirror_falls_back_to_github() {
+        let m = serde_json::to_vec(&manifest_json("2.0.0", b"abc")).unwrap();
+        let other = SigningKey::from_bytes(&[9u8; 32]);
+        let mut no_entry = manifest_json("2.0.0", b"abc");
+        no_entry["files"].as_array_mut().unwrap().retain(|f| f["asset"] != "windows-x64.zip");
+        let s = serve(vec![
+            route(RELEASES, github_list("1.5.0")),
+            route("/forged/latest.json", Reply::Ok(envelope(&m, &other.sign(&m).to_bytes()))),
+            route("/broken/latest.json", Reply::Ok(b"{\"manifest\":".to_vec())),
+            route("/noentry/latest.json", Reply::Ok(signed(&no_entry))),
+            route("/down/latest.json", Reply::Status(503)),
+            route("/slow/latest.json", Reply::Hang),
+        ]);
+        let key = key_bytes();
+        for mirror in ["/forged", "/broken", "/noentry", "/down", "/missing", "/slow"] {
+            let r = newest_from(REPO, &format!("{}{mirror}", s.base), &key, &s.base, WIN, "1.0.0").unwrap().unwrap();
+            assert_eq!(r.version, "1.5.0", "{mirror}");
+            assert!(r.fallback.is_empty(), "{mirror}");
+            assert!(s.hit(&format!("{mirror}/latest.json")), "{mirror}");
+        }
+        // Nothing listening at all.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        assert_eq!(newest_from(REPO, &dead, &key, &s.base, WIN, "1.0.0").unwrap().unwrap().version, "1.5.0");
+        // Another repository, or a computer without a download: never the mirror.
+        let fork = serve(vec![
+            route("/repos/someone/fork/releases", github_list("1.4.0")),
+            route(RELEASES, github_list("1.5.0")),
+            route("/m/latest.json", Reply::Ok(signed(&manifest_json("2.0.0", b"abc")))),
+        ]);
+        let m = format!("{}/m", fork.base);
+        assert_eq!(newest_from("someone/fork", &m, &key, &fork.base, WIN, "1.0.0").unwrap().unwrap().version, "1.4.0");
+        assert_eq!(newest_from(REPO, &m, &key, &fork.base, None, "1.0.0").unwrap().unwrap().version, "1.5.0");
+        assert!(!fork.hit("/m/"));
+    }
+
+    /// The release download for this computer, with `program` inside.
+    fn archive(program: &[u8]) -> Vec<u8> {
+        if cfg!(windows) {
+            use std::io::Write as _;
+            let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            // Stored, so a different program of the same length has the same size.
+            z.start_file("hopperd.exe", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
+            z.write_all(program).unwrap();
+            z.finish().unwrap().into_inner()
+        } else {
+            use crate::updswap::tests::{tar, tar_entry};
+            let mut w = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+            std::io::Write::write_all(&mut w, &tar(&[tar_entry("hopperd", b'0', program)])).unwrap();
+            w.finish().unwrap()
+        }
+    }
+
+    /// A program this computer accepts, ending in `tag`.
+    fn program(tag: &[u8]) -> Vec<u8> {
+        let mut p = if cfg!(windows) {
+            b"MZ".to_vec()
+        } else {
+            crate::updswap::tests::elf(if std::env::consts::ARCH == "aarch64" { 183 } else { 62 })
+        };
+        p.extend_from_slice(tag);
+        p
+    }
+
+    /// The whole install over a temp program (never the real one).
+    fn install_temp(r: &Release) -> (anyhow::Result<()>, Vec<u8>) {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("hopperd-mirror-install-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let exe = d.join(if cfg!(windows) { "hopperd.exe" } else { "hopperd" });
+        std::fs::write(&exe, program(b"old")).unwrap();
+        let res = install_at(r, &exe);
+        let now = std::fs::read(&exe).unwrap();
+        std::fs::remove_dir_all(&d).ok();
+        (res, now)
+    }
+
+    #[test]
+    fn the_download_checks_sha256_and_retries_from_github() {
+        let good = archive(&program(b"new"));
+        let bad = archive(&program(b"bad"));
+        let s = serve(vec![
+            route("/mirror/good", Reply::Ok(good.clone())),
+            route("/mirror/cut", Reply::Cut(good[..10].to_vec())),
+            route("/mirror/wrong", Reply::Ok(bad.clone())),
+            route("/gh/good", Reply::Ok(good.clone())),
+            route("/gh/wrong", Reply::Ok(bad.clone())),
+        ]);
+        let r = |url: &str, fallback: &str| Release {
+            version: "2.0.0".into(),
+            url: format!("{}{url}", s.base),
+            size: good.len() as u64,
+            sha256: Some(sha(&good)),
+            notes: String::new(),
+            page: String::new(),
+            published: String::new(),
+            fallback: if fallback.is_empty() { String::new() } else { format!("{}{fallback}", s.base) },
+        };
+        // Straight from the mirror.
+        let (res, exe) = install_temp(&r("/mirror/good", "/gh/good"));
+        res.unwrap();
+        assert_eq!(exe, program(b"new"));
+        assert!(!s.hit("/gh/"));
+        // Missing, cut short or wrong on the mirror: once more from GitHub.
+        for bad in ["/mirror/missing", "/mirror/cut", "/mirror/wrong"] {
+            let (res, exe) = install_temp(&r(bad, "/gh/good"));
+            res.unwrap_or_else(|e| panic!("{bad}: {e:#}"));
+            assert_eq!(exe, program(b"new"), "{bad}");
+            assert!(s.hit(bad), "{bad}");
+        }
+        // Wrong in both places: refused, the old program stays.
+        let (res, exe) = install_temp(&r("/mirror/wrong", "/gh/wrong"));
+        assert!(format!("{:#}", res.unwrap_err()).contains("checksum"));
+        assert_eq!(exe, program(b"old"));
+        // A GitHub release (no fallback): one try, as before.
+        let (res, exe) = install_temp(&r("/gh/wrong", ""));
+        assert!(res.is_err());
+        assert_eq!(exe, program(b"old"));
     }
 }

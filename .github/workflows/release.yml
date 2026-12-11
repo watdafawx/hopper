@@ -77,3 +77,24 @@ jobs:
           }
           $v = "${{ github.ref_name }}"
           ./scripts/publish-mirror.ps1 -Tag $v -Zip "dist\hopper-$($v.TrimStart('v'))-win64.zip" -Repo '${{ github.repository }}'
+      - name: Check the mirror
+        # Reads latest.json back, so a failed upload (a bad secret, say)
+        # shows as an error on the run instead of passing quietly. Still
+        # doesn't fail the release.
+        continue-on-error: true
+        shell: pwsh
+        env:
+          HAS_MIRROR: ${{ secrets.MIRROR_SIGNING_KEY != '' }}
+        run: |
+          if ($env:HAS_MIRROR -ne 'true') { "No mirror secrets: skipped."; exit 0 }
+          $v = "${{ github.ref_name }}".TrimStart('v')
+          $url = "https://updates.kyuubi.dev/hopper/latest.json?run=$env:GITHUB_RUN_ID"
+          try {
+            $l = Invoke-RestMethod $url -Headers @{ 'Cache-Control' = 'no-cache' }
+            $got = ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($l.manifest)) | ConvertFrom-Json).version
+          } catch { $got = "nothing ($_)" }
+          if ($got -ne $v) {
+            "::error title=Update mirror::The mirror serves $got, not $v. Players get this release from GitHub only; re-run scripts/publish-mirror.ps1 -Tag ${{ github.ref_name }}."
+            exit 1
+          }
+          "The mirror serves $v."

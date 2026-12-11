@@ -38,8 +38,9 @@ pub enum Checked {
     NotListed,
 }
 
-/// Checks the file at `path` against the checksum GitHub lists for it. A
-/// listed checksum that doesn't match is an error (nothing gets installed).
+/// Checks the file at `path` against its listed checksum (GitHub's, or the
+/// update mirror's manifest). A listed checksum that doesn't match is an
+/// error (nothing gets installed).
 pub fn verify_sha256(path: &Path, expected: Option<&str>) -> anyhow::Result<Checked> {
     use sha2::{Digest, Sha256};
     let Some(want) = expected else { return Ok(Checked::NotListed) };
@@ -55,7 +56,7 @@ pub fn verify_sha256(path: &Path, expected: Option<&str>) -> anyhow::Result<Chec
     }
     let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
     if got != want {
-        bail!("The download doesn't match the checksum GitHub lists for it, so it wasn't installed.");
+        bail!("The download doesn't match the checksum listed for it, so it wasn't installed.");
     }
     Ok(Checked::Matched)
 }
@@ -215,10 +216,10 @@ pub fn swap_in(exe: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn tar_entry(name: &str, kind: u8, body: &[u8]) -> Vec<u8> {
+    pub(crate) fn tar_entry(name: &str, kind: u8, body: &[u8]) -> Vec<u8> {
         let mut h = [0u8; 512];
         h[..name.len()].copy_from_slice(name.as_bytes());
         h[124..135].copy_from_slice(format!("{:011o}", body.len()).as_bytes());
@@ -229,7 +230,7 @@ mod tests {
         v
     }
 
-    fn tar(entries: &[Vec<u8>]) -> Vec<u8> {
+    pub(crate) fn tar(entries: &[Vec<u8>]) -> Vec<u8> {
         let mut v: Vec<u8> = entries.concat();
         v.extend([0u8; 1024]);
         v
@@ -289,7 +290,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    fn elf(machine: u16) -> Vec<u8> {
+    pub(crate) fn elf(machine: u16) -> Vec<u8> {
         let mut b = vec![0u8; 64];
         b[..4].copy_from_slice(b"\x7fELF");
         b[4] = 2;

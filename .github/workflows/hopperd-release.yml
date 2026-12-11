@@ -163,3 +163,51 @@ jobs:
             org.opencontainers.image.licenses=MIT
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  mirror:
+    # The three downloads and a signed latest.json on the update mirror,
+    # which Hopper Server asks before GitHub. It falls back to GitHub, so a
+    # mirror problem never fails or holds up the release; skipped without
+    # the secrets.
+    needs: build
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update mirror
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MIRROR_SIGNING_KEY: ${{ secrets.MIRROR_SIGNING_KEY }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          if (-not ($env:MIRROR_SIGNING_KEY -and $env:R2_ACCESS_KEY_ID -and $env:R2_SECRET_ACCESS_KEY -and $env:R2_ENDPOINT -and $env:R2_BUCKET)) {
+            "No mirror secrets: skipped."
+            exit 0
+          }
+          # The files come from the release just published (fast inside GitHub).
+          ./scripts/publish-mirror.ps1 -Product hopperd -Tag '${{ github.ref_name }}' -Repo '${{ github.repository }}'
+      - name: Check the mirror
+        # Reads latest.json back, so a failed upload shows as an error on
+        # the run instead of passing quietly.
+        shell: pwsh
+        env:
+          HAS_MIRROR: ${{ secrets.MIRROR_SIGNING_KEY != '' }}
+        run: |
+          if ($env:HAS_MIRROR -ne 'true') { "No mirror secrets: skipped."; exit 0 }
+          $v = "${{ github.ref_name }}" -replace '^hopperd-v', ''
+          $url = "https://updates.kyuubi.dev/hopperd/latest.json?run=$env:GITHUB_RUN_ID"
+          try {
+            $l = Invoke-RestMethod $url -Headers @{ 'Cache-Control' = 'no-cache' }
+            $got = ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($l.manifest)) | ConvertFrom-Json).version
+          } catch { $got = "nothing ($_)" }
+          if ($got -ne $v) {
+            "::error title=Update mirror::The mirror serves $got, not $v. Hopper Servers get this release from GitHub only; re-run scripts/publish-mirror.ps1 -Product hopperd -Tag ${{ github.ref_name }}."
+            exit 1
+          }
+          "The mirror serves $v."
