@@ -217,30 +217,29 @@ impl Thumbs {
             None => {
                 self.shown.insert(key.clone(), State::Loading);
                 let (view, me, path) = (window.current_view(), self.me.clone(), key.0.clone());
+                let svg = cx.svg_renderer();
                 cx.spawn(async move |cx| {
-                    // Whether it's an SVG is found out here too: the first
-                    // look opens the file, which can take milliseconds (a
-                    // hard disk, a virus scan), and a list scrolling new rows
-                    // in would wait for it every frame.
+                    // Off the UI thread, the first look at the file too: it
+                    // can take milliseconds (a hard disk, a virus scan).
                     let decoded = cx
-                        .background_spawn(async move { (!hopper::imgcache::is_svg(&path)).then(|| decode(&path, width)) })
+                        .background_spawn(async move {
+                            if hopper::imgcache::is_svg(&path) {
+                                // As GPUI would draw it, but kept here: its
+                                // own cache never lets a picture go.
+                                anyhow::Ok(svg.render_single_frame(&std::fs::read(&path)?, 1.0)?)
+                            } else {
+                                decode(&path, width).map(Arc::new)
+                            }
+                        })
                         .await;
                     me.update(cx, |this, cx| {
-                        let state = match decoded {
-                            Some(Ok(img)) => State::Ready(Arc::new(img), cat),
-                            Some(Err(e)) => {
+                        match decoded {
+                            Ok(img) => this.keep(key, img, cat, Instant::now()),
+                            Err(e) => {
                                 log::debug!("icon {}: {e:#}", key.0.display());
-                                State::Failed
+                                this.shown.insert(key, State::Failed);
                             }
-                            // An SVG: the next render hands it to GPUI
-                            // (`source_with`), which draws it itself.
-                            None => {
-                                this.shown.remove(&key);
-                                App::notify(cx, view);
-                                return;
-                            }
-                        };
-                        this.shown.insert(key, state);
+                        }
                         // The view that asked draws it now.
                         App::notify(cx, view);
                     })
@@ -250,6 +249,14 @@ impl Thumbs {
                 None
             }
         }
+    }
+
+    /// Keeps a decoded picture, counted from now: one whose page was left
+    /// before it decoded is never asked for again, and uncounted it would
+    /// never be dropped.
+    fn keep(&mut self, key: (PathBuf, u32), img: Arc<RenderImage>, cat: Cat, now: Instant) {
+        self.lru.touch(&key, bytes_of(&img), now);
+        self.shown.insert(key, State::Ready(img, cat));
     }
 
     fn trim(&mut self, now: Instant, window: &mut Window, cx: &mut App) {
@@ -291,11 +298,8 @@ fn source_with(cache: Option<Entity<Thumbs>>, cat: Cat, path: &Path, want: Want)
     let Some(cache) = cache else {
         return plain();
     };
-    // GIFs and SVGs aren't decoded here: the first plays, the second is
-    // drawn by GPUI itself (the decoder below only reads raster images). A
-    // file not looked at yet goes to the loader, which finds out off the UI
-    // thread.
-    if hopper::imgcache::maybe_animated(path) || hopper::imgcache::svg_known(path) == Some(true) {
+    // GIFs aren't decoded here: GPUI plays them.
+    if hopper::imgcache::maybe_animated(path) {
         return plain();
     }
     let path: PathBuf = path.to_path_buf();
@@ -354,12 +358,23 @@ pub fn stats(cx: &App) -> Vec<(Cat, usize, usize)> {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` macro would shadow #[test].
-    use super::{GRACE, Lru, bytes_of, decode, width_for, width_for_in};
+    use super::{Cat, GRACE, Lru, Thumbs, bytes_of, decode, width_for, width_for_in};
     use std::path::PathBuf;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     fn key(n: u32) -> (PathBuf, u32) {
         (PathBuf::from(format!("{n}.png")), 128)
+    }
+
+    #[test]
+    fn a_picture_nobody_drew_is_counted_and_can_go() {
+        let mut t = Thumbs { shown: Default::default(), lru: Lru::default(), me: gpui_kit::WeakEntity::new_invalid() };
+        let frame = image::Frame::new(image::RgbaImage::new(8, 8));
+        let at = Instant::now();
+        t.keep(key(1), Arc::new(gpui_kit::RenderImage::new(vec![frame])), Cat::Gallery, at);
+        assert_eq!(t.lru.bytes(), 8 * 8 * 4);
+        assert_eq!(t.lru.evict(0, at + Duration::from_secs(60), GRACE), vec![key(1)]);
     }
 
     #[test]
