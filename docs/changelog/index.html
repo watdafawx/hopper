@@ -148,6 +148,13 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-105-4"><div class="relhead"><h2>Hopper 0.105.4</h2><span class="when">11 Dec 2026</span></div>
+<p class="lede">Hopper's own updates download from a fast mirror.</p>
+<article class="cl">
+      <h3>Updates download from a fast mirror</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop. Hopper Server has its own updater and is unchanged.</dd><dt>Before</dt><dd>Hopper downloaded its own updates from GitHub, which is very slow for some players.</dd><dt>After</dt><dd>Hopper asks a fast mirror first and uses GitHub only if the mirror can't be reached. Every update is checked against a signature and a checksum before it is installed.</dd></dl><ul class="files"><li>crates/hopper-core/src/selfupdate.rs</li><li>scripts/publish-mirror.ps1</li><li>.github/workflows/release.yml</li></ul>
+      <div><span class="tag ok">checked on the real mirror</span><ul class="tested"><li>Test PC: the 37 MB update downloaded from the mirror in 7.6 s. From GitHub, 16 MB took 150 s.</li><li>The mirror's signature and checksum verified from the public address.</li><li>Tests cover bad signatures, a changed file, an old update replayed, a mirror that is down or slow, and the fallback to GitHub.</li><li>Not seen: an update installing on screen. Only the next update after this one comes from the mirror.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-105-3"><div class="relhead"><h2>Hopper 0.105.3 · Hopper Server 0.86.2</h2><span class="when">11 Dec 2026</span></div>
 <p class="lede">Speed and memory: smoother pages, lighter mod browsing, and two CurseForge fixes.</p>
 <article class="cl">
