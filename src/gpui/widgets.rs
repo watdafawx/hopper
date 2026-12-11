@@ -2911,13 +2911,15 @@ const BADGE_MAX_W: f32 = 320.;
 /// [`open_desc_link`]), other links open in the browser. Rows of badges
 /// sit side by side, wrapping. `images` are the description's image keys,
 /// as `richtext::images` lists them. It does not scroll by itself, so it
-/// can sit in a scrolling column.
-pub fn description_view(
+/// can sit in a scrolling column. `width` is how wide it is on screen (see
+/// [`DescView`], which measures it): pictures are decoded no bigger.
+fn description_view(
     id: ElementId,
     segments: &[hopper::richtext::Segment],
     images: &[String],
     store: &Entity<crate::store::Store>,
     on_project: Option<OnProject>,
+    width: f32,
     cx: &App,
 ) -> AnyElement {
     use hopper::richtext::Segment;
@@ -3010,10 +3012,11 @@ pub fn description_view(
                     // every picture (and its GPU copy) until the app quits:
                     // a run of description pages held hundreds of MB. The
                     // text view sizes a picture by its pixels, so it is
-                    // decoded no narrower than the window (never smaller than
-                    // it can be shown, so it looks and lays out the same).
+                    // decoded no narrower than the description (never smaller
+                    // than it can be shown, so it looks and lays out the
+                    // same).
                     match cached.get(uri.as_ref()) {
-                        Some(p) => pics.source(crate::thumbs::Cat::Gallery, p, crate::thumbs::Want::Window),
+                        Some(p) => pics.source(crate::thumbs::Cat::Gallery, p, crate::thumbs::Want::Shown(width)),
                         None => ImageSource::Image(blank_image()),
                     }
                 })
@@ -3093,7 +3096,16 @@ pub fn description_view(
                         .when_some(path, |d, p| {
                             let src = match frame {
                                 Some(f) => ImageSource::Render(f),
-                                None => crate::thumbs::source_in(crate::thumbs::Cat::Gallery, &p, crate::thumbs::Want::Px(w), cx),
+                                None => {
+                                    // A banner counts as a picture: decoded
+                                    // for the room it gets.
+                                    let want = if w > BADGE_MAX_W {
+                                        crate::thumbs::Want::Shown(w.min(width))
+                                    } else {
+                                        crate::thumbs::Want::Px(w)
+                                    };
+                                    crate::thumbs::source_in(crate::thumbs::Cat::Gallery, &p, want, cx)
+                                }
                             };
                             d.child(img(src).size_full().object_fit(ObjectFit::Contain))
                         })
@@ -3187,7 +3199,9 @@ pub fn description_view(
                                                     None => crate::thumbs::source_in(
                                                         crate::thumbs::Cat::Gallery,
                                                         &p,
-                                                        crate::thumbs::Want::Px(cap.unwrap_or(900.)),
+                                                        // Its own size is often far wider
+                                                        // than the page.
+                                                        crate::thumbs::Want::Shown(cap.map_or(width, |c| c.min(width))),
                                                         cx,
                                                     ),
                                                 };
@@ -3558,6 +3572,9 @@ pub struct DescView {
     pub on_project: Option<OnProject>,
     /// A redraw is set for the next GIF frame.
     anim_due: bool,
+    /// How wide it last was on screen (see [`width_step`]), 0 before its
+    /// first draw. Pictures are decoded for this.
+    width: f32,
     _focus: Subscription,
     /// Redraws when a translation of the description finishes.
     _translated: Subscription,
@@ -3571,6 +3588,7 @@ impl DescView {
             shown: None,
             on_project: None,
             anim_due: false,
+            width: 0.,
             // Paused GIFs pick up again when the window is focused.
             _focus: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
             _translated: cx.observe(&tick, |_, _, cx| cx.notify()),
@@ -3633,16 +3651,24 @@ impl DescView {
     }
 }
 
+/// A description's width as its pictures are decoded for: up to the next 64
+/// pixels, so dragging a panel wider decodes them a few times, not on every
+/// step of the drag.
+fn width_step(width: f32) -> f32 {
+    (width / 64.).ceil() * 64.
+}
+
 impl Render for DescView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.anim_tick(window, cx);
-        match &self.shown {
+        let body = match &self.shown {
             Some(Shown::Desc(id, segments, images)) => description_view(
                 ElementId::Name(format!("desc:{id}").into()),
                 segments,
                 images,
                 &self.store,
                 self.on_project.clone(),
+                self.width,
                 cx,
             ),
             Some(Shown::Pack(id)) => match self.store.read(cx).pack_page(*id) {
@@ -3652,12 +3678,31 @@ impl Render for DescView {
                     images,
                     &self.store,
                     self.on_project.clone(),
+                    self.width,
                     cx,
                 ),
                 _ => div().into_any_element(),
             },
             None => div().into_any_element(),
-        }
+        };
+        let view = cx.entity();
+        let measure = canvas(
+            move |bounds, window, cx| {
+                let width = width_step(f32::from(bounds.size.width));
+                view.update(cx, |this, _| {
+                    if this.width != width {
+                        this.width = width;
+                        // Drawn again with it: a notify mid-draw is lost.
+                        window.request_animation_frame();
+                    }
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .w_full()
+        .h_0();
+        div().w_full().child(measure).child(body)
     }
 }
 

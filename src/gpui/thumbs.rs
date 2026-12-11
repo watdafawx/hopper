@@ -91,8 +91,19 @@ pub enum Want {
     Rems(Rems),
     /// Its width in logical pixels.
     Px(f32),
+    /// A picture in a description, which gets at most this many logical
+    /// pixels: decoded for exactly those, with nothing to spare (they are the
+    /// big ones). 0 is "not measured yet": nothing is decoded.
+    Shown(f32),
     /// As wide as the window.
     Window,
+}
+
+/// The width to decode a [`Want::Shown`] picture, at the window's `scale`.
+/// Never fewer pixels than logical ones: running text sizes a picture by its
+/// pixels, so a narrower copy would be drawn smaller.
+fn shown_width(logical: f32, scale: f32) -> u32 {
+    width_for_in(logical * scale.max(1.0), 1.0)
 }
 
 /// What is kept and how big it is; chooses what goes when it grows too big.
@@ -251,6 +262,22 @@ impl Thumbs {
         }
     }
 
+    /// The widest copy of `path` already decoded, shown while the size asked
+    /// for decodes: a resized panel keeps its pictures instead of blanking.
+    fn stand_in(&mut self, path: &Path, now: Instant) -> Option<Arc<RenderImage>> {
+        let (key, img) = self
+            .shown
+            .iter()
+            .filter_map(|(k, s)| match s {
+                State::Ready(img, _) if k.0 == path => Some((k, img)),
+                _ => None,
+            })
+            .max_by_key(|(k, _)| k.1)
+            .map(|(k, img)| (k.clone(), img.clone()))?;
+        self.lru.touch(&key, bytes_of(&img), now);
+        Some(img)
+    }
+
     /// Keeps a decoded picture, counted from now: one whose page was left
     /// before it decoded is never asked for again, and uncounted it would
     /// never be dropped.
@@ -305,13 +332,21 @@ fn source_with(cache: Option<Entity<Thumbs>>, cat: Cat, path: &Path, want: Want)
     let path: PathBuf = path.to_path_buf();
     ImageSource::Custom(Arc::new(move |window, cx| {
         let scale = window.scale_factor();
-        let px = match want {
-            Want::Rems(r) => f32::from(r.to_pixels(window.rem_size())) * scale,
-            Want::Px(p) => p * scale,
-            Want::Window => f32::from(window.viewport_size().width) * scale,
+        let sized = |px: f32| width_for_in(px * scale, cat.headroom());
+        let width = match want {
+            Want::Rems(r) => sized(f32::from(r.to_pixels(window.rem_size()))),
+            Want::Px(p) => sized(p),
+            Want::Shown(w) if w <= 0. => return None,
+            Want::Shown(w) => shown_width(w, scale),
+            Want::Window => sized(f32::from(window.viewport_size().width)),
         };
-        let width = width_for_in(px, cat.headroom());
-        cache.update(cx, |c, cx| c.load(cat, &path, width, window, cx))
+        cache.update(cx, |c, cx| {
+            let loaded = c.load(cat, &path, width, window, cx);
+            match want {
+                Want::Shown(_) if loaded.is_none() => c.stand_in(&path, Instant::now()).map(Ok),
+                _ => loaded,
+            }
+        })
     }))
 }
 
@@ -358,7 +393,7 @@ pub fn stats(cx: &App) -> Vec<(Cat, usize, usize)> {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` macro would shadow #[test].
-    use super::{Cat, GRACE, Lru, Thumbs, bytes_of, decode, width_for, width_for_in};
+    use super::{Cat, GRACE, Lru, Thumbs, bytes_of, decode, shown_width, width_for, width_for_in};
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -392,6 +427,28 @@ mod tests {
         assert_eq!(width_for_in(1000.0, 2.0), 2016);
         assert_eq!(width_for_in(200.0, 1.5), 320);
         assert_eq!(width_for_in(0.0, 1.0), 32);
+    }
+
+    #[test]
+    fn a_description_picture_has_at_least_the_pixels_it_is_drawn_with() {
+        assert_eq!(shown_width(768.0, 2.0), 1536);
+        assert_eq!(shown_width(768.0, 1.25), 960);
+        // Below 100% it still gets one per logical pixel, or it would lay out
+        // smaller.
+        assert_eq!(shown_width(768.0, 0.75), 768);
+    }
+
+    #[test]
+    fn another_size_stands_in_while_one_decodes() {
+        let mut t = Thumbs { shown: Default::default(), lru: Lru::default(), me: gpui_kit::WeakEntity::new_invalid() };
+        let at = Instant::now();
+        let img = |w| Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(w, 1))]));
+        let path = PathBuf::from("a.png");
+        assert!(t.stand_in(&path, at).is_none());
+        t.keep((path.clone(), 8), img(8), Cat::Gallery, at);
+        t.keep((path.clone(), 16), img(16), Cat::Gallery, at);
+        t.keep((PathBuf::from("b.png"), 32), img(32), Cat::Gallery, at);
+        assert_eq!(bytes_of(&t.stand_in(&path, at).unwrap()), 16 * 4);
     }
 
     #[test]
