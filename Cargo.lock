@@ -4522,6 +4522,7 @@ dependencies = [
  "candle-nn",
  "candle-transformers",
  "directories",
+ "ed25519-dalek",
  "flate2",
  "hopper-crash",
  "image",

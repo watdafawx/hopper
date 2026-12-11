@@ -57,3 +57,23 @@ jobs:
             gh release create $v --title "Hopper $($v.TrimStart('v'))" --notes-file notes.md
           }
           gh release upload $v dist\hopper.exe "dist\hopper-$($v.TrimStart('v'))-win64.zip" --clobber
+      - name: Update mirror
+        # The zip and a signed latest.json on the update mirror, which Hopper
+        # asks before GitHub. Hopper falls back to GitHub, so a mirror
+        # problem never fails the release; skipped without the secrets.
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MIRROR_SIGNING_KEY: ${{ secrets.MIRROR_SIGNING_KEY }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          if (-not ($env:MIRROR_SIGNING_KEY -and $env:R2_ACCESS_KEY_ID -and $env:R2_SECRET_ACCESS_KEY -and $env:R2_ENDPOINT -and $env:R2_BUCKET)) {
+            "No mirror secrets: skipped."
+            exit 0
+          }
+          $v = "${{ github.ref_name }}"
+          ./scripts/publish-mirror.ps1 -Tag $v -Zip "dist\hopper-$($v.TrimStart('v'))-win64.zip" -Repo '${{ github.repository }}'

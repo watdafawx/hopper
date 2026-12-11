@@ -29,6 +29,8 @@ flate2.workspace = true
 sha1_smol.workspace = true
 # sha512 for .mrpack exports.
 sha2 = "0.10"
+# Checking the update mirror's signed manifest (already in the tree via ssh-key).
+ed25519-dalek = { version = "3", default-features = false }
 sysinfo.workspace = true
 regex.workspace = true
 keyring.workspace = true
