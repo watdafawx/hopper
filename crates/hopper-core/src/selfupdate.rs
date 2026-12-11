@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
 /// Where the update mirror serves `latest.json` and the release zips.
-pub const MIRROR: &str = "https://updates.invalid/hopper";
+pub const MIRROR: &str = "https://updates.kyuubi.dev/hopper";
 
 /// The ed25519 public key (raw 32 bytes, base64) the mirror's manifest is
 /// signed with. `scripts/publish-mirror.ps1` reads it from here too.
