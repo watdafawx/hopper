@@ -1315,6 +1315,8 @@ impl AddonsView {
         let mut h = std::hash::DefaultHasher::new();
         let m = &self.missing;
         (&self.root, self.class, self.show == Show::ClientOnly, self.table.sig, self.table.has_shader_loader).hash(&mut h);
+        // The pages' Mods counts include the loose jars.
+        self.loose.1.len().hash(&mut h);
         (&m.root, m.mtime, m.listed, m.list.len(), m.dups.len(), m.blockers.len(), m.queued, m.switch_off, m.switch_on, m.loaded_fine, m.ghosts.len()).hash(&mut h);
         (m.rollbacks.len(), m.rolling.len()).hash(&mut h);
         self.crash_stop.as_ref().map(|(st, _)| st.file_name.clone()).hash(&mut h);
