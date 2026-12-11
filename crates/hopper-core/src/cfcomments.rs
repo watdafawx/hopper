@@ -106,8 +106,9 @@ struct RawComment {
     text: String,
     #[serde(default)]
     author: Option<RawAuthor>,
+    /// Milliseconds since the epoch; the site sends some with a fraction.
     #[serde(default)]
-    date_posted: i64,
+    date_posted: f64,
     #[serde(default)]
     status: u32,
     #[serde(default)]
@@ -152,7 +153,7 @@ fn comment(r: RawComment) -> Comment {
         avatar,
         author_id,
         login,
-        posted: r.date_posted / 1000,
+        posted: (r.date_posted / 1000.0) as i64,
         removed,
         text,
         pinned: r.is_pinned,
@@ -298,6 +299,12 @@ mod tests {
     use super::*;
 
     const FIXTURE: &str = include_str!("cfcomments_fixtures/curseforge-223852.json");
+
+    #[test]
+    fn a_time_with_a_fraction_is_read() {
+        let body = r#"{"data":[{"id":1,"text":"hi","status":1,"datePosted":1796907696646.296}]}"#;
+        assert_eq!(parse(body).unwrap().comments[0].posted, 1_796_907_696);
+    }
 
     #[test]
     fn pinned_comes_first_then_site_order() {
