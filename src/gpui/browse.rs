@@ -4578,7 +4578,7 @@ impl BrowseView {
                             })
                         } else {
                             let m_log = m.clone();
-                            let all_log = all_files.clone();
+                            let view_files = view_for_log.clone();
                             let on_install: Option<std::sync::Arc<dyn Fn(cf::File, &mut Window, &mut App) + Send + Sync>> =
                                 can.then(|| {
                                     let view = view_for_log.clone();
@@ -4590,12 +4590,18 @@ impl BrowseView {
                                     f
                                 });
                             Box::new(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                                // Read on the click: a copy per row, per
+                                // frame, took 30 ms on a 1,000-file project.
+                                let all = match view_files.read(cx).file_lists.get(&m_log.id) {
+                                    Some(Load::Ready(files)) => files.clone(),
+                                    _ => Vec::new(),
+                                };
                                 crate::versions::open_browse(
                                     store.clone(),
                                     log_root.clone(),
                                     &m_log,
                                     log_file.clone(),
-                                    all_log.clone(),
+                                    all,
                                     browse_class,
                                     is_pack,
                                     on_install.clone(),
