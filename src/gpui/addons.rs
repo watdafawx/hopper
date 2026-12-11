@@ -1102,6 +1102,11 @@ pub struct AddonsView {
     /// A missing list read while chips were installing or done: shown once
     /// they've gone, so the banner doesn't reflow under the pointer.
     pub(crate) missing_next: Option<Vec<hopper::deps::Missing>>,
+    /// Row-0 measurements the list still has to make this frame.
+    measuring: u8,
+    /// The server shown with the pack, read once per frame of rows:
+    /// (folder, name).
+    pub(crate) paired: Option<(PathBuf, String)>,
     /// Rows fading out now: (since, projects).
     leaving: Option<(std::time::Instant, HashSet<u64>)>,
     /// Rows sliding up into the room the leaving ones left: (generation,
@@ -1219,6 +1224,8 @@ impl AddonsView {
             dep_projects: Default::default(),
             dep_leaving: None,
             missing_next: None,
+            measuring: 0,
+            paired: None,
             leaving: None,
             slide: None,
             slide_gen: 0,
@@ -4016,6 +4023,18 @@ impl AddonsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let _t = crate::frame_log::span("addons.rows");
+        // The list builds row 0 twice a frame only to read its height, which
+        // is the same for every row: an empty box that high is enough, and
+        // spares two full rows (buttons, menus, cards) per frame.
+        if self.measuring > 0 && range == (0..1) {
+            self.measuring -= 1;
+            return vec![div().h(rems(ROW_H)).into_any_element()];
+        }
+        self.measuring = 0;
+        // Finding the pack's server guesses pairings over every instance:
+        // once per frame, not once or twice per row.
+        let paired = self.root.as_ref().and_then(|r| self.store.read(cx).server_of(r)).map(|s| (s.root.clone(), s.name.clone()));
+        self.paired = paired;
         // All from the table built in `sync`: scrolling reads no files and
         // clones no instance, only these reference counts.
         self.ensure_rows();
@@ -5754,12 +5773,11 @@ Change version", a.file_name).into()
                 (p, Ok((format!("{page}:{}", root.display()), notice)))
             }
             None => {
-                let s = self.store.read(cx);
-                let shown = s.server_of(root).map(|sv| sv.root.clone());
-                let lacks = s
-                    .pre_joins(root)
-                    .into_iter()
-                    .find(|p| Some(&p.server_root) == shown.as_ref())
+                let (shown, _) = self.paired.as_ref()?;
+                let lacks = self
+                    .store
+                    .read(cx)
+                    .pre_join_with(root, shown)
                     .filter(|p| p.add.iter().any(|d| d.client.as_ref().is_some_and(|c| c.file_name.eq_ignore_ascii_case(bare))))
                     .map(|p| p.server.clone());
                 (RowProblem::NotOnServer(lacks?), Err("server".to_string()))
@@ -7517,6 +7535,9 @@ impl Render for AddonsView {
             };
             widgets::empty_top(state).into_any_element()
         } else {
+            // The list measures its first row twice before drawing the rows
+            // on screen (see `render_rows`).
+            self.measuring = 2;
             div()
                 .id("addon-table")
                 .on_drag_move::<PickDrag>(cx.listener(|this, e: &DragMoveEvent<PickDrag>, window, cx| {

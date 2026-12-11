@@ -2039,7 +2039,8 @@ impl LibraryView {
     /// Every notice the instance has, for its "Needs you" chip (and again
     /// for the chip's popover, each time it draws).
     fn page_notices(&mut self, root: &Path, cx: &mut Context<Self>) -> Vec<Notice> {
-        let Some(inst) = self.store.read(cx).instance(root).cloned() else { return Vec::new() };
+        // Drawn with the page on every frame: no addons (see `detail`).
+        let Some(inst) = self.store.read(cx).instance(root).map(Instance::clone_header) else { return Vec::new() };
         let hint = self.server_hint(&inst, cx);
         let cf_change = self.cf_change_bar(&inst, cx);
         let mut notices: Vec<Notice> = Vec::new();
@@ -2073,6 +2074,8 @@ impl LibraryView {
         if !c.turned_off.is_empty() || self.store.read(cx).notice_hidden(&key) {
             return None;
         }
+        // Only now, with a crash to tell: every addon, for its names.
+        let inst = &self.store.read(cx).instance(&inst.root)?.clone();
         let lead = hopper::crashdetect::lead(&c);
         let name_of = |f: &str| {
             inst.addons
@@ -2694,17 +2697,22 @@ impl LibraryView {
         }
         let pos = |tab: InstTab| shown.iter().position(|t| *t == slot(tab));
         let (to, from) = (pos(self.tab), pos(self.tab_from));
+        // The same jars the table's "All" counts: the mods the game lists
+        // plus the loose jars in the folder.
+        let counts: Vec<Option<usize>> = {
+            let full = self.store.read(cx).instance(&inst.root);
+            let loose = self.addons.read(cx).loose_count();
+            shown
+                .iter()
+                .map(|t| {
+                    let c = t.class().filter(|_| !t.is_pack())?;
+                    Some(full.map_or(0, |i| crate::addons::shown_count(i, c)) + if c == cf::CLASS_MODS { loose } else { 0 })
+                })
+                .collect()
+        };
         let items = shown.iter().enumerate().map(|(i, t)| {
             let active = *t == slot(self.tab);
-            let count = t
-                .class()
-                .filter(|_| !t.is_pack())
-                // The same jars the table's "All" counts: the mods the game
-                // lists plus the loose jars in the folder.
-                .map(|c| {
-                    crate::addons::shown_count(inst, c)
-                        + if c == cf::CLASS_MODS { self.addons.read(cx).loose_count() } else { 0 }
-                });
+            let count = counts[i];
             let tab = *t;
             // Labels go first: only the open tab keeps its words (and its
             // count), the others are their icon with the label as tooltip.
@@ -2861,6 +2869,7 @@ impl LibraryView {
         if !self.tab.is_pack() {
             return None;
         }
+        let inst = self.store.read(cx).instance(&inst.root)?;
         // What's in the folder (hand-added packs too). Data packs live in
         // several places: no one count.
         let count = |t: InstTab| match t.class().filter(|c| *c != cf::CLASS_DATAPACKS) {
@@ -3117,11 +3126,14 @@ impl LibraryView {
 
     fn detail(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.addons_drawn.set(false);
+        // Without its addons: the page is drawn again on every frame the
+        // table scrolls, and a big pack's copy was most of that time. The
+        // tab counts read them from the store.
         let Some(inst) = self
             .selected
             .as_ref()
             .and_then(|r| self.store.read(cx).instance(r))
-            .cloned()
+            .map(Instance::clone_header)
         else {
             // Nothing picked (and often nothing to pick): the two ways to
             // start, the same as at the end of the first-run setup.

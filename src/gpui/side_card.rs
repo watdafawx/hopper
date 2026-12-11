@@ -268,7 +268,7 @@ impl AddonsView {
             side: hopper::modsides::side_of(a),
             project_id: a.project_id,
             from_pack: a.from_pack,
-            server: self.root.as_ref().and_then(|r| store.server_of(r)).map(|s| s.name.clone()),
+            server: self.paired.as_ref().map(|(_, name)| name.clone()),
             compared: settings.mods_server_column,
             blacklisted: entry.as_ref().is_some_and(|e| rigsync::is_hidden(e, &settings.sync_blacklist)),
             anyway: a.project_id != 0 && settings.sync_anyway.contains(&a.project_id),
