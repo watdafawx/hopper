@@ -4484,7 +4484,7 @@ dependencies = [
 
 [[package]]
 name = "hopper"
-version = "0.105.2"
+version = "0.105.3"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4514,7 +4514,7 @@ dependencies = [
 
 [[package]]
 name = "hopper-core"
-version = "0.105.2"
+version = "0.105.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4562,7 +4562,7 @@ dependencies = [
 
 [[package]]
 name = "hopper-crash"
-version = "0.105.2"
+version = "0.105.3"
 dependencies = [
  "flate2",
  "log",
@@ -4576,7 +4576,7 @@ dependencies = [
 
 [[package]]
 name = "hopperd"
-version = "0.86.1"
+version = "0.86.2"
 dependencies = [
  "anyhow",
  "argon2 0.5.3",
