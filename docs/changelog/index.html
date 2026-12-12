@@ -155,6 +155,13 @@ footer a:hover{color:var(--fg)}
       <div><span class="tag warn">checked by tests only</span><ul class="tested"><li>Tests cover bad signatures, a changed file, an old update replayed, a mirror that is down or slow, and the fallback to GitHub, including a full install on a temporary copy.</li><li>The same mirror measured on the desktop: a 37 MB update took 7.6 s from the mirror, while GitHub gave 16 MB in 150 s.</li><li>Not seen: a real Hopper Server updating from the mirror, a Linux build, and the new release step on GitHub. The first update after this one is the first to use it.</li></ul></div>
 </article>
 </section>
+<section class="rel" id="v0-106-1"><div class="relhead"><h2>Hopper 0.106.1</h2><span class="when">12 Dec 2026</span></div>
+<p class="lede">The Performance tab stops lagging.</p>
+<article class="cl">
+      <h3>Performance tab keeps your last 10 runs</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop. Hopper Server has no Performance tab.</dd><dt>Before</dt><dd>Every recorded run was kept and listed, so a pack with hundreds of runs was slow to open and scroll.</dd><dt>After</dt><dd>Hopper keeps the last 10 runs of each instance. Older runs are deleted for good.</dd></dl><ul class="files"><li>crates/hopper-core/src/perf/mod.rs</li><li>src/gpui/perf_view.rs</li></ul><div class="shots"><figure class="cshot"><a href="img/0.106.1-perf-runs-after.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.106.1-perf-runs-after.jpg" alt="Performance tab listing 10 runs" loading="lazy"></a><figcaption>Ten runs, and a line saying so.</figcaption></figure></div>
+      <div><span class="tag ok">seen on screen</span><ul class="tested"><li>Test PC, 266 made-up runs: the tab settled in 2.9 s before and 0.26 s after. A scroll step went from 101 to 31 ms.</li><li>Seen in light and dark, down to the smallest window.</li><li>Not seen: cleanup after a real game run (covered by a test).</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-106-0"><div class="relhead"><h2>Hopper 0.106.0 · Hopper Server 0.86.4</h2><span class="when">12 Dec 2026</span></div>
 <p class="lede">Copy any picture, faster update checks, and an Update button in the notice that works.</p>
 <article class="cl">
