@@ -251,14 +251,15 @@ fn jar_refusal(inst: &Instance, info: &crate::sources::jar::JarInfo) -> Option<S
 }
 
 /// Cache metadata rather than a verdict: the same jar may fit another instance.
-/// Holding the lock across the download also prevents concurrent checks reading
-/// the same file twice. No jar or cache survives on disk.
+/// One cell per file: concurrent checks never read the same file twice, while
+/// different files download side by side. No jar or cache survives on disk.
 fn mixed_era_refusal(inst: &Instance, f: &cf::File) -> anyhow::Result<Option<String>> {
     type Metadata = Result<Option<crate::sources::jar::JarInfo>, String>;
-    static CACHE: std::sync::LazyLock<std::sync::Mutex<HashMap<u64, Metadata>>> =
+    type Cell = std::sync::Arc<std::sync::OnceLock<Metadata>>;
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<HashMap<u64, Cell>>> =
         std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let info = cache.entry(f.id).or_insert_with(|| {
+    let cell = CACHE.lock().unwrap_or_else(|e| e.into_inner()).entry(f.id).or_default().clone();
+    let info = cell.get_or_init(|| {
         let dest = std::env::temp_dir().join(format!("hopper-mixed-check-{}-{}.jar", std::process::id(), f.id));
         let read = || -> anyhow::Result<_> {
             let url = cf::download_url(f).or_else(|e| {
@@ -1273,6 +1274,32 @@ pub(crate) fn update_projects(addons: &[Addon]) -> Vec<u64> {
 /// the player asked for ([`Check::Manual`]) asks GitHub for its newest
 /// releases; an automatic one may use an answer from the last few minutes.
 pub fn check_updates(inst: &Instance, check: crate::sources::Check) -> anyhow::Result<Vec<Update>> {
+    let t = std::time::Instant::now();
+    // Mods from GitHub and other links are looked up beside the sites (8
+    // GitHub lookups took 0.5-8 s on a 647-mod pack, one after another).
+    let (sites, src) = std::thread::scope(|s| {
+        let src = s.spawn(|| (crate::sources::updates(inst, check), t.elapsed()));
+        let sites = (site_updates(inst), t.elapsed());
+        (sites, src.join().unwrap_or_else(|_| (Err(anyhow::anyhow!("the source check stopped")), t.elapsed())))
+    });
+    log::info!("update check for {}: sites {} ms, sources {} ms", inst.name, sites.1.as_millis(), src.1.as_millis());
+    merge_updates(&inst.name, sites.0, src.0)
+}
+
+/// The sites' updates, then the sources': a source's trouble (a rate limit,
+/// a host that's down) never hides the sites' updates.
+fn merge_updates(name: &str, sites: anyhow::Result<Vec<Update>>, src: anyhow::Result<Vec<Update>>) -> anyhow::Result<Vec<Update>> {
+    let mut out = sites?;
+    match src {
+        Ok(src) => out.extend(src),
+        Err(e) if !out.is_empty() => log::warn!("source updates for {name}: {e:#}"),
+        Err(e) => return Err(e),
+    }
+    Ok(out)
+}
+
+/// [`check_updates`] for CurseForge and Modrinth.
+fn site_updates(inst: &Instance) -> anyhow::Result<Vec<Update>> {
     // Without a CurseForge key only Modrinth's mods can be checked.
     let ids: Vec<u64> = if cf::api_key().is_some() {
         update_projects(&inst.addons)
@@ -1298,43 +1325,38 @@ pub fn check_updates(inst: &Instance, check: crate::sources::Check) -> anyhow::R
         }
     }
     let files = if newest.is_empty() { Vec::new() } else { cf::get_files(&newest.values().copied().collect::<Vec<_>>())? };
-    let mut out: Vec<Update> = files
-        .into_iter()
-        .filter_map(|f| {
-            let a = inst.addons.iter().find(|a| a.project_id == f.mod_id)?;
-            // Recheck the full list for jars tagged across Minecraft eras,
-            // keeping the installed file's release-channel limit.
-            let f = if f.mixed_era(&inst.game_version) {
-                let is_mod = a.class_id == 0 || a.class_id == cf::CLASS_MODS;
-                let l = if is_mod { loader_of(inst) } else { Loader::Any };
-                let list = crate::source::files(a.project_id, &inst.game_version, l).ok()?;
-                let max = inst.settings.release_channel.max(a.release_type).max(1);
-                let list: Vec<_> = list.into_iter().filter(|f| f.id > a.file_id && f.release_type <= max).collect();
-                let picked = pick_update(&list, &inst.game_version, max, a.file_id)?;
-                checked_pick(&list, picked, inst, max, |f| mixed_era_refusal(inst, f)).ok()?.clone()
-            } else {
-                f
-            };
-            Some(Update {
-                project_id: f.mod_id,
-                name: a.name.clone(),
-                from: a.file_name.clone(),
-                file: f,
-            })
+    // A recheck downloads the jar to read it (1-2 s each, 6 on a 647-mod
+    // pack): they run side by side, the list keeping its order.
+    let mut out: Vec<Update> = crate::configindex::par_map(&files, |f| {
+        let a = inst.addons.iter().find(|a| a.project_id == f.mod_id)?;
+        // Recheck the full list for jars tagged across Minecraft eras,
+        // keeping the installed file's release-channel limit.
+        let f = if f.mixed_era(&inst.game_version) {
+            let is_mod = a.class_id == 0 || a.class_id == cf::CLASS_MODS;
+            let l = if is_mod { loader_of(inst) } else { Loader::Any };
+            let list = crate::source::files(a.project_id, &inst.game_version, l).ok()?;
+            let max = inst.settings.release_channel.max(a.release_type).max(1);
+            let list: Vec<_> = list.into_iter().filter(|f| f.id > a.file_id && f.release_type <= max).collect();
+            let picked = pick_update(&list, &inst.game_version, max, a.file_id)?;
+            checked_pick(&list, picked, inst, max, |f| mixed_era_refusal(inst, f)).ok()?.clone()
+        } else {
+            f.clone()
+        };
+        Some(Update {
+            project_id: f.mod_id,
+            name: a.name.clone(),
+            from: a.file_name.clone(),
+            file: f,
         })
-        .collect();
+    })
+    .into_iter()
+    .flatten()
+    .collect();
     // Modrinth failing (a timeout, say) leaves CurseForge's updates up
     // rather than none; with none to show, its error shows instead.
     match modrinth_updates(inst) {
         Ok(mr) => out.extend(mr),
         Err(e) if !out.is_empty() => log::warn!("Modrinth updates for {}: {e:#}", inst.name),
-        Err(e) => return Err(e),
-    }
-    // Mods from GitHub and other links: their trouble (a rate limit, a
-    // host that's down) never hides the sites' updates.
-    match crate::sources::updates(inst, check) {
-        Ok(src) => out.extend(src),
-        Err(e) if !out.is_empty() => log::warn!("source updates for {}: {e:#}", inst.name),
         Err(e) => return Err(e),
     }
     Ok(out)
@@ -3056,6 +3078,39 @@ mod versions_tests {
             name: String::new(),
         };
         assert_eq!(u.versions(), ("yours".to_string(), "13/10/2026".to_string()));
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::{Update, merge_updates};
+
+    fn up(id: u64) -> Update {
+        Update { project_id: id, name: String::new(), from: String::new(), file: Default::default() }
+    }
+
+    fn ids(r: anyhow::Result<Vec<Update>>) -> Vec<u64> {
+        r.unwrap().iter().map(|u| u.project_id).collect()
+    }
+
+    #[test]
+    fn sites_come_first_then_sources() {
+        assert_eq!(ids(merge_updates("p", Ok(vec![up(3), up(1)]), Ok(vec![up(9), up(2)]))), [3, 1, 9, 2]);
+    }
+
+    #[test]
+    fn a_failing_source_never_hides_the_sites() {
+        assert_eq!(ids(merge_updates("p", Ok(vec![up(3)]), Err(anyhow::anyhow!("rate limited")))), [3]);
+        // With nothing from the sites, the source's trouble shows.
+        let e = merge_updates("p", Ok(vec![]), Err(anyhow::anyhow!("rate limited"))).unwrap_err();
+        assert!(format!("{e:#}").contains("rate limited"));
+    }
+
+    #[test]
+    fn a_site_error_wins_over_source_updates() {
+        // As when the sources ran after the sites: CurseForge failing fails the check.
+        let e = merge_updates("p", Err(anyhow::anyhow!("CurseForge down")), Ok(vec![up(9)])).unwrap_err();
+        assert!(format!("{e:#}").contains("CurseForge down"));
     }
 }
 
