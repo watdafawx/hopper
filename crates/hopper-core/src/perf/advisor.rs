@@ -441,22 +441,6 @@ fn dur(secs: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    #[ignore = "reads the real sessions"]
-    fn real_sessions() {
-        let base = std::path::Path::new(r"G:/Games/Minecraft/Hopper Data/data/sessions");
-        let root = std::path::Path::new(r"G:/Games/Minecraft/Curse/Instances/TNP Limitless 8");
-        let sessions = crate::perf::load_all(base, root);
-        let r = advise(&sessions, &[], &Setup { xmx_mb: 18432, args: String::new(), ram_mb: 61 * 1024 });
-        println!("{} sessions", sessions.len());
-        for s in &sessions {
-            println!("  ended {} secs {} crashed {} xmx {:?}", s.ended > 0, s.seconds(), s.crashed, s.xmx_mb);
-        }
-        for a in &r.advice {
-            println!("{} | {} | {} | note {:?}", a.id, a.title, a.detail, a.note);
-        }
-    }
-
     use super::*;
     use crate::perf::gclog::GcStats;
     use crate::perf::stats::FrameStats;
