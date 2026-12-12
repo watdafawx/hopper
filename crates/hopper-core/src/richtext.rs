@@ -2052,8 +2052,71 @@ pub fn to_markdown(blocks: &[Block]) -> String {
     out.trim_end().to_string()
 }
 
+/// Marks a link wrapped around a picture with the picture's address, as a
+/// fragment of the link: a Markdown view says only which link was clicked.
+const PICTURE_MARK: &str = "#hopper-picture=";
+
+/// `link` marked as the one around `picture` (see [`split_picture`]).
+pub fn mark_link(link: &str, picture: &str) -> String {
+    format!("{link}{PICTURE_MARK}{picture}")
+}
+
+/// A clicked link as the page wrote it, and the picture it is around.
+pub fn split_picture(link: &str) -> (&str, Option<&str>) {
+    match link.split_once(PICTURE_MARK) {
+        Some((link, picture)) => (link, Some(picture)),
+        None => (link, None),
+    }
+}
+
+/// [`to_markdown`]'s text with every picture's link marked ([`mark_link`]).
+pub fn mark_pictures(md: &str) -> String {
+    let mut out = String::with_capacity(md.len());
+    let mut rest = md;
+    while let Some(start) = rest.find("[![") {
+        let after = &rest[start + 3..];
+        // `[![alt](<key>)](<link>)`: the alt has no brackets, and neither
+        // address a `>`.
+        let found = after.find(']').filter(|i| after[*i..].starts_with("](<")).and_then(|alt| {
+            let key = &after[alt + 3..];
+            let key = &key[..key.find('>')?];
+            let link = alt + 3 + key.len();
+            let link = after[link..].strip_prefix(">)](<").map(|l| (link + 5, l))?;
+            Some((key, link.0 + link.1.find(">)")?))
+        });
+        let Some((key, end)) = found else {
+            out.push_str(&rest[..start + 3]);
+            rest = after;
+            continue;
+        };
+        out.push_str(&rest[..start + 3 + end]);
+        out.push_str(PICTURE_MARK);
+        out.push_str(crate::imgcache::split_width(key).0);
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pictures_link_says_which_picture_it_is_around() {
+        let md = super::to_markdown(&super::parse(
+            "<p>A <a href=\"https://d/x#top\"><img src=\"https://x/1.png\" width=\"40\" alt=\"one\"></a> and <img src=\"https://x/2.png\" width=\"40\"> and <a href=\"https://d\">text</a>.</p>",
+        ));
+        let marked = super::mark_pictures(&md);
+        assert!(marked.contains("](<https://d/x#top#hopper-picture=https://x/1.png>)"), "{marked}");
+        assert!(marked.contains("](<https://x/2.png#hopper-picture=https://x/2.png>)"), "{marked}");
+        assert!(marked.contains("[text](<https://d>)"), "a text link is left alone: {marked}");
+        assert_eq!(super::split_picture("https://d/x#top#hopper-picture=https://x/1.png"), ("https://d/x#top", Some("https://x/1.png")));
+        assert_eq!(super::split_picture("https://d/x#top"), ("https://d/x#top", None));
+        // Anything else that looks a bit like one is left as it is.
+        for md in ["[![", "[![a](x)](y)", "[![a](<k>) text"] {
+            assert_eq!(super::mark_pictures(md), md);
+        }
+    }
+
     #[test]
     fn badge_rows_become_their_own_segments() {
         let blocks = parse(

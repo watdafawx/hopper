@@ -1,6 +1,7 @@
 //! Small presentational pieces shared by the screens.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use crate::picture::Picture;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
@@ -2721,15 +2722,46 @@ pub fn open_desc_link(
 /// the image viewer); listed first in the link's right-click menu.
 pub type InApp = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// The link menu now showing: where, which link, and its in-Hopper action.
+/// The right-click menu now showing: a link's items, a picture's, or both.
+#[derive(Clone)]
 struct LinkMenu {
-    url: String,
+    link: Option<(String, Option<InApp>)>,
+    picture: Option<Picture>,
+    /// Whether the picture can be copied as one (an SVG badge can't).
+    can_copy: bool,
     at: Point<Pixels>,
-    in_app: Option<InApp>,
+    /// What had the keyboard, given back after a choice (the image
+    /// viewer's arrow keys).
+    focus: Option<FocusHandle>,
 }
 
 thread_local! {
     static LINK_MENU: std::cell::RefCell<Option<LinkMenu>> = const { std::cell::RefCell::new(None) };
+}
+
+fn show_menu(link: Option<(String, Option<InApp>)>, picture: Option<Picture>, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let can_copy = picture.as_ref().is_some_and(Picture::copyable);
+    let focus = window.focused(cx);
+    LINK_MENU.with(|m| *m.borrow_mut() = Some(LinkMenu { link, picture, can_copy, at, focus }));
+    window.refresh();
+}
+
+/// Closes the right-click menu, as when the dialog under it goes.
+pub fn close_menu() {
+    LINK_MENU.with(|m| *m.borrow_mut() = None);
+}
+
+/// The aux-click handler of a picture that isn't a link: right-click opens
+/// the menu with Copy image and Copy image address.
+pub fn picture_aux(picture: Picture) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    move |event, window, cx| {
+        if let ClickEvent::Mouse(c) = event
+            && c.up.button == MouseButton::Right
+        {
+            cx.stop_propagation();
+            show_menu(None, Some(picture.clone()), c.up.position, window, cx);
+        }
+    }
 }
 
 /// Whether `event` is a plain left click (or a keyboard / touch activation),
@@ -2743,10 +2775,13 @@ pub fn is_primary_click(event: &ClickEvent) -> bool {
 
 /// The other mouse buttons on a link, for every link in the app: middle
 /// opens `url` in the browser at once, right opens a small menu (Open in
-/// Hopper when `in_app` is set, Open in browser, Copy link). Returns false
-/// for a left click, which the caller handles as before.
+/// Hopper when `in_app` is set, Open in browser, Copy link). A link marked
+/// as around a picture (`richtext::mark_link`) adds Copy image and Copy
+/// image address; a picture that only links to itself gets those alone.
+/// Returns false for a left click, which the caller handles as before.
 pub fn aux_link_click(url: &str, event: &ClickEvent, in_app: Option<InApp>, window: &mut Window, cx: &mut App) -> bool {
     let ClickEvent::Mouse(c) = event else { return false };
+    let (url, picture) = hopper::richtext::split_picture(url);
     match c.up.button {
         MouseButton::Middle => {
             log::info!("link: middle-click opens {url} in the browser");
@@ -2754,8 +2789,8 @@ pub fn aux_link_click(url: &str, event: &ClickEvent, in_app: Option<InApp>, wind
         }
         MouseButton::Right => {
             log::info!("link: menu for {url}");
-            LINK_MENU.with(|m| *m.borrow_mut() = Some(LinkMenu { url: url.to_string(), at: c.up.position, in_app }));
-            window.refresh();
+            let link = (picture != Some(url)).then(|| (url.to_string(), in_app));
+            show_menu(link, picture.map(|p| Picture::Web(p.to_string())), c.up.position, window, cx);
         }
         _ => return false,
     }
@@ -2789,12 +2824,12 @@ pub fn link_aux<E: StatefulInteractiveElement>(el: E, web: String, in_app: Optio
     })
 }
 
-/// The right-click menu of a link, drawn over the whole window; the app's
-/// root adds it. Any click outside closes it.
+/// The right-click menu, drawn over the whole window, dialogs included;
+/// the app's root adds it. Any click outside closes it.
 pub fn link_menu_overlay(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    let (url, at, in_app) = LINK_MENU.with(|m| m.borrow().as_ref().map(|m| (m.url.clone(), m.at, m.in_app.clone())))?;
+    let LinkMenu { link, picture, can_copy, at, focus } = LINK_MENU.with(|m| m.borrow().clone())?;
     let close = |window: &mut Window| {
-        LINK_MENU.with(|m| *m.borrow_mut() = None);
+        close_menu();
         window.refresh();
     };
     let theme = cx.theme();
@@ -2803,6 +2838,7 @@ pub fn link_menu_overlay(window: &mut Window, cx: &mut App) -> Option<AnyElement
     let hover = theme.list_hover;
     let place = anchored_popover(anchor, window);
     let item = |id: &'static str, icon: IconName, label: &'static str, run: Rc<dyn Fn(&mut Window, &mut App)>, cx: &App| {
+        let focus = focus.clone();
         h_flex()
             .id(id)
             .gap_2()
@@ -2815,13 +2851,46 @@ pub fn link_menu_overlay(window: &mut Window, cx: &mut App) -> Option<AnyElement
             .child(Icon::new(icon).small())
             .child(label)
             .on_click(move |_, window, cx| {
-                LINK_MENU.with(|m| *m.borrow_mut() = None);
-                window.refresh();
+                close(window);
+                if let Some(f) = &focus {
+                    window.focus(f, cx);
+                }
                 run(window, cx);
             })
     };
-    let web = url.clone();
-    let copy = url.clone();
+    let mut items: Vec<AnyElement> = Vec::new();
+    if let Some((url, in_app)) = link {
+        if let Some(f) = in_app {
+            items.push(item("link-hopper", IconName::Package, "Open in Hopper", f, cx).into_any_element());
+        }
+        let web = url.clone();
+        items.push(item("link-browser", IconName::ExternalLink, "Open in browser", Rc::new(move |_, cx| cx.open_url(&web)), cx).into_any_element());
+        items.push(
+            item("link-copy", IconName::Copy, "Copy link", Rc::new(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))), cx)
+                .into_any_element(),
+        );
+    }
+    if let Some(picture) = picture {
+        if !items.is_empty() {
+            items.push(div().h(px(1.)).bg(border).into_any_element());
+        }
+        let address = picture.address().map(str::to_string);
+        if can_copy {
+            items.push(
+                item("image-copy", IconName::Image, "Copy image", Rc::new(move |w, cx| crate::picture::copy_image(picture.clone(), w, cx)), cx)
+                    .into_any_element(),
+            );
+        }
+        if let Some(address) = address {
+            items.push(
+                item("image-address", IconName::Link, "Copy image address", Rc::new(move |w, cx| crate::picture::copy_address(&address, w, cx)), cx)
+                    .into_any_element(),
+            );
+        }
+    }
+    if items.is_empty() {
+        return None;
+    }
     let menu = v_flex()
         .id("link-menu")
         .occlude()
@@ -2832,29 +2901,20 @@ pub fn link_menu_overlay(window: &mut Window, cx: &mut App) -> Option<AnyElement
         .border_color(border)
         .rounded(radius)
         .shadow_md()
-        .when_some(in_app, |m, f| m.child(item("link-hopper", IconName::Package, "Open in Hopper", f, cx)))
-        .child(item("link-browser", IconName::ExternalLink, "Open in browser", Rc::new(move |_, cx| cx.open_url(&web)), cx))
-        .child(item(
-            "link-copy",
-            IconName::Copy,
-            "Copy link",
-            Rc::new(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
-            cx,
-        ));
-    Some(
-        div()
-            .id("link-menu-backdrop")
-            .absolute()
-            .size_full()
-            .top_0()
-            .left_0()
-            .occlude()
-            .on_mouse_down(MouseButton::Left, move |_, window, _| close(window))
-            .on_mouse_down(MouseButton::Right, move |_, window, _| close(window))
-            .on_mouse_down(MouseButton::Middle, move |_, window, _| close(window))
-            .child(place.apply(menu, 9., 14., window))
-            .into_any_element(),
-    )
+        .children(items);
+    let backdrop = div()
+        .id("link-menu-backdrop")
+        .absolute()
+        .size_full()
+        .top_0()
+        .left_0()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, move |_, window, _| close(window))
+        .on_mouse_down(MouseButton::Right, move |_, window, _| close(window))
+        .on_mouse_down(MouseButton::Middle, move |_, window, _| close(window))
+        .child(place.apply(menu, 9., 14., window));
+    // Over dialogs (10 and up) and their popups (100); under toasts.
+    Some(deferred(backdrop).with_priority(200).into_any_element())
 }
 
 /// The `on_link_click` handler for a text view's links: left clicks run
@@ -2866,12 +2926,13 @@ pub fn link_handler(
     project_aware: bool,
 ) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
     move |url, event, window, cx| {
-        let u = url.to_string();
+        let u = hopper::richtext::split_picture(url).0.to_string();
         let in_app = (project_aware && hopper::source::project_link(&u).is_some()).then(|| {
             let (open, u) = (open.clone(), u.clone());
             Rc::new(move |w: &mut Window, cx: &mut App| open(&u, w, cx)) as InApp
         });
-        link_click(&u, event, in_app, |w, cx| open(&u, w, cx), window, cx)
+        // `url`, not `u`: the menu reads the picture from the mark.
+        link_click(url, event, in_app, |w, cx| open(&u, w, cx), window, cx)
     }
 }
 
@@ -2886,18 +2947,21 @@ fn desc_link_tip(target: &str) -> &'static str {
     }
 }
 
-/// The middle / right click handler of an image link in a description.
+/// The middle / right click handler of an image link in a description;
+/// `picture` is the image shown (none when it failed to load).
 fn desc_aux(
     target: &str,
+    picture: Option<&str>,
     open: impl Fn(&str, &mut Window, &mut App) + Clone + 'static,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let marked = picture.map_or_else(|| target.to_string(), |p| hopper::richtext::mark_link(target, p));
     let target = target.to_string();
     move |event, window, cx| {
         let (open, t) = (open.clone(), target.clone());
         let in_app = hopper::source::project_link(&target).is_some().then(|| {
             Rc::new(move |w: &mut Window, cx: &mut App| open(&t, w, cx)) as InApp
         });
-        aux_link_click(&target, event, in_app, window, cx);
+        aux_link_click(&marked, event, in_app, window, cx);
     }
 }
 
@@ -2998,6 +3062,8 @@ fn description_view(
                 let text = shown.unwrap_or_else(|| SharedString::from(md.clone()));
                 // Pictures that failed to load become their alt text.
                 let text = if failed.is_empty() { text } else { SharedString::from(failed_images_as_alt(&text, &failed)) };
+                // So a right-click on a picture can offer to copy it.
+                let text = SharedString::from(hopper::richtext::mark_pictures(&text));
                 gpui_kit::base::TextView::markdown(
                     ElementId::Name(format!("{id}:{i}{}", if is_shown { ":en" } else { "" }).into()),
                     text,
@@ -3068,7 +3134,7 @@ fn description_view(
                                 let (open, target) = (open.clone(), target.clone());
                                 move |_, window, cx| open(&target, window, cx)
                             })
-                            .on_aux_click(desc_aux(&target, open.clone()))
+                            .on_aux_click(desc_aux(&target, None, open.clone()))
                             .child(if b.alt.is_empty() { "image".to_string() } else { b.alt.clone() })
                             .into_any_element();
                     }
@@ -3092,7 +3158,7 @@ fn description_view(
                             let (open, target) = (open.clone(), target.clone());
                             move |_, window, cx| open(&target, window, cx)
                         })
-                        .on_aux_click(desc_aux(&target, open.clone()))
+                        .on_aux_click(desc_aux(&target, Some(&b.url), open.clone()))
                         .when_some(path, |d, p| {
                             let src = match frame {
                                 Some(f) => ImageSource::Render(f),
@@ -3175,7 +3241,7 @@ fn description_view(
                                                     let (open, target) = (open.clone(), target.clone());
                                                     move |_, window, cx| open(&target, window, cx)
                                                 })
-                                                .on_aux_click(desc_aux(&target, open.clone()))
+                                                .on_aux_click(desc_aux(&target, None, open.clone()))
                                                 .child(if b.alt.is_empty() { "image".to_string() } else { b.alt.clone() })
                                                 .into_any_element();
                                             return (el, 40.);
@@ -3192,7 +3258,7 @@ fn description_view(
                                                 let (open, target) = (open.clone(), target.clone());
                                                 move |_, window, cx| open(&target, window, cx)
                                             })
-                                            .on_aux_click(desc_aux(&target, open.clone()))
+                                            .on_aux_click(desc_aux(&target, Some(&b.url), open.clone()))
                                             .when_some(path, |d, p| {
                                                 let src = match frame {
                                                     Some(f) => ImageSource::Render(f),
