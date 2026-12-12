@@ -2886,7 +2886,7 @@ impl AddonsView {
     /// One mod the server's pack ships, updated alone: says the server will
     /// differ from players' copies, and the button only goes once that's
     /// ticked (no typing). The panel records it in History, so it can be undone.
-    fn confirm_pack_update(&mut self, u: Update, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn confirm_pack_update(&mut self, u: Update, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
         let name = self
             .table
@@ -3072,7 +3072,7 @@ impl AddonsView {
     }
 
     /// [`Self::run_updates_toasted`]; `only_here` is "Update for me only".
-    fn run_updates_as(&mut self, updates: Vec<Update>, only_here: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run_updates_as(&mut self, updates: Vec<Update>, only_here: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
         let watch = UpdateWatch::capture(self.store.read(cx), &root, &updates, self.global_dir().is_some());
         self.run_updates(updates, only_here, cx);

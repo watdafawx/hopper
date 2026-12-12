@@ -1112,7 +1112,17 @@ impl AddonsView {
     /// The project panel for a mod id a jar asks for, looked up like
     /// Install does; one that can't be found is searched for in Browse.
     fn peek_mod_id(&mut self, mod_id: String, cx: &mut Context<Self>) {
+        self.peek_mod_id_named(mod_id, None, cx)
+    }
+
+    /// [`Self::peek_mod_id`]; `name` is the mod's own name when a jar says
+    /// it: Browse finds "Applied Enhancements", never "appliedenhancements".
+    fn peek_mod_id_named(&mut self, mod_id: String, name: Option<String>, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
+        let text = name
+            .filter(|n| !n.eq_ignore_ascii_case(&mod_id) && !n.trim().is_empty())
+            .map(|n| n.to_lowercase())
+            .unwrap_or_else(|| hopper::install::search_text_for_mod_id(&mod_id));
         let Some(inst) = self.store.read(cx).instance(&root).cloned() else { return };
         cx.spawn(async move |this, cx| {
             let id = mod_id.clone();
@@ -1125,7 +1135,7 @@ impl AddonsView {
                     this.store.update(cx, |_, cx| cx.emit(crate::store::StoreEvent::Peek { root, project }));
                 }
                 // Browse matches whole words: "arcane framework", not "arcane_framework".
-                _ => cx.emit(AddonsEvent::Find { root, text: hopper::install::search_text_for_mod_id(&mod_id) }),
+                _ => cx.emit(AddonsEvent::Find { root, text }),
             })
             .ok();
         })
@@ -1426,20 +1436,10 @@ impl AddonsView {
                             .into_any_element(),
                     );
                 }
-                BlockerKind::WrongVersion { needs, .. } => {
+                BlockerKind::WrongVersion { needs, versions, .. } => {
                     actions.push(off(format!("blk-off:{i}"), b.file_name.clone(), format!("Turn off {}", b.mod_name)));
-                    let id = needs.clone();
-                    let name = other.as_ref().map_or_else(|| needs.clone(), |o| o.2.clone());
                     actions.extend(self.revert_action(i, inst, b, cx));
-                    actions.push(
-                        Button::new(SharedString::from(format!("blk-dep:{i}")))
-                            .xsmall()
-                            .outline()
-                            .label(format!("Update {name}"))
-                            .tooltip("Its page, to get a newer file")
-                            .on_click(cx.listener(move |this, _, _, cx| this.peek_mod_id(id.clone(), cx)))
-                            .into_any_element(),
-                    );
+                    actions.push(self.update_other_action(i, inst, needs, versions, other.as_ref().map(|o| (o.2.clone(), o.3)), cx));
                 }
             }
             // An update just put this file in: undo that update, unless a
@@ -1456,6 +1456,7 @@ impl AddonsView {
             let view = cx.entity();
             let link = |key: String, name: String, icon: Option<std::path::PathBuf>, pid: u64, mod_id: Option<String>, cx: &Context<Self>| {
                 let v = view.clone();
+                let look = name.clone();
                 let el = widgets::mod_link(
                     SharedString::from(key),
                     name,
@@ -1468,7 +1469,7 @@ impl AddonsView {
                 .font_semibold();
                 // Not a tracked project: its page is found by its mod id.
                 match mod_id.filter(|_| pid == 0) {
-                    Some(id) => el.clickable(cx).on_click(cx.listener(move |this, _, _, cx| this.peek_mod_id(id.clone(), cx))),
+                    Some(id) => el.clickable(cx).on_click(cx.listener(move |this, _, _, cx| this.peek_mod_id_named(id.clone(), Some(look.clone()), cx))),
                     None => el,
                 }
             };
@@ -1712,6 +1713,83 @@ impl AddonsView {
             .ok();
         })
         .detach();
+    }
+
+    /// "Update X" for a row whose mod needs a newer X: X's listed update
+    /// when it is new enough (as X's own Update button in the list), else
+    /// X's versions to pick from, else (a jar with no project) a lookup.
+    /// `other`: X's name and project (0 for a jar no site knows).
+    fn update_other_action(
+        &self,
+        i: usize,
+        inst: &Instance,
+        needs: &str,
+        range: &str,
+        other: Option<(String, u64)>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        use hopper::deps::UpdateFix;
+        let (name, pid) = other.unwrap_or_else(|| (needs.to_string(), 0));
+        let addon = inst.addons.iter().find(|a| pid != 0 && a.project_id == pid);
+        // The same offer its row's Update button applies; a version the
+        // player locked away isn't taken.
+        let listed = addon.and_then(|a| self.table.updates.get(a).or_else(|| self.table.pack_ups.get(a)).map(|u| (a, u)));
+        let locked = listed.filter(|(a, u)| !a.locked_version.is_empty() && a.locked_version == u.file.file_name);
+        let offer = listed.filter(|_| locked.is_none());
+        let to = offer.map(|(_, u)| u.versions().1);
+        let want = hopper::deps::range_words(range);
+        let id = SharedString::from(format!("blk-dep:{i}"));
+        match hopper::deps::update_fix(range, pid, to.as_deref()) {
+            UpdateFix::Apply => {
+                let (a, u) = offer.expect("Apply comes with an offer");
+                let pack_only = !self.table.updates.contains(a) && self.table.pack_ups.contains(a);
+                let busy = self.store.read(cx).update_state(&inst.root, pid).is_some();
+                let to = to.unwrap_or_default();
+                let u = u.clone();
+                Button::new(id)
+                    .xsmall()
+                    .outline()
+                    .icon(IconName::Download)
+                    .label(format!("Update {name} to {to}"))
+                    .loading(busy)
+                    .disabled(busy)
+                    .tooltip(format!("{}  →  {}\nThe same update as its Update button in the list", u.from, u.file.file_name))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if pack_only {
+                            this.confirm_pack_update(u.clone(), window, cx);
+                        } else {
+                            this.settle.clicked();
+                            this.run_updates_as(vec![u.clone()], false, window, cx);
+                        }
+                    }))
+                    .into_any_element()
+            }
+            UpdateFix::Versions => {
+                let tip = match (&to, locked) {
+                    (_, Some((_, u))) => format!("You locked its update to {}: pick a version from its list", u.versions().1),
+                    (Some(v), _) => format!("Its listed update, {v}, isn't {want}: pick a version from its list"),
+                    (None, _) => format!("No update to {want} is listed: pick a version from its list"),
+                };
+                let (store, root) = (self.store.clone(), inst.root.clone());
+                Button::new(id)
+                    .xsmall()
+                    .outline()
+                    .label(format!("Newer {name}"))
+                    .tooltip(tip)
+                    .on_click(move |_, window, cx| crate::versions::open(store.clone(), root.clone(), pid, false, None, window, cx))
+                    .into_any_element()
+            }
+            UpdateFix::Search => {
+                let (needs, look) = (needs.to_string(), name.clone());
+                Button::new(id)
+                    .xsmall()
+                    .outline()
+                    .label(format!("Find {name}"))
+                    .tooltip("It didn't come from CurseForge or Modrinth: looks for its page, to get a newer file")
+                    .on_click(cx.listener(move |this, _, _, cx| this.peek_mod_id_named(needs.clone(), Some(look.clone()), cx)))
+                    .into_any_element()
+            }
+        }
     }
 
     /// "Roll back X to 1.6.3" for a problem an older version of the mod fixes

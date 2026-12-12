@@ -584,6 +584,31 @@ pub struct BlockerParts {
     pub why: String,
 }
 
+/// What "Update X" does on an "only works with X 1.2 or newer" row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateFix {
+    /// X's listed update reaches the range: apply it.
+    Apply,
+    /// X is a tracked project but its listed update (if any) isn't known to
+    /// reach the range: show its versions to pick from.
+    Versions,
+    /// X is a jar with no project: look it up.
+    Search,
+}
+
+/// [`UpdateFix`] for the other mod: its project (0 = untracked jar) and
+/// the version its listed update brings (`None`: no update listed). A
+/// version the range can't be checked against isn't offered as the fix.
+pub fn update_fix(range: &str, project_id: u64, offered: Option<&str>) -> UpdateFix {
+    if project_id == 0 {
+        return UpdateFix::Search;
+    }
+    match offered.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) if accepts(range, v) == Some(true) => UpdateFix::Apply,
+        _ => UpdateFix::Versions,
+    }
+}
+
 fn loader_name(id: &str) -> &str {
     match id {
         "neoforge" => "NeoForge",
@@ -913,6 +938,20 @@ impl hopper_crash::modfacts::ModFacts for Jars {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn update_fix_applies_only_an_update_that_reaches_the_range() {
+        // The player's case: Applied Enhancements 1.1.9, OmniSequence wants 1.2.0+.
+        assert_eq!(update_fix("[1.2.0,)", 42, Some("1.2.0")), UpdateFix::Apply);
+        assert_eq!(update_fix("[3.26.24,)", 42, Some("3.26.30.1300")), UpdateFix::Apply);
+        // Listed update too old, none listed, or a version that can't be read.
+        assert_eq!(update_fix("[1.2.0,)", 42, Some("1.1.10")), UpdateFix::Versions);
+        assert_eq!(update_fix("[1.2.0,)", 42, None), UpdateFix::Versions);
+        assert_eq!(update_fix("[1.2.0,)", 42, Some("")), UpdateFix::Versions);
+        assert_eq!(update_fix("NONE", 42, Some("1.2.0")), UpdateFix::Versions);
+        // A jar with no project.
+        assert_eq!(update_fix("[1.2.0,)", 0, Some("1.2.0")), UpdateFix::Search);
+    }
 
     #[test]
     fn range_words_ignores_spaces_in_open_ranges() {
