@@ -127,12 +127,37 @@ pub fn save(base: &Path, s: &Session) -> anyhow::Result<PathBuf> {
     let tmp = dir.join("session.json.tmp");
     std::fs::write(&tmp, serde_json::to_vec(s)?)?;
     std::fs::rename(&tmp, dir.join("session.json"))?;
+    prune(&instance_dir(base, Path::new(&s.instance_root)));
     Ok(dir)
 }
 
-/// An instance's sessions, newest first.
+/// Runs kept per instance.
+pub const KEEP_RUNS: usize = 10;
+
+/// Deletes all but the newest [`KEEP_RUNS`] runs in an instance's sessions
+/// folder. Run ids are start times, so their names sort by age. Only folders
+/// with a `session.json` are runs; anything else stays.
+fn prune(dir: &Path) {
+    let mut runs: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("session.json").is_file())
+        .collect();
+    runs.sort();
+    for run in &runs[..runs.len().saturating_sub(KEEP_RUNS)] {
+        if let Err(e) = std::fs::remove_dir_all(run) {
+            log::warn!("deleting old run {}: {e}", run.display());
+        }
+    }
+}
+
+/// An instance's sessions, newest first. Clears out old ones first.
 pub fn load_all(base: &Path, root: &Path) -> Vec<Session> {
-    let mut out: Vec<Session> = std::fs::read_dir(instance_dir(base, root))
+    let dir = instance_dir(base, root);
+    prune(&dir);
+    let mut out: Vec<Session> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
@@ -463,6 +488,39 @@ mod tests {
         delete(&base, &root, &s.id).unwrap();
         assert_eq!(load_all(&base, &root).len(), 1);
         assert!(delete(&base, &root, "..").is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn keeps_only_the_newest_runs() {
+        let base = std::env::temp_dir().join(format!("hopper-sessions-keep-{}", std::process::id()));
+        let root = PathBuf::from(r"G:\Instances\My Pack");
+        let dir = instance_dir(&base, &root);
+        // Written by hand: `save` would clear them as it goes.
+        for i in 0..12 {
+            let s = Session { id: format!("20261015-1010{i:02}"), started: 100 + i, ..Default::default() };
+            std::fs::create_dir_all(dir.join(&s.id)).unwrap();
+            std::fs::write(dir.join(&s.id).join("session.json"), serde_json::to_vec(&s).unwrap()).unwrap();
+        }
+        let other = dir.join("20200101-000000");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("notes.txt"), "mine").unwrap();
+
+        let all = load_all(&base, &root);
+        assert_eq!(all.len(), KEEP_RUNS);
+        assert_eq!(all[0].id, "20261015-101011");
+        assert_eq!(all[KEEP_RUNS - 1].id, "20261015-101002");
+        assert!(!dir.join("20261015-101000").exists());
+        assert!(!dir.join("20261015-101001").exists());
+        assert!(other.join("notes.txt").exists());
+
+        // Saving a new run drops the oldest one left.
+        let mut s = all[0].clone();
+        s.id = "20261015-101012".into();
+        s.instance_root = root.to_string_lossy().into_owned();
+        save(&base, &s).unwrap();
+        assert!(dir.join(&s.id).exists());
+        assert!(!dir.join("20261015-101002").exists());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

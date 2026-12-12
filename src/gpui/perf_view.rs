@@ -729,7 +729,11 @@ impl Render for PerfView {
                     .gap_2()
                     // A narrow page shortens the count, never the button.
                     .child(widgets::caption(
-                        format!("{n} run{} recorded", if n == 1 { "" } else { "s" }),
+                        format!(
+                            "{n} run{} recorded · Hopper keeps the last {}",
+                            if n == 1 { "" } else { "s" },
+                            hopper::perf::KEEP_RUNS
+                        ),
                         cx,
                     ).flex_1().min_w_0())
                     .when_some(folder, |r, dir| {
