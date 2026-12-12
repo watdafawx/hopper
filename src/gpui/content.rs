@@ -1748,25 +1748,6 @@ impl ScreenshotsView {
         cx.notify();
     }
 
-    fn copy(&self, p: &Path, window: &mut Window, cx: &mut App) {
-        let format = match p
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_lowercase)
-            .as_deref()
-        {
-            Some("jpg" | "jpeg") => ImageFormat::Jpeg,
-            _ => ImageFormat::Png,
-        };
-        match std::fs::read(p) {
-            Ok(bytes) => {
-                cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(format, bytes)));
-                window.push_notification(Notification::success("Copied the screenshot."), cx);
-            }
-            Err(e) => window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx),
-        }
-    }
-
     fn delete(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.shots.get(i).cloned() else {
             return;
@@ -1844,7 +1825,7 @@ impl ScreenshotsView {
                             .small()
                             .icon(IconName::Copy)
                             .label("Copy")
-                            .on_click(cx.listener(move |this, _, w, cx| this.copy(&p1, w, cx))),
+                            .on_click(move |_, w, cx| crate::picture::copy_image(crate::picture::Picture::File(p1.clone()), w, cx)),
                     )
                     .child(
                         Button::new("shot-open")
@@ -1881,6 +1862,13 @@ impl ScreenshotsView {
                     .min_h_0()
                     .rounded(cx.theme().radius_lg)
                     .overflow_hidden()
+                    .child(
+                        div()
+                            .id("shot-picture")
+                            .absolute()
+                            .inset_0()
+                            .on_aux_click(widgets::picture_aux(crate::picture::Picture::File(p.clone()))),
+                    )
                     // Pinned to the box rather than sized by it: an img in
                     // flow takes its own height and the bottom gets cut off.
                     .child(img(crate::thumbs::source_in(crate::thumbs::Cat::Viewer, &p, crate::thumbs::Want::Window, cx)).absolute().inset_0().size_full().object_fit(ObjectFit::Contain)),
@@ -1941,6 +1929,7 @@ impl Render for ScreenshotsView {
                         gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(w, cx)
                     }
                 })
+                .on_aux_click(widgets::picture_aux(crate::picture::Picture::File(p.clone())))
                 // A click opens it large; Ctrl and Shift pick several.
                 .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                     let order = this.order();

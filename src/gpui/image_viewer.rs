@@ -2,6 +2,7 @@
 //! previous and next ones (buttons or the arrow keys), instead of the
 //! browser.
 
+use crate::picture::Picture;
 use crate::store::Store;
 use crate::widgets;
 use gpui_kit::assets::IconName;
@@ -228,6 +229,8 @@ impl Render for ImageViewer {
                 .collect()
         };
         let u2 = url.clone();
+        let shown = Picture::Web(url.clone());
+        let can_copy = shown.copyable();
         v_flex()
             .id("image-viewer")
             .track_focus(&self.focus)
@@ -239,6 +242,8 @@ impl Render for ImageViewer {
             }))
             .child(
                 div()
+                    .id("img-frame")
+                    .on_aux_click(widgets::picture_aux(shown.clone()))
                     .h(h)
                     .w_full()
                     .rounded(theme.radius_lg)
@@ -272,6 +277,15 @@ impl Render for ImageViewer {
                                 title
                             }))
                             .child(widgets::caption(format!("{} of {n} · ← → or scroll to move", self.at + 1), cx).text_xs()),
+                    )
+                    .child(
+                        Button::new("img-copy")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Copy)
+                            .tooltip("Copy image")
+                            .disabled(!can_copy)
+                            .on_click(move |_, window, cx| crate::picture::copy_image(shown.clone(), window, cx)),
                     )
                     .child(
                         Button::new("img-browser")
@@ -319,6 +333,8 @@ pub fn open(store: Entity<Store>, images: Vec<Shot>, at: usize, window: &mut Win
         let refocus = cx.observe_window_activation(window, |_, _, cx| cx.notify());
         // Closed: its big clip goes.
         cx.on_release(|this: &mut ImageViewer, cx| {
+            // A menu left open (Esc closed the viewer under it) goes too.
+            widgets::close_menu();
             if let Some(key) = this.playing.take() {
                 this.store.update(cx, |s, cx| s.forget_anim(&key, cx));
             }

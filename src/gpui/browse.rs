@@ -4398,6 +4398,7 @@ impl BrowseView {
                         .on_click(move |_, window, cx| {
                             crate::image_viewer::open(store_e.clone(), gallery.clone(), i, window, cx)
                         })
+                        .on_aux_click(widgets::picture_aux(crate::picture::Picture::Web(s.url.clone())))
                         .into_any_element(),
                 )
             })

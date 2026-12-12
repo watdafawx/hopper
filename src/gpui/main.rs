@@ -77,6 +77,7 @@ mod pack_update;
 mod palette;
 mod peers;
 mod perf_view;
+mod picture;
 mod frame_log;
 mod smooth_scroll;
 mod revert_ui;
