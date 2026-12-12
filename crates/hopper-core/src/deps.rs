@@ -595,19 +595,50 @@ fn loader_name(id: &str) -> &str {
     }
 }
 
-/// "[21.1.262,)" → "21.1.262 or newer"; other ranges as written.
+/// A version range in words, so players never read a mod file's brackets:
+/// "[21.1.262,)" → "21.1.262 or newer", "[19.2.17,20.0.0)" → "19.2.17 or
+/// newer, before 20.0.0". Anything else stays as written.
 pub fn range_words(r: &str) -> String {
     let t = r.trim();
-    // Mods write "[15.10, )" as often as "[15.10,)": match without spaces,
-    // else the card showed the raw range.
+    for (op, after) in [(">=", " or newer"), ("<=", " or older")] {
+        if let Some(v) = t.strip_prefix(op) {
+            return format!("{}{after}", v.trim());
+        }
+    }
+    if let Some(v) = t.strip_prefix('<') {
+        return format!("before {}", v.trim());
+    }
+    // Mods write "[15.10, )" as often as "[15.10,)": read without spaces.
     let tight: String = t.split_whitespace().collect();
-    if let Some(v) = tight.strip_prefix('[').and_then(|x| x.strip_suffix(",)")) {
-        return format!("{v} or newer");
+    // One range, or several of which any will do: "[1,2),[3,)".
+    tight
+        .split_inclusive([']', ')'])
+        .map(|part| interval_words(part.trim_start_matches(',')))
+        .collect::<Option<Vec<_>>>()
+        .filter(|parts| !parts.is_empty())
+        .map_or_else(|| t.to_string(), |parts| parts.join(" or "))
+}
+
+/// One "[a,b)" style range: a square bracket's end counts, a round one's
+/// doesn't. `None`: not one.
+fn interval_words(part: &str) -> Option<String> {
+    let inner = part.strip_prefix(['[', '('])?.strip_suffix([']', ')'])?;
+    // A list of versions (Fabric's `["1.21", "1.21.1"]`) is not a range.
+    if inner.contains('"') {
+        return None;
     }
-    if let Some(v) = t.strip_prefix(">=") {
-        return format!("{} or newer", v.trim());
-    }
-    t.to_string()
+    let (from, to) = (part.starts_with('['), part.ends_with(']'));
+    let Some((a, b)) = inner.split_once(',') else {
+        return (!inner.is_empty()).then(|| format!("exactly {inner}"));
+    };
+    let low = (!a.is_empty()).then(|| if from { format!("{a} or newer") } else { format!("newer than {a}") });
+    let high = (!b.is_empty()).then(|| if to { format!("{b} or older") } else { format!("before {b}") });
+    Some(match (low, high) {
+        (Some(_), Some(_)) if from && to => format!("{a} to {b}"),
+        (Some(l), Some(h)) => format!("{l}, {h}"),
+        (Some(one), None) | (None, Some(one)) => one,
+        (None, None) => "any version".to_string(),
+    })
 }
 
 /// The loader's kind and version out of an instance's loader id:
@@ -921,7 +952,27 @@ mod tests {
         assert_eq!(range_words("[15.10,)"), "15.10 or newer");
         assert_eq!(range_words(" [ 21.1.262 , ) "), "21.1.262 or newer");
         assert_eq!(range_words(">=1.2"), "1.2 or newer");
-        assert_eq!(range_words("[1.21, 1.22)"), "[1.21, 1.22)");
+    }
+
+    #[test]
+    fn range_words_say_both_ends_without_brackets() {
+        for (range, words) in [
+            ("[19.2.17,20.0.0)", "19.2.17 or newer, before 20.0.0"),
+            ("[1.21, 1.22]", "1.21 to 1.22"),
+            ("(1.0,2.0)", "newer than 1.0, before 2.0"),
+            ("(,1.8.13)", "before 1.8.13"),
+            ("(,1.8.13]", "1.8.13 or older"),
+            ("<1.8.13", "before 1.8.13"),
+            ("(1.0,)", "newer than 1.0"),
+            ("[1.21.1]", "exactly 1.21.1"),
+            ("[1,2),[3,)", "1 or newer, before 2 or 3 or newer"),
+            // Not a range: as written.
+            ("1.2.3", "1.2.3"),
+            ("*", "*"),
+            (r#"["1.21","1.21.1"]"#, r#"["1.21","1.21.1"]"#),
+        ] {
+            assert_eq!(range_words(range), words, "{range}");
+        }
     }
 
     fn jar(path: &Path, files: &[(&str, &str)]) {

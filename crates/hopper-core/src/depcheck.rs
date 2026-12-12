@@ -93,21 +93,6 @@ pub struct Need {
     pub update: Option<Box<(cf::Mod, cf::File)>>,
 }
 
-/// "(,1.8.13)" → "before 1.8.13"; "[1.0,2.0)" and the rest as [`deps::range_words`].
-pub fn limit_words(r: &str) -> String {
-    let t = r.trim();
-    if let Some(v) = t.strip_prefix("(,").and_then(|x| x.strip_suffix(')')) {
-        return format!("before {}", v.trim());
-    }
-    if let Some(v) = t.strip_prefix("(,").and_then(|x| x.strip_suffix(']')) {
-        return format!("{} or older", v.trim());
-    }
-    if let Some(v) = t.strip_prefix('<').filter(|v| !v.starts_with('=')) {
-        return format!("before {}", v.trim());
-    }
-    deps::range_words(t)
-}
-
 /// "1.4.0-neoforge+mc1.21.1" → "1.4.0": the loader and game tags a file name
 /// adds are noise next to a version number. Pre-release tags ("1.4.0-beta.1")
 /// and anything not starting with a plain number stay as they are.
@@ -134,7 +119,7 @@ impl Need {
             Kind::Conflict if self.range.is_empty() => String::new(),
             Kind::Conflict if self.installed && self.by.is_empty() => {
                 // The mod being installed refuses these versions of it.
-                format!("versions {} won't load with this mod{have}", limit_words(&self.range))
+                format!("versions {} won't load with this mod{have}", deps::range_words(&self.range))
             }
             Kind::Conflict => format!("needs this mod {}{have}", deps::range_words(&self.range)),
             Kind::Needs => {
@@ -816,13 +801,6 @@ versionRange = "[1.6.0,)"
         assert_eq!(fit("[1.7.0,)", "", false), Fit::Unknown);
         assert_eq!(fit("", "", false), Fit::Fine);
         assert_eq!(fit("*", "1.0", false), Fit::Fine);
-    }
-
-    #[test]
-    fn words() {
-        assert_eq!(limit_words("(,1.8.13)"), "before 1.8.13");
-        assert_eq!(limit_words("<1.8.13"), "before 1.8.13");
-        assert_eq!(limit_words("[1.7.0,)"), "1.7.0 or newer");
     }
 
     /// Answers from memory, by file id.
