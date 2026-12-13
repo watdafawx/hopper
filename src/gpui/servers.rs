@@ -2465,6 +2465,7 @@ impl ServersView {
                 stats,
                 actions,
                 inline_actions: false,
+                title_extra: None,
                 fit: Some(crate::hero::HeroFit {
                     pills: self.hero_pills.clone(),
                     pill_names,
