@@ -56,6 +56,8 @@ pub struct InstanceSettings {
     cf_loader: Option<String>,
     /// Writing the loader and pack into CurseForge's file.
     cf_writing: bool,
+    /// The form's scroll, to bring Memory up (the header's memory fact).
+    scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -100,6 +102,7 @@ impl InstanceSettings {
             loader_changes: None,
             cf_loader: None,
             cf_writing: false,
+            scroll: ScrollHandle::new(),
             _subscriptions: subs,
         };
         cx.spawn(async move |this, cx| {
@@ -114,6 +117,13 @@ impl InstanceSettings {
         })
         .detach();
         view
+    }
+
+    /// Scrolls Memory and Java to the top (once the form is laid out).
+    pub fn jump_to_memory(&mut self, cx: &mut Context<Self>) {
+        // The form's second part (see `render`): Memory, Java, arguments.
+        self.scroll.scroll_to_top_of_item(1);
+        cx.notify();
     }
 
     /// Shows an instance's settings (dropping unsaved edits).
@@ -782,23 +792,23 @@ impl Render for InstanceSettings {
             .child(
                 // Centred in a column like the Settings page, rather than
                 // left-aligned with the room to its right empty.
+                // Its parts are the scroll's own children, so Memory can be
+                // scrolled to (`jump_to_memory`).
+                div().relative().flex_1().min_h_0().child(
                 v_flex()
                     .id("instance-settings")
-                    .flex_1()
-                    .min_h_0()
+                    .size_full()
                     .px_6()
                     .pb_6()
                     .items_center()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(rems(FORM_W))
-                            .gap_3()
-                            .child(top)
-                            .child(self.java.clone())
-                            .child(bottom),
-                    )
-                    .overflow_y_scrollbar(),
+                    .gap_3()
+                    .children([top.into_any_element(), self.java.clone().into_any_element(), bottom.into_any_element()].map(|part| {
+                        div().w_full().max_w(rems(FORM_W)).child(part)
+                    }))
+                    .track_scroll(&self.scroll)
+                    .overflow_y_scroll(),
+                )
+                .vertical_scrollbar(&self.scroll),
             )
             .child(save_bar)
             .into_any_element()

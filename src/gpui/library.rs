@@ -17,7 +17,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -52,10 +52,11 @@ pub(crate) enum InstTab {
     Worlds,
     Configs,
     Screenshots,
-    Server,
-    Settings,
     Logs,
     Performance,
+    // Last, as in the bar: the tab switch's drift goes the way the bar does.
+    Settings,
+    Server,
 }
 
 impl InstTab {
@@ -110,7 +111,7 @@ impl InstTab {
             InstTab::Worlds => IconName::Globe,
             InstTab::Configs => IconName::FileCog,
             InstTab::Screenshots => IconName::Image,
-            InstTab::Server => IconName::HardDrive,
+            InstTab::Server => IconName::Server,
             InstTab::Settings => IconName::SlidersHorizontal,
             InstTab::Logs => IconName::Stethoscope,
             InstTab::Performance => IconName::Activity,
@@ -135,8 +136,10 @@ impl InstTab {
     }
 }
 
-/// The bar's tabs, left to right; `ResourcePacks` stands for "Packs".
-const BAR: [InstTab; 8] = [
+/// The bar's tabs, left to right; `ResourcePacks` stands for "Packs". The
+/// Server tab comes last when there is one (see `server_tab_look`). "On
+/// this network" is a page of the Friends panel.
+const BAR: [InstTab; 9] = [
     InstTab::Overview,
     InstTab::Mods,
     InstTab::ResourcePacks,
@@ -145,16 +148,31 @@ const BAR: [InstTab; 8] = [
     InstTab::Screenshots,
     InstTab::Logs,
     InstTab::Performance,
+    InstTab::Settings,
 ];
-// Settings and Server aren't bar tabs: the header's Settings and server
-// buttons open them. "On this network" is a page of the Friends panel.
 
-/// Where the header's server menu goes on the Server tab.
-#[derive(Clone, Copy)]
-enum ServerPlace {
-    Page,
-    Sync,
-    Console,
+/// Which bar tabs fold into "More" first on a narrow page: Settings stays
+/// longer than the tabs before it, since players look for it (memory).
+const FOLD_FIRST: [InstTab; 10] = [
+    InstTab::Performance,
+    InstTab::Logs,
+    InstTab::Screenshots,
+    InstTab::Configs,
+    InstTab::Worlds,
+    InstTab::ResourcePacks,
+    InstTab::Server,
+    InstTab::Mods,
+    InstTab::Settings,
+    InstTab::Overview,
+];
+
+/// How the Server bar tab looks: the paired server's state dot, name and
+/// players, or "Pair a server…".
+struct ServerTabLook {
+    dot: Option<Hsla>,
+    label: String,
+    count: Option<(u32, u32)>,
+    tip: Option<String>,
 }
 /// The sub-tabs of "Packs".
 const PACKS: [InstTab; 3] = [InstTab::ResourcePacks, InstTab::Shaders, InstTab::Datapacks];
@@ -265,11 +283,10 @@ const RAIL: f32 = 4.5;
 const LIST_PAGE_MIN: f32 = 20.0;
 use crate::widgets::PAGE_MIN;
 
-/// The header's levels for a narrow page (`widgets::Fit`): 1 "Update pack",
-/// 2 its icon only, 3 Folder and the pack's page into ⋯, 4 Settings into ⋯,
-/// 5 the paired server as its state dot, 6 Play as its icon, 7 History
+/// The header's levels for a narrow page (`widgets::Fit`): 1 the facts
+/// row's pack update says "Update", 2 its icon only, 3 History as its icon, 4 Play as its icon, 5 History
 /// into ⋯ (the page beside the mod peek at its widest).
-const HEADER_FIT_MAX: usize = 7;
+const HEADER_FIT_MAX: usize = 5;
 /// The least height (rem) a tab's content gets under the header; below it
 /// the page scrolls instead of squeezing the list to nothing.
 const DETAIL_CONTENT_MIN: f32 = 16.0;
@@ -965,14 +982,43 @@ impl LibraryView {
         (color, word, reason)
     }
 
-    /// The Server tab, on the part the header's server menu asked for.
-    fn open_server_tab(&mut self, to: ServerPlace, cx: &mut Context<Self>) {
-        self.set_tab(InstTab::Server, cx);
-        match to {
-            ServerPlace::Page => {}
-            ServerPlace::Sync => self.server.update(cx, |p, cx| p.open_sync(cx)),
-            ServerPlace::Console => self.server.update(cx, |p, cx| p.open_console(cx)),
+    /// The Server bar tab: the paired server (state dot, name, players and
+    /// the same words on hover the header's server button had), or "Pair a
+    /// server…" while there are servers to pair. None: no Server tab, unless
+    /// it is the open one (it always shows).
+    fn server_tab_look(&self, inst: &Instance, cx: &App) -> Option<ServerTabLook> {
+        let store = self.store.read(cx);
+        let tools = store.server_tools();
+        if let Some(s) = store.server_of(&inst.root).filter(|_| tools) {
+            let stats = store.panel_stats(&s.root);
+            let count = stats.and_then(|p| p.players_shown());
+            let players = stats.filter(|p| p.players_shown().is_some()).map(|p| {
+                // TPS and ping too, where they're known.
+                let tps = p.tps.map(|t| format!(", {} TPS", t.text())).unwrap_or_default();
+                let ms = store.status(&s.root).and_then(|st| st.ms());
+                let ping = ms.map(|m| format!(", {} ping", hopper::server::ping_text(m))).unwrap_or_default();
+                format!(", {}/{} players{tps}{ping}", p.online, p.max)
+            });
+            let players = players.unwrap_or_default();
+            let name = s.name.clone();
+            let (dot, word, reason) = self.server_state(&s.root, cx);
+            let tip = match (&reason, word) {
+                (Some(r), "unreachable") => r.clone(),
+                (Some(r), _) => format!("{name}: {word}, {r}. Opens the Server tab."),
+                (None, "") => format!("{name}: its mods compared with this instance's (the Server tab)"),
+                (None, w) => format!("{name} is {w}{players}. Opens the Server tab."),
+            };
+            return Some(ServerTabLook { dot: Some(dot), label: name, count, tip: Some(tip) });
         }
+        if tools && !store.servers().is_empty() {
+            return Some(ServerTabLook {
+                dot: None,
+                label: "Pair a server…".into(),
+                count: None,
+                tip: Some("Pick the server that runs this pack, to compare and sync their mods".into()),
+            });
+        }
+        (self.tab == InstTab::Server).then(|| ServerTabLook { dot: None, label: "Server".into(), count: None, tip: None })
     }
 
     fn ensure_selection(&mut self, cx: &mut Context<Self>) {
@@ -2239,7 +2285,7 @@ impl LibraryView {
         b
     }
 
-    fn header(&self, inst: &Instance, cx: &mut Context<Self>) -> (AnyElement, AnyElement) {
+    fn header(&self, inst: &Instance, cx: &mut Context<Self>) -> AnyElement {
         let store = self.store.read(cx);
         let playing = store.running(&inst.root).is_some();
         let icon = inst
@@ -2248,169 +2294,14 @@ impl LibraryView {
             .and_then(|u| store.image(u))
             .map(Path::to_path_buf);
         let root = inst.root.clone();
-        let (r_play, r_folder, r_more) = (root.clone(), root.clone(), root.clone());
-        // Running or being changed by a job: hold off other changes.
-        let hold = store.hold_reason(&root);
+        let (r_play, r_more) = (root.clone(), root.clone());
         let busy = store.is_busy(&root);
         let starting = store.is_launching(&root);
-        let primary = cx.theme().primary;
         // How far the header has given way to a narrow page (HEADER_FIT_MAX).
         let lv = self.hero_actions.level();
-        let fold = HeaderFold { folder: lv >= 3, settings: lv >= 4, history: lv >= 7 };
+        // Folder and the pack's page are always in ⋯; Settings is a tab.
+        let fold = HeaderFold { folder: true, settings: false, history: lv >= 5 };
         let mut key_parts: Vec<String> = Vec::new();
-        let pack_update = store.pack_update(inst).cloned().map(|f| {
-            // The version as the tag under the pack's name says it; the
-            // file's full name when none can be read from it.
-            let pack_name = inst.pack.as_ref().map(|p| p.name.as_str()).unwrap_or_default();
-            let (short, full) = match hopper::groupkey::update_label(pack_name, &f) {
-                Some(v) => (format!("Update pack to {v}"), format!("Update pack to {}", f.display_name)),
-                None => (format!("Update pack to {}", f.display_name), format!("Update pack to {}", f.display_name)),
-            };
-            key_parts.push(short.clone());
-            let lead = Button::new("update-pack")
-                .outline()
-                .icon(Icon::new(IconName::Download).text_color(primary));
-            let lead = match lv {
-                0 => lead.label(short).tooltip(full),
-                1 => lead.label("Update pack").tooltip(full),
-                _ => lead.tooltip(full),
-            };
-            let (r1, r2, f1, f2) = (root.clone(), root.clone(), f.clone(), f.clone());
-            h_flex()
-                .gap_1()
-                .child(widgets::split(
-                    // Outline: Play is the one filled button. The icon keeps
-                    // the update color.
-                    widgets::split_lead(lead
-                        .disabled(hold.is_some())
-                        .when_some(hold, |b, why| b.tooltip(why))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            crate::pack_update::open(
-                                this.store.clone(),
-                                r1.clone(),
-                                f1.clone(),
-                                window,
-                                cx,
-                            )
-                        }))),
-                    "pack-changes",
-                    widgets::Tint::Outline,
-                    gpui_kit::component::Size::Medium,
-                    "What changed in the pack",
-                    {
-                        let store = self.store.clone();
-                        move |_, window, cx| {
-                            let pid = store
-                                .read(cx)
-                                .instance(&r2)
-                                .and_then(|i| i.pack.as_ref().map(|p| p.project_id))
-                                .unwrap_or(0);
-                            crate::versions::open(store.clone(), r2.clone(), pid, true, Some(f2.clone()), window, cx)
-                        }
-                    },
-                    cx,
-                ))
-        });
-        // While its update runs (the dialog closed on Update) the button
-        // shows how far it got, as Tasks does.
-        let pack_update = pack_update.or_else(|| {
-            let (to, j) = store.pack_job(&root)?;
-            let full = pack_job_line(&to, &j);
-            key_parts.push(full.clone());
-            let label = match (lv, j.progress) {
-                (0, _) => full.clone(),
-                (_, Some(p)) => format!("{}%", (p.clamp(0.0, 1.0) * 100.0).floor() as u32),
-                (_, None) => "Updating".into(),
-            };
-            let b = Button::new("update-pack-busy").outline().icon(IconName::Download).label(label);
-            Some(h_flex().gap_1().child(
-                widgets::busy_button(b, j.progress, cx).tooltip(format!("{full}. Tasks has the details")),
-            ))
-        });
-        // The paired server: its name and a state dot (green running, grey
-        // stopped, red when its last start crashed). The name opens the
-        // Server tab, ▾ the server's actions. Unpaired: "Pair a server…".
-        let paired = store.server_of(&inst.root).map(|s| {
-            let count = store.panel_stats(&s.root).and_then(|p| p.players_shown());
-            let players = store
-                .panel_stats(&s.root)
-                .filter(|p| p.players_shown().is_some())
-                .map(|p| {
-                    // TPS and ping too, where they're known.
-                    let tps = p.tps.map(|t| format!(", {} TPS", t.text())).unwrap_or_default();
-                    let ms = store.status(&s.root).and_then(|st| st.ms());
-                    let ping = ms.map(|m| format!(", {} ping", hopper::server::ping_text(m))).unwrap_or_default();
-                    format!(", {}/{} players{tps}{ping}", p.online, p.max)
-                });
-            (s.root.clone(), s.name.clone(), players.unwrap_or_default(), count)
-        });
-        let can_pair = paired.is_none() && !store.servers().is_empty();
-        let on_server_tab = self.tab == InstTab::Server;
-        // Server tools off: no server button (the ⋯ menu still has them).
-        let paired = paired.filter(|_| store.server_tools());
-        let can_pair = can_pair && store.server_tools();
-        let sync_to: Option<AnyElement> = match paired {
-            Some((sroot, name, players, count)) => {
-                key_parts.push(name.clone());
-                key_parts.push(format!("{count:?}"));
-                let (dot, word, reason) = self.server_state(&sroot, cx);
-                let tip = match (&reason, word) {
-                    (Some(r), "unreachable") => r.clone(),
-                    (Some(r), _) => format!("{name}: {word}, {r}. Opens the Server tab."),
-                    (None, "") => format!("{name}: its mods compared with this instance's (the Server tab)"),
-                    (None, w) => format!("{name} is {w}{players}. Opens the Server tab."),
-                };
-                let lead = Button::new("sync-to")
-                    .outline()
-                    .selected(on_server_tab)
-                    // Narrow: the state dot alone; the tooltip names it.
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(widgets::status_dot(dot))
-                            // A long name gives way before the count does.
-                            .when(lv < 5, |r| r.child(div().min_w_0().max_w(rems(12.)).truncate().child(name)))
-                            // The first thing to go when the header is tight, so it never
-                            // folds Folder or Settings into the menu sooner than before.
-                            .when_some(count.filter(|_| lv == 0), |r, (on, max)| {
-                                r.child(widgets::players_figure(on, max, false, cx.theme().foreground.opacity(0.85)))
-                            }),
-                    )
-                    .tooltip(tip)
-                    .on_click(cx.listener(|this, _, _, cx| this.set_tab(InstTab::Server, cx)));
-                let view = cx.entity();
-                let menu = Button::new("server-menu")
-                    .outline()
-                    .icon(IconName::ChevronDown)
-                    .tooltip("Server actions")
-                    .rounded_tl(px(0.))
-                    .rounded_bl(px(0.))
-                    .border_l_0()
-                    // Right edges aligned, under the button.
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
-                        server_menu(menu, &view, &sroot, window, cx)
-                    });
-                Some(
-                    h_flex()
-                        .flex_none()
-                        .child(widgets::split_lead(lead))
-                        .child(menu)
-                        .into_any_element(),
-                )
-            }
-            None if can_pair => Some(
-                Button::new("pair-server")
-                    .outline()
-                    .selected(on_server_tab)
-                    .icon(IconName::Server)
-                    .label("Pair a server…")
-                    .tooltip("Pick the server that runs this pack, to compare and sync their mods")
-                    .on_click(cx.listener(|this, _, _, cx| this.set_tab(InstTab::Server, cx)))
-                    .into_any_element(),
-            ),
-            None => None,
-        };
         let view = cx.entity();
 
         let play = if playing {
@@ -2427,7 +2318,7 @@ impl LibraryView {
                 .icon(IconName::Play)
                 .map(|b| {
                     let word = if starting { "Starting…" } else if busy { "Working…" } else { "Play" };
-                    if lv >= 6 { b.tooltip(word) } else { b.label(word) }
+                    if lv >= 4 { b.tooltip(word) } else { b.label(word) }
                 })
                 .loading(busy || starting)
                 .disabled(busy || starting)
@@ -2440,57 +2331,31 @@ impl LibraryView {
         history.update(cx, |h, cx| h.set_labeled(lv < 3, cx));
         let theme = cx.theme();
         let play_color = if playing { theme.danger } else { theme.success };
-        // First in the row on every tab, so it never moves.
-        let play_small = Some(widgets::glow(if lv >= 6 { play } else { play.min_w_24() }, play_color, cx));
+        let play = widgets::glow(if lv >= 4 { play } else { play.min_w_24() }, play_color, cx);
         let site = self.pack_facts(inst, cx).map(|(_, _, _, url, mr)| (url, mr));
+        // Left to right: History, ⋯, then Play, always last so it never
+        // moves. Narrow, they give way by the levels above (the pack update
+        // is in the facts row, see `version_chip`).
         let actions = h_flex()
             .flex_none()
             .flex_nowrap()
-            .gap_2()
-            .children(play_small);
-        // Secondary management tools live on the right end of the tab row
-        // (Option C), keeping the hero focused on identity and Play.
-        let mut menu_fold = fold;
-        menu_fold.folder = true;
-        let _ = r_folder;
-        let has_actions = pack_update.is_some() || sync_to.is_some();
-        let divider_border = cx.theme().border;
-        // Wraps (and never grows past the row) so a narrow page shows every
-        // tool on a second line rather than clipping the last ones.
-        let tab_tools = h_flex()
-            .flex_none()
-            .max_w_full()
-            .flex_wrap()
             .items_center()
-            .gap_1p5()
-            .children(pack_update)
-            .children(sync_to)
-            .when(has_actions, |r| r.child(div().w(px(1.)).h(rems(1.0)).bg(divider_border).mx_0p5()))
-            .child(
-                Button::new("inst-settings")
-                    .ghost()
-                    .small()
-                    .selected(self.tab == InstTab::Settings)
-                    .icon(IconName::SlidersHorizontal)
-                    .tooltip("Instance settings")
-                    .on_click(cx.listener(|this, _, _, cx| this.set_tab(InstTab::Settings, cx))),
-            )
-            .child(history)
+            .gap_2()
+            .when(!fold.history, |r| r.child(div().flex_none().child(history)))
             .child(
                 Button::new("more")
-                    .ghost()
-                    .small()
+                    .outline()
                     .icon(IconName::Ellipsis)
                     .tooltip("More (Folder, Duplicate, Export…)")
                     // Right-aligned to the button, off the window edge.
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
-                        instance_menu(menu, &view, &r_more, Some((menu_fold, site.clone())), window, cx)
+                        instance_menu(menu, &view, &r_more, Some((fold, site.clone())), window, cx)
                     }),
             )
-            .into_any_element();
+            .child(play);
         key_parts.push(format!("{playing}{starting}{busy}"));
         let key = widgets::fit_key(key_parts.iter().map(|s| s.as_str()));
-        (self.hero(inst, icon, actions, key, cx), tab_tools)
+        self.hero(inst, icon, actions, key, cx)
     }
 
     /// On Overview, the pack's page facts the banner shows in place of the
@@ -2512,6 +2377,67 @@ impl LibraryView {
         }
     }
 
+    /// The pack update, in the facts row where the pack's version is: one
+    /// accented button ("Update to v8.7", same as the update dialog's own
+    /// "What's new") while an update waits, its progress while it runs.
+    /// Narrow (the header's levels) it says "Update", then is its icon.
+    /// None: no update, the plain version fact shows. Also the words the
+    /// name column keeps room for.
+    fn version_chip(&self, inst: &Instance, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
+        let store = self.store.read(cx);
+        let lv = self.hero_actions.level();
+        let theme = cx.theme();
+        let now = inst
+            .pack
+            .as_ref()
+            .filter(|p| !p.version.is_empty())
+            .map(|p| if p.version.starts_with(|c: char| c.is_ascii_digit()) { format!("v{}", p.version) } else { p.version.clone() });
+        let now_line = now.as_ref().map(|v| format!(". Now on {v}")).unwrap_or_default();
+        if let Some(f) = store.pack_update(inst).cloned() {
+            // The version as the tag under the pack's name says it; the
+            // file's full name when none can be read from it.
+            let pack_name = inst.pack.as_ref().map(|p| p.name.as_str()).unwrap_or_default();
+            let short = match hopper::groupkey::update_label(pack_name, &f) {
+                Some(v) => format!("Update to {v}"),
+                None => "Update pack".to_string(),
+            };
+            let tip = match store.hold_reason(&inst.root) {
+                Some(why) => why.to_string(),
+                None => format!("Update pack to {}{now_line}", f.display_name),
+            };
+            let words = match lv {
+                0 => short,
+                1 => "Update".into(),
+                _ => String::new(),
+            };
+            let root = inst.root.clone();
+            let b = Button::new("update-pack")
+                .outline()
+                .xsmall()
+                .border_color(theme.primary.opacity(0.7))
+                .icon(Icon::new(IconName::Download).text_color(theme.primary))
+                .when(!words.is_empty(), |b| b.label(words.clone()))
+                .disabled(store.hold_reason(&inst.root).is_some())
+                .tooltip(tip)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    crate::pack_update::open(this.store.clone(), root.clone(), f.clone(), window, cx)
+                }));
+            return Some((div().flex_none().child(b).into_any_element(), words));
+        }
+        // While its update runs (the dialog closed on Update) the same spot
+        // shows how far it got, as Tasks does.
+        let (to, j) = store.pack_job(&inst.root)?;
+        let full = pack_job_line(&to, &j);
+        let words = match (lv, j.progress) {
+            (0, _) => full.clone(),
+            (_, Some(p)) => format!("{}%", (p.clamp(0.0, 1.0) * 100.0).floor() as u32),
+            (_, None) => "Updating".into(),
+        };
+        let b = Button::new("update-pack-busy").outline().xsmall().icon(IconName::Download).label(words.clone());
+        let b = widgets::busy_button(b, j.progress, cx).tooltip(format!("{full}{now_line}. Tasks has the details"));
+        Some((div().flex_none().child(b).into_any_element(), words))
+    }
+
     /// The instance's header: its art large over a blurred copy of itself
     /// (made once, off the UI thread), state pills, name, actions and a
     /// few figures. The same on every tab.
@@ -2525,6 +2451,11 @@ impl LibraryView {
     ) -> AnyElement {
         let page = self.pack_facts(inst, cx);
         let mut pill_names: Vec<SharedString> = Vec::new();
+        let updating = {
+            let s = self.store.read(cx);
+            s.pack_update(inst).is_some() || s.pack_job(&inst.root).is_some()
+        };
+        let chip = self.version_chip(inst, cx);
         let store = self.store.read(cx);
         let theme = cx.theme();
 
@@ -2569,7 +2500,12 @@ impl LibraryView {
         };
         let fact_texts: Vec<String> = [format!("Minecraft {}", inst.game_version), store::loader_label(&inst.loader)]
             .into_iter()
-            .chain(inst.pack.as_ref().filter(|p| !p.version.is_empty()).map(|p| format!("v{}", p.version)))
+            .chain(match &chip {
+                // The name column keeps room for the update's words, and
+                // three characters' worth for its icon and border.
+                Some((_, words)) => Some(format!("{words}   ")),
+                None => inst.pack.as_ref().filter(|p| !p.version.is_empty()).map(|p| format!("v{}", p.version)),
+            })
             .collect();
         let facts = crate::hero::facts_row(cx)
             .child(fact(IconName::Box, format!("Minecraft {}", inst.game_version)))
@@ -2594,7 +2530,9 @@ impl LibraryView {
                         .into_any_element()
                 }
             })
-            .when_some(inst.pack.as_ref().filter(|p| !p.version.is_empty()), |r, p| {
+            // An update in the version's place (see `version_chip`).
+            .when_some(chip, |r, (el, _)| r.child(el))
+            .when_some(inst.pack.as_ref().filter(|p| !p.version.is_empty() && !updating), |r, p| {
                 let v = if p.version.starts_with(|c: char| c.is_ascii_digit()) {
                     format!("v{}", p.version)
                 } else {
@@ -2617,6 +2555,28 @@ impl LibraryView {
                                     crate::versions::open(store.clone(), root.clone(), pid, true, upd.clone(), window, cx)
                                 })
                         }),
+                )
+            })
+            // The memory its next start gets, as its Settings tab shows it;
+            // a click opens that tab at Memory.
+            .when_some(store.instance(&inst.root), |r, full| {
+                let mb = hopper::memory::effective_mb(full, store.settings().default_memory_mb);
+                let fg = theme.foreground;
+                r.child(
+                    fact(IconName::MemoryStick, ram_label(mb))
+                        // Short and what players look for: whole, while the
+                        // loader's longer text gives way.
+                        .flex_none()
+                        .id("hero-ram")
+                        .clickable(cx)
+                        .hover(move |s| s.text_color(fg))
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new("Change this instance's memory").build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_tab(InstTab::Settings, cx);
+                            this.settings.update(cx, |s, cx| s.jump_to_memory(cx));
+                        })),
                 )
             })
             .when_some(store::played(inst.play_seconds), |r, t| {
@@ -2673,28 +2633,23 @@ impl LibraryView {
     /// "More" menu. Tabs
     /// report where they were laid out; the underline is placed from that
     /// (one frame late the very first time).
-    fn tabs(&self, inst: &Instance, tools: AnyElement, dialog: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn tabs(&self, inst: &Instance, dialog: bool, cx: &mut Context<Self>) -> AnyElement {
         let news = self.logs_news(inst, cx).filter(|(key, _)| !self.store.read(cx).notice_hidden(key));
+        let server = self.server_tab_look(inst, cx);
         let theme = cx.theme();
         let slot = |tab: InstTab| if tab.is_pack() { InstTab::ResourcePacks } else { tab };
+        let bar: Vec<InstTab> = BAR.iter().copied().chain(server.as_ref().map(|_| InstTab::Server)).collect();
         // Which bar tabs fit: the bar is measured against the room the page
         // really has (side panels and the instance list taken out). As room
-        // runs out the other tabs shrink to icons, then the last tabs fold
-        // into "More" one at a time, and last the open tab shrinks to its
-        // icon (`widgets::TabLevel`).
-        let max = widgets::TabLevel::max(BAR.len());
-        let lv = widgets::TabLevel::at(self.tabs_fit.level(), BAR.len());
-        let n_show = BAR.len() - lv.folds;
-        let mut shown: Vec<InstTab> = BAR[..n_show].to_vec();
-        let mut folded: Vec<InstTab> = BAR[n_show..].to_vec();
-        // The open tab always shows.
-        if let Some(i) = folded.iter().position(|t| *t == slot(self.tab)) {
-            let t = folded.remove(i);
-            if let Some(last) = shown.pop() {
-                folded.insert(0, last);
-            }
-            shown.push(t);
-        }
+        // runs out the other tabs shrink to icons, then tabs fold into
+        // "More" one at a time in FOLD_FIRST's order, and last the open tab
+        // shrinks to its icon (`widgets::TabLevel`).
+        let max = widgets::TabLevel::max(bar.len());
+        let lv = bar_level(self.tabs_fit.level(), bar.len());
+        // The open tab always shows: the next in line folds in its place.
+        let hide: Vec<InstTab> =
+            FOLD_FIRST.iter().copied().filter(|t| bar.contains(t) && *t != slot(self.tab)).take(lv.folds).collect();
+        let (shown, folded): (Vec<InstTab>, Vec<InstTab>) = bar.iter().partition(|t| !hide.contains(t));
         let pos = |tab: InstTab| shown.iter().position(|t| *t == slot(tab));
         let (to, from) = (pos(self.tab), pos(self.tab_from));
         // The same jars the table's "All" counts: the mods the game lists
@@ -2717,7 +2672,16 @@ impl LibraryView {
             // Labels go first: only the open tab keeps its words (and its
             // count), the others are their icon with the label as tooltip.
             let words = !lv.icons || (active && !lv.tiny);
-            let label = Self::bar_label(tab);
+            let look = server.as_ref().filter(|_| tab == InstTab::Server);
+            let label: SharedString = match look {
+                Some(l) => l.label.clone().into(),
+                None => Self::bar_label(tab).into(),
+            };
+            let tip: Option<SharedString> = match look {
+                Some(l) => l.tip.clone().map(Into::into).or_else(|| (!words).then(|| label.clone())),
+                None => (!words).then(|| label.clone()),
+            };
+            let players = look.and_then(|l| l.count).filter(|_| words);
             h_flex()
                 .id(("inst-tab", i))
                 .flex_none()
@@ -2736,13 +2700,19 @@ impl LibraryView {
                 .clickable(cx)
                 .text_color(if active { theme.foreground } else { theme.muted_foreground })
                 .hover(|s| s.text_color(theme.foreground))
-                .child(
-                    Icon::new(Self::bar_icon(tab))
+                .child(match look.and_then(|l| l.dot) {
+                    // The paired server's state dot stands in for its icon,
+                    // in the icon's box so the tab keeps its size.
+                    Some(dot) => h_flex().flex_none().size(rems(1.)).justify_center().child(widgets::status_dot(dot)).into_any_element(),
+                    None => Icon::new(Self::bar_icon(tab))
                         .small()
-                        .when(active, |i| i.text_color(theme.primary)),
-                )
-                .when(words, |d| d.child(label))
-                .when(!words && !dialog, |d| d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx)))
+                        .when(active, |i| i.text_color(theme.primary))
+                        .into_any_element(),
+                })
+                // A long server name ends in "…" before the players go.
+                .when(words, |d| d.child(div().min_w_0().when(look.is_some(), |d| d.max_w(rems(12.))).truncate().child(label)))
+                .when_some(players, |d, (on, max)| d.child(widgets::players_figure(on, max, false, theme.muted_foreground)))
+                .when_some(tip.filter(|_| !dialog), |d, tip| d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)))
                 .when_some(news.clone().filter(|_| tab == InstTab::Logs && !active), |d, (_, color)| d.child(widgets::tab_dot(color)))
                 .when_some(count.filter(|_| words), |d, n| d.child(div().text_xs().text_color(theme.muted_foreground).child(n.to_string())))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2792,7 +2762,13 @@ impl LibraryView {
         let more = (!folded.is_empty()).then(|| {
             let view = cx.entity();
             let list = folded.clone();
-            let items = folded.iter().map(|t| (Self::bar_label(*t).into(), Self::bar_icon(*t))).collect();
+            let items = folded
+                .iter()
+                .map(|t| match server.as_ref().filter(|_| *t == InstTab::Server) {
+                    Some(l) => (l.label.clone().into(), Self::bar_icon(*t)),
+                    None => (Self::bar_label(*t).into(), Self::bar_icon(*t)),
+                })
+                .collect();
             widgets::tabs_more_button("inst-tabs-more", items, lv.tiny, dialog, move |i, _, cx| {
                 let t = list[i];
                 view.update(cx, |this, cx| {
@@ -2801,16 +2777,14 @@ impl LibraryView {
                 });
             })
         });
-        let key = widgets::fit_key(BAR.iter().map(|t| Self::bar_label(*t)).chain([Self::bar_label(slot(self.tab))]));
+        let server_key = server.as_ref().map(|l| format!("{}{:?}", l.label, l.count)).unwrap_or_default();
+        let key = widgets::fit_key(
+            BAR.iter().map(|t| Self::bar_label(*t)).chain([Self::bar_label(slot(self.tab)), server_key.as_str()]),
+        );
         h_flex()
             .flex_none()
             .w_full()
             .items_center()
-            .justify_between()
-            // When the tools no longer fit beside the tabs, they drop to
-            // their own line instead of squeezing the tabs to nothing.
-            .flex_wrap()
-            .gap_x_3()
             .px_6()
             .border_b_1()
             .border_color(theme.border)
@@ -2836,7 +2810,6 @@ impl LibraryView {
                         cx.entity_id(),
                     )),
             )
-            .child(tools)
             .into_any_element()
     }
 
@@ -3263,8 +3236,8 @@ impl LibraryView {
         .into_iter()
         .filter_map(|c| crate::sync_chip::settled(c, window, cx))
         .collect();
-        let (header, tab_tools) = self.header(&inst, cx);
-        let tabs = self.tabs(&inst, tab_tools, window.has_active_dialog(cx), cx);
+        let header = self.header(&inst, cx);
+        let tabs = self.tabs(&inst, window.has_active_dialog(cx), cx);
         let pack_tabs = self.pack_tabs(&inst, window, cx);
         let body = self.tab_body(&inst, cx);
         let anim = format!("{}:{}", inst.root.display(), self.tab.label());
@@ -3308,6 +3281,68 @@ impl LibraryView {
             // shorter while a notice is up.
             .children(dock)
             .into_any_element()
+    }
+}
+
+/// The bar's level (`widgets::TabLevel`) with this bar's order: the first
+/// [`EARLY_FOLDS`] tabs fold into "More" with every label kept, then the
+/// others become icons, then the rest fold; the same number of levels.
+fn bar_level(level: usize, n: usize) -> widgets::TabLevel {
+    let early = EARLY_FOLDS.min(n.saturating_sub(1));
+    let l = level.min(widgets::TabLevel::max(n));
+    widgets::TabLevel {
+        icons: l > early,
+        folds: if l <= early { l } else { (l - 1).min(n.saturating_sub(1)) },
+        tiny: l >= widgets::TabLevel::max(n),
+    }
+}
+
+/// How many tabs fold, labels kept, before the bar turns to icons:
+/// Performance, Logs and Screenshots (FOLD_FIRST), so a page a little short
+/// (the instance list open in a 1440 px window) keeps its words.
+const EARLY_FOLDS: usize = 3;
+
+/// The hero's memory fact: "12 GB RAM", or "4.5 GB RAM" for a part GB (the
+/// Settings tab's figure, without its ".0").
+fn ram_label(mb: u32) -> String {
+    let gb = mb as f32 / 1024.;
+    if mb % 1024 == 0 { format!("{} GB RAM", mb / 1024) } else { format!("{gb:.1} GB RAM") }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::{bar_level, ram_label, BAR, EARLY_FOLDS, FOLD_FIRST};
+
+    #[test]
+    fn ram_reads_like_the_settings_tab() {
+        assert_eq!(ram_label(12288), "12 GB RAM");
+        assert_eq!(ram_label(4608), "4.5 GB RAM");
+    }
+
+    #[test]
+    fn the_bar_folds_a_few_tabs_before_it_turns_to_icons() {
+        let n = BAR.len() + 1;
+        for l in 0..=EARLY_FOLDS {
+            let lv = bar_level(l, n);
+            assert!(!lv.icons && lv.folds == l, "level {l}");
+        }
+        let next = bar_level(EARLY_FOLDS + 1, n);
+        assert!(next.icons && next.folds == EARLY_FOLDS);
+        let last = bar_level(usize::MAX, n);
+        assert!(last.tiny && last.folds == n - 1);
+        // Every level folds at least as many tabs as the one before.
+        assert!((1..=n + 1).all(|l| bar_level(l, n).folds >= bar_level(l - 1, n).folds));
+    }
+
+    #[test]
+    fn settings_folds_after_the_tabs_before_it() {
+        let at = |t| FOLD_FIRST.iter().position(|x| *x == t).unwrap();
+        let settings = at(super::InstTab::Settings);
+        for t in BAR.iter().take_while(|t| **t != super::InstTab::Settings).filter(|t| **t != super::InstTab::Overview) {
+            assert!(at(*t) < settings);
+        }
+        // Every bar tab and Server have a place in the fold order.
+        assert!(BAR.iter().chain([&super::InstTab::Server]).all(|t| FOLD_FIRST.contains(t)));
     }
 }
 
@@ -3649,66 +3684,13 @@ impl LibraryView {
     }
 }
 
-/// The header's server ▾, read when it opens: Start, or Stop and Restart,
-/// where a panel is set up (they ask first as on the Server tab), then the
-/// Server tab's places.
-fn server_menu(menu: PopupMenu, view: &Entity<LibraryView>, root: &Path, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
-    use hopper::panel::PanelAction;
-    let control = view.read(cx).server.read(cx).control().clone();
-    let ctl = control.read(cx);
-    let configured = ctl.configured(cx);
-    let stats = ctl.stats_of(root);
-    // The panel lists this server and answered: actions can be sent.
-    let ready = ctl.ready() && stats.is_some();
-    let running = stats.is_some_and(|s| s.running || s.starting);
-    let busy = ctl.busy().is_some();
-    let pname = ctl.panel_name(cx);
-    let mut menu = menu;
-    if configured {
-        let act = |label: &'static str, icon: IconName, a: PanelAction| {
-            let c = control.clone();
-            PopupMenuItem::new(label)
-                .icon(icon)
-                .disabled(!ready || busy)
-                .on_click(move |_, window, cx| c.update(cx, |c, cx| c.request(a, window, cx)))
-        };
-        menu = if running {
-            menu.item(act("Stop", IconName::Square, PanelAction::Stop))
-                .item(act("Restart", IconName::RotateCcw, PanelAction::Restart))
-        } else {
-            menu.item(act("Start", IconName::Play, PanelAction::Start))
-        };
-        if !ready {
-            menu = menu.item(PopupMenuItem::new(format!("Waiting for {pname}…")).disabled(true));
-        }
-        menu = menu.separator();
-    }
-    let go = |label: &'static str, icon: IconName, to: ServerPlace| {
-        let v = view.clone();
-        PopupMenuItem::new(label)
-            .icon(icon)
-            .on_click(move |_, _, cx| v.update(cx, |this, cx| this.open_server_tab(to, cx)))
-    };
-    menu = menu
-        .item(go("Open server page", IconName::Server, ServerPlace::Page))
-        .item(go("Sync to server…", IconName::ServerCog, ServerPlace::Sync));
-    if configured {
-        menu = menu.item(go("Console", IconName::SquareTerminal, ServerPlace::Console));
-    }
-    match view.read(cx).selected.clone() {
-        Some(inst) => pairing_items(menu, view, &inst, true, window, cx),
-        None => menu,
-    }
-}
-
-/// The pack's pairings in a menu: its servers to switch between (the
-/// header's ▾ only, `switch`), pairing another, Sync to all, and unpairing
-/// the one shown. Several servers can run one pack.
+/// The pack's pairings in a menu: pairing another server, Sync to all, and
+/// unpairing the one shown (the Server tab's strip switches between them).
+/// Several servers can run one pack.
 fn pairing_items(
     menu: PopupMenu,
     view: &Entity<LibraryView>,
     inst: &Path,
-    switch: bool,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
@@ -3718,17 +3700,6 @@ fn pairing_items(
     let shown = s.server_of(inst).map(|x| (x.root.clone(), x.name.clone()));
     let others = pair_choices(s, inst);
     let mut menu = menu.separator();
-    if switch && mine.len() > 1 {
-        menu = menu.label("Paired servers");
-        for (root, name) in &mine {
-            let (st, i, r) = (store.clone(), inst.to_path_buf(), root.clone());
-            menu = menu.item(
-                PopupMenuItem::new(name.clone())
-                    .checked(shown.as_ref().is_some_and(|x| x.0 == *root))
-                    .on_click(move |_, _, cx| st.update(cx, |s, cx| s.show_server(&i, &r, cx))),
-            );
-        }
-    }
     if !others.is_empty() {
         let (st, i) = (store.clone(), inst.to_path_buf());
         menu = menu.submenu_with_icon(Some(Icon::new(IconName::Plus)), "Pair another server", window, cx, move |mut sub, _, _| {
@@ -3893,7 +3864,7 @@ fn instance_menu(
     })
     ;
     let menu = if paired {
-        pairing_items(menu, view, root, false, window, cx)
+        pairing_items(menu, view, root, window, cx)
     } else {
         let (v, s) = vr();
         let st2 = st();

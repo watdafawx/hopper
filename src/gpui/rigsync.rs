@@ -622,7 +622,7 @@ impl SyncPanel {
         self.server.as_deref()
     }
 
-    /// The start / stop control (the instance header's server menu uses it).
+    /// The start / stop control (the instance header's server state reads it).
     pub fn control(&self) -> &Entity<crate::server_control::ServerControl> {
         &self.control
     }
@@ -647,15 +647,6 @@ impl SyncPanel {
     /// (Some(None): no crash).
     pub fn crash_of(&self, root: &Path) -> Option<Option<&ServerCrash>> {
         (self.server.as_deref() == Some(root) && self.diff.is_some() && !self.checking_crash).then_some(self.crash.as_ref())
-    }
-
-    /// The Mods list on what needs syncing.
-    pub fn open_sync(&mut self, cx: &mut Context<Self>) {
-        self.set_section(Section::Mods, cx);
-        self.show = Some(Show::Needs);
-        self.open.extend([Group::Add, Group::Update, Group::TurnOn, Group::TurnOff, Group::ServerOnly]);
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        cx.notify();
     }
 
     /// The server's console, when a panel is set up.
