@@ -283,10 +283,11 @@ const RAIL: f32 = 4.5;
 const LIST_PAGE_MIN: f32 = 20.0;
 use crate::widgets::PAGE_MIN;
 
-/// The header's levels for a narrow page (`widgets::Fit`): 1 the facts
-/// row's pack update says "Update", 2 its icon only, 3 History as its icon, 4 Play as its icon, 5 History
-/// into ⋯ (the page beside the mod peek at its widest).
-const HEADER_FIT_MAX: usize = 5;
+/// The header's levels for a narrow page (`widgets::Fit`): 1 History as its
+/// icon, 2 Play as its icon, 3 History into ⋯ (the page beside the mod peek
+/// at its widest). The pack update in the facts line shortens by that line's
+/// room (`version_chip`).
+const HEADER_FIT_MAX: usize = 3;
 /// The least height (rem) a tab's content gets under the header; below it
 /// the page scrolls instead of squeezing the list to nothing.
 const DETAIL_CONTENT_MIN: f32 = 16.0;
@@ -346,6 +347,9 @@ pub struct LibraryView {
     crashes: HashMap<PathBuf, Option<hopper::crashdetect::Crash>>,
     /// The work area's width in rem, as of the last render.
     detail_w: f32,
+    /// The header's facts line, as wide as it was last drawn (px): its main
+    /// facts shorten by it (`fact_fold`).
+    facts_w: Rc<std::cell::Cell<f32>>,
     /// The header's pills and actions, and the tab bar, fitted to the room
     /// the page has (see `widgets::Fit`).
     hero_pills: widgets::Fit,
@@ -829,6 +833,7 @@ impl LibraryView {
             sizes: HashMap::new(),
             crashes: HashMap::new(),
             detail_w: 80.0,
+            facts_w: Default::default(),
             hero_pills: Default::default(),
             sync_chips: Vec::new(),
             hero_actions: Default::default(),
@@ -2300,7 +2305,7 @@ impl LibraryView {
         // How far the header has given way to a narrow page (HEADER_FIT_MAX).
         let lv = self.hero_actions.level();
         // Folder and the pack's page are always in ⋯; Settings is a tab.
-        let fold = HeaderFold { folder: true, settings: false, history: lv >= 5 };
+        let fold = HeaderFold { folder: true, settings: false, history: lv >= 3 };
         let mut key_parts: Vec<String> = Vec::new();
         let view = cx.entity();
 
@@ -2318,7 +2323,7 @@ impl LibraryView {
                 .icon(IconName::Play)
                 .map(|b| {
                     let word = if starting { "Starting…" } else if busy { "Working…" } else { "Play" };
-                    if lv >= 4 { b.tooltip(word) } else { b.label(word) }
+                    if lv >= 2 { b.tooltip(word) } else { b.label(word) }
                 })
                 .loading(busy || starting)
                 .disabled(busy || starting)
@@ -2328,10 +2333,10 @@ impl LibraryView {
 
         let history = self.history_button(&root, cx);
         // The word beside the icon while the header still has its full row.
-        history.update(cx, |h, cx| h.set_labeled(lv < 3, cx));
+        history.update(cx, |h, cx| h.set_labeled(lv < 1, cx));
         let theme = cx.theme();
         let play_color = if playing { theme.danger } else { theme.success };
-        let play = widgets::glow(if lv >= 4 { play } else { play.min_w_24() }, play_color, cx);
+        let play = widgets::glow(if lv >= 2 { play } else { play.min_w_24() }, play_color, cx);
         let site = self.pack_facts(inst, cx).map(|(_, _, _, url, mr)| (url, mr));
         // Left to right: History, ⋯, then Play, always last so it never
         // moves. Narrow, they give way by the levels above (the pack update
@@ -2383,9 +2388,26 @@ impl LibraryView {
     /// Narrow (the header's levels) it says "Update", then is its icon.
     /// None: no update, the plain version fact shows. Also the words the
     /// name column keeps room for.
-    fn version_chip(&self, inst: &Instance, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
+    /// What the update chip says in full, when there is one (`version_chip`).
+    fn chip_words(&self, inst: &Instance, cx: &App) -> Option<String> {
         let store = self.store.read(cx);
-        let lv = self.hero_actions.level();
+        if let Some(f) = store.pack_update(inst) {
+            // The version as the tag under the pack's name says it; the
+            // file's full name when none can be read from it.
+            let pack_name = inst.pack.as_ref().map(|p| p.name.as_str()).unwrap_or_default();
+            return Some(match hopper::groupkey::update_label(pack_name, f) {
+                Some(v) => format!("Update to {v}"),
+                None => "Update pack".to_string(),
+            });
+        }
+        store.pack_job(&inst.root).map(|(to, j)| pack_job_line(&to, &j))
+    }
+
+    /// `chip`: how much it says (`FactFold::chip`): 0 all its words,
+    /// 1 "Update" (or how far it got), 2 its icon.
+    fn version_chip(&self, inst: &Instance, chip: u8, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
+        let full = self.chip_words(inst, cx)?;
+        let store = self.store.read(cx);
         let theme = cx.theme();
         let now = inst
             .pack
@@ -2394,19 +2416,12 @@ impl LibraryView {
             .map(|p| if p.version.starts_with(|c: char| c.is_ascii_digit()) { format!("v{}", p.version) } else { p.version.clone() });
         let now_line = now.as_ref().map(|v| format!(". Now on {v}")).unwrap_or_default();
         if let Some(f) = store.pack_update(inst).cloned() {
-            // The version as the tag under the pack's name says it; the
-            // file's full name when none can be read from it.
-            let pack_name = inst.pack.as_ref().map(|p| p.name.as_str()).unwrap_or_default();
-            let short = match hopper::groupkey::update_label(pack_name, &f) {
-                Some(v) => format!("Update to {v}"),
-                None => "Update pack".to_string(),
-            };
             let tip = match store.hold_reason(&inst.root) {
                 Some(why) => why.to_string(),
                 None => format!("Update pack to {}{now_line}", f.display_name),
             };
-            let words = match lv {
-                0 => short,
+            let words = match chip {
+                0 => full,
                 1 => "Update".into(),
                 _ => String::new(),
             };
@@ -2426,10 +2441,9 @@ impl LibraryView {
         }
         // While its update runs (the dialog closed on Update) the same spot
         // shows how far it got, as Tasks does.
-        let (to, j) = store.pack_job(&inst.root)?;
-        let full = pack_job_line(&to, &j);
-        let words = match (lv, j.progress) {
-            (0, _) => full.clone(),
+        let (_, j) = store.pack_job(&inst.root)?;
+        let words = match (chip == 0, j.progress) {
+            (true, _) => full.clone(),
             (_, Some(p)) => format!("{}%", (p.clamp(0.0, 1.0) * 100.0).floor() as u32),
             (_, None) => "Updating".into(),
         };
@@ -2455,7 +2469,22 @@ impl LibraryView {
             let s = self.store.read(cx);
             s.pack_update(inst).is_some() || s.pack_job(&inst.root).is_some()
         };
-        let chip = self.version_chip(inst, cx);
+        let fold = {
+            let s = self.store.read(cx);
+            let mem = s
+                .instance(&inst.root)
+                .map(|full| ram_label(hopper::memory::effective_mb(full, s.settings().default_memory_mb)))
+                .unwrap_or_default();
+            let ver = inst.pack.as_ref().filter(|p| !p.version.is_empty()).map(|p| pack_version_label(&p.version));
+            let rem: f32 = cx.theme().font_size.into();
+            let room = match self.facts_w.get() {
+                w if w > 0. => w / rem,
+                _ => f32::MAX,
+            };
+            let chip = self.chip_words(inst, cx);
+            fact_fold(room, &inst.game_version, &store::loader_label(&inst.loader), ver.as_deref(), chip.as_deref(), &mem)
+        };
+        let chip = self.version_chip(inst, fold.chip, cx);
         let store = self.store.read(cx);
         let theme = cx.theme();
 
@@ -2498,19 +2527,20 @@ impl LibraryView {
             };
             crate::hero::fact(icon, color, text)
         };
-        let fact_texts: Vec<String> = [format!("Minecraft {}", inst.game_version), store::loader_label(&inst.loader)]
-            .into_iter()
-            .chain(match &chip {
-                // The name column keeps room for the update's words, and
-                // three characters' worth for its icon and border.
-                Some((_, words)) => Some(format!("{words}   ")),
-                None => inst.pack.as_ref().filter(|p| !p.version.is_empty()).map(|p| format!("v{}", p.version)),
-            })
-            .collect();
-        let facts = crate::hero::facts_row(cx)
-            .child(fact(IconName::Box, format!("Minecraft {}", inst.game_version)))
+        // The main facts (Minecraft, loader, version or update, memory), then
+        // the quiet ones, which go whole from the end when the row is short
+        // (`hero::soft_facts`): downloads, author, size, time played.
+        let main = h_flex()
+            .gap_4()
+            .min_w_0()
+            .overflow_hidden()
+            .child(fact(
+                IconName::Box,
+                if fold.mc_short { inst.game_version.clone() } else { format!("Minecraft {}", inst.game_version) },
+            ))
             .child({
-                let f = fact(IconName::Blocks, store::loader_label(&inst.loader));
+                let loader = store::loader_label(&inst.loader);
+                let f = fact(IconName::Blocks, if fold.loader_short { loader_name(&loader).to_string() } else { loader });
                 if inst.loader.is_empty() {
                     f.into_any_element()
                 } else {
@@ -2533,17 +2563,15 @@ impl LibraryView {
             // An update in the version's place (see `version_chip`).
             .when_some(chip, |r, (el, _)| r.child(el))
             .when_some(inst.pack.as_ref().filter(|p| !p.version.is_empty() && !updating), |r, p| {
-                let v = if p.version.starts_with(|c: char| c.is_ascii_digit()) {
-                    format!("v{}", p.version)
-                } else {
-                    p.version.clone()
-                };
+                let v = pack_version_label(&p.version);
                 // Opens the pack's versions and changelogs (Pack versions).
                 let (store, root, pid) = (self.store.clone(), inst.root.clone(), p.project_id);
                 let upd = self.store.read(cx).pack_update(inst).cloned();
                 let fg = theme.foreground;
                 r.child(
                     fact(IconName::Tag, v)
+                        // Kept whole with the memory (see `fact_fold`).
+                        .flex_none()
                         .id("hero-pack-version")
                         .when(pid != 0, |d| {
                             d.clickable(cx)
@@ -2579,16 +2607,26 @@ impl LibraryView {
                         })),
                 )
             })
-            .when_some(store::played(inst.play_seconds), |r, t| {
-                r.child(crate::hero::soft_fact(IconName::Clock, format!("{t} played"), cx))
-            })
-            .when_some(self.sizes.get(&inst.root).and_then(|s| *s), |r, n| {
-                r.child(crate::hero::soft_fact(IconName::HardDrive, hopper::instance_ops::human_bytes(n), cx))
-            })
-            .when_some(page.clone(), |r, (author, downloads, ..)| {
-                r.child(crate::hero::soft_fact(IconName::User, format!("by {author}"), cx))
-                    .child(crate::hero::soft_fact(IconName::Download, downloads, cx))
-            });
+            ;
+        let soft: Vec<Div> = [
+            store::played(inst.play_seconds).map(|t| crate::hero::soft_fact(IconName::Clock, format!("{t} played"), cx)),
+            self.sizes
+                .get(&inst.root)
+                .and_then(|s| *s)
+                .map(|n| crate::hero::soft_fact(IconName::HardDrive, hopper::instance_ops::human_bytes(n), cx)),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(page.clone().into_iter().flat_map(|(author, downloads, ..)| {
+            [crate::hero::soft_fact(IconName::User, format!("by {author}"), cx), crate::hero::soft_fact(IconName::Download, downloads, cx)]
+        }))
+        .collect();
+        let facts = crate::hero::facts_row(cx)
+            .relative()
+            .gap_0()
+            .child(main)
+            .child(crate::hero::soft_facts(soft))
+            .child(widgets::width_probe(self.facts_w.clone(), cx.entity_id()));
         let summary = page
             .map(|(_, _, s, ..)| s)
             .filter(|s| !s.trim().is_empty())
@@ -2613,6 +2651,7 @@ impl LibraryView {
                 summary: summary.map(IntoElement::into_any_element),
                 stats,
                 actions,
+                inline_actions: true,
                 fit: Some(crate::hero::HeroFit {
                     pills: self.hero_pills.clone(),
                     pill_names,
@@ -2620,7 +2659,8 @@ impl LibraryView {
                     stats: self.hero_stats.clone(),
                     actions_max: HEADER_FIT_MAX,
                     actions_key,
-                    facts: fact_texts,
+                    // The facts have their own line (inline actions).
+                    facts: Vec::new(),
                     view: cx.entity_id(),
                 }),
             },
@@ -3304,6 +3344,66 @@ const EARLY_FOLDS: usize = 3;
 
 /// The hero's memory fact: "12 GB RAM", or "4.5 GB RAM" for a part GB (the
 /// Settings tab's figure, without its ".0").
+/// A pack's version as the header shows it: "v8.7", or as it is when it
+/// doesn't start with a number.
+fn pack_version_label(v: &str) -> String {
+    if v.starts_with(|c: char| c.is_ascii_digit()) { format!("v{v}") } else { v.to_string() }
+}
+
+/// A loader's name without its version ("NeoForge 21.1.259" to "NeoForge").
+fn loader_name(label: &str) -> &str {
+    label.split_whitespace().next().unwrap_or(label)
+}
+
+/// How far the header's main facts shorten.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct FactFold {
+    /// The update chip: 0 all its words, 1 "Update", 2 its icon.
+    chip: u8,
+    /// The loader by its name alone.
+    loader_short: bool,
+    /// Minecraft by its version alone.
+    mc_short: bool,
+}
+
+/// How far the header's main facts (Minecraft, loader, version or update,
+/// memory) shorten to fit the facts line's `room` (rem): word by word, and
+/// never into a cut-off stub. The chip says "Update", the loader only its
+/// name, the chip goes to its icon, Minecraft only its version; the version
+/// and the memory stay whole to the last. Texts are reckoned at the facts'
+/// widest letters (0.45 rem), with each fact's icon and the gap before it.
+fn fact_fold(room: f32, mc: &str, loader: &str, ver: Option<&str>, chip: Option<&str>, mem: &str) -> FactFold {
+    let w = |t: &str| t.chars().count() as f32 * 0.45 + 2.1;
+    let need = |f: FactFold| {
+        let mc = if f.mc_short { w(mc) } else { w(&format!("Minecraft {mc}")) };
+        let loader = if loader.is_empty() { 0. } else if f.loader_short { w(loader_name(loader)) } else { w(loader) };
+        let chip = match (chip, f.chip) {
+            (None, _) => ver.map_or(0., w),
+            (Some(c), 0) => w(c) + 1.,
+            (Some(_), 1) => w("Update") + 1.,
+            (Some(_), _) => 3.,
+        };
+        mc + loader + chip + w(mem) - 1.
+    };
+    let (update, has_version) = (chip.is_some(), loader_name(loader) != loader);
+    let steps: [(bool, fn(&mut FactFold)); 4] = [
+        (update, |f| f.chip = 1),
+        (has_version, |f| f.loader_short = true),
+        (update, |f| f.chip = 2),
+        (true, |f| f.mc_short = true),
+    ];
+    let mut at = FactFold::default();
+    for (go, shorten) in steps {
+        if need(at) <= room {
+            break;
+        }
+        if go {
+            shorten(&mut at);
+        }
+    }
+    at
+}
+
 fn ram_label(mb: u32) -> String {
     let gb = mb as f32 / 1024.;
     if mb % 1024 == 0 { format!("{} GB RAM", mb / 1024) } else { format!("{gb:.1} GB RAM") }
@@ -3311,7 +3411,23 @@ fn ram_label(mb: u32) -> String {
 
 #[cfg(test)]
 mod header_tests {
-    use super::{bar_level, ram_label, BAR, EARLY_FOLDS, FOLD_FIRST};
+    use super::{bar_level, fact_fold, ram_label, FactFold, BAR, EARLY_FOLDS, FOLD_FIRST};
+
+    #[test]
+    fn main_facts_shorten_by_words_and_keep_version_and_memory() {
+        let f = |room| fact_fold(room, "1.21.1", "NeoForge 21.1.259", Some("v8.7"), Some("Update to v8.7"), "12 GB RAM");
+        assert_eq!(f(100.), FactFold::default());
+        let steps: Vec<FactFold> = (0..100).rev().map(|r| f(r as f32)).collect();
+        // Each narrower room shortens as much or more, in order.
+        assert!(steps.windows(2).all(|p| p[1].chip >= p[0].chip));
+        assert_eq!(f(0.), FactFold { chip: 2, loader_short: true, mc_short: true });
+        // "Update" goes before the loader's version; the icon after it.
+        let at = steps.iter().find(|s| s.loader_short).unwrap();
+        assert_eq!(at.chip, 1);
+        // With no update the version takes the chip's place, never shortened.
+        let n = fact_fold(0., "1.21.1", "Fabric", Some("v8.7"), None, "12 GB RAM");
+        assert_eq!(n, FactFold { chip: 0, loader_short: false, mc_short: true });
+    }
 
     #[test]
     fn ram_reads_like_the_settings_tab() {

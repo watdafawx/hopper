@@ -37,6 +37,10 @@ pub struct Hero {
     /// (value, label) figures, shown in one box over the actions.
     pub stats: Vec<(String, String)>,
     pub actions: Div,
+    /// The actions on the title's line rather than in a column of their
+    /// own, so the facts and summary lines run the name column's full width
+    /// (the instance page; a server's figures box needs the column).
+    pub inline_actions: bool,
     /// Fits the pills and the actions to the room the page has (see
     /// [`HeroFit`]); without it they keep their full width.
     pub fit: Option<HeroFit>,
@@ -144,6 +148,22 @@ pub fn soft_fact(icon: IconName, text: impl Into<SharedString>, cx: &App) -> Div
         .child(div().min_w_0().truncate().child(text.into()))
 }
 
+/// The quiet facts after the main ones, as whole facts or not at all: the
+/// ones that don't fit wrap onto a hidden second line, from the end, so the
+/// last (least important) go first and none is cut to a stub. The zero-wide
+/// first item makes even the first fact wrap away rather than be cut.
+/// Goes in a [`facts_row`] with `.gap_0()`; each fact keeps its gap itself.
+pub fn soft_facts(facts: Vec<Div>) -> Div {
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .flex_wrap()
+        .h(rems(1.25))
+        .overflow_hidden()
+        .child(div().h(rems(1.25)))
+        .children(facts.into_iter().map(|f| div().flex_none().h(rems(1.25)).flex().items_center().pl_4().child(f.flex_shrink(0.))))
+}
+
 /// The facts row a hero's facts go in.
 pub fn facts_row(cx: &App) -> Div {
     h_flex()
@@ -169,11 +189,12 @@ pub fn render(h: Hero, cx: &App) -> AnyElement {
     // and still doesn't fit, so the name gives up the room it kept and
     // ellipsizes instead of the actions being cut off at the edge.
     let squeezed = fit.as_ref().is_some_and(|f| f.actions.level() > f.actions_max);
-    let title_min = fit
-        .as_ref()
-        .filter(|_| !squeezed)
-        .map_or(TITLE_MIN, |f| name_room(h.title.as_ref(), &f.facts));
-    let keep = fit.as_ref().map_or(TITLE_MIN, |f| name_room(h.title.as_ref(), &f.facts));
+    let inline = h.inline_actions;
+    // Inline, the facts don't share the actions' room: the title alone
+    // keeps its room before they give way.
+    let room_for = |f: &HeroFit| if inline { name_room(h.title.as_ref(), &[]) } else { name_room(h.title.as_ref(), &f.facts) };
+    let title_min = fit.as_ref().filter(|_| !squeezed).map_or(TITLE_MIN, room_for);
+    let keep = fit.as_ref().map_or(TITLE_MIN, room_for);
     // Past that (a side panel at its widest): the name at its least still
     // leaves the actions short, so the art gives its room too.
     // Decided from the page's room, not from what the actions still lack:
@@ -322,9 +343,35 @@ pub fn render(h: Hero, cx: &App) -> AnyElement {
 
     // Pills over the title, the facts under it; on the right the figures
     // in one box over the actions.
+    let title = div()
+        .text_size(rems(1.65))
+        .font_weight(FontWeight::EXTRA_BOLD)
+        .line_height(relative(1.15))
+        .truncate()
+        .child(h.title);
+    let fitted_actions = |actions: Div| match &fit {
+        Some(f) => f.actions.wrap("hero-actions", actions, f.actions_max + 1, f.actions_key, f.view).into_any_element(),
+        None => actions.into_any_element(),
+    };
+    let (title_line, side_actions) = if inline {
+        // The title gives way (ends in "…") before the actions, which never
+        // run over it: they are its neighbours, not on top of it.
+        let line = h_flex()
+            .items_center()
+            .gap_4()
+            .child(title.flex_1().min_w(rems(title_min.min(TITLE_MIN))))
+            .child(div().flex_none().child(fitted_actions(h.actions)));
+        (line.into_any_element(), None)
+    } else {
+        (title.into_any_element(), Some(h.actions))
+    };
+    // Inline, the block is centred in the hero's usual height and the
+    // summary hangs under it in the taller hero's extra room: the title's
+    // line, Play with it, is in the same place on every tab.
+    let summary = h.summary;
     let content = h_flex()
         .absolute()
-        .inset_0()
+        .map(|r| if inline { r.top_0().left_0().right_0().h(rems(HERO)) } else { r.inset_0() })
         .items_center()
         .gap_5()
         .px_6()
@@ -332,23 +379,19 @@ pub fn render(h: Hero, cx: &App) -> AnyElement {
         .child(
             v_flex()
                 .flex_1()
-                .min_w(rems(title_min))
+                .map(|c| if inline { c.min_w_0().relative() } else { c.min_w(rems(title_min)) })
                 .gap_1p5()
                 // The pill row keeps its room when it is empty, so the name
                 // doesn't slide when the first pill appears.
                 .child(if has_pills { pills } else { div().h(rems(PILL_ROW)).into_any_element() })
-                .child(
-                    div()
-                        .text_size(rems(1.65))
-                        .font_weight(FontWeight::EXTRA_BOLD)
-                        .line_height(relative(1.15))
-                        .truncate()
-                        .child(h.title),
-                )
+                .child(title_line)
                 .child(h.facts)
-                .children(h.summary),
+                .map(|c| match (inline, summary) {
+                    (true, Some(s)) => c.child(div().absolute().top_full().left_0().right_0().pt_1p5().child(s)),
+                    (_, s) => c.children(s),
+                }),
         )
-        .child(
+        .when_some(side_actions, |r, actions| r.child(
             v_flex()
                 // At the actions' last level they take the room they're
                 // given (a server's one-line note is cut short): the column
@@ -366,20 +409,16 @@ pub fn render(h: Hero, cx: &App) -> AnyElement {
                     ),
                     _ => c.children(stats.map(|s| s.mb_3())),
                 })
-                .child(match &fit {
-                    Some(f) => f
-                        .actions
-                        .wrap("hero-actions", h.actions, f.actions_max + 1, f.actions_key, f.view)
-                        .into_any_element(),
-                    None => h.actions.into_any_element(),
-                }),
-        )
+                .child(fitted_actions(actions)),
+        ))
         // The room the actions may take: the row less its padding, the art,
         // the gaps and the room the name keeps (the same at every level, so
         // the level a room settles on doesn't move the room). The figures
         // get the same room.
         .when_some(fit.as_ref(), |r, f| {
-            let minus = 1.5 * 2. + 6.5 + 1.25 * 2. + keep;
+            // Inline: the art's gap and the title's (1 rem) instead of the
+            // two column gaps.
+            let minus = 1.5 * 2. + 6.5 + if inline { 1.25 + 1. } else { 1.25 * 2. } + keep;
             r.child(f.actions.room_probe(minus, f.actions_max + 1, f.view))
                 .when(n_stats > 0, |r| r.child(f.stats.room_probe(minus, stats_max, f.view)))
         });
