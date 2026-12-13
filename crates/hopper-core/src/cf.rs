@@ -981,8 +981,17 @@ pub fn search(s: &Search) -> anyhow::Result<(Vec<Mod>, Pagination)> {
     if let Some(c) = s.category {
         q.push(("categoryId", c.to_string()));
     }
-    let page: Page<Mod> = get("/v1/mods/search", &q)?;
+    let mut page: Page<Mod> = get("/v1/mods/search", &q)?;
+    if s.sort == SortField::TotalDownloads {
+        by_downloads(&mut page.data);
+    }
     Ok((page.data, page.pagination))
+}
+
+/// CurseForge's search doesn't order by the download count it returns, so a
+/// page comes back with smaller numbers above bigger ones. Put it in order.
+fn by_downloads(mods: &mut [Mod]) {
+    mods.sort_by(|a, b| b.download_count.total_cmp(&a.download_count));
 }
 
 /// Every project by one author, most downloaded first.
@@ -996,11 +1005,13 @@ pub fn author_mods(author_id: u64) -> anyhow::Result<Vec<Mod>> {
     ];
     let page: Page<Mod> = get("/v1/mods/search", &q)?;
     // Only the author's own, should the filter ever be ignored.
-    Ok(page
+    let mut mods: Vec<Mod> = page
         .data
         .into_iter()
         .filter(|m| m.authors.iter().any(|a| a.id == author_id))
-        .collect())
+        .collect();
+    by_downloads(&mut mods);
+    Ok(mods)
 }
 
 /// The project with this page slug (in `class`, when known).
@@ -1996,6 +2007,16 @@ mod server_files_tests {
         };
         assert!(mr(true).has_server_files());
         assert!(!mr(false).has_server_files());
+    }
+
+    #[test]
+    fn downloads_page_is_put_in_order() {
+        let mut mods: Vec<Mod> = [23_254.0, 51_500.0, 14_779.0]
+            .map(|download_count| Mod { download_count, ..Default::default() })
+            .into();
+        by_downloads(&mut mods);
+        let counts: Vec<f64> = mods.iter().map(|m| m.download_count).collect();
+        assert_eq!(counts, [51_500.0, 23_254.0, 14_779.0]);
     }
 
     #[test]
