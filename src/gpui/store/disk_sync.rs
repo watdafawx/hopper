@@ -7,6 +7,19 @@ use hopper::disk_watch::{Area, Change, DiskWatch};
 use hopper::instances;
 use std::path::{Path, PathBuf};
 
+/// The instance folder a change is in.
+fn changed_root(c: &Change) -> &Path {
+    match c {
+        Change::Instance(r) | Change::Gone(r) | Change::Content(r, _) => r,
+    }
+}
+
+/// Held-back changes, split into those that can be looked at now and those
+/// whose folder is still being written.
+fn split_held(changes: Vec<Change>, writing: impl Fn(&Path) -> bool) -> (Vec<Change>, Vec<Change>) {
+    changes.into_iter().partition(|c| !writing(changed_root(c)))
+}
+
 /// Starts the watcher; its changes come back as [`Msg::Disk`].
 pub(super) fn start(tx: MsgTx) -> DiskWatch {
     DiskWatch::start(move |changes| {
@@ -48,9 +61,7 @@ impl Store {
 
     pub(super) fn disk_changed(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
         for c in changes {
-            let root = match &c {
-                Change::Instance(r) | Change::Gone(r) | Change::Content(r, _) => r.clone(),
-            };
+            let root = changed_root(&c).to_path_buf();
             // Mods or packs changed under a running game: say so in its tabs.
             if let Change::Content(_, Area::Mods | Area::ResourcePacks | Area::ShaderPacks) = &c {
                 self.note_content(&root);
@@ -90,12 +101,17 @@ impl Store {
     }
 
     /// Tries changes held back by a job again, once nothing writes there.
+    /// Ones still held are left alone: this runs after every batch of
+    /// messages, and seeing them as new each time compared the paired server
+    /// again and again until it refused ("Too many requests").
     pub(super) fn retry_disk(&mut self, cx: &mut Context<Self>) {
         if self.disk_later.is_empty() {
             return;
         }
         let later = std::mem::take(&mut self.disk_later);
-        self.disk_changed(later, cx);
+        let (ready, held) = split_held(later, |root| self.writing(root));
+        self.disk_later = held;
+        self.disk_changed(ready, cx);
     }
 
     /// Reads instances again whose file another program held open when they
@@ -168,5 +184,21 @@ impl Store {
         self.updates.remove(root);
         self.pending.remove(root);
         self.sync_watched();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // By name: `super::*` would bring in the UI kit's own `test`.
+    use super::split_held;
+    use hopper::disk_watch::{Area, Change};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_change_stays_held_while_its_folder_is_written() {
+        let busy = Change::Content(PathBuf::from("busy"), Area::Mods);
+        let free = Change::Content(PathBuf::from("free"), Area::Mods);
+        let (ready, held) = split_held(vec![busy.clone(), free.clone()], |r| r == Path::new("busy"));
+        assert!(ready == [free] && held == [busy]);
     }
 }
