@@ -155,6 +155,13 @@ footer a:hover{color:var(--fg)}
       <div><span class="tag warn">checked by tests only</span><ul class="tested"><li>Tests cover bad signatures, a changed file, an old update replayed, a mirror that is down or slow, and the fallback to GitHub, including a full install on a temporary copy.</li><li>The same mirror measured on the desktop: a 37 MB update took 7.6 s from the mirror, while GitHub gave 16 MB in 150 s.</li><li>Not seen: a real Hopper Server updating from the mirror, a Linux build, and the new release step on GitHub. The first update after this one is the first to use it.</li></ul></div>
 </article>
 </section>
+<section class="rel" id="v0-106-2"><div class="relhead"><h2>Hopper 0.106.2 · Hopper Server 0.86.5</h2><span class="when">13 Dec 2026</span></div>
+<p class="lede">The Downloads sort is in order again.</p>
+<article class="cl">
+      <h3>Sorting CurseForge by Downloads</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>CurseForge sends results slightly out of order, so a mod with 51.5K downloads could sit under one with 23.3K.</dd><dt>After</dt><dd>Hopper puts each page of results in order.</dd></dl><ul class="files"><li>crates/hopper-core/src/cf.rs</li></ul>
+      <div><span class="tag warn">not seen on screen</span><ul class="tested"><li>Live search for "pale": the first 40 results are in order. One pair further down, where the second page starts, is still swapped.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-106-1"><div class="relhead"><h2>Hopper 0.106.1</h2><span class="when">12 Dec 2026</span></div>
 <p class="lede">The Performance tab stops lagging.</p>
 <article class="cl">
