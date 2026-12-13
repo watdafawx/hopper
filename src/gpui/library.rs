@@ -118,10 +118,14 @@ impl InstTab {
         }
     }
 
-    /// Resource packs, shaders and data packs: one "Packs" tab in the bar,
-    /// with sub-tabs.
-    pub(crate) fn is_pack(self) -> bool {
-        matches!(self, InstTab::ResourcePacks | InstTab::Shaders | InstTab::Datapacks)
+    /// Which of [`GROUPS`] it is a sub-tab of.
+    fn group(self) -> Option<usize> {
+        GROUPS.iter().position(|g| g.tabs.contains(&self))
+    }
+
+    /// The bar tab it shows under: its group's first, else itself.
+    fn slot(self) -> InstTab {
+        self.group().map_or(self, |g| GROUPS[g].tabs[0])
     }
 
     /// The addon class a tab lists, for the tabs that list addons.
@@ -136,10 +140,33 @@ impl InstTab {
     }
 }
 
-/// The bar's tabs, left to right; `ResourcePacks` stands for "Packs". The
-/// Server tab comes last when there is one (see `server_tab_look`). "On
-/// this network" is a page of the Friends panel.
-const BAR: [InstTab; 9] = [
+/// A bar tab that stands for several pages, with sub-tabs above the body.
+/// Its first page is the one in [`BAR`].
+struct Group {
+    label: &'static str,
+    icon: IconName,
+    tabs: &'static [InstTab],
+}
+
+const GROUPS: [Group; 2] = [
+    Group { label: "Packs", icon: IconName::Layers, tabs: &[InstTab::ResourcePacks, InstTab::Shaders, InstTab::Datapacks] },
+    Group { label: "Logs & performance", icon: IconName::Stethoscope, tabs: &[InstTab::Logs, InstTab::Performance] },
+];
+
+/// What a click on the bar tab `tab` opens: its group's sub-tab used last
+/// (`last`, one per group), except Logs & crashes while that has something
+/// unseen.
+fn bar_opens(tab: InstTab, news: bool, last: &[InstTab; GROUPS.len()]) -> InstTab {
+    if news && tab == InstTab::Logs {
+        return tab;
+    }
+    tab.group().map_or(tab, |g| last[g])
+}
+
+/// The bar's tabs, left to right; a group's first tab stands for it (see
+/// [`GROUPS`]). The Server tab comes last when there is one (see
+/// `server_tab_look`). "On this network" is a page of the Friends panel.
+const BAR: [InstTab; 8] = [
     InstTab::Overview,
     InstTab::Mods,
     InstTab::ResourcePacks,
@@ -147,14 +174,12 @@ const BAR: [InstTab; 9] = [
     InstTab::Configs,
     InstTab::Screenshots,
     InstTab::Logs,
-    InstTab::Performance,
     InstTab::Settings,
 ];
 
 /// Which bar tabs fold into "More" first on a narrow page: Settings stays
 /// longer than the tabs before it, since players look for it (memory).
-const FOLD_FIRST: [InstTab; 10] = [
-    InstTab::Performance,
+const FOLD_FIRST: [InstTab; 9] = [
     InstTab::Logs,
     InstTab::Screenshots,
     InstTab::Configs,
@@ -174,9 +199,6 @@ struct ServerTabLook {
     count: Option<(u32, u32)>,
     tip: Option<String>,
 }
-/// The sub-tabs of "Packs".
-const PACKS: [InstTab; 3] = [InstTab::ResourcePacks, InstTab::Shaders, InstTab::Datapacks];
-
 /// The tabs of `hopper::update_list::KINDS`, in the same order.
 const KIND_TABS: [InstTab; 4] = [InstTab::Mods, InstTab::ResourcePacks, InstTab::Shaders, InstTab::Datapacks];
 
@@ -332,8 +354,8 @@ pub struct LibraryView {
     /// Where each tab was last laid out, for the underline.
     /// (left, width) of each tab from the first one's left edge.
     tab_bounds: Rc<RefCell<Vec<(Pixels, Pixels)>>>,
-    /// The pack sub-tab "Packs" opens on: the last one shown.
-    last_pack: InstTab,
+    /// Each group's sub-tab shown last.
+    last_sub: [InstTab; GROUPS.len()],
     /// The window's width and rem size at the last render, for fitting the
     /// tab bar.
     view_w: Pixels,
@@ -826,7 +848,10 @@ impl LibraryView {
             tab_moved: None,
             tab_serial: 0,
             tab_bounds: Default::default(),
-            last_pack: InstTab::ResourcePacks,
+            last_sub: std::array::from_fn(|g| {
+                let tabs = GROUPS[g].tabs;
+                if tabs.contains(&first_tab) { first_tab } else { tabs[0] }
+            }),
             view_w: px(1440.),
             rem: px(16.),
             blurs: HashMap::new(),
@@ -1154,8 +1179,8 @@ impl LibraryView {
 
     fn set_tab(&mut self, tab: InstTab, cx: &mut Context<Self>) {
         let _t = crate::frame_log::span("lib.set_tab");
-        if tab.is_pack() {
-            self.last_pack = tab;
+        if let Some(g) = tab.group() {
+            self.last_sub[g] = tab;
         }
         if self.tab == InstTab::Server && tab != InstTab::Server {
             self.server.update(cx, |p, cx| p.hidden(cx));
@@ -2682,7 +2707,6 @@ impl LibraryView {
         let news = self.logs_news(inst, cx).filter(|(key, _)| !self.store.read(cx).notice_hidden(key));
         let server = self.server_tab_look(inst, cx);
         let theme = cx.theme();
-        let slot = |tab: InstTab| if tab.is_pack() { InstTab::ResourcePacks } else { tab };
         let bar: Vec<InstTab> = BAR.iter().copied().chain(server.as_ref().map(|_| InstTab::Server)).collect();
         // Which bar tabs fit: the bar is measured against the room the page
         // really has (side panels and the instance list taken out). As room
@@ -2693,9 +2717,9 @@ impl LibraryView {
         let lv = bar_level(self.tabs_fit.level(), bar.len());
         // The open tab always shows: the next in line folds in its place.
         let hide: Vec<InstTab> =
-            FOLD_FIRST.iter().copied().filter(|t| bar.contains(t) && *t != slot(self.tab)).take(lv.folds).collect();
+            FOLD_FIRST.iter().copied().filter(|t| bar.contains(t) && *t != self.tab.slot()).take(lv.folds).collect();
         let (shown, folded): (Vec<InstTab>, Vec<InstTab>) = bar.iter().partition(|t| !hide.contains(t));
-        let pos = |tab: InstTab| shown.iter().position(|t| *t == slot(tab));
+        let pos = |tab: InstTab| shown.iter().position(|t| *t == tab.slot());
         let (to, from) = (pos(self.tab), pos(self.tab_from));
         // The same jars the table's "All" counts: the mods the game lists
         // plus the loose jars in the folder.
@@ -2705,13 +2729,14 @@ impl LibraryView {
             shown
                 .iter()
                 .map(|t| {
-                    let c = t.class().filter(|_| !t.is_pack())?;
+                    let c = t.class().filter(|_| t.group().is_none())?;
                     Some(full.map_or(0, |i| crate::addons::shown_count(i, c)) + if c == cf::CLASS_MODS { loose } else { 0 })
                 })
                 .collect()
         };
+        let has_news = news.is_some();
         let items = shown.iter().enumerate().map(|(i, t)| {
-            let active = *t == slot(self.tab);
+            let active = *t == self.tab.slot();
             let count = counts[i];
             let tab = *t;
             // Labels go first: only the open tab keeps its words (and its
@@ -2758,12 +2783,9 @@ impl LibraryView {
                 .when(words, |d| d.child(div().min_w_0().when(look.is_some(), |d| d.max_w(rems(12.))).truncate().child(label)))
                 .when_some(players, |d, (on, max)| d.child(widgets::players_figure(on, max, false, theme.muted_foreground)))
                 .when_some(tip.filter(|_| !dialog), |d, tip| d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)))
-                .when_some(news.clone().filter(|_| tab == InstTab::Logs && !active), |d, (_, color)| d.child(widgets::tab_dot(color)))
+                .when_some(news.clone().filter(|_| tab == InstTab::Logs && self.tab != InstTab::Logs), |d, (_, color)| d.child(widgets::tab_dot(color)))
                 .when_some(count.filter(|_| words), |d, n| d.child(div().text_xs().text_color(theme.muted_foreground).child(n.to_string())))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let to = if tab.is_pack() { this.last_pack } else { tab };
-                    this.set_tab(to, cx)
-                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_tab(bar_opens(tab, has_news, &this.last_sub), cx)))
         });
         let (bounds, entity) = (self.tab_bounds.clone(), cx.entity_id());
         let strip = h_flex()
@@ -2816,15 +2838,12 @@ impl LibraryView {
                 .collect();
             widgets::tabs_more_button("inst-tabs-more", items, lv.tiny, dialog, move |i, _, cx| {
                 let t = list[i];
-                view.update(cx, |this, cx| {
-                    let to = if t.is_pack() { this.last_pack } else { t };
-                    this.set_tab(to, cx)
-                });
+                view.update(cx, |this, cx| this.set_tab(bar_opens(t, has_news, &this.last_sub), cx));
             })
         });
         let server_key = server.as_ref().map(|l| format!("{}{:?}", l.label, l.count)).unwrap_or_default();
         let key = widgets::fit_key(
-            BAR.iter().map(|t| Self::bar_label(*t)).chain([Self::bar_label(slot(self.tab)), server_key.as_str()]),
+            BAR.iter().map(|t| Self::bar_label(*t)).chain([Self::bar_label(self.tab.slot()), server_key.as_str()]),
         );
         h_flex()
             .flex_none()
@@ -2858,7 +2877,6 @@ impl LibraryView {
             .into_any_element()
     }
 
-    /// A bar tab's name: "Packs" for the pack tabs.
     /// What the Logs & crashes tab has to show that wasn't looked at yet:
     /// its settings key and the dot's color (red: the game crashed; amber:
     /// problems it will hit loading). The key names the crash or the
@@ -2874,19 +2892,25 @@ impl LibraryView {
         (n > 0).then(|| (hopper::settings::notice_key(&place, "logs-seen", &format!("load|{n}")), theme.warning))
     }
 
+    /// A bar tab's name: its group's, for one that stands for several.
     fn bar_label(t: InstTab) -> &'static str {
-        if t.is_pack() { "Packs" } else { t.label() }
+        t.group().map_or_else(|| t.label(), |g| GROUPS[g].label)
     }
 
     fn bar_icon(t: InstTab) -> IconName {
-        if t.is_pack() { IconName::Layers } else { t.icon() }
+        t.group().map_or_else(|| t.icon(), |g| GROUPS[g].icon.clone())
     }
 
-    /// Resource packs · Shaders · Data packs, above a pack tab's list.
-    fn pack_tabs(&self, inst: &Instance, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.tab.is_pack() {
-            return None;
-        }
+    /// The open group's sub-tabs, above its page: Resource packs · Shaders ·
+    /// Data packs, or Logs & crashes · Performance.
+    fn sub_tabs(&self, inst: &Instance, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let g = self.tab.group()?;
+        let subs = GROUPS[g].tabs;
+        // The bar's dot again, on the sub-tab it's about.
+        let dot = (subs.contains(&InstTab::Logs) && self.tab != InstTab::Logs)
+            .then(|| self.logs_news(inst, cx).filter(|(key, _)| !self.store.read(cx).notice_hidden(key)))
+            .flatten()
+            .and_then(|(_, color)| Some((subs.iter().position(|t| *t == InstTab::Logs)?, color)));
         let inst = self.store.read(cx).instance(&inst.root)?;
         // What's in the folder (hand-added packs too). Data packs live in
         // several places: no one count.
@@ -2909,21 +2933,21 @@ impl LibraryView {
             };
             [count(t), more].join(" ").trim().to_string()
         };
-        let ix = PACKS.iter().position(|t| *t == self.tab).unwrap_or(0);
+        let ix = subs.iter().position(|t| *t == self.tab).unwrap_or(0);
         // The page's width less the `px_6` on both sides: past that the
         // labels shrink to icons rather than the last tab being cut off.
         let avail = widgets::page_room_px().map_or(f32::MAX, |room| room - 3. * f32::from(window.rem_size()));
-        let tabs = PACKS.iter().map(|t| widgets::FitTab { label: t.label().into(), icon: t.icon() }).collect();
+        let tabs = subs.iter().map(|t| widgets::FitTab { label: t.label().into(), icon: t.icon() }).collect();
         // The count after the label as plain muted text, like the bar above it.
-        let counts: Vec<Option<SharedString>> = PACKS.iter().map(|t| Some(count(*t)).filter(|n| !n.is_empty()).map(Into::into)).collect();
+        let counts: Vec<Option<SharedString>> = subs.iter().map(|t| Some(count(*t)).filter(|n| !n.is_empty()).map(Into::into)).collect();
         Some(
             div()
                 .flex_none()
                 .px_6()
                 .pt_3()
                 .child(
-                    widgets::fit_tabs_counted("pack-tabs", tabs, &counts, true, ix, avail, window, cx)
-                        .on_click(cx.listener(|this, ix: &usize, _, cx| this.set_tab(PACKS[*ix], cx))),
+                    widgets::fit_tabs_counted(("sub-tabs", g), tabs, &counts, dot, true, ix, avail, window, cx)
+                        .on_click(cx.listener(move |this, ix: &usize, _, cx| this.set_tab(subs[*ix], cx))),
                 )
                 .into_any_element(),
         )
@@ -3283,7 +3307,7 @@ impl LibraryView {
         .collect();
         let header = self.header(&inst, cx);
         let tabs = self.tabs(&inst, window.has_active_dialog(cx), cx);
-        let pack_tabs = self.pack_tabs(&inst, window, cx);
+        let sub_tabs = self.sub_tabs(&inst, window, cx);
         let body = self.tab_body(&inst, cx);
         let anim = format!("{}:{}", inst.root.display(), self.tab.label());
         // The page scrolls when the header, tabs and notices leave the tab
@@ -3308,7 +3332,7 @@ impl LibraryView {
                                 div().flex_none().child(header),
                             ))
                             .child(tabs)
-                            .children(pack_tabs)
+                            .children(sub_tabs)
                             .child(
                                 h_flex()
                                     .flex_1()
@@ -3343,9 +3367,9 @@ fn bar_level(level: usize, n: usize) -> widgets::TabLevel {
 }
 
 /// How many tabs fold, labels kept, before the bar turns to icons:
-/// Performance, Logs and Screenshots (FOLD_FIRST), so a page a little short
-/// (the instance list open in a 1440 px window) keeps its words.
-const EARLY_FOLDS: usize = 3;
+/// Logs & performance and Screenshots (FOLD_FIRST), so a page a little short
+/// keeps its words.
+const EARLY_FOLDS: usize = 2;
 
 /// The hero's memory fact: "12 GB RAM", or "4.5 GB RAM" for a part GB (the
 /// Settings tab's figure, without its ".0").
@@ -3416,7 +3440,27 @@ fn ram_label(mb: u32) -> String {
 
 #[cfg(test)]
 mod header_tests {
-    use super::{bar_level, fact_fold, ram_label, FactFold, BAR, EARLY_FOLDS, FOLD_FIRST};
+    use super::{bar_level, bar_opens, fact_fold, ram_label, FactFold, InstTab, BAR, EARLY_FOLDS, FOLD_FIRST};
+
+    #[test]
+    fn grouped_pages_share_a_bar_tab_and_keep_their_keys() {
+        for t in InstTab::ALL {
+            assert!(t == InstTab::Server || BAR.contains(&t.slot()));
+            assert!(InstTab::from_key(&t.key()) == Some(t));
+        }
+        assert!(InstTab::Performance.slot() == InstTab::Logs);
+        assert!(InstTab::Datapacks.slot() == InstTab::ResourcePacks);
+    }
+
+    #[test]
+    fn a_group_opens_the_sub_tab_used_last_unless_logs_has_news() {
+        let last = [InstTab::Shaders, InstTab::Performance];
+        assert!(bar_opens(InstTab::Logs, false, &last) == InstTab::Performance);
+        assert!(bar_opens(InstTab::Logs, true, &last) == InstTab::Logs);
+        // News is about logs only: other groups and tabs open as usual.
+        assert!(bar_opens(InstTab::ResourcePacks, true, &last) == InstTab::Shaders);
+        assert!(bar_opens(InstTab::Mods, true, &last) == InstTab::Mods);
+    }
 
     #[test]
     fn main_facts_shorten_by_words_and_keep_version_and_memory() {

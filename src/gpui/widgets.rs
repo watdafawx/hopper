@@ -1266,17 +1266,19 @@ fn tab_label_width(text: &str, window: &Window, cx: &App) -> f32 {
 /// The caller adds the padding and `.on_click`. Used by the mod peek's tab
 /// row and its compact bar.
 pub fn fit_tabs(id: impl Into<ElementId>, tabs: Vec<FitTab>, selected: usize, avail: f32, window: &Window, cx: &App) -> gpui_kit::component::tab::TabBar {
-    fit_tabs_counted(id, tabs, &[], false, selected, avail, window, cx)
+    fit_tabs_counted(id, tabs, &[], None, false, selected, avail, window, cx)
 }
 
 /// [`fit_tabs`] for a row whose tabs have a count after the label (muted, in
-/// `counts`, one per tab or none) and, with `small`, the kit's small size
-/// (the Packs sub-tabs).
+/// `counts`, one per tab or none), a [`tab_dot`] on one of them (`dot`: its
+/// position and colour) and, with `small`, the kit's small size (the
+/// instance page's sub-tabs).
 #[allow(clippy::too_many_arguments)]
 pub fn fit_tabs_counted(
     id: impl Into<ElementId>,
     tabs: Vec<FitTab>,
     counts: &[Option<SharedString>],
+    dot: Option<(usize, Hsla)>,
     small: bool,
     selected: usize,
     avail: f32,
@@ -1286,13 +1288,16 @@ pub fn fit_tabs_counted(
     use gpui_kit::component::tab::{Tab, TabBar};
     let muted = cx.theme().muted_foreground;
     let count = |i: usize| counts.get(i).cloned().flatten();
-    // The count's width is part of the tab's: it follows the label by a gap.
+    let mark = |i: usize| dot.filter(|(at, _)| *at == i).map(|(_, color)| tab_dot(color));
+    // The count's (or dot's) width is part of the tab's: it follows the label
+    // by a gap.
     let widths: Vec<f32> = tabs
         .iter()
         .enumerate()
         .map(|(i, t)| {
             let w = tab_label_width(&t.label, window, cx);
-            w + count(i).map_or(0., |c| TAB_ICON_GAP + tab_label_width(&c, window, cx))
+            let dot = mark(i).map_or(0., |_| TAB_ICON_GAP + TAB_DOT);
+            w + dot + count(i).map_or(0., |c| TAB_ICON_GAP + tab_label_width(&c, window, cx))
         })
         .collect();
     let fit = tabs_fit(&widths, selected, avail);
@@ -1301,7 +1306,10 @@ pub fn fit_tabs_counted(
         let n = count(i);
         let suffix = |n: SharedString| div().text_xs().text_color(muted).child(n);
         if fit == TabsFit::Full {
-            return Tab::new().label(t.label).when_some(n, |tab, n| tab.suffix(suffix(n)));
+            // The kit's tab has one suffix: no row has a count and a dot on
+            // the same tab.
+            let tab = Tab::new().label(t.label).when_some(n, |tab, n| tab.suffix(suffix(n)));
+            return tab.when_some(mark(i), |tab, d| tab.suffix(d));
         }
         let tip: SharedString = match &n {
             Some(c) => format!("{} {c}", t.label).into(),
@@ -1316,9 +1324,14 @@ pub fn fit_tabs_counted(
                 .child(icon)
                 .child(t.label.clone())
                 .when_some(n, |r, n| r.child(suffix(n)))
+                .when_some(mark(i), |r, d| r.child(d))
                 .into_any_element()
         } else {
-            tab_icon_only(ElementId::Name(format!("fit-tab-tip:{i}").into()), t.icon, tip, false).into_any_element()
+            let icon = tab_icon_only(ElementId::Name(format!("fit-tab-tip:{i}").into()), t.icon, tip, false);
+            match mark(i) {
+                Some(d) => h_flex().gap_0p5().child(icon).child(d).into_any_element(),
+                None => icon.into_any_element(),
+            }
         };
         Tab::new().aria_label(t.label).child(inner)
     }))
@@ -4432,8 +4445,10 @@ pub fn clear_search(
 /// A small round mark on a tab that has something unseen: red for a crash,
 /// amber for problems the game will hit at loading.
 pub fn tab_dot(color: Hsla) -> Div {
-    div().flex_none().size(px(7.)).rounded_full().bg(color)
+    div().flex_none().size(px(TAB_DOT)).rounded_full().bg(color)
 }
+
+const TAB_DOT: f32 = 7.;
 
 /// Fits a row of controls to the room it really has, by stepping through
 /// levels the caller defines: level 0 is the full row, each level after it
