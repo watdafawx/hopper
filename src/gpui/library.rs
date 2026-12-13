@@ -2529,7 +2529,7 @@ impl LibraryView {
         };
         // The main facts (Minecraft, loader, version or update, memory), then
         // the quiet ones, which go whole from the end when the row is short
-        // (`hero::soft_facts`): downloads, author, size, time played.
+        // (`hero::soft_facts`): size, then time played.
         let main = h_flex()
             .gap_4()
             .min_w_0()
@@ -2617,10 +2617,14 @@ impl LibraryView {
         ]
         .into_iter()
         .flatten()
-        .chain(page.clone().into_iter().flat_map(|(author, downloads, ..)| {
-            [crate::hero::soft_fact(IconName::User, format!("by {author}"), cx), crate::hero::soft_fact(IconName::Download, downloads, cx)]
-        }))
         .collect();
+        // The pack's author and downloads (Overview only) go after its name.
+        let title_extra = page.clone().map(|(author, downloads, ..)| {
+            crate::hero::soft_facts(vec![
+                crate::hero::soft_fact(IconName::User, format!("by {author}"), cx),
+                crate::hero::soft_fact(IconName::Download, downloads, cx),
+            ])
+        });
         let facts = crate::hero::facts_row(cx)
             .relative()
             .gap_0()
@@ -2652,6 +2656,7 @@ impl LibraryView {
                 stats,
                 actions,
                 inline_actions: true,
+                title_extra,
                 fit: Some(crate::hero::HeroFit {
                     pills: self.hero_pills.clone(),
                     pill_names,

@@ -41,6 +41,10 @@ pub struct Hero {
     /// own, so the facts and summary lines run the name column's full width
     /// (the instance page; a server's figures box needs the column).
     pub inline_actions: bool,
+    /// Quiet facts after the title on its line (`soft_facts`), with
+    /// `inline_actions`: they get only the room the title leaves, and go
+    /// whole from the end before the title gives way.
+    pub title_extra: Option<Div>,
     /// Fits the pills and the actions to the room the page has (see
     /// [`HeroFit`]); without it they keep their full width.
     pub fit: Option<HeroFit>,
@@ -356,10 +360,25 @@ pub fn render(h: Hero, cx: &App) -> AnyElement {
     let (title_line, side_actions) = if inline {
         // The title gives way (ends in "…") before the actions, which never
         // run over it: they are its neighbours, not on top of it.
+        // The title at its own width, the extras in what's left (their
+        // basis is 0), bottoms together: that puts their baseline on the
+        // title's (measured on screen, within 1 px).
+        let name = h_flex()
+            .flex_1()
+            .min_w_0()
+            .items_end()
+            .child(title.flex_grow(0.).flex_shrink(1.).min_w(rems(title_min.min(TITLE_MIN))))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .children(h.title_extra),
+            );
         let line = h_flex()
             .items_center()
             .gap_4()
-            .child(title.flex_1().min_w(rems(title_min.min(TITLE_MIN))))
+            .child(name)
             .child(div().flex_none().child(fitted_actions(h.actions)));
         (line.into_any_element(), None)
     } else {
