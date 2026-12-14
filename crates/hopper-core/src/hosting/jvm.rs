@@ -8,8 +8,8 @@ use std::path::Path;
 
 pub const ARGS_FILE: &str = "user_jvm_args.txt";
 
-/// GC flag sets. Aikar's and ZGC are the same flags the client's Java
-/// settings offer ([`crate::java::PRESETS`]).
+/// GC flag sets. Aikar's and ZGC are the ones a server's Java settings offer
+/// ([`crate::java::PRESETS`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JvmPreset {
     /// Aikar's tuned G1 flags: the usual choice for Minecraft servers.

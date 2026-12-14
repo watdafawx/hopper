@@ -14,7 +14,8 @@ use crate::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use hopper::java::{JavaInstall, PRESETS, recommended_major};
+use hopper::java::{JavaInstall, Side, recommended_major};
+use hopper::jvm_advice;
 use hopper::jvm_args::{self, Control, Options, Pick, Target};
 use hopper::jvm_editor;
 use hopper::settings::JavaPreset;
@@ -60,6 +61,8 @@ pub struct JavaForm {
     /// The Java the arguments are for when the form doesn't pick it (a
     /// server's Settings, which shows its own Java row).
     target: Option<Target>,
+    /// An instance's arguments or a server's: their presets and advice differ.
+    side: Side,
     naming: Option<Naming>,
     name: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
@@ -130,15 +133,18 @@ impl JavaForm {
             explained: None,
             managing: false,
             target: None,
+            side: Side::Client,
             naming: None,
             name,
             _subscriptions: subs,
         }
     }
 
-    /// A server's slider: 1 GB up to `max_gb`, in place of the instance one.
-    /// Call before [`Self::set`].
-    pub fn set_max_gb(&mut self, max_gb: f32, window: &mut Window, cx: &mut Context<Self>) {
+    /// Makes it a server's form: a slider from 1 GB up to `max_gb` in place
+    /// of the instance one, and the server presets and advice. Call before
+    /// [`Self::set`].
+    pub fn set_server(&mut self, max_gb: f32, window: &mut Window, cx: &mut Context<Self>) {
+        self.side = Side::Server;
         let min = self.min_gb;
         self.memory = cx.new(|_| SliderState::new().min(min).max(max_gb.max(min + 1.)).step(0.5).default_value((min, min)));
         self._subscriptions.push(cx.subscribe_in(&self.memory, window, |this, _, e: &SliderEvent, window, cx| {
@@ -520,12 +526,12 @@ impl JavaForm {
             .gap_1()
             .flex_wrap()
             .child(widgets::caption("Presets", cx).text_xs().pr_1())
-            .children(PRESETS.iter().map(|(name, args)| {
+            .children(hopper::java::presets(self.side).into_iter().map(|(name, args)| {
                 Button::new(SharedString::from(format!("preset:{name}")))
                     .xsmall()
                     .ghost()
-                    .label(*name)
-                    .tooltip(*args)
+                    .label(name)
+                    .tooltip(args)
                     .on_click(cx.listener(move |this, _, w, cx| this.set_args(args, w, cx)))
             }))
             .children(saved.iter().enumerate().map(|(i, p)| {
@@ -743,6 +749,7 @@ impl JavaForm {
                     self.args.with_handle(editor, h, |this: &mut Self| &mut this.args, &self.store, cx).max_w(rems(FIELD_W)),
                 )
             })
+            .children(self.advice_list(target, cx))
             .child(
                 h_flex()
                     .w_full().max_w(rems(FIELD_W))
@@ -816,6 +823,102 @@ impl JavaForm {
             java.into_any_element(),
             args.into_any_element(),
         ]
+    }
+
+    /// Takes an advice row (None: all of them) out of the arguments box.
+    fn fix_advice(&mut self, target: Target, id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let args = jvm_advice::fix(&self.args_text, target, self.side, id);
+        self.set_args(&args, window, cx);
+    }
+
+    /// Under the arguments box: flags that can slow the game or do nothing,
+    /// each with a button that edits the text. None when there's nothing to say.
+    fn advice_list(&self, target: Target, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let side = self.side;
+        let advice = jvm_advice::advice(&self.args_text, target, side);
+        if advice.is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let n = advice.len();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut section = None;
+        for a in advice {
+            if section != Some(a.slows) {
+                section = Some(a.slows);
+                rows.push(
+                    div()
+                        .pt_1()
+                        .px_2()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted_foreground)
+                        .child(if a.slows { "CAN SLOW THE GAME" } else { "DOES NOTHING" })
+                        .into_any_element(),
+                );
+            }
+            let row = h_flex()
+                .w_full()
+                .gap_3()
+                .px_2()
+                .py_1()
+                .rounded(theme.radius)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap_x_3()
+                                .text_sm()
+                                .font_family(theme.mono_font_family.clone())
+                                .children(a.flags.into_iter().map(|f| div().min_w_0().child(f))),
+                        )
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(a.why)),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("advice-{}", a.id)))
+                        .xsmall()
+                        .outline()
+                        .flex_none()
+                        .label(a.button)
+                        .on_click(cx.listener(move |this, _, w, cx| this.fix_advice(target, Some(a.id), w, cx))),
+                );
+            rows.push(widgets::row_hover(row, cx).into_any_element());
+        }
+        Some(
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .max_w(rems(FIELD_W))
+                .gap_1()
+                .p_2()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex()
+                        .px_2()
+                        .gap_3()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(format!("{n} thing{} to improve", if n == 1 { "" } else { "s" })),
+                        )
+                        .child(
+                            Button::new("advice-all")
+                                .xsmall()
+                                .outline()
+                                .label("Fix all")
+                                .on_click(cx.listener(move |this, _, w, cx| this.fix_advice(target, None, w, cx))),
+                        ),
+                )
+                .children(rows)
+                .into_any_element(),
+        )
     }
 
     /// The generator: options with a sentence each. Every change rewrites

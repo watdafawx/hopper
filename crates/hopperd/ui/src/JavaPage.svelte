@@ -33,25 +33,33 @@
   const extra = $derived(view?.extra || []);
   const rows = $derived(view?.rows || jvm?.rows || []);
   const tokens = $derived(view?.flags || []);
+  const advice = $derived(view?.advice || []);
+  const sections = $derived(
+    [{ title: 'Can slow the game', slows: true }, { title: 'Does nothing', slows: false }]
+      .map((s) => ({ ...s, rows: advice.filter((a) => a.slows === s.slows) }))
+      .filter((s) => s.rows.length),
+  );
 
   let seq = 0;
-  async function preview(pick) {
+  async function preview(pick, fix) {
     const n = ++seq;
     const sent = flagsText;
     try {
-      const v = await api(`${base}/jvm/preview`, { method: 'POST', body: { xms_mb: xms, xmx_mb: xmx, flags_text: flagsText, ...(pick ? { pick } : {}) } });
+      const v = await api(`${base}/jvm/preview`, { method: 'POST', body: { xms_mb: xms, xmx_mb: xmx, flags_text: flagsText, ...(pick ? { pick } : {}), ...(fix ? { fix } : {}) } });
       if (n !== seq) return;
       view = v;
       spansText = sent;
       if (pick) flagsText = flagsToText(v.flags);
+      // Typed on since the button: keep what was typed.
+      if (fix && flagsText === sent) flagsText = v.text;
     } catch (e) {
-      if (pick) say(e.message, true);
+      if (pick || fix) say(e.message, true);
     }
   }
 
   // Typing and dragging update the preview after a short pause.
   let timer;
-  // loop-safe: flagsText is only set when a flag was picked, and that preview has no pick, so it ends there
+  // loop-safe: flagsText is only set by a pick or a fix, and the preview that follows has neither, so it ends there
   $effect(() => {
     xms; xmx; flagsText;
     clearTimeout(timer);
@@ -120,6 +128,20 @@
 <h4>Java arguments ({lines.length}){#if extra.length}<span class="chip warn">Custom: {extra.length} flag{extra.length === 1 ? '' : 's'} the generator doesn't cover</span>{/if}</h4>
 <div class="tiny muted hint">One per line, saved to user_jvm_args.txt. Edit them by hand or with the generator; type -XX:, -X or -D for suggestions and hover a flag to see what it does.{hasArgsFile ? '' : ' This server has no user_jvm_args.txt yet; its start script may not read one.'}</div>
 <JvmArgsEditor bind:value={flagsText} spans={view?.spans || []} {spansText} catalog={jvm?.catalog || []} dirty={dirty.flags} rows={Math.min(24, Math.max(6, lines.length + 1))} />
+{#if advice.length}
+  <div class="advice">
+    <div class="ahead"><b>{advice.length} thing{advice.length === 1 ? '' : 's'} to improve</b><button class="btn sm" onclick={() => preview(null, 'all')}>Fix all</button></div>
+    {#each sections as s (s.title)}
+      <div class="sect">{s.title}</div>
+      {#each s.rows as a (a.id)}
+        <div class="arow">
+          <div class="what"><div class="aflags mono">{#each a.flags as f, i (i)}<span>{f}</span>{/each}</div><div class="tiny muted">{a.why}</div></div>
+          <button class="btn sm" onclick={() => preview(null, a.id)}>{a.button}</button>
+        </div>
+      {/each}
+    {/each}
+  </div>
+{/if}
 <div class="row tools">
   {#if tokens.length}<button class="btn sm ghost" onclick={() => { showFlags = !showFlags; explained = null; }}>{#if showFlags}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}Explain each</button>{/if}
   <span class="tiny muted">The memory slider sets -Xms and -Xmx.</span>
@@ -182,6 +204,14 @@
   .chip { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: var(--radius-sm); font-size: 11px; text-transform: none; letter-spacing: 0; font-weight: 500; }
   .chip.warn { background: #eab30822; color: var(--ink-gold); }
   .tools { gap: 10px; margin-top: 6px; }
+  .advice { border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 8px; margin-top: 8px; }
+  .ahead { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 8px; }
+  .ahead b { font-weight: 500; }
+  .advice .sect { padding: 8px 8px 2px; }
+  .arow { display: flex; align-items: center; gap: 12px; padding: 4px 8px; border-radius: var(--radius); }
+  .arow:hover { background: var(--hover); }
+  .what { flex: 1; min-width: 0; }
+  .aflags { display: flex; flex-wrap: wrap; column-gap: 12px; font-size: 12px; word-break: break-all; }
   .toks { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
   .tok { font-size: 11px; padding: 2px 7px; border-radius: var(--radius-sm); color: var(--muted); }
   .tok.known { border: 1px solid var(--line2); color: var(--text); }

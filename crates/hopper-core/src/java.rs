@@ -871,7 +871,8 @@ pub fn best(installs: &[JavaInstall], game_version: &str, side: Side) -> Option<
         .find(|r| r.fits)
 }
 
-/// Java argument presets offered in the settings.
+/// Java argument presets for servers. Instances are offered [`MOJANG_G1`] in
+/// place of Aikar's ([`presets`]).
 pub const PRESETS: [(&str, &str); 2] = [
     (
         "G1 tuned (Aikar)",
@@ -882,6 +883,21 @@ pub const PRESETS: [(&str, &str); 2] = [
         "-XX:+UseZGC -XX:+ZGenerational -XX:+AlwaysPreTouch -XX:+DisableExplicitGC",
     ),
 ];
+
+/// The G1 values Mojang's launcher starts the game with.
+pub const MOJANG_G1: (&str, &str) = (
+    "G1 (Mojang's)",
+    "-XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:MaxGCPauseMillis=50 -XX:G1NewSizePercent=20 -XX:G1ReservePercent=20 -XX:G1HeapRegionSize=32M",
+);
+
+/// The presets the settings of an instance (or the global default) or of a
+/// server offer.
+pub fn presets(side: Side) -> [(&'static str, &'static str); 2] {
+    match side {
+        Side::Client => [MOJANG_G1, PRESETS[1]],
+        Side::Server => PRESETS,
+    }
+}
 
 #[cfg(test)]
 mod tests {

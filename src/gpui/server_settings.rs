@@ -59,7 +59,7 @@ impl ServerSettings {
         let java_form = cx.new(|cx| {
             let mut f = JavaForm::new(store.clone(), None, window, cx);
             let max = hopper::jvm_args::memory_max_mb(hopper::hosting::local_panel::total_memory() / (1024 * 1024));
-            f.set_max_gb(max as f32 / 1024.0, window, cx);
+            f.set_server(max as f32 / 1024.0, window, cx);
             f
         });
         let mut inputs = HashMap::new();

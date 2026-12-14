@@ -12,6 +12,8 @@ use hopper_core::hosting::backup;
 use hopper_core::hosting::motd;
 use hopper_core::hosting::properties::{self, PropKind, Properties};
 use hopper_core::hosting::{self, JvmArgs, JvmPreset, Schedule};
+use hopper_core::java::Side;
+use hopper_core::jvm_advice;
 use hopper_core::jvm_args::{self, Options, Pick, Target};
 use hopper_core::jvm_editor;
 use serde::Deserialize;
@@ -195,6 +197,7 @@ fn jvm_view(e: &Entry, a: &JvmArgs, target: Target) -> Value {
         a.flags.iter().filter_map(|f| Some((f.clone(), jvm_args::explain(f)?))).collect();
     json!({
         "rows": o.rows(target), "conflicts": jvm_args::conflicts(&line, target), "extra": o.extra,
+        "advice": jvm_advice::advice(&line, target, Side::Server),
         "start": start, "explain": explain,
         "target": { "major": target.major, "graalvm": target.graalvm, "oracle": target.oracle },
     })
@@ -341,6 +344,9 @@ struct PreviewBody {
     /// A generator pick to apply first: `{ "row": "gc", "index": 2 }` or
     /// `{ "row": "pre_touch", "on": true }`.
     pick: Option<PickBody>,
+    /// An advice row to fix first (its `id`), or "all"; the answer's `text`
+    /// is the flags box with it done.
+    fix: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -364,7 +370,10 @@ async fn preview_jvm(
     let v = blocking(move || {
         let (_, install) = java_install(&e);
         let target = target_of(install.as_ref());
-        let typed = JvmArgs::parse(&b.flags_text);
+        let fixed = b.fix.as_deref().map(|f| {
+            jvm_advice::fix(&b.flags_text, target, Side::Server, (f != "all").then_some(f))
+        });
+        let typed = JvmArgs::parse(fixed.as_deref().unwrap_or(&b.flags_text));
         let mut a = JvmArgs { flags: typed.flags, ..JvmArgs::default() };
         if let Some(xmx) = b.xmx_mb.or(typed.xmx_mb) {
             a.set_memory_range(b.xms_mb.or(typed.xms_mb), xmx);
@@ -380,6 +389,9 @@ async fn preview_jvm(
         }
         let mut v = jvm_view(&e, &a, target);
         v["flags"] = json!(a.flags);
+        if let Some(text) = fixed {
+            v["text"] = json!(text);
+        }
         // The editor's marks for the text as typed (before a pick rewrites it).
         v["spans"] = editor_spans(&b.flags_text, target);
         Ok(v)

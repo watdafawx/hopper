@@ -521,7 +521,7 @@ impl SettingsTab {
             let (store, args) = (self.store.clone(), self.args_orig.clone());
             let form = cx.new(|cx| {
                 let mut f = JavaForm::new(store, None, window, cx);
-                f.set_max_gb(max.max(xmx) as f32 / 1024.0, window, cx);
+                f.set_server(max.max(xmx) as f32 / 1024.0, window, cx);
                 f.set_target(Some(j.target), cx);
                 f.set(xmx, "", &args, None, window, cx);
                 f

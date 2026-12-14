@@ -666,7 +666,7 @@ impl Gc {
         match self {
             Gc::Default => "No collector flag: Java picks G1 by itself.",
             Gc::G1 => "G1 with Java's own settings: a safe all-rounder.",
-            Gc::Aikar => "G1 with Aikar's tuning for Minecraft: fewer, shorter pauses. The usual choice up to about 12 GB.",
+            Gc::Aikar => "G1 with Aikar's tuning, made for Minecraft servers: fewer, shorter pauses.",
             Gc::Zgc => "ZGC: pauses under a millisecond even with big heaps, for a bit more memory and CPU. Java 21+ recommended.",
             Gc::Shenandoah => "Shenandoah: short pauses like ZGC. Not in Oracle's builds.",
         }
