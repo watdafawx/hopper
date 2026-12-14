@@ -561,6 +561,15 @@ pub fn remote_remove(root: &Path, files: &[String]) -> anyhow::Result<Option<Str
     Ok(v["undo"].as_str().map(str::to_string))
 }
 
+/// What the server's jars need, for the Remove dialog (the jars are there,
+/// not here).
+pub fn remote_removal(root: &Path) -> anyhow::Result<hopper::removal::Graph> {
+    let r = remote(root).ok_or_else(|| anyhow::anyhow!("That server isn't on a Hopper Server."))?;
+    let c = Client::for_remote(&r)?;
+    let mut v = c.get(&Client::server_path(&r.id, "/mods/removal"))?;
+    Ok(serde_json::from_value(v["graph"].take())?)
+}
+
 /// Puts back what [`remote_remove`] took.
 pub fn remote_undo_remove(root: &Path, token: &str) -> anyhow::Result<()> {
     let r = remote(root).ok_or_else(|| anyhow::anyhow!("That server isn't on a Hopper Server."))?;

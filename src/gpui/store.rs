@@ -33,11 +33,11 @@ mod sync_modes;
 // Invite and SyncStatus are for the Friends screen being rebuilt on top.
 #[allow(unused_imports)]
 pub use friends::{FollowReq, FollowTarget, Invite, RecipeApplied, SyncStatus, follow_pack, redeem};
-pub use only_here::{LockedChange, and_list, removal_reaches};
+pub use only_here::{LockedChange, and_list};
 pub use group_needs::Ask;
 pub use jar_share::{CardState, JarCard, JarDone, JarNotNow, JarService, size_text};
 pub use server_offer::{Before, ServerOffer};
-pub use server_mods::{RemoteLoose, remote as on_hopper_server, remote_config_files, remote_config_reset, remote_remove, remote_undo_remove};
+pub use server_mods::{RemoteLoose, remote as on_hopper_server, remote_config_files, remote_config_reset, remote_removal, remote_remove, remote_undo_remove};
 
 /// Results from worker threads.
 /// Hopper's own update, as far as it has got.

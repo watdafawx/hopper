@@ -117,6 +117,7 @@ pub mod msauth;
 pub mod net;
 pub mod peer;
 pub mod recently_deleted;
+pub mod removal;
 pub mod recipe;
 pub mod proc;
 pub mod perf;
