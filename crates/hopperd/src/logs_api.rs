@@ -266,7 +266,16 @@ async fn crash_read(State(app): State<Arc<App>>, headers: HeaderMap, method: Met
 async fn list(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     require(&app, &headers, &method)?;
     let e = app.servers.get(&id).ok_or_else(|| not_found("server"))?;
-    let l = tokio::task::spawn_blocking(move || logshare::list(&e.root)).await.map_err(bad)?;
+    let l = tokio::task::spawn_blocking(move || {
+        let mut l = logshare::list(&e.root);
+        // latest.log and debug.log are never older logs; don't touch them.
+        for f in l.iter_mut().filter(|f| !f.crash && f.path != "logs/latest.log" && f.path != "logs/debug.log") {
+            f.busy = hopper_core::crashfiles::held(&e.root.join(&f.path));
+        }
+        l
+    })
+    .await
+    .map_err(bad)?;
     Ok(Json(json!({ "logs": l })))
 }
 

@@ -902,7 +902,7 @@ impl Client {
             .as_array()
             .map(|a| {
                 a.iter()
-                    .filter(|f| !f["crash"].as_bool().unwrap_or(false))
+                    .filter(|f| !f["crash"].as_bool().unwrap_or(false) && !f["busy"].as_bool().unwrap_or(false))
                     .map(|f| (f["path"].as_str().unwrap_or_default().to_string(), f["size"].as_u64().unwrap_or(0), f["modified"].as_i64().unwrap_or(0)))
                     .filter(|(p, _, _)| p != "logs/latest.log" && p != "logs/debug.log")
                     .collect()

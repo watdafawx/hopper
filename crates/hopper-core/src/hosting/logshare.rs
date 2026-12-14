@@ -28,6 +28,8 @@ pub struct LogFile {
     /// Unix seconds.
     pub modified: u64,
     pub crash: bool,
+    /// Still being written; only filled in where the list is shown.
+    pub busy: bool,
 }
 
 /// The server's logs (`logs/`) and crash reports, newest first.
@@ -46,7 +48,7 @@ pub fn list(root: &Path) -> Vec<LogFile> {
                 continue;
             }
             let modified = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-            out.push(LogFile { path: format!("{dir}/{name}"), size: m.len(), modified, crash });
+            out.push(LogFile { path: format!("{dir}/{name}"), size: m.len(), modified, crash, busy: false });
         }
     }
     // latest.log first, then newest.

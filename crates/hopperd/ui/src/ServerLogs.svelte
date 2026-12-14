@@ -187,7 +187,7 @@
   async function loadOld() {
     try {
       const r = await api(`${base}/logs`);
-      old = (r.logs || []).filter((f) => !f.crash && f.path !== 'logs/latest.log' && f.path !== 'logs/debug.log').sort((a, b) => b.modified - a.modified);
+      old = (r.logs || []).filter((f) => !f.crash && !f.busy && f.path !== 'logs/latest.log' && f.path !== 'logs/debug.log').sort((a, b) => b.modified - a.modified);
       oldSel.retain(old.map((f) => f.path));
     } catch (e) {
       old = old || [];
@@ -328,7 +328,7 @@
     </div>
   {:else if view === 'older'}
     <div class="older card col" role="listbox" tabindex="-1" aria-multiselectable="true" aria-label="Older logs" onkeydown={oldKey}>
-      <div class="row lh"><b>Older logs</b><span class="sp"></span><button class="btn sm ghost" title="Deletes every older log; latest.log and debug.log stay" disabled={!old?.length} onclick={() => clearAll('logs', old.length)}><Trash2 size={13} />Clear old logs</button></div>
+      <div class="row lh"><b>Older logs</b><span class="sp"></span><button class="btn sm ghost" title="Deletes every older log; latest.log, debug.log and logs still being written stay" disabled={!old?.length} onclick={() => clearAll('logs', old.length)}><Trash2 size={13} />Clear old logs</button></div>
       {#if old === null}
         {#each [0, 1, 2] as k (k)}<div class="skel"><i></i></div>{/each}
       {:else if !old.length}

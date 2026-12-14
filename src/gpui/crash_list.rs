@@ -969,7 +969,7 @@ pub fn older_pane<V: Host>(this: &mut V, none: &'static str, cx: &mut Context<V>
                     .outline()
                     .icon(IconName::Trash)
                     .label("Clear old logs")
-                    .tooltip("Deletes every older log; latest.log and debug.log stay")
+                    .tooltip("Deletes every older log; latest.log, debug.log and logs still being written stay")
                     .on_click(cx.listener(|this, _, window, cx| ask_clear(this, hopper::crashfiles::Kind::Logs, window, cx))),
             ),
         )
