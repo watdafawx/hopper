@@ -7,6 +7,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::form::{Field, Form};
 use gpui_kit::component::input::{Editor, Input, InputEvent, InputState};
+use gpui_kit::component::menu::PopupMenuItem;
 use crate::args_editor::{self, ArgsEditor};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use crate::switch::Switch;
@@ -453,7 +454,7 @@ impl JavaForm {
                             .child(widgets::field_picker("java", current, items, rem, pick)),
                     )
                     .when_some(want, |r, major| {
-                        r.children(java_get_field(major, false, true, none_fit, cx))
+                        r.children(with_others(major, none_fit, cx))
                     })
                     .child(
                         Button::new("java-browse")
@@ -725,9 +726,13 @@ impl JavaForm {
                     )
             });
 
-        let generator = self.generator.then(|| self.generator_panel(target, cx));
+        // Takes its column's width and asks for none of its own: a narrow
+        // page wraps the generator's rows rather than cutting them off.
+        let generator = self.generator.then(|| div().w_0().min_w_full().child(self.generator_panel(target, cx)));
 
         let args = v_flex()
+            .w_full()
+            .min_w_0()
             .gap_2()
             .child({
                 // Fits the flags up to 12 rows, then scrolls; or the height
@@ -853,6 +858,8 @@ impl JavaForm {
         }
         let kept = o.extra.len();
         v_flex()
+            .w_full()
+            .min_w_0()
             .max_w(rems(40.))
             .gap_2()
             .p_3()
@@ -906,12 +913,15 @@ pub fn settings_form(rem: Pixels) -> Form {
 /// control on the right.
 fn gen_row(label: &str, note: String, control: AnyElement, cx: &App) -> AnyElement {
     h_flex()
-        .gap_4()
+        .flex_wrap()
+        .gap_x_4()
+        .gap_y_1()
         .justify_between()
         .child(
+            // Narrower than this, the control goes under the sentence.
             v_flex()
                 .flex_1()
-                .min_w_0()
+                .min_w(rems(14.))
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label.to_string()))
                 .child(div().text_xs().text_color(cx.theme().muted_foreground).child(note)),
         )
@@ -944,6 +954,8 @@ pub struct JavaGet {
     primary: std::rc::Rc<std::cell::Cell<bool>>,
     // Set by the page that draws it: false beside a full-height field.
     small: std::rc::Rc<std::cell::Cell<bool>>,
+    // The left half of a split button (`with_others`).
+    lead: std::rc::Rc<std::cell::Cell<bool>>,
     _tick: Option<Task<()>>,
 }
 
@@ -999,6 +1011,7 @@ impl Render for JavaGet {
             .map(|b| if self.primary.get() && running.is_none() { b.primary() } else { b.outline() })
             .icon(IconName::Download)
             .tooltip(self.tooltip.clone());
+        let b = if self.lead.get() { widgets::split_lead(b) } else { b };
         let b = match (&running, progress) {
             (Some(_), Some(p)) => b.loading(true).label(format!("Downloading {}%", (p * 100.0).floor() as u32)),
             (Some(_), None) => b.loading(true).label("Downloading…"),
@@ -1032,6 +1045,7 @@ pub fn init_java_gets(store: &Entity<Store>, cx: &mut App) {
             tooltip,
             primary: std::rc::Rc::new(std::cell::Cell::new(false)),
             small: std::rc::Rc::new(std::cell::Cell::new(true)),
+            lead: Default::default(),
             _tick: None,
         });
         map.insert((key, need), e);
@@ -1053,7 +1067,49 @@ pub fn java_get(major: u32, graal: bool, need: bool, primary: bool, cx: &App) ->
     let e = cx.try_global::<JavaGets>()?.0.get(&(key, need))?.clone();
     e.read(cx).primary.set(primary);
     e.read(cx).small.set(true);
+    e.read(cx).lead.set(false);
     Some(e)
+}
+
+/// The newer Javas besides the `major` a page needs: Temurin and GraalVM.
+/// None below Java 17, whose Minecraft doesn't run on newer ones.
+fn other_javas(major: u32) -> Vec<(u32, bool)> {
+    if major < 17 {
+        return Vec::new();
+    }
+    let temurin = [17u32, 21, 25].into_iter().filter(|m| *m > major).map(|m| (m, false));
+    temurin.chain(hopper::javadl::GRAALVM_MAJORS.iter().filter(|m| **m >= major).map(|m| (*m, true))).collect()
+}
+
+/// The download button for the needed Java at a field's height, its ▾ half
+/// offering the newer ones.
+fn with_others(major: u32, primary: bool, cx: &App) -> Option<AnyElement> {
+    let lead = java_get_field(major, false, true, primary, cx)?;
+    let others = other_javas(major);
+    if others.is_empty() {
+        return Some(lead.into_any_element());
+    }
+    lead.read(cx).lead.set(true);
+    Some(
+        widgets::split_menu(
+            lead,
+            "java-others",
+            gpui_kit::component::Size::Medium,
+            "Download another Java",
+            move |mut menu, _, _| {
+                for &(m, graal) in &others {
+                    let label = if graal { format!("GraalVM {m}") } else { format!("Java {m} (Temurin)") };
+                    menu = menu.item(PopupMenuItem::new(label).icon(IconName::Download).on_click(move |_, _, cx| {
+                        if let Some(get) = java_get(m, graal, false, false, cx) {
+                            get.update(cx, |get, cx| get.start(cx));
+                        }
+                    }));
+                }
+                menu
+            },
+        )
+        .into_any_element(),
+    )
 }
 
 /// [`java_get`] at an input's height, for a row beside a [`widgets::field_picker`].

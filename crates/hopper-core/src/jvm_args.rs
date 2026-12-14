@@ -54,6 +54,8 @@ pub struct Options {
     pub disable_explicit_gc: bool,
     pub string_dedup: bool,
     pub compact_headers: bool,
+    /// `-XX:ShenandoahGCMode=generational`, with Shenandoah.
+    pub shenandoah_gen: bool,
     /// `-XX:ReservedCodeCacheSize` value, e.g. "512M".
     pub code_cache: Option<String>,
     pub locale: Option<Locale>,
@@ -78,6 +80,7 @@ impl Default for Options {
             disable_explicit_gc: false,
             string_dedup: false,
             compact_headers: false,
+            shenandoah_gen: false,
             code_cache: None,
             locale: None,
             nio_cache: None,
@@ -93,6 +96,7 @@ impl Default for Options {
 
 const UNLOCK: &str = "-XX:+UnlockExperimentalVMOptions";
 const ZGEN: &str = "-XX:+ZGenerational";
+const SHEN_GEN: &str = "-XX:ShenandoahGCMode=generational";
 const GC_FLAGS: [(&str, &str); 7] = [
     ("-XX:+UseG1GC", "G1"),
     ("-XX:+UseZGC", "ZGC"),
@@ -193,6 +197,10 @@ impl Options {
             let consumed = match s {
                 _ if gc.is_some() && is_gc_flag(s) => true,
                 ZGEN if gc == Some(Gc::Zgc) => true,
+                SHEN_GEN if gc == Some(Gc::Shenandoah) => {
+                    o.shenandoah_gen = true;
+                    true
+                }
                 _ if gc == Some(Gc::Aikar) && tuning.contains(&s) => true,
                 UNLOCK => {
                     o.unlock = true;
@@ -285,11 +293,13 @@ impl Options {
             self.unlock = false;
         }
         self.gc = gc;
+        self.shenandoah_gen &= gc == Gc::Shenandoah;
         self.extra.retain(|t| !is_gc_flag(t) && !is_gc_tuning(t));
     }
 
     fn needs_unlock(&self, target: Target) -> bool {
-        self.gc == Gc::Aikar || (self.compact_headers && target.major.is_none_or(|m| m < 25))
+        // Java 24 still counts these two as experimental.
+        self.gc == Gc::Aikar || ((self.compact_headers || self.shenandoah_gen) && target.major.is_none_or(|m| m < 25))
     }
 
     /// The argument string: the generator's flags, then the rest as they were.
@@ -312,7 +322,12 @@ impl Options {
                     v.push(ZGEN.into());
                 }
             }
-            Gc::Shenandoah => v.push("-XX:+UseShenandoahGC".into()),
+            Gc::Shenandoah => {
+                v.push("-XX:+UseShenandoahGC".into());
+                if self.shenandoah_gen {
+                    v.push(SHEN_GEN.into());
+                }
+            }
         }
         let mut flag = |on: bool, f: &str| {
             if on {
@@ -425,7 +440,7 @@ const FLAGS: &[(&str, &str)] = &[
     ("-XX:+UseZGC", "ZGC garbage collector: very short pauses even with big heaps, for a bit more memory and CPU."),
     ("-XX:+ZGenerational", "Makes ZGC generational on Java 21 and 22, which is much faster; Java 23+ does this on its own."),
     ("-XX:+UseShenandoahGC", "Shenandoah garbage collector: short pauses like ZGC; Oracle's Java builds don't include it."),
-    ("-XX:ShenandoahGCMode=generational", "Picks how Shenandoah works (satb, iu or generational)."),
+    ("-XX:ShenandoahGCMode=generational", "Shenandoah cleans up new objects on their own, which suits Minecraft's many short-lived ones; Java 24+ (24 needs the experimental unlock)."),
     ("-XX:+UseParallelGC", "Parallel collector: high throughput but long pauses, which show as lag spikes in games."),
     ("-XX:+UseSerialGC", "Single-threaded collector for tiny heaps; too slow for Minecraft."),
     ("-XX:+UseConcMarkSweepGC", "The old CMS collector; removed in Java 14, so newer Java won't start with it."),
@@ -567,6 +582,9 @@ pub(crate) fn clashes(tokens: &[String], target: Target) -> Vec<(String, Vec<usi
             "-XX:+UseCompactObjectHeaders needs Java 24 or newer.".into(),
             at("-XX:+UseCompactObjectHeaders"),
         ));
+    }
+    if has(SHEN_GEN) && major.is_some_and(|m| m < 24) {
+        out.push(("Generational Shenandoah needs Java 24 or newer.".into(), at(SHEN_GEN)));
     }
     let g1: Vec<usize> = (0..tokens.len()).filter(|&i| key(&tokens[i]).starts_with("G1")).collect();
     if !g1.is_empty() && gc.is_some_and(|g| g != "G1") {
@@ -740,6 +758,10 @@ impl Options {
             switch("disable_explicit_gc", "Ignore forced GCs", "-XX:+DisableExplicitGC", self.disable_explicit_gc),
             switch("string_dedup", "String deduplication", "-XX:+UseStringDeduplication", self.string_dedup),
         ];
+        // Right under the collector it tunes; finished in Java 25.
+        if self.gc == Gc::Shenandoah && (target.major.is_none_or(|m| m >= 25) || self.shenandoah_gen) {
+            rows.insert(1, switch("shenandoah_gen", "Generational Shenandoah", SHEN_GEN, self.shenandoah_gen));
+        }
         if target.major.is_none_or(|m| m >= 24) || self.compact_headers {
             rows.push(switch("compact_headers", "Compact object headers", "-XX:+UseCompactObjectHeaders", self.compact_headers));
         }
@@ -795,6 +817,7 @@ impl Options {
             ("disable_explicit_gc", Pick::On(v)) => self.disable_explicit_gc = v,
             ("string_dedup", Pick::On(v)) => self.string_dedup = v,
             ("compact_headers", Pick::On(v)) => self.compact_headers = v,
+            ("shenandoah_gen", Pick::On(v)) if self.gc == Gc::Shenandoah => self.shenandoah_gen = v,
             ("jvmci", Pick::On(v)) => self.jvmci = v,
             ("eager_jvmci", Pick::On(v)) => self.eager_jvmci = v,
             ("enterprise", Pick::On(v)) => self.enterprise = v,
@@ -986,6 +1009,25 @@ mod tests {
             "-XX:+UnlockExperimentalVMOptions -XX:+UseCompactObjectHeaders"
         );
         assert_eq!(o.build(Target { major: Some(25), ..TEMURIN21 }), "-XX:+UseCompactObjectHeaders");
+    }
+
+    #[test]
+    fn generational_shenandoah_goes_with_shenandoah() {
+        let j25 = Target { major: Some(25), ..TEMURIN21 };
+        let has_row = |o: &Options, t| o.rows(t).iter().any(|r| r.id == "shenandoah_gen");
+        let mut o = Options { gc: Gc::Shenandoah, ..Options::default() };
+        assert!(has_row(&o, j25));
+        assert!(!has_row(&o, TEMURIN21));
+        assert!(o.set("shenandoah_gen", Pick::On(true)));
+        assert_eq!(o.build(j25), "-XX:+UseShenandoahGC -XX:ShenandoahGCMode=generational");
+        assert_eq!(Options::parse(&o.build(j25)), o);
+        // Experimental on 24, and no Java before it has it.
+        assert!(o.build(Target { major: Some(24), ..TEMURIN21 }).starts_with(UNLOCK));
+        assert_eq!(conflicts(&o.build(j25), TEMURIN21).len(), 1);
+        // Another collector drops it.
+        o.set_gc(Gc::Zgc);
+        assert_eq!(o.build(j25), "-XX:+UseZGC");
+        assert!(!has_row(&o, j25));
     }
 
     #[test]

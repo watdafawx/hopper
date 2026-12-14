@@ -499,7 +499,7 @@ impl Render for ServerLogsView {
         };
         self.visible = self.filter(cx);
         let running = crate::rigsync::server_online(self.store.read(cx), None, &root);
-        let tabs = crash_list::tabs("srv-log-tabs", self.pane, self.crashes.count(), running, cx, |this, p, cx| this.select(p, cx));
+        let tabs = crash_list::tabs("srv-log-tabs", self.pane, self.crashes.count(), running, false, cx, |this, p, cx| this.select(p, cx));
         let body = match self.pane {
             Pane::Crashes => {
                 let report = self.crashes.picked.clone().and_then(|p| self.crashes.report(&p).cloned());

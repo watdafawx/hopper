@@ -30,7 +30,8 @@ const VERDICTS_PER_PASS: usize = 3;
 /// Crashes older than this fold away under "Older crashes" (seconds).
 const OLDER_AFTER: i64 = 7 * 86_400;
 
-/// The tab's own tabs, the same for instances and servers.
+/// The tab's own tabs, the same for instances and servers (but for
+/// Performance).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pane {
     Crashes,
@@ -38,6 +39,8 @@ pub enum Pane {
     Debug,
     /// The older logs in logs/ (packed away by later starts), to delete.
     Older,
+    /// How each recorded run went. Instances only.
+    Performance,
 }
 
 impl Pane {
@@ -46,7 +49,7 @@ impl Pane {
     /// The log it shows, relative to the game's or server's folder.
     pub fn log(self) -> Option<&'static str> {
         match self {
-            Pane::Crashes | Pane::Older => None,
+            Pane::Crashes | Pane::Older | Pane::Performance => None,
             Pane::Latest => Some("logs/latest.log"),
             Pane::Debug => Some("logs/debug.log"),
         }
@@ -208,22 +211,28 @@ pub fn file_name(rel: &str) -> &str {
     rel.rsplit('/').next().unwrap_or(rel)
 }
 
-/// The tab bar: "Crash reports 17 · latest.log · debug.log · Older logs", in
-/// the house underline tabs (the kit's small tab bar cut the labels'
-/// descenders off at a big zoom).
-pub fn tabs<V: Host>(id: &'static str, pane: Pane, count: usize, live: bool, cx: &mut Context<V>, on: impl Fn(&mut V, Pane, &mut Context<V>) + 'static) -> AnyElement {
-    let ix = Pane::ALL.iter().position(|p| *p == pane).unwrap_or(0);
-    let view = cx.entity();
-    let on = std::rc::Rc::new(on);
-    let tabs = vec![
+/// The tab bar: "Crash reports 17 · latest.log · debug.log · Older logs" (and
+/// "Performance" with `perf`), in the house underline tabs (the kit's small
+/// tab bar cut the labels' descenders off at a big zoom).
+#[allow(clippy::too_many_arguments)]
+pub fn tabs<V: Host>(id: &'static str, pane: Pane, count: usize, live: bool, perf: bool, cx: &mut Context<V>, on: impl Fn(&mut V, Pane, &mut Context<V>) + 'static) -> AnyElement {
+    let mut panes = Pane::ALL.to_vec();
+    let mut tabs = vec![
         (SharedString::from("Crash reports"), (count > 0).then_some(count)),
         (SharedString::from(if live { "latest.log · live" } else { "latest.log" }), None),
         (SharedString::from("debug.log"), None),
         (SharedString::from("Older logs"), None),
     ];
+    if perf {
+        panes.push(Pane::Performance);
+        tabs.push((SharedString::from("Performance"), None));
+    }
+    let ix = panes.iter().position(|p| *p == pane).unwrap_or(0);
+    let view = cx.entity();
+    let on = std::rc::Rc::new(on);
     widgets::underline_tabs(id, tabs, ix, move |&i: &usize, _, cx| {
         let on = on.clone();
-        view.update(cx, |this, cx| on(this, Pane::ALL[i], cx));
+        view.update(cx, |this, cx| on(this, panes[i], cx));
     }, cx)
     .into_any_element()
 }

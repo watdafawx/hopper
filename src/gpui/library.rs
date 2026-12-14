@@ -53,14 +53,13 @@ pub(crate) enum InstTab {
     Configs,
     Screenshots,
     Logs,
-    Performance,
     // Last, as in the bar: the tab switch's drift goes the way the bar does.
     Settings,
     Server,
 }
 
 impl InstTab {
-    pub(crate) const ALL: [InstTab; 12] = [
+    pub(crate) const ALL: [InstTab; 11] = [
         InstTab::Overview,
         InstTab::Mods,
         InstTab::ResourcePacks,
@@ -72,7 +71,6 @@ impl InstTab {
         InstTab::Server,
         InstTab::Settings,
         InstTab::Logs,
-        InstTab::Performance,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -88,7 +86,6 @@ impl InstTab {
             InstTab::Server => "Server",
             InstTab::Settings => "Settings",
             InstTab::Logs => "Logs & crashes",
-            InstTab::Performance => "Performance",
         }
     }
 
@@ -98,6 +95,8 @@ impl InstTab {
     }
 
     pub(crate) fn from_key(key: &str) -> Option<InstTab> {
+        // Performance was a page of its own, now a tab inside Logs.
+        let key = if key == "performance" { "logs & crashes" } else { key };
         Self::ALL.into_iter().find(|t| t.key() == key)
     }
 
@@ -114,7 +113,6 @@ impl InstTab {
             InstTab::Server => IconName::Server,
             InstTab::Settings => IconName::SlidersHorizontal,
             InstTab::Logs => IconName::Stethoscope,
-            InstTab::Performance => IconName::Activity,
         }
     }
 
@@ -148,18 +146,12 @@ struct Group {
     tabs: &'static [InstTab],
 }
 
-const GROUPS: [Group; 2] = [
-    Group { label: "Packs", icon: IconName::Layers, tabs: &[InstTab::ResourcePacks, InstTab::Shaders, InstTab::Datapacks] },
-    Group { label: "Logs & performance", icon: IconName::Stethoscope, tabs: &[InstTab::Logs, InstTab::Performance] },
-];
+const GROUPS: [Group; 1] =
+    [Group { label: "Packs", icon: IconName::Layers, tabs: &[InstTab::ResourcePacks, InstTab::Shaders, InstTab::Datapacks] }];
 
 /// What a click on the bar tab `tab` opens: its group's sub-tab used last
-/// (`last`, one per group), except Logs & crashes while that has something
-/// unseen.
-fn bar_opens(tab: InstTab, news: bool, last: &[InstTab; GROUPS.len()]) -> InstTab {
-    if news && tab == InstTab::Logs {
-        return tab;
-    }
+/// (`last`, one per group), else itself.
+fn bar_opens(tab: InstTab, last: &[InstTab; GROUPS.len()]) -> InstTab {
     tab.group().map_or(tab, |g| last[g])
 }
 
@@ -402,7 +394,6 @@ pub struct LibraryView {
     shots: Entity<ScreenshotsView>,
     settings: Entity<InstanceSettings>,
     logs: Entity<LogsView>,
-    perf: Entity<crate::perf_view::PerfView>,
     /// The Friends panel, docked beside the page from the title bar.
     friends: Entity<crate::friends::FriendsPanel>,
     search: Entity<InputState>,
@@ -760,7 +751,6 @@ impl LibraryView {
         let shots = cx.new(|cx| ScreenshotsView::new(store.clone(), window, cx));
         let settings = cx.new(|cx| InstanceSettings::new(store.clone(), window, cx));
         let logs = cx.new(|cx| LogsView::new(store.clone(), window, cx));
-        let perf = cx.new(|cx| crate::perf_view::PerfView::new(store.clone(), window, cx));
         let friends = cx.new(|cx| crate::friends::FriendsPanel::new(store.clone(), window, cx));
         server.update(cx, |s, _| s.set_peek(peek.clone()));
         let control = server.read(cx).control().clone();
@@ -877,7 +867,6 @@ impl LibraryView {
             shots,
             settings,
             logs,
-            perf,
             friends,
             search,
             query: String::new(),
@@ -1283,16 +1272,16 @@ impl LibraryView {
                 if let Some(inst) = self.store.read(cx).instance(&root).cloned()
                     && let Some((key, _)) = self.logs_news(&inst, cx)
                 {
+                    // Something unseen wins over an open Performance.
+                    if !self.store.read(cx).notice_hidden(&key) {
+                        self.logs.update(cx, |w, cx| w.leave_performance(cx));
+                    }
                     self.store.update(cx, |s, cx| s.hide_notice(&key, cx));
                 }
                 if let Some(c) = self.store.update(cx, |s, _| s.crash(&root).cloned()) {
                     let key = Self::crash_banner_key(&root, &c);
                     self.store.update(cx, |s, cx| s.hide_notice(&key, cx));
                 }
-                return;
-            }
-            InstTab::Performance => {
-                self.perf.update(cx, |w, cx| w.show_for(root, cx));
                 return;
             }
             _ => {}
@@ -2122,13 +2111,18 @@ impl LibraryView {
         let mut notices: Vec<Notice> = Vec::new();
         notices.extend(self.crash_banner(&inst, cx));
         notices.extend(cf_change);
-        let logs = self.tab == InstTab::Logs;
+        let logs = self.logs_shown(cx);
         notices.extend(self.addons.update(cx, |a, cx| {
             a.crash_hidden = logs;
             a.notices(root, cx)
         }));
         notices.extend(hint);
         notices
+    }
+
+    /// The logs or crash reports are on screen (not Performance beside them).
+    fn logs_shown(&self, cx: &App) -> bool {
+        self.tab == InstTab::Logs && !self.logs.read(cx).on_performance()
     }
 
     /// The key of the banner for the crash on screen: closing it (or opening
@@ -2142,7 +2136,7 @@ impl LibraryView {
     /// "See what happened". The tab's own dot stays until that tab is opened.
     fn crash_banner(&mut self, inst: &Instance, cx: &mut Context<Self>) -> Option<Notice> {
         use hopper::crashdetect::Certainty;
-        if self.tab == InstTab::Logs {
+        if self.logs_shown(cx) {
             return None;
         }
         let c = self.store.update(cx, |s, _| s.crash(&inst.root).cloned())?;
@@ -2720,6 +2714,7 @@ impl LibraryView {
     /// report where they were laid out; the underline is placed from that
     /// (one frame late the very first time).
     fn tabs(&self, inst: &Instance, dialog: bool, cx: &mut Context<Self>) -> AnyElement {
+        let logs_shown = self.logs_shown(cx);
         let news = self.logs_news(inst, cx).filter(|(key, _)| !self.store.read(cx).notice_hidden(key));
         let server = self.server_tab_look(inst, cx);
         let theme = cx.theme();
@@ -2750,7 +2745,6 @@ impl LibraryView {
                 })
                 .collect()
         };
-        let has_news = news.is_some();
         let items = shown.iter().enumerate().map(|(i, t)| {
             let active = *t == self.tab.slot();
             let count = counts[i];
@@ -2799,9 +2793,9 @@ impl LibraryView {
                 .when(words, |d| d.child(div().min_w_0().when(look.is_some(), |d| d.max_w(rems(12.))).truncate().child(label)))
                 .when_some(players, |d, (on, max)| d.child(widgets::players_figure(on, max, false, theme.muted_foreground)))
                 .when_some(tip.filter(|_| !dialog), |d, tip| d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)))
-                .when_some(news.clone().filter(|_| tab == InstTab::Logs && self.tab != InstTab::Logs), |d, (_, color)| d.child(widgets::tab_dot(color)))
+                .when_some(news.clone().filter(|_| tab == InstTab::Logs && !logs_shown), |d, (_, color)| d.child(widgets::tab_dot(color)))
                 .when_some(count.filter(|_| words), |d, n| d.child(div().text_xs().text_color(theme.muted_foreground).child(n.to_string())))
-                .on_click(cx.listener(move |this, _, _, cx| this.set_tab(bar_opens(tab, has_news, &this.last_sub), cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_tab(bar_opens(tab, &this.last_sub), cx)))
         });
         let (bounds, entity) = (self.tab_bounds.clone(), cx.entity_id());
         let strip = h_flex()
@@ -2854,7 +2848,7 @@ impl LibraryView {
                 .collect();
             widgets::tabs_more_button("inst-tabs-more", items, lv.tiny, dialog, move |i, _, cx| {
                 let t = list[i];
-                view.update(cx, |this, cx| this.set_tab(bar_opens(t, has_news, &this.last_sub), cx));
+                view.update(cx, |this, cx| this.set_tab(bar_opens(t, &this.last_sub), cx));
             })
         });
         let server_key = server.as_ref().map(|l| format!("{}{:?}", l.label, l.count)).unwrap_or_default();
@@ -2910,7 +2904,11 @@ impl LibraryView {
 
     /// A bar tab's name: its group's, for one that stands for several.
     fn bar_label(t: InstTab) -> &'static str {
-        t.group().map_or_else(|| t.label(), |g| GROUPS[g].label)
+        match t {
+            // Performance is a tab inside it.
+            InstTab::Logs => "Logs & performance",
+            _ => t.group().map_or_else(|| t.label(), |g| GROUPS[g].label),
+        }
     }
 
     fn bar_icon(t: InstTab) -> IconName {
@@ -2918,15 +2916,10 @@ impl LibraryView {
     }
 
     /// The open group's sub-tabs, above its page: Resource packs · Shaders ·
-    /// Data packs, or Logs & crashes · Performance.
+    /// Data packs.
     fn sub_tabs(&self, inst: &Instance, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let g = self.tab.group()?;
         let subs = GROUPS[g].tabs;
-        // The bar's dot again, on the sub-tab it's about.
-        let dot = (subs.contains(&InstTab::Logs) && self.tab != InstTab::Logs)
-            .then(|| self.logs_news(inst, cx).filter(|(key, _)| !self.store.read(cx).notice_hidden(key)))
-            .flatten()
-            .and_then(|(_, color)| Some((subs.iter().position(|t| *t == InstTab::Logs)?, color)));
         let inst = self.store.read(cx).instance(&inst.root)?;
         // What's in the folder (hand-added packs too). Data packs live in
         // several places: no one count.
@@ -2962,7 +2955,7 @@ impl LibraryView {
                 .px_6()
                 .pt_3()
                 .child(
-                    widgets::fit_tabs_counted(("sub-tabs", g), tabs, &counts, dot, true, ix, avail, window, cx)
+                    widgets::fit_tabs_counted(("sub-tabs", g), tabs, &counts, true, ix, avail, window, cx)
                         .on_click(cx.listener(move |this, ix: &usize, _, cx| this.set_tab(subs[*ix], cx))),
                 )
                 .into_any_element(),
@@ -3013,7 +3006,6 @@ impl LibraryView {
             InstTab::Screenshots => cached(self.shots.clone()),
             InstTab::Settings => cached(self.settings.clone()),
             InstTab::Logs => cached(self.logs.clone()),
-            InstTab::Performance => cached(self.perf.clone()),
         }
     }
 
@@ -3027,7 +3019,6 @@ impl LibraryView {
             InstTab::Screenshots => self.shots.entity_id(),
             InstTab::Settings => self.settings.entity_id(),
             InstTab::Logs => self.logs.entity_id(),
-            InstTab::Performance => self.perf.entity_id(),
             InstTab::Overview | InstTab::Server => return None,
         })
     }
@@ -3465,18 +3456,16 @@ mod header_tests {
             assert!(t == InstTab::Server || BAR.contains(&t.slot()));
             assert!(InstTab::from_key(&t.key()) == Some(t));
         }
-        assert!(InstTab::Performance.slot() == InstTab::Logs);
         assert!(InstTab::Datapacks.slot() == InstTab::ResourcePacks);
+        // The old Performance page's saved key.
+        assert!(InstTab::from_key("performance") == Some(InstTab::Logs));
     }
 
     #[test]
-    fn a_group_opens_the_sub_tab_used_last_unless_logs_has_news() {
-        let last = [InstTab::Shaders, InstTab::Performance];
-        assert!(bar_opens(InstTab::Logs, false, &last) == InstTab::Performance);
-        assert!(bar_opens(InstTab::Logs, true, &last) == InstTab::Logs);
-        // News is about logs only: other groups and tabs open as usual.
-        assert!(bar_opens(InstTab::ResourcePacks, true, &last) == InstTab::Shaders);
-        assert!(bar_opens(InstTab::Mods, true, &last) == InstTab::Mods);
+    fn a_group_opens_the_sub_tab_used_last() {
+        let last = [InstTab::Shaders];
+        assert!(bar_opens(InstTab::ResourcePacks, &last) == InstTab::Shaders);
+        assert!(bar_opens(InstTab::Mods, &last) == InstTab::Mods);
     }
 
     #[test]

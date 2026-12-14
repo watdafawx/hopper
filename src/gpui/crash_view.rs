@@ -216,8 +216,17 @@ pub fn suspect_row(link: AnyElement, s: &Suspect, why: String, below: Vec<AnyEle
         .items_start()
         .py_1()
         .when(s.knock_on, |d| d.opacity(0.75))
-        .child(div().w(rems(16.)).flex_none().text_sm().font_semibold().child(link))
-        .child(div().flex_none().w(rems(5.)).child(suspect_tag(s, cx)))
+        // The tag under the name: "Waiting on another mod" is too wide for a
+        // column of its own, and every row's reason starts in one place.
+        .child(
+            v_flex()
+                .w(rems(16.))
+                .flex_none()
+                .gap_1()
+                .items_start()
+                .child(div().max_w_full().text_sm().font_semibold().child(link))
+                .child(suspect_tag(s, cx)),
+        )
         .child(
             v_flex()
                 .flex_1()

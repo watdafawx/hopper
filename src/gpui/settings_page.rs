@@ -219,7 +219,7 @@ const ENTRIES: &[Entry] = &[
     e(C::Launchers, "launchers", "Other launchers", "Found on this PC, and folders you add. Each one's instances can be managed in Hopper.", "modrinth prism multimc atlauncher gdlauncher ftb import manage"),
     e(C::Java, "launch-with", "Launch with", "Hopper starts instances itself with your Microsoft sign-in, like CurseForge. Mojang's launcher opens instead and you press Play there.", "launcher native mojang direct"),
     e(C::Java, "minimize", "Minimize while playing", "Hide Hopper while an instance runs, and bring it back when it closes.", "minimize window hide"),
-    e(C::Java, "record", "Record how instances run", "FPS, frame times, CPU, RAM, GPU and GC pauses of each run, to compare Java arguments. See an instance's Performance tab.", "performance fps stats gc record benchmark"),
+    e(C::Java, "record", "Record how instances run", "FPS, frame times, CPU, RAM, GPU and GC pauses of each run, to compare Java arguments. See Performance under an instance's Logs & performance tab.", "performance fps stats gc record benchmark"),
     e(C::Java, "stuck", "Stuck start check", "When an instance or server makes no progress for this long while it starts, Hopper says so and names the mods.", "hang hung frozen freeze stuck loading deadlock thread dump jcmd"),
     e(C::Java, "window", "Window", "The window size new instances start with. An instance's own setting wins.", "size resolution width height fullscreen maximized screen"),
     e(C::Java, "memory", "Memory", "For older instances that don't set their own. Newer ones get what their pack asks for, fitted to this PC.", "ram xmx gb heap"),

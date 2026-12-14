@@ -724,39 +724,44 @@ impl Render for PerfView {
             .pb_6()
             .gap_4()
             .overflow_y_scrollbar()
-            .child(
-                h_flex()
-                    .gap_2()
-                    // A narrow page shortens the count, never the button.
-                    .child(widgets::caption(
-                        format!(
-                            "{n} run{} recorded · Hopper keeps the last {}",
-                            if n == 1 { "" } else { "s" },
-                            hopper::perf::KEEP_RUNS
-                        ),
-                        cx,
-                    ).flex_1().min_w_0())
-                    .when_some(folder, |r, dir| {
-                        r.child(
-                            Button::new("perf-folder")
-                                .flex_none()
-                                .outline()
-                                .small()
-                                .icon(IconName::FolderOpen)
-                                .label("Open folder")
-                                .on_click(move |_, _, _| {
-                                    let _ = std::fs::create_dir_all(&dir);
-                                    open_path(&dir)
-                                }),
-                        )
-                    }),
-            )
-            .when(!recording, |r| {
+            // Nothing recorded yet: the message below says all there is.
+            .when(n > 0, |r| {
                 r.child(
-                    card(cx).child(widgets::caption(
-                        "Recording is off. Turn on Settings → Java → Record how instances run.",
-                        cx,
-                    )),
+                    h_flex()
+                        .gap_2()
+                        // A narrow page shortens the count, never the button.
+                        .child(widgets::caption(
+                            format!(
+                                "{n} run{} recorded · Hopper keeps the last {}",
+                                if n == 1 { "" } else { "s" },
+                                hopper::perf::KEEP_RUNS
+                            ),
+                            cx,
+                        ).flex_1().min_w_0())
+                        .when_some(folder, |r, dir| {
+                            r.child(
+                                Button::new("perf-folder")
+                                    .flex_none()
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::FolderOpen)
+                                    .label("Open folder")
+                                    .on_click(move |_, _, _| {
+                                        let _ = std::fs::create_dir_all(&dir);
+                                        open_path(&dir)
+                                    }),
+                            )
+                        }),
+                )
+            })
+            .when(!recording && n > 0, |r| {
+                r.child(
+                    card(cx).child(
+                        h_flex()
+                            .gap_2()
+                            .child(widgets::caption("Recording is off: new runs aren't kept.", cx).flex_1().min_w_0())
+                            .child(Self::record_button(cx).outline().small()),
+                    ),
                 )
             })
             .when_some(advice, |r, a| r.child(a))
@@ -778,7 +783,7 @@ impl Render for PerfView {
                 )
             })
             .when(n == 0 && self.loading, |r| r.child(widgets::skeleton_rows(3, rems(3.), cx)))
-            .when(n == 0 && !self.loading, |r| {
+            .when(n == 0 && !self.loading && recording, |r| {
                 r.child(widgets::empty_state(
                     IconName::Activity,
                     "No runs yet",
@@ -786,6 +791,28 @@ impl Render for PerfView {
                     cx,
                 ))
             })
+            // Recording is opt-in: what it gives, and the switch right here.
+            .when(n == 0 && !self.loading && !recording, |r| {
+                r.child(
+                    widgets::empty_state(
+                        IconName::Activity,
+                        "Recording is off",
+                        Some("Turn it on and Hopper keeps each run of your instances: FPS, frame times, GC pauses, load time.".into()),
+                        cx,
+                    )
+                    .child(Self::record_button(cx).primary()),
+                )
+            })
             .into_any_element()
+    }
+}
+
+impl PerfView {
+    /// "Turn on recording": the same switch as Settings → Java.
+    fn record_button(cx: &mut Context<Self>) -> Button {
+        Button::new("perf-record").flex_none().label("Turn on recording").on_click(cx.listener(|this, _, _, cx| {
+            this.store.update(cx, |s, cx| s.update_settings(|st| st.record_sessions = true, cx));
+            cx.notify();
+        }))
     }
 }

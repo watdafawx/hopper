@@ -183,6 +183,8 @@ pub struct LogsView {
     visible: Option<Vec<usize>>,
     /// The log's lines on screen, with text picking.
     lines: LineSelect,
+    /// The Performance tab's page.
+    perf: Entity<crate::perf_view::PerfView>,
     _follow: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -238,7 +240,9 @@ impl LogsView {
                 }
             }),
         ];
+        let perf = cx.new(|cx| crate::perf_view::PerfView::new(store.clone(), window, cx));
         Self {
+            perf,
             store,
             root: None,
             help,
@@ -281,7 +285,10 @@ impl LogsView {
             self.tab_picked = false;
         }
         self.root = Some(root.clone());
-        if new_root {
+        if self.pane == Pane::Performance {
+            // Stays there from instance to instance, and reads the runs again.
+            self.select(Pane::Performance, cx);
+        } else if new_root {
             // Opens on the game's log; after a crash, render switches to
             // the crash reports.
             self.select(Pane::Latest, cx);
@@ -471,6 +478,9 @@ impl LogsView {
         if pane == Pane::Older {
             crash_list::load_old(self, cx);
         }
+        if pane == Pane::Performance {
+            self.perf.update(cx, |p, cx| p.show_for(root.clone(), cx));
+        }
         match pane.log() {
             Some(rel) => {
                 let path = root.join(rel);
@@ -494,6 +504,19 @@ impl LogsView {
             }
         }
         cx.notify();
+    }
+
+    /// The open tab is Performance: nothing of the logs is on screen.
+    pub fn on_performance(&self) -> bool {
+        self.pane == Pane::Performance
+    }
+
+    /// Something new to look at (a crash, a load problem): off Performance,
+    /// to the crash reports.
+    pub fn leave_performance(&mut self, cx: &mut Context<Self>) {
+        if self.on_performance() {
+            self.select(Pane::Crashes, cx);
+        }
     }
 
     /// Opens the crash reports on `rel` (a crash report or a stuck start's
@@ -567,16 +590,26 @@ impl Render for LogsView {
         if !self.tab_picked && self.pane == Pane::Latest && (crashed || caught || join_failed) {
             self.select(Pane::Crashes, cx);
         }
-        let tabs = crash_list::tabs("log-tabs", self.pane, self.crashes.count(), running, cx, |this, p, cx| {
+        let tabs = crash_list::tabs("log-tabs", self.pane, self.crashes.count(), running, true, cx, |this, p, cx| {
             this.tab_picked = true;
             this.select(p, cx);
         });
         let body = match self.pane {
+            // Its page scrolls on its own and has its own side padding.
+            Pane::Performance => {
+                return v_flex()
+                    .size_full()
+                    .pt_3()
+                    .gap_3()
+                    .child(div().px_6().child(tabs))
+                    .child(div().flex_1().min_h_0().child(self.perf.clone()))
+                    .into_any_element();
+            }
             Pane::Crashes => self.crashes_pane(&root, window, cx),
             Pane::Older => crash_list::older_pane(self, "The game keeps its last start in latest.log. Older ones show up here.", cx),
             _ => self.log_body(&root, window, cx),
         };
-        v_flex().size_full().px_6().pb_4().gap_3().child(tabs).child(body).into_any_element()
+        v_flex().size_full().px_6().pt_3().pb_4().gap_3().child(tabs).child(body).into_any_element()
     }
 }
 
