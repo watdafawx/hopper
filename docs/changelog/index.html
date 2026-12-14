@@ -155,6 +155,21 @@ footer a:hover{color:var(--fg)}
       <div><span class="tag warn">checked by tests only</span><ul class="tested"><li>Tests cover bad signatures, a changed file, an old update replayed, a mirror that is down or slow, and the fallback to GitHub, including a full install on a temporary copy.</li><li>The same mirror measured on the desktop: a 37 MB update took 7.6 s from the mirror, while GitHub gave 16 MB in 150 s.</li><li>Not seen: a real Hopper Server updating from the mirror, a Linux build, and the new release step on GitHub. The first update after this one is the first to use it.</li></ul></div>
 </article>
 </section>
+<section class="rel" id="v0-109-0"><div class="relhead"><h2>Hopper 0.109.0 &middot; Server 0.87.0</h2><span class="when">14 Dec 2026</span></div>
+<p class="lede">One row of tabs for logs and performance, and Java 25 from the instance&#39;s own settings.</p>
+<article class="cl">
+      <h3>Performance is a tab beside the logs</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>A row of sub-tabs above the log tabs. With recording off, the page said no runs yet.</dd><dt>After</dt><dd>One row of tabs. With recording off, a button turns it on.</dd></dl><ul class="files"><li>src/gpui/logs.rs</li><li>src/gpui/perf_view.rs</li><li>src/gpui/library.rs</li></ul><div class="shots"><figure class="cshot"><a href="img/0.109.0-one-tab-row.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.109.0-one-tab-row.jpg" alt="Logs and performance in one row of tabs" loading="lazy"></a><figcaption>Performance after Older logs.</figcaption></figure><figure class="cshot"><a href="img/0.109.0-recording-off.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.109.0-recording-off.jpg" alt="Performance with recording off" loading="lazy"></a><figcaption>First visit.</figcaption></figure></div>
+      <div><span class="tag ok">seen on screen</span><ul class="tested"><li>Test PC, throwaway instance: the button turns recording on.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Java 25 and more in the Java settings</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop; the generator switch also in Hopper Server.</dd><dt>Before</dt><dd>The instance offered only the Java it needs.</dd><dt>After</dt><dd>The arrow beside it offers Java 25 and GraalVM. The generator has Generational Shenandoah and fits a narrow window.</dd></dl><ul class="files"><li>src/gpui/java_form.rs</li><li>crates/hopper-core/src/jvm_args.rs</li></ul><div class="shots"><figure class="cshot"><a href="img/0.109.0-other-javas.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.109.0-other-javas.jpg" alt="Menu with Java 25 and GraalVM" loading="lazy"></a><figcaption>Other Javas.</figcaption></figure><figure class="cshot"><a href="img/0.109.0-generator.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.109.0-generator.jpg" alt="Generator with the Generational Shenandoah switch" loading="lazy"></a><figcaption>With Java 25 picked.</figcaption></figure></div>
+      <div><span class="tag ok">seen on screen</span><ul class="tested"><li>Test PC: wide and narrow window. The server's web page was not seen.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Crash card labels no longer cover the text</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>Waiting on another mod ran over the explanation.</dd><dt>After</dt><dd>The label sits under the mod's name.</dd></dl><ul class="files"><li>src/gpui/crash_view.rs</li></ul><div class="shots"><figure class="cshot"><a href="img/0.109.0-crash-labels.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.109.0-crash-labels.jpg" alt="Mods in a crash with labels under their names" loading="lazy"></a><figcaption>Details on a crash.</figcaption></figure></div>
+      <div><span class="tag ok">seen on screen</span><ul class="tested"><li>Test PC, a made-up crash with three mods.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-108-2"><div class="relhead"><h2>Hopper 0.108.2</h2><span class="when">14 Dec 2026</span></div>
 <p class="lede">Read what a pack update changes before starting it.</p>
 <article class="cl">
