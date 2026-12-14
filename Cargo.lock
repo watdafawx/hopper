@@ -4577,7 +4577,7 @@ dependencies = [
 
 [[package]]
 name = "hopperd"
-version = "0.86.5"
+version = "0.87.0"
 dependencies = [
  "anyhow",
  "argon2 0.5.3",
