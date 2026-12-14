@@ -2451,10 +2451,13 @@ impl LibraryView {
                 _ => String::new(),
             };
             let root = inst.root.clone();
+            let pid = inst.pack.as_ref().map_or(0, |p| p.project_id);
+            let (log_store, log_root, log_file) = (self.store.clone(), root.clone(), f.clone());
             let b = Button::new("update-pack")
                 .outline()
                 .xsmall()
-                .border_color(theme.primary.opacity(0.7))
+                // The changelog half's border (`Tint::Primary`).
+                .border_color(theme.primary.opacity(0.45))
                 .icon(Icon::new(IconName::Download).text_color(theme.primary))
                 .when(!words.is_empty(), |b| b.label(words.clone()))
                 .disabled(store.hold_reason(&inst.root).is_some())
@@ -2462,7 +2465,20 @@ impl LibraryView {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     crate::pack_update::open(this.store.clone(), root.clone(), f.clone(), window, cx)
                 }));
-            return Some((div().flex_none().child(b).into_any_element(), words));
+            // What the update brings, without starting anything: Update
+            // downloads the new pack to compare it.
+            let split = widgets::split(
+                widgets::split_lead(b),
+                "pack-changes",
+                widgets::Tint::Primary,
+                gpui_kit::component::Size::XSmall,
+                "What changed in the pack",
+                move |_, window, cx| {
+                    crate::versions::open(log_store.clone(), log_root.clone(), pid, true, Some(log_file.clone()), window, cx)
+                },
+                cx,
+            );
+            return Some((split.into_any_element(), words));
         }
         // While its update runs (the dialog closed on Update) the same spot
         // shows how far it got, as Tasks does.
@@ -3408,9 +3424,10 @@ fn fact_fold(room: f32, mc: &str, loader: &str, ver: Option<&str>, chip: Option<
         let loader = if loader.is_empty() { 0. } else if f.loader_short { w(loader_name(loader)) } else { w(loader) };
         let chip = match (chip, f.chip) {
             (None, _) => ver.map_or(0., w),
-            (Some(c), 0) => w(c) + 1.,
-            (Some(_), 1) => w("Update") + 1.,
-            (Some(_), _) => 3.,
+            // Each with the changelog half beside it.
+            (Some(c), 0) => w(c) + 2.25,
+            (Some(_), 1) => w("Update") + 2.25,
+            (Some(_), _) => 4.25,
         };
         mc + loader + chip + w(mem) - 1.
     };

@@ -1065,7 +1065,8 @@ fn open_link(store: &Entity<Store>, root: &Path, url: &str, window: &mut Window,
 
 /// A file's version for a button: from its file name, else its title.
 pub(crate) fn version_label(f: &cf::File) -> String {
-    let v = hopper::scan::short_version(&f.file_name);
+    // A pack's file is a .zip: "8.7", not "8.7.zip".
+    let v = hopper::scan::short_version(f.file_name.strip_suffix(".zip").unwrap_or(&f.file_name));
     let v = if v.is_empty() { f.display_name.clone() } else { v };
     // A long title would push the other buttons off the line.
     match v.char_indices().nth(24) {
