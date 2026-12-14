@@ -2,7 +2,7 @@
 //! already does by itself. Hopper desktop and Hopper Server list these under
 //! the arguments box, and both change the text the same way.
 
-use crate::java::Side;
+use crate::java::{PRESETS, Side};
 use crate::jvm_args::{self, Target};
 use crate::jvm_editor::tokens;
 use serde::Serialize;
@@ -44,6 +44,10 @@ fn value(t: &str) -> Option<u32> {
 
 fn hits(text: &str, target: Target, side: Side) -> Vec<Hit> {
     let toks: Vec<&str> = tokens(text).into_iter().map(|(_, t)| t).collect();
+    // A new server gets Aikar's set from Hopper: unchanged, it's left alone.
+    if side == Side::Server && PRESETS[0].1.split(' ').all(|f| toks.contains(&f)) {
+        return Vec::new();
+    }
     // Java uses the last of a flag set twice.
     let last = |n: &str| toks.iter().rev().copied().find(|t| name(t) == n);
     let gcs: Vec<&str> = toks
@@ -191,7 +195,7 @@ fn remove(text: &mut String, r: Range<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::java::{MOJANG_G1, PRESETS};
+    use crate::java::MOJANG_G1;
 
     fn java(major: u32) -> Target {
         Target { major: Some(major), ..Target::default() }
@@ -231,9 +235,11 @@ mod tests {
     }
 
     #[test]
-    fn aikar_on_a_server_only_loses_what_does_nothing() {
+    fn a_server_keeps_aikar_quiet_until_changed() {
+        assert!(advice(PRESETS[0].1, java(21), Side::Server).is_empty());
+        let changed = PRESETS[0].1.replace("-XX:SurvivorRatio=32", "");
         assert_eq!(
-            rows(PRESETS[0].1, java(21), Side::Server),
+            rows(&changed, java(21), Side::Server),
             [
                 row("already-on", "-XX:+ParallelRefProcEnabled", "Remove"),
                 row("java-value", "-XX:G1HeapWastePercent=5 -XX:MaxGCPauseMillis=200", "Remove"),

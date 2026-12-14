@@ -749,7 +749,7 @@ impl JavaForm {
                     self.args.with_handle(editor, h, |this: &mut Self| &mut this.args, &self.store, cx).max_w(rems(FIELD_W)),
                 )
             })
-            .children(self.advice_list(target, cx))
+            .children(self.advice_list(target, cx).map(|l| div().w_0().min_w_full().child(l)))
             .child(
                 h_flex()
                     .w_full().max_w(rems(FIELD_W))
@@ -885,7 +885,7 @@ impl JavaForm {
                         .label(a.button)
                         .on_click(cx.listener(move |this, _, w, cx| this.fix_advice(target, Some(a.id), w, cx))),
                 );
-            rows.push(widgets::row_hover(row, cx).into_any_element());
+            rows.push(row.hover(|s| widgets::row_hover(s, cx)).into_any_element());
         }
         Some(
             v_flex()
