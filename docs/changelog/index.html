@@ -155,6 +155,17 @@ footer a:hover{color:var(--fg)}
       <div><span class="tag warn">checked by tests only</span><ul class="tested"><li>Tests cover bad signatures, a changed file, an old update replayed, a mirror that is down or slow, and the fallback to GitHub, including a full install on a temporary copy.</li><li>The same mirror measured on the desktop: a 37 MB update took 7.6 s from the mirror, while GitHub gave 16 MB in 150 s.</li><li>Not seen: a real Hopper Server updating from the mirror, a Linux build, and the new release step on GitHub. The first update after this one is the first to use it.</li></ul></div>
 </article>
 </section>
+<section class="rel" id="v0-111-0"><div class="relhead"><h2>Hopper 0.111.0 &middot; Server 0.89.0</h2><span class="when">14 Dec 2026</span></div>
+<p class="lede">Remove a mod together with the mods that need it, and clear old logs while the game runs.</p>
+<article class="cl">
+      <h3>Remove mods together</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>Two warnings listed the same mods, with no way to remove them too.</dd><dt>After</dt><dd>One list with tick boxes, shorter words, and a button that says how many mods go.</dd></dl><div class="shots"><figure class="cshot"><a href="img/0.111.0-remove-mods.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.111.0-remove-mods.jpg" alt="Remove question with every dependent mod ticked" loading="lazy"></a><figcaption>Hopper desktop, all ticked.</figcaption></figure><figure class="cshot"><a href="img/0.111.0-server-remove-mods.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.111.0-server-remove-mods.jpg" alt="The same question on a Hopper Server page" loading="lazy"></a><figcaption>Hopper Server.</figcaption></figure></div>
+      <div><span class="tag ok">seen on screen</span><ul class="tested"><li>Test PC: both apps, removing and Undo. The group sentence was not seen on screen.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Clear old logs while the game runs</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>One log still being written stopped all of them from being deleted.</dd><dt>After</dt><dd>Logs still being written are left out and stay.</dd></dl><div class="shots"><figure class="cshot"><a href="img/0.111.0-older-logs.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.111.0-older-logs.jpg" alt="Older logs list without the files being written" loading="lazy"></a><figcaption>Four logs held by Java are left out.</figcaption></figure></div>
+      <div><span class="tag ok">seen on screen</span><ul class="tested"><li>Test PC: desktop, with a real Java process writing logs. The server page was not seen.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-110-0"><div class="relhead"><h2>Hopper 0.110.0 &middot; Server 0.88.0</h2><span class="when">14 Dec 2026</span></div>
 <p class="lede">Hopper says which Java arguments slow the game or do nothing.</p>
 <article class="cl">
