@@ -162,7 +162,7 @@ pub fn intro(n: usize, unknown: usize, reach: Option<&str>) -> String {
         0 => ".".to_string(),
         u if u == n && n == 1 => ", which keeps a copy because it can't be downloaded again.".to_string(),
         u if u == n => ", which keeps copies because they can't be downloaded again.".to_string(),
-        1 => ". 1 can't be downloaded again, so History keeps a copy of it.".to_string(),
+        1 => ". One of them can't be downloaded again, so History keeps a copy of it.".to_string(),
         u => format!(". {u} can't be downloaded again, so History keeps copies of them."),
     });
     if let Some(who) = reach {
@@ -310,7 +310,7 @@ mod tests {
         );
         assert_eq!(
             intro(3, 1, Some("Weekend crew and 3 friends")),
-            "The files are deleted from this PC. You can undo this from History. 1 can't be downloaded again, so History keeps a copy of it. They're removed for Weekend crew and 3 friends too."
+            "The files are deleted from this PC. You can undo this from History. One of them can't be downloaded again, so History keeps a copy of it. They're removed for Weekend crew and 3 friends too."
         );
         assert_eq!(server_intro(1), "It goes to the server's backups. You can undo this from Mods › History.");
         assert_eq!(need_heading(2, 1, false, false), "These mods need it. The game won't start if they stay.");

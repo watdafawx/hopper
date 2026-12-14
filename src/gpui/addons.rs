@@ -2443,6 +2443,9 @@ impl AddonsView {
                 let text = hopper::removal::need_heading(plan.need.len(), files.len(), ticked_all, view.read(cx).remote || view.read(cx).server);
                 let color = crate::theme::ink(cx.theme().warning);
                 let (graph, picked, files, rows) = (graph.clone(), picked.clone(), files.clone(), plan.need.clone());
+                // One line's height, so the icon and "Select all" sit level
+                // with the heading's first line when it wraps.
+                let line = rems(1.5);
                 v_flex()
                     .flex_none()
                     .gap_0p5()
@@ -2450,7 +2453,9 @@ impl AddonsView {
                         h_flex()
                             .items_start()
                             .gap_2()
+                            .px_1()
                             .pb_1()
+                            .line_height(line)
                             .child(
                                 h_flex()
                                     .flex_1()
@@ -2460,13 +2465,13 @@ impl AddonsView {
                                     .text_sm()
                                     .font_semibold()
                                     .when(!ticked_all, |h| {
-                                        h.text_color(color).child(div().flex_none().pt_0p5().child(Icon::new(IconName::TriangleAlert).small()))
+                                        h.text_color(color).child(h_flex().flex_none().h(line).child(Icon::new(IconName::TriangleAlert).small()))
                                     })
                                     .child(div().flex_1().min_w_0().child(text)),
                             )
                             .when(plan.need.len() > 1, |h| {
                                 h.child(
-                                    div().flex_none().text_sm().child(
+                                    h_flex().flex_none().h(line).text_sm().child(
                                         gpui_kit::component::checkbox::Checkbox::new("remove-all")
                                             .label("Select all")
                                             .checked(ticked_all)
@@ -2489,7 +2494,7 @@ impl AddonsView {
                 v_flex()
                     .flex_none()
                     .gap_0p5()
-                    .child(div().pb_1().text_sm().font_semibold().child(hopper::removal::spare_heading(plan.spare.len())))
+                    .child(div().px_1().pb_1().text_sm().font_semibold().child(hopper::removal::spare_heading(plan.spare.len())))
                     .children(plan.spare.iter().enumerate().map(|(i, f)| row("remove-spare", i, f, cx)))
             });
             let checking = (!g.1).then(|| {
@@ -2531,7 +2536,8 @@ impl AddonsView {
             let picked = picked.clone();
             dialog
                 .title(title)
-                .w(rems(30.).to_pixels(window.rem_size()))
+                // Room for the heading and "Select all" on one line.
+                .w(rems(32.).to_pixels(window.rem_size()))
                 .margin_top(rems(crate::widgets::DIALOG_TOP).to_pixels(window.rem_size()))
                 .overlay(!peeking)
                 .child(div().track_focus(&body_focus).child(body))

@@ -185,7 +185,7 @@
   /* Long lists scroll; the intro and the buttons stay in view. */
   .lists { display: flex; flex-direction: column; gap: 12px; overflow: auto; min-height: 0; flex: 0 1 auto; }
   .sec { display: flex; flex-direction: column; flex: none; }
-  .head { gap: 8px; align-items: flex-start; padding-bottom: 4px; font-size: 12.5px; }
+  .head { gap: 8px; align-items: flex-start; padding: 0 4px 4px; font-size: 12.5px; }
   .nh { flex: 1; min-width: 0; gap: 8px; align-items: flex-start; font-weight: 600; }
   .nh :global(svg) { flex: none; margin-top: 2px; }
   .warn { color: var(--ink-gold); }
