@@ -365,6 +365,41 @@ pub fn dependents(mods_dir: &Path) -> HashMap<String, usize> {
     hopper_crash::modjar::dependents_of(&read_all(&refs))
 }
 
+/// Each requirement of a turned-on jar that other turned-on jars meet: (the
+/// jar that needs it, the jars that meet it). The first stops loading once
+/// all of the others are gone (see [`crate::removal`]).
+pub fn met_needs(mods_dir: &Path) -> Vec<(String, Vec<String>)> {
+    let enabled = enabled_jars(mods_dir);
+    let refs: Vec<&PathBuf> = enabled.iter().collect();
+    let on = read_all(&refs);
+    let v = view(&on);
+    let ov = overrides(mods_dir);
+    let file = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut providers: HashMap<String, Vec<String>> = HashMap::new();
+    for (path, j) in &on {
+        for id in seen_as(j, v).0 {
+            providers.entry(normalize(&id, v.connector)).or_default().push(file(path));
+        }
+    }
+    // Embeddium answers to "sodium" (see [`provided_ids`]).
+    if let Some(e) = providers.get("embeddium").cloned() {
+        providers.entry("sodium".into()).or_default().extend(e);
+    }
+    let mut out = Vec::new();
+    for (path, j) in &on {
+        let me = file(path);
+        for (id, _) in seen_as(j, v).1 {
+            if BUILTIN.contains(&id.as_str()) || overridden(&ov, j, id) {
+                continue;
+            }
+            if let Some(any) = providers.get(&normalize(id, v.connector)).filter(|any| !any.contains(&me)) {
+                out.push((me.clone(), any.clone()));
+            }
+        }
+    }
+    out
+}
+
 /// Required mod ids no enabled jar in `mods_dir` provides.
 /// Turned-on mods an update of `file` would stop loading: each needs the
 /// mod in `file` at a version range that takes `from` (its version now)

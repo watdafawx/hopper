@@ -7,6 +7,7 @@ import { confirmIt, choose } from './dialog.svelte.js';
 import { followJob } from './jobs.js';
 import { plainError } from './plainError.js';
 import { removing, askRemove, offerUndo } from './modsremove.svelte.js';
+import { plan, serverIntro } from './removeplan.js';
 
 const what = (mods) => (mods.length === 1 ? mods[0].name : `${mods.length} mods`);
 const restart = (alive) => (alive ? ' Restart the server to apply.' : '');
@@ -45,26 +46,25 @@ export async function setOn(base, mods, on, alive) {
 
 /**
  * Removes mods (moved to .hopper-backups), as desktop asks: the mods that
- * need them, and the ones nothing else needs once they go (offered,
- * unticked). "Removed X" then offers Undo; `onUndo` runs after it put
+ * need them, and the libraries nothing else needs once they go (both
+ * offered, unticked). "Removed X" then offers Undo; `onUndo` runs after it put
  * them back.
  */
 export async function removeMods(base, mods, alive, { onUndo = () => {} } = {}) {
   let files = mods.map((m) => m.file);
-  // Both lists are extras: the question still makes sense without them.
-  const [need, orphans] = await Promise.all([
-    post(`${base}/mods/related`, { files, on: false }).then((r) => r.mods, () => []),
-    removing.hosts ? post(`${base}/mods/orphans`, { files }).then((r) => r.mods, () => []) : [],
-  ]);
+  // The lists are extras: the question still makes sense without them.
+  const load = api(`${base}/mods/removal`).catch(() => ({ graph: {}, mods: {} }));
   const w = what(mods);
   if (removing.hosts) {
-    const extra = await askRemove(`Remove ${w}?`, need, orphans);
+    const extra = await askRemove(files, w, mods.length === 1 ? mods[0].icon : '', load);
     if (!extra) return false;
     files = [...files, ...extra];
   } else {
+    const { graph, mods: info } = await load;
+    const need = plan(graph, files, new Set()).need.map((f) => info[f]?.name || f);
     const ok = await confirmIt(`Remove ${w}?`, {
-      body: `Move to backups keeps a copy in .hopper-backups (Mods › History).${need.length ? ` ${need.map((n) => n.name).join(', ')} ${need.length === 1 ? 'needs' : 'need'} ${mods.length === 1 ? 'it' : 'them'}: the server stops at loading without.` : ''}`,
-      ok: 'Move to backups',
+      body: `${serverIntro(files.length)}${need.length ? ` The server won't start while these stay: ${need.join(', ')}.` : ''}`,
+      ok: 'Remove',
     });
     if (!ok) return false;
   }

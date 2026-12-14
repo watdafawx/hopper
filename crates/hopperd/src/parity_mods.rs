@@ -3,8 +3,8 @@
 //! - `POST /servers/{id}/mods/version-lock`: keeps one offered file out
 //!   (desktop's "Lock 1.2.3 (keep 1.2.2)"): the update stays listed, but the
 //!   table and the review leave it alone unless asked with Shift+click.
-//! - `POST /servers/{id}/mods/orphans`: the mods nothing else needs once
-//!   these go (desktop's "Also remove these mods? Nothing else needs them").
+//! - `GET /servers/{id}/mods/removal`: what the Remove question lists: the
+//!   mods that need each one and the libraries it could take along.
 //! - `POST /servers/{id}/mods/undo-remove`: the Undo on "Removed X": puts the
 //!   jars a remove moved to `.hopper-backups` back, with their entries.
 //! - `GET /servers/{id}/mods/instance`: the server's mod list as Hopper
@@ -21,6 +21,7 @@ use axum::http::{HeaderMap, Method};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use hopper_core::instances::{Addon, Instance};
+use hopper_core::{modrinth, removal};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path as FsPath, PathBuf};
@@ -29,7 +30,7 @@ use std::sync::{Arc, Mutex};
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/api/v1/servers/{id}/mods/version-lock", post(version_lock))
-        .route("/api/v1/servers/{id}/mods/orphans", post(orphans))
+        .route("/api/v1/servers/{id}/mods/removal", get(removal))
         .route("/api/v1/servers/{id}/mods/undo-remove", post(undo_remove))
         .route("/api/v1/servers/{id}/mods/instance", get(as_instance))
         .route("/api/v1/servers/{id}/mods/problems", get(problems))
@@ -142,41 +143,44 @@ fn same_file(a: &str, b: &str) -> bool {
     a.trim_end_matches(".disabled").eq_ignore_ascii_case(b.trim_end_matches(".disabled"))
 }
 
-#[derive(Deserialize)]
-struct FilesBody {
-    files: Vec<String>,
-}
-
-/// The mods nothing else needs once `files` go (libraries they pulled in).
-async fn orphans(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    method: Method,
-    Path(id): Path<String>,
-    Json(b): Json<FilesBody>,
-) -> ApiResult<Json<Value>> {
+/// The server's [`removal::Graph`] (what each mod needs, what could go
+/// with it) and, for each jar in it or tracked, its name, icon and page.
+async fn removal(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     require(&app, &headers, &method)?;
     let e = app.servers.get(&id).ok_or_else(|| not_found("server"))?;
     let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
-        let inst = crate::mods_api::instance_of(&e)?;
-        let files: Vec<String> = b
-            .files
+        let mut inst = crate::mods_api::instance_of(&e)?;
+        drop_missing_jars(&mut inst.addons, &inst.root.join("mods"));
+        let mut graph = removal::Graph::read(&inst);
+        let mod_files: std::collections::HashSet<&str> = inst.addons.iter().filter(|a| a.folder() == "mods").map(|a| a.file_name.as_str()).collect();
+        // Only jars in mods/ can be removed from here.
+        graph.uses.retain(|(_, lib)| mod_files.contains(lib.as_str()));
+        let mut mods: serde_json::Map<String, Value> = inst
+            .addons
             .iter()
-            .filter_map(|f| inst.addons.iter().find(|a| same_file(&a.file_name, f)).map(|a| a.file_name.clone()))
-            .collect();
-        let list: Vec<Value> = inst
-            .orphans_of(&files)
-            .into_iter()
             .filter(|a| a.folder() == "mods")
             .map(|a| {
-                json!({
-                    "file": a.file_name,
-                    "name": if a.name.is_empty() { a.file_name.clone() } else { a.name.clone() },
+                let pid = a.shown_project();
+                let (source, page) = if pid == 0 {
+                    ("", String::new())
+                } else if modrinth::is_mr(pid) {
+                    ("modrinth", modrinth::real_id(pid).unwrap_or_default())
+                } else {
+                    ("curseforge", pid.to_string())
+                };
+                let info = json!({
+                    "name": if a.name.is_empty() { &a.file_name } else { &a.name },
                     "icon": crate::mods_api::icon_url(&a.icon),
-                })
+                    "source": source,
+                    "project": page,
+                });
+                (a.file_name.clone(), info)
             })
             .collect();
-        Ok(json!({ "mods": list }))
+        for (file, name) in &graph.loose {
+            mods.insert(file.clone(), json!({ "name": name, "icon": "", "source": "", "project": "" }));
+        }
+        Ok(json!({ "graph": graph, "mods": mods }))
     })
     .await
     .map_err(bad)?

@@ -382,43 +382,6 @@ impl Instance {
         }
     }
 
-    /// Addons that only `files` needed: once those go, nothing left needs
-    /// them (through chains too: a library whose only user was another such
-    /// library). Never one that something else still needs.
-    pub fn orphans_of(&self, files: &[String]) -> Vec<&Addon> {
-        let mut gone: Vec<String> = files.to_vec();
-        let mut out: Vec<&Addon> = Vec::new();
-        loop {
-            let needed_by_gone: Vec<u64> = self
-                .addons
-                .iter()
-                .filter(|a| gone.contains(&a.file_name))
-                .flat_map(|a| a.requires.iter().copied())
-                .collect();
-            let more: Vec<&Addon> = self
-                .addons
-                .iter()
-                .filter(|a| a.project_id != 0 && !gone.contains(&a.file_name))
-                .filter(|a| needed_by_gone.contains(&a.project_id))
-                .filter(|a| {
-                    // Nothing that stays needs it.
-                    !self
-                        .addons
-                        .iter()
-                        .filter(|o| !gone.contains(&o.file_name) && o.file_name != a.file_name)
-                        .any(|o| o.requires.contains(&a.project_id))
-                })
-                .collect();
-            if more.is_empty() {
-                return out;
-            }
-            for a in more {
-                gone.push(a.file_name.clone());
-                out.push(a);
-            }
-        }
-    }
-
     /// Disabled addons that `files` need, directly or through each other
     /// (turning `files` on without these stops the game at loading).
     pub fn missing_deps_of(&self, files: &[String]) -> Vec<&Addon> {
@@ -1650,36 +1613,6 @@ mod tests {
         let s: LaunchSettings = serde_json::from_str(r#"{"width":800,"height":600}"#).unwrap();
         assert_eq!(s.window_own, None);
         assert_eq!(s.effective_window(Some(global)).width, 800);
-    }
-
-    #[test]
-    fn finds_libraries_only_a_removed_mod_needed() {
-        let addon = |file: &str, id: u64, requires: &[u64]| Addon {
-            file_name: file.into(),
-            name: file.into(),
-            project_id: id,
-            enabled: true,
-            requires: requires.to_vec(),
-            ..Default::default()
-        };
-        let inst = Instance {
-            addons: vec![
-                addon("big", 1, &[10, 11]),
-                addon("other", 2, &[11]),
-                addon("lib-a", 10, &[12]),
-                addon("lib-shared", 11, &[]),
-                addon("lib-deep", 12, &[]),
-            ],
-            ..Default::default()
-        };
-        let names = |v: Vec<&Addon>| v.iter().map(|a| a.file_name.clone()).collect::<Vec<_>>();
-        // lib-a and (through it) lib-deep go; lib-shared stays for "other".
-        assert_eq!(names(inst.orphans_of(&["big".into()])), ["lib-a", "lib-deep"]);
-        // Removing both users frees the shared one too.
-        let mut all = names(inst.orphans_of(&["big".into(), "other".into()]));
-        all.sort();
-        assert_eq!(all, ["lib-a", "lib-deep", "lib-shared"]);
-        assert!(inst.orphans_of(&["lib-deep".into()]).is_empty());
     }
 
     #[test]

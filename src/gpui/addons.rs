@@ -25,7 +25,8 @@ use gpui_kit::*;
 use hopper::cf;
 use hopper::install::{Risk, Update, load_problems};
 use hopper::instances::{Addon, Instance};
-use std::collections::{HashMap, HashSet};
+use hopper::removal::Graph;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -695,34 +696,6 @@ fn peek_link(id: impl Into<ElementId>, name: String, pid: u64, peek: &Peek, cx: 
         .into_any_element()
 }
 
-/// Mods' names in a wrapping row, each opening its project: the first
-/// `cap`, then "and n more" with the rest in a tooltip.
-fn peek_links(key: &str, lead: String, mods: &[(String, u64)], cap: usize, peek: &Peek, cx: &App) -> Div {
-    let n = mods.len();
-    let rest: SharedString = mods.iter().skip(cap).map(|(m, _)| m.as_str()).collect::<Vec<_>>().join(", ").into();
-    h_flex()
-        .flex_wrap()
-        .gap_x_1()
-        .min_w_0()
-        .children(lead.split(' ').map(|w| div().flex_none().child(w.to_string())))
-        .children(mods.iter().take(cap).enumerate().map(|(i, (name, pid))| {
-            let comma = i + 1 < n.min(cap) || n > cap;
-            h_flex()
-                .flex_none()
-                .child(peek_link(ElementId::Name(format!("{key}:{i}").into()), name.clone(), *pid, peek, cx))
-                .when(comma, |r| r.child(","))
-        }))
-        .when(n > cap, |r| {
-            r.child(
-                div()
-                    .id(ElementId::Name(format!("{key}:more").into()))
-                    .flex_none()
-                    .child(format!("and {} more", n - cap))
-                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(rest.clone()).build(w, cx)),
-            )
-        })
-}
-
 /// "Sync with friends again" for kept mods (by key): puts each back the way
 /// friends have it. Asks first when that changes something here, naming
 /// what; otherwise just takes the marks off.
@@ -776,97 +749,51 @@ pub(crate) fn confirm_sync_again(store: Entity<Store>, root: PathBuf, keys: Vec<
 /// Names the "Turned off … · Just for me" toast, one per instance.
 struct LockedToast;
 
-/// What removing `n` files does, for the remove dialogs: deleted for good,
-/// undone from History by downloading again; `unknown` (no download
-/// source) are the only ones History keeps a copy of.
-pub(crate) fn remove_intro(n: usize, unknown: &[String]) -> String {
-    let known = n - unknown.len().min(n);
-    let mut s = match known {
-        0 => String::new(),
-        1 if n == 1 => "The file is deleted from this PC. Undo it any time from History: Hopper downloads the same version again.".to_string(),
-        _ => "The files are deleted from this PC. Undo it any time from History: Hopper downloads the same versions again.".to_string(),
-    };
-    let copy = match unknown {
-        [] => String::new(),
-        [one] => format!("{one} has no download source, so History keeps a copy of it for Undo."),
-        many => format!("{} files have no download source, so History keeps copies of them for Undo.", many.len()),
-    };
-    if !copy.is_empty() {
-        if !s.is_empty() {
-            s.push(' ');
-        }
-        s.push_str(&copy);
-    }
-    s
+/// The ticked lists of the Remove dialog.
+struct RemoveLists<'a> {
+    picked: &'a Rc<std::cell::RefCell<BTreeSet<String>>>,
+    /// Ticks dragged down a list.
+    paint: &'a drag_pick::Paint,
+    peek: &'a Peek,
 }
 
-/// The intro, then "X is required by A, B" for each mod being removed that
-/// others need, wrapping so a long list stays inside the dialog.
-fn warning_list(intro: String, warnings: &[Dependent], peek: &Peek, cx: &App) -> Div {
-    let color = cx.theme().warning;
-    v_flex().gap_2().child(intro).children(warnings.iter().enumerate().map(|(i, d)| {
-        h_flex()
-            .items_start()
-            .gap_2()
-            .text_color(color)
-            .child(div().flex_none().pt_0p5().child(Icon::new(IconName::TriangleAlert).small()))
-            .child(
-                peek_links(&format!("req{i}"), format!("{} is required by", d.name), &d.by, 12, peek, cx)
-                    .flex_1(),
-            )
-    }))
-}
-
-/// A mod being removed and the enabled mods that need it.
-struct Dependent {
-    name: String,
-    by: Vec<(String, u64)>,
-}
-
-/// What removing some jars would leave other mods without.
-struct Breaks {
-    /// (the mod that needs it, its jar, the id it needs), new compared to now.
-    lost: Vec<(String, String, String)>,
-    /// Which candidate jar provides which ids.
-    provides: std::collections::HashMap<String, Vec<String>>,
-}
-
-impl Breaks {
-    fn check(dir: &std::path::Path, candidates: &[String]) -> Self {
-        let jars: Vec<String> = candidates.iter().filter(|f| f.to_lowercase().ends_with(".jar")).cloned().collect();
-        if jars.is_empty() {
-            return Self { lost: Vec::new(), provides: Default::default() };
-        }
-        let key = |m: &hopper::deps::Missing| (m.file_name.clone(), m.needs.clone());
-        let (now, after) = std::thread::scope(|s| {
-            let a = s.spawn(|| hopper::deps::missing(dir));
-            let b = s.spawn(|| hopper::deps::missing_without(dir, &jars));
-            (a.join().unwrap_or_default(), b.join().unwrap_or_default())
+impl RemoveLists<'_> {
+    /// A tick, the mod's icon and its name (opening it in the panel).
+    fn row(&self, group: &'static str, ix: usize, file: &str, name: String, pid: u64, cx: &App) -> Div {
+        let on = self.picked.borrow().contains(file);
+        let (picked, file) = (self.picked.clone(), file.to_string());
+        let set = Rc::new(move |v: usize, window: &mut Window, _: &mut App| {
+            let changed = if v == 1 { picked.borrow_mut().insert(file.clone()) } else { picked.borrow_mut().remove(&file) };
+            if changed {
+                window.refresh();
+            }
         });
-        let had: std::collections::HashSet<_> = now.iter().filter(|m| m.wrong_version.is_none()).map(key).collect();
-        let lost = after
-            .iter()
-            .filter(|m| m.wrong_version.is_none() && !had.contains(&key(m)))
-            .map(|m| (m.mod_name.clone(), m.file_name.clone(), m.needs.clone()))
-            .collect();
-        let provides = jars.iter().map(|f| (f.clone(), hopper::deps::provides(&dir.join(f)))).collect();
-        Self { lost, provides }
-    }
-
-    /// (the mod, its jar, the id it needs) for what removing `gone` breaks
-    /// (mods being removed too don't count).
-    fn after(&self, gone: &[String]) -> Vec<(String, String, String)> {
-        let mut out: Vec<(String, String, String)> = self
-            .lost
-            .iter()
-            .filter(|(_, jar, _)| !gone.contains(jar))
-            .filter(|(_, _, id)| {
-                gone.iter().any(|g| self.provides.get(g).is_some_and(|p| p.contains(id)))
-            })
-            .cloned()
-            .collect();
-        out.dedup();
-        out
+        let (s1, s2, s3, paint) = (set.clone(), set.clone(), set, self.paint.clone());
+        let open = self.peek.open.clone();
+        let link = widgets::mod_link(
+            ElementId::Name(format!("{group}-name-{ix}").into()),
+            name,
+            self.peek.icons.get(&pid).map(PathBuf::as_path),
+            pid,
+            move |p, w, cx| open(p, w, cx),
+            cx,
+        );
+        drag_pick::paint_row(h_flex(), self.paint, group, move |v, w, cx| s1(v, w, cx))
+            .gap_2()
+            .px_1()
+            .py_0p5()
+            .rounded(cx.theme().radius)
+            .text_sm()
+            .hover(|s| widgets::row_hover(s, cx))
+            .child(drag_pick::paint_option(div().flex_none(), self.paint, group, usize::from(!on), move |v, w, cx| s2(v, w, cx)).child(
+                gpui_kit::component::checkbox::Checkbox::new((group, ix)).checked(on).on_click(move |v: &bool, window, cx| {
+                    // The press already set it.
+                    if !paint.active(&group.into()) {
+                        s3(usize::from(*v), window, cx);
+                    }
+                }),
+            ))
+            .child(div().flex().flex_1().min_w_0().child(link))
     }
 }
 
@@ -2068,27 +1995,6 @@ impl AddonsView {
         }
     }
 
-    /// Each of `files` that enabled mods outside `files` need, with them.
-    fn dependents(&self, files: &[String], cx: &App) -> Vec<Dependent> {
-        let Some(root) = &self.root else { return Vec::new() };
-        let Some(inst) = self.store.read(cx).instance(root) else {
-            return Vec::new();
-        };
-        files
-            .iter()
-            .filter_map(|f| inst.addon_by_file(f))
-            .filter_map(|a| {
-                let by: Vec<(String, u64)> = inst
-                    .addons
-                    .iter()
-                    .filter(|b| b.enabled && b.requires.contains(&a.project_id) && !files.contains(&b.file_name))
-                    .map(|b| (b.name.clone(), b.shown_project()))
-                    .collect();
-                (!by.is_empty()).then(|| Dependent { name: a.name.clone(), by })
-            })
-            .collect()
-    }
-
     /// The name of one file's mod, or "N files".
     fn describe(&self, files: &[String], cx: &App) -> String {
         match files {
@@ -2459,159 +2365,158 @@ impl AddonsView {
             return;
         }
         let what = self.describe(&files, cx);
-        let warnings = self.dependents(&files, cx);
-        // Libraries nothing else needs once these go: offered, ticked.
-        let orphans: Vec<(String, String)> = self
-            .root
-            .as_ref()
-            .and_then(|r| self.store.read(cx).instance(r))
-            .map(|inst| {
-                inst.orphans_of(&files)
-                    .into_iter()
-                    .map(|a| (a.file_name.clone(), a.name.clone()))
-                    .collect()
+        let Some(inst) = self.root.as_ref().and_then(|r| self.store.read(cx).instance(r)).cloned() else { return };
+        let mods = files.iter().all(|f| inst.addon_by_file(f).is_none_or(|a| a.folder() == "mods"));
+        let what = if files.len() > 1 && mods { format!("{} mods", files.len()) } else { what };
+        // Each file's name, the project its row opens, and whether it can be
+        // downloaded again (History keeps a copy of the ones that can't).
+        let info: HashMap<String, (String, u64, bool)> = inst
+            .addons
+            .iter()
+            .map(|a| {
+                let name = if a.name.is_empty() { a.file_name.clone() } else { a.name.clone() };
+                (a.file_name.clone(), (name, a.shown_project(), a.project_id != 0))
             })
-            .unwrap_or_default();
-        // Ticked to go along only when mods are being removed; for resource
-        // packs, shaders and the like they're listed but left unticked.
-        let removing_mods = self
-            .root
-            .as_ref()
-            .and_then(|r| self.store.read(cx).instance(r))
-            .is_some_and(|inst| {
-                inst.addons
-                    .iter()
-                    .filter(|a| files.contains(&a.file_name))
-                    .any(|a| a.class_id == cf::CLASS_MODS || a.class_id == 0)
-            });
-        // Offered, never ticked: removing them is the user's call.
-        let _ = removing_mods;
-        let picked: Rc<std::cell::RefCell<std::collections::HashSet<String>>> = Default::default();
-        // Ticks dragged down the list of libraries that could go too.
-        let paint = drag_pick::Paint::default();
-        // What the remaining jars would lose: checked once in the background
-        // for everything that may go; shown for what actually goes.
-        let breaks: Rc<std::cell::RefCell<Option<Breaks>>> = Default::default();
-        if let Some(dir) = self
-            .root
-            .as_ref()
-            .and_then(|r| self.store.read(cx).instance(r))
-            .map(|i| i.mods_dir())
-        {
-            let candidates: Vec<String> = files.iter().cloned().chain(orphans.iter().map(|(f, _)| f.clone())).collect();
-            let holder = breaks.clone();
+            .collect();
+        // What needs what: the project info at once, then what the jars say,
+        // read in the background (`true` once it has).
+        let graph = Rc::new(std::cell::RefCell::new((Graph::of_projects(&inst), false)));
+        if files.iter().any(|f| f.to_lowercase().ends_with(".jar")) {
+            let (holder, inst, remote) = (graph.clone(), inst.clone(), self.remote);
             cx.spawn(async move |_, cx| {
-                let b = cx
-                    .background_spawn(async move { Breaks::check(&dir, &candidates) })
+                let read = cx
+                    .background_spawn(async move {
+                        // A Hopper Server's jars are over there.
+                        if remote { crate::store::remote_removal(&inst.root).ok() } else { Some(Graph::read(&inst)) }
+                    })
                     .await;
-                *holder.borrow_mut() = Some(b);
+                let mut h = holder.borrow_mut();
+                if let Some(g) = read {
+                    h.0 = g;
+                }
+                h.1 = true;
+                drop(h);
                 let _ = cx.update(|cx| cx.refresh_windows());
             })
             .detach();
-        }
-        let view = cx.entity();
-        // Each jar's project, so a mod named in the dialog opens in the panel.
-        let pids: Rc<HashMap<String, u64>> = Rc::new(
-            self.root
-                .as_ref()
-                .and_then(|r| self.store.read(cx).instance(r))
-                .map(|i| i.addons.iter().map(|a| (a.file_name.clone(), a.project_id)).collect())
-                .unwrap_or_default(),
-        );
-        let single = (files.len() == 1).then(|| pids.get(&files[0]).copied().unwrap_or(0));
-        // Files with no download source: History keeps a copy of only these,
-        // so Undo works for everything.
-        let unknown: Vec<String> = files.iter().filter(|f| pids.get(*f).is_none_or(|p| *p == 0)).cloned().collect();
-        // A server's mods go to its backups (Mods › History on a Hopper Server).
-        let intro = if self.remote {
-            format!("{} the server's backups: undo from the toast or Mods › History.", if files.len() == 1 { "It goes to" } else { "They go to" })
         } else {
-            let mut s = remove_intro(files.len(), &unknown);
-            // In a pack friends keep the same, it leaves their copy too.
-            let reach = self.root.as_ref().and_then(|r| self.store.read(cx).removal_reach(r, &files));
-            if let Some(w) = reach {
-                if !s.is_empty() {
-                    s.push(' ');
-                }
-                s.push_str(&crate::store::removal_reaches(&w));
-            }
-            s
-        };
+            graph.borrow_mut().1 = true;
+        }
+        // Offered, never ticked: removing them is the user's call.
+        let picked: Rc<std::cell::RefCell<BTreeSet<String>>> = Default::default();
+        let paint = drag_pick::Paint::default();
+        let view = cx.entity();
+        let single = (files.len() == 1).then(|| info.get(&files[0]).map_or(0, |i| i.1));
         let body_focus = cx.focus_handle();
         let peek: Peek = self.dialog_peek(cx);
         let focus_later = body_focus.clone();
         window.open_dialog(cx, move |dialog, window, cx| {
-            let with = {
-                let (files, picked) = (files.clone(), picked.clone());
-                move || -> Vec<String> {
-                    files.iter().cloned().chain(picked.borrow().iter().cloned()).collect()
-                }
-            };
-            let (files, view, w2) = (with(), view.clone(), what.clone());
+            let (files, view, w2) = (files.clone(), view.clone(), what.clone());
+            let g = graph.borrow();
+            let plan = g.0.plan(&files, &picked.borrow());
+            // What is no longer listed isn't ticked any more.
+            picked.borrow_mut().clone_from(&plan.ticked);
+            let all: Vec<String> = files.iter().cloned().chain(plan.ticked.iter().cloned()).collect();
             // With a mod open in the panel, the page isn't dimmed so it reads.
             let peeking = view.read(cx).peek().read(cx).is_open();
-            let libs = (!orphans.is_empty()).then(|| {
+            let intro = {
+                let v = view.read(cx);
+                if v.remote {
+                    hopper::removal::server_intro(all.len())
+                } else {
+                    let unknown = all.iter().filter(|f| !info.get(*f).is_some_and(|i| i.2)).count();
+                    // In a pack friends keep the same, it leaves their copy too.
+                    let reach = v.root.as_ref().and_then(|r| v.store.read(cx).removal_reach(r, &all));
+                    hopper::removal::intro(all.len(), unknown, reach.map(|w| w.for_whom()).as_deref())
+                }
+            };
+            let lists = RemoveLists { picked: &picked, paint: &paint, peek: &peek };
+            let row = |group: &'static str, i: usize, file: &String, cx: &App| {
+                let (name, pid) = info
+                    .get(file)
+                    .map(|x| (x.0.clone(), x.1))
+                    .unwrap_or_else(|| (g.0.loose.get(file).unwrap_or(file).clone(), 0));
+                lists.row(group, i, file, name, pid, cx)
+            };
+            let need = (!plan.need.is_empty()).then(|| {
+                let ticked_all = plan.need.iter().all(|f| plan.ticked.contains(f));
+                let text = hopper::removal::need_heading(plan.need.len(), files.len(), ticked_all, view.read(cx).remote || view.read(cx).server);
+                let color = crate::theme::ink(cx.theme().warning);
+                let (graph, picked, files, rows) = (graph.clone(), picked.clone(), files.clone(), plan.need.clone());
                 v_flex()
-                    .gap_1p5()
-                    .pt_2()
-                    .child(div().text_sm().font_semibold().child(if orphans.len() == 1 {
-                        "Also remove this mod? Nothing else needs it:".to_string()
-                    } else {
-                        format!("Also remove these {} mods? Nothing else needs them:", orphans.len())
-                    }))
-                    .children(orphans.iter().enumerate().map(|(i, (file, name))| {
-                        let (p, file) = (picked.clone(), file.clone());
-                        let on = picked.borrow().contains(&file);
-                        let pid = pids.get(&file).copied().unwrap_or(0);
-                        // Press a box and drag down the list: the rows
-                        // crossed take its new state.
-                        let set = {
-                            let (p, file) = (picked.clone(), file.clone());
-                            std::rc::Rc::new(move |v: usize, window: &mut Window, _: &mut App| {
-                                let changed = if v == 1 {
-                                    p.borrow_mut().insert(file.clone())
-                                } else {
-                                    p.borrow_mut().remove(&file)
-                                };
-                                if changed {
-                                    window.refresh();
-                                }
-                            })
-                        };
-                        let (s1, s2, paint2) = (set.clone(), set.clone(), paint.clone());
-                        drag_pick::paint_row(h_flex(), &paint, "orphans", move |v, w, cx| s1(v, w, cx))
-                            .gap_1()
-                            .child(widgets::thumb(peek.icons.get(&pid).map(PathBuf::as_path), rems(1.25), cx))
-                            .child(drag_pick::paint_option(div(), &paint, "orphans", usize::from(!on), move |v, w, cx| s2(v, w, cx)).child(
-                                gpui_kit::component::checkbox::Checkbox::new(("orphan", i))
-                                    .label(name.clone())
-                                    .checked(on)
-                                    .on_click(move |v: &bool, window, _| {
-                                        // The press already set it.
-                                        if paint2.active(&"orphans".into()) {
-                                            return;
-                                        }
-                                        if *v {
-                                            p.borrow_mut().insert(file.clone());
-                                        } else {
-                                            p.borrow_mut().remove(&file);
-                                        }
-                                        window.refresh();
-                                    }),
-                            ))
-                            .when(pid != 0, |r| {
-                                let peek = peek.clone();
-                                r.child(
-                                    Button::new(("orphan-peek", i))
-                                        .icon(IconName::PanelRight)
-                                        .xsmall()
-                                        .ghost()
-                                        .tooltip("Show in the panel")
-                                        .on_click(move |_, window, cx| (peek.open)(pid, window, cx)),
+                    .flex_none()
+                    .gap_0p5()
+                    .child(
+                        h_flex()
+                            .items_start()
+                            .gap_2()
+                            .pb_1()
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_start()
+                                    .gap_2()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .when(!ticked_all, |h| {
+                                        h.text_color(color).child(div().flex_none().pt_0p5().child(Icon::new(IconName::TriangleAlert).small()))
+                                    })
+                                    .child(div().flex_1().min_w_0().child(text)),
+                            )
+                            .when(plan.need.len() > 1, |h| {
+                                h.child(
+                                    div().flex_none().text_sm().child(
+                                        gpui_kit::component::checkbox::Checkbox::new("remove-all")
+                                            .label("Select all")
+                                            .checked(ticked_all)
+                                            .on_click(move |v: &bool, window, _| {
+                                                let next = if *v {
+                                                    graph.borrow().0.tick_all(&files, &picked.borrow())
+                                                } else {
+                                                    picked.borrow().iter().filter(|f| !rows.contains(f)).cloned().collect()
+                                                };
+                                                *picked.borrow_mut() = next;
+                                                window.refresh();
+                                            }),
+                                    ),
                                 )
-                            })
-                    }))
+                            }),
+                    )
+                    .children(plan.need.iter().enumerate().map(|(i, f)| row("remove-need", i, f, cx)))
             });
+            let spare = (!plan.spare.is_empty()).then(|| {
+                v_flex()
+                    .flex_none()
+                    .gap_0p5()
+                    .child(div().pb_1().text_sm().font_semibold().child(hopper::removal::spare_heading(plan.spare.len())))
+                    .children(plan.spare.iter().enumerate().map(|(i, f)| row("remove-spare", i, f, cx)))
+            });
+            let checking = (!g.1).then(|| {
+                h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .child(gpui_kit::component::spinner::Spinner::new().small())
+                    .child(widgets::caption("Checking what the other mods need…", cx))
+            });
+            // Long lists scroll; the intro and the buttons stay in view.
+            let room = (widgets::dialog_room(window) - window.rem_size() * 9.).max(window.rem_size() * 6.);
+            let body = v_flex()
+                .gap_3()
+                .child(div().text_sm().child(intro))
+                .when(need.is_some() || spare.is_some() || checking.is_some(), |b| {
+                    b.child(
+                        v_flex()
+                            .id("remove-lists")
+                            .max_h(room)
+                            .overflow_y_scroll()
+                            .gap_3()
+                            .children(need)
+                            .children(spare)
+                            .children(checking),
+                    )
+                });
+            drop(g);
             // One mod: its icon beside the name, opening the peek.
             let title = match &single {
                 Some(pid) => h_flex()
@@ -2622,67 +2527,22 @@ impl AddonsView {
                     .into_any_element(),
                 None => format!("Remove {what}?").into_any_element(),
             };
+            let label = hopper::removal::remove_label(all.len(), mods);
+            let picked = picked.clone();
             dialog
                 .title(title)
                 .w(rems(30.).to_pixels(window.rem_size()))
                 .margin_top(rems(crate::widgets::DIALOG_TOP).to_pixels(window.rem_size()))
                 .overlay(!peeking)
-                .child(div().track_focus(&body_focus).child(warning_list(intro.clone(), &warnings, &peek, cx)))
-                .children(libs)
-                .child(match &*breaks.borrow() {
-                    None => h_flex()
-                        .gap_2()
-                        .pt_2()
-                        .child(gpui_kit::component::spinner::Spinner::new().small())
-                        .child(widgets::caption("Checking what the other mods need…", cx))
-                        .into_any_element(),
-                    Some(b) => {
-                        let gone: Vec<String> = with();
-                        let hits = b.after(&gone);
-                        if hits.is_empty() {
-                            div().into_any_element()
-                        } else {
-                            let danger = cx.theme().danger;
-                            v_flex()
-                                .gap_1()
-                                .mt_2()
-                                .p_3()
-                                .rounded(cx.theme().radius)
-                                .border_1()
-                                .border_color(danger.opacity(0.5))
-                                .bg(danger.opacity(0.08))
-                                .child(
-                                    h_flex()
-                                        .gap_2()
-                                        .text_sm()
-                                        .font_semibold()
-                                        .text_color(danger)
-                                        .child(Icon::new(IconName::TriangleAlert).small())
-                                        .child("The game won't start without these:"),
-                                )
-                                .children(hits.iter().take(12).enumerate().map(|(i, (name, jar, id))| {
-                                    let pid = pids.get(jar).copied().unwrap_or(0);
-                                    h_flex()
-                                        .flex_wrap()
-                                        .gap_1()
-                                        .text_sm()
-                                        .child(peek_link(("hit", i), name.clone(), pid, &peek, cx))
-                                        .child(format!("needs {id}"))
-                                }))
-                                .when(hits.len() > 12, |c| {
-                                    c.child(widgets::caption(format!("and {} more", hits.len() - 12), cx).text_xs())
-                                })
-                                .into_any_element()
-                        }
-                    }
-                })
+                .child(div().track_focus(&body_focus).child(body))
                 .footer(
                     DialogFooter::new()
                         .child(DialogClose::new().child(Button::new("remove-cancel").ghost().label("Cancel")))
-                        .child(DialogAction::new().child(Button::new("remove-ok").danger().icon(IconName::Trash).label("Remove"))),
+                        .child(DialogAction::new().child(Button::new("remove-ok").danger().icon(IconName::Trash).label(label))),
                 )
                 .on_ok(move |_, window, cx| {
-                    view.update(cx, |v, cx| v.remove(files.clone(), w2.clone(), window, cx));
+                    let all: Vec<String> = files.iter().cloned().chain(picked.borrow().iter().cloned()).collect();
+                    view.update(cx, |v, cx| v.remove(all, w2.clone(), window, cx));
                     true
                 })
         });
@@ -2746,11 +2606,12 @@ impl AddonsView {
             self.locked_toast(change, true, window, cx);
         } else if !moved.is_empty() {
             let n = moved.len();
+            let noun = if moved.iter().all(|m| m.original.starts_with(root.join("mods"))) { "mods" } else { "files" };
             let undone = Rc::new(std::cell::Cell::new(false));
             let note = Notification::success(if n == 1 {
                 format!("Removed {what}. Undo here or in History.")
             } else {
-                format!("Removed {n} files. Undo here or in History.")
+                format!("Removed {n} {noun}. Undo here or in History.")
             })
             .action_below(move |_, _, cx| {
                 let (store, root, moved, undone) =
