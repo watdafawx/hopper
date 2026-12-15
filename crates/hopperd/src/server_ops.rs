@@ -241,6 +241,7 @@ async fn version(State(app): State<Arc<App>>, headers: HeaderMap, method: Method
             "installed": have,
             "label": have.label(),
             "pack": hopper_core::server_pack_update::recorded(&root).is_some(),
+            "risk": { "title": hopper_core::mc_change::RISK_TITLE, "points": hopper_core::mc_change::RISKS, "ack": hopper_core::mc_change::RISK_ACK, "button": hopper_core::mc_change::RISK_BUTTON },
             "java": java.map(|j| j.to_string_lossy().into_owned()),
             "java_major": major,
             "record": record,
@@ -311,10 +312,6 @@ async fn version_check(State(app): State<Arc<App>>, headers: HeaderMap, method: 
     let e = entry(&app, &headers, &method, &id)?;
     let have = vc::installed(&e.root);
     target(&have, &b)?;
-    let pack = hopper_core::server_pack_update::recorded(&e.root).is_some();
-    if pack && b.minecraft != have.minecraft {
-        return Err(bad("This server came from a modpack's server pack: only its loader build can change here. A new Minecraft version comes with a pack update."));
-    }
     let instance = crate::mods_api::instance_of(&e).ok();
     let root = e.root.clone();
     let job = crate::pack_api::spawn(&app, format!("Checking {} on Minecraft {}", e.name, b.minecraft), move |job| {
@@ -337,7 +334,7 @@ async fn version_check(State(app): State<Arc<App>>, headers: HeaderMap, method: 
             Some(inst) if b.minecraft != have.minecraft => {
                 job.detail("Looking up mods for the new version");
                 let to = vc::Installed { minecraft: b.minecraft.clone(), kind: have.kind.clone(), version: to_version.clone() };
-                vc::mod_check(inst, &b.minecraft, &to.instance_loader())
+                vc::mod_check_with(inst, &b.minecraft, &to.instance_loader(), &|i, n| job.progress(i, n))
             }
             _ => Vec::new(),
         };
@@ -374,6 +371,9 @@ struct ChangeBody {
     /// can't be undone.
     #[serde(default)]
     backup_first: bool,
+    /// Ticked "I understand" (a modpack's own Minecraft changes).
+    #[serde(default)]
+    pack_ack: bool,
 }
 
 async fn version_change(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>, Json(b): Json<ChangeBody>) -> ApiResult<Json<Value>> {
@@ -382,9 +382,10 @@ async fn version_change(State(app): State<Arc<App>>, headers: HeaderMap, method:
     let have = vc::installed(&e.root);
     let vb = VersionBody { minecraft: b.minecraft.clone(), loader_version: b.loader_version.clone() };
     let loader = target(&have, &vb)?;
-    if hopper_core::server_pack_update::recorded(&e.root).is_some() && b.minecraft != have.minecraft {
-        return Err(bad("This server came from a modpack's server pack: only its loader build can change here."));
+    if hopper_core::server_pack_update::recorded(&e.root).is_some() && b.minecraft != have.minecraft && !b.pack_ack {
+        return Err(bad(format!("Tick \"{}\" first: this changes a modpack's own Minecraft.", hopper_core::mc_change::RISK_ACK)));
     }
+    let by = crate::mods_api::changer(&app, &headers, &method);
     let (root, sid, name, a) = (e.root.clone(), e.id.clone(), e.name.clone(), app.clone());
     let same_mc = b.minecraft == have.minecraft;
     let job = crate::pack_api::spawn(&app, format!("Changing {name}'s version"), move |job| {
@@ -392,7 +393,7 @@ async fn version_change(State(app): State<Arc<App>>, headers: HeaderMap, method:
         let change = vc::Change { minecraft: b.minecraft.clone(), loader, version: b.loader_version.trim().to_string(), java, backup: b.backup_first };
         let mut r = vc::change(&root, &change, job)?;
         if !same_mc && !b.mods.is_empty() {
-            let notes = vc::apply_mods(&root, &b.mods, b.update_mods, b.off_none, b.off_unknown, job);
+            let notes = vc::apply_mods(&root, &b.mods, b.update_mods, b.off_none, b.off_unknown, by, job);
             r.notes.extend(notes);
             r.save(&root)?;
         }
