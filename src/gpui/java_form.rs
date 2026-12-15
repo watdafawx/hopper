@@ -162,7 +162,7 @@ impl JavaForm {
         });
         let args = ArgsEditor::new(
             if fallback_memory.is_some() {
-                "Blank uses the default arguments from Settings"
+                "Blank: the Settings default"
             } else {
                 "Extra Java arguments"
             },

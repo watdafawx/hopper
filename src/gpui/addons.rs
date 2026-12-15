@@ -3096,7 +3096,8 @@ impl AddonsView {
                 if wrapped {
                     d.w_full().flex_none()
                 } else {
-                    d.flex_1().min_w(rems(match lv { 0..=4 => 12., 5 => 7., 6 | 7 => 4.5, _ => 3.5 })).max_w(rems(26.))
+                    // Never narrower than "Search" itself takes.
+                    d.flex_1().min_w(rems(match lv { 0..=4 => 12., 5 => 7., _ => 5.5 })).max_w(rems(26.))
                 }
             })
             .child(
