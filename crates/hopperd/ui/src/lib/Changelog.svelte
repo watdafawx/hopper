@@ -25,6 +25,13 @@
   .changelog :global(a) { color: var(--t-blue); }
   .changelog :global(b) { font-weight: 650; color: var(--text); }
   .changelog :global(code) { font: 12px var(--mono); background: var(--raise); padding: 0 5px; border-radius: var(--radius-sm); }
+  .changelog :global(pre) { margin: 0 0 8px; padding: 8px 10px; overflow-x: auto; background: var(--raise); border-radius: var(--radius-sm); }
+  .changelog :global(pre code) { padding: 0; background: none; }
+  .changelog :global(blockquote) { margin: 0 0 8px; padding-left: 10px; border-left: 3px solid var(--line); color: var(--muted); }
+  .changelog :global(hr) { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
+  .changelog :global(table) { border-collapse: collapse; margin: 0 0 8px; }
+  .changelog :global(:is(th, td)) { border: 1px solid var(--line); padding: 3px 8px; text-align: left; vertical-align: top; }
+  .changelog :global(th) { font-weight: 650; background: var(--raise); }
   .changelog :global(img) { max-width: 100%; }
   .changelog > :global(:last-child) { margin-bottom: 0; }
 </style>
