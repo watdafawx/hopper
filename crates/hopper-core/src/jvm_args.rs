@@ -5,6 +5,8 @@
 //! Memory (`-Xmx`/`-Xms`) isn't an option here: it comes from the memory
 //! slider, which Hopper puts before these arguments.
 
+use crate::jvm_flags::{self, Gate};
+
 /// The garbage collector the generator picks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gc {
@@ -483,7 +485,7 @@ const FLAGS: &[(&str, &str)] = &[
     ("-Dlog4j2.formatMsgNoLookups=true", "Turns off the Log4Shell lookup hole in old Minecraft versions."),
     ("-XX:MaxDirectMemorySize=4G", "Caps memory outside the heap that mods use for buffers."),
     ("-XX:+UseLargePages", "Uses large memory pages; on Windows it needs the Lock Pages in Memory right, or Java warns and ignores it."),
-    ("-XX:+UseTransparentHugePages", "Large memory pages on Linux; does nothing on Windows."),
+    ("-XX:+UseTransparentHugePages", "Large memory pages on Linux; Java on Windows doesn't know this flag and won't start with it."),
     ("-XX:+UseNUMA", "Spreads memory across CPU nodes on multi-socket or Threadripper machines."),
     ("-Xmx8G", "Most memory Java may use; the right end of the memory slider sets it."),
     ("-Xms4G", "Memory Java claims at start; the left end of the memory slider sets it (256 MB when it's at the start)."),
@@ -511,7 +513,7 @@ pub(crate) fn key(token: &str) -> &str {
             .or_else(|| d.strip_prefix("graal."))
             .unwrap_or(d);
     }
-    for x in ["Xmx", "Xms", "Xss"] {
+    for x in ["Xmx", "Xms", "Xmn", "Xss"] {
         if token.strip_prefix('-').is_some_and(|t| t.starts_with(x)) {
             return x;
         }
@@ -522,7 +524,9 @@ pub(crate) fn key(token: &str) -> &str {
 /// What `token` does, or None for a flag Hopper doesn't know.
 pub fn explain(token: &str) -> Option<String> {
     let k = key(token);
-    let (_, text) = FLAGS.iter().find(|(t, _)| key(t) == k)?;
+    let Some((_, text)) = FLAGS.iter().find(|(t, _)| key(t) == k) else {
+        return crate::jvm_flags::explain(token);
+    };
     Some(if token.starts_with("-XX:-") {
         format!("Turned off here. {text}")
     } else {
@@ -553,6 +557,7 @@ pub(crate) fn clashes(tokens: &[String], target: Target) -> Vec<(String, Vec<usi
     let gc = gcs.first().map(|(_, n)| *n);
     let major = target.major;
     if has(ZGEN) {
+        // The generic Java check below skips this flag: it has its own wording.
         match major {
             Some(m) if m < 21 => out.push((
                 format!("-XX:+ZGenerational needs Java 21 or newer; this is Java {m}, which won't start with it."),
@@ -568,19 +573,10 @@ pub(crate) fn clashes(tokens: &[String], target: Target) -> Vec<(String, Vec<usi
             out.push(("-XX:+ZGenerational only applies to ZGC.".into(), at(ZGEN)));
         }
     }
-    if has("-XX:+UseZGC") && major.is_some_and(|m| m < 15) {
-        out.push(("ZGC needs Java 15 or newer.".into(), at("-XX:+UseZGC")));
-    }
     if has("-XX:+UseShenandoahGC") && target.oracle {
         out.push((
             "Oracle's Java builds don't include Shenandoah; this Java won't start with it.".into(),
             at("-XX:+UseShenandoahGC"),
-        ));
-    }
-    if has("-XX:+UseCompactObjectHeaders") && major.is_some_and(|m| m < 24) {
-        out.push((
-            "-XX:+UseCompactObjectHeaders needs Java 24 or newer.".into(),
-            at("-XX:+UseCompactObjectHeaders"),
         ));
     }
     if has(SHEN_GEN) && major.is_some_and(|m| m < 24) {
@@ -591,18 +587,47 @@ pub(crate) fn clashes(tokens: &[String], target: Target) -> Vec<(String, Vec<usi
         out.push((format!("G1 flags (-XX:G1…) do nothing with {}.", gc.unwrap_or_default()), g1));
     }
 
-    // Experimental flags without the unlock before them.
-    let unlock_at = tokens.iter().position(|t| t == UNLOCK);
-    let needs_unlock = ["G1NewSizePercent", "G1MaxNewSizePercent", "UseFastUnorderedTimeStamps"];
-    if let Some(i) = tokens.iter().position(|t| needs_unlock.contains(&key(t)))
-        && unlock_at.is_none_or(|u| u > i)
-    {
-        out.push((
-            format!("{} needs -XX:+UnlockExperimentalVMOptions before it, or Java won't start.", tokens[i]),
-            (0..tokens.len())
-                .filter(|&j| needs_unlock.contains(&key(&tokens[j])) && unlock_at.is_none_or(|u| u > j))
-                .collect(),
-        ));
+    // What each option needs of this Java (from the table): too new, ignored,
+    // removed, deprecated, or an unlock flag that has to come before it.
+    let exp_at = tokens.iter().position(|t| t == UNLOCK);
+    let diag_at = tokens.iter().position(|t| t == Gate::Diagnostic.unlock());
+    let (zgc, shen) = (has("-XX:+UseZGC"), has("-XX:+UseShenandoahGC"));
+    for (i, t) in tokens.iter().enumerate() {
+        let Some(u) = jvm_flags::find(t) else { continue };
+        let d = u.def;
+        // GraalVM's own options are judged by the GraalVM checks below.
+        if d.graal_only() {
+            continue;
+        }
+        if d.key != "ZGenerational" {
+            for (_, msg) in jvm_flags::check_java(t, &u, major) {
+                out.push((msg, vec![i]));
+            }
+        }
+        // Still usable on this Java: gated flags need their unlock first.
+        let usable = major.is_none_or(|m| m >= d.since && (d.removed == 0 || m < d.removed) && (d.ignored == 0 || m < d.ignored));
+        if let (true, Some(g)) = (usable, d.gate_at(major.unwrap_or(21))) {
+            let unlock_at = if g == Gate::Experimental { exp_at } else { diag_at };
+            if unlock_at.is_none_or(|p| p > i) {
+                out.push((format!("{t} needs {} before it, or Java won't start.", g.unlock()), vec![i]));
+            }
+        }
+        // ZGC's and Shenandoah's own tuning does nothing under another collector.
+        let (own, name, on) = match d.cat.as_str() {
+            "z" if d.key != "ZGenerational" => (Some("-XX:+UseZGC"), "ZGC", zgc),
+            "shen" => (Some("-XX:+UseShenandoahGC"), "Shenandoah", shen),
+            _ => (None, "", true),
+        };
+        if let (Some(flag), false) = (own, on) {
+            out.push((format!("{t} does nothing without {flag}: {name} isn't on."), vec![i]));
+        }
+    }
+    // -Xmx wins over the percentage flags.
+    for (pct, size, what) in [("MaxRAMPercentage", "-Xmx", "maximum"), ("InitialRAMPercentage", "-Xms", "starting")] {
+        let at_pct: Vec<usize> = (0..tokens.len()).filter(|&i| key(&tokens[i]) == pct).collect();
+        if !at_pct.is_empty() && tokens.iter().any(|t| t.starts_with(size)) {
+            out.push((format!("-XX:{pct} isn't used: {size} sets the {what} heap size already."), at_pct));
+        }
     }
 
     let graal_at: Vec<usize> = (0..tokens.len())
@@ -623,7 +648,16 @@ pub(crate) fn clashes(tokens: &[String], target: Target) -> Vec<(String, Vec<usi
         if !ent.is_empty() {
             out.push((
                 "CompilerConfiguration=enterprise needs Oracle GraalVM; the Community build won't start with it.".into(),
-                ent,
+                ent.clone(),
+            ));
+        }
+        let oracle_only: Vec<usize> = (0..tokens.len())
+            .filter(|&i| jvm_flags::find(&tokens[i]).is_some_and(|u| u.def.oracle_only()) && !ent.contains(&i))
+            .collect();
+        if !oracle_only.is_empty() {
+            out.push((
+                "These Graal options are only in Oracle GraalVM; the Community build may not start with them.".into(),
+                oracle_only,
             ));
         }
     }
@@ -640,7 +674,16 @@ pub(crate) fn clashes(tokens: &[String], target: Target) -> Vec<(String, Vec<usi
 /// Every flag Hopper knows, as (template, sentence): the template is the
 /// flag as the editor inserts it.
 pub fn catalog() -> &'static [(&'static str, &'static str)] {
-    FLAGS
+    static ALL: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut all: Vec<(&'static str, &'static str)> = FLAGS.to_vec();
+        for (t, doc) in crate::jvm_flags::catalog() {
+            if !FLAGS.iter().any(|(f, _)| key(f) == key(t)) {
+                all.push((t, doc));
+            }
+        }
+        all
+    })
 }
 
 // ---- The generator's rows, shared by Hopper desktop and Hopper Server ----
@@ -1052,7 +1095,7 @@ mod tests {
         assert!(explain("-Xms12G").unwrap().contains("slider"));
         assert!(explain("-XX:-UseJVMCICompiler").unwrap().starts_with("Turned off"));
         assert_eq!(explain("-Dsome.mod.thing=1"), None);
-        assert_eq!(explain("--add-opens"), None);
+        assert_eq!(explain("--no-such-option"), None);
         // Every flag the generator writes has a sentence.
         for f in split(crate::java::PRESETS[0].1) {
             assert!(explain(&f).is_some(), "{f}");

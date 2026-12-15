@@ -21,6 +21,8 @@ use hopper::jvm_editor;
 use hopper::settings::JavaPreset;
 use std::rc::Rc;
 
+mod side;
+
 /// What the preset name box is for.
 #[derive(Clone, Copy, PartialEq)]
 enum Naming {
@@ -50,10 +52,15 @@ pub struct JavaForm {
     /// Under the slider while it's at the left end: why Hopper picked that
     /// amount (an instance whose memory Hopper picks).
     memory_hint: Option<String>,
-    /// The generator panel is open.
-    generator: bool,
+    /// The generator panel: open or closed as the player left it; None
+    /// until then, when it's open while it fits beside the editor.
+    generator: Option<bool>,
+    /// The width of the arguments field on the last frame, in pixels.
+    region_w: Rc<std::cell::Cell<f32>>,
     /// The arguments shown one by one, each explained on hover or click.
     show_flags: bool,
+    /// Every problem listed, not just the first few.
+    problems_open: bool,
     /// The flag whose explanation shows (clicked).
     explained: Option<String>,
     /// The saved presets show as a list to rename, update or delete.
@@ -128,8 +135,10 @@ impl JavaForm {
             fallback_memory,
             fallback_label: "Default",
             memory_hint: None,
-            generator: false,
+            generator: None,
+            region_w: Rc::default(),
             show_flags: false,
+            problems_open: false,
             explained: None,
             managing: false,
             target: None,
@@ -510,16 +519,9 @@ impl JavaForm {
             jvm_editor::Memory::Free
         };
         self.args.refresh(args_editor::Context { target, memory: slider }, cx);
-        let mut warnings = jvm_args::conflicts(&self.args_text, target);
-        // Launching uses the slider's -Xmx; one typed in the box is dropped.
-        if let (_, Some(xmx)) = jvm_args::memory(&self.args_text)
-            && xmx != self.memory_mb
-        {
-            warnings.push(format!(
-                "-Xmx{} here isn't used: the slider's maximum is. Move the slider to update it.",
-                jvm_args::format_mb(xmx)
-            ));
-        }
+        // Everything wrong in the arguments (clashes, bad values, a flag the
+        // Java lacks, a typo, a typed -Xmx the slider overrides), once each.
+        let problems = jvm_editor::problems(self.args.state.read(cx).value().as_ref(), target, slider);
 
         let saved = self.presets(cx);
         let presets = h_flex()
@@ -732,91 +734,133 @@ impl JavaForm {
                     )
             });
 
-        // Takes its column's width and asks for none of its own: a narrow
-        // page wraps the generator's rows rather than cutting them off.
-        let generator = self.generator.then(|| div().w_0().min_w_full().child(self.generator_panel(target, cx)));
+        let wide = self.is_wide(rem);
+        let open = self.generator_open(rem);
 
-        let args = v_flex()
-            .w_full()
-            .min_w_0()
+        // The box: fits the flags up to 12 rows, then scrolls; or the height
+        // dragged on its bottom edge. Beside the Generator it's never short.
+        let h = {
+            let h = self.args.height(self.store.read(cx).settings().java_args_rows, cx);
+            if wide { h.max(rems(19.).to_pixels(rem)) } else { h }
+        };
+        let editor = {
+            let editor = Editor::new(&self.args.state).h_full();
+            let boxed = self.args.with_handle(editor, h, |this: &mut Self| &mut this.args, &self.store, cx);
+            self.args.tab_accepts(if wide { boxed } else { boxed.max_w(rems(FIELD_W)) })
+        };
+        let advice = self.advice_list(target, cx).map(|l| div().w_0().min_w_full().child(l));
+        let tools = h_flex()
             .gap_2()
-            .child({
-                // Fits the flags up to 12 rows, then scrolls; or the height
-                // dragged on its bottom edge.
-                let h = self.args.height(self.store.read(cx).settings().java_args_rows, cx);
-                let editor = Editor::new(&self.args.state).h_full();
-                self.args.tab_accepts(
-                    self.args.with_handle(editor, h, |this: &mut Self| &mut this.args, &self.store, cx).max_w(rems(FIELD_W)),
+            .flex_wrap()
+            .child(
+                Button::new("generator")
+                    .small()
+                    .map(|b| if open { b.primary() } else { b.outline() })
+                    .icon(IconName::SlidersHorizontal)
+                    .label("Generator")
+                    .tooltip("Pick options and Hopper writes the arguments")
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.generator = Some(!this.generator_open(w.rem_size()));
+                        cx.notify();
+                    })),
+            )
+            .when(n_flags > 0, |r| {
+                r.child(
+                    Button::new("explain-flags")
+                        .small()
+                        .ghost()
+                        .icon(if self.show_flags { IconName::ChevronDown } else { IconName::ChevronRight })
+                        .label("Explain each")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_flags = !this.show_flags;
+                            this.explained = None;
+                            cx.notify();
+                        })),
                 )
             })
-            .children(self.advice_list(target, cx).map(|l| div().w_0().min_w_full().child(l)))
-            .child(
-                h_flex()
-                    .w_full().max_w(rems(FIELD_W))
-                    .items_start()
-                    .gap_2()
-                    .child(presets.flex_1().min_w_0())
-                    .when(n_flags > 0, |r| {
-                        r.child(
-                            widgets::caption(format!("{n_flags} flag{}", if n_flags == 1 { "" } else { "s" }), cx)
-                                .text_xs()
-                                .flex_none()
-                                .pt_0p5(),
-                        )
-                    }),
+            .child(widgets::caption("The memory slider sets -Xms (left) and -Xmx (right).", cx).text_xs());
+        let presets_row = h_flex()
+            .w_full()
+            .when(!wide, |r| r.max_w(rems(FIELD_W)))
+            .items_start()
+            .gap_2()
+            .child(presets.flex_1().min_w_0())
+            .when(n_flags > 0, |r| {
+                r.child(
+                    widgets::caption(format!("{n_flags} flag{}", if n_flags == 1 { "" } else { "s" }), cx)
+                        .text_xs()
+                        .flex_none()
+                        .pt_0p5(),
+                )
+            });
+        let problems_el = self.problems_card(&problems, cx);
+
+        let body = if wide {
+            // Editor, presets and count on the left; what's wrong and the
+            // Generator on the right, at least the editor's height; the
+            // Generator scrolls inside what is left.
+            let side_w = (f32::from(self.region_w.get()) * 0.36).clamp(
+                f32::from(rems(side::SIDE_MIN).to_pixels(rem)),
+                f32::from(rems(side::SIDE_MAX).to_pixels(rem)),
+            );
+            let left = v_flex()
+                .flex_1()
+                .min_w(rems(26.))
+                .gap_2()
+                .child(editor)
+                .child(presets_row)
+                .children(naming)
+                .children(manage)
+                .children(advice)
+                .child(tools)
+                .children(flags)
+                .children(explained);
+            let right = v_flex()
+                .flex_none()
+                .w(px(side_w))
+                .min_h(h + px(36.))
+                .gap_3()
+                .children(problems_el)
+                .children(open.then(|| self.generator_panel(target, true, cx)));
+            h_flex().w_full().items_start().gap_5().child(left).child(right).into_any_element()
+        } else {
+            // Takes its column's width and asks for none of its own: a narrow
+            // page wraps the generator's rows rather than cutting them off.
+            let generator = open.then(|| div().w_0().min_w_full().child(self.generator_panel(target, false, cx)));
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .child(editor)
+                .children(problems_el.map(|p| div().w_0().min_w_full().max_w(rems(FIELD_W)).child(p)))
+                .children(advice)
+                .child(presets_row)
+                .children(naming)
+                .children(manage)
+                .child(tools)
+                .children(generator)
+                .children(flags)
+                .children(explained)
+                .into_any_element()
+        };
+        // Measured on every frame (its width decides the layout of the next).
+        let measure = {
+            let (w, entity) = (self.region_w.clone(), cx.entity_id());
+            let at = f32::from(rems(side::WIDE_AT).to_pixels(rem));
+            canvas(
+                move |bounds, _, cx| {
+                    let was = w.get() >= at;
+                    w.set(f32::from(bounds.size.width));
+                    if was != (w.get() >= at) {
+                        cx.defer(move |cx| cx.notify(entity));
+                    }
+                },
+                |_, _, _, _| {},
             )
-            .children(naming)
-            .children(manage)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("generator")
-                            .small()
-                            .map(|b| if self.generator { b.primary() } else { b.outline() })
-                            .icon(IconName::SlidersHorizontal)
-                            .label("Generator")
-                            .tooltip("Pick options and Hopper writes the arguments")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.generator = !this.generator;
-                                cx.notify();
-                            })),
-                    )
-                    .when(n_flags > 0, |r| {
-                        r.child(
-                            Button::new("explain-flags")
-                                .small()
-                                .ghost()
-                                .icon(if self.show_flags { IconName::ChevronDown } else { IconName::ChevronRight })
-                                .label("Explain each")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_flags = !this.show_flags;
-                                    this.explained = None;
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .child(
-                        widgets::caption(
-                            "The memory slider sets -Xms (left) and -Xmx (right).",
-                            cx,
-                        )
-                            .text_xs(),
-                    ),
-            )
-            .children(generator)
-            .children(flags)
-            .children(explained)
-            .children(warnings.into_iter().map(|w| {
-                h_flex()
-                    .max_w(rems(40.))
-                    .gap_1p5()
-                    .items_start()
-                    .text_sm()
-                    .text_color(cx.theme().warning)
-                    .child(Icon::new(IconName::TriangleAlert).small())
-                    .child(div().flex_1().min_w_0().child(w))
-            }));
+            .absolute()
+            .inset_0()
+        };
+        let args = div().relative().w_full().min_w_0().child(body).child(measure);
 
         [
             memory.into_any_element(),
@@ -920,72 +964,6 @@ impl JavaForm {
                 .into_any_element(),
         )
     }
-
-    /// The generator: options with a sentence each. Every change rewrites
-    /// the arguments at once; flags it doesn't cover stay after its own.
-    /// The rows come from hopper-core, shared with Hopper Server's panel.
-    fn generator_panel(&self, target: Target, cx: &mut Context<Self>) -> AnyElement {
-        let o = Options::parse(&self.args_text);
-        let mut section = None;
-        let mut rows: Vec<AnyElement> = Vec::new();
-        for row in o.rows(target) {
-            if row.section != section {
-                section = row.section;
-                if let Some(head) = section {
-                    rows.push(
-                        div()
-                            .pt_2()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(cx.theme().muted_foreground)
-                            .child(head.to_uppercase())
-                            .into_any_element(),
-                    );
-                }
-            }
-            let id = row.id;
-            let control = match row.control {
-                Control::Switch { on } => Switch::new(SharedString::from(format!("gen-{id}")))
-                    .checked(on)
-                    .on_click(cx.listener(move |this, v: &bool, w, cx| this.edit(target, id, Pick::On(*v), w, cx)))
-                    .into_any_element(),
-                Control::Choice { labels, selected } => segmented(
-                    SharedString::from(format!("gen-{id}")),
-                    labels,
-                    selected,
-                    cx.listener(move |this, ix: &usize, w, cx| this.edit(target, id, Pick::Index(*ix), w, cx)),
-                )
-                .into_any_element(),
-            };
-            rows.push(gen_row(row.label, row.note, control, cx));
-        }
-        let kept = o.extra.len();
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .max_w(rems(40.))
-            .gap_2()
-            .p_3()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(cx.theme().border)
-            .children(rows)
-            .when(kept > 0, |r| {
-                r.child(
-                    widgets::caption(
-                        format!(
-                            "{kept} other flag{} kept as {}: {}",
-                            if kept == 1 { "" } else { "s" },
-                            if kept == 1 { "it is" } else { "they are" },
-                            o.extra.join(" ")
-                        ),
-                        cx,
-                    )
-                    .text_xs(),
-                )
-            })
-            .into_any_element()
-    }
 }
 
 impl Render for JavaForm {
@@ -1001,8 +979,10 @@ impl Render for JavaForm {
 pub const FIELD_W: f32 = 40.;
 
 /// A settings form's whole width (label, gap, field) in rems: pages centre
-/// their forms in a column this wide, like the Settings page.
-pub const FORM_W: f32 = 50.;
+/// their forms in a column this wide. Short fields stop at [`FIELD_W`]; the
+/// room is for the Java arguments, whose Generator sits beside the editor
+/// when there is enough of it.
+pub const FORM_W: f32 = 84.;
 
 /// The label column and rhythm every settings form shares, so stacked
 /// forms line up.

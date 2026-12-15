@@ -282,7 +282,7 @@
     {/each}
   </nav>
 
-  <fieldset class="form" disabled={viewOnly}>
+  <fieldset class="form" class:wide-java={pg === 'java'} disabled={viewOnly}>
     {#if viewOnly}<div class="small muted viewnote">View only: your account can look at these settings but not change them.</div>{/if}
     {#if !props}
       <div class="skel"><i></i></div><div class="skel"><i></i></div><div class="skel"><i></i></div><div class="skel"><i></i></div>
@@ -349,6 +349,7 @@
   .secs > button.row-sel { color: var(--text); }
   .viewnote { margin-bottom: 6px; }
   .form { border: 0; margin: 0; padding: 0; flex: 1; min-width: 0; max-width: 860px; display: flex; flex-direction: column; }
+  .form.wide-java { max-width: 1180px; }
   .form h2 { font-size: 17px; margin-bottom: 6px; }
   .form :global(h4) { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 18px 0 2px; }
   .hint { margin-bottom: 6px; }

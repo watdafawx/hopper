@@ -4,7 +4,7 @@
   // start the server, on one page. The generator runs in the panel (the
   // same code as Hopper desktop's), so a pick here writes the same flags.
   // Nothing saves from here: changes wait in Settings' save bar.
-  import { FileCode, TriangleAlert, ChevronDown, ChevronRight, Info } from '@lucide/svelte';
+  import { FileCode, ChevronDown, ChevronRight, Info, SlidersHorizontal } from '@lucide/svelte';
   import MemoryRange from './MemoryRange.svelte';
   import JvmArgsEditor from './JvmArgsEditor.svelte';
   import { api, here } from './lib/api.js';
@@ -28,7 +28,6 @@
   const gb = (mb) => (mb >= 1024 ? `${(mb / 1024).toFixed(mb % 1024 ? 1 : 0)} GB` : `${mb} MB`);
   const memNote = $derived(xms > 0 ? `${gb(xms)} to ${gb(xmx)}` : gb(xmx));
   const lines = $derived(flagsText.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#')));
-  const typedMemory = $derived(lines.some((l) => /^-Xm[sx]/i.test(l)));
   const hasArgsFile = $derived((jvm?.files || []).includes('user_jvm_args.txt'));
   const extra = $derived(view?.extra || []);
   const rows = $derived(view?.rows || jvm?.rows || []);
@@ -92,6 +91,21 @@
     setTimeout(() => (flash = false), 1200);
   }
 
+  // Two columns (editor | problems and generator) when the page is wide
+  // enough, one column when it isn't (a narrow window or a side panel).
+  const WIDE_AT = 760;
+  let boxW = $state(0);
+  const wide = $derived(boxW >= WIDE_AT);
+  let genOpen = $state(null);
+  const showGen = $derived(genOpen ?? wide);
+  const major = $derived(view?.target?.major ?? jvm?.java_major);
+  const problems = $derived(view?.problems || []);
+  const errors = $derived(problems.filter((p) => p.level === 'error').length);
+  let probsAll = $state(false);
+  const SHOWN = 3;
+  const shownProblems = $derived(probsAll ? problems : problems.slice(0, SHOWN));
+  const lineChip = (lines) => lines.slice(0, 3).map((l) => `L${l}`).join(' ') + (lines.length > 3 ? ` +${lines.length - 3}` : '');
+
   const pickRow = (row, value) => preview(row.kind === 'switch' ? { row: row.id, on: value } : { row: row.id, index: value });
 </script>
 
@@ -105,53 +119,81 @@
 <div class="fl"><div class="lab"><div>Java</div><div class="tiny muted">{jvm.java_major ? `Java ${jvm.java_major}${view?.target?.graalvm ? ' (GraalVM)' : ''}` : 'Version unknown'}: the one the server starts with</div></div>
   <div class="ctl"><span class="mono small ell" title={jvm.java || ''}>{jvm.java || 'java on PATH'}</span></div></div>
 
-<h4>Generator</h4>
-<div class="tiny muted hint">Pick options and the panel writes the Java arguments below, the same way Hopper desktop does. Flags it doesn't cover stay after its own.</div>
-<div class="gen">
-  {#each rows as row, i (row.id)}
-    {#if row.section && row.section !== rows[i - 1]?.section}<div class="sect">{row.section}</div>{/if}
-    <div class="fl">
-      <div class="lab"><div>{row.label}</div><div class="tiny muted">{row.note}</div></div>
-      <div class="ctl">
-        {#if row.kind === 'switch'}
-          <label class="switch" title={row.on ? 'On' : 'Off'}><input type="checkbox" checked={row.on} aria-label={row.label} onchange={(e) => pickRow(row, e.currentTarget.checked)} /><span></span></label>
-        {:else}
-          <div class="seg" role="radiogroup" aria-label={row.label}>
-            {#each row.labels as l, ix (ix)}<button role="radio" aria-checked={row.selected === ix} class:on={row.selected === ix} onclick={() => pickRow(row, ix)}>{l}</button>{/each}
-          </div>
-        {/if}
-      </div>
-    </div>
-  {/each}
-</div>
-
 <h4>Java arguments ({lines.length}){#if extra.length}<span class="chip warn">Custom: {extra.length} flag{extra.length === 1 ? '' : 's'} the generator doesn't cover</span>{/if}</h4>
-<div class="tiny muted hint">One per line, saved to user_jvm_args.txt. Edit them by hand or with the generator; type -XX:, -X or -D for suggestions and hover a flag to see what it does.{hasArgsFile ? '' : ' This server has no user_jvm_args.txt yet; its start script may not read one.'}</div>
-<JvmArgsEditor bind:value={flagsText} spans={view?.spans || []} {spansText} catalog={jvm?.catalog || []} dirty={dirty.flags} rows={Math.min(24, Math.max(6, lines.length + 1))} />
-{#if advice.length}
-  <div class="advice">
-    <div class="ahead"><b>{advice.length} thing{advice.length === 1 ? '' : 's'} to improve</b><button class="btn sm" onclick={() => preview(null, 'all')}>Fix all</button></div>
-    {#each sections as s (s.title)}
-      <div class="sect">{s.title}</div>
-      {#each s.rows as a (a.id)}
-        <div class="arow">
-          <div class="what"><div class="aflags mono">{#each a.flags as f, i (i)}<span>{f}</span>{/each}</div><div class="tiny muted">{a.why}</div></div>
-          <button class="btn sm" onclick={() => preview(null, a.id)}>{a.button}</button>
-        </div>
-      {/each}
-    {/each}
+<div class="tiny muted hint">One per line, saved to user_jvm_args.txt. Edit them by hand or with the Generator; type -XX:, -X or -D for suggestions and hover a flag to see what it does.{hasArgsFile ? '' : ' This server has no user_jvm_args.txt yet; its start script may not read one.'}</div>
+<div class="argsbox" bind:clientWidth={boxW}>
+<div class="argsgrid" class:wide>
+  <div class="main">
+    <div class="ed-slot">
+      <JvmArgsEditor bind:value={flagsText} spans={view?.spans || []} {spansText} catalog={jvm?.catalog || []} dirty={dirty.flags} rows={Math.min(24, Math.max(wide ? 16 : 6, lines.length + 1))} />
+    </div>
   </div>
-{/if}
-<div class="row tools">
-  {#if tokens.length}<button class="btn sm ghost" onclick={() => { showFlags = !showFlags; explained = null; }}>{#if showFlags}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}Explain each</button>{/if}
-  <span class="tiny muted">The memory slider sets -Xms and -Xmx.</span>
+  <div class="side">
+    {#if problems.length}
+      <div class="probs" role="region" aria-label="Problems">
+        <div class="phead"><b>Problems</b>
+          {#if errors}<span class="pchip err">{errors} error{errors === 1 ? '' : 's'}</span>{/if}
+          {#if problems.length - errors}<span class="pchip warn">{problems.length - errors} warning{problems.length - errors === 1 ? '' : 's'}</span>{/if}
+        </div>
+        {#each shownProblems as p, i (i)}
+          <div class="prow">
+            <div class="pline"><span class="mono pflag">{p.flag}</span><span class="pchip lines" class:err={p.level === 'error'} class:warn={p.level !== 'error'}>{lineChip(p.lines)}</span></div>
+            <div class="tiny muted">{p.text}</div>
+          </div>
+        {/each}
+        {#if problems.length > SHOWN}<button class="btn sm ghost more" onclick={() => (probsAll = !probsAll)}>{probsAll ? 'Show fewer' : `Show ${problems.length - SHOWN} more`}</button>{/if}
+      </div>
+    {/if}
+    {#if showGen}
+      <div class="gencard" role="region" aria-label="Generator">
+        <div class="phead"><b>Generator</b><span class="tiny muted">{major ? `Java ${major}${view?.target?.graalvm ? ' · GraalVM' : ''}` : 'Java version unknown'}</span></div>
+        <div class="genscroll">
+          {#each rows as row, i (row.id)}
+            {#if row.section && row.section !== rows[i - 1]?.section}<div class="sect">{row.section}</div>{/if}
+            <div class="fl">
+              <div class="lab"><div>{row.label}</div><div class="tiny muted">{row.note}</div></div>
+              <div class="ctl">
+                {#if row.kind === 'switch'}
+                  <label class="switch" title={row.on ? 'On' : 'Off'}><input type="checkbox" checked={row.on} aria-label={row.label} onchange={(e) => pickRow(row, e.currentTarget.checked)} /><span></span></label>
+                {:else}
+                  <div class="seg" role="radiogroup" aria-label={row.label}>
+                    {#each row.labels as l, ix (ix)}<button role="radio" aria-checked={row.selected === ix} class:on={row.selected === ix} onclick={() => pickRow(row, ix)}>{l}</button>{/each}
+                  </div>
+                {/if}
+              </div>
+            </div>
+          {/each}
+        </div>
+      </div>
+    {/if}
+  </div>
+  <div class="rest">
+    {#if advice.length}
+      <div class="advice">
+        <div class="ahead"><b>{advice.length} thing{advice.length === 1 ? '' : 's'} to improve</b><button class="btn sm" onclick={() => preview(null, 'all')}>Fix all</button></div>
+        {#each sections as s (s.title)}
+          <div class="sect">{s.title}</div>
+          {#each s.rows as a (a.id)}
+            <div class="arow">
+              <div class="what"><div class="aflags mono">{#each a.flags as f, i (i)}<span>{f}</span>{/each}</div><div class="tiny muted">{a.why}</div></div>
+              <button class="btn sm" onclick={() => preview(null, a.id)}>{a.button}</button>
+            </div>
+          {/each}
+        {/each}
+      </div>
+    {/if}
+    <div class="row tools">
+      <button class="btn sm" class:pri={showGen} aria-pressed={showGen} title="Pick options and the panel writes the arguments" onclick={() => (genOpen = !showGen)}><SlidersHorizontal size={13} />Generator</button>
+      {#if tokens.length}<button class="btn sm ghost" onclick={() => { showFlags = !showFlags; explained = null; }}>{#if showFlags}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}Explain each</button>{/if}
+      <span class="tiny muted">The memory slider sets -Xms and -Xmx.</span>
+    </div>
+    {#if showFlags}
+      <div class="toks">{#each tokens as t, i (i)}<button class="tok mono" class:known={view?.explain?.[t]} class:on={explained === t} title={view?.explain?.[t] || "Hopper doesn't know this flag. It's kept as it is."} onclick={() => (explained = explained === t ? null : t)}>{t}</button>{/each}</div>
+      {#if explained}<div class="explain row"><Info size={14} /><div><div class="mono">{explained}</div><div class="small muted">{view?.explain?.[explained] || "Hopper doesn't know this flag. It's kept as it is."}</div></div></div>{/if}
+    {/if}
+  </div>
 </div>
-{#if showFlags}
-  <div class="toks">{#each tokens as t, i (i)}<button class="tok mono" class:known={view?.explain?.[t]} class:on={explained === t} title={view?.explain?.[t] || "Hopper doesn't know this flag. It's kept as it is."} onclick={() => (explained = explained === t ? null : t)}>{t}</button>{/each}</div>
-  {#if explained}<div class="explain row"><Info size={14} /><div><div class="mono">{explained}</div><div class="small muted">{view?.explain?.[explained] || "Hopper doesn't know this flag. It's kept as it is."}</div></div></div>{/if}
-{/if}
-{#if typedMemory}<div class="warnl"><TriangleAlert size={14} />-Xms or -Xmx here isn't used: the memory slider's are. Move the slider instead.</div>{/if}
-{#each view?.conflicts || [] as w (w)}<div class="warnl"><TriangleAlert size={14} />{w}</div>{/each}
+</div>
 
 <h4>How the server starts</h4>
 {#if start}
@@ -193,8 +235,41 @@
   .ctl { display: flex; align-items: center; gap: 8px; justify-content: flex-end; min-width: 0; }
   .memv { min-width: 96px; text-align: right; white-space: nowrap; }
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 380px; display: block; }
-  .gen { border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 0 12px; }
-  .gen .fl:last-child { border-bottom: 0; }
+  /* Narrow: one column in this order. Wide: editor and the rest on the left,
+     problems and generator on the right (the generator scrolls inside). */
+  .argsbox { container-type: inline-size; }
+  .argsgrid { display: flex; flex-direction: column; gap: 10px; }
+  .argsgrid .main, .argsgrid .side, .argsgrid .rest { display: contents; }
+  .ed-slot { order: 1; min-width: 0; }
+  .probs { order: 2; }
+  .rest > * { order: 3; }
+  .gencard { order: 4; }
+  @container (min-width: 760px) {
+    .argsgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 340px); grid-template-rows: auto 1fr; gap: 12px 16px; align-items: start; }
+    .argsgrid .main, .argsgrid .rest { display: block; grid-column: 1; min-width: 0; }
+    .argsgrid .rest { grid-row: 2; }
+    .argsgrid .side { display: flex; flex-direction: column; gap: 12px; grid-column: 2; grid-row: 1 / span 2; min-width: 0; }
+    .argsgrid .gencard { display: flex; flex-direction: column; min-height: 0; }
+    .argsgrid .genscroll { max-height: 380px; overflow-y: auto; }
+  }
+  .probs, .gencard { border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 8px 12px; min-width: 0; }
+  .phead { display: flex; align-items: center; gap: 8px; padding: 2px 0 4px; }
+  .phead b { flex: 1; font-weight: 600; }
+  .gencard .phead b { flex: none; }
+  .pchip { display: inline-block; padding: 1px 8px; border-radius: var(--radius-sm); font-size: 11px; white-space: nowrap; }
+  .pchip.err { background: var(--red-dim); color: var(--ink-red); }
+  .pchip.warn { background: #eab30822; color: var(--ink-gold); }
+  .prow { padding: 4px 4px; border-radius: var(--radius); }
+  .prow:hover { background: var(--hover); }
+  .pline { display: flex; align-items: center; gap: 8px; }
+  .pflag { flex: 1; min-width: 0; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pchip.lines { flex: none; font-family: var(--mono); }
+  .more { margin-top: 2px; }
+  .gencard .fl { padding: 8px 2px; }
+  /* Choices need the width: their label sits above them in the narrow column. */
+  .gencard .fl:has(.seg) { grid-template-columns: 1fr; gap: 6px; }
+  .gencard .fl:has(.seg) .ctl { justify-content: flex-start; }
+  .gencard .fl:last-child { border-bottom: 0; }
   .sect { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); padding: 12px 4px 0; }
   .seg { display: inline-flex; border: 1px solid var(--line2); border-radius: var(--radius); overflow: hidden; flex-wrap: wrap; }
   .seg button { padding: 3px 9px; font-size: 12px; color: var(--subtle); border-left: 1px solid var(--line2); }
@@ -218,8 +293,6 @@
   .tok.on { background: var(--acc-dim); }
   .explain { gap: 8px; align-items: flex-start; margin-top: 8px; color: var(--muted); }
   .explain .mono { color: var(--text); font-weight: 500; }
-  .warnl { display: flex; gap: 6px; align-items: flex-start; color: var(--t-gold); font-size: 13px; margin-top: 6px; }
-  .warnl :global(svg) { flex: none; margin-top: 2px; }
   .cmd { font-size: 11.5px; background: var(--term); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 10px 12px; color: var(--subtle); word-break: break-all; line-height: 1.5; }
   .start { border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 4px 12px 12px; }
   .start .cmd { margin-top: 4px; }
