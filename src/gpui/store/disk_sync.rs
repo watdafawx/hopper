@@ -181,6 +181,7 @@ impl Store {
         }
         log::info!("{}: instance folder is gone", root.display());
         self.instances.retain(|i| i.root != root);
+        self.inst_rev += 1;
         self.updates.remove(root);
         self.pending.remove(root);
         self.sync_watched();

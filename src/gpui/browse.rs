@@ -296,7 +296,7 @@ const LIST_END: u64 = u64::MAX;
 /// What every row of one render of the results list draws from, worked
 /// out once for the rows in view.
 struct RowsFor {
-    target: Option<Instance>,
+    target: Option<std::sync::Arc<Instance>>,
     global: HashMap<u64, &'static str>,
     /// The bookmarks, when they're shown instead of the search results.
     saved: Option<Vec<cf::Mod>>,
@@ -1316,11 +1316,11 @@ impl BrowseView {
         self.dest = None;
     }
 
-    fn target(&self, cx: &App) -> Option<Instance> {
-        self.target
-            .as_ref()
-            .and_then(|t| self.store.read(cx).instance(t))
-            .cloned()
+    /// The instance installs go to, shared with the store until it changes
+    /// (the peek draws from it several times a redraw; a big pack's copy
+    /// each time was most of the peek's frame).
+    fn target(&self, cx: &App) -> Option<std::sync::Arc<Instance>> {
+        self.target.as_ref().and_then(|t| self.store.read(cx).instance_shared(t))
     }
 
     fn category_key(&self) -> u32 {
@@ -2429,7 +2429,7 @@ impl BrowseView {
                     Ok((p, f)) => {
                         // Mods only: a resource pack's needs have no ranges.
                         if m2.class_id.unwrap_or(cf::CLASS_MODS) == cf::CLASS_MODS {
-                            this.want_check(key.clone(), inst2, m2, f, p.clone(), cx);
+                            this.want_check(key.clone(), (*inst2).clone(), m2, f, p.clone(), cx);
                         }
                         let urls: Vec<String> = p
                             .extra()
@@ -2693,7 +2693,7 @@ impl BrowseView {
             }
             let place = hopper::browse::Placement {
                 instances_root: &root,
-                target,
+                target: target.map(|t| (*t).clone()),
                 dest,
                 only_here,
             };
@@ -4104,7 +4104,7 @@ impl BrowseView {
             return;
         };
         let target = self.target(cx);
-        if self.can_install(&m, target.as_ref(), cx) {
+        if self.can_install(&m, target.as_deref(), cx) {
             self.install(m, None, window, cx);
         }
     }
@@ -4193,7 +4193,7 @@ impl BrowseView {
             return div()
                 .px_6()
                 .pb_2()
-                .child(self.result_card(m, rows.target.as_ref(), &rows.global, cx))
+                .child(self.result_card(m, rows.target.as_deref(), &rows.global, cx))
                 .into_any_element();
         }
         let searching = rows.saved.is_none();
@@ -6775,7 +6775,7 @@ impl Render for BrowseView {
             // page it's docked in, if that page has a logo layer).
             self.logos.clear(cx.entity_id());
             let target = self.target(cx);
-            return self.panel(target.as_ref(), window, cx).unwrap_or_else(|| div().into_any_element());
+            return self.panel(target.as_deref(), window, cx).unwrap_or_else(|| div().into_any_element());
         }
         self.note_place();
         self.want_cold_lookup(cx);
@@ -6802,7 +6802,7 @@ impl Render for BrowseView {
                         |b, me, w, cx| {
                             b.logos.clear(me);
                             let t = b.target(cx);
-                            b.filters(t.as_ref(), w, cx).into_any_element()
+                            b.filters(t.as_deref(), w, cx).into_any_element()
                         },
                         cx,
                     ),
@@ -6820,7 +6820,7 @@ impl Render for BrowseView {
                         |b, me, w, cx| {
                             b.logos.clear(me);
                             let t = b.target(cx);
-                            b.panel(t.as_ref(), w, cx).unwrap_or_else(|| div().into_any_element())
+                            b.panel(t.as_deref(), w, cx).unwrap_or_else(|| div().into_any_element())
                         },
                         cx,
                     ),

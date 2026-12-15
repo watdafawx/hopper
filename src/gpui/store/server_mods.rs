@@ -313,6 +313,7 @@ impl Store {
                 // say so rather than show a list that may be out of date.
                 if was_kept {
                     self.server_insts.retain(|i| i.root != root);
+                    self.inst_rev += 1;
                     self.remote_loose.remove(&root);
                 }
                 self.server_mods_err.insert(root.clone(), e);
@@ -327,6 +328,7 @@ impl Store {
 
     /// Takes mods off a shown server list at once (they're being removed).
     pub fn hide_server_mods(&mut self, root: &Path, files: &HashSet<String>) {
+        self.inst_rev += 1;
         if let Some(i) = self.server_insts.iter_mut().find(|i| i.root == root) {
             i.addons.retain(|a| !files.contains(&a.file_name.trim_end_matches(".disabled").to_lowercase()));
         }
@@ -357,6 +359,7 @@ impl Store {
     /// fetched again either way; a failure shows as a notice.
     pub(super) fn remote_post(&mut self, root: &Path, rest: &'static str, body: Value, local: impl FnOnce(&mut Instance)) {
         let Some(r) = remote(root) else { return };
+        self.inst_rev += 1;
         if let Some(i) = self.server_insts.iter_mut().find(|i| i.root == root) {
             local(i);
         }

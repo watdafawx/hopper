@@ -560,6 +560,13 @@ struct MakingList {
 pub struct Store {
     settings: Settings,
     instances: Vec<Instance>,
+    /// Counts changes to `instances` and `server_insts` (every way in:
+    /// `inst_mut`, `put_instance`, a list read again): a view that keeps
+    /// something worked out from an instance works it out again when this
+    /// moves, instead of on every redraw.
+    inst_rev: u64,
+    /// Instances handed out by [`Store::instance_shared`], as of `inst_rev`.
+    shared: std::cell::RefCell<(u64, HashMap<PathBuf, Arc<Instance>>)>,
     /// Servers' mod lists shown in the Mods table (see `server_mods.rs`):
     /// found by `instance` like the Library's, never listed with them.
     server_insts: Vec<Instance>,
@@ -1031,6 +1038,8 @@ impl Store {
             saved_settings: serde_json::to_string(&settings).unwrap_or_default(),
             settings,
             instances: Vec::new(),
+            inst_rev: 0,
+            shared: Default::default(),
             server_insts: Vec::new(),
             server_mods_err: HashMap::new(),
             remote_loose: HashMap::new(),
@@ -2120,6 +2129,7 @@ impl Store {
             hopper::update_list::rolled_back_unlisted(&old.addons, &new.addons, offers)
         });
         let icon = new.icon.clone();
+        self.inst_rev += 1;
         if let Some(slot) = self.server_insts.iter_mut().find(|i| i.root == root) {
             *slot = new;
         } else {
@@ -2179,6 +2189,7 @@ impl Store {
         // Images that failed (a network blip) get another try.
         self.images.retain(|_, v| !matches!(v, Image::Failed));
         self.instances = found;
+        self.inst_rev += 1;
         self.pending.clear();
         hopper::time::timed("start-up: pending installs", || {
             for i in self.instances.clone() {
@@ -2345,6 +2356,7 @@ impl Store {
 
     pub fn forget(&mut self, root: &Path) {
         self.instances.retain(|i| i.root != root);
+        self.inst_rev += 1;
         self.updates.remove(root);
         hopper::update_list::save(root, None);
         self.sync_watched();
@@ -2485,9 +2497,33 @@ impl Store {
         self.instances.iter().chain(&self.server_insts).find(|i| i.root == root)
     }
 
+    /// [`Store::instance`] as a copy to keep, made once per change of the
+    /// instances (`inst_rev`) and shared after that: a view that redraws
+    /// often (the mod peek) or a task gets it without copying a big pack's
+    /// every entry each time.
+    pub fn instance_shared(&self, root: &Path) -> Option<Arc<Instance>> {
+        let mut shared = self.shared.borrow_mut();
+        if shared.0 != self.inst_rev {
+            *shared = (self.inst_rev, HashMap::new());
+        }
+        if let Some(i) = shared.1.get(root) {
+            return Some(i.clone());
+        }
+        let i = Arc::new(self.instance(root)?.clone());
+        shared.1.insert(root.to_path_buf(), i.clone());
+        Some(i)
+    }
+
+    /// Moves whenever an instance changes (see `inst_rev`): a view can keep
+    /// what it worked out from one until then.
+    pub fn inst_rev(&self) -> u64 {
+        self.inst_rev
+    }
+
     /// [`Store::instance`], to change (a Library instance or a server's
     /// list).
     fn inst_mut(&mut self, root: &Path) -> Option<&mut Instance> {
+        self.inst_rev += 1;
         self.instances.iter_mut().chain(&mut self.server_insts).find(|i| i.root == root)
     }
 
