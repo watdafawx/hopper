@@ -584,6 +584,11 @@ impl InstanceSettings {
         self.saved_minecraft(cx).is_some_and(|v| v != self.game_version)
     }
 
+    /// A loader build other than the saved one is picked.
+    fn loader_pending(&self, cx: &App) -> bool {
+        self.root.as_ref().and_then(|r| self.store.read(cx).instance(r)).is_some_and(|i| i.loader != self.loader)
+    }
+
     /// Picks a Minecraft version: the loader follows it (the recommended
     /// build, once its builds are listed); the saved version brings the
     /// saved loader back.
@@ -1327,7 +1332,7 @@ impl Render for InstanceSettings {
                         .text_xs(),
                     )
                 })
-                .when(!self.mc_pending(cx), |r| r.child(widgets::caption("Saving installs the new version.", cx).text_xs()))
+                .when(!self.mc_pending(cx) && self.loader_pending(cx), |r| r.child(widgets::caption("Saving installs the new version.", cx).text_xs()))
                 .children(self.cf_loader.clone().map(|other| {
                     h_flex()
                         .gap_2()
