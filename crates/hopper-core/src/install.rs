@@ -1582,7 +1582,12 @@ pub fn apply_updates_with(
     let root = inst.root.clone();
     let one = todo.len() == 1;
     let counting = crate::modpack::Counting {
-        unit: crate::jobs::Unit::Mods,
+        // "x / y mods" would be wrong when shaders or packs ride along.
+        unit: if todo.iter().all(|(m, _, _)| m.class_id == Some(cf::CLASS_MODS)) {
+            crate::jobs::Unit::Mods
+        } else {
+            crate::jobs::Unit::Files
+        },
         bytes: todo.iter().map(|(_, u, _)| u.file.file_length).sum(),
         name: &|(m, _, _): &(cf::Mod, &Update, bool)| m.name.clone(),
         outcome: &|r: &anyhow::Result<Fetched>| match r {
