@@ -3664,7 +3664,9 @@ fn apply_mrpack_with(
             len: f.file_size,
             sha1: f.sha1(),
         };
-        let pending = |url: &str, reason: String| {
+        // A pack's links are direct downloads, not pages the download window
+        // could get a file from: one that doesn't work counts as failed.
+        let pending = |reason: String| {
             let p = Pending {
                 name: f.file_name().to_string(),
                 file_name: f.file_name().to_string(),
@@ -3673,14 +3675,12 @@ fn apply_mrpack_with(
                     .rsplit_once('/')
                     .map(|(d, _)| d.to_string())
                     .unwrap_or_default(),
-                url: url.to_string(),
                 reason,
                 size: f.file_size,
                 sha1: f.sha1(),
                 addon: plain_pack_addon(&f.path, &f.sha1()),
                 ..Default::default()
             };
-            job.web_file_later(&root, &p);
             Fetched::Pending(p)
         };
         // Mirrors in order.
@@ -3698,9 +3698,9 @@ fn apply_mrpack_with(
             }
         }
         match last {
-            None => pending("", "the pack gives no download link".into()),
+            None => pending("the pack gives no download link".into()),
             Some(_) if job.is_cancelled() => Fetched::Failed("Cancelled".into()),
-            Some(e) if refused(&e) => pending(&f.downloads[0], format!("{e:#}")),
+            Some(e) if refused(&e) => pending(crate::plain_error::plain(format!("{e:#}"))),
             Some(e) => Fetched::Failed(format!("{}: {e:#}", f.path)),
         }
     });
@@ -4305,6 +4305,8 @@ mod pack_fix_tests {
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].file_name, "gone.jar");
         assert_eq!(p[0].folder, "mods");
+        // A pack's own link is no page to open: nothing waits for it.
+        assert!(p[0].url.is_empty());
         clear_pending(&inst).unwrap();
         assert!(pending_downloads(&inst).is_empty());
 
