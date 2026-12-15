@@ -129,7 +129,7 @@ $calls = Join-Path $root 'calls.log'
 $pwshExe = (Get-Process -Id $PID).Path
 
 # Emulates the calls prune-mirror.ps1 makes: s3api list-objects-v2, s3 cp (download),
-# s3api delete-objects. Logs each call and the checksum env it ran with.
+# s3api delete-object. Logs each call and the checksum env it ran with.
 Set-Content -Path (Join-Path $bin 'aws.ps1') -Value @'
 $a = $args
 $root = $env:FAKE_AWS_STORE
@@ -153,18 +153,11 @@ switch ("$($a[0]) $($a[1])") {
         Copy-Item -LiteralPath $src -Destination $a[3]
         exit 0
     }
-    's3api delete-objects' {
-        $base = Join-Path $root (Arg '--bucket')
-        $body = Get-Content -Raw (Arg '--delete').Substring('file://'.Length) | ConvertFrom-Json
-        if ($body.Objects.Count -gt 1000) { exit 2 }
-        $errs = @()
-        foreach ($o in $body.Objects) {
-            if ($env:FAKE_AWS_DENY_DELETE) { $errs += @{ Key = $o.Key; Code = 'AccessDenied'; Message = 'denied' }; continue }
-            $p = Join-Path $base $o.Key
-            if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p }
-            Add-Content -Path $env:FAKE_AWS_CALLS -Value "deleted $($o.Key)"
-        }
-        if ($errs.Count) { @{ Errors = $errs } | ConvertTo-Json -Depth 4 -Compress } else { '{}' }
+    's3api delete-object' {
+        if ($env:FAKE_AWS_DENY_DELETE) { [Console]::Error.WriteLine('An error occurred (AccessDenied) when calling the DeleteObject operation: denied'); exit 1 }
+        $p = Join-Path (Join-Path $root (Arg '--bucket')) (Arg '--key')
+        if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p }
+        Add-Content -Path $env:FAKE_AWS_CALLS -Value "deleted $(Arg '--key')"
         exit 0
     }
     default { [Console]::Error.WriteLine("fake aws: unsupported call $($a -join ' ')"); exit 2 }
@@ -225,7 +218,7 @@ try {
     Check 'e2e dry run: summary' ($r.Out -match 'Mirror: dry run, would prune hopper: keep 0\.111\.0, 0\.110\.2, 0\.110\.1; delete 2 files, free 20 B') $true
     Check 'e2e dry run: bucket untouched' @(Bucket-Files).Count 9
     Check 'e2e dry run: no delete call' @(Deleted-Calls).Count 0
-    Check 'e2e dry run: no delete-objects at all' ((Get-Content $calls) -match '^s3api delete-objects').Count 0
+    Check 'e2e dry run: no delete-object at all' ((Get-Content $calls) -match '^s3api delete-object').Count 0
     $log = Get-Content $calls | Select-Object -First 1
     Check 'e2e: R2 creds, region and checksum workarounds reach aws' ($log -match 'key=test-key-id region=auto req=when_required res=when_required endpoint=https://fake\.example\.invalid') $true
 
@@ -256,7 +249,7 @@ try {
         Check "e2e no latest.json ${extra}: exit 3" $r.Code 3
         Check "e2e no latest.json ${extra}: warns" ($r.Out -match 'not pruning hopper') $true
         Check "e2e no latest.json ${extra}: bucket untouched" @(Bucket-Files).Count 7
-        Check "e2e no latest.json ${extra}: no delete call" ((Get-Content $calls) -match '^s3api delete-objects').Count 0
+        Check "e2e no latest.json ${extra}: no delete call" ((Get-Content $calls) -match '^s3api delete-object').Count 0
     }
 
     # latest.json unparsable, or naming a version that isn't among the newest N: same.
@@ -279,7 +272,7 @@ try {
     $env:FAKE_AWS_FAIL = $null
     $env:FAKE_AWS_DENY_DELETE = '1'
     $r = Run-Prune '-Product', 'hopper'
-    Check 'e2e delete refused: non-zero and says so' @(($r.Code -ne 0), ($r.Out -match 'refused to delete 2 objects')) @($true, $true)
+    Check 'e2e delete refused: non-zero and says so' @(($r.Code -ne 0), ($r.Out -match 'Could not delete 2 of 2 files')) @($true, $true)
     $env:FAKE_AWS_DENY_DELETE = $null
 
     # Missing env: fails before any aws call.

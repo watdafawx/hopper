@@ -166,18 +166,15 @@ try {
         return
     }
 
+    # One call per object: a prune is a few dozen files at most, and it needs no
+    # request body file (file:// URLs differ per platform).
     $keys = @($plan.Delete | ForEach-Object { $_.Key })
-    for ($i = 0; $i -lt $keys.Count; $i += 1000) {
-        $batch = @($keys[$i..([Math]::Min($i + 999, $keys.Count - 1))])
-        $body = [ordered]@{ Objects = @($batch | ForEach-Object { @{ Key = $_ } }); Quiet = $true } | ConvertTo-Json -Compress -Depth 4
-        $bodyPath = Join-Path $work 'delete.json'
-        [IO.File]::WriteAllText($bodyPath, $body, [Text.UTF8Encoding]::new($false))
-        $res = (Invoke-Aws s3api delete-objects --bucket $bucket --delete "file://$bodyPath" --endpoint-url $endpoint --output json) -join "`n"
-        if (-not [string]::IsNullOrWhiteSpace($res)) {
-            $errors = @(($res | ConvertFrom-Json).Errors | Where-Object { $_ })
-            if ($errors.Count) { throw "The bucket refused to delete $($errors.Count) objects (first: $($errors[0].Key): $($errors[0].Code))" }
-        }
+    $failed = @()
+    foreach ($key in $keys) {
+        try { Invoke-Aws s3api delete-object --bucket $bucket --key $key --endpoint-url $endpoint | Out-Null }
+        catch { $failed += $key }
     }
+    if ($failed.Count) { throw "Could not delete $($failed.Count) of $($keys.Count) files (first: $($failed[0])); does the R2 token allow deleting objects?" }
     "Mirror: pruned ${Product}: kept $kept; deleted $($keys.Count) files, freed $(Format-MirrorSize $freed)"
 } finally {
     foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }

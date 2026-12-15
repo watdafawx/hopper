@@ -34,6 +34,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Toolchain
+        shell: pwsh
+        run: |
+          pwsh --version
+          aws --version
       - name: Prune the mirror
         shell: pwsh
         env:
