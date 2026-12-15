@@ -254,7 +254,8 @@ impl TasksButton {
                             let snap = done.then(|| hopper::snapshots::of_job(id)).flatten();
                             let store_s = store.clone();
                             // A pack zip coming through the download window.
-                            let fetch = !done && crate::fetch_progress::job_waits_on_window(&j.detail);
+                            // (A task with website files has its own button for the window.)
+                            let fetch = !done && j.web_title().is_none() && crate::fetch_progress::job_waits_on_window(&j.detail);
                             h_flex()
                                 .flex_none()
                                 .gap_1()
@@ -486,8 +487,10 @@ impl TasksButton {
                         )
                     })),
             );
-        // 22-30rem by content.
-        widgets_pop(place.apply(panel, 22., 30., window))
+        // 22-30rem by content; a task with a count or website files keeps
+        // the full width, so it doesn't change width as file names come and go.
+        let steady = jobs.iter().any(|j| !j.done && (j.count().is_some() || j.web_title().is_some()));
+        widgets_pop(place.apply(panel, if steady { 30. } else { 22. }, 30., window))
     }
 }
 

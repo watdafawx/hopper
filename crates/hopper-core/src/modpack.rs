@@ -483,17 +483,11 @@ fn set_pending(root: &Path, mut pending: Vec<Pending>) -> anyhow::Result<()> {
     write_pending(root, &pending)
 }
 
-fn note_pending(job: &Job, pending: &[Pending], from_downloads: bool) {
+fn note_pending(job: &Job, pending: &[Pending]) {
     // Files with a page are on the task's website list already (see
     // [`Job::web_file`]); the others have no page to open, so they say why.
     for p in pending.iter().filter(|p| p.url.is_empty()) {
         job.note(format!("{} didn't download: {}", p.file_name, p.reason));
-    }
-    if from_downloads && pending.iter().any(|p| !p.url.is_empty()) {
-        job.note(format!(
-            "Files you download yourself go in {}; Hopper picks them up from there.",
-            downloads_dir().map_or("your Downloads folder".into(), |d| d.display().to_string())
-        ));
     }
 }
 
@@ -1812,6 +1806,8 @@ fn apply_pack(
         .map(|(_, f)| *f)
         .collect();
     job.detail(format!("Looking up {} files", todo.len()));
+    // Not the zip's full bar left over from its download.
+    job.progress(0, 0);
     let files = cf::get_files(&todo)?;
     let mods: HashMap<u64, cf::Mod> =
         cf::get_mods(&files.iter().map(|f| f.mod_id).collect::<Vec<_>>())?
@@ -1917,7 +1913,7 @@ fn apply_pack(
             && !shipped.contains(&format!("mods/{}", a.file_name.to_lowercase()))
     })?;
     drop(staging);
-    note_pending(job, &pending, true);
+    note_pending(job, &pending);
     set_pending(&inst.root, pending)?;
     // The files moved: record them before anything else can fail.
     inst.save()?;
@@ -3734,7 +3730,7 @@ fn apply_mrpack_with(
             && !shipped.contains(&format!("mods/{}", a.file_name.to_lowercase()))
     })?;
     drop(staging);
-    note_pending(job, &pending, false);
+    note_pending(job, &pending);
     set_pending(&root, pending)?;
     inst.save()?;
 
