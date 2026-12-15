@@ -593,7 +593,8 @@ pub fn import_pack(store: Entity<Store>, window: &mut Window, cx: &mut App) {
                     let path = path.clone();
                     store.update(cx, |s, _| {
                         let root = PathBuf::from(&s.settings().instances_root);
-                        s.spawn_job(format!("Importing {}", path.display()), move |job| {
+                        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        s.spawn_job(format!("Importing {name}"), move |job| {
                             let inst = hopper::modpack::import_file(&root, &path, &skip, job)?;
                             Ok(Msg::installed(inst.root, &[], None))
                         });
