@@ -1035,20 +1035,27 @@ pub fn set_enabled_many_later(inst: &mut Instance, files: &[String], enabled: bo
 
 /// [`remove`] for many files (`None`: a jar the instance doesn't track)
 /// with one save at the end. Stops at the first error; the files moved
-/// before it stay removed and are saved.
-pub fn remove_many(inst: &mut Instance, files: &[String]) -> anyhow::Result<()> {
+/// before it stay removed and are saved. Each file that went to History
+/// now is added to `kept`, with where its copy is (a file the game holds
+/// is only queued to go, and has none yet): the toast's Undo needs them,
+/// and looking for 600 of them afterwards read History's folder 600 times.
+pub fn remove_many(inst: &mut Instance, files: &[String], kept: &mut Vec<(std::path::PathBuf, std::path::PathBuf)>) -> anyhow::Result<()> {
     let mut changed = false;
     let mut r = Ok(());
     // History's notes for the lot written once, before the save.
     let notes = crate::backups::batch_notes();
     for f in files {
-        let step = match inst.addons.iter().position(|a| &a.file_name == f) {
-            Some(i) => move_out(&inst.root, &inst.addon_path(&inst.addons[i]), false).map(|()| {
+        let (path, i) = match inst.addons.iter().position(|a| &a.file_name == f) {
+            Some(i) => (inst.addon_path(&inst.addons[i]), Some(i)),
+            None => (inst.mods_dir().join(f), None),
+        };
+        let step = move_out(&inst.root, &path, false).map(|copy| {
+            if let Some(i) = i {
                 inst.addons.remove(i);
                 changed = true;
-            }),
-            None => remove_loose_file(inst, f),
-        };
+            }
+            kept.extend(copy.map(|c| (path, c)));
+        });
         if let Err(e) = step {
             r = Err(e);
             break;
@@ -1081,15 +1088,16 @@ pub(crate) fn delete_path(root: &std::path::Path, path: &std::path::Path) -> any
 
 /// Moves a file to backups (or Recently deleted with `delete`). One a
 /// running game holds open is queued to leave when the game lets go
-/// ([`crate::locked`]) instead of failing.
-pub(crate) fn move_out(root: &std::path::Path, path: &std::path::Path, delete: bool) -> anyhow::Result<()> {
+/// ([`crate::locked`]) instead of failing. Returns where History keeps it,
+/// when it went there now.
+pub(crate) fn move_out(root: &std::path::Path, path: &std::path::Path, delete: bool) -> anyhow::Result<Option<std::path::PathBuf>> {
     let r = if delete {
-        delete_path(root, path)
+        delete_path(root, path).map(|()| None)
     } else {
-        backup_into(root, path).map(|_| ())
+        backup_into(root, path)
     };
     match r {
-        Err(e) if crate::locked::is_locked(&e) => crate::locked::queue(root, path, delete),
+        Err(e) if crate::locked::is_locked(&e) => crate::locked::queue(root, path, delete).map(|()| None),
         r => r,
     }
 }
@@ -1132,12 +1140,12 @@ fn purge_path(root: &std::path::Path, path: &std::path::Path) -> anyhow::Result<
 
 /// [`delete`] for a jar Hopper does not track.
 pub fn delete_loose_file(inst: &Instance, file_name: &str) -> anyhow::Result<()> {
-    move_out(&inst.root, &inst.mods_dir().join(file_name), true)
+    move_out(&inst.root, &inst.mods_dir().join(file_name), true).map(|_| ())
 }
 
 /// Removes a jar Hopper does not track (no CurseForge project).
 pub fn remove_loose_file(inst: &Instance, file_name: &str) -> anyhow::Result<()> {
-    move_out(&inst.root, &inst.mods_dir().join(file_name), false)
+    move_out(&inst.root, &inst.mods_dir().join(file_name), false).map(|_| ())
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -2976,9 +2984,15 @@ mod batch_tests {
         let mut inst = pack("remove", 3);
         fs::write(inst.root.join("mods").join("loose.jar"), b"x").unwrap();
         let files = ["m0.jar", "loose.jar", "m2.jar"].map(String::from);
-        super::remove_many(&mut inst, &files).unwrap();
+        let mut kept = Vec::new();
+        super::remove_many(&mut inst, &files, &mut kept).unwrap();
         let mods = inst.root.join("mods");
         assert!(!mods.join("m0.jar").exists() && !mods.join("loose.jar").exists() && !mods.join("m2.jar").exists());
+        // Where each went, as History's search would find it.
+        assert_eq!(kept.len(), 3);
+        for (original, copy) in &kept {
+            assert_eq!(crate::backups::find(&inst.root, original, 0).as_ref(), Some(copy));
+        }
         assert!(mods.join("m1.jar").exists());
         let names: Vec<String> = crate::instances::load(&inst.root).unwrap().addons.into_iter().map(|a| a.file_name).collect();
         assert_eq!(names, ["m1.jar"]);
@@ -3014,7 +3028,7 @@ mod batch_tests {
             fs::write(inst.root.join("mods").join("loose.jar"), b"x").unwrap();
         }
         let files = ["m0.jar", "loose.jar", "m2.jar", "m3.jar"].map(String::from);
-        super::remove_many(&mut many, &files).unwrap();
+        super::remove_many(&mut many, &files, &mut Vec::new()).unwrap();
         for f in &files {
             match each.addons.iter().position(|a| &a.file_name == f) {
                 Some(i) => super::remove(&mut each, i).unwrap(),

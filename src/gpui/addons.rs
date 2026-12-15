@@ -736,7 +736,7 @@ struct LockedToast;
 /// change in History, which undoes them together).
 pub(crate) fn take_out(store: &Entity<Store>, root: &Path, files: &[String], window: &mut Window, cx: &mut App) {
     let r = store.update(cx, |s, cx| {
-        let r = s.remove_files(root, files);
+        let r = s.remove_files(root, files, &mut Vec::new());
         cx.notify();
         r
     });
@@ -2171,22 +2171,20 @@ impl AddonsView {
         let graph = store.read(cx).instance(&root).map(|i| self.graph_before(i));
         let late = !self.graph_ready(cx);
         let reach = store.read(cx).removal_reach(&root, &files).map(|w| Reach { many: !w.groups.is_empty() || w.friends.len() > 1, who: w.for_whom() });
-        // Backup folders are named by the second; allow for a tick.
-        let since = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs())
-            .saturating_sub(1);
         let locked = self.locked_change(&files, true, cx);
+        let mut kept = Vec::new();
         let r = store.update(cx, |s, cx| {
-            let r = s.remove_files(&root, &files);
+            let r = s.remove_files(&root, &files, &mut kept);
             cx.notify();
             r
         });
+        // Each file that went to History, by where it was (a file the game
+        // holds is only queued to go, and has no copy there yet).
+        let mut kept: HashMap<PathBuf, PathBuf> = kept.into_iter().collect();
         let moved: Vec<Removed> = before
             .into_iter()
-            .filter(|(original, _)| !original.exists())
             .filter_map(|(original, addon)| {
-                let backup = find_backup(&root, &original, since)?;
+                let backup = kept.remove(&original)?;
                 Some(Removed {
                     original,
                     backup,

@@ -777,7 +777,7 @@ mod tests {
         let mut inst = pack_instance("removed");
         let paxi = inst.root.join("config/paxi/resourcepacks/p.zip");
         crate::sync::backup_into(&inst.root, &paxi).unwrap().unwrap();
-        crate::install::remove_many(&mut inst, &["p.zip".to_string()]).unwrap();
+        crate::install::remove_many(&mut inst, &["p.zip".to_string()], &mut Vec::new()).unwrap();
         assert!(inst.addon_by_file("p.zip").is_none());
 
         // History names it from the entry, for both copies.

@@ -219,13 +219,6 @@ fn undos() -> std::sync::MutexGuard<'static, Vec<Undo>> {
     U.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The newest backup of `original` made at `since` or later (backup
-/// folders are named by the second; a name taken gets a "2-" prefix), as
-/// desktop's find_backup.
-fn find_backup(root: &FsPath, original: &FsPath, since: u64) -> Option<PathBuf> {
-    hopper_core::backups::find(root, original, since)
-}
-
 /// Seconds now, less one (a backup folder made this tick may be named
 /// for the second before).
 pub(crate) fn undo_since() -> u64 {
@@ -235,19 +228,15 @@ pub(crate) fn undo_since() -> u64 {
         .saturating_sub(1)
 }
 
-/// After a remove: finds each moved jar's backup and keeps them for Undo.
-/// `before` is each file's path before it went and its entry. The token,
-/// or none when nothing can be undone (a jar the running server holds open
-/// is only queued to go).
-pub(crate) fn remember_removed(server: &str, root: &FsPath, before: Vec<(PathBuf, Addon)>, since: u64) -> Option<String> {
-    let items: Vec<Removed> = before
+/// After a remove: keeps each moved jar's backup for Undo. `gone` is each
+/// file that went to History: its path before, where History keeps it, and
+/// its entry (a jar the running server holds open is only queued to go, and
+/// isn't in it). The token, or none when nothing can be undone.
+pub(crate) fn remember_removed(server: &str, gone: Vec<(PathBuf, PathBuf, Addon)>, since: u64) -> Option<String> {
+    let items: Vec<Removed> = gone
         .into_iter()
-        .filter(|(original, _)| !original.exists())
-        .filter_map(|(original, addon)| {
-            let backup = find_backup(root, &original, since)?;
-            // A jar Hopper didn't know comes back as one it doesn't know.
-            Some(Removed { original, backup, addon: (addon.project_id != 0).then_some(addon) })
-        })
+        // A jar Hopper didn't know comes back as one it doesn't know.
+        .map(|(original, backup, addon)| Removed { original, backup, addon: (addon.project_id != 0).then_some(addon) })
         .collect();
     if items.is_empty() {
         return None;

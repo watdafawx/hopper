@@ -315,17 +315,18 @@ async fn remove_many(
         let _by = hopper_core::actor::batch(&e.root, by);
         let mut inst = crate::mods_api::instance_of(&e)?;
         let since = crate::parity_mods::undo_since();
-        // Where each jar was and its entry, for the toast's Undo.
-        let mut before = Vec::new();
+        // Where each jar was, its entry and where History keeps it, for the
+        // toast's Undo.
+        let mut gone = Vec::new();
         let mut n = 0;
         let mut err = None;
         for f in &b.files {
             // Indexes move as entries go: look each one up again.
             let r = crate::mods_api::index_of(&mut inst, f).and_then(|i| {
                 let a = inst.addons[i].clone();
-                let path = inst.addon_path(&a);
-                install::remove(&mut inst, i).map_err(install::explain_locked)?;
-                before.push((path, a));
+                let mut kept = Vec::new();
+                install::remove_many(&mut inst, std::slice::from_ref(&a.file_name), &mut kept).map_err(install::explain_locked)?;
+                gone.extend(kept.into_iter().map(|(path, copy)| (path, copy, a.clone())));
                 Ok(())
             });
             match r {
@@ -336,7 +337,7 @@ async fn remove_many(
                 }
             }
         }
-        let undo = crate::parity_mods::remember_removed(&sid, &e.root, before, since);
+        let undo = crate::parity_mods::remember_removed(&sid, gone, since);
         // The ones that went can still be undone from Backups.
         if let Some(e) = err {
             return Err(if n > 0 { e.context(format!("removed {n} before this one")) } else { e });

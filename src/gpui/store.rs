@@ -4248,8 +4248,9 @@ impl Store {
     }
 
     /// Removes files for good; History keeps where to download each again
-    /// (or a copy of one nothing else has), for Undo.
-    pub fn remove_files(&mut self, root: &Path, files: &[String]) -> Result<(), String> {
+    /// (or a copy of one nothing else has), for Undo. Adds to `kept` each
+    /// file that went to History, with where it is there.
+    pub fn remove_files(&mut self, root: &Path, files: &[String], kept: &mut Vec<(PathBuf, PathBuf)>) -> Result<(), String> {
         let inst = self.inst_mut(root).ok_or("That instance is gone.")?;
         // The projects these files are, to drop from the update list.
         let ids: Vec<u64> = inst
@@ -4261,7 +4262,7 @@ impl Store {
         let _one = (files.len() > 1).then(|| hopper::actor::batch(root, hopper::actor::Who::you()));
         let loose = files.iter().any(|f| !inst.addons.iter().any(|a| &a.file_name == f));
         // One save for the lot, not one per file.
-        install::remove_many(inst, files).map_err(|e| format!("{:#}", install::explain_locked(e)))?;
+        install::remove_many(inst, files, kept).map_err(|e| format!("{:#}", install::explain_locked(e)))?;
         self.drop_updates(root, &ids);
         if self.is_server_list(root) {
             self.server_files_changed(root);
