@@ -761,9 +761,9 @@ impl Store {
             w
         };
         let title = match who.as_slice() {
-            [one] if !put_back => format!("Updating {name} with {one}'s changes"),
+            [one] if !put_back => format!("Updating {name} from {one}"),
             _ if put_back => format!("Putting {name} back as the group has it"),
-            _ => format!("Updating {name} with the group's changes"),
+            _ => format!("Updating {name} from the group"),
         };
         let local_id = local_id.to_string();
         let _ = copy;

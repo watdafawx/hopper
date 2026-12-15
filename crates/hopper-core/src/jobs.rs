@@ -868,6 +868,27 @@ impl Job {
         self.jobs.update(self.id, |j| j.quiet = false);
     }
 
+    /// A quiet job that is still running once `grace` has passed joins the
+    /// task list then: work that finishes at once never flashes a card, work
+    /// that takes a while shows what it is doing. The returned handle ends
+    /// when the wait does (tests join it).
+    pub fn show_after(&self, grace: std::time::Duration) -> std::thread::JoinHandle<()> {
+        let job = self.clone();
+        std::thread::spawn(move || {
+            // A debounce timer, not a wait for readiness: nothing to poll,
+            // the point is to let quick work finish unseen.
+            std::thread::sleep(grace);
+            if job.is_running() {
+                job.show();
+            }
+        })
+    }
+
+    /// Whether the job hasn't finished.
+    fn is_running(&self) -> bool {
+        self.jobs.inner.lock().unwrap_or_else(|e| e.into_inner()).1.iter().any(|j| j.id == self.id && !j.done)
+    }
+
     /// How many notes the job has, for [`Job::drop_notes_from`].
     pub fn note_count(&self) -> usize {
         self.jobs.snapshot().iter().find(|j| j.id == self.id).map_or(0, |j| j.notes.len())
@@ -1111,6 +1132,25 @@ mod tests {
         assert_eq!(jobs.snapshot()[0].item.as_ref().map(|i| i.name.as_str()), Some("Create"));
         job.finish(&anyhow::Ok(()));
         assert!(jobs.snapshot()[0].item.is_none());
+    }
+
+    #[test]
+    fn a_quiet_job_joins_the_list_only_if_it_outlasts_its_grace() {
+        use std::time::Duration;
+        let jobs = Jobs::default();
+        // Done before the grace is up: never listed, not even for a moment.
+        let quick = jobs.start_quiet("quick");
+        let wait = quick.show_after(Duration::from_millis(60));
+        quick.finish(&anyhow::Ok(()));
+        wait.join().unwrap();
+        assert!(jobs.snapshot().is_empty());
+        // Still running when it is up: listed while it runs, then finished.
+        let slow = jobs.start_quiet("slow");
+        slow.show_after(Duration::from_millis(10)).join().unwrap();
+        let s = jobs.snapshot();
+        assert_eq!((s.len(), s[0].title.as_str(), s[0].done), (1, "slow", false));
+        slow.finish(&anyhow::Ok(()));
+        assert!(jobs.snapshot()[0].done);
     }
 
     #[test]

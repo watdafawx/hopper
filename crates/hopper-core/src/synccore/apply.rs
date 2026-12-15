@@ -193,6 +193,26 @@ struct Journal {
     entries: Vec<Entry>,
 }
 
+/// How long a sync that fetches files runs before it joins the task list.
+pub const CARD_AFTER: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Whether this step brings files onto the PC: a mod's file that isn't there
+/// yet, a mod put back to its pack's file, or a pack version. Removals,
+/// switches, locks and settings only change what is already here.
+pub fn step_downloads(step: &Step) -> bool {
+    match (&step.key, &step.to) {
+        (Key::Mod(_), Value::File { file, .. }) => !matches!(&step.from, Value::File { file: old, .. } if old == file),
+        (Key::Mod(_), Value::PackDefault) => step.from != Value::PackOff && step.from != Value::PackDefault,
+        (Key::Pack, Value::Text(_)) => true,
+        _ => false,
+    }
+}
+
+/// Whether the plan fetches files, so a task card is worth showing for it.
+pub fn plan_downloads(plan: &ApplyPlan) -> bool {
+    plan.steps.iter().any(step_downloads)
+}
+
 pub fn run(root: &Path, plan: &ApplyPlan, fetch: &dyn Fetch, job: &Job) -> ApplyReport {
     run_with(&RealFs, root, plan, fetch, job)
 }
@@ -200,6 +220,11 @@ pub fn run(root: &Path, plan: &ApplyPlan, fetch: &dyn Fetch, job: &Job) -> Apply
 /// [`run`] on any [`Fs`].
 pub fn run_with(fs: &dyn Fs, root: &Path, plan: &ApplyPlan, fetch: &dyn Fetch, job: &Job) -> ApplyReport {
     let total = plan.steps.len();
+    // A quiet job lists itself once a download has taken a while, never for
+    // removals, switches and settings, and never for a quick one.
+    if plan_downloads(plan) {
+        let _ = job.show_after(CARD_AFTER);
+    }
     let mut results: Vec<Option<Outcome>> = vec![None; total];
     let mut entries: Vec<(usize, Entry)> = Vec::new();
 
@@ -209,7 +234,9 @@ pub fn run_with(fs: &dyn Fs, root: &Path, plan: &ApplyPlan, fetch: &dyn Fetch, j
     // website gives is counted as waiting by its own entry.
     let counted = total >= 2;
     if counted {
-        job.expect(total, crate::jobs::Unit::Changes, 0);
+        // "12 / 40 mods" when every change is a mod's; other changes too make it "changes".
+        let unit = if plan.steps.iter().all(|s| matches!(s.key, Key::Mod(_))) { crate::jobs::Unit::Mods } else { crate::jobs::Unit::Changes };
+        job.expect(total, unit, 0);
     }
     for (i, step) in plan.steps.iter().enumerate() {
         if !counted {
@@ -797,5 +824,59 @@ mod tests {
         let rep = recover(&s.0).unwrap().unwrap();
         assert_eq!(rep.results[0].outcome, Outcome::Done);
         assert_eq!(mods(&s), after);
+    }
+
+    fn setting(key: Key, to: &str) -> Step {
+        Step { key, from: Value::Text("before".into()), to: Value::Text(to.into()), by: dot("ana", 1), name: "ana".into(), why: Default::default() }
+    }
+
+    #[test]
+    fn only_a_plan_that_fetches_files_is_worth_a_task_card() {
+        let plan = |steps: Vec<Step>| ApplyPlan { steps, waits: vec![] };
+        // Removals, switches, settings and a loader's name fetch nothing.
+        assert!(!plan_downloads(&plan(vec![
+            step(1, on("a"), Value::Gone, "ana"),
+            step(2, on("b"), Value::File { file: "b".into(), on: false }, "ana"),
+            step(3, Value::PackOff, Value::PackDefault, "ana"),
+            step(4, Value::PackDefault, Value::PackOff, "ana"),
+            step(5, Value::PackDefault, Value::PackRemoved, "ana"),
+            setting(Key::JvmArgs, "-XX:+UseZGC"),
+            setting(Key::Memory, "-/4096"),
+            setting(Key::Java, "graalvm 25"),
+            setting(Key::Loader, "neoforge-21.1.1"),
+            setting(Key::Game, "1.21.1"),
+        ])));
+        assert!(!plan_downloads(&plan(vec![])));
+        // A mod that arrives, one that changes file, one put back to its
+        // pack's file, and a pack version do.
+        assert!(plan_downloads(&plan(vec![step(1, Value::Gone, on("a"), "ana")])));
+        assert!(plan_downloads(&plan(vec![step(1, on("a"), on("b"), "ana")])));
+        assert!(plan_downloads(&plan(vec![step(1, on("a"), Value::PackDefault, "ana")])));
+        assert!(plan_downloads(&plan(vec![setting(Key::Pack, "cf:1/2")])));
+        // One download among settings is enough.
+        assert!(plan_downloads(&plan(vec![setting(Key::JvmArgs, "-Xss2m"), step(7, Value::Gone, on("z"), "ana")])));
+    }
+
+    #[test]
+    fn a_run_that_fetches_lists_itself_only_once_it_has_run_a_while() {
+        let s = Scratch::new("card");
+        let jobs = crate::jobs::Jobs::new(crate::waker::noop());
+        // Quick: staged and swapped before the grace is up, never listed.
+        let quick = jobs.start_quiet("quick");
+        let plan = ApplyPlan { steps: (1..=3).map(|n| step(n, Value::Gone, on(&format!("f{n}")), "ana")).collect(), waits: vec![] };
+        run(&s.0, &plan, &Shop::default(), &quick);
+        quick.finish(&anyhow::Ok(()));
+        assert!(jobs.snapshot().is_empty());
+        // Removals only never arm it, however long they take.
+        let off = jobs.start_quiet("removals");
+        let gone = ApplyPlan { steps: vec![step(1, on("f1"), Value::Gone, "ana")], waits: vec![] };
+        run(&s.0, &gone, &Shop::default(), &off);
+        assert!(jobs.snapshot().is_empty());
+        // The count of a mod-only plan reads "mods".
+        let counted = jobs.start_quiet("counted");
+        let plan = ApplyPlan { steps: (10..=12).map(|n| step(n, Value::Gone, on(&format!("g{n}")), "ana")).collect(), waits: vec![] };
+        run(&s.0, &plan, &Shop::default(), &counted);
+        counted.show();
+        assert_eq!(jobs.snapshot()[0].count().map(|o| o.line()), Some("3 / 3 mods".to_string()));
     }
 }
