@@ -411,7 +411,7 @@ async fn pack(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Q
             } else {
                 let m = cf::get_mod(n)?;
                 let d = cf::description(n).unwrap_or_default();
-                (m, richtext::parse(&d))
+                (m, richtext::parse_description(&d))
             }
         };
         let packs = class == cf::CLASS_MODPACKS;
@@ -481,7 +481,7 @@ async fn versions(State(app): State<Arc<App>>, headers: HeaderMap, method: Metho
                         // What a build downloads first: the server zip when it has one.
                         "size": browse::modrinth_server_files(v).filter(|_| packs).and_then(|s| s.file).map_or(f.file_length, |s| s.file_length),
                         "server_files": packs && browse::modrinth_server_files(v).is_some(),
-                        "changelog": blocks_json(&richtext::parse_markdown(&log)),
+                        "changelog": blocks_json(&richtext::parse_markdown_changelog(&log)),
                     })
                 })
                 .collect()
