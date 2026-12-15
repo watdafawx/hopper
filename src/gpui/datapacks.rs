@@ -5,7 +5,7 @@
 
 use crate::addons::{
     AddonsEvent, AddonsView, ROW_GROUP, ROW_H, Removed, Row, col_action, col_active, col_author, col_check, col_date,
-    col_env, col_trash, find_backup, in_class, undo_remove,
+    col_env, col_trash, in_class, undo_remove,
 };
 use crate::addons_extra::is_hopper_file;
 use crate::addons_remove::{Taken, Undo};
@@ -565,19 +565,16 @@ impl AddonsView {
                 // The instance's own copy goes to backups with its entry.
                 let mut removed: Option<Removed> = None;
                 if mv && from_instance {
-                    let since = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| d.as_secs())
-                        .saturating_sub(1);
+                    let mut kept = Vec::new();
                     let r = store.update(cx, |s, cx| {
-                        let r = s.remove_files(&root, std::slice::from_ref(&file));
+                        let r = s.remove_files(&root, std::slice::from_ref(&file), &mut kept);
                         cx.notify();
                         r
                     });
                     if let Err(e) = r {
                         window.push_notification(Notification::error(format!("Copied, but {e}")), cx);
                     }
-                    removed = find_backup(&root, &src, since).map(|backup| Removed { original: src.clone(), backup, addon });
+                    removed = kept.into_iter().next().map(|(_, backup)| Removed { original: src.clone(), backup, addon });
                 }
                 let undone = Rc::new(std::cell::Cell::new(false));
                 let view = cx.entity().downgrade();

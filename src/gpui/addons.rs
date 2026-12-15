@@ -434,6 +434,49 @@ pub(crate) const ROW_H: f32 = 3.5;
 /// A row's hover group, for controls shown only on the hovered row.
 pub(crate) const ROW_GROUP: &str = "addon-row";
 
+/// What the selection bar says about the picked rows, kept until the list,
+/// its updates or the picks change: with hundreds picked, working it out
+/// again on every frame (a caret blink is one) took longer than the frame.
+struct BulkFacts {
+    inst: Rc<Instance>,
+    rows: Rc<Vec<Row>>,
+    updates: Rc<Offers>,
+    picked: HashSet<String>,
+    files: Rc<Vec<String>>,
+    ups: Rc<Vec<Update>>,
+    all_locked: bool,
+    all_kept: bool,
+}
+
+impl BulkFacts {
+    fn read(inst: &Rc<Instance>, rows: &Rc<Vec<Row>>, updates: &Rc<Offers>, picked: &HashSet<String>, files: Vec<String>) -> Self {
+        // Each picked file's entry, found as `Instance::addon_by_file` would
+        // (the first entry by that name), with one pass over the entries.
+        let mut by_file: HashMap<String, &Addon> = HashMap::with_capacity(inst.addons.len());
+        for a in &inst.addons {
+            by_file.entry(a.file_name.to_ascii_lowercase()).or_insert(a);
+        }
+        let picked_addons: Vec<&Addon> = files
+            .iter()
+            .filter_map(|f| by_file.get(&f.trim_end_matches(".disabled").to_ascii_lowercase()).copied())
+            .collect();
+        Self {
+            inst: inst.clone(),
+            rows: rows.clone(),
+            updates: updates.clone(),
+            picked: picked.clone(),
+            ups: Rc::new(picked_addons.iter().filter_map(|a| updates.get(a).cloned()).collect()),
+            all_locked: picked_addons.iter().all(|a| a.locked),
+            all_kept: picked_addons.iter().all(|a| hopper::onlyhere::is_kept(inst, a)),
+            files: Rc::new(files),
+        }
+    }
+
+    fn is_for(&self, inst: &Rc<Instance>, rows: &Rc<Vec<Row>>, updates: &Rc<Offers>, picked: &HashSet<String>) -> bool {
+        Rc::ptr_eq(&self.inst, inst) && Rc::ptr_eq(&self.rows, rows) && Rc::ptr_eq(&self.updates, updates) && &self.picked == picked
+    }
+}
+
 /// The updates the table offers. Mods: one per project. Packs and shaders:
 /// one per file, because one project can sit in several folders (the
 /// instance's resourcepacks and Paxi's), each copy at its own version, and
@@ -736,7 +779,7 @@ struct LockedToast;
 /// change in History, which undoes them together).
 pub(crate) fn take_out(store: &Entity<Store>, root: &Path, files: &[String], window: &mut Window, cx: &mut App) {
     let r = store.update(cx, |s, cx| {
-        let r = s.remove_files(root, files);
+        let r = s.remove_files(root, files, &mut Vec::new());
         cx.notify();
         r
     });
@@ -864,6 +907,11 @@ pub struct AddonsView {
     yours_first: bool,
     sort: (SortCol, bool),
     pub(crate) selected: HashSet<String>,
+    /// What the selection bar says about the picks (see [`BulkFacts`]).
+    bulk_facts: Option<BulkFacts>,
+    /// The headings and rows as a cached view of their own: a caret blink
+    /// in the search box redraws this view, and they needn't draw again.
+    table_part: Option<Entity<crate::part::Part<AddonsView>>>,
     /// The selection bar's "Install in another instance" list while it is open.
     bar_menu: Option<Entity<PopupMenu>>,
     /// Resource packs Paxi (or another global folder) also has: shown,
@@ -1060,6 +1108,8 @@ impl AddonsView {
             yours_first: false,
             sort: (SortCol::Added, false),
             selected: HashSet::new(),
+            bulk_facts: None,
+            table_part: None,
             bar_menu: None,
             pick: PickState::default(),
             pick_anchor: None,
@@ -1116,6 +1166,19 @@ impl AddonsView {
     /// `logos::LogoLayer`.
     pub fn logos(&self) -> &crate::logos::Slots {
         &self.logos
+    }
+
+    /// The view the rows are drawn in, under which their logos are marked.
+    pub(crate) fn table_view(&self) -> Option<EntityId> {
+        self.table_part.as_ref().map(Entity::entity_id)
+    }
+
+    /// Whether the caret blinks in the search box. Each blink redraws this
+    /// view and every view around it; the views around leave their caches
+    /// off meanwhile, so the cached table inside is reused as it was (a view
+    /// drawn again inside a cached one that redraws is always drawn again).
+    pub(crate) fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.search.read(cx).focus_handle(cx).is_focused(window)
     }
 
     pub(crate) fn open_peek(&mut self, project: u64, cx: &mut Context<Self>) {
@@ -2171,22 +2234,20 @@ impl AddonsView {
         let graph = store.read(cx).instance(&root).map(|i| self.graph_before(i));
         let late = !self.graph_ready(cx);
         let reach = store.read(cx).removal_reach(&root, &files).map(|w| Reach { many: !w.groups.is_empty() || w.friends.len() > 1, who: w.for_whom() });
-        // Backup folders are named by the second; allow for a tick.
-        let since = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs())
-            .saturating_sub(1);
         let locked = self.locked_change(&files, true, cx);
+        let mut kept = Vec::new();
         let r = store.update(cx, |s, cx| {
-            let r = s.remove_files(&root, &files);
+            let r = s.remove_files(&root, &files, &mut kept);
             cx.notify();
             r
         });
+        // Each file that went to History, by where it was (a file the game
+        // holds is only queued to go, and has no copy there yet).
+        let mut kept: HashMap<PathBuf, PathBuf> = kept.into_iter().collect();
         let moved: Vec<Removed> = before
             .into_iter()
-            .filter(|(original, _)| !original.exists())
             .filter_map(|(original, addon)| {
-                let backup = find_backup(&root, &original, since)?;
+                let backup = kept.remove(&original)?;
                 Some(Removed {
                     original,
                     backup,
@@ -2425,7 +2486,7 @@ impl AddonsView {
             ids.dedup();
             ids
         };
-        let review = cx.new(|_| UpdateReview { rows, skip, held, paint: Default::default() });
+        let review = cx.new(|_| UpdateReview::new(rows, skip, held));
         if !lookup.is_empty() {
             let (inst, review) = ((*inst).clone(), review.clone());
             window
@@ -3097,32 +3158,31 @@ impl AddonsView {
     }
 
     fn bulk_bar(
-        &self,
-        inst: &Instance,
-        updates: &Offers,
+        &mut self,
+        inst: &Rc<Instance>,
+        updates: &Rc<Offers>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if self.selected.is_empty() {
+            self.bulk_facts = None;
             return None;
         }
-        let files = self.picked_in_order();
-        let ups: Vec<Update> = files
-            .iter()
-            .filter_map(|f| inst.addon_by_file(f))
-            .filter_map(|a| updates.get(a).cloned())
-            .collect();
+        let rows = self.table.rows.clone();
+        if !self.bulk_facts.as_ref().is_some_and(|b| b.is_for(inst, &rows, updates, &self.selected)) {
+            let files = self.picked_in_order();
+            self.bulk_facts = Some(BulkFacts::read(inst, &rows, updates, &self.selected, files));
+        }
+        let facts = self.bulk_facts.as_ref()?;
+        let (files, ups) = (facts.files.clone(), facts.ups.clone());
         // Lock unless every picked mod is locked already.
-        let all_locked = files
-            .iter()
-            .filter_map(|f| inst.addon_by_file(f))
-            .all(|a| a.locked);
+        let all_locked = facts.all_locked;
+        let all_kept = facts.all_kept;
         // In a pack friends keep the same: keep the picked mods only on this
         // PC, or sync them again when every one is kept.
         let synced = self.store.read(cx).synced_with(&inst.root).is_some();
         // How far the bar has given way to a narrow list: icons only at 1,
         // the buttons folded into "More (N)" at 2 (`selection::bar_pinned`).
         let lv = crate::selection::level("bulk-bar");
-        let all_kept = files.iter().filter_map(|f| inst.addon_by_file(f)).all(|a| hopper::onlyhere::is_kept(inst, a));
         let keep_btn = (synced || all_kept).then(|| {
             let f = files.clone();
             widgets::fit_label(
@@ -3139,9 +3199,9 @@ impl AddonsView {
             })
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if all_kept {
-                        this.ask_sync_again(f.clone(), w, cx)
+                        this.ask_sync_again(f.to_vec(), w, cx)
                     } else {
-                        this.keep_only_here(f.clone(), w, cx);
+                        this.keep_only_here(f.to_vec(), w, cx);
                     }
                 }))
                 .into_any_element()
@@ -3149,10 +3209,10 @@ impl AddonsView {
         let (f1, f2, f3, f4, f5) = (files.clone(), files.clone(), files.clone(), files.clone(), files);
         let mut extra = vec![
             widgets::fit_label(Button::new("bulk-enable").small().ghost().icon(IconName::CircleCheck), "Enable", lv == 1)
-                .on_click(cx.listener(move |this, _, w, cx| this.toggle(f1.clone(), true, w, cx)))
+                .on_click(cx.listener(move |this, _, w, cx| this.toggle(f1.to_vec(), true, w, cx)))
                 .into_any_element(),
             widgets::fit_label(Button::new("bulk-disable").small().ghost().icon(IconName::CircleOff), "Disable", lv == 1)
-                .on_click(cx.listener(move |this, _, w, cx| this.toggle(f2.clone(), false, w, cx)))
+                .on_click(cx.listener(move |this, _, w, cx| this.toggle(f2.to_vec(), false, w, cx)))
                 .into_any_element(),
             widgets::fit_label(
                 Button::new("bulk-lock").small().ghost().icon(if all_locked { IconName::LockOpen } else { IconName::Lock }),
@@ -3160,7 +3220,7 @@ impl AddonsView {
                 lv == 1,
             )
             .when(lv != 1, |b| b.tooltip(if all_locked { "Allow updates again" } else { "Keep this version: updates are ignored" }))
-                .on_click(cx.listener(move |this, _, w, cx| this.set_locks(f4.clone(), !all_locked, w, cx)))
+                .on_click(cx.listener(move |this, _, w, cx| this.set_locks(f4.to_vec(), !all_locked, w, cx)))
                 .into_any_element(),
         ];
         extra.extend(keep_btn);
@@ -3225,14 +3285,14 @@ impl AddonsView {
             let n = ups.len();
             pinned.push(
                 widgets::fit_label(Button::new("bulk-update").small().primary().icon(IconName::Download), &format!("Update {n}"), lv >= 2)
-                    .on_click(cx.listener(move |this, _, window, cx| this.review_updates(ups.clone(), window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.review_updates(ups.to_vec(), window, cx)))
                     .into_any_element(),
             );
         }
         let view = cx.entity();
         let remove: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)> = {
             let view = view.clone();
-            Box::new(move |_, w, cx| view.update(cx, |this, cx| this.remove_picked(f3.clone(), w, cx)))
+            Box::new(move |_, w, cx| view.update(cx, |this, cx| this.remove_picked(f3.to_vec(), w, cx)))
         };
         // Floats over the table, bottom centre, so the list doesn't jump.
         let bar = crate::selection::bar_pinned(
@@ -3448,6 +3508,151 @@ impl AddonsView {
         self.marks = None;
         self.want_marks(cx);
         cx.notify();
+    }
+
+    /// The column headings and the rows (or why there are none): a view of
+    /// their own (see `table_part`), drawn from the table `render` keeps.
+    fn table_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(inst) = self.table.inst.clone() else {
+            return div().into_any_element();
+        };
+        let rows = self.table.rows.clone();
+        let header = self.header(&rows, &inst, cx);
+        let count = rows.len();
+        let body: AnyElement = if count == 0 {
+            let filtered = !(self.query.is_empty() && self.show == Show::All && !self.added_only && !self.cfg_changed_only);
+            // Only the Updates filter on, and nothing to update.
+            let up_to_date = self.show == Show::Updates && self.query.is_empty() && !self.added_only;
+            // Only the pack's own mods have newer files: say so, and list them.
+            let n_pack = self.table.pack_ups.by_pid.len();
+            let state = if up_to_date && n_pack > 0 {
+                widgets::empty_state(
+                    IconName::CircleCheck,
+                    "Your mods are up to date",
+                    Some("Some mods the pack ships have newer files. They update one at a time.".into()),
+                    cx,
+                )
+                .child(
+                    Button::new("empty-pack-newer")
+                        .small()
+                        .outline()
+                        .label(format!("Newer than the pack ships ({n_pack})"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show = Show::PackNewer;
+                            cx.notify();
+                        })),
+                )
+            } else if up_to_date {
+                widgets::empty_state(
+                    IconName::CircleCheck,
+                    "All up to date",
+                    Some("Every item here is on its newest version.".into()),
+                    cx,
+                )
+                .child(
+                    Button::new("empty-show-all")
+                        .small()
+                        .outline()
+                        .label("Show all")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show = Show::All;
+                            cx.notify();
+                        })),
+                )
+            } else if filtered {
+                widgets::empty_state(
+                    IconName::Search,
+                    "Nothing matches",
+                    Some("No item here fits the search and filters.".into()),
+                    cx,
+                )
+                .child(
+                    Button::new("empty-clear")
+                        .small()
+                        .outline()
+                        .label("Clear search and filters")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.search.update(cx, |s, cx| s.set_value("", window, cx));
+                            this.query.clear();
+                            this.show = Show::All;
+                            this.added_only = false;
+                            this.cfg_changed_only = false;
+                            cx.notify();
+                        })),
+                )
+            } else if let Some(empty) = self.location_empty(cx) {
+                empty
+            } else {
+                self.content_empty(cx)
+            };
+            widgets::empty_top(state).into_any_element()
+        } else {
+            // The list measures its first row twice before drawing the rows
+            // on screen (see `render_rows`).
+            self.measuring = 2;
+            div()
+                .id("addon-table")
+                .on_drag_move::<PickDrag>(cx.listener(|this, e: &DragMoveEvent<PickDrag>, window, cx| {
+                    let row_h = rems(ROW_H).to_pixels(window.rem_size());
+                    drag_pick::moved(this, e.event.position.y, row_h, window, cx)
+                }))
+                .on_mouse_up(MouseButton::Left, cx.listener(|this, _, w, cx| drag_pick::released(this, w, cx)))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, w, cx| drag_pick::released(this, w, cx)))
+                .on_hover(cx.listener(|this, h: &bool, _, _| this.settle.pointer_in = *h))
+                // The mouse takes over: the key cursor's row stops showing
+                // its controls, and a menu that closed without saying so
+                // lets its row go too.
+                .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+                    if this.keys {
+                        this.keys = false;
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.menu_for = None))
+                .track_focus(&self.focus)
+                .key_context("AddonsTable")
+                .on_action(cx.listener(|this, _: &RowUp, _, cx| this.on_row_key(-1, cx)))
+                .on_action(cx.listener(|this, _: &RowDown, _, cx| this.on_row_key(1, cx)))
+                .on_action(cx.listener(|this, _: &RowPageUp, _, cx| this.on_row_key(-10, cx)))
+                .on_action(cx.listener(|this, _: &RowPageDown, _, cx| this.on_row_key(10, cx)))
+                .on_action(cx.listener(|this, _: &RowFirst, _, cx| this.move_cursor(0, cx)))
+                .on_action(cx.listener(|this, _: &RowLast, _, cx| this.move_cursor(isize::MAX, cx)))
+                .on_action(cx.listener(Self::on_toggle))
+                .on_action(cx.listener(Self::on_open))
+                .on_action(cx.listener(|this, _: &RowStretchUp, _, cx| this.stretch(-1, cx)))
+                .on_action(cx.listener(|this, _: &RowStretchDown, _, cx| this.stretch(1, cx)))
+                .on_action(cx.listener(|this, _: &RowPickAll, _, cx| this.pick_all(cx)))
+                .on_action(cx.listener(|this, _: &RowRemove, w, cx| this.on_remove_key(w, cx)))
+                .on_action(cx.listener(|this, _: &RowPickNone, _, cx| {
+                    // Nothing picked: Esc goes on to close the panel or page.
+                    if this.selected.is_empty() {
+                        cx.propagate();
+                        return;
+                    }
+                    this.selected.clear();
+                    cx.notify();
+                }))
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .child(
+                    uniform_list(
+                        "addon-rows",
+                        count,
+                        cx.processor(|this, range: Range<usize>, window, cx| {
+                            this.render_rows(range, window, cx)
+                        }),
+                    )
+                    .track_scroll(&self.scroll)
+                    .size_full()
+                    .map(|l| if self.cols.slim { l.px(rems(SLIM_MARGIN)) } else { l.px_6() })
+                    // Room for the floating selection bar under the last row.
+                    .map(|l| if self.selected.is_empty() { l.pb_4() } else { l.pb_20() }),
+                )
+                .vertical_scrollbar(&self.scroll)
+                .into_any_element()
+        };
+        v_flex().size_full().child(header).child(body).into_any_element()
     }
 
     fn render_rows(
@@ -6173,9 +6378,33 @@ struct UpdateReview {
     held: HashSet<u64>,
     /// Ticks dragged down the list.
     paint: drag_pick::Paint,
+    /// The list builds only the lines in view: Update all on a big pack
+    /// reviews hundreds of mods, and drawing every one took frames.
+    list: ListState,
+    lines: Vec<ReviewLine>,
+}
+
+/// A line of the review: a group's heading or a mod in it.
+#[derive(Clone, Copy)]
+enum ReviewLine {
+    Head(Risk),
+    Row(usize),
 }
 
 impl UpdateReview {
+    fn new(rows: Vec<ReviewRow>, skip: HashSet<u64>, held: HashSet<u64>) -> Self {
+        // The groups in order, each heading over its mods.
+        let lines: Vec<ReviewLine> = [Risk::Patch, Risk::Major, Risk::Pre]
+            .into_iter()
+            .flat_map(|g| {
+                let ix: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].risk == g).collect();
+                (!ix.is_empty()).then(|| std::iter::once(ReviewLine::Head(g)).chain(ix.into_iter().map(ReviewLine::Row))).into_iter().flatten()
+            })
+            .collect();
+        let list = ListState::new(lines.len(), ListAlignment::Top, px(400.));
+        Self { rows, skip, held, paint: Default::default(), list, lines }
+    }
+
     /// Names the required projects looked up; `None` is one that's
     /// installed after all (from the other site).
     fn resolve(&mut self, found: &[(u64, Option<String>)]) {
@@ -6193,6 +6422,8 @@ impl UpdateReview {
                 self.skip.remove(&pid);
             }
         }
+        // A row whose problem went is a line shorter.
+        self.list.reset(self.lines.len());
     }
 
     fn chosen(&self) -> Vec<Update> {
@@ -6254,117 +6485,6 @@ impl Render for UpdateReview {
                     }),
                 )
         });
-        let sections = groups.iter().map(|(g, rows)| {
-            let g = *g;
-            let picked = rows.iter().filter(|r| !self.skip.contains(&r.update.project_id)).count();
-            let key = match g {
-                Risk::Patch => "patch",
-                Risk::Major => "major",
-                Risk::Pre => "pre",
-            };
-            v_flex()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .py_1()
-                        .child(
-                            Checkbox::new(ElementId::Name(format!("review-group:{key}").into()))
-                                .checked(picked == rows.len())
-                                .on_click(cx.listener(move |this, v: &bool, window, cx| {
-                                    this.set_group(g, *v);
-                                    // The footer's count is the dialog's.
-                                    window.refresh();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(g.tag(cx))
-                        .child(widgets::caption(g.note(rows.len()), cx).text_xs().min_w_0()),
-                )
-                .children(rows.iter().map(|r| {
-                    let pid = r.update.project_id;
-                    let on = !self.skip.contains(&pid);
-                    let problem = r.problem();
-                    // Skipped rows fade; their warning stays readable.
-                    let dim = |d: Div| if on { d } else { d.opacity(0.55) };
-                    // Press a box and drag down the list: the rows crossed
-                    // take its new state.
-                    let view = cx.entity();
-                    let set = std::rc::Rc::new(move |v: usize, window: &mut Window, cx: &mut App| {
-                        view.update(cx, |this, cx| {
-                            let changed = if v == 1 { this.skip.remove(&pid) } else { this.skip.insert(pid) };
-                            if changed {
-                                this.held.remove(&pid);
-                                window.refresh();
-                                cx.notify();
-                            }
-                        })
-                    });
-                    let (s1, s2, paint) = (set.clone(), set.clone(), self.paint.clone());
-                    drag_pick::paint_row(h_flex(), &self.paint, "review", move |v, w, cx| s1(v, w, cx))
-                        .min_h(row_h)
-                        .pl_6()
-                        .gap_2()
-                        .child(drag_pick::paint_option(div(), &self.paint, "review", usize::from(!on), move |v, w, cx| s2(v, w, cx)).child(
-                            Checkbox::new(("review-row", pid as usize))
-                                .checked(on)
-                                .on_click(cx.listener(move |this, v: &bool, window, cx| {
-                                    // The press already set it.
-                                    if paint.active(&"review".into()) {
-                                        return;
-                                    }
-                                    this.held.remove(&pid);
-                                    if *v {
-                                        this.skip.remove(&pid);
-                                    } else {
-                                        this.skip.insert(pid);
-                                    }
-                                    window.refresh();
-                                    cx.notify();
-                                })),
-                        ))
-                        .child(dim(div().flex_none().child(widgets::thumb(r.icon.as_deref(), rems(1.25), cx))))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(dim(div().text_sm().truncate().child(r.name.clone())))
-                                .when_some(problem, |c, p| {
-                                    let tip = SharedString::from(p.clone());
-                                    c.child(
-                                        h_flex()
-                                            .id(("review-problem", pid as usize))
-                                            .gap_1()
-                                            .min_w_0()
-                                            .text_xs()
-                                            .text_color(theme.danger)
-                                            .child(Icon::new(IconName::TriangleAlert).xsmall().flex_none())
-                                            .child(div().min_w_0().truncate().child(p))
-                                            .tooltip(move |w, cx| {
-                                                gpui_kit::component::tooltip::Tooltip::new(format!(
-                                                    "{tip}. Hopper doesn't add or turn on mods with an update."
-                                                ))
-                                                .build(w, cx)
-                                            }),
-                                    )
-                                }),
-                        )
-                        .child(dim(
-                            // The versions on a tinted chip, like the mods list's.
-                            h_flex()
-                                .flex_none()
-                                .max_w(rems(14.))
-                                .min_w_0()
-                                .gap_1()
-                                .px_1p5()
-                                .rounded(crate::theme::radius_sm())
-                                .bg(theme.primary.opacity(widgets::alpha::TINT))
-                                .text_xs()
-                                .child(div().min_w_0().truncate().text_color(crate::theme::chip_ink(theme.muted_foreground)).child(r.from.clone()))
-                                .child(Icon::new(IconName::ArrowRight).xsmall().flex_none().text_color(theme.primary))
-                                .child(div().min_w_0().truncate().text_color(crate::theme::chip_ink(theme.primary)).child(r.to.clone())),
-                        ))
-                }))
-        });
         v_flex()
             .h(want.min(room))
             .gap_3()
@@ -6378,13 +6498,139 @@ impl Render for UpdateReview {
                     .children(bad_note),
             )
             .child(
-                div()
-                    .id("review-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .child(v_flex().gap_3().children(sections)),
+                div().flex_1().min_h_0().child(list(self.list.clone(), {
+                    let view = cx.entity().downgrade();
+                    move |ix, _, cx| view.update(cx, |this, cx| this.line(ix, cx)).unwrap_or_else(|_| div().into_any_element())
+                })
+                .size_full())
+                .vertical_scrollbar(&self.list),
             )
+    }
+}
+
+impl UpdateReview {
+    fn line(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        match self.lines.get(ix) {
+            // Groups after the first keep the gap they had as sections.
+            Some(ReviewLine::Head(g)) => div().when(ix > 0, |d| d.pt_3()).child(self.head(*g, cx)).into_any_element(),
+            Some(ReviewLine::Row(i)) => self.rows.get(*i).map_or_else(|| div().into_any_element(), |r| self.row(r, cx)),
+            None => div().into_any_element(),
+        }
+    }
+
+    /// A group's heading: its tick for every mod in it, and what it holds.
+    fn head(&self, g: Risk, cx: &mut Context<Self>) -> AnyElement {
+        let rows: Vec<&ReviewRow> = self.rows.iter().filter(|r| r.risk == g).collect();
+        let picked = rows.iter().filter(|r| !self.skip.contains(&r.update.project_id)).count();
+        let key = match g {
+            Risk::Patch => "patch",
+            Risk::Major => "major",
+            Risk::Pre => "pre",
+        };
+        h_flex()
+            .gap_2()
+            .py_1()
+            .child(
+                Checkbox::new(ElementId::Name(format!("review-group:{key}").into()))
+                    .checked(picked == rows.len())
+                    .on_click(cx.listener(move |this, v: &bool, window, cx| {
+                        this.set_group(g, *v);
+                        // The footer's count is the dialog's.
+                        window.refresh();
+                        cx.notify();
+                    })),
+            )
+            .child(g.tag(cx))
+            .child(widgets::caption(g.note(rows.len()), cx).text_xs().min_w_0())
+            .into_any_element()
+    }
+
+    fn row(&self, r: &ReviewRow, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let row_h = rems(2.);
+        let pid = r.update.project_id;
+        let on = !self.skip.contains(&pid);
+        let problem = r.problem();
+        // Skipped rows fade; their warning stays readable.
+        let dim = |d: Div| if on { d } else { d.opacity(0.55) };
+        // Press a box and drag down the list: the rows crossed
+        // take its new state.
+        let view = cx.entity();
+        let set = std::rc::Rc::new(move |v: usize, window: &mut Window, cx: &mut App| {
+            view.update(cx, |this, cx| {
+                let changed = if v == 1 { this.skip.remove(&pid) } else { this.skip.insert(pid) };
+                if changed {
+                    this.held.remove(&pid);
+                    window.refresh();
+                    cx.notify();
+                }
+            })
+        });
+        let (s1, s2, paint) = (set.clone(), set.clone(), self.paint.clone());
+        drag_pick::paint_row(h_flex(), &self.paint, "review", move |v, w, cx| s1(v, w, cx))
+            .min_h(row_h)
+            .pl_6()
+            .gap_2()
+            .child(drag_pick::paint_option(div(), &self.paint, "review", usize::from(!on), move |v, w, cx| s2(v, w, cx)).child(
+                Checkbox::new(("review-row", pid as usize))
+                    .checked(on)
+                    .on_click(cx.listener(move |this, v: &bool, window, cx| {
+                        // The press already set it.
+                        if paint.active(&"review".into()) {
+                            return;
+                        }
+                        this.held.remove(&pid);
+                        if *v {
+                            this.skip.remove(&pid);
+                        } else {
+                            this.skip.insert(pid);
+                        }
+                        window.refresh();
+                        cx.notify();
+                    })),
+            ))
+            .child(dim(div().flex_none().child(widgets::thumb(r.icon.as_deref(), rems(1.25), cx))))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(dim(div().text_sm().truncate().child(r.name.clone())))
+                    .when_some(problem, |c, p| {
+                        let tip = SharedString::from(p.clone());
+                        c.child(
+                            h_flex()
+                                .id(("review-problem", pid as usize))
+                                .gap_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(theme.danger)
+                                .child(Icon::new(IconName::TriangleAlert).xsmall().flex_none())
+                                .child(div().min_w_0().truncate().child(p))
+                                .tooltip(move |w, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(format!(
+                                        "{tip}. Hopper doesn't add or turn on mods with an update."
+                                    ))
+                                    .build(w, cx)
+                                }),
+                        )
+                    }),
+            )
+            .child(dim(
+                // The versions on a tinted chip, like the mods list's.
+                h_flex()
+                    .flex_none()
+                    .max_w(rems(14.))
+                    .min_w_0()
+                    .gap_1()
+                    .px_1p5()
+                    .rounded(crate::theme::radius_sm())
+                    .bg(theme.primary.opacity(widgets::alpha::TINT))
+                    .text_xs()
+                    .child(div().min_w_0().truncate().text_color(crate::theme::chip_ink(theme.muted_foreground)).child(r.from.clone()))
+                    .child(Icon::new(IconName::ArrowRight).xsmall().flex_none().text_color(theme.primary))
+                    .child(div().min_w_0().truncate().text_color(crate::theme::chip_ink(theme.primary)).child(r.to.clone())),
+            ))
+            .into_any_element()
     }
 }
 
@@ -6890,7 +7136,6 @@ impl Render for AddonsView {
         let tabs = self.location_row(cx);
         let global_head = self.location_caption(cx);
         let updates = self.table.updates.clone();
-        let rows = self.table.rows.clone();
         // Narrow with the instance list open: offer its room, once.
         let hint = self.class == cf::CLASS_MODS
             && self.list_open
@@ -6899,147 +7144,28 @@ impl Render for AddonsView {
             && window.viewport_size().width < px(1100.);
         let toolbar = self.toolbar(&inst, &updates, hint, cx);
         let bulk = self.bulk_bar(&inst, &updates, cx);
-        let header = self.header(&rows, &inst, cx);
-        let count = rows.len();
-        let body: AnyElement = if count == 0 {
-            let filtered = !(self.query.is_empty() && self.show == Show::All && !self.added_only && !self.cfg_changed_only);
-            // Only the Updates filter on, and nothing to update.
-            let up_to_date = self.show == Show::Updates && self.query.is_empty() && !self.added_only;
-            // Only the pack's own mods have newer files: say so, and list them.
-            let n_pack = self.table.pack_ups.by_pid.len();
-            let state = if up_to_date && n_pack > 0 {
-                widgets::empty_state(
-                    IconName::CircleCheck,
-                    "Your mods are up to date",
-                    Some("Some mods the pack ships have newer files. They update one at a time.".into()),
+        let table = self
+            .table_part
+            .get_or_insert_with(|| {
+                let view = cx.entity();
+                crate::part::Part::new(
+                    &view,
+                    |a, me, _, cx| {
+                        // Its logos are marked again as it lays out.
+                        a.logos.clear(me);
+                        a.table_body(cx)
+                    },
                     cx,
                 )
-                .child(
-                    Button::new("empty-pack-newer")
-                        .small()
-                        .outline()
-                        .label(format!("Newer than the pack ships ({n_pack})"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show = Show::PackNewer;
-                            cx.notify();
-                        })),
-                )
-            } else if up_to_date {
-                widgets::empty_state(
-                    IconName::CircleCheck,
-                    "All up to date",
-                    Some("Every item here is on its newest version.".into()),
-                    cx,
-                )
-                .child(
-                    Button::new("empty-show-all")
-                        .small()
-                        .outline()
-                        .label("Show all")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show = Show::All;
-                            cx.notify();
-                        })),
-                )
-            } else if filtered {
-                widgets::empty_state(
-                    IconName::Search,
-                    "Nothing matches",
-                    Some("No item here fits the search and filters.".into()),
-                    cx,
-                )
-                .child(
-                    Button::new("empty-clear")
-                        .small()
-                        .outline()
-                        .label("Clear search and filters")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.search.update(cx, |s, cx| s.set_value("", window, cx));
-                            this.query.clear();
-                            this.show = Show::All;
-                            this.added_only = false;
-                            this.cfg_changed_only = false;
-                            cx.notify();
-                        })),
-                )
-            } else if let Some(empty) = self.location_empty(cx) {
-                empty
-            } else {
-                self.content_empty(cx)
-            };
-            widgets::empty_top(state).into_any_element()
-        } else {
-            // The list measures its first row twice before drawing the rows
-            // on screen (see `render_rows`).
-            self.measuring = 2;
-            div()
-                .id("addon-table")
-                .on_drag_move::<PickDrag>(cx.listener(|this, e: &DragMoveEvent<PickDrag>, window, cx| {
-                    let row_h = rems(ROW_H).to_pixels(window.rem_size());
-                    drag_pick::moved(this, e.event.position.y, row_h, window, cx)
-                }))
-                .on_mouse_up(MouseButton::Left, cx.listener(|this, _, w, cx| drag_pick::released(this, w, cx)))
-                .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, w, cx| drag_pick::released(this, w, cx)))
-                .on_hover(cx.listener(|this, h: &bool, _, _| this.settle.pointer_in = *h))
-                // The mouse takes over: the key cursor's row stops showing
-                // its controls, and a menu that closed without saying so
-                // lets its row go too.
-                .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
-                    if this.keys {
-                        this.keys = false;
-                        cx.notify();
-                    }
-                }))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.menu_for = None))
-                .track_focus(&self.focus)
-                .key_context("AddonsTable")
-                .on_action(cx.listener(|this, _: &RowUp, _, cx| this.on_row_key(-1, cx)))
-                .on_action(cx.listener(|this, _: &RowDown, _, cx| this.on_row_key(1, cx)))
-                .on_action(cx.listener(|this, _: &RowPageUp, _, cx| this.on_row_key(-10, cx)))
-                .on_action(cx.listener(|this, _: &RowPageDown, _, cx| this.on_row_key(10, cx)))
-                .on_action(cx.listener(|this, _: &RowFirst, _, cx| this.move_cursor(0, cx)))
-                .on_action(cx.listener(|this, _: &RowLast, _, cx| this.move_cursor(isize::MAX, cx)))
-                .on_action(cx.listener(Self::on_toggle))
-                .on_action(cx.listener(Self::on_open))
-                .on_action(cx.listener(|this, _: &RowStretchUp, _, cx| this.stretch(-1, cx)))
-                .on_action(cx.listener(|this, _: &RowStretchDown, _, cx| this.stretch(1, cx)))
-                .on_action(cx.listener(|this, _: &RowPickAll, _, cx| this.pick_all(cx)))
-                .on_action(cx.listener(|this, _: &RowRemove, w, cx| this.on_remove_key(w, cx)))
-                .on_action(cx.listener(|this, _: &RowPickNone, _, cx| {
-                    // Nothing picked: Esc goes on to close the panel or page.
-                    if this.selected.is_empty() {
-                        cx.propagate();
-                        return;
-                    }
-                    this.selected.clear();
-                    cx.notify();
-                }))
-                .flex_1()
-                .min_h_0()
-                .relative()
-                .child(
-                    uniform_list(
-                        "addon-rows",
-                        count,
-                        cx.processor(|this, range: Range<usize>, window, cx| {
-                            this.render_rows(range, window, cx)
-                        }),
-                    )
-                    .track_scroll(&self.scroll)
-                    .size_full()
-                    .map(|l| if self.cols.slim { l.px(rems(SLIM_MARGIN)) } else { l.px_6() })
-                    // Room for the floating selection bar under the last row.
-                    .map(|l| if self.selected.is_empty() { l.pb_4() } else { l.pb_20() }),
-                )
-                .vertical_scrollbar(&self.scroll)
-                .into_any_element()
-        };
+            })
+            .clone();
         let list = v_flex()
             .gap_3()
             .children(tabs)
             .children(global_head)
             .child(toolbar)
-            .child(v_flex().flex_1().min_h_0().child(header).child(body));
+            // The column's size is in the cache style (a cached view sizes by it).
+            .child(AnyView::from(table).cached(StyleRefinement::default().flex_1().min_h_0().w_full()));
         list.size_full().relative().children(bulk).into_any_element()
     }
 }
@@ -7047,6 +7173,37 @@ impl Render for AddonsView {
 #[cfg(test)]
 mod tests {
     use super::{find_backup, Rail, Show};
+
+    /// The bar's facts match a search per picked file, and are read again
+    /// only when the picks (or the list) change.
+    #[test]
+    fn bulk_facts_follow_the_picks() {
+        use super::{BulkFacts, Offers, Row};
+        use hopper::install::Update;
+        use hopper::instances::{Addon, Instance};
+        use std::collections::{HashMap, HashSet};
+        use std::rc::Rc;
+        let addon = |pid: u64, file: &str, locked: bool| Addon { project_id: pid, file_name: file.into(), locked, ..Addon::default() };
+        let inst = Rc::new(Instance {
+            addons: vec![addon(1, "A.jar", true), addon(2, "b.jar", false), addon(3, "a.jar", false)],
+            ..Instance::default()
+        });
+        let up = Update { project_id: 2, name: "B".into(), from: "b.jar".into(), file: Default::default() };
+        let updates = Rc::new(Offers::by_project(HashMap::from([(2, up)])));
+        let rows: Rc<Vec<Row>> = Rc::new(Vec::new());
+        let picked: HashSet<String> = ["a.jar".to_string()].into();
+        let f = BulkFacts::read(&inst, &rows, &updates, &picked, vec!["a.jar.disabled".into()]);
+        // The first entry by that name, as `addon_by_file` finds it: locked.
+        assert!(f.all_locked && f.ups.is_empty());
+        assert!(f.is_for(&inst, &rows, &updates, &picked));
+        let more: HashSet<String> = ["a.jar".to_string(), "b.jar".to_string()].into();
+        assert!(!f.is_for(&inst, &rows, &updates, &more));
+        assert!(!f.is_for(&inst, &Rc::new(Vec::new()), &updates, &picked));
+        let f = BulkFacts::read(&inst, &rows, &updates, &more, vec!["a.jar".into(), "b.jar".into()]);
+        assert!(!f.all_locked);
+        assert_eq!(f.ups.iter().map(|u| u.project_id).collect::<Vec<_>>(), vec![2]);
+        assert_eq!(*f.files, vec!["a.jar".to_string(), "b.jar".to_string()]);
+    }
 
     #[test]
     fn updated_toast_names_the_mod_and_versions() {

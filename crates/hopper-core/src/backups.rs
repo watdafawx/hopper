@@ -306,13 +306,15 @@ impl Cand {
     }
 }
 
-/// Which CurseForge / Modrinth file `path` (a jar in `root` about to be
-/// set aside) is, when the instance knows. Read before it moves. Cheap: no
-/// network.
+/// Which CurseForge / Modrinth file `path` (a jar, or a pack's zip, in
+/// `root` about to be set aside) is, when the instance knows. Read before it
+/// moves. Cheap: no network. A pack's entry goes with it too, so Undo from
+/// History brings its row back whole (name, author, source, date added).
 pub(crate) fn ids_for(root: &Path, path: &Path) -> Option<Cand> {
     let name = path.file_name()?.to_string_lossy().into_owned();
     let base = name.strip_suffix(".disabled").unwrap_or(&name);
-    if !base.to_lowercase().ends_with(".jar") {
+    // Configs and other files are never an entry: no read of the instance.
+    if !is_jar(base) && !base.to_lowercase().ends_with(".zip") {
         return None;
     }
     if let Some(c) = HELD.with(|h| h.borrow_mut().ids(root, base)) {
@@ -1645,7 +1647,7 @@ pub(crate) fn drop_if_empty(dir: &Path) {
     }
 }
 
-fn is_jar(name: &str) -> bool {
+pub(crate) fn is_jar(name: &str) -> bool {
     let l = name.to_lowercase();
     l.ends_with(".jar") || l.ends_with(".jar.disabled")
 }

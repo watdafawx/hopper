@@ -247,7 +247,9 @@ fn backup(path: &Path, backup_dir: &Path) -> anyhow::Result<Option<PathBuf>> {
         }
     }
     if let Some(c) = &ids {
-        crate::backups::note_ids(&dest, c, false);
+        // A pack's zip stays a copy, as it always did: its ids are only
+        // there for History's name and Undo's entry.
+        crate::backups::note_ids(&dest, c, !crate::backups::is_jar(&dest.file_name().unwrap_or_default().to_string_lossy()));
     }
     Ok(Some(dest))
 }

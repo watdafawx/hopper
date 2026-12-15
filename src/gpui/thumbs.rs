@@ -14,7 +14,7 @@
 
 use gpui_kit::*;
 use image::imageops::FilterType;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -181,7 +181,14 @@ pub struct Thumbs {
     shown: HashMap<(PathBuf, u32), State>,
     lru: Lru,
     me: WeakEntity<Thumbs>,
+    /// Views to draw again for pictures that came in, and whether that
+    /// redraw is on its way (see [`Thumbs::redraw_soon`]).
+    redraw: HashSet<EntityId>,
+    redraw_due: bool,
 }
+
+/// Pictures decoded this close together share one redraw.
+const REDRAW_AFTER: Duration = Duration::from_millis(50);
 
 struct Holder(Entity<Thumbs>);
 
@@ -189,7 +196,7 @@ impl gpui_kit::Global for Holder {}
 
 /// Makes the app's icon cache.
 pub fn init(cx: &mut App) {
-    let e = cx.new(|cx| Thumbs { shown: HashMap::new(), lru: Lru::default(), me: cx.entity().downgrade() });
+    let e = cx.new(|cx| Thumbs { shown: HashMap::new(), lru: Lru::default(), me: cx.entity().downgrade(), redraw: HashSet::new(), redraw_due: false });
     cx.set_global(Holder(e));
 }
 
@@ -251,8 +258,8 @@ impl Thumbs {
                                 this.shown.insert(key, State::Failed);
                             }
                         }
-                        // The view that asked draws it now.
-                        App::notify(cx, view);
+                        // The view that asked draws it.
+                        this.redraw_soon(view, cx);
                     })
                     .ok();
                 })
@@ -260,6 +267,28 @@ impl Thumbs {
                 None
             }
         }
+    }
+
+    /// Has `view` draw the pictures that came in for it. They land one by
+    /// one as they decode: a page opening with dozens of new icons drew its
+    /// whole list again for each, so the ones landing close together share
+    /// a redraw.
+    fn redraw_soon(&mut self, view: EntityId, cx: &mut Context<Self>) {
+        self.redraw.insert(view);
+        if std::mem::replace(&mut self.redraw_due, true) {
+            return;
+        }
+        cx.spawn(async move |me, cx| {
+            cx.background_executor().timer(REDRAW_AFTER).await;
+            me.update(cx, |this, cx| {
+                this.redraw_due = false;
+                for v in std::mem::take(&mut this.redraw) {
+                    App::notify(cx, v);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The widest copy of `path` already decoded, shown while the size asked
@@ -404,7 +433,7 @@ mod tests {
 
     #[test]
     fn a_picture_nobody_drew_is_counted_and_can_go() {
-        let mut t = Thumbs { shown: Default::default(), lru: Lru::default(), me: gpui_kit::WeakEntity::new_invalid() };
+        let mut t = Thumbs { shown: Default::default(), lru: Lru::default(), me: gpui_kit::WeakEntity::new_invalid(), redraw: Default::default(), redraw_due: false };
         let frame = image::Frame::new(image::RgbaImage::new(8, 8));
         let at = Instant::now();
         t.keep(key(1), Arc::new(gpui_kit::RenderImage::new(vec![frame])), Cat::Gallery, at);
@@ -440,7 +469,7 @@ mod tests {
 
     #[test]
     fn another_size_stands_in_while_one_decodes() {
-        let mut t = Thumbs { shown: Default::default(), lru: Lru::default(), me: gpui_kit::WeakEntity::new_invalid() };
+        let mut t = Thumbs { shown: Default::default(), lru: Lru::default(), me: gpui_kit::WeakEntity::new_invalid(), redraw: Default::default(), redraw_due: false };
         let at = Instant::now();
         let img = |w| Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(w, 1))]));
         let path = PathBuf::from("a.png");
