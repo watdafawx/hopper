@@ -14,7 +14,7 @@
 use crate::instances::{Addon, Instance};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -444,14 +444,21 @@ fn note_swaps(old: &[Addon], new: &[Addon], root: &Path) {
 
 /// [`note_swaps`]' pairs: (the entry before, the entry after).
 fn swapped<'a>(old: &'a [Addon], new: &'a [Addon]) -> Vec<(&'a Addon, &'a Addon)> {
-    let gone = |a: &Addon| !new.iter().any(|n| base(&n.file_name) == base(&a.file_name));
+    // Every save runs this on the UI thread: comparing each entry with
+    // every other one took ~25 ms on a 600-mod pack, so look names up.
+    let olds: HashSet<String> = old.iter().map(|a| base(&a.file_name)).collect();
+    let news: HashSet<String> = new.iter().map(|a| base(&a.file_name)).collect();
+    // The new files by mod, the first one listed winning.
+    let mut fresh: HashMap<String, &Addon> = HashMap::new();
+    for n in new.iter().filter(|n| !olds.contains(&base(&n.file_name))) {
+        fresh.entry(crate::groupkey::addon_key(n)).or_insert(n);
+    }
+    if fresh.is_empty() {
+        return Vec::new();
+    }
     old.iter()
-        .filter(|o| gone(o))
-        .filter_map(|o| {
-            let key = crate::groupkey::addon_key(o);
-            let n = new.iter().find(|n| crate::groupkey::addon_key(n) == key && !old.iter().any(|x| base(&x.file_name) == base(&n.file_name)))?;
-            Some((o, n))
-        })
+        .filter(|o| !news.contains(&base(&o.file_name)))
+        .filter_map(|o| Some((o, *fresh.get(&crate::groupkey::addon_key(o))?)))
         .collect()
 }
 
@@ -540,6 +547,20 @@ mod tests {
         // Same file turned off: not a swap. A mod that's simply gone: not one.
         assert!(swapped(&old, &[src("r-5.1.0.jar.disabled"), addon("other.jar", 3, true)]).is_empty());
         assert!(swapped(&old, &[addon("other.jar", 3, true)]).is_empty());
+    }
+
+    #[test]
+    fn a_swap_in_a_big_pack_is_found_among_the_rest() {
+        let mut old: Vec<Addon> = (0..2000).map(|i| addon(&format!("m{i}.jar"), 1000 + i, true)).collect();
+        let mut new = old.clone();
+        new.remove(5);
+        new.push(addon("m5-new.jar", 1005, true));
+        new.push(addon("m5-newer.jar", 1005, true));
+        old.push(addon("gone.jar", 9, true));
+        let s = swapped(&old, &new);
+        let got: Vec<(&str, &str)> = s.iter().map(|(o, n)| (o.file_name.as_str(), n.file_name.as_str())).collect();
+        // The first new file of the mod is the one it was swapped for.
+        assert_eq!(got, vec![("m5.jar", "m5-new.jar")]);
     }
 
     #[test]

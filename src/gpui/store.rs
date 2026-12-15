@@ -4157,15 +4157,8 @@ impl Store {
         let inst = self.inst_mut(root).ok_or("That instance is gone.")?;
         // Switching many at once (drag across, Select all) is one History row.
         let _one = (files.len() > 1).then(|| hopper::actor::batch(root, hopper::actor::Who::you()));
-        let mut r = Ok(());
-        for f in files {
-            if let Some(i) = inst.addons.iter().position(|a| &a.file_name == f)
-                && let Err(e) = install::set_enabled_later(inst, i, on)
-            {
-                r = Err(format!("{e:#}"));
-                break;
-            }
-        }
+        // One save for the lot, not one per file.
+        let r = install::set_enabled_many_later(inst, files, on).map_err(|e| format!("{e:#}"));
         self.read_waiting(root);
         if self.is_server_list(root) {
             self.server_files_changed(root);
@@ -4200,17 +4193,9 @@ impl Store {
             .map(|a| a.project_id)
             .collect();
         let _one = (files.len() > 1).then(|| hopper::actor::batch(root, hopper::actor::Who::you()));
-        let mut loose = false;
-        for f in files {
-            match inst.addons.iter().position(|a| &a.file_name == f) {
-                Some(i) => install::remove(inst, i),
-                None => {
-                    loose = true;
-                    install::remove_loose_file(inst, f)
-                }
-            }
-            .map_err(|e| format!("{:#}", install::explain_locked(e)))?;
-        }
+        let loose = files.iter().any(|f| !inst.addons.iter().any(|a| &a.file_name == f));
+        // One save for the lot, not one per file.
+        install::remove_many(inst, files).map_err(|e| format!("{:#}", install::explain_locked(e)))?;
         self.drop_updates(root, &ids);
         if self.is_server_list(root) {
             self.server_files_changed(root);
