@@ -73,7 +73,9 @@ fn ping_pill(store: &Entity<Store>, server: &ServerInfo, cx: &App) -> AnyElement
         .tooltip(|window, cx| {
             gpui_kit::component::tooltip::Tooltip::new("Ping it again, like the multiplayer screen").build(window, cx)
         })
-        .when(pinging, |d| d.child(Spinner::new().xsmall().color(color)))
+        // An hourglass, not a spinner: an offline server's ping takes seconds,
+        // and each spinner frame drew the whole page again.
+        .when(pinging, |d| d.child(Icon::new(IconName::Hourglass).xsmall().text_color(color)))
         .on_click(move |_, _, cx| {
             if store.read(cx).pinging(&srv.root) {
                 return;
@@ -2781,8 +2783,12 @@ impl ServersView {
                     )
                     .child(jars),
             ))
+            // Cached like the other tabs: the page draws each frame a task
+            // runs (the Tasks button turns), the comparison only when it changes.
+            // Not in `tab_view`: the page observes this panel, so telling it
+            // of the page's changes would go round for ever.
             .when(self.tab == TAB_SYNC, |c| {
-                c.child(div().flex_1().min_h_0().child(self.sync.clone()))
+                c.child(div().flex_1().min_h_0().child(crate::library::cached(self.sync.clone())))
             });
         // The notices under the content, never over it.
         div()
@@ -2955,7 +2961,13 @@ impl Render for ServersView {
         // docked mod page.
         let peek_w = docked.map_or(0.0, |p| p.read(cx).panel_width(window, cx));
         let room = window.viewport_size().width / window.rem_size() - layout.width - if overlay { 0.0 } else { peek_w };
-        self.sync.update(cx, |p, _| p.room = Some(room));
+        // Its view is cached: a new room draws it again.
+        self.sync.update(cx, |p, cx| {
+            if p.room != Some(room) {
+                p.room = Some(room);
+                cx.notify();
+            }
+        });
         self.detail_w = room;
         // The header, tabs and toolbars fit themselves to this in the same
         // frame, so they keep up with a dragged edge.

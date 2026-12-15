@@ -4244,6 +4244,33 @@ impl Store {
         q.get(root)?.state(project_id)
     }
 
+    /// What the Update buttons of `root` show, short of how far each
+    /// download got: which run, wait, are downloaded or just finished, and
+    /// the download window's steps. A page draws again when this changes;
+    /// the layer over it follows the downloads in between
+    /// (`logos::progress_fill`).
+    pub fn update_shape(&self, root: &Path) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        if let Some(q) = self.update_queue.lock().unwrap_or_else(|e| e.into_inner()).get(root) {
+            for p in &q.active {
+                // Not known yet, under way, or downloaded ("Installing").
+                (p, q.progress.get(p).map(|f| *f >= 1.0)).hash(&mut h);
+            }
+            for u in &q.waiting {
+                u.project_id.hash(&mut h);
+            }
+        }
+        for u in self.recent_updates.lock().unwrap_or_else(|e| e.into_inner()).get(root).into_iter().flatten() {
+            u.project_id.hash(&mut h);
+        }
+        for f in self.fetching.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|f| f.root == root) {
+            let step = f.shown_step();
+            (f.project_id, f.by, std::mem::discriminant(&step), step.progress(f.size).is_some()).hash(&mut h);
+        }
+        h.finish()
+    }
+
     /// How far this project's update download is (0..=1), while it runs.
     pub fn update_progress(&self, root: &Path, project_id: u64) -> Option<f32> {
         let q = self.update_queue.lock().unwrap_or_else(|e| e.into_inner());

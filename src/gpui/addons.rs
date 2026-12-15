@@ -1820,7 +1820,13 @@ impl AddonsView {
             }
         }
         self.tick_deps(now);
-        cx.notify();
+        // Drawn again only when a row's step changed: how far each download
+        // got is painted by the layer over the page (`pill_now`).
+        let shape = (self.store.read(cx).update_shape(&root), self.tick_stamp());
+        if self.tick_shape != Some(shape) {
+            self.tick_shape = Some(shape);
+            cx.notify();
+        }
         let running = self.store.read(cx).queues_updates(&root);
         let more = running
             || !self.recent.is_empty()
@@ -1856,6 +1862,22 @@ impl AddonsView {
         {
             self.missing.list = next;
         }
+    }
+
+    /// What the ticker changes on the page itself: rows leaving or
+    /// sliding up, Updated marks, the missing-mods banner's chips.
+    fn tick_stamp(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut recent: Vec<&u64> = self.recent.keys().collect();
+        recent.sort();
+        recent.hash(&mut h);
+        let mut done: Vec<&String> = self.dep_done.iter().collect();
+        done.sort();
+        done.hash(&mut h);
+        (self.leaving.is_some(), self.slide.as_ref().map(|s| s.0), self.dep_jobs.len(), self.dep_leaving.is_some()).hash(&mut h);
+        (self.missing_next.is_some(), self.missing.list.len()).hash(&mut h);
+        h.finish()
     }
 
     pub(crate) fn deps_holding(&self) -> bool {
@@ -2946,9 +2968,12 @@ impl AddonsView {
                 Button::new("update-all")
                     .small()
                     .primary()
-                    .icon(IconName::Download)
+                    // All under way: an hourglass, not a spinner (it would
+                    // draw the whole page again each frame), in the
+                    // loading look.
+                    .icon(if all.is_empty() { IconName::Hourglass } else { IconName::Download })
                     .label(if lv >= 3 { n.to_string() } else { format!("Update all ({n})") })
-                    .loading(all.is_empty())
+                    .when(all.is_empty(), |b| b.opacity(0.8))
                     .tooltip(if n == 1 {
                         "Review 1 update, then update".to_string()
                     } else {
@@ -2956,7 +2981,11 @@ impl AddonsView {
                     })
                     .rounded_tr(px(0.))
                     .rounded_br(px(0.))
-                    .on_click(cx.listener(move |this, _, window, cx| this.review_updates(all.clone(), window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if !all.is_empty() {
+                            this.review_updates(all.clone(), window, cx)
+                        }
+                    }))
                     .into_any_element()
                     .into()
             }
@@ -3138,10 +3167,14 @@ impl AddonsView {
         };
                 let recheck = Button::new("recheck")
                     .small()
-                    .icon(IconName::RefreshCw)
-                    .loading(checking)
+                    // An hourglass while it checks, as Update all does.
+                    .icon(if checking { IconName::Hourglass } else { IconName::RefreshCw })
+                    .when(checking, |b| b.opacity(0.8))
                     .tooltip(recheck_tip)
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if checking {
+                            return;
+                        }
                         this.store.update(cx, |s, cx| {
                             s.check_updates(&root, true);
                             cx.notify();
@@ -4651,6 +4684,12 @@ Details").into()),
         // button, which shows the window (or retries once it failed).
         let fetch = self.root.as_ref().and_then(|r| store.fetch_view(Some(r), a.project_id)).filter(|_| from_web);
         let progress = progress.or_else(|| fetch.as_ref().filter(|v| v.running()).and_then(|v| v.progress));
+        // Its download runs: the layer over the page follows it (the fill
+        // and "Updating 42%"), so the table isn't drawn again for each step.
+        let live = self.root.clone().filter(|_| progress.is_some_and(|p| p < 1.0)).map(|root| {
+            let (store, pid) = (self.store.clone(), a.project_id);
+            Rc::new(move |cx: &App| pill_now(store.read(cx), &root, pid, from_web)) as Rc<dyn Fn(&App) -> (Option<f32>, String)>
+        });
         let compact = self.compact;
         let pill_w = rems(if compact { widgets::SPLIT_W_COMPACT } else { widgets::SPLIT_W });
         // The author archived the installed file (the CurseForge app warns
@@ -4728,7 +4767,10 @@ Details").into()),
                                 }
                             })
                             .when(vlocked, |b| b.opacity(0.6))
-                            .icon(if let Some(v) = &fetch {
+                            // No spinner: it would draw the whole page again each frame.
+                            .icon(if updating == Some(true) {
+                                IconName::Hourglass
+                            } else if let Some(v) = &fetch {
                                 if v.running() { IconName::Hourglass } else { IconName::RefreshCw }
                             } else if vlocked {
                                 IconName::Lock
@@ -4738,19 +4780,10 @@ Details").into()),
                                 IconName::Download
                             })
                             // Narrow, the icon alone (the tooltip says the rest).
-                            .when(!compact, |b| {
-                                b.label(match (updating, progress) {
-                                    _ if fetch.is_some() => fetch.as_ref().map(|v| v.pill_label()).unwrap_or_default(),
-                                    // Downloaded, waiting for the rest of its batch to be put in place.
-                                    (Some(true), Some(p)) if p >= 1.0 => "Installing".to_string(),
-                                    (Some(true), Some(p)) => format!("Updating {}%", (p * 100.0).floor() as u32),
-                                    (Some(true), None) => "Updating".to_string(),
-                                    (Some(false), _) => "Queued".to_string(),
-                                    (None, _) if from_web => "Download".to_string(),
-                                    (None, _) => "Update".to_string(),
-                                })
+                            .when(!compact, |b| match live.clone() {
+                                Some(now) => b.child(crate::logos::live_text(&self.logos, "Updating 100%", move |cx| now(cx).1.into())),
+                                None => b.label(pill_words(updating, progress, fetch.as_ref(), from_web)),
                             })
-                            .loading(updating == Some(true))
                             .tooltip({
                               let base = if let Some(t) = fetch_tip {
                                 t
@@ -4848,7 +4881,10 @@ It stays disabled after updating: turn it on in the On column.")
                 cx,
             );
             // The download fills the button from the left.
-            c.child(widgets::progress_fill(split.min_w(pill_w), progress, cx))
+            match live.clone() {
+                Some(now) => c.child(crate::logos::progress_fill(&self.logos, split.min_w(pill_w), move |cx| now(cx).0, cx)),
+                None => c.child(widgets::progress_fill(split.min_w(pill_w), progress, cx)),
+            }
         })
         // Its new file comes through the download window (the update itself
         // finished): the window's step in the pill's place.

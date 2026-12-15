@@ -11,6 +11,11 @@
 //! pace, at most 25 redraws a second in all, and only while the window is
 //! focused. Logos off screen (scrolled away) aren't marked, so they neither
 //! decode nor redraw anything.
+//!
+//! A running job's progress on a button (an update's fill and its
+//! "Updating 42%") is painted the same way ([`progress_fill`],
+//! [`live_text`]): the button is drawn once, and the layer reads how far
+//! the job got each time it paints, ten times a second while any shows.
 
 use crate::store::Store;
 use gpui_kit::component::ActiveTheme as _;
@@ -31,6 +36,9 @@ const MIN_WAIT: Duration = Duration::from_millis(40);
 /// How often the layer looks again while a logo it marked is decoding.
 const PENDING_WAIT: Duration = Duration::from_millis(250);
 
+/// How often a running job's progress is painted again.
+const LIVE_WAIT: Duration = Duration::from_millis(100);
+
 /// The image key a logo animates under, when its URL may be animated.
 fn key(url: &str) -> Option<String> {
     hopper::imgcache::path_for(url)
@@ -49,10 +57,28 @@ struct Slot {
     radius: Pixels,
 }
 
+/// Where a running job's look goes, and how to read it now.
+#[derive(Clone)]
+struct Live {
+    bounds: Bounds<Pixels>,
+    mask: ContentMask<Pixels>,
+    what: LiveWhat,
+}
+
+#[derive(Clone)]
+enum LiveWhat {
+    /// A fill from the left, as far as the job got (none when it's unknown).
+    Fill { read: Rc<dyn Fn(&App) -> Option<f32>>, color: Hsla, radius: Pixels },
+    /// Words centered in their place, in the text style they sit in.
+    Text { read: Rc<dyn Fn(&App) -> SharedString>, style: TextStyle },
+}
+
 #[derive(Default)]
 struct Inner {
     /// Each view's marks, from its last draw.
     by_view: HashMap<EntityId, Vec<Slot>>,
+    /// Each view's running jobs, from its last draw.
+    live_by_view: HashMap<EntityId, Vec<Live>>,
     /// The views drawn this frame (see [`Slots::show`]).
     live: Vec<EntityId>,
 }
@@ -66,7 +92,11 @@ pub struct Slots(Rc<RefCell<Inner>>);
 impl Slots {
     /// Forgets view `view`'s marks: called as it draws again.
     pub fn clear(&self, view: EntityId) {
-        if let Some(v) = self.0.borrow_mut().by_view.get_mut(&view) {
+        let mut inner = self.0.borrow_mut();
+        if let Some(v) = inner.by_view.get_mut(&view) {
+            v.clear();
+        }
+        if let Some(v) = inner.live_by_view.get_mut(&view) {
             v.clear();
         }
     }
@@ -91,6 +121,92 @@ impl Slots {
             .cloned()
             .collect()
     }
+
+    fn add_live(&self, view: EntityId, live: Live) {
+        self.0.borrow_mut().live_by_view.entry(view).or_default().push(live);
+    }
+
+    /// The running jobs on screen, words before fills (a fill tints the
+    /// words under it, as `widgets::progress_fill` does).
+    fn jobs(&self) -> Vec<Live> {
+        let inner = self.0.borrow();
+        let mut all: Vec<Live> = inner
+            .live
+            .iter()
+            .filter_map(|v| inner.live_by_view.get(v))
+            .flatten()
+            .cloned()
+            .collect();
+        all.sort_by_key(|l| matches!(l.what, LiveWhat::Fill { .. }));
+        all
+    }
+
+    /// Marks `bounds` (where `window` lays out now) for the layer.
+    fn mark_live(&self, bounds: Bounds<Pixels>, window: &mut Window, what: LiveWhat) {
+        let mask = window.content_mask();
+        // Scrolled out of sight: nothing to paint.
+        if mask.bounds.intersects(&bounds) {
+            self.add_live(window.current_view(), Live { bounds, mask, what });
+        }
+    }
+}
+
+/// `el` with a running job's progress over it from the left, as
+/// `widgets::progress_fill` draws it, but read by `read` each time the
+/// page's layer paints: the page isn't drawn again for each step.
+pub fn progress_fill(slots: &Slots, el: impl IntoElement, read: impl Fn(&App) -> Option<f32> + 'static, cx: &App) -> Div {
+    let (slots, read) = (slots.clone(), Rc::new(read) as Rc<dyn Fn(&App) -> Option<f32>>);
+    let color = cx.theme().primary.opacity(0.28);
+    div().relative().child(el).child(
+        canvas(
+            move |bounds, window, _| {
+                let what = LiveWhat::Fill { read: read.clone(), color, radius: px(crate::theme::RADIUS) };
+                slots.mark_live(bounds, window, what);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0(),
+    )
+}
+
+/// Words that change as a job runs ("Updating 42%"), read by `read` each
+/// time the page's layer paints, centered in a place as wide as `widest`.
+pub fn live_text(slots: &Slots, widest: &'static str, read: impl Fn(&App) -> SharedString + 'static) -> Div {
+    let (slots, read) = (slots.clone(), Rc::new(read) as Rc<dyn Fn(&App) -> SharedString>);
+    div().relative().flex_none().whitespace_nowrap().child(div().invisible().child(widest)).child(
+        canvas(
+            move |bounds, window, _| {
+                let what = LiveWhat::Text { read: read.clone(), style: window.text_style() };
+                slots.mark_live(bounds, window, what);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0(),
+    )
+}
+
+/// Paints a running job's look where it was marked.
+fn paint_live(live: &Live, window: &mut Window, cx: &mut App) {
+    window.with_content_mask(Some(live.mask.clone()), |window| match &live.what {
+        LiveWhat::Fill { read, color, radius } => {
+            if let Some(p) = read(cx) {
+                let mut b = live.bounds;
+                b.size.width = b.size.width * p.clamp(0.0, 1.0);
+                window.paint_quad(fill(b, *color).corner_radii(*radius));
+            }
+        }
+        LiveWhat::Text { read, style } => {
+            let text = read(cx);
+            let rem = window.rem_size();
+            let run = style.to_run(text.len());
+            let line = window.text_system().shape_line(text, style.font_size.to_pixels(rem), &[run], None);
+            let h = style.line_height_in_pixels(rem);
+            let origin = point(live.bounds.left(), live.bounds.top() + (live.bounds.size.height - h) / 2.);
+            line.paint(origin, h, TextAlign::Center, Some(live.bounds.size.width), window, cx).ok();
+        }
+    });
 }
 
 /// A project logo like `widgets::thumb` (`still` is its first frame); when
@@ -199,7 +315,15 @@ impl Render for LogoLayer {
                 for f in store.read(cx).take_shown_frames() {
                     window.drop_image(f).ok();
                 }
-                let Some(wait) = wait.filter(|_| window.is_window_active() && !due.get()) else {
+                // Logos pause while the window is in the background; a
+                // job's progress goes on.
+                let wait = wait.filter(|_| window.is_window_active());
+                let jobs = slots.jobs();
+                for live in &jobs {
+                    paint_live(live, window, cx);
+                }
+                let wait = if jobs.is_empty() { wait } else { Some(wait.map_or(LIVE_WAIT, |w| w.min(LIVE_WAIT))) };
+                let Some(wait) = wait.filter(|_| !due.get()) else {
                     return;
                 };
                 due.set(true);

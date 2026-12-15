@@ -2346,12 +2346,13 @@ impl LibraryView {
         } else {
             Button::new("play")
                 .success()
-                .icon(IconName::Play)
+                // An hourglass while busy, not a spinner: each of its frames
+                // would draw the whole page again.
+                .icon(if busy || starting { IconName::Hourglass } else { IconName::Play })
                 .map(|b| {
                     let word = if starting { "Starting…" } else if busy { "Working…" } else { "Play" };
                     if lv >= 2 { b.tooltip(word) } else { b.label(word) }
                 })
-                .loading(busy || starting)
                 .disabled(busy || starting)
                 .when(busy, |b| b.tooltip("A task is changing this instance"))
                 .on_click(cx.listener(move |this, _, window, cx| this.play(&r_play, window, cx)))

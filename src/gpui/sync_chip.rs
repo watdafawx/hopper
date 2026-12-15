@@ -107,7 +107,9 @@ pub fn tone_color(tone: Tone, cx: &App) -> Hsla {
 pub fn glyph_icon(g: Glyph) -> IconName {
     match g {
         Glyph::Check => IconName::CircleCheck,
-        Glyph::Spin => IconName::LoaderCircle,
+        // Still, not spinning: an animation redraws the whole page around
+        // the chip every frame while a sync runs.
+        Glyph::Spin => IconName::Hourglass,
         Glyph::Behind => IconName::Clock,
         Glyph::Offline => IconName::CircleOff,
         Glyph::Alert => IconName::CircleAlert,
@@ -222,16 +224,7 @@ impl RenderOnce for Trigger {
         };
         let tip: SharedString = self.look.label.clone().into();
         let icon = Icon::new(glyph_icon(self.look.glyph)).size(px(14.)).flex_none();
-        let icon = if self.look.glyph == Glyph::Spin {
-            icon.with_animation(
-                "sync-chip-spin",
-                Animation::new(std::time::Duration::from_millis(900)).repeat(),
-                |i, t| i.transform(Transformation::rotate(percentage(t))),
-            )
-            .into_any_element()
-        } else {
-            icon.into_any_element()
-        };
+        let icon = icon.into_any_element();
         let open = self.open;
         let tint = if open { 0.26 } else { widgets::alpha::TINT };
         let busy = self.look.busy;

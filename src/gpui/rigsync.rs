@@ -1966,7 +1966,9 @@ impl SyncPanel {
                     // The last crash is still being read (it comes after the
                     // list), or an action is under way: said in place, beside
                     // the pill, so nothing moves.
-                    .when(self.checking_crash || busy, |r| r.child(Spinner::new().xsmall()))
+                    // An hourglass, not a spinner: an animation redraws the
+                    // whole Servers page every frame while it shows.
+                    .when(self.checking_crash || busy, |r| r.child(Icon::new(IconName::Hourglass).xsmall().text_color(cx.theme().muted_foreground)))
                     .when(!pill.is_empty(), |r| r.child(widgets::chip(pill_color).child(pill))),
             )
             .children(vitals)
@@ -2803,7 +2805,7 @@ impl SyncPanel {
                     ),
                 )
             })
-            .when(self.running && pushing.is_none(), |r| r.child(Spinner::new().small()))
+            .when(self.running && pushing.is_none(), |r| r.child(Icon::new(IconName::Hourglass).small().text_color(cx.theme().muted_foreground)))
             .when(online, |r| {
                 r.child(
                     Checkbox::new("allow-online")
@@ -3564,7 +3566,7 @@ impl SyncPanel {
             Button::new(id("acting"))
                 .small()
                 .outline()
-                .loading(true)
+                .icon(IconName::Hourglass)
                 .label(*busy)
                 .disabled(true)
                 .into_any_element()
