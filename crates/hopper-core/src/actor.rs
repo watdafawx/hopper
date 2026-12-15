@@ -487,11 +487,10 @@ pub fn forget_record(dir: &Path, key: &str, did: Did) {
 pub(crate) fn note_set_aside(root: &Path, dir: &Path, saved: &Path, original: &str) {
     let name = original.rsplit(['/', '\\']).next().unwrap_or(original);
     let tag = tag_for_file(root, name);
-    let p = dir.join(WHO_FILE);
-    let mut map: BTreeMap<String, Tag> = fs::read(&p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let key = saved.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    map.insert(key, tag);
-    let _ = fs::write(&p, serde_json::to_vec_pretty(&map).unwrap_or_default());
+    crate::backups::edit_note(&dir.join(WHO_FILE), |map: &mut BTreeMap<String, Tag>| {
+        map.insert(key, tag);
+    });
 }
 
 /// A History folder's who-notes, by saved file name.

@@ -91,6 +91,8 @@ pub enum Msg {
     /// An instance read again after a change outside Hopper, and which
     /// content folder changed (if that's what it was).
     DiskLoaded(PathBuf, Option<Box<Instance>>, Option<hopper::disk_watch::Area>),
+    /// F5's instances, each with the files it was read from as they were.
+    Refreshed(Vec<(DiskStamp, Instance)>),
     /// Jars were identified after an older copy went back: reload, then
     /// ask for updates again (the record now names the older file).
     Reidentified(PathBuf),
@@ -636,6 +638,9 @@ pub struct Store {
     /// Instances jobs are changing: each one's line of jobs, the running
     /// one first and the rest waiting their turn.
     lanes: Arc<hopper::lanes::Lanes>,
+    /// Instances jobs read again in their own thread as they ended
+    /// ([`preload`]).
+    preloaded: Preloaded,
     /// Instances whose game is being launched (the Play button says so).
     launching: Arc<std::sync::Mutex<std::collections::HashSet<PathBuf>>>,
     /// Mod updates of instances an update job is running on: the batch
@@ -1052,6 +1057,7 @@ impl Store {
             started_with: HashMap::new(),
             live_syncs: HashMap::new(),
             lanes: Default::default(),
+            preloaded: Default::default(),
             launching: Default::default(),
             update_queue: Default::default(),
             recent_updates: Default::default(),
@@ -1618,8 +1624,18 @@ impl Store {
                 // Only Hopper's own instances get an id written; a folder
                 // it only looks at is read as it is.
                 let managed = self.instance(&root).is_some() || root.parent() == Some(Path::new(&self.settings.instances_root));
-                let load = if managed { instances::load_managed } else { instances::load };
-                if let Some(new) = load(&root) {
+                // The job that ended read it already, unless it changed since.
+                let new = match self.preloaded.take(&root) {
+                    Some(mut inst) => {
+                        if managed {
+                            instances::give_id(&mut inst);
+                        }
+                        Some(inst)
+                    }
+                    None if managed => instances::load_managed(&root),
+                    None => instances::load(&root),
+                };
+                if let Some(new) = new {
                     self.put_instance(new);
                 }
                 if self.is_server_list(&root) {
@@ -1633,6 +1649,10 @@ impl Store {
             }
             Msg::Disk(changes) => self.disk_changed(changes, cx),
             Msg::DiskLoaded(root, new, area) => self.disk_loaded(root, new, area, cx),
+            Msg::Refreshed(found) => {
+                self.on_refreshed(found);
+                cx.notify();
+            }
             Msg::Link(url) => cx.emit(StoreEvent::Link(url)),
             Msg::Running(now) => {
                 if self.running.is_empty() && !now.is_empty() {
@@ -2080,23 +2100,39 @@ impl Store {
     }
 
     pub fn refresh(&mut self) {
+        let found = read_instances(&self.settings.instances_root, &self.settings.launcher_dirs);
+        self.refreshed(found);
+    }
+
+    /// [`Store::refresh`] for F5: the instances are read off the UI thread (a
+    /// big pack's file runs to megabytes), the rest once they're in.
+    pub fn refresh_later(&self) {
+        let (root, dirs) = (self.settings.instances_root.clone(), self.settings.launcher_dirs.clone());
+        self.spawn(move || {
+            let found = read_instances(&root, &dirs);
+            Msg::Refreshed(found.into_iter().map(|i| (disk_stamp(&i.root), i)).collect())
+        });
+    }
+
+    /// F5's instances are in: one changed since it was read is read again.
+    fn on_refreshed(&mut self, found: Vec<(DiskStamp, Instance)>) {
+        let main = Path::new(&self.settings.instances_root).to_path_buf();
+        let found = found
+            .into_iter()
+            .map(|(stamp, i)| {
+                if stamp == disk_stamp(&i.root) || i.root.parent() != Some(main.as_path()) {
+                    return i;
+                }
+                instances::load_managed(&i.root).unwrap_or(i)
+            })
+            .collect();
+        self.refreshed(found);
+    }
+
+    fn refreshed(&mut self, found: Vec<Instance>) {
         // Images that failed (a network blip) get another try.
         self.images.retain(|_, v| !matches!(v, Image::Failed));
-        self.instances = hopper::time::timed("start-up: reading the instances", || instances::discover(Path::new(&self.settings.instances_root)));
-        // Other launchers' instances, managed where they are.
-        let main: Vec<PathBuf> = self.instances.iter().map(|i| i.root.clone()).collect();
-        let mut foreign = hopper::time::timed("start-up: other launchers' instances", || hopper::launchers::instances(&self.settings.launcher_dirs));
-        foreign.retain(|f| !main.contains(&f.root));
-        self.instances.extend(foreign);
-        self.instances.sort_by_key(|i| i.name.to_lowercase());
-        // A mod hunt an older Hopper left running: its mods go back on or
-        // off as before it (the hunt was removed).
-        for i in self.instances.iter_mut().filter(|i| hopper::bisect::path(&i.root).is_file()) {
-            match hopper::bisect::restore_leftover(i) {
-                Ok(n) => log::info!("{}: put back {} mods from an unfinished mod hunt", i.name, n.unwrap_or(0)),
-                Err(e) => log::warn!("{}: putting back the mod hunt's mods: {e:#}", i.name),
-            }
-        }
+        self.instances = found;
         self.pending.clear();
         hopper::time::timed("start-up: pending installs", || {
             for i in self.instances.clone() {
@@ -3062,9 +3098,13 @@ impl Store {
 
     /// Runs `work` on a thread and handles the message it returns.
     pub fn spawn(&self, work: impl FnOnce() -> Msg + Send + 'static) {
-        let (tx, wake) = (self.tx.clone(), self.wake.clone());
+        let (tx, wake, preloaded) = (self.tx.clone(), self.wake.clone(), self.preloaded.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(work());
+            let msg = work();
+            if let Some(root) = reloads(&msg) {
+                preload(&preloaded, root);
+            }
+            let _ = tx.send(msg);
             wake();
         });
     }
@@ -3154,7 +3194,7 @@ impl Store {
             job.detail(hopper::lanes::waiting_text(ahead));
             job.show();
         }
-        let (tx, wake, lanes) = (self.tx.clone(), self.wake.clone(), self.lanes.clone());
+        let (tx, wake, lanes, preloaded) = (self.tx.clone(), self.wake.clone(), self.lanes.clone(), self.preloaded.clone());
         std::thread::spawn(move || {
             if queued.is_some()
                 && let Some(r) = &root
@@ -3189,6 +3229,12 @@ impl Store {
             if let Ok(Msg::Updated(_, _, pages, _)) = &r {
                 let pages: Vec<String> = pages.iter().filter(|u| !u.is_empty()).cloned().collect();
                 job.wait_for(&pages);
+            }
+            // While this job still holds the instance's lane.
+            if let Ok(msg) = &r
+                && let Some(root) = reloads(msg)
+            {
+                preload(&preloaded, root);
             }
             job.finish(&r);
             crate::hero_drift::job_ended();
@@ -3298,9 +3344,11 @@ impl Store {
         work: impl FnOnce(&Job) -> T + Send + 'static,
     ) -> Arc<std::sync::Mutex<Option<T>>> {
         let slot = Arc::new(std::sync::Mutex::new(None));
-        let out = slot.clone();
+        let (out, preloaded, at) = (slot.clone(), self.preloaded.clone(), root.to_path_buf());
         self.run_job(Some(root.to_path_buf()), title.into(), true, move |job| {
             let v = work(job);
+            // Its caller reads the instance again once it has the result.
+            preload(&preloaded, &at);
             *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
             Ok(Msg::Nothing)
         });
@@ -5536,7 +5584,7 @@ impl Store {
     /// `online`: also offer mods Hopper would fetch an older file of.
     pub fn want_reverts(&mut self, root: &Path, loader: &str, game: &str, addons: &[hopper::instances::Addon], online: bool) {
         let mtime = crate::revert_ui::mods_mtime(root);
-        if self.reverts_pending.contains(root) || self.reverts.get(root).is_some_and(|(t, _)| *t == mtime) {
+        if self.reverts_known(root, mtime) {
             return;
         }
         self.reverts_pending.insert(root.to_path_buf());
@@ -5545,6 +5593,23 @@ impl Store {
             let map = crate::revert_ui::offers(&root, &loader, &game, &addons, online);
             Msg::Reverts(root, (mtime, std::sync::Arc::new(map)))
         });
+    }
+
+    /// [`Store::want_reverts`] for an instance the store lists: its mods are
+    /// copied only when a look is due (a screen asks every frame).
+    pub fn want_reverts_of(&mut self, root: &Path, online: bool) {
+        if self.reverts_known(root, crate::revert_ui::mods_mtime(root)) {
+            return;
+        }
+        let Some(i) = self.instance(root) else { return };
+        let (r, loader, game, addons) = (i.root.clone(), i.loader.clone(), i.game_version.clone(), i.addons.clone());
+        self.want_reverts(&r, &loader, &game, &addons, online);
+    }
+
+    /// The roll-back offers are being found, or were for the mods folder as
+    /// it is.
+    fn reverts_known(&self, root: &Path, mtime: Option<std::time::SystemTime>) -> bool {
+        self.reverts_pending.contains(root) || self.reverts.get(root).is_some_and(|(t, _)| *t == mtime)
     }
 
     /// Ends a running game.
@@ -5814,6 +5879,93 @@ impl Drop for ClearQueue {
     }
 }
 
+/// Instances read in a job's thread, by folder ([`preload`]).
+#[derive(Clone, Default)]
+struct Preloaded(Arc<Mutex<HashMap<PathBuf, Preload>>>);
+
+struct Preload {
+    /// The instance's files as they were when it was read.
+    stamp: DiskStamp,
+    inst: Instance,
+    /// Reloads on their way that may take it (two jobs can end at once).
+    waiting: usize,
+}
+
+type DiskStamp = Vec<Option<(std::time::SystemTime, u64)>>;
+
+impl Preloaded {
+    fn put(&self, root: &Path, stamp: DiskStamp, inst: Instance) {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let waiting = m.get(root).map_or(0, |p| p.waiting) + 1;
+        m.insert(root.to_path_buf(), Preload { stamp, inst, waiting });
+    }
+
+    /// The instance as read for a reload, while its files are still as they
+    /// were then.
+    fn take(&self, root: &Path) -> Option<Instance> {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let p = m.get_mut(root)?;
+        p.waiting = p.waiting.saturating_sub(1);
+        let same = p.stamp == disk_stamp(root);
+        if same && p.waiting > 0 {
+            return Some(p.inst.clone());
+        }
+        m.remove(root).map(|p| p.inst).filter(|_| same)
+    }
+}
+
+/// Hopper's instances and other launchers' (managed where they are), by name.
+fn read_instances(root: &str, launcher_dirs: &[hopper::settings::LauncherDir]) -> Vec<Instance> {
+    let mut found = hopper::time::timed("start-up: reading the instances", || instances::discover(Path::new(root)));
+    let main: Vec<PathBuf> = found.iter().map(|i| i.root.clone()).collect();
+    let mut foreign = hopper::time::timed("start-up: other launchers' instances", || hopper::launchers::instances(launcher_dirs));
+    foreign.retain(|f| !main.contains(&f.root));
+    found.extend(foreign);
+    found.sort_by_key(|i| i.name.to_lowercase());
+    // A mod hunt an older Hopper left running: its mods go back on or
+    // off as before it (the hunt was removed).
+    for i in found.iter_mut().filter(|i| hopper::bisect::path(&i.root).is_file()) {
+        match hopper::bisect::restore_leftover(i) {
+            Ok(n) => log::info!("{}: put back {} mods from an unfinished mod hunt", i.name, n.unwrap_or(0)),
+            Err(e) => log::warn!("{}: putting back the mod hunt's mods: {e:#}", i.name),
+        }
+    }
+    found
+}
+
+/// The folder a job's result has the store read again.
+fn reloads(msg: &Msg) -> Option<&Path> {
+    match msg {
+        Msg::InstanceChanged(r) | Msg::Updated(r, ..) | Msg::Reidentified(r) => Some(r),
+        Msg::Added(inner, _) => reloads(inner),
+        _ => None,
+    }
+}
+
+/// Reads the instance a job changed in the job's thread, so the UI thread
+/// takes it as it is rather than reading it (a big pack's file runs to
+/// megabytes). Not a Hopper Server's: the store fetches those.
+fn preload(preloaded: &Preloaded, root: &Path) {
+    if !root.is_dir() || server_mods::remote(root).is_some() {
+        return;
+    }
+    // Plain `load`: the UI thread knows whether it's one of Hopper's own
+    // and gives it an id then.
+    if let Some(inst) = instances::load(root) {
+        let stamp = disk_stamp(root);
+        preloaded.put(root, stamp, inst);
+    }
+}
+
+/// What a change to the files [`instances::load`] reads shows in: the
+/// instance's own file, CurseForge's and the pack's, and its folders.
+fn disk_stamp(root: &Path) -> DiskStamp {
+    ["", instances::HOPPER_FILE, "minecraftinstance.json", "manifest.json", "mods", "resourcepacks", "shaderpacks"]
+        .iter()
+        .map(|p| std::fs::metadata(root.join(p)).ok().and_then(|m| Some((m.modified().ok()?, m.len()))))
+        .collect()
+}
+
 /// Notified as running jobs' detail and progress move (see `Store::job_ticks`).
 pub struct JobTicks;
 
@@ -5827,6 +5979,40 @@ fn warn_once(url: &str, step: &str, e: &anyhow::Error) {
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if seen.get_or_insert_with(Default::default).insert(format!("{step}|{url}")) {
         log::warn!("image {url}: {step} failed: {e:#}");
+    }
+}
+
+#[cfg(test)]
+mod preload_tests {
+    use super::{Msg, preload, reloads};
+    use std::path::Path;
+
+    #[test]
+    fn a_preload_counts_only_while_the_instance_is_as_read() {
+        let root = std::env::temp_dir().join(format!("hopper-preload-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        let mut inst = hopper::instances::Instance { name: "Test".into(), root: root.clone(), loader: "neoforge".into(), ..Default::default() };
+        inst.save().unwrap();
+        let msg = Msg::Added(Box::new(Msg::Updated(root.clone(), Vec::new(), Vec::new(), None)), None);
+        assert_eq!(reloads(&msg), Some(root.as_path()));
+        assert_eq!(reloads(&Msg::OpenUrls(Vec::new())), None::<&Path>);
+        let preloaded = super::Preloaded::default();
+        // Two jobs ended at once: each reload takes it, then it's gone.
+        preload(&preloaded, &root);
+        preload(&preloaded, &root);
+        assert_eq!(preloaded.take(&root).unwrap().name, "Test");
+        assert!(preloaded.take(&root).is_some());
+        assert!(preloaded.take(&root).is_none());
+        // A jar dropped in, or the instance saved again: read it anew.
+        preload(&preloaded, &root);
+        std::fs::write(root.join("mods").join("a.jar"), b"x").unwrap();
+        assert!(preloaded.take(&root).is_none());
+        preload(&preloaded, &root);
+        inst.loader = "fabric".into();
+        inst.save().unwrap();
+        assert!(preloaded.take(&root).is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

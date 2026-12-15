@@ -620,9 +620,7 @@ impl LogsView {
         // What Hopper read from the last crash, when it was one of Hopper's
         // games ("Roll back X" for a mod an older version of it fixes).
         let detected = self.store.update(cx, |s, _| {
-            if let Some(i) = s.instance(root).cloned() {
-                s.want_reverts(&i.root, &i.loader, &i.game_version, &i.addons, true);
-            }
+            s.want_reverts_of(root, true);
             s.crash(root).cloned()
         });
         let rel_of = |p: &Path| p.strip_prefix(root).ok().map(|r| r.to_string_lossy().replace('\\', "/"));

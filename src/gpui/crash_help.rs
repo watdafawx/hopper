@@ -130,6 +130,8 @@ pub struct CrashHelp {
     store: Entity<Store>,
     root: Option<PathBuf>,
     present: Present,
+    /// The mods folder's time when `present` was read from it.
+    read_at: Option<std::time::SystemTime>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -137,16 +139,26 @@ impl CrashHelp {
     pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
         // An install or a change in Mods shows here at once.
         let sub = cx.observe(&store, |this, _, cx| this.recheck(cx));
-        Self { store, root: None, present: Present::Missing, _subscriptions: vec![sub] }
+        Self { store, root: None, present: Present::Missing, read_at: None, _subscriptions: vec![sub] }
     }
 
     pub fn show(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        if self.root.as_ref() != Some(&root) {
+            self.read_at = None;
+        }
         self.root = Some(root);
         self.recheck(cx);
     }
 
+    /// The store changes many times a second: the folder is read again only
+    /// once its time moved (a jar added, removed, or turned on or off).
     fn recheck(&mut self, cx: &mut Context<Self>) {
         let Some(root) = &self.root else { return };
+        let at = std::fs::metadata(root.join("mods")).and_then(|m| m.modified()).ok();
+        if at.is_some() && at == self.read_at {
+            return;
+        }
+        self.read_at = at;
         let now = crash_assistant(root);
         if now != self.present {
             self.present = now;

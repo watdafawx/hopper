@@ -133,7 +133,7 @@ fn cf_file(v: &Value) -> u64 {
 }
 
 /// One key's register from all its records (at least one).
-fn settle(records: &[&Change]) -> Register {
+pub(super) fn settle(records: &[&Change]) -> Register {
     // Frontier: records no other record follows. A follow-up, a stale
     // record and a repeat all drop out here.
     let mut front: Vec<&Change> = records

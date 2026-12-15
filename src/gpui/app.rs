@@ -950,10 +950,7 @@ impl AppView {
     }
 
     fn refresh(&mut self, _: &Refresh, _: &mut Window, cx: &mut Context<Self>) {
-        self.store.update(cx, |s, cx| {
-            s.refresh();
-            cx.notify();
-        });
+        self.store.read(cx).refresh_later();
     }
 
     fn dropped(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
@@ -1301,6 +1298,8 @@ impl AppView {
                 this.store.read(cx).local_panel().stop_all();
             }
             crate::tray::remove();
+            // Group sync state still being written (off the UI thread).
+            hopper::synccore::store::flush(std::time::Duration::from_secs(5));
             async {}
         }));
         if std::env::var_os("HOPPER_TEST_NOTIFY").is_some() {

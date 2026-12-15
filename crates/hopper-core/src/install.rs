@@ -1039,6 +1039,8 @@ pub fn set_enabled_many_later(inst: &mut Instance, files: &[String], enabled: bo
 pub fn remove_many(inst: &mut Instance, files: &[String]) -> anyhow::Result<()> {
     let mut changed = false;
     let mut r = Ok(());
+    // History's notes for the lot written once, before the save.
+    let notes = crate::backups::batch_notes();
     for f in files {
         let step = match inst.addons.iter().position(|a| &a.file_name == f) {
             Some(i) => move_out(&inst.root, &inst.addon_path(&inst.addons[i]), false).map(|()| {
@@ -1052,6 +1054,7 @@ pub fn remove_many(inst: &mut Instance, files: &[String]) -> anyhow::Result<()> 
             break;
         }
     }
+    drop(notes);
     let saved = if changed { inst.save() } else { Ok(()) };
     r.and(saved)
 }
@@ -2979,6 +2982,64 @@ mod batch_tests {
         assert!(mods.join("m1.jar").exists());
         let names: Vec<String> = crate::instances::load(&inst.root).unwrap().addons.into_iter().map(|a| a.file_name).collect();
         assert_eq!(names, ["m1.jar"]);
+        let _ = fs::remove_dir_all(&inst.root);
+    }
+
+    /// Every History note of `root`'s folders, merged: (origins, ids, who).
+    fn notes(root: &std::path::Path) -> (Vec<(String, String)>, Vec<(String, u64)>, Vec<String>) {
+        let (mut o, mut ids, mut who) = (Vec::new(), Vec::new(), Vec::new());
+        let read = |p: std::path::PathBuf| -> serde_json::Map<String, serde_json::Value> {
+            fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        };
+        for d in fs::read_dir(root.join(crate::sync::BACKUP_DIR)).unwrap().flatten() {
+            for (k, v) in read(d.path().join(crate::backups::ORIGINS)) {
+                o.push((k, v.as_str().unwrap_or_default().to_string()));
+            }
+            for (k, v) in read(d.path().join(".ids.json")) {
+                ids.push((k, v["project_id"].as_u64().unwrap_or_default()));
+            }
+            who.extend(read(d.path().join(crate::actor::WHO_FILE)).keys().cloned());
+        }
+        o.sort();
+        ids.sort();
+        who.sort();
+        (o, ids, who)
+    }
+
+    #[test]
+    fn many_removals_note_history_as_one_by_one_does() {
+        let mut many = pack("notes-many", 4);
+        let mut each = pack("notes-each", 4);
+        for inst in [&many, &each] {
+            fs::write(inst.root.join("mods").join("loose.jar"), b"x").unwrap();
+        }
+        let files = ["m0.jar", "loose.jar", "m2.jar", "m3.jar"].map(String::from);
+        super::remove_many(&mut many, &files).unwrap();
+        for f in &files {
+            match each.addons.iter().position(|a| &a.file_name == f) {
+                Some(i) => super::remove(&mut each, i).unwrap(),
+                None => super::remove_loose_file(&each, f).unwrap(),
+            }
+        }
+        let (got, want) = (notes(&many.root), notes(&each.root));
+        assert_eq!(got, want);
+        assert_eq!(got.0.len(), 4);
+        // The loose jar has no ids; the others are known by theirs.
+        assert_eq!(got.1, vec![("m0.jar".to_string(), 100), ("m2.jar".to_string(), 102), ("m3.jar".to_string(), 103)]);
+        let _ = fs::remove_dir_all(&many.root);
+        let _ = fs::remove_dir_all(&each.root);
+    }
+
+    #[test]
+    fn a_batch_reads_the_instance_again_once_it_changed() {
+        let mut inst = pack("ids", 2);
+        let jar = inst.root.join("mods").join("m1.jar");
+        let _b = crate::backups::batch_notes();
+        assert_eq!(crate::backups::ids_for(&inst.root, &jar).map(|c| c.project_id()), Some(101));
+        inst.addons[1].project_id = 555;
+        inst.addons[1].name = "Renamed, so the file's size changes".into();
+        inst.save().unwrap();
+        assert_eq!(crate::backups::ids_for(&inst.root, &jar).map(|c| c.project_id()), Some(555));
         let _ = fs::remove_dir_all(&inst.root);
     }
 }

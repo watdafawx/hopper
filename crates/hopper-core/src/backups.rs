@@ -286,6 +286,11 @@ pub(crate) struct Cand {
 }
 
 impl Cand {
+    #[cfg(test)]
+    pub(crate) fn project_id(&self) -> u64 {
+        self.project_id
+    }
+
     fn to_ref(&self, sha1: String, size: u64) -> Ref {
         Ref {
             project_id: self.project_id,
@@ -310,9 +315,132 @@ pub(crate) fn ids_for(root: &Path, path: &Path) -> Option<Cand> {
     if !base.to_lowercase().ends_with(".jar") {
         return None;
     }
+    if let Some(c) = HELD.with(|h| h.borrow_mut().ids(root, base)) {
+        return c;
+    }
     let inst = crate::instances::load(root)?;
-    let a = inst.addons.iter().find(|a| a.project_id != 0 && a.file_id != 0 && a.file_name.eq_ignore_ascii_case(base))?;
+    let a = inst.addons.iter().find(|a| known(a) && a.file_name.eq_ignore_ascii_case(base))?;
     Some(cand_of(a))
+}
+
+/// A mod CurseForge or Modrinth knows, by its ids.
+fn known(a: &crate::instances::Addon) -> bool {
+    a.project_id != 0 && a.file_id != 0
+}
+
+/// Many files set aside in one go (Select all, Remove): until the guard
+/// drops, on this thread, History's notes beside them are kept in memory
+/// and written once at the end, and which mod each jar is comes from one
+/// read of the instance. Re-reading hopper.json and rewriting notes that
+/// grow with every file made removing 600 mods take seconds. Nothing may
+/// read those notes back on this thread before the guard drops.
+pub fn batch_notes() -> NotesBatch {
+    HELD.with(|h| h.borrow_mut().depth += 1);
+    NotesBatch(())
+}
+
+#[must_use = "the notes are written when this is dropped"]
+pub struct NotesBatch(());
+
+impl Drop for NotesBatch {
+    fn drop(&mut self) {
+        let notes = HELD.with(|h| {
+            let mut h = h.borrow_mut();
+            h.depth -= 1;
+            if h.depth > 0 {
+                return Vec::new();
+            }
+            h.ids.clear();
+            std::mem::take(&mut h.notes)
+        });
+        for (p, v, write) in notes {
+            let _ = fs::write(&p, write(v.as_ref()));
+        }
+    }
+}
+
+/// A note file held by [`batch_notes`], and how to write it.
+type HeldNote = (PathBuf, Box<dyn std::any::Any>, fn(&dyn std::any::Any) -> Vec<u8>);
+/// hopper.json's time and size and CurseForge's file's time, when the ids
+/// were read.
+type Stamp = (Option<std::time::SystemTime>, u64, Option<std::time::SystemTime>);
+
+#[derive(Default)]
+struct Held {
+    depth: u32,
+    notes: Vec<HeldNote>,
+    /// By instance: its known mods by file name (lower case), as read at the stamp.
+    ids: std::collections::HashMap<PathBuf, (Stamp, std::collections::HashMap<String, Cand>)>,
+}
+
+impl Held {
+    /// [`ids_for`] from the instance read once per batch; `None` outside one.
+    fn ids(&mut self, root: &Path, base: &str) -> Option<Option<Cand>> {
+        if self.depth == 0 {
+            return None;
+        }
+        let meta = |p: &Path| fs::metadata(p).ok();
+        let own = meta(&root.join(crate::instances::HOPPER_FILE));
+        let stamp = (
+            own.as_ref().and_then(|m| m.modified().ok()),
+            own.map_or(0, |m| m.len()),
+            meta(&root.join("minecraftinstance.json")).and_then(|m| m.modified().ok()),
+        );
+        // Read again only when the instance changed on disk meanwhile.
+        if self.ids.get(root).is_none_or(|(s, _)| *s != stamp) {
+            let mut by_file = std::collections::HashMap::new();
+            for a in crate::instances::load(root).into_iter().flat_map(|i| i.addons).filter(known) {
+                // The first entry of a name wins, as in `ids_for`.
+                by_file.entry(a.file_name.to_ascii_lowercase()).or_insert_with(|| cand_of(&a));
+            }
+            self.ids.insert(root.to_path_buf(), (stamp, by_file));
+        }
+        Some(self.ids.get(root).and_then(|(_, m)| m.get(&base.to_ascii_lowercase()).cloned()))
+    }
+}
+
+thread_local! {
+    static HELD: std::cell::RefCell<Held> = std::cell::RefCell::new(Held::default());
+}
+
+/// Reads a note file (JSON) of a History folder, changes it with `f` and
+/// writes it back; inside [`batch_notes`] only once, when it ends.
+pub(crate) fn edit_note<T>(p: &Path, f: impl FnOnce(&mut T))
+where
+    T: Default + Serialize + serde::de::DeserializeOwned + 'static,
+{
+    fn read<T: Default + serde::de::DeserializeOwned>(p: &Path) -> T {
+        fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+    fn write<T: Serialize + 'static>(v: &dyn std::any::Any) -> Vec<u8> {
+        v.downcast_ref::<T>().and_then(|v| serde_json::to_vec_pretty(v).ok()).unwrap_or_default()
+    }
+    // Handed back when the note isn't held.
+    let f = HELD.with(|h| {
+        let mut h = h.borrow_mut();
+        if h.depth == 0 {
+            return Some(f);
+        }
+        let i = match h.notes.iter().position(|(q, ..)| q == p) {
+            Some(i) => i,
+            None => {
+                h.notes.push((p.to_path_buf(), Box::new(read::<T>(p)), write::<T>));
+                h.notes.len() - 1
+            }
+        };
+        match h.notes[i].1.downcast_mut::<T>() {
+            Some(v) => {
+                f(v);
+                None
+            }
+            None => Some(f),
+        }
+    });
+    if let Some(f) = f {
+        let mut v = read::<T>(p);
+        f(&mut v);
+        let _ = fs::write(p, serde_json::to_vec_pretty(&v).unwrap_or_default());
+    }
 }
 
 fn cand_of(a: &crate::instances::Addon) -> Cand {
@@ -335,7 +463,7 @@ fn cand_of(a: &crate::instances::Addon) -> Cand {
 /// the entry is gone by the time the jar is filed). A mod the sites don't know
 /// stays a file name.
 pub fn note_addon(dest: &Path, a: &crate::instances::Addon) {
-    if a.project_id != 0 && a.file_id != 0 {
+    if known(a) {
         note_ids(dest, &cand_of(a), false);
     }
 }
@@ -346,11 +474,9 @@ pub fn note_addon(dest: &Path, a: &crate::instances::Addon) {
 /// otherwise slim asks the site later and may swap it for a note.
 pub(crate) fn note_ids(dest: &Path, c: &Cand, keep: bool) {
     let (Some(dir), Some(name)) = (dest.parent(), dest.file_name()) else { return };
-    let p = dir.join(IDS);
-    let mut map: std::collections::BTreeMap<String, Cand> =
-        fs::read(&p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    map.insert(name.to_string_lossy().into_owned(), Cand { keep, ..c.clone() });
-    let _ = fs::write(&p, serde_json::to_vec_pretty(&map).unwrap_or_default());
+    edit_note(&dir.join(IDS), |map: &mut std::collections::BTreeMap<String, Cand>| {
+        map.insert(name.to_string_lossy().into_owned(), Cand { keep, ..c.clone() });
+    });
 }
 
 /// Notes in History that the mod at `path` (one CurseForge or Modrinth
@@ -493,14 +619,10 @@ pub const ORIGINS: &str = ".origins.json";
 
 /// Notes where a file set aside came from.
 pub fn record(backup_dir: &Path, saved: &Path, original_rel: &str) {
-    let p = backup_dir.join(ORIGINS);
-    let mut map: serde_json::Map<String, serde_json::Value> = fs::read(&p)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
     let name = saved.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    map.insert(name, original_rel.replace('\\', "/").into());
-    let _ = fs::write(&p, serde_json::to_vec_pretty(&map).unwrap_or_default());
+    edit_note(&backup_dir.join(ORIGINS), |map: &mut serde_json::Map<String, serde_json::Value>| {
+        map.insert(name, original_rel.replace('\\', "/").into());
+    });
     if let Some(root) = crate::actor::root_of(backup_dir) {
         crate::actor::note_set_aside(&root, backup_dir, saved, original_rel);
     }
