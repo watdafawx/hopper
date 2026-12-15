@@ -432,10 +432,20 @@ impl JavaSpec {
 }
 
 /// A Java Hopper can download for a group's spec.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Get {
     Temurin(u32),
     OracleGraal(u32),
+}
+
+/// The size in bytes of the file a download of `get` fetches (the JRE of
+/// Temurin, as Hopper downloads it), asked of the publisher without
+/// downloading it. None when it can't be said.
+pub fn download_size(get: Get) -> Option<u64> {
+    match get {
+        Get::Temurin(m) => crate::javadl::resolve_temurin(m, crate::javadl::Package::Jre).ok()?.size,
+        Get::OracleGraal(m) => crate::javadl::resolve_graalvm(m).ok()?.size,
+    }
 }
 
 /// What a PC does with the group's Java spec.
@@ -488,16 +498,29 @@ pub fn pick_java(spec: JavaSpec, installs: &[JavaInstall], req: &JavaRequirement
 /// reason. Flags Hopper doesn't know are kept; so is every other. The text
 /// itself is only read.
 pub fn for_java(args: &str, target: Target) -> ForJava {
+    scan_java(args, target).0
+}
+
+/// [`for_java`]'s skipped arguments with the bytes each takes in `args` (a
+/// separate value included) and why, for the editor to grey them.
+pub fn skipped_ranges(args: &str, target: Target) -> Vec<(Range<usize>, String)> {
+    scan_java(args, target).1
+}
+
+fn scan_java(args: &str, target: Target) -> (ForJava, Vec<(Range<usize>, String)>) {
     let toks = tokens(args);
     let unlocked = |g: Gate| toks.iter().any(|(_, t)| *t == g.unlock());
     let mut out = ForJava::default();
+    let mut ranges = Vec::new();
     let mut i = 0;
     while i < toks.len() {
         let (r, t) = (&toks[i].0, toks[i].1);
         let mut entry = t.to_string();
+        let mut end = r.end;
         let mut next = 0;
         if takes_next(t) && toks.get(i + 1).is_some_and(|n| !n.1.starts_with('-')) {
             entry = format!("{t} {}", toks[i + 1].1);
+            end = toks[i + 1].0.end;
             next = 1;
         }
         let reason = jvm_flags::find(t).and_then(|u| {
@@ -518,12 +541,15 @@ pub fn for_java(args: &str, target: Target) -> ForJava {
             jvm_flags::check_java(t, &u, target.major).into_iter().find(|(s, _)| *s == Sev::Error).map(|(_, m)| m)
         });
         match reason {
-            Some(reason) => out.skipped.push(Flagged { line: line_of(args, r.start), flag: entry, reason }),
+            Some(reason) => {
+                ranges.push((r.start..end, reason.clone()));
+                out.skipped.push(Flagged { line: line_of(args, r.start), flag: entry, reason });
+            }
             None => out.kept.push(entry),
         }
         i += 1 + next;
     }
-    out
+    (out, ranges)
 }
 
 #[cfg(test)]
@@ -587,6 +613,19 @@ mod tests {
         assert!(r.skipped.iter().all(|s| s.reason.contains("GraalVM")), "{:?}", r.skipped);
         let graal = Target { major: Some(25), graalvm: true, oracle: true };
         assert!(for_java(args, graal).skipped.is_empty(), "{:?}", for_java(args, graal).skipped);
+    }
+
+    #[test]
+    fn skipped_ranges_cover_each_skipped_argument_for_the_editor() {
+        let args = "-XX:+UseG1GC\n-XX:+UseJVMCICompiler -Dgraal.ShowConfiguration=info\n-Xmx4G";
+        let got = skipped_ranges(args, T21);
+        let texts: Vec<&str> = got.iter().map(|(r, _)| &args[r.clone()]).collect();
+        assert_eq!(texts, vec!["-XX:+UseJVMCICompiler", "-Dgraal.ShowConfiguration=info"]);
+        assert!(got.iter().all(|(_, why)| why.contains("GraalVM")), "{got:?}");
+        // The same arguments for_java names, so the editor and the launch agree.
+        assert_eq!(for_java(args, T21).skipped.len(), got.len());
+        let graal = Target { major: Some(25), graalvm: true, oracle: true };
+        assert!(skipped_ranges(args, graal).is_empty());
     }
 
     #[test]

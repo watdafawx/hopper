@@ -72,6 +72,9 @@ pub struct JavaForm {
     side: Side,
     naming: Option<Naming>,
     name: Entity<InputState>,
+    /// The arguments are shared with a group copy's group: flags this Java
+    /// can't use are greyed in the box ([`args_editor::Context::shared`]).
+    shared_args: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -145,6 +148,7 @@ impl JavaForm {
             side: Side::Client,
             naming: None,
             name,
+            shared_args: false,
             _subscriptions: subs,
         }
     }
@@ -168,6 +172,15 @@ impl JavaForm {
     pub fn set_target(&mut self, target: Option<Target>, cx: &mut Context<Self>) {
         self.target = target;
         cx.notify();
+    }
+
+    /// Says whether the arguments are shared with a group (so flags this Java
+    /// can't use are greyed, not marked wrong).
+    pub fn set_shared_args(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.shared_args != on {
+            self.shared_args = on;
+            cx.notify();
+        }
     }
 
     /// What an instance at 0 memory gets: `label` ("Default" or "Auto"),
@@ -373,9 +386,10 @@ impl JavaForm {
         let memory = h_flex()
             .w_full()
             .max_w(rems(FIELD_W))
-            // A floor for where its parent is sized by it (Settings page
-            // row control): the slider would collapse otherwise.
-            .min_w(rems(24.))
+            // A floor so the slider never collapses, small enough for the
+            // narrowest window with a side panel open (the field column is
+            // about 16 rems there).
+            .min_w(rems(12.))
             .gap_4()
             .child(div().flex_1().min_w_0().child(Slider::new(&self.memory)))
             .child(
@@ -447,6 +461,11 @@ impl JavaForm {
             _ => None,
         };
         let detecting = javas.is_none();
+        // The field column's width as of the last frame (0 before the first):
+        // narrower than the full row needs (a side panel open in a small
+        // window), the buttons shrink to their icons and the picker keeps
+        // the room.
+        let compact = self.region_w.get() > 0. && self.region_w.get() < f32::from(rems(JAVA_ROW_FULL).to_pixels(rem));
         // Fills the field column but never more, so a side panel that narrows the
         // form shrinks the picker instead of pushing Browse past the edge.
         let java = v_flex()
@@ -469,12 +488,18 @@ impl JavaForm {
                             .child(widgets::field_picker("java", current, items, rem, pick)),
                     )
                     .when_some(want, |r, major| {
-                        r.children(with_others(major, none_fit, cx))
+                        r.children(with_others(major, none_fit, compact, cx))
                     })
                     .child(
                         Button::new("java-browse")
                             .outline()
-                            .label("Browse…")
+                            .map(|b| {
+                                if compact {
+                                    b.icon(IconName::FolderOpen).tooltip("Browse for a Java…")
+                                } else {
+                                    b.label("Browse…")
+                                }
+                            })
                             .on_click(cx.listener(|_, _, _, cx| {
                                 let paths = cx.prompt_for_paths(PathPromptOptions {
                                     files: true,
@@ -513,12 +538,14 @@ impl JavaForm {
             },
             None => Target::default(),
         };
+        // Flags are only left out at the start for a Java picked from the list
+        // (sync_launch_args), so only then are they shown as skipped.
         let slider = if self.memory_mb > 0 {
             jvm_editor::Memory::Slider { xmx_mb: self.memory_mb }
         } else {
             jvm_editor::Memory::Free
         };
-        self.args.refresh(args_editor::Context { target, memory: slider }, cx);
+        self.args.refresh(args_editor::Context { target, memory: slider, shared: self.shared_args && picked.is_some() }, cx);
         // Everything wrong in the arguments (clashes, bad values, a flag the
         // Java lacks, a typo, a typed -Xmx the slider overrides), once each.
         let problems = jvm_editor::problems(self.args.state.read(cx).value().as_ref(), target, slider);
@@ -682,7 +709,11 @@ impl JavaForm {
         let n_flags = tokens.len();
         // The text box already shows them: one by one only on request.
         let flags = (self.show_flags && !tokens.is_empty()).then(|| {
+            // Width 0 + min 100%: a long flag can't stretch the page past its column
+            // (and under an open side panel).
             h_flex()
+                .w_0()
+                .min_w_full()
                 .max_w(rems(40.))
                 .flex_wrap()
                 .gap_1()
@@ -695,8 +726,8 @@ impl JavaForm {
                     Button::new(("flag", i))
                         .xsmall()
                         .map(|b| if known.is_some() { b.outline() } else { b.ghost() })
-                        .label(t.clone())
-                        .tooltip(tip)
+                        .label(short_flag(t))
+                        .tooltip(if t.chars().count() > FLAG_CHIP_MAX { format!("{t}\n{tip}") } else { tip })
                         .selected(self.explained.as_deref() == Some(t.as_str()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.explained = if this.explained.as_deref() == Some(token.as_str()) {
@@ -716,6 +747,8 @@ impl JavaForm {
                 let text = jvm_args::explain(t)
                     .unwrap_or_else(|| "Hopper doesn't know this flag. It's kept as it is.".into());
                 h_flex()
+                    .w_0()
+                    .min_w_full()
                     .max_w(rems(40.))
                     .gap_2()
                     .items_start()
@@ -728,6 +761,7 @@ impl JavaForm {
                             .child(
                                 div()
                                     .font_weight(FontWeight::MEDIUM)
+                                    .truncate()
                                     .child(t.clone()),
                             )
                             .child(div().text_color(cx.theme().muted_foreground).child(text)),
@@ -974,6 +1008,11 @@ impl Render for JavaForm {
     }
 }
 
+/// The field column width, in rems, that fits the Java row whole: picker,
+/// "Download Java 21" with its menu, and "Browse…". Narrower, the two
+/// buttons are icons.
+const JAVA_ROW_FULL: f32 = 29.;
+
 /// The width of a settings form's field column in rems: inputs, pickers
 /// and the arguments box all end at the same edge.
 pub const FIELD_W: f32 = 40.;
@@ -1008,8 +1047,21 @@ fn gen_row(label: &str, note: String, control: AnyElement, cx: &App) -> AnyEleme
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label.to_string()))
                 .child(div().text_xs().text_color(cx.theme().muted_foreground).child(note)),
         )
-        .child(div().flex_none().child(control))
+        // Never wider than the row: a choice of five wraps to a second line.
+        .child(div().min_w_0().max_w_full().child(control))
         .into_any_element()
+}
+
+/// Longest flag a chip spells out; a longer one ends in "…" (its tooltip and
+/// the line above keep the whole flag).
+const FLAG_CHIP_MAX: usize = 40;
+
+fn short_flag(t: &str) -> String {
+    if t.chars().count() <= FLAG_CHIP_MAX {
+        return t.to_string();
+    }
+    let head: String = t.chars().take(FLAG_CHIP_MAX - 1).collect();
+    format!("{head}…")
 }
 
 fn segmented(
@@ -1018,8 +1070,10 @@ fn segmented(
     selected: Option<usize>,
     on_pick: impl Fn(&usize, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    // Wrapping: five garbage collectors are wider than the Generator beside an open side panel.
     widgets::Segmented::new(id)
         .xsmall()
+        .wrap()
         .when_some(selected, |t, i| t.selected_index(i))
         .children(labels.into_iter().map(|l| widgets::SegItem::new().label(l)))
         .on_click(on_pick)
@@ -1039,6 +1093,8 @@ pub struct JavaGet {
     small: std::rc::Rc<std::cell::Cell<bool>>,
     // The left half of a split button (`with_others`).
     lead: std::rc::Rc<std::cell::Cell<bool>>,
+    // Only the icon, for a row too narrow for the words (its tooltip says them).
+    compact: std::rc::Rc<std::cell::Cell<bool>>,
     _tick: Option<Task<()>>,
 }
 
@@ -1098,6 +1154,9 @@ impl Render for JavaGet {
         let b = match (&running, progress) {
             (Some(_), Some(p)) => b.loading(true).label(format!("Downloading {}%", (p * 100.0).floor() as u32)),
             (Some(_), None) => b.loading(true).label("Downloading…"),
+            (None, _) if self.compact.get() => b
+                .tooltip(format!("{}: {}", self.label, self.tooltip))
+                .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
             (None, _) => b.label(self.label.clone()).on_click(cx.listener(|this, _, _, cx| this.start(cx))),
         };
         widgets::progress_fill(b, progress, cx)
@@ -1129,6 +1188,7 @@ pub fn init_java_gets(store: &Entity<Store>, cx: &mut App) {
             primary: std::rc::Rc::new(std::cell::Cell::new(false)),
             small: std::rc::Rc::new(std::cell::Cell::new(true)),
             lead: Default::default(),
+            compact: Default::default(),
             _tick: None,
         });
         map.insert((key, need), e);
@@ -1151,6 +1211,7 @@ pub fn java_get(major: u32, graal: bool, need: bool, primary: bool, cx: &App) ->
     e.read(cx).primary.set(primary);
     e.read(cx).small.set(true);
     e.read(cx).lead.set(false);
+    e.read(cx).compact.set(false);
     Some(e)
 }
 
@@ -1166,8 +1227,9 @@ fn other_javas(major: u32) -> Vec<(u32, bool)> {
 
 /// The download button for the needed Java at a field's height, its ▾ half
 /// offering the newer ones.
-fn with_others(major: u32, primary: bool, cx: &App) -> Option<AnyElement> {
+fn with_others(major: u32, primary: bool, compact: bool, cx: &App) -> Option<AnyElement> {
     let lead = java_get_field(major, false, true, primary, cx)?;
+    lead.read(cx).compact.set(compact);
     let others = other_javas(major);
     if others.is_empty() {
         return Some(lead.into_any_element());
@@ -1200,4 +1262,20 @@ pub fn java_get_field(major: u32, graal: bool, need: bool, primary: bool, cx: &A
     let e = java_get(major, graal, need, primary, cx)?;
     e.read(cx).small.set(false);
     Some(e)
+}
+
+#[cfg(test)]
+mod tests {
+    // Named imports: `super::*` would bring in gpui_kit's own `test` macro.
+    use super::{FLAG_CHIP_MAX, short_flag};
+
+    #[test]
+    fn a_long_flag_gets_a_short_chip_and_a_short_one_is_kept() {
+        assert_eq!(short_flag("-XX:+UseG1GC"), "-XX:+UseG1GC");
+        let long = format!("-Dvery.long={}", "x".repeat(200));
+        let chip = short_flag(&long);
+        assert_eq!(chip.chars().count(), FLAG_CHIP_MAX);
+        let cut = chip.trim_end_matches('\u{2026}');
+        assert!(long.starts_with(cut));
+    }
 }

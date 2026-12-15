@@ -1195,6 +1195,8 @@ impl Render for InstanceSettings {
         };
 
         let group_sync = crate::java_sync::block(&self.store, &root, cx);
+        let shares_args = crate::java_sync::shares_args(&self.store, &root, cx);
+        self.java.update(cx, |j, cx| j.set_shared_args(shares_args, cx));
         let top = settings_form(rem)
             .when_some(group_sync, |f, block| f.child(Field::new().label("Group sync").items_start().child(block)))
             .child(

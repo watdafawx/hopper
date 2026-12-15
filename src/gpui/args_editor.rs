@@ -25,6 +25,10 @@ use std::rc::Rc;
 pub struct Context {
     pub target: Target,
     pub memory: Memory,
+    /// A group copy that shares its arguments: what this Java can't use is
+    /// left out when the game starts and stays in the text for the group, so
+    /// those lines are greyed, not marked wrong.
+    pub shared: bool,
 }
 
 /// The box's height in rows: never less than this.
@@ -61,7 +65,7 @@ pub struct ArgsEditor {
 
 impl ArgsEditor {
     pub fn new(placeholder: &'static str, window: &mut Window, cx: &mut App) -> Self {
-        let ctx = Rc::new(RefCell::new(Context { target: Target::default(), memory: Memory::Free }));
+        let ctx = Rc::new(RefCell::new(Context { target: Target::default(), memory: Memory::Free, shared: false }));
         let hover_ctx = ctx.clone();
         let state = cx.new(|cx| {
             // One flag per line with its number; a long one scrolls sideways
@@ -140,7 +144,15 @@ impl ArgsEditor {
             (theme.muted_foreground, theme.blue, theme.yellow, theme.warning, theme.red);
         let mut decos = Vec::new();
         let color = |c: Hsla| HighlightStyle { color: Some(c), ..Default::default() };
+        let skipped = skipped_here(text, ctx);
         for s in jvm_editor::analyze(text, ctx.target, ctx.memory) {
+            if skipped.iter().any(|(r, _)| r.start <= s.range.start && s.range.end <= r.end) {
+                decos.push(TextDecoration::new(
+                    s.range.clone(),
+                    HighlightStyle { color: Some(muted), font_style: Some(FontStyle::Italic), ..Default::default() },
+                ));
+                continue;
+            }
             let line = match s.level {
                 Level::Ok => None,
                 Level::Unknown => Some((muted, false)),
@@ -265,6 +277,12 @@ impl ArgsEditor {
     }
 }
 
+/// The arguments of `text` this Java can't use, when the copy shares them
+/// with a group: where they are and why ([`hopper::jvm_share::skipped_ranges`]).
+fn skipped_here(text: &str, ctx: Context) -> Vec<(std::ops::Range<usize>, String)> {
+    if ctx.shared { hopper::jvm_share::skipped_ranges(text, ctx.target) } else { Vec::new() }
+}
+
 /// Suggestions while typing a flag.
 struct Flags;
 
@@ -320,6 +338,14 @@ impl HoverProvider for Explain {
             return Task::ready(Ok(None));
         };
         let mut md = format!("**{}**", &s[span.range.clone()]);
+        if let Some((_, why)) = skipped_here(&s, ctx).into_iter().find(|(r, _)| r.start <= span.range.start && span.range.end <= r.end) {
+            md.push_str(&format!("\n\n**Skipped here:** {why} The group keeps it, and your other edits don't remove it."));
+            let range = lsp_types::Range::new(text.offset_to_position(span.range.start), text.offset_to_position(span.range.end));
+            return Task::ready(Ok(Some(Hover {
+                contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value: md }),
+                range: Some(range),
+            })));
+        }
         if let Some(e) = &span.explain {
             md.push_str(&format!("\n\n{e}"));
         }

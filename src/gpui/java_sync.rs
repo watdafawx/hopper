@@ -81,22 +81,15 @@ fn lower(t: &str) -> String {
     if t.starts_with("Java") { t.to_string() } else { t.to_lowercase() }
 }
 
-/// A line of a row: one line, cut with "…" when narrow, the whole of it in
-/// the tooltip.
+/// A line of a row: a sentence, wrapped inside its card when narrow (cut
+/// with "…" it would lose the words that matter: who, what, why).
 fn line_view(id: impl Into<ElementId>, l: &Line, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     let color = match l.tone {
         Tone::Plain => theme.muted_foreground,
         Tone::Warn => theme.warning,
     };
-    let tip: SharedString = l.text.clone().into();
-    div()
-        .id(id.into())
-        .text_xs()
-        .text_color(color)
-        .truncate()
-        .child(tip.clone())
-        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+    div().id(id.into()).w_full().min_w_0().text_xs().text_color(color).child(SharedString::from(l.text.clone()))
 }
 
 fn act_view(store: &Entity<Store>, root: &Path, ix: usize, a: &Act, cx: &mut App) -> Option<AnyElement> {
@@ -107,7 +100,10 @@ fn act_view(store: &Entity<Store>, root: &Path, ix: usize, a: &Act, cx: &mut App
                 Get::Temurin(m) => (*m, false),
                 Get::OracleGraal(m) => (*m, true),
             };
-            crate::java_form::java_get(major, graal, false, true, cx).map(|e| e.into_any_element())
+            let button = crate::java_form::java_get(major, graal, false, true, cx)?;
+            // How much it is, before the player says yes.
+            let size = download_size(*get, cx).map(|n| widgets::fine_print(n, cx).flex_none());
+            Some(h_flex().gap_2().items_center().child(button).children(size).into_any_element())
         }
         Act::UseMine { exe, major } => {
             let (st, rt, exe): (Entity<Store>, PathBuf, PathBuf) = (store.clone(), root.to_path_buf(), exe.clone());
@@ -144,6 +140,41 @@ fn switch_to(store: &Entity<Store>, root: &Path, key: Key, on: bool, confirm: Op
                 true
             })
     });
+}
+
+/// Sizes of the Java downloads this window has asked about, looked up once
+/// each when a row first offers one.
+#[derive(Default)]
+struct Sizes(std::collections::HashMap<Get, Option<Option<u64>>>);
+
+impl Global for Sizes {}
+
+/// "about 190 MB" for a download, once known; asks for it the first time
+/// (a lookup of the publisher's file, no download).
+fn download_size(get: Get, cx: &mut App) -> Option<String> {
+    if !cx.has_global::<Sizes>() {
+        cx.set_global(Sizes::default());
+    }
+    match cx.global::<Sizes>().0.get(&get) {
+        Some(Some(Some(b))) => return Some(format!("about {}", hopper::hosting::local_panel::format_bytes(*b))),
+        Some(_) => return None,
+        None => {}
+    }
+    cx.global_mut::<Sizes>().0.insert(get, None);
+    cx.spawn(async move |cx| {
+        let size = cx.background_spawn(async move { hopper::jvm_share::download_size(get) }).await;
+        cx.update(|cx| {
+            cx.global_mut::<Sizes>().0.insert(get, Some(size));
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+    None
+}
+
+/// Whether this copy shares its Java arguments with its group.
+pub fn shares_args(store: &Entity<Store>, root: &Path, cx: &App) -> bool {
+    store.read(cx).sync_java(root).is_some_and(|sj| sj.on.contains(&Key::JvmArgs))
 }
 
 /// The group popover's line about the Java settings and its button, for a
