@@ -29,6 +29,24 @@ const POST_RETRY: Duration = Duration::from_secs(10);
 /// Events that came before their copy was set up, kept this many.
 const EARLY_MAX: usize = 64;
 
+/// The group side of a copy's Java settings ([`Store::sync_java`]).
+pub struct SyncJava {
+    /// The group's name.
+    pub group: String,
+    /// The keys switched on.
+    pub on: BTreeSet<Key>,
+    /// Each Java key's group value, when someone shared one.
+    pub theirs: Vec<(Key, Option<hopper::java_sync::Theirs>)>,
+    /// Friends whose Hopper is too old to get these changes.
+    pub old: Vec<String>,
+}
+
+impl SyncJava {
+    pub fn theirs(&self, key: &Key) -> Option<hopper::java_sync::Theirs> {
+        self.theirs.iter().find(|(k, _)| k == key).and_then(|(_, t)| t.clone())
+    }
+}
+
 /// What `Msg::SyncApplied` carries: an apply job's end.
 pub struct SyncApplied {
     pub local: String,
@@ -1369,7 +1387,6 @@ impl Store {
     }
 
 
-
     // ---- Java settings --------------------------------------------------------
 
     /// Whether this copy shares one of its Java settings (a switch of the
@@ -1378,23 +1395,28 @@ impl Store {
         self.sync.slots.values().any(|s| s.root == root && s.engine.shared.contains(key))
     }
 
-    /// The group's value of a Java key, as the switch would bring it (None:
-    /// nobody shared one yet).
-    pub fn sync_group_java(&self, root: &Path, key: &Key) -> Option<String> {
+    /// The group side of a copy's Java settings, for the Group sync block:
+    /// None for an instance that isn't a group copy.
+    pub fn sync_java(&self, root: &Path) -> Option<SyncJava> {
         let slot = self.sync.slots.values().find(|s| s.root == root)?;
-        slot.engine.group_value(key).map(|c| c.now.text().to_string())
+        let group = self.mailbox_groups().iter().find(|g| g.id == slot.group).map(|g| g.name.clone()).unwrap_or_default();
+        let values = slot.engine.group_values(&Key::JAVA);
+        let theirs = Key::JAVA
+            .iter()
+            .zip(values)
+            .map(|(k, c)| {
+                let t = c.map(|c| hopper::java_sync::Theirs { value: c.now.text().to_string(), by: (c.dot.author != slot.engine.me).then(|| c.name.clone()) });
+                (k.clone(), t)
+            })
+            .collect();
+        Some(SyncJava { group, on: slot.engine.shared.clone(), theirs, old: self.sync_old_friends(root) })
     }
 
-    /// The installed Java at `path`, from the list Hopper found (else read
-    /// from the file itself).
-    fn java_at(&self, path: &str) -> Option<hopper::java::JavaInstall> {
+    /// The Java at `path` in the list Hopper found (none while it looks).
+    fn java_listed(&self, path: &str) -> Option<hopper::java::JavaInstall> {
         let path = path.trim();
-        if path.is_empty() {
-            return None;
-        }
-        self.javas()
-            .and_then(|all| all.iter().find(|j| j.exe == Path::new(path)).cloned())
-            .or_else(|| hopper::java::inspect(Path::new(path)))
+        (!path.is_empty()).then_some(())?;
+        self.javas()?.iter().find(|j| j.exe.to_string_lossy().eq_ignore_ascii_case(path)).cloned()
     }
 
     /// Turns a Java switch of the instance's group copies on or off. On takes
@@ -1402,7 +1424,8 @@ impl Store {
     /// losing theirs); with none yet, this PC's becomes the group's.
     pub fn sync_java_switch(&mut self, root: &Path, key: Key, on: bool, cx: &mut Context<Self>) {
         let Some(inst) = self.instance(root) else { return };
-        let install = if key == Key::Java { self.java_at(&inst.settings.java_path) } else { None };
+        let path = inst.settings.java_path.trim();
+        let install = if key == Key::Java && !path.is_empty() { self.java_listed(path).or_else(|| hopper::java::inspect(Path::new(path))) } else { None };
         let here = local::java_value(&key, &inst.settings, install.as_ref());
         for slot in self.sync.slots.values_mut().filter(|s| s.root == root) {
             match &here {
@@ -1444,7 +1467,7 @@ impl Store {
                 continue;
             }
             let path = inst.settings.java_path.trim();
-            let install = javas.iter().find(|j| !path.is_empty() && j.exe == Path::new(path));
+            let install = javas.iter().find(|j| !path.is_empty() && j.exe.to_string_lossy().eq_ignore_ascii_case(path));
             if !path.is_empty() && install.is_none() {
                 continue;
             }
@@ -1472,6 +1495,20 @@ impl Store {
         }
     }
 
+    /// "Use my Java 25": the copy starts with this PC's own Java of the
+    /// group's version instead of downloading theirs. Saved quietly: the
+    /// group's Java stays what it is, and the download is still offered.
+    pub fn sync_use_my_java(&mut self, root: &Path, exe: &Path, cx: &mut Context<Self>) {
+        let Some(mut inst) = self.instance(root).cloned() else { return };
+        inst.settings.java_path = exe.to_string_lossy().into_owned();
+        let _quiet = hopper::actor::quiet(root);
+        match inst.save() {
+            Ok(()) => self.put_instance(inst),
+            Err(e) => cx.emit(StoreEvent::Notice(format!("Couldn't change the Java: {e:#}"), true)),
+        }
+        cx.notify();
+    }
+
     /// The arguments a copy that shares them starts with: the group's text
     /// minus what the instance's Java can't use (GraalVM-only flags on
     /// another Java). The saved text keeps them for the friends who can.
@@ -1479,7 +1516,7 @@ impl Store {
         if !self.sync_shares(&inst.root, &Key::JvmArgs) {
             return None;
         }
-        let java = self.java_at(&inst.settings.java_path)?;
+        let java = self.java_listed(&inst.settings.java_path)?;
         let fit = hopper::jvm_share::for_java(&inst.settings.java_args, hopper::jvm_args::Target::of(&java));
         (!fit.skipped.is_empty()).then(|| fit.kept.join(" "))
     }

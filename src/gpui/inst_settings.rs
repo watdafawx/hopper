@@ -113,6 +113,10 @@ pub struct InstanceSettings {
     window_own_loaded: bool,
     window_base: hopper::instances::WindowSetting,
     java: Entity<JavaForm>,
+    /// The memory, Java and arguments as last loaded into the Java form, so
+    /// a change saved meanwhile (a group's sync) shows instead of being
+    /// saved back over.
+    java_loaded: (u32, String, String),
     game_version: String,
     loader: String,
     channel: u32,
@@ -167,6 +171,7 @@ impl InstanceSettings {
             window_own_loaded: false,
             window_base: Default::default(),
             java,
+            java_loaded: Default::default(),
             game_version: String::new(),
             loader: String::new(),
             channel: 1,
@@ -243,6 +248,7 @@ impl InstanceSettings {
         } else {
             ("Default", default_mem, None)
         };
+        self.java_loaded = (mem, path.clone(), args.trim().to_string());
         self.java.update(cx, |j, cx| {
             j.set_fallback(label, fallback, hint, cx);
             j.set(mem, &path, &args, Some(gv), window, cx)
@@ -736,6 +742,33 @@ impl InstanceSettings {
         Some(inst)
     }
 
+    /// The Save bar's line when Save also changes a setting this group copy
+    /// shares ([`hopper::java_sync::save_line`]).
+    fn share_line(&self, cx: &App) -> Option<String> {
+        let root = self.root.as_ref()?;
+        let store = self.store.read(cx);
+        let sj = store.sync_java(root)?;
+        let saved = store.instance(root)?;
+        let edited = self.edited(cx)?;
+        hopper::java_sync::save_line(&sj.group, &|k| sj.on.contains(k), &saved.settings, &edited.settings)
+    }
+
+    /// Shows the memory, Java and arguments saved since the form loaded them
+    /// (a group's change, the group's Java once downloaded), unless the
+    /// player is editing them.
+    fn follow_saved_java(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(inst) = self.root.as_ref().and_then(|r| self.store.read(cx).instance(r)) else { return };
+        let s = &inst.settings;
+        let saved = (s.memory_mb, s.java_path.clone(), s.java_args.trim().to_string());
+        if saved == self.java_loaded || self.java.read(cx).values() != self.java_loaded {
+            return;
+        }
+        let gv = inst.game_version.clone();
+        self.java_loaded = saved.clone();
+        let (mem, path, args) = saved;
+        self.java.update(cx, |j, cx| j.set(mem, &path, &args, Some(gv), window, cx));
+    }
+
     /// The form differs from what is saved.
     fn dirty(&self, cx: &App) -> bool {
         let (Some(root), Some(edited)) = (self.root.as_ref(), self.edited(cx)) else {
@@ -761,6 +794,8 @@ impl InstanceSettings {
         let before = self.store.read(cx).instance(&root).map(|i| (i.loader.clone(), i.game_version.clone()));
         let new_loader = before != Some((inst.loader.clone(), inst.game_version.clone()));
         let saved = inst.clone();
+        let shared = self.share_line(cx).is_some();
+        let group = self.store.read(cx).sync_java(&root).map(|j| j.group).unwrap_or_default();
         match inst.save() {
             Ok(()) => {
                 let store = self.store.read(cx);
@@ -771,7 +806,8 @@ impl InstanceSettings {
                     // Its changes are now the installed version's.
                     self.loader_changes = None;
                 }
-                window.push_notification(Notification::success("Settings saved."), cx);
+                let text = if shared && !group.is_empty() { format!("Settings saved. Shared with {group}.") } else { "Settings saved.".to_string() };
+                window.push_notification(Notification::success(text), cx);
             }
             Err(e) => window.push_notification(Notification::error(format!("{e:#}")), cx),
         }
@@ -1006,6 +1042,7 @@ impl Render for InstanceSettings {
         let Some(root) = self.root.clone() else {
             return div().into_any_element();
         };
+        self.follow_saved_java(window, cx);
         let rem = window.rem_size();
         let view = cx.entity();
         let dirty = self.dirty(cx);
@@ -1157,7 +1194,9 @@ impl Render for InstanceSettings {
             })
         };
 
+        let group_sync = crate::java_sync::block(&self.store, &root, cx);
         let top = settings_form(rem)
+            .when_some(group_sync, |f, block| f.child(Field::new().label("Group sync").items_start().child(block)))
             .child(
                 Field::new()
                     .label("Name")
@@ -1276,7 +1315,10 @@ impl Render for InstanceSettings {
                             .disabled(!dirty)
                             .on_click(cx.listener(|this, _, w, cx| this.save(w, cx))),
                     )
-                    .child(if dirty {
+                    .child(if let Some(line) = dirty.then(|| self.share_line(cx)).flatten() {
+                        // What else Save does in a group copy: one line, cut when narrow.
+                        widgets::caption(line, cx).flex_1().min_w_0().font_medium()
+                    } else if dirty {
                         widgets::caption("Unsaved changes", cx).font_medium()
                     } else {
                         widgets::caption("All saved", cx)

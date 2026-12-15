@@ -72,6 +72,7 @@ pub mod install;
 pub mod instance_ops;
 pub mod instances;
 pub mod java;
+pub mod java_sync;
 pub mod javadl;
 pub mod jobs;
 pub mod lanes;

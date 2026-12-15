@@ -670,6 +670,13 @@ impl LibraryView {
         self.select(root, cx)
     }
 
+    /// Opens an instance on its Settings tab, scrolled to the top.
+    pub fn open_settings(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.select(root, cx);
+        self.set_tab(InstTab::Settings, cx);
+        self.settings.update(cx, |s, cx| s.jump_to_minecraft(cx));
+    }
+
     /// Picks the instance `delta` places up or down the list.
     pub fn step_instance(&mut self, delta: isize, cx: &mut Context<Self>) {
         let list: Vec<PathBuf> = self.ordered(cx).into_iter().flat_map(|(_, l)| l).collect();

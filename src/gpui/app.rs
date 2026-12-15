@@ -441,6 +441,11 @@ impl AppView {
                     this.library.update(cx, |l, cx| l.open(root, cx));
                     this.go(Page::Library, cx);
                 }
+                StoreEvent::ShowSettings(root) => {
+                    let root = root.clone();
+                    this.library.update(cx, |l, cx| l.open_settings(root, cx));
+                    this.go(Page::Library, cx);
+                }
                 StoreEvent::Peek { root, project } => {
                     let (root, project) = (root.clone(), *project);
                     this.library.update(cx, |l, cx| l.peek(root, project, cx));

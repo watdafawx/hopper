@@ -461,6 +461,26 @@ fn sync_group_chip(store: &Entity<Store>, root: &Path, state: hopper::syncchip::
             actions: Vec::new(),
         });
     }
+    // What the copy shares besides mods; the switches are in its Settings.
+    if let Some(line) = crate::java_sync::summary(store, root, cx) {
+        let (st, rt) = (store.clone(), root.to_path_buf());
+        sections.push(Section {
+            title: "Java settings".into(),
+            line: line.into(),
+            progress: None,
+            body: None,
+            actions: vec![Action {
+                label: "Change in Settings".into(),
+                icon: Some(IconName::Settings),
+                primary: false,
+                disabled: false,
+                run: Rc::new(move |_, cx| {
+                    let root = rt.clone();
+                    st.update(cx, |_, cx| cx.emit(crate::store::StoreEvent::ShowSettings(root)));
+                }),
+            }],
+        });
+    }
     let wide = matches!(state, SyncState::NeedsYou { .. } | SyncState::Differs { .. });
     Chip {
         id: "group".into(),

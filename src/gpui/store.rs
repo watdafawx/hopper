@@ -252,6 +252,8 @@ pub enum StoreEvent {
     ShowServer { root: PathBuf, compare: bool },
     /// Open an instance in the Library.
     ShowInstance(PathBuf),
+    /// Open an instance's Settings tab (its Group sync block is at the top).
+    ShowSettings(PathBuf),
     /// Files in an instance's content folder changed outside Hopper: the
     /// tab showing them reads them again.
     DiskContent(PathBuf, hopper::disk_watch::Area),

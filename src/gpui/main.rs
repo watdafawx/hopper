@@ -52,6 +52,7 @@ mod group_needs;
 mod jar_share_ui;
 mod group_pack;
 mod java_form;
+mod java_sync;
 mod window_form;
 mod launchers_list;
 mod library;

@@ -370,8 +370,18 @@ impl Engine {
     /// winner), switched on here or not: what turning the switch on would
     /// bring, for the player to see before they do.
     pub fn group_value(&self, key: &Key) -> Option<&Change> {
-        let winner = self.registers().get(key)?.winner.dot.clone();
-        self.log.changes.get(&winner).map(|(c, _)| c).filter(|c| c.now != Value::Gone)
+        self.group_values(std::slice::from_ref(key)).pop().flatten()
+    }
+
+    /// [`Self::group_value`] of several keys, with one fold of the log.
+    pub fn group_values(&self, keys: &[Key]) -> Vec<Option<&Change>> {
+        let regs = self.registers();
+        keys.iter()
+            .map(|key| {
+                let winner = &regs.get(key)?.winner.dot;
+                self.log.changes.get(winner).map(|(c, _)| c).filter(|c| c.now != Value::Gone)
+            })
+            .collect()
     }
 
     /// Turns a Java switch of this copy on or off. Switching is no change of
