@@ -335,7 +335,8 @@ pub fn show_files(store: &Entity<Store>, root: &Path, list: &[hopper::modpack::P
     window.open_dialog(cx, move |d, _, cx| {
         // Each file's step, as the window goes.
         let files = store.read(cx).fetch_files(&root).1;
-        d.title("Download these by hand").child(
+        let title = if list.iter().all(|p| p.url.is_empty()) { "These files didn't download" } else { "Download these by hand" };
+        d.title(title).child(
             v_flex().gap_2().children(list.iter().enumerate().map(|(i, p)| {
                 let url = p.url.clone();
                 h_flex()
@@ -349,6 +350,7 @@ pub fn show_files(store: &Entity<Store>, root: &Path, list: &[hopper::modpack::P
                                 widgets::caption(
                                     match files.iter().find(|f| f.url == p.url) {
                                         Some(f) => format!("{} · {}", p.file_name, f.shown_step().label(f.size)),
+                                        None if p.url.is_empty() => p.reason.clone(),
                                         None => p.file_name.clone(),
                                     },
                                     cx,
@@ -356,14 +358,16 @@ pub fn show_files(store: &Entity<Store>, root: &Path, list: &[hopper::modpack::P
                                 .text_xs(),
                             ),
                     )
-                    .child(
-                        Button::new(("pending-open", i))
-                            .xsmall()
-                            .outline()
-                            .icon(IconName::ExternalLink)
-                            .label("Open page")
-                            .on_click(move |_, _, cx| cx.open_url(&url)),
-                    )
+                    .when(!p.url.is_empty(), |r| {
+                        r.child(
+                            Button::new(("pending-open", i))
+                                .xsmall()
+                                .outline()
+                                .icon(IconName::ExternalLink)
+                                .label("Open page")
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                        )
+                    })
             })),
         )
     });
