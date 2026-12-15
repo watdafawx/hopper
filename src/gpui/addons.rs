@@ -434,6 +434,49 @@ pub(crate) const ROW_H: f32 = 3.5;
 /// A row's hover group, for controls shown only on the hovered row.
 pub(crate) const ROW_GROUP: &str = "addon-row";
 
+/// What the selection bar says about the picked rows, kept until the list,
+/// its updates or the picks change: with hundreds picked, working it out
+/// again on every frame (a caret blink is one) took longer than the frame.
+struct BulkFacts {
+    inst: Rc<Instance>,
+    rows: Rc<Vec<Row>>,
+    updates: Rc<Offers>,
+    picked: HashSet<String>,
+    files: Rc<Vec<String>>,
+    ups: Rc<Vec<Update>>,
+    all_locked: bool,
+    all_kept: bool,
+}
+
+impl BulkFacts {
+    fn read(inst: &Rc<Instance>, rows: &Rc<Vec<Row>>, updates: &Rc<Offers>, picked: &HashSet<String>, files: Vec<String>) -> Self {
+        // Each picked file's entry, found as `Instance::addon_by_file` would
+        // (the first entry by that name), with one pass over the entries.
+        let mut by_file: HashMap<String, &Addon> = HashMap::with_capacity(inst.addons.len());
+        for a in &inst.addons {
+            by_file.entry(a.file_name.to_ascii_lowercase()).or_insert(a);
+        }
+        let picked_addons: Vec<&Addon> = files
+            .iter()
+            .filter_map(|f| by_file.get(&f.trim_end_matches(".disabled").to_ascii_lowercase()).copied())
+            .collect();
+        Self {
+            inst: inst.clone(),
+            rows: rows.clone(),
+            updates: updates.clone(),
+            picked: picked.clone(),
+            ups: Rc::new(picked_addons.iter().filter_map(|a| updates.get(a).cloned()).collect()),
+            all_locked: picked_addons.iter().all(|a| a.locked),
+            all_kept: picked_addons.iter().all(|a| hopper::onlyhere::is_kept(inst, a)),
+            files: Rc::new(files),
+        }
+    }
+
+    fn is_for(&self, inst: &Rc<Instance>, rows: &Rc<Vec<Row>>, updates: &Rc<Offers>, picked: &HashSet<String>) -> bool {
+        Rc::ptr_eq(&self.inst, inst) && Rc::ptr_eq(&self.rows, rows) && Rc::ptr_eq(&self.updates, updates) && &self.picked == picked
+    }
+}
+
 /// The updates the table offers. Mods: one per project. Packs and shaders:
 /// one per file, because one project can sit in several folders (the
 /// instance's resourcepacks and Paxi's), each copy at its own version, and
@@ -864,6 +907,8 @@ pub struct AddonsView {
     yours_first: bool,
     sort: (SortCol, bool),
     pub(crate) selected: HashSet<String>,
+    /// What the selection bar says about the picks (see [`BulkFacts`]).
+    bulk_facts: Option<BulkFacts>,
     /// The selection bar's "Install in another instance" list while it is open.
     bar_menu: Option<Entity<PopupMenu>>,
     /// Resource packs Paxi (or another global folder) also has: shown,
@@ -1060,6 +1105,7 @@ impl AddonsView {
             yours_first: false,
             sort: (SortCol::Added, false),
             selected: HashSet::new(),
+            bulk_facts: None,
             bar_menu: None,
             pick: PickState::default(),
             pick_anchor: None,
@@ -3095,32 +3141,31 @@ impl AddonsView {
     }
 
     fn bulk_bar(
-        &self,
-        inst: &Instance,
-        updates: &Offers,
+        &mut self,
+        inst: &Rc<Instance>,
+        updates: &Rc<Offers>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if self.selected.is_empty() {
+            self.bulk_facts = None;
             return None;
         }
-        let files = self.picked_in_order();
-        let ups: Vec<Update> = files
-            .iter()
-            .filter_map(|f| inst.addon_by_file(f))
-            .filter_map(|a| updates.get(a).cloned())
-            .collect();
+        let rows = self.table.rows.clone();
+        if !self.bulk_facts.as_ref().is_some_and(|b| b.is_for(inst, &rows, updates, &self.selected)) {
+            let files = self.picked_in_order();
+            self.bulk_facts = Some(BulkFacts::read(inst, &rows, updates, &self.selected, files));
+        }
+        let facts = self.bulk_facts.as_ref()?;
+        let (files, ups) = (facts.files.clone(), facts.ups.clone());
         // Lock unless every picked mod is locked already.
-        let all_locked = files
-            .iter()
-            .filter_map(|f| inst.addon_by_file(f))
-            .all(|a| a.locked);
+        let all_locked = facts.all_locked;
+        let all_kept = facts.all_kept;
         // In a pack friends keep the same: keep the picked mods only on this
         // PC, or sync them again when every one is kept.
         let synced = self.store.read(cx).synced_with(&inst.root).is_some();
         // How far the bar has given way to a narrow list: icons only at 1,
         // the buttons folded into "More (N)" at 2 (`selection::bar_pinned`).
         let lv = crate::selection::level("bulk-bar");
-        let all_kept = files.iter().filter_map(|f| inst.addon_by_file(f)).all(|a| hopper::onlyhere::is_kept(inst, a));
         let keep_btn = (synced || all_kept).then(|| {
             let f = files.clone();
             widgets::fit_label(
@@ -3137,9 +3182,9 @@ impl AddonsView {
             })
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if all_kept {
-                        this.ask_sync_again(f.clone(), w, cx)
+                        this.ask_sync_again(f.to_vec(), w, cx)
                     } else {
-                        this.keep_only_here(f.clone(), w, cx);
+                        this.keep_only_here(f.to_vec(), w, cx);
                     }
                 }))
                 .into_any_element()
@@ -3147,10 +3192,10 @@ impl AddonsView {
         let (f1, f2, f3, f4, f5) = (files.clone(), files.clone(), files.clone(), files.clone(), files);
         let mut extra = vec![
             widgets::fit_label(Button::new("bulk-enable").small().ghost().icon(IconName::CircleCheck), "Enable", lv == 1)
-                .on_click(cx.listener(move |this, _, w, cx| this.toggle(f1.clone(), true, w, cx)))
+                .on_click(cx.listener(move |this, _, w, cx| this.toggle(f1.to_vec(), true, w, cx)))
                 .into_any_element(),
             widgets::fit_label(Button::new("bulk-disable").small().ghost().icon(IconName::CircleOff), "Disable", lv == 1)
-                .on_click(cx.listener(move |this, _, w, cx| this.toggle(f2.clone(), false, w, cx)))
+                .on_click(cx.listener(move |this, _, w, cx| this.toggle(f2.to_vec(), false, w, cx)))
                 .into_any_element(),
             widgets::fit_label(
                 Button::new("bulk-lock").small().ghost().icon(if all_locked { IconName::LockOpen } else { IconName::Lock }),
@@ -3158,7 +3203,7 @@ impl AddonsView {
                 lv == 1,
             )
             .when(lv != 1, |b| b.tooltip(if all_locked { "Allow updates again" } else { "Keep this version: updates are ignored" }))
-                .on_click(cx.listener(move |this, _, w, cx| this.set_locks(f4.clone(), !all_locked, w, cx)))
+                .on_click(cx.listener(move |this, _, w, cx| this.set_locks(f4.to_vec(), !all_locked, w, cx)))
                 .into_any_element(),
         ];
         extra.extend(keep_btn);
@@ -3223,14 +3268,14 @@ impl AddonsView {
             let n = ups.len();
             pinned.push(
                 widgets::fit_label(Button::new("bulk-update").small().primary().icon(IconName::Download), &format!("Update {n}"), lv >= 2)
-                    .on_click(cx.listener(move |this, _, window, cx| this.review_updates(ups.clone(), window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.review_updates(ups.to_vec(), window, cx)))
                     .into_any_element(),
             );
         }
         let view = cx.entity();
         let remove: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)> = {
             let view = view.clone();
-            Box::new(move |_, w, cx| view.update(cx, |this, cx| this.remove_picked(f3.clone(), w, cx)))
+            Box::new(move |_, w, cx| view.update(cx, |this, cx| this.remove_picked(f3.to_vec(), w, cx)))
         };
         // Floats over the table, bottom centre, so the list doesn't jump.
         let bar = crate::selection::bar_pinned(
@@ -7045,6 +7090,37 @@ impl Render for AddonsView {
 #[cfg(test)]
 mod tests {
     use super::{find_backup, Rail, Show};
+
+    /// The bar's facts match a search per picked file, and are read again
+    /// only when the picks (or the list) change.
+    #[test]
+    fn bulk_facts_follow_the_picks() {
+        use super::{BulkFacts, Offers, Row};
+        use hopper::install::Update;
+        use hopper::instances::{Addon, Instance};
+        use std::collections::{HashMap, HashSet};
+        use std::rc::Rc;
+        let addon = |pid: u64, file: &str, locked: bool| Addon { project_id: pid, file_name: file.into(), locked, ..Addon::default() };
+        let inst = Rc::new(Instance {
+            addons: vec![addon(1, "A.jar", true), addon(2, "b.jar", false), addon(3, "a.jar", false)],
+            ..Instance::default()
+        });
+        let up = Update { project_id: 2, name: "B".into(), from: "b.jar".into(), file: Default::default() };
+        let updates = Rc::new(Offers::by_project(HashMap::from([(2, up)])));
+        let rows: Rc<Vec<Row>> = Rc::new(Vec::new());
+        let picked: HashSet<String> = ["a.jar".to_string()].into();
+        let f = BulkFacts::read(&inst, &rows, &updates, &picked, vec!["a.jar.disabled".into()]);
+        // The first entry by that name, as `addon_by_file` finds it: locked.
+        assert!(f.all_locked && f.ups.is_empty());
+        assert!(f.is_for(&inst, &rows, &updates, &picked));
+        let more: HashSet<String> = ["a.jar".to_string(), "b.jar".to_string()].into();
+        assert!(!f.is_for(&inst, &rows, &updates, &more));
+        assert!(!f.is_for(&inst, &Rc::new(Vec::new()), &updates, &picked));
+        let f = BulkFacts::read(&inst, &rows, &updates, &more, vec!["a.jar".into(), "b.jar".into()]);
+        assert!(!f.all_locked);
+        assert_eq!(f.ups.iter().map(|u| u.project_id).collect::<Vec<_>>(), vec![2]);
+        assert_eq!(*f.files, vec!["a.jar".to_string(), "b.jar".to_string()]);
+    }
 
     #[test]
     fn updated_toast_names_the_mod_and_versions() {
