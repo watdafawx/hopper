@@ -1335,7 +1335,14 @@ impl AddonsView {
             window.push_notification(Notification::success(format!("Removed {what}. Undo here or in History.")), cx);
         }
         self.selected.clear();
-        self.resync(cx);
+        // Nothing moved (only the instance's own copies, removed after the
+        // question): the folders are as they were, so no re-read before the
+        // dialog opens.
+        if moved > 0 {
+            self.resync(cx);
+        } else {
+            cx.notify();
+        }
         rest
     }
 
