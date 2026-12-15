@@ -63,3 +63,8 @@ test('empty input is empty', () => {
   assert.equal(md(''), '');
   assert.equal(md(null), '');
 });
+
+test('+ is a bullet like - and *, only at the start of a line', () => {
+  assert.equal(md('+ one\n+ two\n  + nested'), '<ul><li>one</li><li>two</li><ul><li>nested</li></ul></ul>');
+  assert.equal(md('1 + 2 and C++\n+1 point'), '<p>1 + 2 and C++</p><p>+1 point</p>');
+});

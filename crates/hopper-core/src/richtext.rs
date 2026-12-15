@@ -839,7 +839,7 @@ pub fn parse(html: &str) -> Vec<Block> {
             && let Some(first) = b.spans.first_mut()
             && first.image.is_none()
         {
-            for prefix in ["- ", "* ", "• "] {
+            for prefix in ["- ", "* ", "+ ", "• "] {
                 if let Some(t) = first.text.trim_start().strip_prefix(prefix) {
                     first.text = t.to_string();
                     b.kind = Kind::Bullet(0);
@@ -3741,6 +3741,20 @@ mod tests {
         assert_eq!(d("<p>[Forge](Kreezxil) and [a](#top)</p>"), ["p [Forge](Kreezxil) and [a](#top)"]);
         let img = parse_description("<p>Look ![shot](https://x.y/a.png) here **now**</p>");
         assert!(img.iter().flat_map(|b| &b.spans).any(|s| s.image.as_deref() == Some("https://x.y/a.png")), "{img:?}");
+    }
+
+    /// `+ item` is a bullet like `- item` and `* item`, but only as the first
+    /// thing on a line: a `+` in prose stays text.
+    #[test]
+    fn plus_lines_are_bullets() {
+        assert_eq!(shape(&parse("<p>+ one<br>+ two</p>")), ["b0 one", "b0 two"]);
+        assert_eq!(shape(&parse_changelog("<p>Changes:<br>+ one<br>+ two<br>- three</p>")), ["p Changes:", "b0 one", "b0 two", "b0 three"]);
+        assert_eq!(md_shape("+ one\n+ two\n  + nested"), ["b0 one", "b0 two", "b1 nested"]);
+        for plain in ["<p>1 + 2 = 3, C++ code, a +b, 5+ and +1 point</p>", "<p>+1 point</p><p>++ x</p>", "<p>a<br>b + c</p>"] {
+            assert!(shape(&parse(plain)).iter().all(|l| l.starts_with("p ")), "{plain}");
+            assert_eq!(parse_changelog(plain), parse(plain), "{plain}");
+        }
+        assert_eq!(md_shape("1 + 2 and C++\n+1 point"), ["p 1 + 2 and C++ +1 point"]);
     }
 
     /// Blocks as one short line each: `h2 Title`, `p text`, `b0 item`, `rule`.
