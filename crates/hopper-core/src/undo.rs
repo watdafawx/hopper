@@ -533,6 +533,7 @@ mod tests {
             reason: String::new(),
             who: None,
             batch: String::new(),
+            via: String::new(),
             put_back: false,
             record: None,
         }

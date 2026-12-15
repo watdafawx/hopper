@@ -225,6 +225,7 @@ pub fn repair(inst: &Instance, job: &Job) -> anyhow::Result<usize> {
                     addon: Some((*a).clone()),
                     replaces: String::new(),
                     asked: None,
+                    via: String::new(),
                 });
             }
         }
@@ -630,6 +631,7 @@ fn loose_pending(
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
         asked: None,
+        via: String::new(),
     })
 }
 

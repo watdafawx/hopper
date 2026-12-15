@@ -110,6 +110,10 @@ pub struct Record {
     pub who: Who,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub batch: String,
+    /// The mod this one was added along with ("Create" for its dependency
+    /// Flywheel), empty for one added on its own.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub via: String,
     /// What a move or copy did ("To vm-a. This copy is stopped and kept.").
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
@@ -123,7 +127,7 @@ pub fn note_move(root: &Path, did: Did, name: &str, note: &str, who: &Who) -> st
     fs::create_dir_all(&dir)?;
     let mut all = read_records(&dir);
     let addon = Addon { name: name.to_string(), ..Default::default() };
-    all.push(Record { did, key: format!("move:{}", crate::time::now()), addon, who: who.clone(), batch: String::new(), note: note.to_string() });
+    all.push(Record { did, key: format!("move:{}", crate::time::now()), addon, who: who.clone(), batch: String::new(), via: String::new(), note: note.to_string() });
     fs::write(dir.join(RECORDS_FILE), serde_json::to_vec_pretty(&all).unwrap_or_default())
 }
 
@@ -134,7 +138,7 @@ pub fn note_backup(root: &Path, did: Did, name: &str, note: &str, who: &Who) -> 
     fs::create_dir_all(&dir)?;
     let mut all = read_records(&dir);
     let addon = Addon { name: name.to_string(), ..Default::default() };
-    all.push(Record { did, key: format!("backup:{}:{name}", crate::time::now()), addon, who: who.clone(), batch: String::new(), note: note.to_string() });
+    all.push(Record { did, key: format!("backup:{}:{name}", crate::time::now()), addon, who: who.clone(), batch: String::new(), via: String::new(), note: note.to_string() });
     fs::write(dir.join(RECORDS_FILE), serde_json::to_vec_pretty(&all).unwrap_or_default())
 }
 
@@ -164,6 +168,9 @@ struct Scope {
     keys: HashMap<String, Who>,
     /// File names (lower case, no ".disabled") of the mods it changes.
     files: HashMap<String, Who>,
+    /// Which mod asked for each mod it adds along the way (file name as
+    /// above, then the asking mod's name): a dependency of an install.
+    via: HashMap<String, String>,
     /// Every change is this scope's (a bulk action of yours, or a panel
     /// user's request), not only claimed ones.
     all: bool,
@@ -215,19 +222,50 @@ fn push(s: Scope) -> Guard {
 /// sets aside are `who`'s when claimed, else `who` (when given) as the
 /// sync's own.
 pub fn begin(root: &Path, who: Option<Who>) -> Guard {
-    push(Scope { root: norm(root), batch: new_batch(), default: who, keys: HashMap::new(), files: HashMap::new(), all: false, quiet: false, undo: false })
+    push(Scope { root: norm(root), batch: new_batch(), default: who, keys: HashMap::new(), files: HashMap::new(), via: HashMap::new(), all: false, quiet: false, undo: false })
 }
 
 /// One action of `who` (you, a panel user) that changes many mods: one
 /// History row for all of it.
 pub fn batch(root: &Path, who: Who) -> Guard {
-    push(Scope { root: norm(root), batch: new_batch(), default: Some(who), keys: HashMap::new(), files: HashMap::new(), all: true, quiet: false, undo: false })
+    push(Scope { root: norm(root), batch: new_batch(), default: Some(who), keys: HashMap::new(), files: HashMap::new(), via: HashMap::new(), all: true, quiet: false, undo: false })
+}
+
+/// [`batch`] for `who`'s own action unless an action of `root` is already
+/// under way on this thread (a sync, a bulk run, a new instance's first
+/// mods), which keeps its own name and row. For the player's own installs
+/// and updates: what they bring in late joins this row, and Undo takes it
+/// all out.
+pub fn ensure_batch(root: &Path, who: Who) -> Option<Guard> {
+    let r = norm(root);
+    (!SCOPES.with(|v| v.borrow().iter().any(|s| s.root == r))).then(|| batch(root, who))
+}
+
+/// Says the mod in `file` was added along with `by` (the mod that needed
+/// it), in the innermost scope on this thread. History then reads "added
+/// with `by`". Nothing without a scope.
+pub fn via(file: &str, by: &str) {
+    if file.is_empty() || by.is_empty() {
+        return;
+    }
+    SCOPES.with(|v| {
+        if let Some(s) = v.borrow_mut().last_mut() {
+            s.via.insert(base(file), by.to_string());
+        }
+    });
+}
+
+/// The mod `file` of `root` was added along with, in this thread's scope
+/// ([`via`]); empty when none.
+pub fn via_of(root: &Path, file: &str) -> String {
+    let r = norm(root);
+    SCOPES.with(|v| v.borrow().iter().rev().find(|s| s.root == r).and_then(|s| s.via.get(&base(file)).cloned()).unwrap_or_default())
 }
 
 /// Changes on `root` that are nobody's to note (a new instance's first
 /// mods, jars that vanished outside Hopper): not recorded.
 pub fn quiet(root: &Path) -> Guard {
-    push(Scope { root: norm(root), batch: String::new(), default: None, keys: HashMap::new(), files: HashMap::new(), all: false, quiet: true, undo: false })
+    push(Scope { root: norm(root), batch: String::new(), default: None, keys: HashMap::new(), files: HashMap::new(), via: HashMap::new(), all: false, quiet: true, undo: false })
 }
 
 /// History's Undo on `root`: History notes nothing new for it, but in a
@@ -235,7 +273,7 @@ pub fn quiet(root: &Path) -> Guard {
 /// undo. It used to stay out of the sync, so friends never followed an
 /// undo and this PC read as differing from the group.
 pub fn undoing(root: &Path) -> Guard {
-    push(Scope { root: norm(root), batch: new_batch(), default: None, keys: HashMap::new(), files: HashMap::new(), all: false, quiet: true, undo: true })
+    push(Scope { root: norm(root), batch: new_batch(), default: None, keys: HashMap::new(), files: HashMap::new(), via: HashMap::new(), all: false, quiet: true, undo: true })
 }
 
 /// Who changed an instance's settings in the save running on `root` on this
@@ -266,7 +304,7 @@ pub fn note_java(root: &Path, what: &str, name: &str, before: &str, says: &str, 
     fs::create_dir_all(&dir)?;
     let mut all = read_records(&dir);
     let addon = Addon { name: name.to_string(), file_name: before.to_string(), ..Default::default() };
-    all.push(Record { did: Did::Java, key: format!("java:{what}"), addon, who: who.clone(), batch: String::new(), note: says.to_string() });
+    all.push(Record { did: Did::Java, key: format!("java:{what}"), addon, who: who.clone(), batch: String::new(), via: String::new(), note: says.to_string() });
     fs::write(dir.join(RECORDS_FILE), serde_json::to_vec_pretty(&all).unwrap_or_default())
 }
 
@@ -343,6 +381,7 @@ pub fn arrive(root: &Path, asked: &Asked) -> Guard {
         default: Some(asked.who.clone()),
         keys: HashMap::new(),
         files: HashMap::new(),
+        via: HashMap::new(),
         all: true,
         quiet: asked.quiet,
         undo: asked.undo,
@@ -512,7 +551,8 @@ pub(crate) fn note_save(old: Option<&Instance>, new: &Instance) {
         .into_iter()
         .filter_map(|(did, a)| {
             let t = tag_for_addon(&new.root, &a)?;
-            Some(Record { did, key: crate::groupkey::addon_key(&a), addon: a, who: t.who, batch: t.batch, note: String::new() })
+            let via = if did == Did::Added { via_of(&new.root, &a.file_name) } else { String::new() };
+            Some(Record { did, key: crate::groupkey::addon_key(&a), addon: a, who: t.who, batch: t.batch, via, note: String::new() })
         })
         .collect();
     if recs.is_empty() {
@@ -977,6 +1017,151 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// The gap: your own pack update or install ran with no action, so a
+    /// file the website held back and that arrived later read "You added X"
+    /// in a row of its own. It joins the update's row now, after a restart
+    /// too, and the row keeps its pack mark.
+    #[test]
+    fn a_late_website_file_of_your_own_update_joins_its_row() {
+        record_in_tests();
+        let root = instance("late-own");
+        let dl = root.join("Downloads");
+        let (p, batch) = {
+            // What `modpack::update_any` does around its work.
+            let g = ensure_batch(&root, Who::you()).expect("no action up: your own update starts one");
+            let batch = SCOPES.with(|v| v.borrow().last().map(|s| s.batch.clone())).unwrap();
+            let since = crate::time::now();
+            let mut inst = crate::instances::load(&root).unwrap();
+            // The update swaps A for a newer file.
+            let old = inst.addons.remove(0);
+            let new = Addon { file_name: "a-2.jar".into(), ..old.clone() };
+            let downloaded = root.join("mods/a-2.jar.part");
+            fs::write(&downloaded, "a2").unwrap();
+            crate::install::replace_addon(&mut inst, Some(old), new, &downloaded).unwrap();
+            inst.save().unwrap();
+            let p = website_mod(&root, 401, b"late");
+            crate::backups::mark_pack(&root, since.max(0) as u64, &crate::backups::PackMark::new("The Pack".into(), "2.0".into()));
+            drop(g);
+            (p, batch)
+        };
+        assert_eq!(p.asked, Some(Asked { who: Who::you(), batch: batch.clone(), ..Default::default() }));
+        // A restart: nothing but the files on disk.
+        let reread = crate::modpack::pending_downloads(&crate::instances::load(&root).unwrap());
+        assert_eq!(reread[0].asked, p.asked);
+        // It arrives days later, from another thread.
+        arrives_in(&dl, &p, b"late");
+        let (r2, d2) = (root.clone(), dl.clone());
+        std::thread::spawn(move || {
+            record_in_tests();
+            let mut inst = crate::instances::load(&r2).unwrap();
+            crate::modpack::place_downloads(&mut inst, &d2).unwrap();
+        })
+        .join()
+        .unwrap();
+        let sets = crate::backups::history(&root);
+        let mine: Vec<_> = sets.iter().filter(|s| s.files.iter().any(|f| f.batch == batch)).collect();
+        assert_eq!(mine.len(), 1, "the update and its late file are one row: {sets:?}");
+        let row = mine[0];
+        assert!(row.pack.as_ref().is_some_and(|m| m.name == "The Pack"), "the row keeps its pack mark: {:?}", row.pack);
+        assert!(row.files.iter().any(|f| f.title() == "Web 401" && f.change == crate::backups::Change::Added));
+        assert!(row.files.iter().all(|f| f.who.as_ref().is_some_and(Who::is_you) && f.batch == batch), "{:?}", row.files);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// An action that is already under way (a friend's sync, a bulk run) keeps
+    /// its own name and row; your own install starts one only when none is.
+    #[test]
+    fn your_own_action_starts_a_row_only_when_none_is_under_way() {
+        let root = Path::new("C:/x/Pack");
+        {
+            let _mia = begin(root, Some(Who::friend("Mia", "mb1", "g1", "")));
+            assert!(ensure_batch(root, Who::you()).is_none());
+            assert_eq!(tag_for_file(root, "a.jar").who.name, "Mia");
+        }
+        {
+            let _q = quiet(root);
+            assert!(ensure_batch(root, Who::you()).is_none(), "a new instance's first mods stay out of History");
+        }
+        // Another instance's action isn't in its way.
+        let _other = begin(Path::new("C:/x/Other"), Some(Who::friend("Mia", "mb1", "g1", "")));
+        assert!(ensure_batch(root, Who::you()).is_some());
+    }
+
+    /// A mod your install brought along says so, the one that came late too.
+    #[test]
+    fn a_dependency_of_your_install_is_added_with_the_mod_that_needed_it() {
+        record_in_tests();
+        let root = instance("via");
+        let dl = root.join("Downloads");
+        let p = {
+            let _g = ensure_batch(&root, Who::you()).unwrap();
+            let mut inst = crate::instances::load(&root).unwrap();
+            // Create, and a dependency that downloads right away.
+            via("flywheel.jar", "Create");
+            fs::write(root.join("mods/create.jar"), "c").unwrap();
+            fs::write(root.join("mods/flywheel.jar"), "f").unwrap();
+            inst.addons.push(Addon { project_id: 7, file_name: "create.jar".into(), name: "Create".into(), enabled: true, ..Default::default() });
+            inst.addons.push(Addon { project_id: 8, file_name: "flywheel.jar".into(), name: "Flywheel".into(), enabled: true, ..Default::default() });
+            inst.save().unwrap();
+            // And one the website holds back.
+            via("web-402.jar", "Create");
+            website_mod(&root, 402, b"late")
+        };
+        assert_eq!(p.via, "Create");
+        // The note survives a restart and reads back from disk.
+        assert_eq!(crate::modpack::pending_downloads(&crate::instances::load(&root).unwrap())[0].via, "Create");
+        arrives_in(&dl, &p, b"late");
+        let mut inst = crate::instances::load(&root).unwrap();
+        crate::modpack::place_downloads(&mut inst, &dl).unwrap();
+        let got = entries(&root);
+        let of = |name: &str| got.iter().find(|f| f.title() == name).unwrap_or_else(|| panic!("{name} in {got:?}"));
+        assert_eq!(of("Flywheel").via, "Create");
+        assert_eq!(of("Web 402").via, "Create");
+        assert_eq!(of("Create").via, "", "the mod you picked isn't 'with' anything");
+        assert!(of("Web 402").detail().starts_with("Added with Create"), "{}", of("Web 402").detail());
+        // The panel's JSON and its reader carry it, so a server's History says it too.
+        let set = crate::backups::history(&root).into_iter().find(|s| s.files.iter().any(|f| f.title() == "Flywheel")).unwrap();
+        let back = crate::backups::Set::from_json(&set.to_json()).unwrap();
+        assert!(back.files.iter().any(|f| f.title() == "Flywheel" && f.via == "Create"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// History's "Put back" of a website-only mod runs as an Undo
+    /// (`history_view::get_from_website`): the file that arrives later is
+    /// put back, not a new add of yours. History notes nothing new for it,
+    /// and a group copy shares it as an undo.
+    #[test]
+    fn a_website_only_mod_put_back_by_undo_arrives_as_the_undo() {
+        use crate::synccore::{Why, local};
+        record_in_tests();
+        let root = instance("late-undo");
+        let dl = root.join("Downloads");
+        local::watch(&root);
+        let p = {
+            let _u = undoing(&root);
+            website_mod(&root, 403, b"back")
+        };
+        let asked = p.asked.clone().expect("the Undo asked for it");
+        assert!(asked.undo && asked.quiet && !asked.batch.is_empty(), "{asked:?}");
+        arrives_in(&dl, &p, b"back");
+        let r2 = root.clone();
+        let d2 = dl.clone();
+        std::thread::spawn(move || {
+            record_in_tests();
+            let mut inst = crate::instances::load(&r2).unwrap();
+            crate::modpack::place_downloads(&mut inst, &d2).unwrap();
+        })
+        .join()
+        .unwrap();
+        assert!(root.join("mods/web-403.jar").is_file());
+        assert!(!entries(&root).iter().any(|f| f.title() == "Web 403"), "History notes nothing new for an Undo: {:?}", entries(&root));
+        let edits = local::take(&root);
+        let e = edits.iter().find(|e| e.key == crate::synccore::Key::Mod("cf:403".into())).expect("shared with the group");
+        assert_eq!((e.why.clone(), e.batch.clone()), (Why::undo_of_last(), asked.batch));
+        local::unwatch(&root);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn waiting_files_from_before_who_asked_still_read() {
         let p: crate::modpack::Pending = serde_json::from_str(r#"{"name":"X","file_name":"x.jar","url":"u"}"#).unwrap();
@@ -1088,6 +1273,7 @@ mod tests {
             addon: Addon { file_name: file.into(), name: file.into(), project_id: 1, ..Default::default() },
             who: robin.clone(),
             batch: "b1".into(),
+            via: String::new(),
             note: String::new(),
         };
         for (when, r) in [(1000, rec("x.jar", Did::Added)), (1004, rec("y.jar", Did::Off)), (1009, rec("z.jar", Did::Off))] {

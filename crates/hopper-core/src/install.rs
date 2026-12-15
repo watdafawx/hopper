@@ -385,6 +385,7 @@ fn website_only_pending(m: &cf::Mod, f: &cf::File, folder: &str, from_pack: bool
         addon: Some(addon_from(m, f, from_pack)),
         replaces: String::new(),
         asked: None,
+        via: String::new(),
     }
 }
 
@@ -724,6 +725,9 @@ fn install_inner(
     job: &Job,
 ) -> anyhow::Result<Vec<String>> {
     let mut added = Vec::new();
+    // Your own install is one row in History, the mods it brings along too,
+    // and a file that arrives later from the website joins it.
+    let _row = crate::actor::ensure_batch(&inst.root, crate::actor::Who::you());
     let is_mod = |m: &cf::Mod| m.class_id.unwrap_or(cf::CLASS_MODS) == cf::CLASS_MODS;
     let full = self::plan(inst, m, file, Some(job))?;
     if only_here {
@@ -752,7 +756,7 @@ fn install_inner(
             }
         }
     }
-    let Plan { steps: plan, suggest, notes, same, .. } = full;
+    let Plan { steps: plan, suggest, notes, same, by, .. } = full;
     for n in notes {
         job.note(n);
     }
@@ -764,6 +768,10 @@ fn install_inner(
         job.expect(plan.len(), crate::jobs::Unit::Mods, plan.iter().map(|(_, pf)| pf.file_length).sum());
     }
     for (pm, pf) in plan.iter() {
+        // A dependency is "added with" the mod that asked for it.
+        if let Some(by) = by.get(&pm.id) {
+            crate::actor::via(&pf.file_name, by);
+        }
         match put_file_outcome(inst, pm, pf, false, None, job)? {
             FileInstall::Installed(_) if counted => job.file_done(pf.file_length),
             // Counted as waiting by its website entry.

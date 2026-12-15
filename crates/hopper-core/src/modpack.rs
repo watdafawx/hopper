@@ -161,6 +161,10 @@ pub struct Pending {
     /// late it arrives. None: the player's own add.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asked: Option<crate::actor::Asked>,
+    /// The mod it came along with (a dependency of an install), so History
+    /// says "added with X" when it lands.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub via: String,
 }
 
 /// Tells the waiting files of `project` in the instance at `root` that
@@ -188,9 +192,14 @@ fn stamp_asked(root: &Path, list: &mut [Pending], old: &[Pending]) {
             None => String::new(),
         };
         let carried = p.asked.take();
-        p.asked = crate::actor::asked_by(root, &key, &p.file_name)
-            .or_else(|| old.iter().find(|o| o.file_name == p.file_name || (p.project_id != 0 && o.project_id == p.project_id)).and_then(|o| o.asked.clone()))
-            .or(carried);
+        let before = old.iter().find(|o| o.file_name == p.file_name || (p.project_id != 0 && o.project_id == p.project_id));
+        p.asked = crate::actor::asked_by(root, &key, &p.file_name).or_else(|| before.and_then(|o| o.asked.clone())).or(carried);
+        let via = crate::actor::via_of(root, &p.file_name);
+        if !via.is_empty() {
+            p.via = via;
+        } else if p.via.is_empty() {
+            p.via = before.map(|o| o.via.clone()).unwrap_or_default();
+        }
     }
 }
 
@@ -354,6 +363,7 @@ fn place_ready<'a>(inst: &mut Instance, ready: impl Iterator<Item = &'a (Pending
         // A loose pack that was switched off lands off.
         let landed = crate::pack_follow::landing_name((p.addon.is_none() && !p.replaces.is_empty()).then_some(p.replaces.as_str()), &p.file_name);
         let dest = inst.root.join(folder).join(&landed);
+        crate::actor::via(&p.file_name, &p.via);
         fs::create_dir_all(dest.parent().unwrap_or(&inst.root))?;
         // Copy first: Downloads is often another drive.
         let tmp = dest.with_extension("hopper-tmp");
@@ -1856,6 +1866,7 @@ fn apply_pack(
                 addon: Some(crate::install::addon_from(m, f, true)),
                 replaces: String::new(),
                 asked: None,
+                via: String::new(),
             };
             // The pack changes all at once, after the last file is here:
             // its website files are listed now, handed over then.
@@ -3290,6 +3301,9 @@ pub fn update_any(
     overrides: Option<&Overrides>,
     job: &Job,
 ) -> anyhow::Result<()> {
+    // Your own update is one row in History; a file that arrives later from
+    // the website joins it.
+    let _row = crate::actor::ensure_batch(&inst.root, crate::actor::Who::you());
     let merged;
     let overrides = match overrides {
         Some(o) => o,

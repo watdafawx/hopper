@@ -712,6 +712,8 @@ pub struct Saved {
     pub who: Option<crate::actor::Who>,
     /// The sync or bulk action it was part of (one row in History).
     pub batch: String,
+    /// For a mod added as another's dependency: that mod's name.
+    pub via: String,
     /// Set aside by an Undo that put an older file back: History says
     /// "put back" rather than guessing a verb from what's there now.
     pub put_back: bool,
@@ -845,6 +847,12 @@ impl Saved {
         };
         // A pack with no known site ends in " · ".
         let line = line.trim_end_matches(" · ").to_string();
+        // A mod that came along with another says which.
+        let line = match (self.via.is_empty(), line.is_empty()) {
+            (true, _) => line,
+            (false, true) => format!("Added with {}", self.via),
+            (false, false) => format!("Added with {} · {line}", self.via),
+        };
         if self.reason.is_empty() { line } else { format!("{line} · by {}", self.reason) }
     }
 }
@@ -1231,7 +1239,7 @@ impl Set {
                 // The rest of the entry, for Hopper desktop.
                 "src": f.src, "now": f.now, "now_site": f.now_site, "reason": f.reason,
                 // Who did it ("" name: you), and for a record what Undo switches back.
-                "who": f.who, "verb": f.verb(), "batch": f.batch, "put_back": f.put_back,
+                "who": f.who, "verb": f.verb(), "batch": f.batch, "via": f.via, "put_back": f.put_back,
                 "record": f.record.as_ref().map(|(d, k)| serde_json::json!({ "did": d, "key": k })),
                 "undo": f.change.undoable(),
             })).collect::<Vec<_>>(),
@@ -1267,6 +1275,7 @@ impl Set {
                 reason: s(f, "reason"),
                 who: serde_json::from_value(f["who"].clone()).ok(),
                 batch: s(f, "batch"),
+                via: s(f, "via"),
                 put_back: f["put_back"].as_bool().unwrap_or(false),
                 record: serde_json::from_value(f["record"]["did"].clone()).ok().map(|d| (d, s(&f["record"], "key"))),
             })
@@ -1459,6 +1468,7 @@ fn record_entry(dir: &Path, r: &crate::actor::Record) -> Saved {
             reason: String::new(),
             who: Some(r.who.clone()),
             batch: r.batch.clone(),
+            via: String::new(),
             put_back: false,
             record: Some((r.did, r.key.clone())),
         };
@@ -1500,6 +1510,7 @@ fn record_entry(dir: &Path, r: &crate::actor::Record) -> Saved {
         reason: fs::read_to_string(dir.join(REASON)).unwrap_or_default(),
         who: Some(r.who.clone()),
         batch: r.batch.clone(),
+        via: r.via.clone(),
         put_back: false,
         record: Some((r.did, r.key.clone())),
     }
@@ -1522,6 +1533,12 @@ fn group_batches(sets: Vec<Set>) -> Vec<Set> {
             match at.get(&f.batch) {
                 Some(&i) => {
                     out[i].when = out[i].when.max(s.when);
+                    // A file that came much later (from the website) isn't
+                    // in the update's own folders: the row keeps the
+                    // update's pack mark whichever folder is seen first.
+                    if out[i].pack.is_none() {
+                        out[i].pack = pack.clone();
+                    }
                     out[i].files.push(f);
                 }
                 None => {
@@ -1608,6 +1625,7 @@ fn walk(
             reason: String::new(),
             who: None,
             batch: String::new(),
+            via: String::new(),
             put_back: false,
             record: None,
         });
@@ -1875,7 +1893,7 @@ mod tests {
             fs::write(d.join("mods").join(format!("m{k}.jar")), format!("jar {k}")).unwrap();
             if k % 4 == 0 {
                 let a = crate::instances::Addon { project_id: 7, file_name: format!("r{k}.jar"), enabled: true, ..Default::default() };
-                let r = crate::actor::Record { did: crate::actor::Did::Added, key: format!("k{k}"), addon: a, who: Default::default(), batch: String::new(), note: String::new() };
+                let r = crate::actor::Record { did: crate::actor::Did::Added, key: format!("k{k}"), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new() };
                 fs::write(d.join(crate::actor::RECORDS_FILE), serde_json::to_vec(&vec![r]).unwrap()).unwrap();
             }
         }
@@ -1883,7 +1901,7 @@ mod tests {
         let only = base.join("5000");
         fs::create_dir_all(&only).unwrap();
         let a = crate::instances::Addon { project_id: 8, file_name: "only.jar".into(), enabled: true, ..Default::default() };
-        let r = crate::actor::Record { did: crate::actor::Did::Off, key: "only".into(), addon: a, who: Default::default(), batch: String::new(), note: String::new() };
+        let r = crate::actor::Record { did: crate::actor::Did::Off, key: "only".into(), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new() };
         fs::write(only.join(crate::actor::RECORDS_FILE), serde_json::to_vec(&vec![r]).unwrap()).unwrap();
         fs::create_dir_all(base.join("6000")).unwrap();
 
@@ -2283,6 +2301,7 @@ mod tests {
             reason: String::new(),
             who: None,
             batch: String::new(),
+            via: String::new(),
             put_back: false,
             record: None,
         }
@@ -2574,6 +2593,7 @@ mod tests {
                 reason: "Clean update".into(),
                 who: Some(crate::actor::Who::friend("Mia", "mb1", "", "")),
                 batch: "b1".into(),
+                via: String::new(),
                 put_back: false,
                 record: None,
             }],
