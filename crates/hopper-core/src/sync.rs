@@ -164,6 +164,8 @@ fn execute_local_watch(ops: Vec<SyncOp>, server_root: &Path, each: &dyn Fn(usize
         .map_or(0, |d| d.as_secs());
     let backup_dir = server_root.join(BACKUP_DIR).join(stamp.to_string());
     crate::retention::schedule(server_root);
+    // A pack update sets hundreds of files aside: History's notes once.
+    let _notes = crate::backups::batch_notes();
     ops.into_iter()
         .enumerate()
         .map(|(i, op)| {
