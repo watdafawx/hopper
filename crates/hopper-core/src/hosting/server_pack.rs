@@ -724,9 +724,9 @@ fn overlay(zip_path: &Path, plan: &Plan, root: &Path, job: &Job) -> anyhow::Resu
     for (i, a) in plan.actions.iter().enumerate() {
         let Action::Copy(rel) = a else { continue };
         job.check_cancelled()?;
+        job.counted(done, total, crate::jobs::Unit::Files);
         if done % 50 == 0 {
             job.detail(format!("Copying the server pack ({done}/{total})"));
-            job.counted(done, total, crate::jobs::Unit::Files);
         }
         let mut entry = z.by_index(i)?;
         if entry.is_dir() {
@@ -752,7 +752,7 @@ fn overlay(zip_path: &Path, plan: &Plan, root: &Path, job: &Job) -> anyhow::Resu
         };
         *tops.entry(top).or_default() += 1;
     }
-    job.progress(total, total);
+    job.counted(total, total, crate::jobs::Unit::Files);
     out.copied = tops.into_iter().collect();
     Ok(out)
 }
@@ -909,6 +909,9 @@ mod tests {
         let o = overlay(&zip, &p, &root, &jobs.start("t")).unwrap();
         assert_eq!(o.mods, 2);
         assert_eq!(o.files, 4);
+        // A pack of under 50 files counts to the end too.
+        let count = jobs.snapshot()[0].overall.clone().unwrap();
+        assert_eq!(count.done, count.total);
         assert_eq!(
             o.copied,
             [
