@@ -416,7 +416,8 @@ impl TasksButton {
                             }),
                     )
                 })
-                .when(!j.done && j.count().is_none(), |c| {
+                // One waiting its turn has nothing moving to show.
+                .when(!j.done && !j.queued && j.count().is_none(), |c| {
                     c.child(
                         div().pl(rems(2.0)).child(
                             Progress::new(ElementId::Name(format!("task-bar-{id}").into()))
