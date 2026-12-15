@@ -1301,6 +1301,8 @@ impl AppView {
                 this.store.read(cx).local_panel().stop_all();
             }
             crate::tray::remove();
+            // Group sync state still being written (off the UI thread).
+            hopper::synccore::store::flush(std::time::Duration::from_secs(5));
             async {}
         }));
         if std::env::var_os("HOPPER_TEST_NOTIFY").is_some() {

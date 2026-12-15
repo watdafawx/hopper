@@ -78,6 +78,60 @@ struct Slot {
     unsent: usize,
     /// The friends this copy posts to, as the last tick saw them.
     to: Vec<String>,
+    /// What the instance was when `snap` was read from it.
+    seen: Option<Seen>,
+}
+
+/// The instance as a tick read it, and what it found besides the snapshot.
+/// While the instance stays the same, ticks reuse them rather than go through
+/// every mod (and read the pack's list) twice a second.
+struct Seen {
+    addons: Vec<hopper::instances::Addon>,
+    pack: Option<hopper::instances::PackRef>,
+    loader: String,
+    game_version: String,
+    unreadable: Option<String>,
+    only_here: Vec<String>,
+    kept: BTreeSet<Key>,
+    twins: BTreeSet<Key>,
+}
+
+impl Seen {
+    /// Everything [`local::snapshot`], [`only_here_keys`] and
+    /// [`local::pack_twins`] read is as it was.
+    fn is(&self, inst: &hopper::instances::Instance) -> bool {
+        self.addons == inst.addons
+            && self.pack == inst.pack
+            && self.loader == inst.loader
+            && self.game_version == inst.game_version
+            && self.unreadable == inst.unreadable
+            && self.only_here.iter().eq(inst.only_here.keys())
+    }
+}
+
+/// A tick's fresh read of the instance.
+struct Fresh {
+    snap: Snapshot,
+    /// Each jar's name (lower case, without `.disabled`), mod and file.
+    jars: Vec<(String, (Key, String))>,
+    seen: Seen,
+}
+
+impl Fresh {
+    fn of(inst: &hopper::instances::Instance) -> Self {
+        let seen = Seen {
+            addons: inst.addons.clone(),
+            pack: inst.pack.clone(),
+            loader: inst.loader.clone(),
+            game_version: inst.game_version.clone(),
+            unreadable: inst.unreadable.clone(),
+            only_here: inst.only_here.keys().cloned().collect(),
+            kept: only_here_keys(inst),
+            twins: local::pack_twins(inst),
+        };
+        let jars = inst.addons.iter().map(|a| (a.file_name.trim_end_matches(".disabled").to_lowercase(), (local::key_of(a), local::file_of(a)))).collect();
+        Fresh { snap: local::snapshot(inst), jars, seen }
+    }
 }
 
 /// What one friend changed while this PC was away.
@@ -168,22 +222,21 @@ impl Store {
     fn sync_save(slot: &mut Slot) {
         // Also when the engine changed: a new record makes the jars of its mod
         // worth keeping (the file holds only those of mods with a change).
-        if slot.jars_dirty || slot.dirty {
-            slot.jars_dirty = false;
-            if let Some(dir) = Self::sync_dir()
-                && let Err(e) = synccore::store::save_jars(&dir, &slot.engine, &slot.jars)
-            {
-                log::warn!("saving the jar memory of {}: {e:#}", slot.engine.copy);
-            }
-        }
-        if !slot.dirty {
-            return;
-        }
+        let jars = slot.jars_dirty || slot.dirty;
+        let state = slot.dirty;
+        slot.jars_dirty = false;
         slot.dirty = false;
-        if let Some(dir) = Self::sync_dir()
-            && let Err(e) = synccore::store::save(&dir, &slot.engine)
-        {
-            log::warn!("saving the sync state of {}: {e:#}", slot.engine.copy);
+        let Some(dir) = Self::sync_dir().filter(|_| jars || state) else { return };
+        // Made and written off the UI thread, from a copy: the files run to
+        // hundreds of KB.
+        let engine = std::sync::Arc::new(slot.engine.clone());
+        if jars {
+            let (e, list) = (engine.clone(), slot.jars.clone());
+            synccore::store::save_later(synccore::store::jars_path(&dir, &engine.copy), move || synccore::store::jars_bytes(&e, &list));
+        }
+        if state {
+            let e = engine.clone();
+            synccore::store::save_later(synccore::store::path(&dir, &engine.copy), move || synccore::store::encode(&e));
         }
     }
 
@@ -219,17 +272,17 @@ impl Store {
         let now = unix_now();
         for (local_id, copy, group) in wanted {
             let Some(inst) = self.instances.iter().find(|i| i.id == local_id) else { continue };
-            let snap = local::snapshot(inst);
             let root = inst.root.clone();
-            let kept = only_here_keys(inst);
-            let twins = local::pack_twins(inst);
-            let jars: Vec<(String, (Key, String))> = inst.addons.iter().map(|a| (a.file_name.trim_end_matches(".disabled").to_lowercase(), (local::key_of(a), local::file_of(a)))).collect();
+            // Read the instance again only when it changed since the last tick.
+            let same = self.sync.slots.get(&local_id).and_then(|s| s.seen.as_ref()).is_some_and(|s| s.is(inst));
+            let fresh = (!same).then(|| Fresh::of(inst));
             let playing = self.running(&root).is_some();
             if !self.sync.slots.contains_key(&local_id) {
-                let engine = self.sync_open(&copy, &me, &my_name, &snap);
+                let Some(f) = &fresh else { continue };
+                let engine = self.sync_open(&copy, &me, &my_name, &f.snap);
                 local::watch(&root);
                 let jars = Self::sync_dir().map(|dir| synccore::store::load_jars(&dir, &copy)).unwrap_or_default();
-                let mut slot = Slot { engine, root: root.clone(), group: group.clone(), dirty: true, posting: false, applying: false, snap: snap.clone(), jars, jars_dirty: false, known: HashSet::new(), said: HashSet::new(), shrink: 0, pack_mode: None, newer: BTreeSet::new(), hidden: HashMap::new(), away: Vec::new(), unsent: 0, to: Vec::new() };
+                let mut slot = Slot { engine, root: root.clone(), group: group.clone(), dirty: true, posting: false, applying: false, snap: f.snap.clone(), jars, jars_dirty: false, known: HashSet::new(), said: HashSet::new(), shrink: 0, pack_mode: None, newer: BTreeSet::new(), hidden: HashMap::new(), away: Vec::new(), unsent: 0, to: Vec::new(), seen: None };
                 // A swap the last run stopped in the middle is finished now.
                 match apply::recover(&root) {
                     Ok(Some(report)) => slot.engine.applied(&report),
@@ -256,20 +309,26 @@ impl Store {
             let jar_files = self.jar_group_files(&group);
             let Some(slot) = self.sync.slots.get_mut(&local_id) else { continue };
             slot.group = group.clone();
-            slot.snap = snap.clone();
-            for (jar, v) in jars {
-                if slot.jars.get(&jar) != Some(&v) {
-                    slot.jars.insert(jar, v);
-                    slot.jars_dirty = true;
+            if let Some(f) = fresh {
+                slot.snap = f.snap;
+                for (jar, v) in f.jars {
+                    if slot.jars.get(&jar) != Some(&v) {
+                        slot.jars.insert(jar, v);
+                        slot.jars_dirty = true;
+                    }
                 }
+                slot.seen = Some(f.seen);
             }
+            let Some(seen) = &slot.seen else { continue };
+            let (kept, twins) = (seen.kept.clone(), seen.twins.clone());
+            let snap = &slot.snap;
             if healthy {
                 slot.engine.touch(now);
             }
             slot.engine.game_running = playing;
             // Copies the pack ships twice: never removed or shared as removed.
             // The engine keeps the list (saved) while the pack version stays.
-            if slot.engine.keep_pack_jars(twins, &snap) {
+            if slot.engine.keep_pack_jars(twins, snap) {
                 slot.dirty = true;
             }
             // Jars got from the group or shared with it (jar sharing) are the
@@ -1340,13 +1399,29 @@ fn failed(plan: &ApplyPlan, why: &str) -> ApplyReport {
 #[cfg(test)]
 mod tests {
     // Named imports: the glob would bring in gpui's own `test` attribute.
-    use super::{PREFIX, mod_name, parse_inst};
+    use super::{Fresh, PREFIX, mod_name, parse_inst};
     use hopper::instances::Addon;
     use hopper::modnames::{Found, Names};
     use hopper::synccore;
 
     fn jar(project: u64, name: &str, file: &str) -> Addon {
         Addon { project_id: project, name: name.into(), file_name: file.into(), enabled: true, ..Default::default() }
+    }
+
+    #[test]
+    fn a_tick_reads_the_instance_again_only_when_it_changed() {
+        let mut inst = hopper::instances::Instance { addons: vec![jar(1, "A", "a.jar"), jar(2, "B", "b.jar")], loader: "neoforge".into(), ..Default::default() };
+        let seen = Fresh::of(&inst).seen;
+        assert!(seen.is(&inst));
+        inst.addons[1].enabled = false;
+        assert!(!seen.is(&inst));
+        let seen = Fresh::of(&inst).seen;
+        inst.only_here.insert("p:1".into(), Default::default());
+        assert!(!seen.is(&inst));
+        let seen = Fresh::of(&inst).seen;
+        assert_eq!(seen.kept.len(), 1);
+        inst.game_version = "1.21.1".into();
+        assert!(!seen.is(&inst));
     }
 
     #[test]

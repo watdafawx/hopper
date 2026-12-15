@@ -123,7 +123,7 @@ pub fn path(data: &Path, copy: &str) -> PathBuf {
 /// was no good (it is kept beside as `.bad` and the copy starts clean).
 pub fn load(data: &Path, copy: &str) -> anyhow::Result<Option<Engine>> {
     let p = path(data, copy);
-    let bytes = match std::fs::read(&p) {
+    let bytes = match read_saved(&p) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
@@ -142,11 +142,7 @@ pub fn load(data: &Path, copy: &str) -> anyhow::Result<Option<Engine>> {
 /// Saves through a temp file and a rename, so a crash leaves the old file
 /// or the new one, never half of one.
 pub fn save(data: &Path, engine: &Engine) -> anyhow::Result<()> {
-    let p = path(data, &engine.copy);
-    if let Some(dir) = p.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    crate::instances::write_atomic(&p, &encode(engine))
+    write(&path(data, &engine.copy), &encode(engine))
 }
 
 // ---- The jar memory ---------------------------------------------------------------
@@ -170,7 +166,7 @@ pub fn jars_path(data: &Path, copy: &str) -> PathBuf {
 /// The saved memory of `copy`; empty when there is none or the file is no
 /// good (it only improves History's wording, so it is never an error).
 pub fn load_jars(data: &Path, copy: &str) -> Jars {
-    std::fs::read(jars_path(data, copy))
+    read_saved(&jars_path(data, copy))
         .ok()
         .and_then(|b| serde_json::from_slice::<Vec<(String, Key, String)>>(&b).ok())
         .map(|v| v.into_iter().map(|(jar, key, file)| (jar, (key, file))).collect())
@@ -191,14 +187,94 @@ pub fn prune_jars(jars: &mut Jars, engine: &Engine) {
 
 /// Saves the pruned memory of the engine's copy (atomic, like [`save`]).
 pub fn save_jars(data: &Path, engine: &Engine, jars: &Jars) -> anyhow::Result<()> {
+    write(&jars_path(data, &engine.copy), &jars_bytes(engine, jars))
+}
+
+/// The pruned memory of the engine's copy as bytes.
+pub fn jars_bytes(engine: &Engine, jars: &Jars) -> Vec<u8> {
     let mut jars = jars.clone();
     prune_jars(&mut jars, engine);
-    let p = jars_path(data, &engine.copy);
+    let list: Vec<(&String, &Key, &String)> = jars.iter().map(|(j, (k, f))| (j, k, f)).collect();
+    serde_json::to_vec(&list).expect("the jar memory is plain data")
+}
+
+fn write(p: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let list: Vec<(&String, &Key, &String)> = jars.iter().map(|(j, (k, f))| (j, k, f)).collect();
-    crate::instances::write_atomic(&p, &serde_json::to_vec(&list)?)
+    crate::instances::write_atomic(p, bytes)
+}
+
+// ---- Saving off the UI thread ------------------------------------------------------
+
+/// Makes a file's bytes, on the saver thread.
+type Make = Box<dyn FnOnce() -> Vec<u8> + Send>;
+
+/// Files handed to [`save_later`] and not written yet, oldest first, and
+/// the one being written.
+struct Waiting {
+    files: Vec<(PathBuf, Make)>,
+    writing: Option<PathBuf>,
+}
+
+static WAITING: std::sync::Mutex<Waiting> = std::sync::Mutex::new(Waiting { files: Vec::new(), writing: None });
+static CHANGED: std::sync::Condvar = std::sync::Condvar::new();
+
+fn waiting() -> std::sync::MutexGuard<'static, Waiting> {
+    WAITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// [`save`] or [`save_jars`] for the app's sync tick: `make` (from a copy of
+/// the engine, see [`encode`], [`jars_bytes`]) runs and the file is written
+/// on a thread of their own, in order; a newer copy of a file replaces one
+/// still waiting. The state files run to hundreds of KB, and making and
+/// writing them stalled the window at each change made here or by a
+/// friend. [`load`] waits for a file still to be written; [`flush`] before
+/// quitting.
+pub fn save_later(path: PathBuf, make: impl FnOnce() -> Vec<u8> + Send + 'static) {
+    static SAVER: std::sync::Once = std::sync::Once::new();
+    SAVER.call_once(|| {
+        let _ = std::thread::Builder::new().name("hopper-sync-save".into()).spawn(|| loop {
+            let (p, make) = {
+                let mut w = waiting();
+                while w.files.is_empty() {
+                    w = CHANGED.wait(w).unwrap_or_else(|e| e.into_inner());
+                }
+                let (p, make) = w.files.remove(0);
+                w.writing = Some(p.clone());
+                (p, make)
+            };
+            if let Err(e) = write(&p, &make()) {
+                log::warn!("saving {}: {e:#}", p.display());
+            }
+            waiting().writing = None;
+            CHANGED.notify_all();
+        });
+    });
+    let mut w = waiting();
+    let make: Make = Box::new(make);
+    match w.files.iter_mut().find(|f| f.0 == path) {
+        Some(f) => f.1 = make,
+        None => w.files.push((path, make)),
+    }
+    CHANGED.notify_all();
+}
+
+/// Waits (at most `within`) until every [`save_later`] is written. False
+/// when some still wait.
+pub fn flush(within: std::time::Duration) -> bool {
+    let w = waiting();
+    let (w, _) = CHANGED
+        .wait_timeout_while(w, within, |w| !w.files.is_empty() || w.writing.is_some())
+        .unwrap_or_else(|e| e.into_inner());
+    w.files.is_empty() && w.writing.is_none()
+}
+
+/// A saved file's bytes, once a copy still to be written is.
+fn read_saved(p: &Path) -> std::io::Result<Vec<u8>> {
+    let pending = |w: &mut Waiting| w.writing.as_deref() == Some(p) || w.files.iter().any(|f| f.0 == p);
+    drop(CHANGED.wait_timeout_while(waiting(), std::time::Duration::from_secs(10), pending));
+    std::fs::read(p)
 }
 
 #[cfg(test)]
@@ -351,5 +427,26 @@ mod tests {
     fn an_odd_copy_id_is_a_safe_file_name() {
         let p = path(Path::new("data"), "cf:123/456 \\ x");
         assert_eq!(p.file_name().unwrap().to_string_lossy(), "cf_123_456___x.json");
+    }
+
+    #[test]
+    fn a_later_save_loads_at_once_and_the_newest_copy_is_written() {
+        let d = scratch("later");
+        let mut e = busy();
+        let copy = e.clone();
+        save_later(path(&d, &e.copy), move || encode(&copy));
+        // Read back as soon as it is written: the same engine.
+        assert_eq!(load(&d, "pack-1").unwrap().expect("saved"), e);
+        e.record(Edit { key: key(3), now: Value::Gone, why: Why::Player, batch: String::new() }, 0);
+        let copy = e.clone();
+        save_later(path(&d, &e.copy), move || encode(&copy));
+        let jars: Jars = [("a.jar".to_string(), (key(3), "cf:3".to_string()))].into();
+        let (copy, kept) = (e.clone(), jars.clone());
+        save_later(jars_path(&d, &e.copy), move || jars_bytes(&copy, &kept));
+        assert!(flush(std::time::Duration::from_secs(10)));
+        assert_eq!(std::fs::read(path(&d, "pack-1")).unwrap(), encode(&e));
+        assert_eq!(load(&d, "pack-1").unwrap().expect("saved"), e);
+        assert_eq!(load_jars(&d, "pack-1"), jars);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
