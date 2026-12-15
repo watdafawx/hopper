@@ -5574,7 +5574,7 @@ impl Store {
     /// `online`: also offer mods Hopper would fetch an older file of.
     pub fn want_reverts(&mut self, root: &Path, loader: &str, game: &str, addons: &[hopper::instances::Addon], online: bool) {
         let mtime = crate::revert_ui::mods_mtime(root);
-        if self.reverts_pending.contains(root) || self.reverts.get(root).is_some_and(|(t, _)| *t == mtime) {
+        if self.reverts_known(root, mtime) {
             return;
         }
         self.reverts_pending.insert(root.to_path_buf());
@@ -5583,6 +5583,23 @@ impl Store {
             let map = crate::revert_ui::offers(&root, &loader, &game, &addons, online);
             Msg::Reverts(root, (mtime, std::sync::Arc::new(map)))
         });
+    }
+
+    /// [`Store::want_reverts`] for an instance the store lists: its mods are
+    /// copied only when a look is due (a screen asks every frame).
+    pub fn want_reverts_of(&mut self, root: &Path, online: bool) {
+        if self.reverts_known(root, crate::revert_ui::mods_mtime(root)) {
+            return;
+        }
+        let Some(i) = self.instance(root) else { return };
+        let (r, loader, game, addons) = (i.root.clone(), i.loader.clone(), i.game_version.clone(), i.addons.clone());
+        self.want_reverts(&r, &loader, &game, &addons, online);
+    }
+
+    /// The roll-back offers are being found, or were for the mods folder as
+    /// it is.
+    fn reverts_known(&self, root: &Path, mtime: Option<std::time::SystemTime>) -> bool {
+        self.reverts_pending.contains(root) || self.reverts.get(root).is_some_and(|(t, _)| *t == mtime)
     }
 
     /// Ends a running game.
