@@ -2469,7 +2469,7 @@ impl AddonsView {
             ids.dedup();
             ids
         };
-        let review = cx.new(|_| UpdateReview { rows, skip, held, paint: Default::default() });
+        let review = cx.new(|_| UpdateReview::new(rows, skip, held));
         if !lookup.is_empty() {
             let (inst, review) = ((*inst).clone(), review.clone());
             window
@@ -6216,9 +6216,33 @@ struct UpdateReview {
     held: HashSet<u64>,
     /// Ticks dragged down the list.
     paint: drag_pick::Paint,
+    /// The list builds only the lines in view: Update all on a big pack
+    /// reviews hundreds of mods, and drawing every one took frames.
+    list: ListState,
+    lines: Vec<ReviewLine>,
+}
+
+/// A line of the review: a group's heading or a mod in it.
+#[derive(Clone, Copy)]
+enum ReviewLine {
+    Head(Risk),
+    Row(usize),
 }
 
 impl UpdateReview {
+    fn new(rows: Vec<ReviewRow>, skip: HashSet<u64>, held: HashSet<u64>) -> Self {
+        // The groups in order, each heading over its mods.
+        let lines: Vec<ReviewLine> = [Risk::Patch, Risk::Major, Risk::Pre]
+            .into_iter()
+            .flat_map(|g| {
+                let ix: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].risk == g).collect();
+                (!ix.is_empty()).then(|| std::iter::once(ReviewLine::Head(g)).chain(ix.into_iter().map(ReviewLine::Row))).into_iter().flatten()
+            })
+            .collect();
+        let list = ListState::new(lines.len(), ListAlignment::Top, px(400.));
+        Self { rows, skip, held, paint: Default::default(), list, lines }
+    }
+
     /// Names the required projects looked up; `None` is one that's
     /// installed after all (from the other site).
     fn resolve(&mut self, found: &[(u64, Option<String>)]) {
@@ -6236,6 +6260,8 @@ impl UpdateReview {
                 self.skip.remove(&pid);
             }
         }
+        // A row whose problem went is a line shorter.
+        self.list.reset(self.lines.len());
     }
 
     fn chosen(&self) -> Vec<Update> {
@@ -6297,117 +6323,6 @@ impl Render for UpdateReview {
                     }),
                 )
         });
-        let sections = groups.iter().map(|(g, rows)| {
-            let g = *g;
-            let picked = rows.iter().filter(|r| !self.skip.contains(&r.update.project_id)).count();
-            let key = match g {
-                Risk::Patch => "patch",
-                Risk::Major => "major",
-                Risk::Pre => "pre",
-            };
-            v_flex()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .py_1()
-                        .child(
-                            Checkbox::new(ElementId::Name(format!("review-group:{key}").into()))
-                                .checked(picked == rows.len())
-                                .on_click(cx.listener(move |this, v: &bool, window, cx| {
-                                    this.set_group(g, *v);
-                                    // The footer's count is the dialog's.
-                                    window.refresh();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(g.tag(cx))
-                        .child(widgets::caption(g.note(rows.len()), cx).text_xs().min_w_0()),
-                )
-                .children(rows.iter().map(|r| {
-                    let pid = r.update.project_id;
-                    let on = !self.skip.contains(&pid);
-                    let problem = r.problem();
-                    // Skipped rows fade; their warning stays readable.
-                    let dim = |d: Div| if on { d } else { d.opacity(0.55) };
-                    // Press a box and drag down the list: the rows crossed
-                    // take its new state.
-                    let view = cx.entity();
-                    let set = std::rc::Rc::new(move |v: usize, window: &mut Window, cx: &mut App| {
-                        view.update(cx, |this, cx| {
-                            let changed = if v == 1 { this.skip.remove(&pid) } else { this.skip.insert(pid) };
-                            if changed {
-                                this.held.remove(&pid);
-                                window.refresh();
-                                cx.notify();
-                            }
-                        })
-                    });
-                    let (s1, s2, paint) = (set.clone(), set.clone(), self.paint.clone());
-                    drag_pick::paint_row(h_flex(), &self.paint, "review", move |v, w, cx| s1(v, w, cx))
-                        .min_h(row_h)
-                        .pl_6()
-                        .gap_2()
-                        .child(drag_pick::paint_option(div(), &self.paint, "review", usize::from(!on), move |v, w, cx| s2(v, w, cx)).child(
-                            Checkbox::new(("review-row", pid as usize))
-                                .checked(on)
-                                .on_click(cx.listener(move |this, v: &bool, window, cx| {
-                                    // The press already set it.
-                                    if paint.active(&"review".into()) {
-                                        return;
-                                    }
-                                    this.held.remove(&pid);
-                                    if *v {
-                                        this.skip.remove(&pid);
-                                    } else {
-                                        this.skip.insert(pid);
-                                    }
-                                    window.refresh();
-                                    cx.notify();
-                                })),
-                        ))
-                        .child(dim(div().flex_none().child(widgets::thumb(r.icon.as_deref(), rems(1.25), cx))))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(dim(div().text_sm().truncate().child(r.name.clone())))
-                                .when_some(problem, |c, p| {
-                                    let tip = SharedString::from(p.clone());
-                                    c.child(
-                                        h_flex()
-                                            .id(("review-problem", pid as usize))
-                                            .gap_1()
-                                            .min_w_0()
-                                            .text_xs()
-                                            .text_color(theme.danger)
-                                            .child(Icon::new(IconName::TriangleAlert).xsmall().flex_none())
-                                            .child(div().min_w_0().truncate().child(p))
-                                            .tooltip(move |w, cx| {
-                                                gpui_kit::component::tooltip::Tooltip::new(format!(
-                                                    "{tip}. Hopper doesn't add or turn on mods with an update."
-                                                ))
-                                                .build(w, cx)
-                                            }),
-                                    )
-                                }),
-                        )
-                        .child(dim(
-                            // The versions on a tinted chip, like the mods list's.
-                            h_flex()
-                                .flex_none()
-                                .max_w(rems(14.))
-                                .min_w_0()
-                                .gap_1()
-                                .px_1p5()
-                                .rounded(crate::theme::radius_sm())
-                                .bg(theme.primary.opacity(widgets::alpha::TINT))
-                                .text_xs()
-                                .child(div().min_w_0().truncate().text_color(crate::theme::chip_ink(theme.muted_foreground)).child(r.from.clone()))
-                                .child(Icon::new(IconName::ArrowRight).xsmall().flex_none().text_color(theme.primary))
-                                .child(div().min_w_0().truncate().text_color(crate::theme::chip_ink(theme.primary)).child(r.to.clone())),
-                        ))
-                }))
-        });
         v_flex()
             .h(want.min(room))
             .gap_3()
@@ -6421,13 +6336,139 @@ impl Render for UpdateReview {
                     .children(bad_note),
             )
             .child(
-                div()
-                    .id("review-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .child(v_flex().gap_3().children(sections)),
+                div().flex_1().min_h_0().child(list(self.list.clone(), {
+                    let view = cx.entity().downgrade();
+                    move |ix, _, cx| view.update(cx, |this, cx| this.line(ix, cx)).unwrap_or_else(|_| div().into_any_element())
+                })
+                .size_full())
+                .vertical_scrollbar(&self.list),
             )
+    }
+}
+
+impl UpdateReview {
+    fn line(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        match self.lines.get(ix) {
+            // Groups after the first keep the gap they had as sections.
+            Some(ReviewLine::Head(g)) => div().when(ix > 0, |d| d.pt_3()).child(self.head(*g, cx)).into_any_element(),
+            Some(ReviewLine::Row(i)) => self.rows.get(*i).map_or_else(|| div().into_any_element(), |r| self.row(r, cx)),
+            None => div().into_any_element(),
+        }
+    }
+
+    /// A group's heading: its tick for every mod in it, and what it holds.
+    fn head(&self, g: Risk, cx: &mut Context<Self>) -> AnyElement {
+        let rows: Vec<&ReviewRow> = self.rows.iter().filter(|r| r.risk == g).collect();
+        let picked = rows.iter().filter(|r| !self.skip.contains(&r.update.project_id)).count();
+        let key = match g {
+            Risk::Patch => "patch",
+            Risk::Major => "major",
+            Risk::Pre => "pre",
+        };
+        h_flex()
+            .gap_2()
+            .py_1()
+            .child(
+                Checkbox::new(ElementId::Name(format!("review-group:{key}").into()))
+                    .checked(picked == rows.len())
+                    .on_click(cx.listener(move |this, v: &bool, window, cx| {
+                        this.set_group(g, *v);
+                        // The footer's count is the dialog's.
+                        window.refresh();
+                        cx.notify();
+                    })),
+            )
+            .child(g.tag(cx))
+            .child(widgets::caption(g.note(rows.len()), cx).text_xs().min_w_0())
+            .into_any_element()
+    }
+
+    fn row(&self, r: &ReviewRow, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let row_h = rems(2.);
+        let pid = r.update.project_id;
+        let on = !self.skip.contains(&pid);
+        let problem = r.problem();
+        // Skipped rows fade; their warning stays readable.
+        let dim = |d: Div| if on { d } else { d.opacity(0.55) };
+        // Press a box and drag down the list: the rows crossed
+        // take its new state.
+        let view = cx.entity();
+        let set = std::rc::Rc::new(move |v: usize, window: &mut Window, cx: &mut App| {
+            view.update(cx, |this, cx| {
+                let changed = if v == 1 { this.skip.remove(&pid) } else { this.skip.insert(pid) };
+                if changed {
+                    this.held.remove(&pid);
+                    window.refresh();
+                    cx.notify();
+                }
+            })
+        });
+        let (s1, s2, paint) = (set.clone(), set.clone(), self.paint.clone());
+        drag_pick::paint_row(h_flex(), &self.paint, "review", move |v, w, cx| s1(v, w, cx))
+            .min_h(row_h)
+            .pl_6()
+            .gap_2()
+            .child(drag_pick::paint_option(div(), &self.paint, "review", usize::from(!on), move |v, w, cx| s2(v, w, cx)).child(
+                Checkbox::new(("review-row", pid as usize))
+                    .checked(on)
+                    .on_click(cx.listener(move |this, v: &bool, window, cx| {
+                        // The press already set it.
+                        if paint.active(&"review".into()) {
+                            return;
+                        }
+                        this.held.remove(&pid);
+                        if *v {
+                            this.skip.remove(&pid);
+                        } else {
+                            this.skip.insert(pid);
+                        }
+                        window.refresh();
+                        cx.notify();
+                    })),
+            ))
+            .child(dim(div().flex_none().child(widgets::thumb(r.icon.as_deref(), rems(1.25), cx))))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(dim(div().text_sm().truncate().child(r.name.clone())))
+                    .when_some(problem, |c, p| {
+                        let tip = SharedString::from(p.clone());
+                        c.child(
+                            h_flex()
+                                .id(("review-problem", pid as usize))
+                                .gap_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(theme.danger)
+                                .child(Icon::new(IconName::TriangleAlert).xsmall().flex_none())
+                                .child(div().min_w_0().truncate().child(p))
+                                .tooltip(move |w, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(format!(
+                                        "{tip}. Hopper doesn't add or turn on mods with an update."
+                                    ))
+                                    .build(w, cx)
+                                }),
+                        )
+                    }),
+            )
+            .child(dim(
+                // The versions on a tinted chip, like the mods list's.
+                h_flex()
+                    .flex_none()
+                    .max_w(rems(14.))
+                    .min_w_0()
+                    .gap_1()
+                    .px_1p5()
+                    .rounded(crate::theme::radius_sm())
+                    .bg(theme.primary.opacity(widgets::alpha::TINT))
+                    .text_xs()
+                    .child(div().min_w_0().truncate().text_color(crate::theme::chip_ink(theme.muted_foreground)).child(r.from.clone()))
+                    .child(Icon::new(IconName::ArrowRight).xsmall().flex_none().text_color(theme.primary))
+                    .child(div().min_w_0().truncate().text_color(crate::theme::chip_ink(theme.primary)).child(r.to.clone())),
+            ))
+            .into_any_element()
     }
 }
 
