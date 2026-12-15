@@ -261,6 +261,9 @@ impl JavaForm {
     /// What an instance at 0 memory gets: `label` ("Default" or "Auto"),
     /// the amount, and the line under the slider that says why (None: none).
     pub fn set_fallback(&mut self, label: &'static str, memory_mb: u32, hint: Option<String>, cx: &mut Context<Self>) {
+        if (self.fallback_label, self.fallback_memory, &self.memory_hint) == (label, Some(memory_mb), &hint) {
+            return;
+        }
         self.fallback_label = label;
         self.fallback_memory = Some(memory_mb);
         self.memory_hint = hint;

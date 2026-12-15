@@ -103,9 +103,6 @@ pub struct Notice {
     pub actions: Vec<Act>,
     /// What "Details" opens under the strip (rows, more text).
     pub details: Option<AnyElement>,
-    /// Its details open the first time it shows (the player can close them
-    /// and they stay closed): for a list the player needs to see.
-    pub open_new: bool,
     /// The ✕. Ignored for [`Tier::Stop`] (those stay until fixed) unless the
     /// notice is [`Notice::closable`].
     pub dismiss: Option<Dismiss>,
@@ -129,7 +126,6 @@ impl Notice {
             primary: None,
             actions: Vec::new(),
             details: None,
-            open_new: false,
             dismiss: None,
             closable: false,
             since: 0,
@@ -189,12 +185,6 @@ impl Notice {
         self
     }
 
-    /// Opens the details the first time the notice shows ([`Notice::open_new`]).
-    pub fn open_new(mut self) -> Self {
-        self.open_new = true;
-        self
-    }
-
     pub fn dismiss(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.dismiss = Some(Rc::new(f));
         self
@@ -242,9 +232,6 @@ pub fn order(items: &[(Tier, i64)]) -> Vec<usize> {
 #[derive(Default)]
 struct SlotState {
     open: HashSet<SharedString>,
-    /// Notices whose details were opened by themselves ([`Notice::open_new`]),
-    /// so closing them sticks.
-    seen: HashSet<SharedString>,
 }
 
 /// Builds the page's notices again, for the popover (each frame it is open,
@@ -425,21 +412,14 @@ pub fn dock(dock_key: &str, notices: Vec<Notice>, window: &mut Window, cx: &mut 
     let keys: Vec<(Tier, i64)> = notices.iter().map(|n| (n.tier, n.since)).collect();
     let mut slots: Vec<Option<Notice>> = notices.into_iter().map(Some).collect();
     let sorted: Vec<Notice> = order(&keys).into_iter().filter_map(|i| slots[i].take()).collect();
-    // Details that open by themselves, once each: a list the player needs to
-    // see (`open_new`), and every problem that stops play.
+    // A problem that stops play opens its details by itself, once each.
     for n in &sorted {
-        if n.details.is_none() && n.actions.is_empty() {
+        if n.tier != Tier::Stop || (n.details.is_none() && n.actions.is_empty()) {
             continue;
         }
-        let fresh = if n.tier == Tier::Stop {
-            STOP_SEEN.with(|s| s.borrow_mut().insert(format!("{dock_key}|{}@{}", n.id, n.since)))
-        } else {
-            n.open_new && !state.read(cx).slot.seen.contains(&n.id)
-        };
-        if fresh {
+        if STOP_SEEN.with(|s| s.borrow_mut().insert(format!("{dock_key}|{}@{}", n.id, n.since))) {
             let id = n.id.clone();
             state.update(cx, |s, _| {
-                s.slot.seen.insert(id.clone());
                 s.slot.open.insert(id);
             });
         }
@@ -726,16 +706,6 @@ pub fn stop_ids(notices: &[Notice]) -> Vec<SharedString> {
 fn list(id: &SharedString, producer: &Producer, grouped: bool, window: &mut Window, cx: &mut App) -> AnyElement {
     let notices = producer(window, cx);
     let state = window.use_keyed_state(ElementId::Name(format!("notice-list:{id}").into()), cx, |_, _| SlotState::default());
-    // Details that open by themselves, once each.
-    for n in notices.iter().filter(|n| n.open_new && n.details.is_some()) {
-        if !state.read(cx).seen.contains(&n.id) {
-            let id = n.id.clone();
-            state.update(cx, |s, _| {
-                s.seen.insert(id.clone());
-                s.open.insert(id);
-            });
-        }
-    }
     let keys: Vec<(Tier, i64)> = notices.iter().map(|n| (n.tier, n.since)).collect();
     let mut slots: Vec<Option<Notice>> = notices.into_iter().map(Some).collect();
     let sorted: Vec<Notice> = order(&keys).into_iter().filter_map(|i| slots[i].take()).collect();

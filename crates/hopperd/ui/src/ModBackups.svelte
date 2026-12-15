@@ -441,7 +441,7 @@
                   {#if faces && s.head}
                     {@const [a, who, b] = headParts(s)}
                     <span class="row t"><span class="ell">{a}{#if who}<b class="who">{who}</b>{/if}{b}</span><span class="chev">{#if open.has(setKey(s))}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}</span></span>
-                    <span class="tiny muted ell">{!same(s) || ps[0]?.pack ? `${s.summary} · ` : ''}{names}</span>
+                    <span class="tiny muted ell">{!same(s) || s.minecraft || ps[0]?.pack ? `${s.summary} · ` : ''}{names}</span>
                   {:else}
                     <span class="row t"><span class="ch {same(s) ? tone(s.files[0].change) : 'muted'}">{same(s) ? s.files[0].change : 'Changed'}</span>{s.files.length} {s.files.every((f) => f.project_id) ? 'mods' : 'files'}{#if faces}<span class="chev">{#if open.has(setKey(s))}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}</span>{/if}</span>
                     <span class="tiny muted ell">{names}</span>

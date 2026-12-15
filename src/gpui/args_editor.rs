@@ -414,10 +414,19 @@ impl Render for Menu {
             jvm_editor::word_at(s.value().as_ref(), s.cursor()).1.to_ascii_lowercase()
         };
         let me = cx.entity();
+        // The typed part of each suggestion in blue, dark (or light) enough to
+        // read on the row under it: the selected row's tint is darker than
+        // the list, and the plain blue was 4.2:1 there on a light theme.
+        let hit_on = |selected: bool| {
+            let bg = if selected { crate::theme::over(theme.popover, theme.list_active) } else { theme.popover };
+            crate::theme::ink_over(theme.blue, bg)
+        };
+        let (hit_plain, hit_selected) = (hit_on(false), hit_on(true));
         let rows = open.items.iter().enumerate().skip(open.top).take(shown).map(|(i, sug)| {
             let hit = sug.insert.to_ascii_lowercase().find(&word).filter(|_| !word.is_empty());
+            let color = if i == open.selected { hit_selected } else { hit_plain };
             let label = StyledText::new(sug.insert.clone()).with_highlights(hit.map(|a| {
-                (a..a + word.len(), HighlightStyle { color: Some(theme.blue), ..Default::default() })
+                (a..a + word.len(), HighlightStyle { color: Some(color), ..Default::default() })
             }));
             let me = me.clone();
             h_flex()

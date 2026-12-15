@@ -131,8 +131,10 @@ pub fn change(root: &Path, p: &Plan, job: &Job) -> anyhow::Result<Outcome> {
         }
     })?;
     if !p.fits.is_empty() {
-        out.notes = apply_mods(root, &p.fits, p.update, p.off_none, p.off_unknown, p.who.clone(), job);
+        out.notes = apply_mods(root, &p.minecraft, &p.fits, p.update, p.off_none, p.off_unknown, p.who.clone(), job);
     }
+    // The finished card says what came of it, not the last file it fetched.
+    job.detail(result_line(&out));
     Ok(out)
 }
 
@@ -241,6 +243,10 @@ mod tests {
         assert!(off.contains(&"a.jar") && off.contains(&"c.jar"), "{off:?}");
         let sets = crate::backups::history(&root);
         assert_eq!(sets.iter().filter(|s| s.files.iter().any(|f| f.change == Change::TurnedOff)).count(), 1);
+        // The row says which Minecraft it was for.
+        let row = sets.iter().find(|s| s.files.iter().any(|f| f.change == Change::TurnedOff)).unwrap();
+        assert_eq!(row.minecraft, "1.21.4");
+        assert_eq!(row.headline().as_deref(), Some("You changed Minecraft to 1.21.4"));
         // The snapshot was taken before any of it, and puts all of it back.
         assert!(out.can_undo());
         assert_eq!(snapshots::list(&root)[0].reason, Reason::VersionChange { from: "1.21.1".into(), to: "1.21.4".into() });

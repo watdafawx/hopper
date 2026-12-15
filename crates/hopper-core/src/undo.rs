@@ -540,7 +540,7 @@ mod tests {
     }
 
     fn set(when: i64, files: Vec<Saved>) -> crate::backups::Set {
-        crate::backups::Set { dir: PathBuf::from(format!("C:/b/{when}")), when, files, pack: None }
+        crate::backups::Set { dir: PathBuf::from(format!("C:/b/{when}")), when, files, pack: None, minecraft: String::new() }
     }
 
     /// "Roll back" on the load-problem notice: the newest update that put the

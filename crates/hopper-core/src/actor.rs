@@ -526,6 +526,7 @@ pub(crate) fn note_save(old: Option<&Instance>, new: &Instance) {
     // sync (another `Who`) stays out of it. History's Undo is the player's
     // too, and travels as an undo so friends follow it.
     crate::synccore::local::note_settings(&new.root, &old.settings, &new.settings, settings_tag(&new.root));
+    crate::synccore::local::note_versions(&new.root, old, new, settings_tag(&new.root));
     match undo_batch(&new.root) {
         Some(batch) => crate::synccore::local::note_save_as(
             &new.root,

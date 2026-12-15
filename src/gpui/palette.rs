@@ -601,7 +601,10 @@ impl Palette {
                         None,
                     ),
                 };
-                // The matched letters, in the accent.
+                // The matched letters, in the accent, dark (or light) enough to
+                // read on the row: the brand orange is a fill, not a text colour.
+                let row_bg = if on { crate::theme::over(theme.popover, theme.list_hover) } else { theme.popover };
+                let accent = crate::theme::ink_over(accent, row_bg);
                 let mut at = Vec::new();
                 if matches!(row, Row::Item(_)) {
                     fuzzy::positions(&self.query, &title, &mut at);

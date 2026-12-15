@@ -267,6 +267,31 @@ fn read_pack(dir: &Path) -> Option<PackMark> {
     fs::read(dir.join(PACK)).ok().and_then(|b| serde_json::from_slice(&b).ok())
 }
 
+/// Beside a History folder's files: the Minecraft version a change of the
+/// game's version moved to ("1.21.4").
+const MINECRAFT: &str = ".minecraft.txt";
+
+/// Marks every History folder made since `since` (unix seconds) as part of
+/// moving the game to Minecraft `to`. Its mods got the files made for that
+/// version, which are often older than the ones they had: judged by their
+/// dates they read "rolled back". History says "switched" and names the
+/// version instead.
+pub fn mark_minecraft(root: &Path, since: u64, to: &str) {
+    if to.is_empty() {
+        return;
+    }
+    for d in fs::read_dir(root.join(crate::sync::BACKUP_DIR)).into_iter().flatten().flatten() {
+        let Some(stamp) = d.file_name().to_str().and_then(|s| s.parse::<u64>().ok()) else { continue };
+        if stamp >= since {
+            let _ = fs::write(d.path().join(MINECRAFT), to);
+        }
+    }
+}
+
+fn read_minecraft(dir: &Path) -> String {
+    fs::read_to_string(dir.join(MINECRAFT)).map(|s| s.trim().to_string()).unwrap_or_default()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Cand {
     project_id: u64,
@@ -632,7 +657,7 @@ pub fn record(backup_dir: &Path, saved: &Path, original_rel: &str) {
 
 /// A History folder's own notes, not entries.
 fn is_bookkeeping(name: &str) -> bool {
-    matches!(name, ORIGINS | IDS | CHECKED | REASON | PACK | SETTINGS | VERDICTS | crate::actor::WHO_FILE)
+    matches!(name, ORIGINS | IDS | CHECKED | REASON | PACK | MINECRAFT | SETTINGS | VERDICTS | crate::actor::WHO_FILE)
 }
 
 /// Beside a History folder's files: which settings a friend's shared
@@ -1097,6 +1122,9 @@ pub struct Set {
     pub files: Vec<Saved>,
     /// The pack update it is, when it is one ([`mark_pack`]).
     pub pack: Option<PackMark>,
+    /// The Minecraft version it moved the game to, when it is such a change
+    /// ([`mark_minecraft`]); empty for anything else.
+    pub minecraft: String,
 }
 
 impl Set {
@@ -1193,6 +1221,11 @@ impl Set {
             let w = self.who()?;
             return Some(format!("{} {} {name}", w.label(), c.verb()));
         }
+        // "Mia changed Minecraft to 1.21.4": what the mods' changes were for.
+        if !self.minecraft.is_empty() {
+            let w = self.who().cloned().or_else(|| self.people().into_iter().next())?;
+            return Some(format!("{} changed Minecraft to {}", w.label(), self.minecraft));
+        }
         let n = self.files.len();
         let mods = self.files.iter().all(|f| f.src.is_some() || is_jar(&f.name));
         let what = match (mods, n) {
@@ -1229,7 +1262,7 @@ impl Set {
     /// as an instance's.
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
-            "when": self.when, "size": self.size(), "pack": self.pack,
+            "when": self.when, "size": self.size(), "pack": self.pack, "minecraft": self.minecraft,
             "files": self.files.iter().map(|f| serde_json::json!({
                 "name": f.name, "size": f.size, "restore_to": f.restore_to, "download": f.download,
                 // Shown as is by the web UI.
@@ -1282,7 +1315,7 @@ impl Set {
             .collect();
         // Sets are told apart by their time; there is no folder here.
         let pack = serde_json::from_value(v["pack"].clone()).ok();
-        Some(Set { dir: PathBuf::from(when.to_string()), when, files, pack })
+        Some(Set { dir: PathBuf::from(when.to_string()), when, files, pack, minecraft: s(v, "minecraft") })
     }
 }
 
@@ -1361,6 +1394,7 @@ pub fn list(root: &Path) -> Vec<Set> {
             let reason = fs::read_to_string(dir.join(REASON)).unwrap_or_default();
             let tags = crate::actor::read_tags(&dir);
             let verdicts = read_verdicts(&dir);
+            let minecraft = read_minecraft(&dir);
             for f in &mut files {
                 f.reason = reason.clone();
                 if let Some(t) = tags.get(&f.name) {
@@ -1369,10 +1403,11 @@ pub fn list(root: &Path) -> Vec<Set> {
                     f.put_back = t.undo;
                 }
                 judge(root, inst.as_ref(), &verdicts, f);
+                for_minecraft(&minecraft, f);
             }
             files.sort_by_key(|f| f.name.to_lowercase());
             let pack = read_pack(&dir);
-            (!files.is_empty()).then_some(Set { dir, when, files, pack })
+            (!files.is_empty()).then_some(Set { dir, when, files, pack, minecraft })
         })
         .into_iter()
         .flatten()
@@ -1407,14 +1442,19 @@ pub fn history(root: &Path) -> Vec<Set> {
         match at.get(&dir).map(|&i| &mut sets[i]) {
             Some(s) => {
                 // A modpack update notes "turned on" by setting a note aside
-                // too: that entry stays, the record goes.
+                // too: that entry stays, the record goes. So does the record
+                // of a mod put in for one the same action set aside: that was
+                // one swap, which the set-aside entry already shows.
                 let shown: Vec<String> = s.files.iter().map(|f| f.name.trim_end_matches(".disabled").to_lowercase()).collect();
-                s.files.extend(files.into_iter().filter(|f| !shown.contains(&f.name.to_lowercase())));
+                let set_aside: Vec<u64> = s.files.iter().filter_map(|f| f.src.as_ref().map(|r| r.project_id)).filter(|&p| p != 0).collect();
+                let swapped_in = |f: &Saved| f.change == Change::Added && f.src.as_ref().is_some_and(|r| set_aside.contains(&r.project_id));
+                s.files.extend(files.into_iter().filter(|f| !shown.contains(&f.name.to_lowercase()) && !swapped_in(f)));
             }
             None => {
                 let pack = read_pack(&dir);
+                let minecraft = read_minecraft(&dir);
                 at.insert(dir.clone(), sets.len());
-                sets.push(Set { dir, when, files, pack })
+                sets.push(Set { dir, when, files, pack, minecraft })
             }
         }
     }
@@ -1440,6 +1480,14 @@ fn group_packs(sets: Vec<Set>) -> Vec<Set> {
         s.files.sort_by_key(|f| f.name.to_lowercase());
     }
     out
+}
+
+/// A mod's file swapped for the one made for the Minecraft version a set
+/// moved the game to (`minecraft`): "switched", whichever way its date went.
+fn for_minecraft(minecraft: &str, f: &mut Saved) {
+    if !minecraft.is_empty() && !f.put_back && matches!(f.change, Change::Updated | Change::RolledBack) {
+        f.change = Change::Switched;
+    }
 }
 
 /// A record as a History entry.
@@ -1524,7 +1572,7 @@ fn group_batches(sets: Vec<Set>) -> Vec<Set> {
     let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for s in sets {
         let mut plain = Vec::new();
-        let pack = s.pack;
+        let (pack, minecraft) = (s.pack, s.minecraft);
         for f in s.files {
             if f.batch.is_empty() {
                 plain.push(f);
@@ -1539,18 +1587,21 @@ fn group_batches(sets: Vec<Set>) -> Vec<Set> {
                     if out[i].pack.is_none() {
                         out[i].pack = pack.clone();
                     }
+                    if out[i].minecraft.is_empty() {
+                        out[i].minecraft = minecraft.clone();
+                    }
                     out[i].files.push(f);
                 }
                 None => {
                     at.insert(f.batch.clone(), out.len());
                     // Its own key: the folder it started in, and the batch.
                     let dir = PathBuf::from(format!("{}#{}", s.dir.display(), f.batch));
-                    out.push(Set { dir, when: s.when, files: vec![f], pack: pack.clone() });
+                    out.push(Set { dir, when: s.when, files: vec![f], pack: pack.clone(), minecraft: minecraft.clone() });
                 }
             }
         }
         if !plain.is_empty() {
-            out.push(Set { dir: s.dir, when: s.when, files: plain, pack });
+            out.push(Set { dir: s.dir, when: s.when, files: plain, pack, minecraft });
         }
     }
     for s in &mut out {
@@ -2407,6 +2458,60 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// A move to another Minecraft version gives mods the files made for it,
+    /// often older ones: History says the mods were switched for that
+    /// version, never "rolled back".
+    #[test]
+    fn a_minecraft_change_reads_switched_not_rolled_back() {
+        let root = std::env::temp_dir().join(format!("hopper-mc-change-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let stamp = crate::time::now();
+        let dir = root.join(crate::sync::BACKUP_DIR).join(stamp.to_string());
+        fs::create_dir_all(&dir).unwrap();
+        let (old_name, new_name) = ("shapewright-5.1.0+neoforge-1.21.1.jar", "shapewright-5.0.4+neoforge-1.21.4.jar");
+        fs::write(dir.join(old_name), b"jar").unwrap();
+        // A folder from before the change stays as it was.
+        let before = root.join(crate::sync::BACKUP_DIR).join((stamp - 10).to_string());
+        fs::create_dir_all(&before).unwrap();
+        fs::write(before.join("other-2.0.jar"), b"jar").unwrap();
+        note_swap(&root, &github_addon(old_name), &github_addon(new_name));
+        assert_eq!(read_verdicts(&dir)[old_name].change, "Rolled back");
+        mark_minecraft(&root, stamp as u64, "1.21.4");
+        let sets = list(&root);
+        let set = sets.iter().find(|s| s.dir == dir).unwrap();
+        assert_eq!(set.minecraft, "1.21.4");
+        assert_eq!(set.files.len(), 1, "the mark isn't an entry");
+        assert_eq!(set.files[0].change, Change::Switched);
+        assert_eq!(set.summary(), "1 mod switched");
+        assert!(sets.iter().find(|s| s.dir == before).unwrap().minecraft.is_empty());
+        // Whose it was names the version; Hopper Server sends it along.
+        let mut mine = set.clone();
+        mine.files[0].who = Some(crate::actor::Who::you());
+        assert_eq!(mine.headline().as_deref(), Some("You changed Minecraft to 1.21.4"));
+        mine.files[0].who = Some(crate::actor::Who::friend("Mia", "mb1", "g", ""));
+        assert_eq!(mine.headline().as_deref(), Some("Mia changed Minecraft to 1.21.4"));
+        assert_eq!(Set::from_json(&mine.to_json()).unwrap().minecraft, "1.21.4");
+        // Undo's own put-back still reads as it did.
+        let mut f = mine.files[0].clone();
+        f.change = Change::RolledBack;
+        f.put_back = true;
+        for_minecraft("1.21.4", &mut f);
+        assert_eq!(f.change, Change::RolledBack);
+        // A record of the same mod's new file put in by the same change (a
+        // friend's apply records it) isn't a second entry, whatever the mod
+        // has become since: the set-aside one says it.
+        let old = github_addon(old_name);
+        note_ids(&dir.join(old_name), &cand_of(&old), true);
+        let a = crate::instances::Addon { file_name: new_name.into(), ..old.clone() };
+        let r = crate::actor::Record { did: crate::actor::Did::Added, key: "p".into(), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new() };
+        fs::write(dir.join(crate::actor::RECORDS_FILE), serde_json::to_vec(&vec![r]).unwrap()).unwrap();
+        let sets = history(&root);
+        let set = sets.iter().find(|s| s.dir == dir).unwrap();
+        assert_eq!(set.files.len(), 1, "{:?}", set.files.iter().map(|f| (&f.name, f.change)).collect::<Vec<_>>());
+        assert_eq!(set.files[0].name, old_name);
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// A removal that a friend's change later undid (the very same file is
     /// back, on as before) is still the removal; it used to read "switched".
     #[test]
@@ -2598,6 +2703,7 @@ mod tests {
                 record: None,
             }],
             pack: None,
+            minecraft: String::new(),
         };
         let back = Set::from_json(&set.to_json()).unwrap();
         assert_eq!(back.when, set.when);

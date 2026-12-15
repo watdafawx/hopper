@@ -393,7 +393,7 @@ async fn version_change(State(app): State<Arc<App>>, headers: HeaderMap, method:
         let change = vc::Change { minecraft: b.minecraft.clone(), loader, version: b.loader_version.trim().to_string(), java, backup: b.backup_first };
         let mut r = vc::change(&root, &change, job)?;
         if !same_mc && !b.mods.is_empty() {
-            let notes = vc::apply_mods(&root, &b.mods, b.update_mods, b.off_none, b.off_unknown, by, job);
+            let notes = vc::apply_mods(&root, &b.minecraft, &b.mods, b.update_mods, b.off_none, b.off_unknown, by, job);
             r.notes.extend(notes);
             r.save(&root)?;
         }

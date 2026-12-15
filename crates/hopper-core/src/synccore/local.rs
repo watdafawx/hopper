@@ -326,6 +326,42 @@ pub fn note_settings(root: &Path, old: &LaunchSettings, new: &LaunchSettings, ta
     }
 }
 
+/// The loader and Minecraft side of [`note_save`]: a change of them the
+/// player saved, as edits for the group copy at `root`, queued with the
+/// mods the same task changes. The app's tick also finds them by comparing
+/// what it has loaded, but only once it has read the instance again after
+/// the task: the mods went to the friends a moment before, and they took
+/// the change in two passes (two History rows, the first one's mods for a
+/// Minecraft version they weren't on yet).
+pub fn note_versions(root: &Path, old: &crate::instances::Instance, new: &crate::instances::Instance, tag: Option<crate::actor::Tag>) {
+    let Some(tag) = tag.filter(|t| t.who.is_you()) else { return };
+    if !with_watched(|w| w.contains_key(&norm(root))) {
+        return;
+    }
+    let why = if tag.undo { Why::undo_of_last() } else { Why::Player };
+    for edit in version_edits(old, new, why, &tag.batch) {
+        note(root, edit);
+    }
+}
+
+/// [`note_versions`]'s pure part, valued as [`snapshot`] values them.
+fn version_edits(old: &crate::instances::Instance, new: &crate::instances::Instance, why: Why, batch: &str) -> Vec<Edit> {
+    // A pack update's loader goes with its pack version, which the tick
+    // records from what it has loaded, as before.
+    if old.unreadable.is_some() || new.unreadable.is_some() || old.pack != new.pack {
+        return Vec::new();
+    }
+    let loader = |i: &crate::instances::Instance| (!i.loader.is_empty()).then(|| Value::Text(i.loader.clone()));
+    let game = |i: &crate::instances::Instance| (i.pack.is_none() && !i.game_version.is_empty()).then(|| Value::Text(i.game_version.clone()));
+    [(Key::Loader, loader(old), loader(new)), (Key::Game, game(old), game(new))]
+        .into_iter()
+        .filter_map(|(key, was, now)| {
+            let now = now?;
+            (was.as_ref() != Some(&now)).then(|| Edit { key, now, why: why.clone(), batch: batch.to_string() })
+        })
+        .collect()
+}
+
 /// [`note_settings`]'s pure part: one edit per Java key whose shared value
 /// changed (`install` is the new Java, read from its path).
 pub fn settings_edits(old: &LaunchSettings, new: &LaunchSettings, install: Option<&JavaInstall>, why: Why, batch: &str) -> Vec<Edit> {
@@ -959,6 +995,37 @@ mod tests {
         unwatch(&root);
         note(&root, edit);
         assert!(take(&root).is_empty());
+    }
+
+    /// A Minecraft change or a loader build picked here travels with the
+    /// mods the same task changes, queued when it is saved; a pack update's
+    /// loader stays with the pack version (the tick records those).
+    #[test]
+    fn a_saved_minecraft_or_loader_change_is_an_edit() {
+        let inst = |mc: &str, loader: &str, pack: bool| crate::instances::Instance {
+            game_version: mc.into(),
+            loader: loader.into(),
+            pack: pack.then(|| crate::instances::PackRef { project_id: 7, file_id: 1, ..Default::default() }),
+            ..Default::default()
+        };
+        let text = |s: &str| Value::Text(s.into());
+        let got = version_edits(&inst("1.21.1", "neoforge-21.1.200", false), &inst("1.21.4", "neoforge-21.4.90", false), Why::Player, "b1");
+        assert_eq!(
+            got,
+            vec![
+                Edit { key: Key::Loader, now: text("neoforge-21.4.90"), why: Why::Player, batch: "b1".into() },
+                Edit { key: Key::Game, now: text("1.21.4"), why: Why::Player, batch: "b1".into() },
+            ]
+        );
+        // Only the loader build moved.
+        let got = version_edits(&inst("1.21.1", "neoforge-21.1.200", false), &inst("1.21.1", "neoforge-21.1.210", false), Why::Player, "");
+        assert_eq!(got.iter().map(|e| e.key.clone()).collect::<Vec<_>>(), [Key::Loader]);
+        // Nothing moved, or a modpack (its version is the pack's).
+        assert!(version_edits(&inst("1.21.1", "neoforge-21.1.200", false), &inst("1.21.1", "neoforge-21.1.200", false), Why::Player, "").is_empty());
+        assert!(version_edits(&inst("1.21.1", "neoforge-21.1.200", true), &inst("1.21.4", "neoforge-21.4.90", true), Why::Player, "").iter().all(|e| e.key != Key::Game));
+        let mut moved = inst("1.21.4", "neoforge-21.4.90", true);
+        moved.pack.as_mut().unwrap().file_id = 2;
+        assert!(version_edits(&inst("1.21.1", "neoforge-21.1.200", true), &moved, Why::Player, "").is_empty());
     }
 
     /// A change saved just before Hopper closes still becomes a record on the

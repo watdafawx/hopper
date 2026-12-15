@@ -685,8 +685,18 @@ pub fn mod_check_with(inst: &Instance, mc: &str, loader: &str, progress: &(dyn F
 /// the `None` ones (and `Unknown`, when `off_unknown`). Notes for the
 /// record. Every file it changes goes to the instance's History under one
 /// row of `who`: an updated jar is set aside there, a switched-off mod is
-/// noted.
-pub fn apply_mods(root: &Path, fits: &[ModFit], update: bool, off_none: bool, off_unknown: bool, who: crate::actor::Who, job: &Job) -> Vec<String> {
+/// noted. `minecraft` is the version the game moved to, which History names.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_mods(root: &Path, minecraft: &str, fits: &[ModFit], update: bool, off_none: bool, off_unknown: bool, who: crate::actor::Who, job: &Job) -> Vec<String> {
+    let since = crate::time::now().max(0) as u64;
+    let notes = apply_mods_in(root, fits, update, off_none, off_unknown, who, job);
+    // History tells the change by the version it was for, not by the
+    // files' dates.
+    crate::backups::mark_minecraft(root, since, minecraft);
+    notes
+}
+
+fn apply_mods_in(root: &Path, fits: &[ModFit], update: bool, off_none: bool, off_unknown: bool, who: crate::actor::Who, job: &Job) -> Vec<String> {
     let _row = crate::actor::batch(root, who);
     let Some(mut inst) = instances::load(root) else { return Vec::new() };
     let (mut updated, mut off, mut failed) = (0, 0, Vec::new());

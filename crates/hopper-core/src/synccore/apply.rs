@@ -214,12 +214,26 @@ pub fn plan_downloads(plan: &ApplyPlan) -> bool {
 }
 
 /// The finished card's line: "Updated 6 mods", or "Made 4 changes" when not
-/// every change was a mod's. `None` when nothing went in.
+/// every change was a mod's, or "Now on Minecraft 1.21.4 · 14 mods changed"
+/// for a friend's move to another version. `None` when nothing went in.
 pub fn done_line(plan: &ApplyPlan, report: &ApplyReport) -> Option<String> {
     let n = report.results.iter().filter(|r| r.outcome == Outcome::Done).count();
     let mods = plan.steps.iter().all(|s| matches!(s.key, Key::Mod(_)));
     let s = if n == 1 { "" } else { "s" };
+    if let Some(mc) = minecraft_done(plan, report) {
+        let m = report.results.iter().filter(|r| r.outcome == Outcome::Done && matches!(r.key, Key::Mod(_))).count();
+        let s = if m == 1 { "" } else { "s" };
+        return Some(if m == 0 { format!("Now on Minecraft {mc}") } else { format!("Now on Minecraft {mc} · {m} mod{s} changed") });
+    }
     (n > 0).then(|| if mods { format!("Updated {n} mod{s}") } else { format!("Made {n} change{s}") })
+}
+
+/// The Minecraft version a plan moved the game to, when its step went in.
+pub fn minecraft_done(plan: &ApplyPlan, report: &ApplyReport) -> Option<String> {
+    plan.steps.iter().find_map(|s| match (&s.key, &s.to) {
+        (Key::Game, Value::Text(v)) if report.results.iter().any(|r| r.key == s.key && r.by == s.by && r.outcome == Outcome::Done) => Some(v.clone()),
+        _ => None,
+    })
 }
 
 pub fn run(root: &Path, plan: &ApplyPlan, fetch: &dyn Fetch, job: &Job) -> ApplyReport {
@@ -902,5 +916,20 @@ mod tests {
         assert_eq!(done_line(&mods, &report(vec![Outcome::Blocked])), None);
         let mixed = plan(vec![step(1, Value::Gone, on("a"), "ana"), setting(Key::Memory, "-/4096")]);
         assert_eq!(done_line(&mixed, &report(vec![Outcome::Done, Outcome::Done])), Some("Made 2 changes".into()));
+    }
+
+    #[test]
+    fn a_friends_move_to_another_minecraft_says_so_on_the_card() {
+        let by = dot("ana", 1);
+        let mc = Step { key: Key::Game, from: Value::Text("1.21.1".into()), to: Value::Text("1.21.4".into()), by: by.clone(), ..step(1, Value::Gone, on("a"), "ana") };
+        let plan = ApplyPlan { steps: vec![mc, step(2, Value::Gone, on("a"), "ana"), step(3, Value::Gone, on("b"), "ana")], waits: vec![] };
+        let res = |key: Key, outcome: Outcome| StepResult { key, by: by.clone(), outcome };
+        let all = ApplyReport { results: vec![res(Key::Game, Outcome::Done), res(Key::Mod("a".into()), Outcome::Done), res(Key::Mod("b".into()), Outcome::Done)] };
+        assert_eq!(minecraft_done(&plan, &all), Some("1.21.4".into()));
+        assert_eq!(done_line(&plan, &all), Some("Now on Minecraft 1.21.4 · 2 mods changed".into()));
+        // The version didn't go in (a modpack sets its own): the plain line.
+        let failed = ApplyReport { results: vec![res(Key::Game, Outcome::Failed("pack".into())), res(Key::Mod("a".into()), Outcome::Done)] };
+        assert_eq!(minecraft_done(&plan, &failed), None);
+        assert_eq!(done_line(&plan, &failed), Some("Made 1 change".into()));
     }
 }

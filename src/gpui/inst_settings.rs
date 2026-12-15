@@ -112,6 +112,10 @@ struct Seen {
     window: Option<hopper::instances::WindowSetting>,
     channel: u32,
     options: bool,
+    /// The pack's version: not a setting of the form, but a pack update
+    /// renames the instance and moves its Minecraft and loader, and its
+    /// author is who changed them.
+    pack: String,
 }
 
 impl Seen {
@@ -122,8 +126,18 @@ impl Seen {
             window: inst.settings.own_window(),
             channel: inst.settings.release_channel,
             options: inst.settings.use_my_options,
+            pack: inst.pack.as_ref().map(|p| format!("{}|{}", p.project_id, p.file_id)).unwrap_or_default(),
         }
     }
+}
+
+/// A field the form follows that took a change from outside, with the quiet
+/// line under it ("Updated by Mia") while it still shows that value.
+#[derive(Clone, Copy, PartialEq)]
+enum Took {
+    Name,
+    Minecraft,
+    Loader,
 }
 
 /// One of the settings [`Seen`] covers.
@@ -187,6 +201,9 @@ pub struct InstanceSettings {
     /// Settings changed from outside that the player had edited: their edit
     /// stays until they pick ("Use theirs" / "Keep mine").
     late: Vec<Other>,
+    /// Fields that took a change from outside: what they show, and the
+    /// "Updated by" line under them (the Java form keeps its own).
+    took: Vec<(Took, String, String)>,
     game_version: String,
     loader: String,
     channel: u32,
@@ -243,6 +260,7 @@ impl InstanceSettings {
             java,
             seen: Seen::default(),
             late: Vec::new(),
+            took: Vec::new(),
             game_version: String::new(),
             loader: String::new(),
             channel: 1,
@@ -310,17 +328,10 @@ impl InstanceSettings {
             s.java_args.clone(),
             inst.game_version.clone(),
         );
-        // Hopper picks this instance's memory while it's at 0: the slider's
-        // left end says how much and why.
-        let default_mem = self.store.read(cx).settings().default_memory_mb;
-        let (label, fallback, hint) = if s.memory_auto {
-            let p = hopper::memory::pick_for(&inst, hopper::memory::pc_mb());
-            ("Auto", p.given_mb, Some(p.note().unwrap_or_else(|| p.source())))
-        } else {
-            ("Default", default_mem, None)
-        };
+        let (label, fallback, hint) = self.memory_fallback(&inst, cx);
         self.seen = Seen::of(&inst);
         self.late.clear();
+        self.took.clear();
         self.java.update(cx, |j, cx| {
             j.set_fallback(label, fallback, hint, cx);
             j.set(mem, &path, &args, Some(gv), window, cx)
@@ -542,7 +553,14 @@ impl InstanceSettings {
                 .background_spawn(async move { cf::loader_versions(&gv) })
                 .await;
             this.update(cx, |this, cx| {
+                let kind = this.loader.split('-').next().unwrap_or("").to_string();
                 match r {
+                    // This loader's list didn't answer: that is "couldn't check",
+                    // not "no build", and the next look tries again.
+                    Ok(_) if !kind.is_empty() && cf::loader_unreached(&key, &kind) => {
+                        this.loaders.remove(&key);
+                        this.loaders_failed.insert(key, format!("{kind} list didn't answer"));
+                    }
                     Ok(v) => {
                         this.loaders.insert(key, v);
                     }
@@ -594,6 +612,11 @@ impl InstanceSettings {
     /// saved loader back.
     fn pick_minecraft(&mut self, v: String, cx: &mut Context<Self>) {
         if self.game_version == v {
+            // Picking it again asks again for builds that couldn't be listed.
+            if self.loaders_failed.contains_key(&v) {
+                self.want_loaders(cx);
+                cx.notify();
+            }
             return;
         }
         let saved = self.root.as_ref().and_then(|r| self.store.read(cx).instance(r)).map(|i| (i.game_version.clone(), i.loader.clone()));
@@ -830,6 +853,17 @@ impl InstanceSettings {
         hopper::java_sync::save_line(&sj.group, &|k| sj.on.contains(k), &saved.settings, &edited.settings)
     }
 
+    /// What the memory slider's left end stands for: Hopper picks this
+    /// instance's memory while it's at 0, and says how much and why.
+    fn memory_fallback(&self, inst: &hopper::instances::Instance, cx: &App) -> (&'static str, u32, Option<String>) {
+        if inst.settings.memory_auto {
+            let p = hopper::memory::pick_for(inst, hopper::memory::pc_mb());
+            ("Auto", p.given_mb, Some(p.note().unwrap_or_else(|| p.source())))
+        } else {
+            ("Default", self.store.read(cx).settings().default_memory_mb, None)
+        }
+    }
+
     /// Takes in what the saved instance says now, while the form is open (a
     /// group's sync, a Minecraft change from elsewhere, a Java download that
     /// finished). What the player hasn't touched shows the new value at once;
@@ -837,11 +871,13 @@ impl InstanceSettings {
     /// does the same for the memory, Java and arguments.
     fn follow_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
-        let (java, gv, seen) = {
+        let (java, gv, seen, fallback) = {
             let Some(inst) = self.store.read(cx).instance(&root) else { return };
             let s = &inst.settings;
-            ((s.memory_mb, s.java_path.clone(), s.java_args.trim().to_string()), inst.game_version.clone(), Seen::of(inst))
+            ((s.memory_mb, s.java_path.clone(), s.java_args.trim().to_string()), inst.game_version.clone(), Seen::of(inst), self.memory_fallback(inst, cx))
         };
+        // Auto's "about right for N mods" counts the mods there are now.
+        self.java.update(cx, |j, cx| j.set_fallback(fallback.0, fallback.1, fallback.2, cx));
         let store = self.store.clone();
         let who = move |p: Part, cx: &App| {
             let key = match p {
@@ -871,11 +907,40 @@ impl InstanceSettings {
                 hopper::form_follow::Step::Same => {}
             }
         }
+        // Who it was, for the quiet line under each field that takes it: the
+        // friend whose change it is, as the Java form says it.
+        let by = |key: Key, cx: &App| {
+            let key = if base.pack != seen.pack { Key::Pack } else { key };
+            hopper::form_follow::updated_note(self.root.as_ref().and_then(|r| self.store.read(cx).sync_by(r, &key)).as_deref())
+        };
+        let notes: Vec<(Took, String, String)> = take
+            .iter()
+            .flat_map(|o| match o {
+                Other::Name => vec![(Took::Name, by(Key::Pack, cx), seen.name.clone())],
+                Other::Minecraft => [(Took::Minecraft, Key::Game, &base.minecraft.0, &seen.minecraft.0), (Took::Loader, Key::Loader, &base.minecraft.1, &seen.minecraft.1)]
+                    .into_iter()
+                    .filter(|(.., was, now)| was != now)
+                    .map(|(t, key, _, now)| (t, by(key, cx), now.clone()))
+                    .collect(),
+                _ => Vec::new(),
+            })
+            .collect();
+        for (t, note, shown) in notes {
+            self.took.retain(|(x, ..)| *x != t);
+            self.took.push((t, shown, note));
+        }
         for o in take {
             self.late.retain(|l| *l != o);
             self.take(o, window, cx);
         }
         cx.notify();
+    }
+
+    /// The quiet "Updated by Mia" under a field that took a change from
+    /// outside, while it still shows that value (`now`).
+    fn took_note(&self, t: Took, now: &str, cx: &App) -> Option<AnyElement> {
+        let (_, _, note) = self.took.iter().find(|(x, shown, _)| *x == t && shown == now)?;
+        Some(widgets::fine_print(note.clone(), cx).into_any_element())
     }
 
     /// What the form shows of the settings [`Seen`] covers.
@@ -886,6 +951,7 @@ impl InstanceSettings {
             window: self.window_own.then(|| self.window_form.read(cx).value(cx)),
             channel: self.channel,
             options: self.use_my_options,
+            pack: self.seen.pack.clone(),
         }
     }
 
@@ -978,6 +1044,7 @@ impl InstanceSettings {
                 // next is told from an edit by this, not by the older load.
                 self.seen = Seen::of(&saved);
                 self.late.clear();
+                self.took.clear();
                 self.java.update(cx, |j, cx| j.saved(cx));
                 // The store reads it back now, not on a later message: until it
                 // does, it still holds the old copy, and the form would take
@@ -1255,6 +1322,7 @@ impl Render for InstanceSettings {
                         .child(widgets::field_picker("mc", self.game_version.clone(), items, rem, pick)),
                 )
                 .children(self.mc_panel(cx))
+                .children(self.took_note(Took::Minecraft, &self.game_version, cx))
                 .into_any_element()
         };
 
@@ -1354,6 +1422,7 @@ impl Render for InstanceSettings {
                         )
                 }))
                 .children(self.loader_changes_view(cx))
+                .children(self.took_note(Took::Loader, &self.loader, cx))
                 .into_any_element()
         };
 
@@ -1381,12 +1450,18 @@ impl Render for InstanceSettings {
         let group_sync = crate::java_sync::block(&self.store, &root, cx);
         let shares_args = crate::java_sync::shares_args(&self.store, &root, cx);
         self.java.update(cx, |j, cx| j.set_shared_args(shares_args, cx));
+        let name_now = self.name.read(cx).value().trim().to_string();
+        let name_note = self.took_note(Took::Name, &name_now, cx);
         let top = settings_form(rem)
             .when_some(group_sync, |f, block| f.child(Field::new().label("Group sync").items_start().child(block)))
             .child(
-                Field::new()
-                    .label("Name")
-                    .child(div().w_full().max_w(rems(FIELD_W)).child(Input::new(&self.name))),
+                Field::new().label("Name").when(name_note.is_some(), |f| f.items_start()).child(
+                    v_flex()
+                        .w_full()
+                        .gap_1p5()
+                        .child(div().w_full().max_w(rems(FIELD_W)).child(Input::new(&self.name)))
+                        .children(name_note),
+                ),
             )
             .child(Field::new().label("Minecraft").items_start().child(minecraft))
             .child(Field::new().label("Loader").items_start().child(loader));

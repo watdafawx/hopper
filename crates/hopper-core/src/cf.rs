@@ -1212,13 +1212,31 @@ pub fn loader_versions(game_version: &str) -> anyhow::Result<Vec<LoaderVersion>>
     if let Some(v) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(game_version) {
         return Ok(v.clone());
     }
-    let v = open_loader_versions(game_version);
+    let (v, unreached) = loader_lists(game_version);
     anyhow::ensure!(!v.is_empty(), "Couldn't list loader versions for Minecraft {game_version}");
-    CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(game_version.to_string(), v.clone());
+    // A list that didn't answer isn't "no builds": it is asked again next time,
+    // and `loader_unreached` tells the two apart until then.
+    let mut gone = UNREACHED.lock().unwrap_or_else(|e| e.into_inner());
+    if unreached.is_empty() {
+        gone.remove(game_version);
+        CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(game_version.to_string(), v.clone());
+    } else {
+        gone.insert(game_version.to_string(), unreached);
+    }
     Ok(v)
+}
+
+static UNREACHED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Vec<&'static str>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The last `loader_versions` for `game_version` couldn't reach the `kind`
+/// loader's list ("fabric", "forge"...), so a missing build there means
+/// "couldn't check", not "there is none".
+pub fn loader_unreached(game_version: &str, kind: &str) -> bool {
+    UNREACHED.lock().unwrap_or_else(|e| e.into_inner()).get(game_version).is_some_and(|k| k.contains(&kind))
 }
 
 /// NeoForge's version for a Minecraft version starts with: 1.21.1 → "21.1.",
@@ -1233,6 +1251,11 @@ fn neoforge_prefix(mc: &str) -> String {
 
 /// The loaders' own version lists (no key needed), newest first per loader.
 pub fn open_loader_versions(mc: &str) -> Vec<LoaderVersion> {
+    loader_lists(mc).0
+}
+
+/// The lists, and the loaders whose list didn't answer.
+fn loader_lists(mc: &str) -> (Vec<LoaderVersion>, Vec<&'static str>) {
     fn json(url: &str) -> Option<serde_json::Value> {
         agent().get(url).call().ok()?.body_mut().read_json().ok()
     }
@@ -1248,6 +1271,11 @@ pub fn open_loader_versions(mc: &str) -> Vec<LoaderVersion> {
         let mut out = hs.into_iter().map(|h| h.join().ok().flatten());
         [out.next().flatten(), out.next().flatten(), out.next().flatten(), out.next().flatten()]
     });
+    let unreached: Vec<&'static str> = [("neoforge", &neo), ("forge", &forge), ("fabric", &fabric), ("quilt", &quilt)]
+        .into_iter()
+        .filter(|(_, v)| v.is_none())
+        .map(|(k, _)| k)
+        .collect();
     let mut out: Vec<LoaderVersion> = Vec::new();
     let mut push = |kind: &str, versions: Vec<String>| {
         let mut versions = versions;
@@ -1303,7 +1331,7 @@ pub fn open_loader_versions(mc: &str) -> Vec<LoaderVersion> {
             );
         }
     }
-    out
+    (out, unreached)
 }
 
 #[cfg(test)]

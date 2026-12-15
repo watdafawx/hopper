@@ -761,8 +761,8 @@ impl BackupsView {
                 .when(faces, |r| r.child(div().text_color(cx.theme().muted_foreground).child(chevron))),
         };
         // The counts, unless the headline already says them ("You turned
-        // off 2 mods").
-        let counts = headline.is_some() && (!same || set.who().is_some_and(|w| !w.pack.is_empty()));
+        // off 2 mods"; "You changed Minecraft to 1.21.4" doesn't).
+        let counts = headline.is_some() && (!same || !set.minecraft.is_empty() || set.who().is_some_and(|w| !w.pack.is_empty()));
         let caption = if counts { format!("{} · {names}", set.summary()) } else { names };
         // Its files, when open, are rows of their own in the list.
         let caption = if beside { caption } else { format!("{} · {caption}", hm(set.when)) };

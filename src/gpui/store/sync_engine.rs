@@ -324,6 +324,11 @@ impl Store {
             let allow_sources = self.settings.allow_sources;
             let push_wait = self.settings.push_by_hand && !self.push_now.contains(&local_id);
             let busy = self.follow_busy(&root);
+            // A task of this PC's still changing the instance (a Minecraft
+            // change, an update of many mods): what it did so far waits for
+            // the rest, so the friends get it as one change, not one pass for
+            // each tick it ran over. A quick change ends before the next tick.
+            let working = self.is_busy(&root);
             let jar_files = self.jar_group_files(&group);
             let Some(slot) = self.sync.slots.get_mut(&local_id) else { continue };
             slot.group = group.clone();
@@ -424,6 +429,7 @@ impl Store {
             let to: Vec<String> = members.iter().map(|(id, _)| id.clone()).collect();
             let post = (healthy || force)
                 && !push_wait
+                && !(working && !slot.applying && slot.engine.unsent(&to) > 0)
                 && !slot.posting
                 && !to.is_empty()
                 && self.sync.post_failed_at.is_none_or(|t| t.elapsed() >= POST_RETRY);
@@ -777,9 +783,15 @@ impl Store {
                 let mut plan = plan.clone();
                 bridge::keep_pack_twins(&inst, &pack_keeps, &mut plan);
                 let fetch = bridge::InstFetch::prepare(&inst, &plan, allow, &group, job).with_javas(javas);
+                let since = unix_now();
                 let report = apply::run(&root, &plan, &fetch, job);
                 if let Err(e) = fetch.finish(&plan, &report) {
                     log::warn!("updating the instance's records after a sync apply: {e:#}");
+                }
+                // A friend's move to another Minecraft: its mods' files are
+                // the ones for that version, which History says.
+                if let Some(mc) = apply::minecraft_done(&plan, &report) {
+                    hopper::backups::mark_minecraft(&root, since, &mc);
                 }
                 if let Some(line) = apply::done_line(&plan, &report) {
                     job.detail(line);
@@ -1422,6 +1434,15 @@ impl Store {
             })
             .collect();
         Some(SyncJava { group, on: slot.engine.shared.clone(), theirs, old: self.sync_old_friends(root) })
+    }
+
+    /// The friend whose change `key` of the group copy at `root` holds now,
+    /// for the quiet "Updated by Mia" under a Settings field that took it.
+    /// None when it's this PC's own, nobody's yet, or no group copy.
+    pub fn sync_by(&self, root: &Path, key: &Key) -> Option<String> {
+        let slot = self.sync.slots.values().find(|s| s.root == root)?;
+        let c = slot.engine.group_values(std::slice::from_ref(key)).into_iter().next()??;
+        (c.dot.author != slot.engine.me).then(|| c.name.clone())
     }
 
     /// The Java at `path` in the list Hopper found (none while it looks).

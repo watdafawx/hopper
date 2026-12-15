@@ -495,6 +495,33 @@ pub fn ink_on(c: Hsla, base: Hsla, alpha: f32) -> Hsla {
     out
 }
 
+/// `c` as text right on `bg` (what is painted under it, see [`over`]): moved
+/// darker on a light theme and lighter on a dark one, just far enough to read
+/// at [`INK_RATIO`]. For letters picked out in a colour inside a list (the
+/// matched part of a suggestion), where the row under them may be selected.
+pub fn ink_over(c: Hsla, bg: Hsla) -> Hsla {
+    let b = gpui_kit::Rgba::from(bg);
+    let under = Rgba(b.r, b.g, b.b, 1.0);
+    let step = if is_light() { -0.01 } else { 0.01 };
+    let mut out = c;
+    for _ in 0..100 {
+        let t = gpui_kit::Rgba::from(out);
+        if ratio(Rgba(t.r, t.g, t.b, 1.0), under) >= INK_RATIO {
+            break;
+        }
+        out.l = (out.l + step).clamp(0.0, 1.0);
+    }
+    out
+}
+
+/// `top` (with its alpha) painted over the opaque `base`: the colour a row's
+/// fill ends up on screen.
+pub fn over(base: Hsla, top: Hsla) -> Hsla {
+    let (b, t) = (gpui_kit::Rgba::from(base), gpui_kit::Rgba::from(top));
+    let m = |x: f32, y: f32| x + (y - x) * t.a;
+    Hsla::from(gpui_kit::Rgba { r: m(b.r, t.r), g: m(b.g, t.g), b: m(b.b, t.b), a: 1.0 })
+}
+
 /// A chip's or status pill's text colour. On a light theme the colour is
 /// mixed half way to black (in sRGB), so a label on its own faint tint reads
 /// well past 4.5:1 whatever the hue: the plain colour is 1.5-4:1 there.
