@@ -540,20 +540,16 @@ impl AddonsView {
         let words = |t: String| div().flex_none().whitespace_nowrap().child(t);
         let shown: Vec<&String> = b.need.iter().take(2).collect();
         let more = b.need.len().saturating_sub(shown.len());
-        let mut pieces: Vec<AnyElement> = Vec::new();
+        let mut pieces: Vec<Vec<AnyElement>> = Vec::new();
         for (i, f) in shown.iter().enumerate() {
             let chip = crate::logs::mod_ref(&self.store, &inst.root, f, &format!("need:{i}"), cx);
-            pieces.push(if i == 0 {
-                chip
-            } else {
-                h_flex().items_center().child(words(if more > 0 { ", " } else { " and " }.into())).child(chip).into_any_element()
-            });
+            pieces.push(if i == 0 { vec![chip] } else { vec![words(if more > 0 { ", " } else { " and " }.into()).into_any_element(), chip] });
         }
         if more > 0 {
-            pieces.push(words(format!(" and {more} more")).into_any_element());
+            pieces.push(vec![words(format!(" and {more} more")).into_any_element()]);
         }
         let tail = hopper::removal::start_tail(b.need.len(), server);
-        pieces.push(words(format!(". {tail}")).into_any_element());
+        pieces.push(vec![words(format!(". {tail}")).into_any_element()]);
         // The files each fix acts on.
         let (gone, need) = (b.gone.clone(), b.need.clone());
         let view2 = view.clone();
@@ -597,6 +593,13 @@ impl AddonsView {
         let (back, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut p.undo).into_iter().partition(|(f, _)| files.contains(f));
         p.undo = keep;
         let items: Vec<Undo> = back.into_iter().map(|(_, u)| u).collect();
+        // The toast's Undo has nothing left to put back once the whole run is back.
+        if let Some(kept) = &self.removed_open {
+            let mut open = kept.borrow_mut();
+            if open.as_ref().is_some_and(|o| o.root == root && items.len() >= o.run.items.len()) {
+                *open = None;
+            }
+        }
         let store = self.store.clone();
         undo_items(&store, None, root, items, window, cx);
         self.resync(cx);

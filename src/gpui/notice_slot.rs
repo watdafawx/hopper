@@ -95,7 +95,7 @@ pub struct Notice {
     /// The subject drawn with inline elements (mod names with their icons,
     /// each opening the mod's page) in place of its plain text, which stays
     /// for the tooltip and narrow layouts. See [`Notice::subject_rich`].
-    pub rich: Option<Vec<AnyElement>>,
+    pub rich: Option<Vec<Vec<AnyElement>>>,
     /// Its main action: the one kept in the "N more" list too.
     pub primary: Option<Act>,
     /// Its other actions: on the strip while it has the room (words, then
@@ -153,14 +153,15 @@ impl Notice {
     /// wrapped, at the strip's edge. Build the mod names with
     /// `widgets::mod_link` so each has its icon and opens its page.
     pub fn subject_rich(self, plain: impl Into<SharedString>, rich: impl IntoElement) -> Self {
-        self.subject_pieces(plain, vec![rich.into_any_element()])
+        self.subject_pieces(plain, vec![vec![rich.into_any_element()]])
     }
 
     /// [`Notice::subject_rich`] in pieces: where the strip is too narrow for
     /// all of them it shows the first ones that fit whole, then "…". A piece
-    /// is a mod with its icon (a separator goes with the mod after it), so
-    /// an icon is never cut through.
-    pub fn subject_pieces(mut self, plain: impl Into<SharedString>, pieces: Vec<AnyElement>) -> Self {
+    /// is a mod with its icon (the separator before it goes with it), so an
+    /// icon is never cut through. A piece is a few flat elements (each
+    /// `flex_none`), not a row of its own: a nested row measures too narrow.
+    pub fn subject_pieces(mut self, plain: impl Into<SharedString>, pieces: Vec<Vec<AnyElement>>) -> Self {
         self = self.subject(plain);
         self.rich = self.subject.is_some().then_some(pieces);
         self
@@ -380,14 +381,16 @@ struct Clip {
     /// Each piece's width, once it was drawn.
     widths: Vec<Option<f32>>,
     cut: usize,
+    /// The line's width when `cut` was worked out.
+    room: f32,
 }
 
 /// The room a "…" takes after the last piece shown.
-const ELLIPSIS_W: f32 = 14.;
+const ELLIPSIS_W: f32 = 18.;
 
 /// How many leading pieces of widths `widths` show in `room` px: all when
-/// they fit, else the whole ones that fit beside a "…" (at least one: a
-/// piece wider than the room cuts itself).
+/// they fit, else the whole ones that fit beside a "…" (none when not even
+/// the first does: the "…" alone says there is more, the tooltip has it).
 fn pieces_cut(widths: &[f32], room: f32) -> usize {
     if widths.iter().sum::<f32>() <= room + 0.5 {
         return widths.len();
@@ -401,7 +404,7 @@ fn pieces_cut(widths: &[f32], room: f32) -> usize {
         sum += w;
         k += 1;
     }
-    k.max(1)
+    k
 }
 
 /// How long a strip flashes after its chip is clicked.
@@ -655,12 +658,14 @@ const FOLD: usize = 2;
 /// laid out: the widths of the pieces are learned from the first frame that
 /// draws them all, then every frame is right (no piece, and no icon, is
 /// ever cut through).
-fn subject_row(id: &SharedString, key: SharedString, mut pieces: Vec<AnyElement>, state: &Entity<DockState>, cx: &mut App) -> AnyElement {
+fn subject_row(id: &SharedString, key: SharedString, mut pieces: Vec<Vec<AnyElement>>, state: &Entity<DockState>, cx: &mut App) -> AnyElement {
+    pieces.retain(|p| !p.is_empty());
     // One piece is its own line: it cuts itself with an ellipsis (a name).
-    if pieces.len() == 1 {
-        return pieces.pop().unwrap_or_else(|| div().into_any_element());
+    if pieces.len() <= 1 {
+        return h_flex().min_w_0().items_center().children(pieces.into_iter().flatten()).into_any_element();
     }
     let n = pieces.len();
+    let lens: Vec<usize> = pieces.iter().map(Vec::len).collect();
     let clip = state.read(cx).clips.get(id).filter(|c| c.key == key && c.widths.len() == n).cloned();
     let cut = clip.as_ref().map_or(n, |c| c.cut.min(n));
     let (state2, id2, view) = (state.clone(), id.clone(), state.entity_id());
@@ -670,24 +675,31 @@ fn subject_row(id: &SharedString, key: SharedString, mut pieces: Vec<AnyElement>
         .min_w_0()
         .overflow_hidden()
         .items_center()
-        .children(pieces.into_iter().take(cut).map(|p| div().flex_none().max_w_full().child(p)))
-        .when(cut < n, |r| r.child(div().flex_none().child("…")))
+        .children(pieces.into_iter().take(cut).flatten())
+        // A "…" with no room would show half of one: it waits for 18 px.
+        .when(cut < n && clip.as_ref().is_none_or(|c| c.room >= ELLIPSIS_W), |r| r.child(div().flex_none().child("…")))
         .child(canvas(|_, _, _| {}, |_, _, _, _| {}).absolute().inset_0())
         .on_children_prepainted(move |b, _, cx| {
             let Some(outer) = b.last() else { return };
-            let shown = cut.min(b.len().saturating_sub(1));
             let mut widths = clip.as_ref().map_or_else(|| vec![None; n], |c| c.widths.clone());
-            for (i, w) in widths.iter_mut().enumerate().take(shown) {
-                *w = Some(f32::from(b[i].size.width));
+            // A piece spans its elements: from the first one's left to the last one's right.
+            let mut at = 0;
+            for (i, w) in widths.iter_mut().enumerate().take(cut) {
+                let (first, last) = (b.get(at), b.get(at + lens[i] - 1));
+                if let (Some(f), Some(l)) = (first, last) {
+                    *w = Some(f32::from(l.right() - f.left()));
+                }
+                at += lens[i];
             }
             // A piece never drawn has no width yet: draw them all once.
             let want = match widths.iter().copied().collect::<Option<Vec<f32>>>() {
                 Some(all) => pieces_cut(&all, f32::from(outer.size.width)),
                 None => n,
             };
-            let moved = want != cut;
+            let room = f32::from(outer.size.width);
+            let moved = want != cut || clip.as_ref().is_some_and(|c| (c.room >= ELLIPSIS_W) != (room >= ELLIPSIS_W));
             state2.update(cx, |s, _| {
-                s.clips.insert(id2.clone(), Clip { key: key.clone(), widths, cut: want });
+                s.clips.insert(id2.clone(), Clip { key: key.clone(), widths, cut: want, room });
             });
             if moved {
                 cx.defer(move |cx| cx.notify(view));
@@ -829,7 +841,7 @@ fn list_row(n: Notice, state: &Entity<SlotState>, open: &HashSet<SharedString>, 
                         .child(div().text_sm().font_semibold().truncate().child(n.title.clone()))
                         .when_some(n.subject.clone(), |c, s| match n.rich {
                             Some(rich) => c.child(
-                                div().w_full().min_w_0().text_xs().text_color(theme.muted_foreground).child(h_flex().min_w_0().items_center().children(rich)),
+                                div().w_full().min_w_0().text_xs().text_color(theme.muted_foreground).child(h_flex().min_w_0().items_center().children(rich.into_iter().flatten())),
                             ),
                             None => c.child(widgets::caption(s, cx).text_xs()),
                         }),
@@ -889,9 +901,9 @@ mod tests {
         assert_eq!(pieces_cut(&w, 179. + ELLIPSIS_W), 2);
         assert_eq!(pieces_cut(&w, 110. + ELLIPSIS_W), 2);
         assert_eq!(pieces_cut(&w, 109. + ELLIPSIS_W), 1);
-        // Never nothing: the first piece cuts itself.
-        assert_eq!(pieces_cut(&w, 20.), 1);
-        assert_eq!(pieces_cut(&w, 0.), 1);
+        // Not even the first fits: none, never half of it.
+        assert_eq!(pieces_cut(&w, 20.), 0);
+        assert_eq!(pieces_cut(&w, 0.), 0);
     }
 
     #[test]

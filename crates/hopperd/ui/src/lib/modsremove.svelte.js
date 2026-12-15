@@ -38,9 +38,17 @@ export function loadGraph(base) {
 /** The mods that can't load now because of `files` (removed, or off): how many the toast says. */
 const needing = (graph, files) => plan(graph || {}, files).need;
 
+// The graph knows a mod by its jar's name; a turned-off one is listed (and moved) as "x.jar.disabled".
+const bare = (f) => f.replace(/\.disabled$/, '');
+const bareKeys = (o) => Object.fromEntries(Object.entries(o).map(([f, v]) => [bare(f), v]));
+
 function startChange(base, kind, files, info, names, tokens) {
   const c = removing.change;
   const graph = info.graph || {};
+  files = files.map(bare);
+  // A turned-off mod is listed by its file name: the panel knows its real one.
+  names = Object.fromEntries(Object.entries(bareKeys(names)).map(([f, n]) => [f, !n || /\.jar(\.disabled)?$/i.test(n) ? info.mods?.[f]?.name || n || f : n]));
+  tokens = bareKeys(tokens);
   // A change of the same kind joins the banner (what is back isn't counted: removeplan's banner).
   if (c && c.base === base && c.kind === kind) removing.change = { base, ...joinChange(c, files, graph, names, tokens) };
   else removing.change = { base, ...newChange(kind, files, graph, names, tokens) };
@@ -51,7 +59,7 @@ function startChange(base, kind, files, info, names, tokens) {
  * the banner. `token` puts the files back; `onUndo` runs after it did.
  */
 export function noteRemoved({ base, mods, info, token, alive, onUndo }) {
-  const files = mods.map((m) => m.file);
+  const files = mods.map((m) => bare(m.file));
   const open = removing.undo?.base === base ? removing.undo : null;
   const names = Object.fromEntries(mods.map((m) => [m.file, m.name]));
   const tokens = token ? Object.fromEntries(files.map((f) => [f, token])) : {};

@@ -166,20 +166,20 @@ pub(crate) fn mods_subject(
     mods: Vec<(String, String)>,
     key: &str,
     cx: &App,
-) -> (String, Vec<AnyElement>) {
+) -> (String, Vec<Vec<AnyElement>>) {
     let plain = brief_names(mods.iter().map(|(n, _)| n.clone()).collect());
     let (shown, more) = brief_split(mods, |(n, _)| n.clone());
     // One piece per mod (the comma before it goes with it), so a narrow
     // strip cuts between mods, never through an icon. No gap: the words
     // carry their own spaces.
     let words = |t: String| div().flex_none().whitespace_nowrap().child(t);
-    let mut pieces: Vec<AnyElement> = Vec::new();
+    let mut pieces: Vec<Vec<AnyElement>> = Vec::new();
     for (i, (_, file)) in shown.iter().enumerate() {
         let chip = crate::logs::mod_ref(store, root, file, &format!("{key}:{i}"), cx);
-        pieces.push(if i == 0 { chip } else { h_flex().items_center().child(words(", ".into())).child(chip).into_any_element() });
+        pieces.push(if i == 0 { vec![chip] } else { vec![words(", ".into()).into_any_element(), chip] });
     }
     if more > 0 {
-        pieces.push(words(format!(" and {more} more")).into_any_element());
+        pieces.push(vec![words(format!(" and {more} more")).into_any_element()]);
     }
     (plain, pieces)
 }
@@ -1034,7 +1034,7 @@ impl AddonsView {
     /// the list; one that isn't yet shows its id and looks the project up on
     /// click (Browse searches for it when there is none). A jar the pack didn't
     /// get from a site has no page: its name and icon only.
-    fn lacks_line(&self, inst: &Instance, lacks: Vec<Lack>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn lacks_line(&self, inst: &Instance, lacks: Vec<Lack>, cx: &mut Context<Self>) -> Vec<Vec<AnyElement>> {
         let (shown, more) = brief_split(lacks, Lack::text);
         let view = cx.entity();
         let root = inst.root.clone();
@@ -1047,7 +1047,7 @@ impl AddonsView {
         let st = self.store.read(cx);
         let known = self.dep_projects.borrow();
         // One piece per missing mod, so a narrow strip cuts between them.
-        let mut pieces: Vec<AnyElement> = Vec::new();
+        let mut pieces: Vec<Vec<AnyElement>> = Vec::new();
         for (i, l) in shown.into_iter().enumerate() {
             let project = known.get(&l.id).cloned().flatten();
             let dep_icon = project.as_ref().and_then(|(_, _, ic)| st.image(ic)).map(std::path::Path::to_path_buf);
@@ -1091,20 +1091,16 @@ impl AddonsView {
                 cx,
             )
             .font_semibold();
-            let words = |t: &'static str| div().flex_none().whitespace_nowrap().child(t);
-            pieces.push(
-                h_flex()
-                    .items_center()
-                    .when(i > 0, |r| r.child(words(", ")))
-                    .child(dep)
-                    .child(words(" (for "))
-                    .child(by)
-                    .child(words(")"))
-                    .into_any_element(),
-            );
+            let words = |t: &'static str| div().flex_none().whitespace_nowrap().child(t).into_any_element();
+            let mut piece = Vec::new();
+            if i > 0 {
+                piece.push(words(", "));
+            }
+            piece.extend([dep.flex_none().into_any_element(), words(" (for "), by.flex_none().into_any_element(), words(")")]);
+            pieces.push(piece);
         }
         if more > 0 {
-            pieces.push(div().flex_none().whitespace_nowrap().child(format!(", and {more} more")).into_any_element());
+            pieces.push(vec![div().flex_none().whitespace_nowrap().child(format!(", and {more} more")).into_any_element()]);
         }
         pieces
     }

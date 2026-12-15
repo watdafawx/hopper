@@ -2208,7 +2208,8 @@ impl AddonsView {
             let is_mod = m.original.starts_with(root.join("mods"));
             let undo = Undo::Local(m);
             if is_mod {
-                taken.mods.push((file, name.clone(), Some(undo.clone())));
+                // A mod that was turned off is a file on disk with ".disabled" on it; the graph and the banner know it by its name.
+                taken.mods.push((file.trim_end_matches(".disabled").to_string(), name.clone(), Some(undo.clone())));
             }
             taken.names.push((name, if is_mod { Noun::Mod } else { Noun::Pack }));
             taken.items.push(undo);
