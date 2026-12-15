@@ -1042,7 +1042,7 @@ impl FindForm {
                 let mut done = 0;
                 for (i, (file, link)) in picked.iter().enumerate() {
                     job.check_cancelled()?;
-                    job.progress(i, n);
+                    job.counted(i, n, hopper::jobs::Unit::Mods);
                     job.detail(format!("{file}: {link}"));
                     // Each source is asked once; answers are cached, so a
                     // batch stays inside GitHub's limits.

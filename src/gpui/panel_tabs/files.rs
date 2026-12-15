@@ -743,7 +743,7 @@ impl FilesTab {
                         job.check_cancelled()?;
                         let name = f.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                         job.detail(name.clone());
-                        job.progress(i, n);
+                        job.counted(i, n, hopper::jobs::Unit::Files);
                         let rel = if to.is_empty() { name } else { format!("{to}/{name}") };
                         c.upload(&id, f, &rel)?;
                     }

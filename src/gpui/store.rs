@@ -132,6 +132,9 @@ pub enum Msg {
     /// Download pages for the download window, from a job that waits for
     /// them itself (instance, pages, the project that asked).
     Fetch(PathBuf, Vec<String>, Option<u64>),
+    /// A running task found a file only the website gives: instance, page,
+    /// the mod's name (see `hopper::jobs::Job::web_file`).
+    WebFile(PathBuf, String, String),
     Running(HashMap<PathBuf, Running>),
     /// Categories looked up for installed projects, by [`hopper::modmeta::key`].
     Categories(HashMap<String, Vec<String>>),
@@ -1025,7 +1028,15 @@ impl Store {
             stuck,
             joins: Default::default(),
             warnings: HashMap::new(),
-            jobs: Jobs::with_ticker(wake.clone(), tick),
+            jobs: {
+                let jobs = Jobs::with_ticker(wake.clone(), tick);
+                // A task that finds a website-only file tells the store at once.
+                let tx = tx.clone();
+                jobs.on_web_file(Arc::new(move |root, url, name| {
+                    let _ = tx.send(Msg::WebFile(root.to_path_buf(), url.to_string(), name.to_string()));
+                }));
+                jobs
+            },
             job_ticks: cx.new(|_| JobTicks),
             images: HashMap::new(),
             anims: HashMap::new(),
@@ -1601,6 +1612,21 @@ impl Store {
             Msg::GroupNeeds(s) => self.on_group_needs(*s, cx),
             Msg::Jar(m) => self.on_jar_msg(*m, cx),
             Msg::Fetch(root, pages, by) => self.fetch_pages(&root, pages, by),
+            Msg::WebFile(root, url, name) => {
+                // Not waiting for the rest of the task: the window starts on
+                // the file now, while the other downloads go on. Only for a
+                // task that holds the instance (the download watcher then
+                // leaves the saved file until the task ends, see `run_job`),
+                // and not while the game runs. A task that was started
+                // (or accepted) already; nothing opens on its own otherwise.
+                if cfg!(windows) && self.is_busy(&root) && self.hold_reason(&root).is_none() {
+                    self.jobs.mark_sent(std::slice::from_ref(&url));
+                    self.fetch_pages(&root, vec![url.clone()], None);
+                    for x in self.fetching.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().filter(|x| x.url == url && x.project_id == 0) {
+                        x.name = name.clone();
+                    }
+                }
+            }
             Msg::Reidentified(root) => {
                 self.handle(Msg::InstanceChanged(root.clone()), cx);
                 self.check_updates(&root, true);
@@ -3201,6 +3227,7 @@ impl Store {
             job.show();
         }
         let (tx, wake, lanes, preloaded) = (self.tx.clone(), self.wake.clone(), self.lanes.clone(), self.preloaded.clone());
+        let fetching = self.fetching.clone();
         std::thread::spawn(move || {
             if queued.is_some()
                 && let Some(r) = &root
@@ -3221,7 +3248,7 @@ impl Store {
                 WAITED.with(|w| w.set(true));
             }
             // A bug in the work must still end the job, not leave it spinning.
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&job)))
+            let mut r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&job)))
                 .unwrap_or_else(|p| {
                     let why = p
                         .downcast_ref::<&str>()
@@ -3232,9 +3259,11 @@ impl Store {
                 });
             // Website-only files go to the download window after this: the
             // install or update isn't done until they're in.
-            if let Ok(Msg::Updated(_, _, pages, _)) = &r {
-                let pages: Vec<String> = pages.iter().filter(|u| !u.is_empty()).cloned().collect();
-                job.wait_for(&pages);
+            if let Ok(Msg::Updated(_, _, pages, _)) = &mut r {
+                let all: Vec<String> = pages.iter().filter(|u| !u.is_empty()).cloned().collect();
+                job.wait_for(&all);
+                // The ones the window got while the task ran aren't sent twice.
+                pages.retain(|u| !job.web_sent(u));
             }
             // While this job still holds the instance's lane.
             if let Ok(msg) = &r
@@ -3247,6 +3276,12 @@ impl Store {
             // Fine or failed, the next job in line may start.
             if let Some(r) = &root {
                 lanes.leave(r, id);
+                // Files the window saved while this task held the instance
+                // weren't put in place; they have their time now.
+                let now = std::time::Instant::now();
+                for x in fetching.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().filter(|x| &x.root == r && x.done_at.is_some()) {
+                    x.done_at = Some(now);
+                }
             }
             if let Ok(msg) = r {
                 let _ = tx.send(msg);
@@ -4146,6 +4181,12 @@ impl Store {
     /// Files whose page waits for the player to tick CurseForge's "not a
     /// bot" box: (instance root, url, file name). The window sits behind
     /// Hopper, so the app says so once per file.
+    /// Where the download window is on each page it has, by page (a task's
+    /// list of website-only mods says which are in the window).
+    pub fn fetch_steps(&self) -> HashMap<String, hopper::webfetch::Step> {
+        self.fetching.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|f| (f.url.clone(), f.shown_step())).collect()
+    }
+
     pub fn fetches_waiting_on_player(&self) -> Vec<(PathBuf, String, String)> {
         let f = self.fetching.lock().unwrap_or_else(|e| e.into_inner());
         f.iter()

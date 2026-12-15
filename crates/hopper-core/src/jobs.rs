@@ -156,6 +156,87 @@ pub enum WebState {
     Failed,
 }
 
+impl JobState {
+    /// The count to show on the card: only a job with two or more files
+    /// has one ("1 / 1" never shows).
+    pub fn count(&self) -> Option<&Overall> {
+        self.overall.as_ref().filter(|o| o.total >= 2)
+    }
+
+    /// The detail for a button that has room for little: a counting task
+    /// says "Downloading (37/214)" (its own detail is the file it's on),
+    /// which the button's label turns into "Downloading 17% · 37/214".
+    pub fn busy_detail(&self) -> String {
+        match self.count().filter(|_| !self.done) {
+            Some(o) => format!("{} ({}/{})", if o.unit == Unit::Changes { "Applying" } else { "Downloading" }, o.done.min(o.total), o.total),
+            None => self.detail.clone(),
+        }
+    }
+
+    /// Website-only files still to get.
+    pub fn web_waiting(&self) -> usize {
+        self.web.iter().filter(|w| w.state == WebState::Waiting).count()
+    }
+
+    /// The pages of the website-only files still to get.
+    pub fn web_pages(&self) -> Vec<String> {
+        self.web.iter().filter(|w| w.state == WebState::Waiting).map(|w| w.url.clone()).collect()
+    }
+
+    /// The one line for all website-only files: "5 mods need the CurseForge
+    /// website", or, once the window gave up on some, "2 mods didn't come
+    /// from the CurseForge website". `None` when none is left to deal with.
+    pub fn web_title(&self) -> Option<String> {
+        let noun = |n: usize| match (self.overall.as_ref().map(|o| o.unit), n) {
+            (Some(Unit::Files), 1) => "file".to_string(),
+            (Some(Unit::Files), _) => "files".to_string(),
+            (_, 1) => "mod".to_string(),
+            _ => "mods".to_string(),
+        };
+        let (waiting, failed) = (self.web_waiting(), self.web.iter().filter(|w| w.state == WebState::Failed).count());
+        match (waiting, failed) {
+            (0, 0) => None,
+            (0, f) => Some(format!("{f} {} didn't come from the CurseForge website", noun(f))),
+            (1, _) => Some(format!("1 {} needs the CurseForge website", noun(1))),
+            (n, _) => Some(format!("{n} {} need the CurseForge website", noun(n))),
+        }
+    }
+
+    /// What a finished count adds under the task's own summary: how far a
+    /// stopped task got, or how many files failed.
+    pub fn count_summary(&self) -> Option<String> {
+        let o = self.count()?;
+        if self.cancelled {
+            return Some(format!("Stopped after {} of {} {}", o.done.min(o.total), o.total, o.noun()));
+        }
+        (o.failed > 0 && self.error.is_none()).then(|| format!("{} of {} {} failed", o.failed, o.total, o.noun()))
+    }
+
+    /// What Hopper Server sends the web UI, in the words the desktop shows.
+    pub fn wire(&self) -> serde_json::Value {
+        let o = self.count().map(|o| {
+            serde_json::json!({
+                "done": o.done, "total": o.total, "failed": o.failed, "waiting": o.waiting,
+                "line": o.line(), "extras": o.extras(), "bytes": o.bytes_line(),
+            })
+        });
+        let state = |s: WebState| match s {
+            WebState::Waiting => "waiting",
+            WebState::Done => "added",
+            WebState::Failed => "failed",
+        };
+        serde_json::json!({
+            "overall": o,
+            "file_progress": self.file_progress,
+            "summary": self.count_summary(),
+            "web": self.web_title().map(|title| serde_json::json!({
+                "title": title,
+                "items": self.web.iter().map(|w| serde_json::json!({"name": w.name, "url": w.url, "state": state(w.state)})).collect::<Vec<_>>(),
+            })),
+        })
+    }
+}
+
 /// What a job's end says in the app's corner (see [`Job::toast`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Toast {
@@ -1214,6 +1295,43 @@ mod tests {
         loopy.counted(12, 40, Unit::Files);
         loopy.counted(13, 40, Unit::Files);
         assert_eq!(jobs.snapshot()[2].overall.as_ref().unwrap().line(), "13 / 40 files");
+    }
+
+    #[test]
+    fn the_card_words_say_how_many_need_the_website_and_how_far_a_stopped_task_got() {
+        let jobs = Jobs::default();
+        let job = jobs.start("Following a pack");
+        let root = std::path::Path::new("C:/g/i");
+        assert_eq!(jobs.snapshot()[0].web_title(), None);
+        job.web_file(root, "Cool Rain", "https://x/1");
+        assert_eq!(jobs.snapshot()[0].web_title().as_deref(), Some("1 mod needs the CurseForge website"));
+        job.expect(214, Unit::Mods, 0);
+        for i in 2..=5 {
+            job.web_file(root, &format!("Mod {i}"), &format!("https://x/{i}"));
+        }
+        assert_eq!(jobs.snapshot()[0].web_title().as_deref(), Some("5 mods need the CurseForge website"));
+        assert_eq!(jobs.snapshot()[0].busy_detail(), "Downloading (0/214)");
+        // The window gets some and gives up on the rest.
+        jobs.settle("https://x/1", true);
+        for i in 2..=5 {
+            jobs.settle(&format!("https://x/{i}"), i < 4);
+        }
+        assert_eq!(jobs.snapshot()[0].web_title().as_deref(), Some("2 mods didn't come from the CurseForge website"));
+        for _ in 0..30 {
+            job.file_done(0);
+        }
+        job.cancel();
+        job.finish::<()>(&Err(anyhow::anyhow!("Cancelled")));
+        let s = &jobs.snapshot()[0];
+        assert_eq!(s.count_summary().as_deref(), Some("Stopped after 33 of 214 mods"));
+        let w = s.wire();
+        assert_eq!(w["overall"]["line"], "33 / 214 mods");
+        assert_eq!(w["web"]["items"][3]["state"], "failed");
+        // A single file has no count and no summary.
+        let one = jobs.start("Installing Sodium");
+        one.finish(&anyhow::Ok(()));
+        let s = &jobs.snapshot()[1];
+        assert!(s.count().is_none() && s.count_summary().is_none() && s.wire()["overall"].is_null());
     }
 
     #[test]

@@ -782,7 +782,7 @@ impl UpdatePreview {
                             return true; // another version was picked
                         }
                         let state = this.store.read(cx).jobs().snapshot().into_iter().find(|j| j.id == id);
-                        t.status = state.map(|j| (j.detail, j.progress));
+                        t.status = state.map(|j| (j.busy_detail(), j.progress));
                         let result = server_reviews(|m| m.get(&id).and_then(|e| e.1.clone()));
                         if let Some(r) = result {
                             this.take_result(id, r);
@@ -836,7 +836,7 @@ impl UpdatePreview {
             Some(Err(_)) => ("Cancel", go_button("upd-go", icon, go).disabled(true).into_any_element()),
             None => {
                 let j = self.plan_job.and_then(jobs).filter(|j| !j.done);
-                let (label, p) = j.map_or(("Comparing".into(), None), |j| (widgets::job_label(&j.detail, j.progress), j.progress));
+                let (label, p) = j.map_or(("Comparing".into(), None), |j| (widgets::job_label(&j.busy_detail(), j.progress), j.progress));
                 ("Cancel", busy_button("upd-go", icon, label, p, cx))
             }
         }
@@ -2899,7 +2899,7 @@ fn busy_button(id: &'static str, icon: IconName, label: String, p: Option<f32>, 
 /// then a green `done` mark (or why it failed).
 fn job_button(id: &'static str, icon: IconName, j: Option<&hopper::jobs::JobState>, done: &'static str, cx: &App) -> AnyElement {
     match j {
-        Some(j) if !j.done => busy_button(id, icon, widgets::job_label(&j.detail, j.progress), j.progress, cx),
+        Some(j) if !j.done => busy_button(id, icon, widgets::job_label(&j.busy_detail(), j.progress), j.progress, cx),
         Some(j) if j.error.is_some() => Button::new(id)
             .danger()
             .outline()

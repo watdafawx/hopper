@@ -531,8 +531,20 @@ impl Store {
                 job.detail(format!("Uploading {name} ({}/{n})", i + 1));
                 let at = before;
                 before += sizes[i];
-                job.progress(at as usize, total as usize);
-                match c.upload_mod_with(&r.id, j, &|sent| job.progress((at + sent.min(sizes[i])) as usize, total as usize)) {
+                // Two or more: the bar counts the mods and each one's bytes
+                // show as its own; one alone follows its bytes.
+                if n >= 2 {
+                    job.counted(i, n, hopper::jobs::Unit::Mods);
+                } else {
+                    job.progress(at as usize, total as usize);
+                }
+                match c.upload_mod_with(&r.id, j, &|sent| {
+                    if n >= 2 {
+                        job.progress(sent.min(sizes[i]) as usize, sizes[i] as usize)
+                    } else {
+                        job.progress((at + sent.min(sizes[i])) as usize, total as usize)
+                    }
+                }) {
                     Ok(true) => job.note(format!("{name} replaced an older version (kept in the server's backups)")),
                     Ok(false) => {}
                     Err(e) => job.note(format!("{name}: {e:#}")),

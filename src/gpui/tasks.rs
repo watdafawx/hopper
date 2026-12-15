@@ -35,6 +35,8 @@ pub struct TasksButton {
     flights: Vec<(u64, Point<Pixels>)>,
     /// Mod icons already asked for, for the jobs' item lines.
     asked: HashSet<String>,
+    /// Tasks whose list of website-only mods is open.
+    lists_open: HashSet<u64>,
     _subs: [Subscription; 2],
 }
 
@@ -57,6 +59,7 @@ impl TasksButton {
             started: false,
             flights: Vec::new(),
             asked: HashSet::new(),
+            lists_open: HashSet::new(),
             _subs: subs,
         }
     }
@@ -162,7 +165,12 @@ impl TasksButton {
         let rem = window.rem_size();
         // The list's room: the window under the button, less the heading.
         let list_h = (rem * 26.).min(place.max_h - rem * 3.5).max(rem * 4.);
-        let lines = jobs.len() + jobs.iter().map(|j| j.notes.len()).sum::<usize>();
+        let lines = jobs.len()
+            + jobs
+                .iter()
+                .map(|j| j.notes.len() + if j.count().is_some() && !j.done { 3 } else { 0 } + if j.web_title().is_some() { 3 } else { 0 })
+                .sum::<usize>();
+        let steps = store.read(cx).fetch_steps();
         let rows = jobs.iter().rev().map(|j| {
             let id = j.id;
             let store = store.clone();
@@ -222,15 +230,19 @@ impl TasksButton {
                                             }
                                         }),
                                 )
-                                // One line while it runs; a finished task's
-                                // summary (what it changed, why it failed) wraps.
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .when(!j.done, |d| d.truncate())
-                                        .text_color(if j.error.is_some() && !j.cancelled { theme.danger } else { theme.muted_foreground })
-                                        .child(j.error.as_deref().map(hopper::plain_error::plain).unwrap_or(j.detail.clone())),
-                                ),
+                                // One line while it runs (a counting task puts it
+                                // under its bar); a finished task's summary (what
+                                // it changed, why it failed, how far a stopped one
+                                // got) wraps.
+                                .when(j.done || j.count().is_none(), |c| {
+                                    c.child(
+                                        div()
+                                            .text_xs()
+                                            .when(!j.done, |d| d.truncate())
+                                            .text_color(if j.error.is_some() && !j.cancelled { theme.danger } else { theme.muted_foreground })
+                                            .child(finished_line(j)),
+                                    )
+                                }),
                         )
                         .child({
                             // Labelled actions: Cancel while it runs; Dismiss
@@ -317,8 +329,68 @@ impl TasksButton {
                                 )
                         }),
                 )
+                // A task with many files: how many, the one bar for all of
+                // them, then the file it's on with its own thin bar.
+                .when_some(j.count().filter(|_| !j.done), |c, o| {
+                    let (dim, bad, warn) = (theme.muted_foreground, theme.danger, theme.warning);
+                    let extras: Vec<AnyElement> = [
+                        (o.failed > 0).then(|| div().text_color(bad).child(format!("{} failed", o.failed)).into_any_element()),
+                        (o.waiting > 0).then(|| div().text_color(warn).child(format!("{} waiting for you", o.waiting)).into_any_element()),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    let icon = j.item.as_ref().and_then(|it| store.read(cx).image(&it.icon).map(|p| p.to_path_buf()));
+                    let file = match j.item.clone() {
+                        Some(it) => h_flex()
+                            .gap_1p5()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                widgets::mod_name(ElementId::Name(format!("task-mod-{id}").into()), it.name.clone(), icon.as_deref(), cx)
+                                    .flex_shrink(1.)
+                                    .text_color(theme.foreground),
+                            )
+                            .when(!it.info.is_empty(), |r| r.child(div().flex_none().child("·")).child(div().flex_none().child(it.info.clone())))
+                            .into_any_element(),
+                        None => div().flex_1().min_w_0().truncate().child(j.detail.clone()).into_any_element(),
+                    };
+                    c.child(
+                        v_flex()
+                            .id(ElementId::Name(format!("task-count-{id}").into()))
+                            .pl(rems(2.0))
+                            .gap_1()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .text_xs()
+                                    .whitespace_nowrap()
+                                    .child(div().flex_none().font_semibold().child(o.line()))
+                                    .child(div().flex_1())
+                                    .child(h_flex().gap_2().min_w_0().overflow_hidden().children(extras)),
+                            )
+                            .child(Progress::new(ElementId::Name(format!("task-bar-{id}").into())).value(j.progress.unwrap_or(0.) * 100.))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .text_xs()
+                                    .text_color(dim)
+                                    .whitespace_nowrap()
+                                    .child(file)
+                                    .when_some(o.bytes_line(), |r, b| r.child(div().flex_none().child(b))),
+                            )
+                            // The file's own progress, thin and quiet.
+                            .when_some(j.file_progress, |c, p| {
+                                c.child(
+                                    div().h(px(2.)).w_full().rounded_full().bg(theme.border).child(
+                                        div().h_full().w(relative(p.clamp(0.0, 1.0))).rounded_full().bg(dim.opacity(0.7)),
+                                    ),
+                                )
+                            }),
+                    )
+                })
                 // What it's on now: the mod (with its icon) and how far.
-                .when_some(j.item.clone().filter(|_| !j.done), |c, it| {
+                .when_some(j.item.clone().filter(|_| !j.done && j.count().is_none()), |c, it| {
                     let icon = store.read(cx).image(&it.icon).map(|p| p.to_path_buf());
                     // The numbers stay whole; a long mod name gives way.
                     c.child(
@@ -339,7 +411,7 @@ impl TasksButton {
                             }),
                     )
                 })
-                .when(!j.done, |c| {
+                .when(!j.done && j.count().is_none(), |c| {
                     c.child(
                         div().pl(rems(2.0)).child(
                             Progress::new(ElementId::Name(format!("task-bar-{id}").into()))
@@ -347,6 +419,9 @@ impl TasksButton {
                                 .value(j.progress.unwrap_or(0.) * 100.),
                         ),
                     )
+                })
+                .when_some(j.web_title(), |c, title| {
+                    c.child(web_box(j, title, self.lists_open.contains(&id), &steps, store.clone(), cx.entity(), &theme))
                 })
                 .children(j.notes.iter().map(|n| note(n, &theme)))
         });
@@ -414,6 +489,135 @@ impl TasksButton {
         // 22-30rem by content.
         widgets_pop(place.apply(panel, 22., 30., window))
     }
+}
+
+/// A finished task's line: its own summary or error, and how far a stopped
+/// one got or how many files failed.
+fn finished_line(j: &hopper::jobs::JobState) -> String {
+    let own = j.error.as_deref().map(hopper::plain_error::plain).unwrap_or(j.detail.clone());
+    match (j.done, j.count_summary()) {
+        (true, Some(s)) if j.cancelled => s,
+        (true, Some(s)) if own.is_empty() => s,
+        (true, Some(s)) => format!("{own} · {s}"),
+        _ => own,
+    }
+}
+
+/// One warning box for all of a task's website-only files: how many need
+/// the CurseForge website, the one button that gets them, and their names
+/// in a list that opens (one short line each, with where each one is).
+fn web_box(
+    j: &hopper::jobs::JobState,
+    title: String,
+    open: bool,
+    steps: &std::collections::HashMap<String, hopper::webfetch::Step>,
+    store: Entity<Store>,
+    me: Entity<TasksButton>,
+    theme: &gpui_kit::component::Theme,
+) -> AnyElement {
+    use hopper::jobs::WebState;
+    let id = j.id;
+    let waiting = j.web_pages();
+    let roots: Vec<std::path::PathBuf> = {
+        let mut r: Vec<std::path::PathBuf> = j.web.iter().filter(|w| w.state != WebState::Done).map(|w| w.root.clone()).collect();
+        r.dedup();
+        r
+    };
+    let failed = waiting.is_empty();
+    let retry: Vec<String> = j.web.iter().filter(|w| w.state == WebState::Failed).map(|w| w.url.clone()).collect();
+    let window = crate::fetch_progress::window_open();
+    let label = match (window, failed, cfg!(windows)) {
+        (true, false, _) => "Show window",
+        (_, true, _) => "Try again",
+        (_, _, true) => "Open download window",
+        _ => "Open the pages",
+    };
+    let (urls, store_b) = (if failed { retry } else { waiting }, store.clone());
+    let list_rows = j.web.iter().enumerate().map(|(i, w)| {
+        let (word, color) = match (w.state, steps.get(&w.url).copied()) {
+            (WebState::Done, _) => ("added", theme.success),
+            (WebState::Failed, _) => ("didn't come", theme.danger),
+            (_, Some(s)) if s.is_active() => ("in the window", theme.foreground),
+            (_, Some(s)) if s.is_stuck() => ("didn't come", theme.danger),
+            _ => ("waiting", theme.muted_foreground),
+        };
+        h_flex()
+            .id(ElementId::Name(format!("task-web-{id}-{i}").into()))
+            .gap_2()
+            .text_xs()
+            .child(div().flex_1().min_w_0().truncate().child(w.name.clone()))
+            .child(div().flex_none().text_color(color).child(word))
+    });
+    v_flex()
+            .id(ElementId::Name(format!("task-web-{id}").into()))
+            .ml(rems(2.0))
+            .mt_1()
+            .p_2()
+            .gap_1p5()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.warning.opacity(0.45))
+            .bg(theme.warning.opacity(0.1))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .items_start()
+                    .text_xs()
+                    .child(Icon::new(IconName::TriangleAlert).xsmall().flex_none().text_color(theme.warning))
+                    .child(div().flex_1().min_w_0().child(title)),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Button::new(ElementId::Name(format!("task-web-list-{id}").into()))
+                            .xsmall()
+                            .ghost()
+                            .icon(if open { IconName::ChevronUp } else { IconName::ChevronDown })
+                            .label(if open { "Hide the list" } else { "Show the list" })
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                me.update(cx, |t, cx| {
+                                    if !t.lists_open.remove(&id) {
+                                        t.lists_open.insert(id);
+                                    }
+                                    cx.notify();
+                                })
+                            }),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new(ElementId::Name(format!("task-web-open-{id}").into()))
+                            .xsmall()
+                            .outline()
+                            .icon(IconName::ExternalLink)
+                            .label(label)
+                            .tooltip("Opens each mod's CurseForge page in Hopper's download window and adds the files when they arrive")
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                if window && !failed {
+                                    crate::fetch_progress::show_window();
+                                } else {
+                                    let s = store_b.read(cx);
+                                    for r in &roots {
+                                        s.fetch_pages(r, urls.clone(), None);
+                                    }
+                                }
+                            }),
+                    ),
+            )
+            .when(open, |c| {
+                c.child(
+                    div()
+                        .id(ElementId::Name(format!("task-web-names-{id}").into()))
+                        .max_h(rems(8.))
+                        .pl(rems(1.25))
+                        .overflow_y_scrollbar()
+                        .child(v_flex().gap_0p5().children(list_rows)),
+                )
+            })
+            .into_any_element()
 }
 
 /// A note under a job, wrapping, with any link in it clickable.
