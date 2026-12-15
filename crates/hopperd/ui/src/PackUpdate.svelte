@@ -487,7 +487,8 @@
         <button class="btn sm ghost icon" title="Close" disabled={!!applying} onclick={close}><X size={14} /></button>
       </h3>
       <div class="small subtle row wrap cap">
-        <span class="ell">{plan?.base || `${pack.current.name}'s server pack`}  →  {plan?.server_pack || target?.file_name || target?.name}</span>
+        <!-- A Modrinth pack has no server pack to name. -->
+        <span class="ell">{plan?.base || (target?.file_name?.endsWith('.mrpack') ? pack.current.name : `${pack.current.name}'s server pack`)}  →  {plan?.server_pack || target?.file_name || target?.name}</span>
         {#if onOtherVersion && !result}<button class="link tiny" disabled={!!applying} onclick={onOtherVersion}>Other version…</button>{/if}
         {#if !result}
           <span class="sp"></span>
