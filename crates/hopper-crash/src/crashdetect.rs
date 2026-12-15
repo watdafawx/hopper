@@ -1336,12 +1336,12 @@ pub fn stuck_line(headline: &str, what: &str) -> String {
 }
 
 /// The mod the card names as the likely cause: the first suspect (they come
-/// most likely first) that isn't a knock-on or a mod that only read another
-/// mod's value. Whatever it is sure of is shown beside it, so a guess is
-/// named as one. Views name [`lead`], which puts the mod that stopped
-/// loading first.
+/// most likely first) that isn't a knock-on, a mod that only read another
+/// mod's value or a [`side_note`]. Whatever it is sure of is shown beside
+/// it, so a guess is named as one. Views name [`lead`], which puts the mod
+/// that stopped loading first.
 pub fn lead_suspect(c: &Crash) -> Option<&Suspect> {
-    c.suspects.iter().find(|s| !s.knock_on && !only_read(s))
+    c.suspects.iter().find(|s| !s.knock_on && !only_read(s) && !side_note(s))
 }
 
 /// The one mod every view of a crash names first: the list row, the card's
@@ -3531,6 +3531,8 @@ A detailed walkthrough of the error
         let c = from_report(&root, &report, &mods, ids).unwrap();
         assert!(c.suspects.iter().all(|s| s.certainty == Certainty::Possible), "{:?}", c.suspects);
         assert!(turn_off_offer(&c).is_empty());
+        // Nor named as the best guess: the card has no mod to name.
+        assert!(lead(&c).is_none(), "{:?}", lead(&c));
         assert_eq!(plain_headline(&c, Some("Dynamic Surroundings")), "The game crashed, and Hopper is not sure which mod caused it.");
         assert!(c.advice.contains("didn't finish it"), "{}", c.advice);
 
@@ -3542,6 +3544,7 @@ A detailed walkthrough of the error
         let cool = c.suspects.iter().find(|s| s.mod_id == "coolmod").expect("coolmod listed");
         assert_eq!((cool.certainty, cool.why.as_str()), (Certainty::Possible, EARLIER_ERROR_WHY));
         assert!(turn_off_offer(&c).is_empty());
+        assert!(lead(&c).is_none(), "{:?}", lead(&c));
 
         // The log's first trace is the crash's own error: it still counts.
         let same = POSE_STACK_LOG.replace("java.lang.NullPointerException: Cannot invoke \"Object.hashCode()\" because \"key\" is null", "java.lang.IllegalStateException: Pose stack not empty");
