@@ -180,6 +180,19 @@ async fn removal(State(app): State<Arc<App>>, headers: HeaderMap, method: Method
         for (file, name) in &graph.loose {
             mods.insert(file.clone(), json!({ "name": name, "icon": "", "source": "", "project": "" }));
         }
+        // A turned-off jar is listed by its file name (nothing scans it): its
+        // own name is what a removal's toast and banner should say.
+        for entry in std::fs::read_dir(inst.root.join("mods")).into_iter().flatten().flatten() {
+            let disk = entry.file_name().to_string_lossy().into_owned();
+            let Some(base) = disk.strip_suffix(".disabled").filter(|b| b.to_lowercase().ends_with(".jar")) else { continue };
+            if mods.contains_key(base) {
+                continue;
+            }
+            let own = hopper_core::deps::own_ids(&entry.path()).1;
+            if !own.is_empty() {
+                mods.insert(base.to_string(), json!({ "name": own, "icon": "", "source": "", "project": "" }));
+            }
+        }
         Ok(json!({ "graph": graph, "mods": mods }))
     })
     .await
