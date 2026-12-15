@@ -3309,7 +3309,7 @@ impl Store {
                 });
             // Website-only files go to the download window after this: the
             // install or update isn't done until they're in.
-            if let Ok(Msg::Updated(_, _, pages, _)) = &mut r {
+            if let Some(pages) = r.as_mut().ok().and_then(website_pages) {
                 let all: Vec<String> = pages.iter().filter(|u| !u.is_empty()).cloned().collect();
                 job.wait_for(&all);
                 // The ones the window got while the task ran aren't sent twice.
@@ -6124,6 +6124,15 @@ fn read_instances(root: &str, launcher_dirs: &[hopper::settings::LauncherDir]) -
     found
 }
 
+/// The website pages a job's result still waits for.
+fn website_pages(msg: &mut Msg) -> Option<&mut Vec<String>> {
+    match msg {
+        Msg::Updated(_, _, pages, _) => Some(pages),
+        Msg::Added(inner, _) => website_pages(inner),
+        _ => None,
+    }
+}
+
 /// The folder a job's result has the store read again.
 fn reloads(msg: &Msg) -> Option<&Path> {
     match msg {
@@ -6175,7 +6184,7 @@ fn warn_once(url: &str, step: &str, e: &anyhow::Error) {
 
 #[cfg(test)]
 mod preload_tests {
-    use super::{Msg, preload, reloads};
+    use super::{Msg, preload, reloads, website_pages};
     use std::path::Path;
 
     #[test]
@@ -6187,6 +6196,9 @@ mod preload_tests {
         inst.save().unwrap();
         let msg = Msg::Added(Box::new(Msg::Updated(root.clone(), Vec::new(), Vec::new(), None)), None);
         assert_eq!(reloads(&msg), Some(root.as_path()));
+        // An install the player started waits for its website files too.
+        let mut added = Msg::Added(Box::new(Msg::Updated(root.clone(), Vec::new(), vec!["page".into()], None)), None);
+        assert_eq!(website_pages(&mut added).map(|p| p.len()), Some(1));
         assert_eq!(reloads(&Msg::OpenUrls(Vec::new())), None::<&Path>);
         let preloaded = super::Preloaded::default();
         // Two jobs ended at once: each reload takes it, then it's gone.
