@@ -62,6 +62,7 @@ pub mod groupdeps;
 pub mod groupstatus;
 pub mod settle;
 pub mod syncchip;
+pub mod form_follow;
 pub mod syncmode;
 pub mod history;
 pub mod hopperd;

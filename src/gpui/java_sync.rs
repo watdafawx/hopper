@@ -37,8 +37,8 @@ pub fn block(store: &Entity<Store>, root: &Path, cx: &mut App) -> Option<AnyElem
     }
     let mut foot = v_flex().px_3p5().py_2().gap_0p5();
     for name in &sj.old {
-        let who = if name.is_empty() { "A friend" } else { name.as_str() };
-        foot = foot.child(line_view(("java-sync-old", foot_ix(name)), &Line { text: format!("{who}'s Hopper is out of date, so they don't get these changes until they update it."), tone: Tone::Warn }, cx));
+        let text = format!("{} is out of date, so they don't get these changes until they update it.", hopper::syncchip::hopper_of(name));
+        foot = foot.child(line_view(("java-sync-old", foot_ix(name)), &Line { text, tone: Tone::Warn }, cx));
     }
     if let Some(sum) = hopper::java_sync::summary(&|k| sj.on.contains(k)) {
         foot = foot.child(widgets::fine_print(sum, cx).text_color(theme.foreground));

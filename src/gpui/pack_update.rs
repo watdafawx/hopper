@@ -3145,8 +3145,7 @@ pub fn friends_view(says: Vec<String>, old: Vec<String>, clean_all: bool, on_cha
         lines = lines.child(div().child(line));
     }
     for name in old {
-        let who = if name.is_empty() { "A friend's".to_string() } else { format!("{name}'s") };
-        lines = lines.child(div().text_color(muted).child(format!("{who} Hopper is out of date: they get this once they update Hopper.")));
+        lines = lines.child(div().text_color(muted).child(format!("{} is out of date: they get this once they update Hopper.", hopper::syncchip::hopper_of(&name))));
     }
     v_flex()
         .id("update-friends")

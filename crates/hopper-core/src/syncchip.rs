@@ -294,6 +294,39 @@ fn old_friends(who: &[String]) -> (String, bool) {
     (text, plural)
 }
 
+/// How a group member is named when no name is known for them: the group's
+/// ("A member of Drunk Gamblers"). Empty group: no name at all.
+pub fn member_of(group: &str) -> String {
+    let g = group.trim();
+    if g.is_empty() { String::new() } else { format!("{MEMBER_OF}{g}") }
+}
+
+const MEMBER_OF: &str = "A member of ";
+
+/// A group member's name for a line about them: the first of their friend
+/// name, the name they sent the group and the group list's name that isn't
+/// blank; else [`member_of`].
+pub fn member_name(friend: Option<&str>, sent: Option<&str>, listed: Option<&str>, group: &str) -> String {
+    [friend, sent, listed]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|n| !n.is_empty())
+        .map_or_else(|| member_of(group), str::to_string)
+}
+
+/// The subject of "...'s Hopper is out of date": "Sam's Hopper", "A friend's
+/// Hopper" (no name at all), or, for a name from [`member_of`], "The Hopper
+/// of a member of Drunk Gamblers".
+pub fn hopper_of(who: &str) -> String {
+    let who = who.trim();
+    match who.strip_prefix(MEMBER_OF) {
+        _ if who.is_empty() => "A friend's Hopper".to_string(),
+        Some(group) => format!("The Hopper of a member of {group}"),
+        None => format!("{who}'s Hopper"),
+    }
+}
+
 pub fn changes_n(n: usize) -> String {
     if n == 1 { "1 change".to_string() } else { format!("{n} changes") }
 }
@@ -317,11 +350,10 @@ pub fn group_look(state: &SyncState, now: u64) -> GroupLook {
             Some("Put all back".to_string()),
         ),
         SyncState::OutOfDate { who } => {
-            let who = if who.trim().is_empty() { "A friend's".to_string() } else { format!("{}'s", who.trim()) };
             (
                 mk(Tone::Bad, Alert, "Update Hopper to sync".to_string(), "Out of date").fixed(),
                 "This Hopper is too old for the group".to_string(),
-                format!("{who} Hopper is newer. Update Hopper to keep up with the group."),
+                format!("{} is newer. Update Hopper to keep up with the group.", hopper_of(who)),
                 Some("Update Hopper".to_string()),
             )
         }
@@ -1281,6 +1313,22 @@ mod sync_state_tests {
         assert_eq!(l.look.tone, Tone::Quiet);
         assert!(!l.look.busy && !l.look.fixed && !l.look.strip);
         assert_eq!(l.button, None);
+    }
+
+    #[test]
+    fn a_member_without_a_name_is_named_by_the_group() {
+        assert_eq!(member_of("Drunk Gamblers"), "A member of Drunk Gamblers");
+        assert_eq!(member_of(" "), "");
+        assert_eq!(member_name(Some("Sam"), Some("S"), None, "DG"), "Sam");
+        assert_eq!(member_name(Some(" "), None, Some("Zoe"), "DG"), "Zoe");
+        assert_eq!(member_name(None, Some("Zoe"), Some("Z"), "DG"), "Zoe");
+        assert_eq!(member_name(None, None, Some(""), "DG"), "A member of DG");
+        assert_eq!(member_name(None, None, None, ""), "");
+        assert_eq!(hopper_of("Sam"), "Sam's Hopper");
+        assert_eq!(hopper_of(""), "A friend's Hopper");
+        assert_eq!(hopper_of(&member_of("Drunk Gamblers")), "The Hopper of a member of Drunk Gamblers");
+        let line = |who: &str| group_look(&SyncState::WaitingForUpdate { who: vec![who.to_string()] }, 0).line;
+        assert_eq!(line(&member_of("Drunk Gamblers")), "A member of Drunk Gamblers is on an older Hopper. Your changes are saved and reach them once they update.");
     }
 
     #[test]

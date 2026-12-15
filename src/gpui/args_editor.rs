@@ -57,8 +57,8 @@ pub struct ArgsEditor {
     pub state: Entity<EditorState>,
     ctx: Rc<RefCell<Context>>,
     marks: RefCell<Option<TextDecorationCollection>>,
-    /// (text, context) the marks were drawn for.
-    drawn: RefCell<Option<(String, Context)>>,
+    /// (text, context, theme colours) the marks were drawn for; a theme switch redraws them.
+    drawn: RefCell<Option<(String, Context, (Hsla, Hsla))>>,
     /// Rows while the bottom edge is dragged.
     drag: Option<f32>,
 }
@@ -134,11 +134,11 @@ impl ArgsEditor {
     pub fn refresh(&self, ctx: Context, cx: &mut App) {
         let text = self.state.read(cx).value().to_string();
         let text = text.as_str();
-        if self.drawn.borrow().as_ref().is_some_and(|(t, c)| t == text && *c == ctx) {
+        if self.drawn.borrow().as_ref().is_some_and(|(t, c, k)| t == text && *c == ctx && *k == (cx.theme().muted_foreground, cx.theme().blue)) {
             return;
         }
         *self.ctx.borrow_mut() = ctx;
-        *self.drawn.borrow_mut() = Some((text.to_string(), ctx));
+        *self.drawn.borrow_mut() = Some((text.to_string(), ctx, (cx.theme().muted_foreground, cx.theme().blue)));
         let theme = cx.theme();
         let (muted, name, value, warn, error) =
             (theme.muted_foreground, theme.blue, theme.yellow, theme.warning, theme.red);
