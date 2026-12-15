@@ -1100,6 +1100,7 @@ pub fn images(blocks: &[Block]) -> Vec<String> {
 pub fn parse_changelog(html: &str) -> Vec<Block> {
     // Escaped tags and mangled links are put right once, for every way it is read below.
     let html = unescape_tags(html);
+    let html = unescape_twice(&html);
     let html = html.as_ref();
     let blocks = parse(html);
     if let Some(text) = all_code_text(&blocks)
@@ -1126,6 +1127,7 @@ pub fn parse_changelog(html: &str) -> Vec<Block> {
 /// [`typed_markdown_in_html`]).
 pub fn parse_description(html: &str) -> Vec<Block> {
     let html = unescape_tags(html);
+    let html = unescape_twice(&html);
     let html = html.as_ref();
     let blocks = parse(html);
     if typed_markdown(&blocks, html) {
@@ -1753,6 +1755,80 @@ fn unescape_markers(md: &str) -> std::borrow::Cow<'_, str> {
     }
     out.push_str(&md[at..]);
     std::borrow::Cow::Owned(out)
+}
+
+/// Entities an editor escaped twice, which would show as typed (`-&amp;gt;` is
+/// `-&gt;` on the page, `&amp;amp;` is `&amp;`).
+const DOUBLE_ENTITIES: [&str; 9] =
+    ["&amp;gt;", "&amp;lt;", "&amp;quot;", "&amp;apos;", "&amp;#39;", "&amp;#x27;", "&amp;#34;", "&amp;#x22;", "&amp;amp;"];
+
+/// `html` of a CurseForge page with those entities escaped once, so they read
+/// as the character: an arrow in a jar list (`a.jar -&amp;gt; b.jar`), an
+/// ampersand in a link's text. A `<pre>` is a sample and stays as it is; in
+/// `<code>` only an angle-bracket placeholder (`&amp;lt;save name&amp;gt;`) is read,
+/// since a sample of HTML there shows its entities on purpose. Addresses in
+/// tags lose the same doubled `&amp;amp;`. Markdown is not touched: there `&amp;gt;`
+/// typed by the author is what they want shown.
+fn unescape_twice(html: &str) -> std::borrow::Cow<'_, str> {
+    if !DOUBLE_ENTITIES.iter().any(|d| html.contains(d)) {
+        return std::borrow::Cow::Borrowed(html);
+    }
+    let mut out = String::with_capacity(html.len());
+    let (mut pre, mut code) = (0u32, 0u32);
+    for tok in tokens(html) {
+        match tok {
+            Tok::Tag { raw, name, closing } => {
+                let depth = match name.as_str() {
+                    "pre" => Some(&mut pre),
+                    "code" => Some(&mut code),
+                    _ => None,
+                };
+                if let Some(d) = depth {
+                    *d = if closing { d.saturating_sub(1) } else { *d + 1 };
+                }
+                out.push_str(&raw.replace("&amp;amp;", "&amp;"));
+            }
+            Tok::Text(t) if pre > 0 => out.push_str(t),
+            Tok::Text(t) if code > 0 => out.push_str(&unescape_placeholders(t)),
+            Tok::Text(t) => {
+                let mut t = t.to_string();
+                for d in DOUBLE_ENTITIES {
+                    t = t.replace(d, &format!("&{}", &d[5..]));
+                }
+                out.push_str(&t);
+            }
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// `&amp;lt;name&amp;gt;` in code text as `&lt;name&gt;`, for a short plain name.
+fn unescape_placeholders(t: &str) -> String {
+    let mut out = String::with_capacity(t.len());
+    let mut rest = t;
+    while let Some(i) = rest.find("&amp;lt;") {
+        let after = &rest[i + 8..];
+        let name = after.find("&amp;gt;").map(|j| &after[..j]).filter(|n| {
+            n.len() <= 40
+                && n.starts_with(|c: char| c.is_ascii_alphabetic())
+                && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '.' | '-'))
+        });
+        match name {
+            Some(n) => {
+                out.push_str(&rest[..i]);
+                out.push_str("&lt;");
+                out.push_str(n);
+                out.push_str("&gt;");
+                rest = &after[n.len() + 8..];
+            }
+            None => {
+                out.push_str(&rest[..i + 8]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Whether parsed HTML still holds Markdown as plain text: a `# Heading`
@@ -3939,6 +4015,8 @@ mod tests {
         }
     }
 
+    /// Entities escaped twice in a CurseForge page read as the character; samples
+    /// of HTML, in `<pre>` or `<code>`, and Markdown, keep what was typed.
     #[test]
     fn markdown_links_and_pictures_curseforge_autolinked_are_links_and_pictures() {
         let b = parse_changelog("<p>See ![shot](<a href=\"/linkout?remoteUrl=https%253a%252f%252fx.y%252fa.png\" target=\"_blank\" rel=\"nofollow\">https://x.y/a.png</a>) and [docs](<a href=\"https://x.y/d\">https://x.y/d</a>) here.</p>");
@@ -3966,6 +4044,28 @@ mod tests {
         let spans: Vec<&Span> = b.iter().flat_map(|b| &b.spans).collect();
         assert!(spans.iter().any(|s| s.text == "23604" && s.link.is_some()), "{b:?}");
         assert!(!b.iter().map(text).any(|t| t.contains('<') || t.contains("href")), "{b:?}");
+    }
+
+    #[test]
+    fn double_escaped_entities_read_as_the_character() {
+        let flat = |b: &[Block]| -> String { b.iter().map(text).collect::<Vec<_>>().join("|") };
+        let html = "<p>Mods Updated:<br>A-1.jar -&amp;gt; A-2.jar<br>Q&amp;amp;A, 1 &amp;lt; 2, &amp;quot;x&amp;quot;, it&amp;#x27;s, List&lt;T&gt;, 2 -&gt; 3</p>";
+        for b in [parse_changelog(html), parse_description(html)] {
+            let t = flat(&b);
+            assert!(t.contains("A-1.jar -> A-2.jar") && t.contains("Q&A, 1 < 2, \"x\", it's, List<T>, 2 -> 3"), "{t}");
+        }
+        // A placeholder in code; samples of HTML stay.
+        let code = "<p>Delete <code>saves/&amp;lt;save name&amp;gt;/a.toml</code> and <code>&amp;lt;div class=&amp;quot;x&amp;quot;&amp;gt;</code></p><pre>a &amp;gt; b &amp;lt;i&amp;gt;</pre>";
+        let t = flat(&parse_changelog(code));
+        assert!(t.contains("saves/<save name>/a.toml"), "{t}");
+        assert!(t.contains("&lt;div class=&quot;x&quot;&gt;") && t.contains("a &gt; b &lt;i&gt;"), "{t}");
+        // An address with a doubled ampersand.
+        let b = parse_description("<p><a href=\"https://x.y/?a=1&amp;amp;b=2\">https://x.y/?a=1&amp;amp;b=2</a></p>");
+        assert_eq!(b[0].spans[0].link.as_deref(), Some("https://x.y/?a=1&b=2"), "{b:?}");
+        assert_eq!(b[0].spans[0].text, "https://x.y/?a=1&b=2");
+        // Markdown keeps what the author typed.
+        assert_eq!(flat(&parse_markdown("A &amp;gt; B")), "A &gt; B");
+        assert_eq!(flat(&parse_markdown_changelog("A -&amp;gt; B")), "A -&gt; B");
     }
 
     /// Inline tags (`<tt>`, `<kbd>`, `<del>`, `<small>`, `<menu>`...) never show as typed,
