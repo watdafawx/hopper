@@ -3428,6 +3428,16 @@ impl Store {
         });
     }
 
+    /// The instance's pack offer was looked up for the Minecraft version it
+    /// had: drops it and looks again, so an "Update to" the new version has
+    /// no file for goes away.
+    pub fn recheck_pack(&mut self, root: &Path) {
+        if let Some(p) = self.instance(root).and_then(|i| i.pack.clone()) {
+            self.pack_updates.remove(&p.project_id);
+        }
+        self.check_pack_updates();
+    }
+
     /// Looks for newer versions of every installed modpack.
     pub fn check_pack_updates(&self) {
         if let Some(seed) = test_seed() {

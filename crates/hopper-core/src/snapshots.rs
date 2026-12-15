@@ -38,6 +38,8 @@ pub enum Reason {
     ConfigReset { name: String },
     /// The safety snapshot a restore takes first; `of` is what was restored.
     BeforeRestore { of: String },
+    /// Ticked "Take a snapshot first" before changing the Minecraft version.
+    VersionChange { from: String, to: String },
 }
 
 impl Reason {
@@ -50,6 +52,7 @@ impl Reason {
             Reason::PackUpdate { from, to } => format!("Before pack update {from} → {to}"),
             Reason::ConfigReset { name } => format!("Before config reset: {name}"),
             Reason::BeforeRestore { of } => format!("Before restoring \"{of}\""),
+            Reason::VersionChange { from, to } => format!("Before changing Minecraft {from} → {to}"),
         }
     }
 

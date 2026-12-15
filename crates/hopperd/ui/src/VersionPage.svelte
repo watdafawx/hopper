@@ -3,11 +3,12 @@
   // pickers as desktop's instance settings (Minecraft, loader). Picking
   // something else checks it (Java, the loader's changelog, mods on
   // CurseForge / Modrinth for a new Minecraft), then one button changes
-  // it. No backup unless the person ticks "Back up the server first"
+  // it. A server made from a downloaded modpack's server pack can change
+  // Minecraft too, after a warning the person ticks away. No backup unless the person ticks "Back up the server first"
   // (Minecraft changes only): a loader build switch is undone from the
   // start files kept aside, a Minecraft change only from that backup. The
   // result, with Undo when there is one, stays here until the next change.
-  import { RotateCcw, Play, ArrowRightLeft, Check, CircleAlert, Info, Archive, ChevronDown, ChevronRight } from '@lucide/svelte';
+  import { RotateCcw, Play, ArrowRightLeft, Check, CircleAlert, Info, Archive, ChevronDown, ChevronRight, TriangleAlert } from '@lucide/svelte';
   import { api, post, here } from './lib/api.js';
   import { say } from './lib/toast.svelte.js';
   import { confirmIt } from './lib/dialog.svelte.js';
@@ -36,6 +37,7 @@
   let offNone = $state(true);
   let offUnknown = $state(false);
   let backupFirst = $state(false);
+  let packAck = $state(false);
   let checkSeq = 0;
 
   const have = $derived(v?.installed);
@@ -49,6 +51,8 @@
   const fits = $derived(check?.mods || []);
   const count = (f) => fits.filter((m) => m.fit === f).length;
   const shownMods = $derived(modFilter === 'all' ? fits : fits.filter((m) => m.fit === modFilter));
+  // A modpack's own Minecraft: the warning and its tick come first.
+  const risky = $derived(!!v?.pack && !!have && mc !== have.minecraft);
   const newer = $derived(have && kind !== 'vanilla' && have.minecraft === mc ? loaders.indexOf(have.version) : -1);
 
   async function load() {
@@ -110,12 +114,14 @@
         off_none: offNone,
         off_unknown: offUnknown,
         backup_first: !check?.same_minecraft && backupFirst,
+        pack_ack: risky && packAck,
       });
       const r = await followJob(job, (st) => (busy = st.detail || 'Working'));
       say(r.checks.every((c) => c.ok) ? `${server.name} is on ${label(r.to.kind, r.to.version)}, Minecraft ${r.to.minecraft}.` : 'Changed, but a check failed: see Version.', !r.checks.every((c) => c.ok));
       check = null;
       mc = '';
       lv = '';
+      packAck = false;
       await load();
     } catch (e) {
       say(e.message, true);
@@ -157,6 +163,7 @@
 
   $effect(() => {
     sid;
+    packAck = false;
     v = null;
     mc = '';
     lv = '';
@@ -166,6 +173,11 @@
   });
   $effect(() => {
     if (have) loadLoaders(mc);
+  });
+  // The tick belongs to one pick: another Minecraft asks again.
+  $effect(() => {
+    mc;
+    packAck = false;
   });
   // Re-check when the pick settles.
   $effect(() => {
@@ -207,9 +219,9 @@
 
   <h4>Installed</h4>
   <div class="fl">
-    <div class="lab"><div>Minecraft</div><div class="tiny muted">{v.pack ? 'From a modpack server pack: a new Minecraft comes with a pack update' : 'From the start script and the server’s files'}</div></div>
+    <div class="lab"><div>Minecraft</div><div class="tiny muted">{v.pack ? 'From a modpack server pack' : 'From the start script and the server’s files'}</div></div>
     <div class="ctl">
-      <select class="sel" bind:value={mc} disabled={!!busy || v.pack || !kind} class:dirty={have && mc !== have.minecraft}>
+      <select class="sel" bind:value={mc} disabled={!!busy || !kind} class:dirty={have && mc !== have.minecraft}>
         {#if have.minecraft && !versions.includes(have.minecraft)}<option value={have.minecraft}>{have.minecraft}</option>{/if}
         {#each versions as m (m)}<option value={m}>{m}{m === have.minecraft ? ' · installed' : ''}</option>{/each}
       </select>
@@ -243,7 +255,7 @@
           {#if check.same_minecraft}
             <div><Check size={13} />{check.mod_count} mod{check.mod_count === 1 ? '' : 's'} stay on Minecraft {mc}: nothing to check</div>
           {:else}
-            <div class:bad={count('none') > 0}>{#if count('none')}<CircleAlert size={13} />{:else}<Check size={13} />{/if}{fits.length} mods checked on CurseForge and Modrinth for {mc}</div>
+            <div class:bad={count('none') > 0}>{#if count('none')}<CircleAlert size={13} />{:else}<Check size={13} />{/if}{fits.length ? `${count('fits') + count('update')} of ${fits.length} mod${fits.length === 1 ? '' : 's'} ${count('fits') + count('update') === 1 ? 'has' : 'have'} a file for ${mc}` : 'No mods to check'}</div>
           {/if}
           {#if check.changes.length}
             <div><Info size={13} />What changed {have.version} → {lv}: {check.changes.length} changelog entr{check.changes.length === 1 ? 'y' : 'ies'}
@@ -254,6 +266,13 @@
             <div class="muted"><Info size={13} />No backup needed: Undo puts the start files back, and {label(kind, have.version)} stays installed next to the new build</div>
           {/if}
         </div>
+        {#if risky && v.risk}
+          <div class="risk small">
+            <b><TriangleAlert size={14} />{v.risk.title}</b>
+            {#each v.risk.points as p (p)}<div>{p}</div>{/each}
+            <label class="row"><input type="checkbox" bind:checked={packAck} />{v.risk.ack}</label>
+          </div>
+        {/if}
         {#if !check.same_minecraft}
           <label class="row small"><input type="checkbox" bind:checked={backupFirst} /><Archive size={13} />Back up the server first ({bytes(check.backup_size)}, Backups tab)</label>
           {#if !backupFirst}<div class="small muted">Without a backup this can't be undone: a world opened on {mc} can't go back to {have.minecraft}.</div>{/if}
@@ -289,7 +308,7 @@
       {#if alive}<span class="small warn">Stop the server first.</span>{/if}
       <span class="sp"></span>
       <button class="btn sm ghost" disabled={!!busy} onclick={() => { mc = have.minecraft; lv = installedLv; }}>Cancel</button>
-      <button class="btn pri" disabled={!!busy || !!checking || !check || alive} onclick={change}><ArrowRightLeft size={14} />{backupFirst && !check?.same_minecraft ? 'Back up and change' : 'Change'} to {kind === 'vanilla' ? `Minecraft ${mc}` : mc !== have.minecraft ? `${label(kind, lv)} on ${mc}` : label(kind, lv)}</button>
+      <button class="btn pri" disabled={!!busy || !!checking || !check || alive || (risky && !packAck)} onclick={change}><ArrowRightLeft size={14} />{#if risky && packAck}{v.risk?.button}{:else}{backupFirst && !check?.same_minecraft ? 'Back up and change' : 'Change'} to {kind === 'vanilla' ? `Minecraft ${mc}` : mc !== have.minecraft ? `${label(kind, lv)} on ${mc}` : label(kind, lv)}{/if}</button>
     </div>
   {:else if busy}
     <div class="busy small"><span class="spinner"></span>{busy}</div>
@@ -325,7 +344,10 @@
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pad { padding: 8px 10px; }
   .opts { display: flex; flex-direction: column; gap: 4px; border: 1px solid #eab30855; background: #eab3080a; border-radius: var(--radius-lg); padding: 8px 10px; }
-  .opts input { accent-color: var(--acc); }
+  .opts input, .risk input { accent-color: var(--acc); }
+  .risk { display: flex; flex-direction: column; gap: 5px; border: 1px solid #eab30855; background: #eab3080a; border-radius: var(--radius-lg); padding: 10px 12px; }
+  .risk b { display: flex; align-items: center; gap: 6px; color: var(--t-gold); }
+  .risk label { margin-top: 2px; }
   .go-row { margin-top: 10px; gap: 8px; }
   .warn { color: var(--t-gold); }
   .busy { display: flex; align-items: center; gap: 8px; color: var(--t-gold); margin-top: 8px; }

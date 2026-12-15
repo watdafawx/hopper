@@ -27,7 +27,7 @@
 use super::backup;
 use super::create::{ServerLoader, install_loader};
 use super::script::{self, LaunchTarget, RUN_BAT, SCRIPTS};
-use crate::instances::{self, Instance};
+use crate::instances::{self, Addon, Instance};
 use crate::jobs::Job;
 use anyhow::{Context as _, bail};
 use serde::{Deserialize, Serialize};
@@ -598,6 +598,12 @@ pub struct ModFit {
 /// Every enabled mod in `inst` on Minecraft `mc` with loader id `loader`
 /// (`hopper.json` form): fits, has another file, has none, or unknown.
 pub fn mod_check(inst: &Instance, mc: &str, loader: &str) -> Vec<ModFit> {
+    mod_check_with(inst, mc, loader, &|_, _| {})
+}
+
+/// [`mod_check`] telling `progress` (mods looked up, mods to look up) as it
+/// goes, from its worker threads.
+pub fn mod_check_with(inst: &Instance, mc: &str, loader: &str, progress: &(dyn Fn(usize, usize) + Sync)) -> Vec<ModFit> {
     let mut there = inst.clone();
     there.game_version = mc.to_string();
     if !loader.is_empty() {
@@ -612,6 +618,9 @@ pub fn mod_check(inst: &Instance, mc: &str, loader: &str) -> Vec<ModFit> {
     let tracked: std::collections::HashSet<String> = inst.addons.iter().map(|a| a.file_name.to_lowercase()).collect();
     // A few at a time: one lookup per mod.
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    let total = addons.len();
+    progress(0, total);
     let out = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|s| {
         for _ in 0..8 {
@@ -641,6 +650,7 @@ pub fn mod_check(inst: &Instance, mc: &str, loader: &str) -> Vec<ModFit> {
                     new_file: file,
                     from_pack: a.from_pack,
                 });
+                progress(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1, total);
             });
         }
     });
@@ -673,8 +683,11 @@ pub fn mod_check(inst: &Instance, mc: &str, loader: &str) -> Vec<ModFit> {
 
 /// After a Minecraft change: installs the `Update` files, and turns off
 /// the `None` ones (and `Unknown`, when `off_unknown`). Notes for the
-/// record.
-pub fn apply_mods(root: &Path, fits: &[ModFit], update: bool, off_none: bool, off_unknown: bool, job: &Job) -> Vec<String> {
+/// record. Every file it changes goes to the instance's History under one
+/// row of `who`: an updated jar is set aside there, a switched-off mod is
+/// noted.
+pub fn apply_mods(root: &Path, fits: &[ModFit], update: bool, off_none: bool, off_unknown: bool, who: crate::actor::Who, job: &Job) -> Vec<String> {
+    let _row = crate::actor::batch(root, who);
     let Some(mut inst) = instances::load(root) else { return Vec::new() };
     let (mut updated, mut off, mut failed) = (0, 0, Vec::new());
     for (i, m) in fits.iter().enumerate() {
@@ -707,11 +720,48 @@ pub fn apply_mods(root: &Path, fits: &[ModFit], update: bool, off_none: bool, of
 }
 
 fn turn_off(inst: &mut Instance, file: &str) -> anyhow::Result<()> {
-    if let Some(i) = inst.addons.iter().position(|a| a.file_name.eq_ignore_ascii_case(file)) {
-        return crate::install::set_enabled(inst, i, false);
+    let mut at = inst.addons.iter().position(|a| a.file_name.eq_ignore_ascii_case(file));
+    if at.is_none() {
+        // A jar Hopper doesn't list: it gets an entry first (not noted: it
+        // was there all along), so turning it off is a switch History notes
+        // like any other.
+        let _quiet = crate::actor::quiet(&inst.root);
+        inst.addons.push(Addon { file_name: file.to_string(), name: file.to_string(), enabled: true, ..Default::default() });
+        inst.save()?;
+        at = Some(inst.addons.len() - 1);
     }
-    let p = inst.mods_dir().join(file);
-    fs::rename(&p, p.with_file_name(format!("{file}.disabled"))).with_context(|| format!("turning off {file}"))
+    crate::install::set_enabled(inst, at.unwrap_or_default(), false)
+}
+
+/// What [`mod_check`] found, counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub fits: usize,
+    pub update: usize,
+    pub none: usize,
+    pub unknown: usize,
+}
+
+impl Counts {
+    pub fn of(fits: &[ModFit]) -> Counts {
+        let n = |f: Fit| fits.iter().filter(|m| m.fit == f).count();
+        Counts { fits: n(Fit::Fits), update: n(Fit::Update), none: n(Fit::None), unknown: n(Fit::Unknown) }
+    }
+
+    pub fn total(&self) -> usize {
+        self.fits + self.update + self.none + self.unknown
+    }
+
+    /// Mods with a file for the new version: the one they have, or another.
+    pub fn have_file(&self) -> usize {
+        self.fits + self.update
+    }
+
+    /// "587 of 619 mods have a file for 1.21.4".
+    pub fn line(&self, mc: &str) -> String {
+        let (n, t) = (self.have_file(), self.total());
+        format!("{n} of {t} mod{} {} a file for {mc}", if t == 1 { "" } else { "s" }, if n == 1 { "has" } else { "have" })
+    }
 }
 
 #[cfg(test)]
