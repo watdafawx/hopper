@@ -12,7 +12,9 @@
 //!   never diffed to make records.
 
 use super::model::{Edit, Key, Value, Why};
-use crate::instances::Addon;
+use crate::instances::{Addon, LaunchSettings};
+use crate::java::JavaInstall;
+use crate::jvm_share;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Mutex;
@@ -302,6 +304,59 @@ pub fn note_save_as(root: &Path, old: &[Addon], new: &[Addon], owner: impl Fn(&A
     for edit in save_edits_in(old, new, owner, why, swap_pack_files) {
         note(root, edit);
     }
+}
+
+/// The Java side of [`note_save`]: what the player changed of the Java
+/// arguments, the memory or the Java between `old` and `new`, as edits for
+/// the group copy at `root`. `tag` is who saved (None: nobody's, a quiet
+/// save); a friend's sync never makes edits. The engine keeps only those
+/// whose switch is on.
+pub fn note_settings(root: &Path, old: &LaunchSettings, new: &LaunchSettings, tag: Option<crate::actor::Tag>) {
+    let Some(tag) = tag.filter(|t| t.who.is_you()) else { return };
+    if !with_watched(|w| w.contains_key(&norm(root))) {
+        return;
+    }
+    let why = if tag.undo { Why::undo_of_last() } else { Why::Player };
+    // Reading the Java's build runs only for a changed path.
+    let install = (old.java_path != new.java_path && !new.java_path.trim().is_empty())
+        .then(|| crate::java::inspect(Path::new(new.java_path.trim())))
+        .flatten();
+    for edit in settings_edits(old, new, install.as_ref(), why, &tag.batch) {
+        note(root, edit);
+    }
+}
+
+/// [`note_settings`]'s pure part: one edit per Java key whose shared value
+/// changed (`install` is the new Java, read from its path).
+pub fn settings_edits(old: &LaunchSettings, new: &LaunchSettings, install: Option<&JavaInstall>, why: Why, batch: &str) -> Vec<Edit> {
+    let mut out = Vec::new();
+    let mut push = |key: Key, now: String| out.push(Edit { key, now: Value::Text(now), why: why.clone(), batch: batch.to_string() });
+    if !jvm_share::same_shared(&old.java_args, &new.java_args) {
+        push(Key::JvmArgs, jvm_share::shareable(&new.java_args).text);
+    }
+    let mem = |s: &LaunchSettings| jvm_share::Memory::of(s.memory_mb, &s.java_args);
+    if mem(old) != mem(new) {
+        push(Key::Memory, mem(new).text());
+    }
+    if old.java_path.trim() != new.java_path.trim()
+        && let Some(spec) = jvm_share::JavaSpec::of(&new.java_path, install)
+    {
+        push(Key::Java, spec.text());
+    }
+    out
+}
+
+/// What this PC has for a Java key now, as the group would get it (None:
+/// not readable yet, the Java at its path wasn't read). `install` is the
+/// instance's Java when it has its own path.
+pub fn java_value(key: &Key, s: &LaunchSettings, install: Option<&JavaInstall>) -> Option<Value> {
+    let text = match key {
+        Key::JvmArgs => jvm_share::shareable(&s.java_args).text,
+        Key::Memory => jvm_share::Memory::of(s.memory_mb, &s.java_args).text(),
+        Key::Java => jvm_share::JavaSpec::of(&s.java_path, install)?.text(),
+        _ => return None,
+    };
+    Some(Value::Text(text))
 }
 
 /// [`note_save`]'s pure part.
@@ -931,5 +986,25 @@ mod tests {
         assert!(take(&root).is_empty());
         unwatch(&root);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A Java picked by path travels as its build and version; one whose
+    /// build couldn't be read isn't shared at all, and back to Automatic is.
+    #[test]
+    fn a_picked_java_is_shared_as_build_and_version_never_its_path() {
+        let graal = JavaInstall { exe: "C:/j/graal25/bin/javaw.exe".into(), version: "25.0.1".into(), major: 25, vendor: "Oracle Corporation".into(), is_64bit: true, graalvm: true };
+        let old = LaunchSettings::default();
+        let new = LaunchSettings { java_path: "C:/j/graal25/bin/javaw.exe".into(), ..Default::default() };
+        let edits = settings_edits(&old, &new, Some(&graal), Why::Player, "b");
+        assert_eq!(edits.len(), 1, "{edits:?}");
+        assert_eq!((&edits[0].key, &edits[0].now), (&Key::Java, &Value::Text("graalvm 25".into())));
+        assert!(!edits[0].now.text().contains("C:"));
+        assert!(settings_edits(&old, &new, None, Why::Player, "b").is_empty());
+        let back = settings_edits(&new, &old, None, Why::Player, "b");
+        assert_eq!(back.iter().map(|e| e.now.text()).collect::<Vec<_>>(), vec!["auto"]);
+        // A comment or spacing only is no change for friends.
+        let spaced = LaunchSettings { java_args: "-XX:+UseZGC".into(), ..Default::default() };
+        let commented = LaunchSettings { java_args: "  -XX:+UseZGC  # fast\n".into(), ..Default::default() };
+        assert!(settings_edits(&spaced, &commented, None, Why::Player, "b").is_empty());
     }
 }

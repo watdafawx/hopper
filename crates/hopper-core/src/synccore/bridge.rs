@@ -51,6 +51,9 @@ pub struct InstFetch<'a> {
     /// Mods the plan puts in as files: their lock is set once the record
     /// exists ([`InstFetch::finish`]).
     adds: std::collections::HashSet<String>,
+    /// This PC's Java installs, to find the group's Java among (the app's
+    /// list, see [`InstFetch::with_javas`]).
+    javas: Vec<crate::java::JavaInstall>,
 }
 
 /// A mod key's project, in Hopper's numbers ("cf:3", "shader:cf:3",
@@ -109,6 +112,19 @@ fn file_number(file: &str) -> Option<u64> {
     }
 }
 
+/// "Automatic", "GraalVM 25" or "Java 21" for an instance's Java path, from
+/// the installs Hopper found (a path is never shown).
+pub fn java_label(path: &str, javas: &[crate::java::JavaInstall]) -> String {
+    if path.trim().is_empty() {
+        return "Automatic".into();
+    }
+    let j = javas.iter().find(|j| j.exe.to_string_lossy().eq_ignore_ascii_case(path.trim()));
+    match j.and_then(|j| crate::jvm_share::JavaSpec::of(path, Some(j))) {
+        Some(spec) => spec.label(),
+        None => "your own Java".into(),
+    }
+}
+
 fn base_name(name: &str) -> String {
     name.trim_end_matches(".disabled").to_string()
 }
@@ -127,6 +143,7 @@ impl<'a> InstFetch<'a> {
             found: HashMap::new(),
             group: group.to_string(),
             adds: plan.steps.iter().filter(|s| matches!(s.to, Value::File { .. })).filter_map(|s| if let Key::Mod(k) = &s.key { Some(k.clone()) } else { None }).collect(),
+            javas: Vec::new(),
         };
         for s in plan.steps.iter().filter(|s| matches!(s.key, Key::Mod(_))) {
             if let Value::File { file, .. } = &s.from
@@ -165,6 +182,74 @@ impl<'a> InstFetch<'a> {
 
     /// Who a step's change is in History: the member who made it. Never
     /// "you": a change tagged as the player's own is read back as a record.
+    /// The Java installs on this PC, for a step that moves the group's Java.
+    pub fn with_javas(mut self, javas: Vec<crate::java::JavaInstall>) -> Self {
+        self.javas = javas;
+        self
+    }
+
+    /// A friend's Java arguments, memory or Java, put in this instance's
+    /// settings (the plan waits for the game to close). What never comes
+    /// from another person is left out, this PC's memory stays within what
+    /// it has, and a Java is used only when it is here and runs this
+    /// Minecraft; a download waits for the player. History notes it.
+    fn java_setting(&self, inst: &mut Instance, step: &Step) -> anyhow::Result<()> {
+        use crate::jvm_share::{pick_java, take_in, JavaPick, JavaSpec, Memory};
+        let Value::Text(to) = &step.to else { return Ok(()) };
+        let s = &mut inst.settings;
+        let (what, name, before, says) = match step.key {
+            Key::JvmArgs => {
+                let taken = take_in(to, &s.java_args);
+                if taken.text == s.java_args {
+                    return Ok(());
+                }
+                let before = std::mem::replace(&mut s.java_args, taken.text);
+                let says = if before.trim().is_empty() { "Before: none".to_string() } else { format!("Before: {before}") };
+                ("args", "Java arguments", before, says)
+            }
+            Key::Memory => {
+                let Some(m) = Memory::parse(to) else { return Ok(()) };
+                let (m, _) = m.fit(crate::jvm_args::memory_max_mb(u64::from(crate::memory::pc_mb())));
+                let was = Memory::of(s.memory_mb, &s.java_args);
+                let (mb, args) = m.apply(&s.java_args);
+                if mb == s.memory_mb && args == s.java_args {
+                    return Ok(());
+                }
+                s.memory_mb = mb;
+                s.java_args = args;
+                if mb == 0 {
+                    s.memory_auto = true;
+                }
+                ("memory", "Memory", was.text(), format!("Before: {}", was.label()))
+            }
+            Key::Java => {
+                let Some(spec) = JavaSpec::parse(to) else { return Ok(()) };
+                let req = crate::java::requirement(&inst.game_version, crate::java::Side::Client);
+                let path = match pick_java(spec, &self.javas, &req) {
+                    JavaPick::Auto => String::new(),
+                    JavaPick::Use { exe, .. } => exe.to_string_lossy().into_owned(),
+                    // A download waits for the player's yes; a Java that can't
+                    // run this Minecraft is never used. The screens say so.
+                    JavaPick::Download { .. } | JavaPick::Unfit => return Ok(()),
+                };
+                if path == s.java_path {
+                    return Ok(());
+                }
+                let before = std::mem::replace(&mut s.java_path, path);
+                let label = java_label(&before, &self.javas);
+                ("version", "Java", before, format!("Before: {label}"))
+            }
+            _ => return Ok(()),
+        };
+        // Saved inside the friend's scope (`apply_other`): no record of this
+        // player's comes back from it.
+        inst.save()?;
+        if let Err(e) = crate::actor::note_java(&self.root, what, name, &before, &says, &self.who_of(step)) {
+            log::warn!("noting a friend's Java change in History: {e}");
+        }
+        Ok(())
+    }
+
     fn who_of(&self, step: &Step) -> crate::actor::Who {
         crate::actor::Who::friend(&step.name, &step.by.author, &self.group, "")
     }
@@ -351,8 +436,9 @@ impl Fetch for InstFetch<'_> {
                     None => anyhow::bail!("the mod {} locked isn't in this instance", step.name),
                 }
             }
-            // The engine never plans these (P2 wires the Java keys).
-            Key::JvmArgs | Key::Memory | Key::Java | Key::Unknown(_) => Ok(()),
+            Key::JvmArgs | Key::Memory | Key::Java => self.java_setting(&mut inst, step),
+            // Never planned: a key this Hopper doesn't know.
+            Key::Unknown(_) => Ok(()),
         }
     }
 }
@@ -715,7 +801,7 @@ mod tests {
         found.insert("mr:VERS0001".to_string(), Ok(Resolved { project, file, from_pack: false, from_link: false }));
         let jobs = crate::jobs::Jobs::default();
         let job = jobs.start("t");
-        let fetch = InstFetch { root: root.clone(), job: &job, allow_sources: true, names: HashMap::new(), set_aside: HashMap::new(), found, group: "g".into(), adds: Default::default() };
+        let fetch = InstFetch { root: root.clone(), job: &job, allow_sources: true, names: HashMap::new(), set_aside: HashMap::new(), found, group: "g".into(), adds: Default::default(), javas: Vec::new() };
         let report = ApplyReport { results: vec![super::super::apply::StepResult { key: step.key, by, outcome: Outcome::Done }] };
         fetch.finish(&plan, &report).unwrap();
         assert_eq!(mods_of(&root), vec![DH.to_string()], "the loose copy stayed beside the tracked file");
@@ -807,7 +893,7 @@ mod tests {
         super::super::local::watch(&root);
         let jobs = crate::jobs::Jobs::default();
         let job = jobs.start("t");
-        let fetch = InstFetch { root: root.clone(), job: &job, allow_sources: true, names: HashMap::new(), set_aside: HashMap::new(), found: HashMap::new(), group: "g".into(), adds: Default::default() };
+        let fetch = InstFetch { root: root.clone(), job: &job, allow_sources: true, names: HashMap::new(), set_aside: HashMap::new(), found: HashMap::new(), group: "g".into(), adds: Default::default(), javas: Vec::new() };
         let by = Dot { author: "mia".into(), n: 1 };
         let step = |key: &str, from: Value, to: Value| Step { key: Key::Mod(key.into()), from, to, by: by.clone(), name: "Mia".into(), why: Why::Player };
         let on = |f: &str| Value::File { file: f.into(), on: true };
@@ -849,7 +935,7 @@ mod tests {
         let _ = super::super::local::take(&root);
         let jobs = crate::jobs::Jobs::default();
         let job = jobs.start("t");
-        let fetch = InstFetch { root: root.clone(), job: &job, allow_sources: true, names: HashMap::new(), set_aside: HashMap::new(), found: HashMap::new(), group: "g".into(), adds: Default::default() };
+        let fetch = InstFetch { root: root.clone(), job: &job, allow_sources: true, names: HashMap::new(), set_aside: HashMap::new(), found: HashMap::new(), group: "g".into(), adds: Default::default(), javas: Vec::new() };
         let by = Dot { author: "mia".into(), n: 1 };
         let step = |key: Key, from: Value, to: Value| Step { key, from, to, by: by.clone(), name: "Mia".into(), why: Why::Player };
         fetch.apply_other(&step(Key::Mod("cf:5".into()), Value::PackDefault, Value::PackOff)).unwrap();
@@ -880,7 +966,7 @@ mod tests {
         let job = jobs.start("t");
         let mut names = HashMap::new();
         names.insert("cf:60".to_string(), "b.jar".to_string());
-        let fetch = InstFetch { root: root.clone(), job: &job, allow_sources: true, names, set_aside: HashMap::new(), found: HashMap::new(), group: "g".into(), adds: Default::default() };
+        let fetch = InstFetch { root: root.clone(), job: &job, allow_sources: true, names, set_aside: HashMap::new(), found: HashMap::new(), group: "g".into(), adds: Default::default(), javas: Vec::new() };
         let step = Step { key: Key::Mod("cf:6".into()), from: Value::File { file: "cf:60".into(), on: true }, to: Value::Gone, by: by.clone(), name: "Mia".into(), why: Why::Player };
         let plan = ApplyPlan { steps: vec![step.clone()], ..Default::default() };
         let report = ApplyReport { results: vec![super::super::apply::StepResult { key: step.key, by, outcome: Outcome::Done }] };
@@ -889,6 +975,54 @@ mod tests {
         let sets = crate::backups::history(&root);
         let file = sets.iter().flat_map(|s| s.files.iter()).find(|f| f.name == "b.jar").expect("the removal is in History");
         assert_eq!(file.who.as_ref().map(|w| w.name.as_str()), Some("Mia"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A friend's Java arguments land with this PC's memory kept, show in
+    /// History under their name as one row, and its Undo puts this PC's
+    /// arguments back (and is shared as the player's undo). A friend's
+    /// memory is cut to what this PC has.
+    #[test]
+    fn a_friends_java_settings_land_in_history_and_undo_back() {
+        use super::super::model::Dot;
+        crate::actor::record_in_tests();
+        let root = std::env::temp_dir().join(format!("hopper-bridge-java-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        let v = serde_json::json!({"name": "T", "format": instances::FORMAT, "addons": [], "game_version": "1.21.1",
+            "settings": {"memory_mb": 6144, "java_args": "-Xms2G -Xmx6G -XX:+UseG1GC"}});
+        std::fs::write(root.join(instances::HOPPER_FILE), serde_json::to_vec(&v).unwrap()).unwrap();
+        super::super::local::watch(&root);
+        let jobs = crate::jobs::Jobs::default();
+        let job = jobs.start("t");
+        let fetch = InstFetch { root: root.clone(), job: &job, allow_sources: true, names: HashMap::new(), set_aside: HashMap::new(), found: HashMap::new(), group: "g".into(), adds: Default::default(), javas: Vec::new() };
+        let step = |key: Key, to: &str| Step { key, from: Value::Gone, to: Value::Text(to.into()), by: Dot { author: "mia".into(), n: 1 }, name: "Mia".into(), why: Why::Player };
+        fetch.apply_other(&step(Key::JvmArgs, "-XX:+UseZGC -XX:+ZGenerational")).unwrap();
+        let s = instances::load(&root).unwrap().settings;
+        assert_eq!(s.java_args, "-Xms2G -Xmx6G -XX:+UseZGC -XX:+ZGenerational");
+        assert_eq!(s.memory_mb, 6144);
+        // No change of this player's comes back from the friend's save.
+        assert!(super::super::local::take(&root).is_empty());
+        let rows: Vec<_> = crate::backups::history(&root).into_iter().flat_map(|s| s.files).collect();
+        let row = rows.iter().find(|f| f.name == "Java arguments").expect("the change is in History");
+        assert_eq!(row.change, crate::backups::Change::Edited);
+        assert_eq!(row.who.as_ref().map(|w| w.name.as_str()), Some("Mia"));
+        assert!(row.detail().contains("-XX:+UseG1GC"), "{}", row.detail());
+        let mut inst = instances::load(&root).unwrap();
+        crate::undo::undo(&mut inst, row).unwrap();
+        let s = instances::load(&root).unwrap().settings;
+        assert_eq!(s.java_args, "-Xms2G -Xmx6G -XX:+UseG1GC");
+        let edits = super::super::local::take(&root);
+        assert_eq!(edits.len(), 1, "{edits:?}");
+        assert_eq!((edits[0].key.clone(), edits[0].why.clone()), (Key::JvmArgs, Why::undo_of_last()));
+        assert!(!crate::backups::history(&root).into_iter().flat_map(|s| s.files).any(|f| f.name == "Java arguments"), "the row is gone after its Undo");
+        // Far more memory than any PC has: cut to this one's.
+        fetch.apply_other(&step(Key::Memory, "-/99999999")).unwrap();
+        let s = instances::load(&root).unwrap().settings;
+        let max = crate::jvm_args::memory_max_mb(u64::from(crate::memory::pc_mb()));
+        assert_eq!(s.memory_mb, max.max(1));
+        assert!(s.java_args.contains("-XX:+UseG1GC"), "{}", s.java_args);
+        super::super::local::unwatch(&root);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -912,7 +1046,7 @@ mod tests {
         let (mut names, mut set_aside) = (HashMap::new(), HashMap::new());
         names.insert("mr:AAAA".to_string(), jar.file_name.clone());
         set_aside.insert("mr:AAAA".to_string(), jar);
-        let fetch = InstFetch { root: root.clone(), job: &job, allow_sources: true, names, set_aside, found: HashMap::new(), group: "g".into(), adds: Default::default() };
+        let fetch = InstFetch { root: root.clone(), job: &job, allow_sources: true, names, set_aside, found: HashMap::new(), group: "g".into(), adds: Default::default(), javas: Vec::new() };
         let step = Step { key: Key::Mod("mr:7".into()), from: Value::File { file: "mr:AAAA".into(), on: true }, to: Value::Gone, by: by.clone(), name: "Bob".into(), why: Why::Player };
         let plan = ApplyPlan { steps: vec![step.clone()], ..Default::default() };
         let report = ApplyReport { results: vec![super::super::apply::StepResult { key: step.key, by, outcome: Outcome::Done }] };
@@ -959,7 +1093,7 @@ mod tests {
         // old, or no list): nothing is removed.
         let jobs = crate::jobs::Jobs::default();
         let job = jobs.start("t");
-        let fetch = InstFetch { root: root.clone(), job: &job, allow_sources: true, names: HashMap::new(), set_aside: HashMap::new(), found: HashMap::new(), group: "g".into(), adds: Default::default() };
+        let fetch = InstFetch { root: root.clone(), job: &job, allow_sources: true, names: HashMap::new(), set_aside: HashMap::new(), found: HashMap::new(), group: "g".into(), adds: Default::default(), javas: Vec::new() };
         fetch.apply_other(&step(&manifest, Value::PackDefault, Value::PackRemoved)).unwrap();
         fetch.apply_other(&step(&over, Value::PackDefault, Value::Gone)).unwrap();
         // And the whole plan through `apply::run` on the real folder.

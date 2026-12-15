@@ -257,6 +257,9 @@ fn undo_record(inst: &mut Instance, f: &Saved, did: crate::actor::Did, key: &str
     if matches!(did, Did::Restored | Did::BackupRemoved) {
         anyhow::bail!("Backup restores and removals can't be undone from History; the copy is kept under .hopper-backups.");
     }
+    if did == Did::Java {
+        return undo_java(inst, f, key);
+    }
     let _quiet = crate::actor::undoing(&inst.root);
     let at = inst
         .addons
@@ -267,12 +270,45 @@ fn undo_record(inst: &mut Instance, f: &Saved, did: crate::actor::Did, key: &str
         (Did::Added, Some(i)) => crate::install::remove(inst, i)?,
         (Did::On, Some(i)) => crate::install::set_enabled(inst, i, false)?,
         (Did::Off, Some(i)) => crate::install::set_enabled(inst, i, true)?,
-        (Did::Moved | Did::Copied | Did::Restored | Did::BackupRemoved, _) | (_, None) => {}
+        (Did::Moved | Did::Copied | Did::Restored | Did::BackupRemoved | Did::Java, _) | (_, None) => {}
     }
     if let Some(dir) = f.path.parent() {
         crate::actor::forget_record(dir, key, did);
     }
     Ok(inst.root.join(&f.restore_to))
+}
+
+/// Puts back the Java setting a friend's change replaced ([`Did::Java`]):
+/// the arguments, the memory or the Java as they were. Saved as History's
+/// Undo, so a group copy that shares the setting shares the undo too.
+fn undo_java(inst: &mut Instance, f: &Saved, key: &str) -> anyhow::Result<PathBuf> {
+    let did = crate::actor::Did::Java;
+    // The value before sits in the record (its entry's file name).
+    let dir = f.path.parent().ok_or_else(|| anyhow::anyhow!("This change can't be undone from History."))?;
+    let rec = crate::actor::read_records(dir).into_iter().find(|r| r.did == did && r.key == key);
+    let before = rec.ok_or_else(|| anyhow::anyhow!("This change is no longer in History."))?.addon.file_name;
+    let s = &mut inst.settings;
+    match key {
+        // This PC's memory and its own arguments stay as they are now.
+        "java:args" => s.java_args = crate::jvm_share::take_in(&before, &s.java_args).text,
+        "java:memory" => {
+            let m = crate::jvm_share::Memory::parse(&before).ok_or_else(|| anyhow::anyhow!("The memory before this change couldn't be read."))?;
+            let (mb, args) = m.apply(&s.java_args);
+            s.memory_mb = mb;
+            s.java_args = args;
+            if mb == 0 {
+                s.memory_auto = true;
+            }
+        }
+        "java:version" => s.java_path = before,
+        _ => anyhow::bail!("This change can't be undone from History."),
+    }
+    {
+        let _undo = crate::actor::undoing(&inst.root);
+        inst.save()?;
+    }
+    crate::actor::forget_record(dir, key, did);
+    Ok(inst.root.clone())
 }
 
 /// Puts `new` (its file downloaded to `tmp`) in place of whatever file of

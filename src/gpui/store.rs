@@ -1901,7 +1901,11 @@ impl Store {
                 self.handle(Msg::ServersChanged, cx);
                 self.set_pairing(&server, &instance, cx);
             }
-            Msg::Javas(j) => self.javas = Some(j),
+            Msg::Javas(j) => {
+                self.javas = Some(j);
+                // A Java a group copy waited for may be here now.
+                self.sync_java_follow();
+            }
             Msg::SelfUpdate(u) => self.self_update = Some(u),
             // A manual check or an install may have started meanwhile.
             Msg::SelfUpdateRecheck(u) => match (&self.self_update, &u) {
@@ -3421,6 +3425,8 @@ impl Store {
         if memory_note.is_some() {
             full.settings.memory_told = true;
         }
+        // Group arguments this Java can't use stay out of the start only.
+        let args = self.sync_launch_args(&full);
         if self.settings.launch_native {
             if !hopper::msauth::has_saved_login() {
                 return Err("Sign in with Microsoft in Settings first.".into());
@@ -3430,7 +3436,7 @@ impl Store {
                 job.detail("Signing in");
                 let session = hopper::msauth::session_from_saved()?;
                 let player = hopper::launch_native::Player::from_session(&session);
-                let child = hopper::launch_native::launch(&full, &dir, &defaults, &player, job)?;
+                let child = hopper::launch_native::launch(&started(&full, args), &dir, &defaults, &player, job)?;
                 job.detail(format!("Minecraft is starting (process {})", child.id()));
                 if let Some((title, body)) = memory_note {
                     job.toast_info(title, body);
@@ -3442,7 +3448,7 @@ impl Store {
         } else {
             self.spawn_launch(root.to_path_buf(), format!("Launching {}", full.name), move |job| {
                 apply_mc_options(&mut full, mc.as_ref(), defaults.window, job);
-                hopper::launch::launch(&full, &dir, &defaults, job)?;
+                hopper::launch::launch(&started(&full, args), &dir, &defaults, job)?;
                 if let Some((title, body)) = memory_note {
                     job.toast_info(title, body);
                 }
@@ -5670,6 +5676,19 @@ pub(crate) fn sync_cf_pack(inst: &mut hopper::instances::Instance, job: &Job) ->
         Err(e) => job.note(format!("CurseForge's copy of the pack version wasn't updated: {e:#}")),
     }
     true
+}
+
+/// The instance as the game starts: `args` in place of its saved arguments
+/// when some stay out of this start ([`Store::sync_launch_args`]).
+fn started(inst: &Instance, args: Option<String>) -> std::borrow::Cow<'_, Instance> {
+    match args {
+        Some(args) => {
+            let mut run = inst.clone();
+            run.settings.java_args = args;
+            std::borrow::Cow::Owned(run)
+        }
+        None => std::borrow::Cow::Borrowed(inst),
+    }
 }
 
 /// What Play would install for `inst`'s loader, done ahead of time.

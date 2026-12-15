@@ -780,7 +780,13 @@ impl Saved {
 
     /// A mod (its copy, note or record), not a config or another file.
     pub fn is_mod(&self) -> bool {
-        self.src.is_some() || self.record.is_some() || is_jar(&self.name)
+        !self.is_java() && (self.src.is_some() || self.record.is_some() || is_jar(&self.name))
+    }
+
+    /// A friend's change of the Java arguments, memory or Java, from group
+    /// sync ([`crate::actor::Did::Java`]).
+    pub fn is_java(&self) -> bool {
+        matches!(self.record, Some((crate::actor::Did::Java, _)))
     }
 
     /// The mod's name when History knows it, else the file's.
@@ -808,6 +814,8 @@ impl Saved {
         let line = match (self.change, &self.now, &self.src) {
             // A move or copy keeps its sentence where a file's place would be.
             (Change::Moved | Change::Copied | Change::Restored | Change::BackupRemoved, _, _) => self.restore_to.clone(),
+            // A friend's Java setting: what it was before.
+            _ if self.is_java() => self.restore_to.clone(),
             // A record of a mod from a link: no site to name, no copy kept.
             (_, _, None) if self.record.is_some() => crate::undo::version_of(base),
             // Only turned on or off: the same file, so no "X → X".
@@ -1426,9 +1434,11 @@ fn group_packs(sets: Vec<Set>) -> Vec<Set> {
 /// A record as a History entry.
 fn record_entry(dir: &Path, r: &crate::actor::Record) -> Saved {
     let a = &r.addon;
-    if matches!(r.did, crate::actor::Did::Moved | crate::actor::Did::Copied | crate::actor::Did::Restored | crate::actor::Did::BackupRemoved) {
+    if matches!(r.did, crate::actor::Did::Moved | crate::actor::Did::Copied | crate::actor::Did::Restored | crate::actor::Did::BackupRemoved | crate::actor::Did::Java) {
         let change = match r.did {
             crate::actor::Did::Moved => Change::Moved,
+            // "Changed Java arguments", with what it was before under it.
+            crate::actor::Did::Java => Change::Edited,
             crate::actor::Did::Copied => Change::Copied,
             crate::actor::Did::Restored => Change::Restored,
             _ => Change::BackupRemoved,
@@ -1471,6 +1481,7 @@ fn record_entry(dir: &Path, r: &crate::actor::Record) -> Saved {
         crate::actor::Did::Copied => Change::Copied,
         crate::actor::Did::Restored => Change::Restored,
         crate::actor::Did::BackupRemoved => Change::BackupRemoved,
+        crate::actor::Did::Java => Change::Edited,
     };
     Saved {
         path: dir.join(crate::actor::RECORDS_FILE),

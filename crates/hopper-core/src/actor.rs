@@ -89,6 +89,12 @@ pub enum Did {
     /// what happened and who did it (not undoable from History).
     Restored,
     BackupRemoved,
+    /// A friend's Java setting reached this copy through group sync (Java
+    /// arguments, memory or Java). The record's `key` says which
+    /// (`java:args`, `java:memory`, `java:version`), `addon.name` names it,
+    /// `addon.file_name` keeps the value before, to put back, and `note` says
+    /// it for the player. Undo puts the value before back.
+    Java,
 }
 
 /// A change that set nothing aside, kept in a History folder's
@@ -230,6 +236,38 @@ pub fn quiet(root: &Path) -> Guard {
 /// undo and this PC read as differing from the group.
 pub fn undoing(root: &Path) -> Guard {
     push(Scope { root: norm(root), batch: new_batch(), default: None, keys: HashMap::new(), files: HashMap::new(), all: false, quiet: true, undo: true })
+}
+
+/// Who changed an instance's settings in the save running on `root` on this
+/// thread, as a group copy shares them: you (also History's Undo, marked so),
+/// a friend's sync, or nobody's (a quiet scope: None).
+fn settings_tag(root: &Path) -> Option<Tag> {
+    let r = norm(root);
+    SCOPES.with(|v| {
+        let v = v.borrow();
+        let Some(s) = v.iter().rev().find(|s| s.root == r) else { return Some(Tag::default()) };
+        if s.undo {
+            return Some(Tag { who: Who::you(), batch: s.batch.clone(), undo: true });
+        }
+        if s.quiet {
+            return None;
+        }
+        let who = if s.all { s.default.clone().unwrap_or_default() } else { Who::you() };
+        Some(Tag { who, batch: s.batch.clone(), undo: false })
+    })
+}
+
+/// Notes in History that a friend's Java setting reached this copy
+/// ([`Did::Java`]): `what` is `args`, `memory` or `version`, `name` what
+/// the player calls it, `before` the value to put back, `says` the line
+/// under it.
+pub fn note_java(root: &Path, what: &str, name: &str, before: &str, says: &str, who: &Who) -> std::io::Result<()> {
+    let dir = root.join(crate::sync::BACKUP_DIR).join(crate::time::now().to_string());
+    fs::create_dir_all(&dir)?;
+    let mut all = read_records(&dir);
+    let addon = Addon { name: name.to_string(), file_name: before.to_string(), ..Default::default() };
+    all.push(Record { did: Did::Java, key: format!("java:{what}"), addon, who: who.clone(), batch: String::new(), note: says.to_string() });
+    fs::write(dir.join(RECORDS_FILE), serde_json::to_vec_pretty(&all).unwrap_or_default())
 }
 
 /// The batch of the Undo running on `root` on this thread, if one is.
@@ -390,6 +428,7 @@ pub(crate) fn note_save(old: Option<&Instance>, new: &Instance) {
     // A group copy also keeps what the player did as sync records; a friend's
     // sync (another `Who`) stays out of it. History's Undo is the player's
     // too, and travels as an undo so friends follow it.
+    crate::synccore::local::note_settings(&new.root, &old.settings, &new.settings, settings_tag(&new.root));
     match undo_batch(&new.root) {
         Some(batch) => crate::synccore::local::note_save_as(
             &new.root,
@@ -676,6 +715,55 @@ mod tests {
         }
         assert!(crate::synccore::local::take(&root).is_empty());
         crate::synccore::local::unwatch(&root);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The player's own change of the Java arguments or memory is shared;
+    /// a friend's (saved in their scope) and a quiet one are not; Undo's is,
+    /// as an undo.
+    #[test]
+    fn your_java_settings_are_shared_a_friends_and_quiet_ones_are_not() {
+        use crate::synccore::{Key, Value, Why, local};
+        record_in_tests();
+        let root = instance("java-settings");
+        local::watch(&root);
+        let mut inst = crate::instances::load(&root).unwrap();
+        inst.settings.memory_mb = 6144;
+        inst.settings.java_args = "-Xmx6G -XX:+UseZGC".into();
+        inst.save().unwrap();
+        let edits = local::take(&root);
+        let got: Vec<(&Key, &Value)> = edits.iter().map(|e| (&e.key, &e.now)).collect();
+        assert_eq!(got, vec![(&Key::JvmArgs, &Value::Text("-XX:+UseZGC".into())), (&Key::Memory, &Value::Text("-/6144".into()))]);
+        assert!(edits.iter().all(|e| e.why == Why::Player));
+        // Only the memory moved (the slider): no arguments change for friends.
+        inst.settings.memory_mb = 8192;
+        inst.settings.java_args = "-Xmx8G -XX:+UseZGC".into();
+        inst.save().unwrap();
+        let keys: Vec<Key> = local::take(&root).into_iter().map(|e| e.key).collect();
+        assert_eq!(keys, vec![Key::Memory]);
+        // A friend's, saved by the sync in their scope.
+        {
+            let _s = begin(&root, Some(Who::friend("Mia", "mb1", "g1", "")));
+            let _all = own_all();
+            inst.settings.java_args = "-Xmx8G -XX:+UseG1GC".into();
+            inst.save().unwrap();
+        }
+        assert!(local::take(&root).is_empty());
+        {
+            let _q = quiet(&root);
+            inst.settings.java_path = "C:/nowhere/java.exe".into();
+            inst.save().unwrap();
+        }
+        assert!(local::take(&root).is_empty());
+        {
+            let _u = undoing(&root);
+            inst.settings.java_args = "-Xmx8G -XX:+UseZGC".into();
+            inst.save().unwrap();
+        }
+        let edits = local::take(&root);
+        assert_eq!(edits.len(), 1, "{edits:?}");
+        assert_eq!((edits[0].key.clone(), edits[0].why.clone()), (Key::JvmArgs, Why::undo_of_last()));
+        local::unwatch(&root);
         let _ = fs::remove_dir_all(&root);
     }
 
