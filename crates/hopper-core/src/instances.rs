@@ -642,6 +642,17 @@ pub fn reload(inst: &mut Instance) {
     }
 }
 
+/// `hopper.json` as saved, without what [`load`] tidies on the way: it
+/// drops entries whose jars are gone and saves that quietly (not the
+/// player's change). For a change that just moved jars out and saves the
+/// file itself, as the player's.
+pub fn read_saved(root: &Path) -> Option<Instance> {
+    let mut inst = read_own(root).ok().flatten()?;
+    // The path isn't in the file.
+    inst.root = root.to_path_buf();
+    Some(inst)
+}
+
 /// `hopper.json` as saved: `Ok(None)` when there is none, `Err` when it
 /// exists but can't be read or parsed.
 fn read_own(root: &Path) -> Result<Option<Instance>, String> {

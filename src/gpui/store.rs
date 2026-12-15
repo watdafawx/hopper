@@ -4390,8 +4390,12 @@ impl Store {
             let mut kept = Vec::new();
             let (gone, r) = install::move_many_out(&inst, &files, &mut kept);
             // Their entries go from the file as it is now: a switch flipped
-            // while the files moved was saved there, and stays.
-            instances::reload(&mut inst);
+            // while the files moved was saved there, and stays. Read as
+            // saved: `load` would drop the moved jars' entries itself, quietly,
+            // and friend groups would never hear of the removal.
+            if let Some(now) = instances::read_saved(&inst.root) {
+                inst = now;
+            }
             let saved = if install::drop_entries(&mut inst, &gone) { inst.save() } else { Ok(()) };
             RemoveDone {
                 ids: gone.iter().filter_map(|f| ids.get(f).copied()).collect(),

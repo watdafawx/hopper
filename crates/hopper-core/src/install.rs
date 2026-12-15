@@ -3074,7 +3074,8 @@ mod batch_tests {
         // Meanwhile the player turned m2 off (saved from the window's copy).
         let mut window = inst.clone();
         super::set_enabled_many_later(&mut window, &["m2.jar".to_string()], false).unwrap();
-        let mut now = crate::instances::load(&inst.root).unwrap();
+        // As saved: `load` would already have dropped m0, quietly.
+        let mut now = crate::instances::read_saved(&inst.root).unwrap();
         assert!(super::drop_entries(&mut now, &gone));
         now.save().unwrap();
         let saved = crate::instances::load(&inst.root).unwrap();
