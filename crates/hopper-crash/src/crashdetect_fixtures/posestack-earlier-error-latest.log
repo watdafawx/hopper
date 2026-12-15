@@ -1,0 +1,9 @@
+[15Dec2026 15:48:02.117] [Render thread/ERROR] [coolmod/]: Couldn't draw a shelf
+java.lang.NullPointerException: Cannot invoke "Object.hashCode()" because "key" is null
+	at TRANSFORMER/coolmod@1.0/com.example.coolmod.client.ShelfRenderer.render(ShelfRenderer.java:42) ~[coolmod-1.0.jar%23100!/:1.0] {re:classloading}
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.renderer.LevelRenderer.renderLevel(LevelRenderer.java:1013) ~[client-1.21.1-20240808.144430-srg.jar%23446!/:?] {re:mixin,pl:mixin:A}
+[15Dec2026 15:51:01.020] [Render thread/FATAL] [net.minecraft.client.Minecraft/]: Unreported exception thrown!
+java.lang.IllegalStateException: Pose stack not empty
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.renderer.LevelRenderer.checkPoseStack(LevelRenderer.java:1244) ~[client-1.21.1-20240808.144430-srg.jar%23446!/:?] {re:mixin,pl:mixin:A}
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.Minecraft.mixinextras$bridge$render$358(Minecraft.java) ~[client-1.21.1-20240808.144430-srg.jar%23446!/:?] {re:mixin,pl:mixin:A}
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.Minecraft.wrapOperation$edn000$dsurround$timeFrame(Minecraft.java:21081) ~[client-1.21.1-20240808.144430-srg.jar%23446!/:?] {re:mixin,pl:mixin:A}

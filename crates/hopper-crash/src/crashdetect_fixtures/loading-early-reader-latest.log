@@ -1,0 +1,20 @@
+[10Dez.2026 16:55:03.413] [modloading-sync-worker/ERROR] [net.neoforged.fml.ModContainer/LOADING]: Caught exception during event net.neoforged.neoforge.registries.RegisterEvent@43375c57 dispatch for modid large_meals
+java.lang.NullPointerException: Trying to access unbound value: ResourceKey[minecraft:block / farmersdelight:shepherds_pie_block]
+	at TRANSFORMER/neoforge@21.1.265/net.neoforged.neoforge.registries.DeferredHolder.value(DeferredHolder.java:103) ~[neoforge-21.1.265-universal.jar%23447!/:?]
+	at TRANSFORMER/neoforge@21.1.265/net.neoforged.neoforge.registries.DeferredHolder.get(DeferredHolder.java:117) ~[neoforge-21.1.265-universal.jar%23447!/:?]
+[10Dez.2026 16:55:03.878] [modloading-sync-worker/ERROR] [net.neoforged.fml.ModContainer/LOADING]: Caught exception during event net.neoforged.neoforge.registries.RegisterEvent@f61c99a dispatch for modid supplementaries
+java.lang.NullPointerException: Trying to access unbound value: ResourceKey[minecraft:block / supplementaries:way_sign_wall]
+	at TRANSFORMER/neoforge@21.1.265/net.neoforged.neoforge.registries.DeferredHolder.value(DeferredHolder.java:103) ~[neoforge-21.1.265-universal.jar%23447!/:?]
+	at TRANSFORMER/neoforge@21.1.265/net.neoforged.neoforge.registries.DeferredHolder.get(DeferredHolder.java:117) ~[neoforge-21.1.265-universal.jar%23447!/:?]
+[10Dez.2026 16:55:04.072] [modloading-sync-worker/ERROR] [net.neoforged.fml.ModContainer/LOADING]: Caught exception during event net.neoforged.neoforge.registries.RegisterEvent@12dbf2c6 dispatch for modid chefsdelight
+java.lang.NullPointerException: Trying to access unbound value: ResourceKey[minecraft:block / farmersdelight:cooking_pot]
+	at TRANSFORMER/neoforge@21.1.265/net.neoforged.neoforge.registries.DeferredHolder.value(DeferredHolder.java:103) ~[neoforge-21.1.265-universal.jar%23447!/:?]
+	at TRANSFORMER/neoforge@21.1.265/net.neoforged.neoforge.registries.DeferredHolder.get(DeferredHolder.java:117) ~[neoforge-21.1.265-universal.jar%23447!/:?]
+[10Dez.2026 16:55:04.114] [modloading-sync-worker/ERROR] [net.neoforged.fml.ModContainer/LOADING]: Caught exception during event net.neoforged.neoforge.registries.RegisterEvent@51cc1554 dispatch for modid glitchcore
+java.lang.NullPointerException: null
+	at MC-BOOTSTRAP/com.google.common@32.1.2-jre/com.google.common.base.Preconditions.checkNotNull(Preconditions.java:903) ~[guava-32.1.2-jre.jar%23130!/:?]
+	at MC-BOOTSTRAP/com.google.common@32.1.2-jre/com.google.common.collect.ImmutableSet.construct(ImmutableSet.java:206) ~[guava-32.1.2-jre.jar%23130!/:?]
+[10Dez.2026 16:55:04.365] [modloading-sync-worker/ERROR] [net.neoforged.fml.ModContainer/LOADING]: Caught exception during event net.neoforged.neoforge.registries.RegisterEvent@332995d8 dispatch for modid minecolonies
+java.lang.NullPointerException: null
+	at java.base/java.util.Objects.requireNonNull(Objects.java:233) ~[?:?]
+	at TRANSFORMER/minecolonies@1.1.1420-1.21.1/com.minecolonies.api.colony.buildings.registry.BuildingEntry$Builder.createBuildingEntry(BuildingEntry.java:105) ~[minecolonies-1.1.1420-1.21.1.jar%23631!/:1.1.1420-1.21.1]

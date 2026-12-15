@@ -1,0 +1,8 @@
+side = "client"
+mods = "9c23968908"
+report = "crash-2026-12-15_15.51.01-client.txt"
+problem = 19
+expect = []
+pass = true
+scored = false
+note = "Pose stack not empty: the game's end-of-frame check found a drawing step that pushed without popping. The trace only shows the check (the game's) and Dynamic Surroundings' frame timer wrapping the whole frame; whoever drew the unbalanced part is not on the stack, so no mod can be named from the report."

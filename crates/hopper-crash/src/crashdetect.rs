@@ -116,6 +116,12 @@ pub(crate) const MIXIN_ERROR_WHY: &str = "Its change to the code of the game or 
 static MERGED_BY: LazyLock<Regex> = LazyLock::new(|| re(r"cannot inject into \S+ merged by ([\w.$]+) with priority"));
 /// What a mod whose mixin clashed with another mod's gets.
 const MIXIN_CLASH_WHY: &str = "Its change to the game's code (a mixin) couldn't fit: another mod had already changed the same part. The two don't work together, so one of them has to go.";
+/// What a mod gets whose mixin only wraps the game's step the error came
+/// from ([`walk`]).
+const HANDED_ON_WHY: &str = "Its change to the game's code (a mixin) only wraps this step of the game. The error came from inside the game's own step, after its code had passed it on, so it's unlikely the cause.";
+/// What a mod gets whose code had another error earlier in the same game,
+/// not the one in the report ([`analyze`]).
+const EARLIER_ERROR_WHY: &str = "Its code had an error earlier in this game (it's in the game log), not the one that stopped the game. That earlier error may have left something half done.";
 
 /// Config events the game sends after it has loaded: a server sending its
 /// config as you join (`Reloading`), or the game closing (`Unloading`). A
@@ -305,11 +311,9 @@ pub fn signals(text: &str) -> Vec<Raw> {
         out.push(Raw { mod_id: String::new(), jar: String::new(), certainty: Certainty::Likely, why, class: class.clone(), needs: Vec::new() });
     }
 
-    // The exception's own trace: the first stack, up to the first blank
-    // line or the report's details.
+    // The exception's own trace: the first stack ([`in_trace`]).
     if let Some(start) = lines.iter().position(|l| FRAME.is_match(l)) {
-        let frames: Vec<&str> =
-            lines[start..].iter().take_while(|l| !l.trim().is_empty() && !l.starts_with("A detailed")).copied().collect();
+        let frames: Vec<&str> = lines[start..].iter().take_while(|l| in_trace(l)).copied().collect();
         walk(&frames, &named, mixin_named, true, &mut out);
     }
 
@@ -385,7 +389,9 @@ fn walk(frames: &[&str], named: &str, mixin_named: bool, need_jar: bool, out: &m
     // wrapper): every call of that step runs through them, so they are on
     // the way to the error, not its cause.
     let wrappers: Vec<String> = frames.iter().filter_map(|l| MIXIN_METHOD.captures(l).map(|m| m[1].to_string())).collect();
-    for l in frames {
+    // The last frame found to only hand the game's step on (see below).
+    let mut handed_on: Option<usize> = None;
+    for (i, l) in frames.iter().enumerate() {
         // A mod's change to the game's own code (a mixin) runs in the
         // game's frames: `Minecraft.handler$jip000$omegaconfig$onReturn`.
         let (id, jar, mixin) = if let Some(mx) = MIXIN_METHOD.captures(l) {
@@ -399,6 +405,17 @@ fn walk(frames: &[&str], named: &str, mixin_named: bool, need_jar: bool, out: &m
             continue;
         }
         if out.iter().chain(&held).any(|r| if mixin { r.mod_id == id } else { same(r, &id, &jar) }) {
+            continue;
+        }
+        // A wrapper (`wrapOperation`) right under the call of the step it
+        // wraps (`mixinextras$bridge$…`, or another wrapper doing the same):
+        // its code had already handed the game's own step on, and the error
+        // came from inside that step. A frame timer around the whole frame
+        // is on every drawing error's trace like this.
+        let wraps = l.contains(".wrapOperation$") || l.contains(".wrapMethod$");
+        if mixin && wraps && first && named.is_empty() && i > 0 && (frames[i - 1].contains(".mixinextras$bridge$") || handed_on == Some(i - 1)) {
+            handed_on = Some(i);
+            add(out, Raw { mod_id: id, jar, certainty: Certainty::Possible, why: HANDED_ON_WHY.into(), class: String::new(), needs: Vec::new() });
             continue;
         }
         let what = if mixin { "Its change to the game's code (a mixin)" } else { "Its code" };
@@ -506,6 +523,37 @@ fn blame_inside(raws: &mut Vec<Raw>, text: &str, log: &str, debug: &dyn Fn() -> 
     }
 }
 
+/// Whether the game log's first trace (the one [`signals`] reads) is of
+/// another error than the report's, while the report has a trace of its
+/// own: an earlier error of the same game, which the game went on after.
+fn earlier_log_error(text: &str, log: &str) -> bool {
+    let Some(error) = crate::crashtrace::report_error(text) else { return false };
+    if !text.lines().any(|l| FRAME.is_match(l)) {
+        return false;
+    }
+    let lines: Vec<&str> = log.lines().collect();
+    let Some(start) = lines.iter().position(|l| FRAME.is_match(l)) else { return false };
+    let above = lines[..start].iter().rev().find(|l| {
+        let t = l.trim_start();
+        !t.starts_with("at ") && !t.starts_with("...")
+    });
+    above.is_some_and(|l| l.trim() != error.trim())
+}
+
+/// Whether a line still belongs to the stack trace it follows: a report's
+/// ends at a blank line or its details, a log's at the next log line
+/// (`[15Dec2026 17:18:52.320] [Render thread/WARN] …`). Game logs have
+/// almost no blank lines, so without that the "first" trace ran on through
+/// every later error of the game.
+fn in_trace(l: &str) -> bool {
+    !l.trim().is_empty() && !l.starts_with("A detailed") && !l.starts_with('[')
+}
+
+/// Whether a reason is [`walk`]'s for the first mod in a trace.
+fn is_trace_why(why: &str) -> bool {
+    why.starts_with("The error happened in its code") || why == "Its change to the game's code (a mixin) was running when it crashed."
+}
+
 /// The mod whose mixin failed to apply, if one did.
 fn mixin_culprit(lines: &[&str]) -> Option<String> {
     lines
@@ -611,12 +659,15 @@ fn fabric_signals(lines: &[&str], out: &mut Vec<Raw>) {
     }
     // The first stack, if its frames name no jar.
     let Some(start) = lines.iter().position(|l| PLAIN_FRAME.is_match(l)) else { return };
-    if FRAME.is_match(lines[start]) {
-        return; // NeoForge/Forge: handled with the jar names.
+    // NeoForge/Forge: handled with the jar names or modules ([`walk`]). Their
+    // logs often print frames without a jar, but still in a module.
+    let neo = |l: &str| FRAME.is_match(l) || l.contains("at TRANSFORMER/") || l.contains("at MC-BOOTSTRAP/");
+    if neo(lines[start]) {
+        return;
     }
     // A mod already named as the cause makes these frames only the way there.
     let mut first = out.iter().all(|r| r.certainty == Certainty::Possible);
-    for l in lines[start..].iter().take_while(|l| !l.trim().is_empty() && !l.starts_with("A detailed")) {
+    for l in lines[start..].iter().take_while(|l| in_trace(l)) {
         if let Some(m) = MIXIN_METHOD.captures(l) {
             add(
                 out,
@@ -694,8 +745,9 @@ fn demote_libraries(suspects: &mut [Suspect], dependents: &std::collections::Has
     if suspects.iter().any(|s| s.certainty <= Certainty::Likely) {
         return;
     }
-    // The first mod in the chain that isn't a library.
-    if let Some(s) = suspects.iter_mut().find(|s| s.certainty == Certainty::Possible && !is_library(s)) {
+    // The first mod in the chain that isn't a library (nor a side note:
+    // its code didn't call the library).
+    if let Some(s) = suspects.iter_mut().find(|s| s.certainty == Certainty::Possible && !is_library(s) && !side_note(s)) {
         s.certainty = Certainty::Likely;
         s.why = format!("Its code called {lib}, where the error happened: more likely the cause than the library.");
     }
@@ -1284,12 +1336,12 @@ pub fn stuck_line(headline: &str, what: &str) -> String {
 }
 
 /// The mod the card names as the likely cause: the first suspect (they come
-/// most likely first) that isn't a knock-on or a mod that only read another
-/// mod's value. Whatever it is sure of is shown beside it, so a guess is
-/// named as one. Views name [`lead`], which puts the mod that stopped
-/// loading first.
+/// most likely first) that isn't a knock-on, a mod that only read another
+/// mod's value or a [`side_note`]. Whatever it is sure of is shown beside
+/// it, so a guess is named as one. Views name [`lead`], which puts the mod
+/// that stopped loading first.
 pub fn lead_suspect(c: &Crash) -> Option<&Suspect> {
-    c.suspects.iter().find(|s| !s.knock_on && !only_read(s))
+    c.suspects.iter().find(|s| !s.knock_on && !only_read(s) && !side_note(s))
 }
 
 /// The one mod every view of a crash names first: the list row, the card's
@@ -1438,9 +1490,9 @@ pub fn forget_turned_back_on(c: &mut Crash, is_on: impl Fn(&str) -> bool) -> boo
 
 /// What the card's one-click "Turn off" acts on: [`to_turn_off`], and when
 /// nothing is that sure, the best guess (the first Possible mod that isn't a
-/// knock-on, a timing problem, a client-only mod or one that only read
-/// another mod's value). The card words that button "Turn off this mod", so
-/// a guess is never passed off as a finding.
+/// knock-on, a timing problem, a client-only mod, one that only read
+/// another mod's value or a [`side_note`]). The card words that button
+/// "Turn off this mod", so a guess is never passed off as a finding.
 pub fn turn_off_offer(c: &Crash) -> Vec<&Suspect> {
     // Rolling back the update is the fix: turning off is the second choice,
     // for that mod alone.
@@ -1453,7 +1505,7 @@ pub fn turn_off_offer(c: &Crash) -> Vec<&Suspect> {
     }
     c.suspects
         .iter()
-        .find(|s| s.certainty == Certainty::Possible && !s.client_only && !s.knock_on && !s.timing && !only_read(s))
+        .find(|s| s.certainty == Certainty::Possible && !s.client_only && !s.knock_on && !s.timing && !only_read(s) && !side_note(s))
         .into_iter()
         .collect()
 }
@@ -1740,6 +1792,7 @@ fn analyze(
         // The report names a mixin that stopped the game: a mixin the log
         // only warned about (the game went on) is another mod's side note.
         let report_mixin = mixin_culprit(&text.lines().collect::<Vec<_>>());
+        let earlier = earlier_log_error(text, log);
         for mut r in signals(log).into_iter().filter(|r| r.certainty != Certainty::Possible) {
             if let Some(c) = &report_mixin
                 && r.certainty == Certainty::Likely
@@ -1748,6 +1801,10 @@ fn analyze(
             {
                 r.certainty = Certainty::Possible;
                 r.why = format!("One of its changes to the game's code (a mixin) didn't fit earlier, but the game went on. {c}'s mixin is what stopped it.");
+            } else if earlier && r.certainty == Certainty::Likely && is_trace_why(&r.why) {
+                // Its code is in another error's trace, not the crash's.
+                r.certainty = Certainty::Possible;
+                r.why = EARLIER_ERROR_WHY.into();
             }
             add(&mut raws, r);
         }
@@ -1916,19 +1973,23 @@ fn analyze(
     }
     // The mod reading an unbound value was updated lately and its owner
     // wasn't: the update is the likely cause, not the owner.
-    let swapped = updated_reader(facts, root, before, &mut suspects, &sets);
+    let swapped = updated_reader(facts, root, before, &mut suspects, &sets).or_else(|| early_reader(facts, root, loading, &mut suspects));
+    let dir = root.join("mods");
+    // "Mods that need it go too" only where some mod does.
+    let dependents = facts.dependents(&dir);
+    let needed = |s: &Suspect| ids(&s.file_name).iter().chain([&s.mod_id]).any(|i| dependents.get(i).is_some_and(|n| *n > 0));
     // The mod that owns an unbound value: say what to do about it.
     for s in suspects.iter_mut().filter(|s| s.why.starts_with(UNBOUND_OWNER_WHY) && s.steps.is_empty()) {
-        let name = jar_name_with(facts, &root.join("mods"), &s.file_name);
+        let name = jar_name_with(facts, &dir, &s.file_name);
         s.steps = vec![
             format!("Update {name}: a broken version, or one that doesn't match your other mods, usually causes this."),
-            format!("Or turn off {name} and start again (mods that need it go too)."),
+            turn_off_step(&name, needed(s)),
         ];
     }
     let stopped = stopped(root, loading, &suspects, mods, ids, &owns, swapped.as_ref());
-    let dir = root.join("mods");
     for s in suspects.iter_mut().filter(|s| s.steps.is_empty()) {
-        s.steps = default_steps(s, &jar_name_with(facts, &dir, &s.file_name));
+        let need = needed(s);
+        s.steps = default_steps(s, &jar_name_with(facts, &dir, &s.file_name), need);
     }
     (suspects, stopped)
 }
@@ -2167,7 +2228,13 @@ fn loading_race(facts: &dyn crate::modfacts::ModFacts, text: &str, suspects: &mu
 }
 
 /// What to do about a suspect when no rule said something more exact.
-fn default_steps(s: &Suspect, name: &str) -> Vec<String> {
+/// "Or turn off X and start again", with what else goes when other mods
+/// need it (`needed`).
+fn turn_off_step(name: &str, needed: bool) -> String {
+    if needed { format!("Or turn off {name} and start again (mods that need it go too).") } else { format!("Or turn off {name} and start again.") }
+}
+
+fn default_steps(s: &Suspect, name: &str, needed: bool) -> Vec<String> {
     if s.knock_on {
         return vec!["Nothing to do for this one: it only followed from the failure above. Fix that first.".into()];
     }
@@ -2181,7 +2248,7 @@ fn default_steps(s: &Suspect, name: &str) -> Vec<String> {
     match s.certainty {
         Certainty::Certain | Certainty::Likely => vec![
             format!("Update {name}: a newer version may fix this."),
-            format!("Or turn off {name} and start again (mods that need it go too)."),
+            turn_off_step(name, needed),
         ],
         Certainty::Possible => Vec::new(),
     }
@@ -2202,7 +2269,8 @@ static SKIPPED: LazyLock<Regex> =
 /// the mods skipped because of it. Those lines are only in `debug.log`
 /// (of the same run as `latest.log`).
 /// `swapped`: (owner, reader) of an unbound value whose reader's update is
-/// the cause ([`updated_reader`]): the reader is the one that stopped it.
+/// the cause ([`updated_reader`], [`early_reader`]): the reader is the one
+/// that stopped it.
 fn stopped(
     root: &Path,
     loading: &str,
@@ -2369,6 +2437,13 @@ pub fn only_read(s: &Suspect) -> bool {
     s.certainty == Certainty::Possible && s.why.starts_with(UNBOUND_READER_WHY)
 }
 
+/// Whether this mod is only a side note to the error: it only wrapped the
+/// game's step the error came from, or only had another error earlier in
+/// the game. Listed, but not a guess worth turning it off for.
+pub fn side_note(s: &Suspect) -> bool {
+    s.certainty == Certainty::Possible && (s.why == HANDED_ON_WHY || s.why == EARLIER_ERROR_WHY)
+}
+
 /// The value (`ns:path`) and its mod's id in a reader's reason
 /// ([`loading_failures_by`]).
 fn unbound_read_of(why: &str) -> Option<(&str, &str)> {
@@ -2452,7 +2527,68 @@ fn updated_reader(facts: &dyn crate::modfacts::ModFacts, root: &Path, before: i6
     o.steps.clear();
     o.why = format!("The value {full} is its own, but it didn't change lately. {rname} was updated and reads it, so that update is the likely cause.");
     o.facts.retain(|f| f.rule != crate::crashengine::HINT);
-    // Later failures said they came after the owner; they came after the reader.
+    after_the_reader(suspects, &ns, &reader_id);
+    Some((ns, reader_id))
+}
+
+/// "Trying to access unbound value" of mod B, read by mod A, as the very
+/// first failure of the game's Register step, while B has that value in its
+/// files and reported no problem of its own: A asked for it before B's turn
+/// to register (a mod made for another version of B, or one that doesn't
+/// wait for B). B isn't broken, and A's error stopped the step, so the mods
+/// after it failed too. A becomes the likely cause, B possible. Returns (B's
+/// id, A's id) when it swapped them.
+fn early_reader(facts: &dyn crate::modfacts::ModFacts, root: &Path, loading: &str, suspects: &mut Vec<Suspect>) -> Option<(String, String)> {
+    let dir = root.join("mods");
+    let ri = suspects.iter().position(only_read)?;
+    let (full, ns) = unbound_read_of(&suspects[ri].why).map(|(f, n)| (f.to_string(), n.to_string()))?;
+    let oi = suspects.iter().position(|s| s.mod_id.eq_ignore_ascii_case(&ns) && s.why.starts_with(UNBOUND_OWNER_WHY) && s.certainty < Certainty::Possible)?;
+    let reader_id = suspects[ri].mod_id.clone();
+    // The loader's failures in order: the reader's comes first, in the
+    // Register step, and the owner has none of its own.
+    let failed: Vec<(&str, String)> = loading
+        .lines()
+        .filter(|l| !after_loading_event(l))
+        .filter_map(|l| LOAD_FAILED.captures(l).and_then(|c| (1..=4).find_map(|g| c.get(g)).map(|g| (l, g.as_str().to_string()))))
+        .collect();
+    let (first_line, first) = failed.first()?;
+    if !first.eq_ignore_ascii_case(&reader_id) || !first_line.contains("RegisterEvent") || failed.iter().any(|(_, id)| id.eq_ignore_ascii_case(&ns)) {
+        return None;
+    }
+    let path = full.split_once(':').map_or(full.as_str(), |(_, p)| p);
+    if !crate::crashengine::jar_has_id(&dir.join(&suspects[oi].file_name), &ns, path) {
+        return None;
+    }
+    let oname = jar_name_with(facts, &dir, &suspects[oi].file_name);
+    let rname = jar_name_with(facts, &dir, &suspects[ri].file_name);
+    let r = &mut suspects[ri];
+    r.certainty = Certainty::Likely;
+    r.why = format!(
+        "It asked for {full} while the game was still setting up its content, before {oname} had added it. {oname} has it and reported no problem of its own. This mod's error stopped that step, so the mods after it failed too."
+    );
+    r.facts.insert(0, Fact { rule: crate::crashengine::MISMATCH.into(), weight: 0, text: format!("The first mod to fail while loading; {oname} has {full} in its files.") });
+    r.steps = vec![
+        format!("Update {rname}: a newer version may fix this."),
+        format!("Or turn off {rname} and start again. {oname} can stay."),
+    ];
+    let o = &mut suspects[oi];
+    o.certainty = Certainty::Possible;
+    o.steps.clear();
+    o.why = format!("The value {full} is its own and it has it, but {rname} asked for it before {oname}'s turn to add it.");
+    o.facts.retain(|f| f.rule != crate::crashengine::HINT);
+    // Later mods that read the owner's values failed after the reader did,
+    // not because the owner never added them.
+    for s in suspects.iter_mut().filter(|s| s.mod_id != reader_id && only_read(s)) {
+        let Some((other, _)) = unbound_read_of(&s.why).filter(|(_, n)| n.eq_ignore_ascii_case(&ns)) else { continue };
+        s.why = format!("{KNOCK_ON_SAME_STEP} {reader_id} had already failed in the same step. It was reading {other}, which {oname} hadn't added yet.");
+    }
+    after_the_reader(suspects, &ns, &reader_id);
+    Some((ns, reader_id))
+}
+
+/// Later failures said they came after the owner `ns` of an unbound value;
+/// they came after its reader.
+fn after_the_reader(suspects: &mut [Suspect], ns: &str, reader_id: &str) {
     for (from, to) in [
         (format!(" {ns} had already failed"), format!(" {reader_id} had already failed")),
         (format!("fix {ns} first"), format!("fix {reader_id} first")),
@@ -2465,8 +2601,8 @@ fn updated_reader(facts: &dyn crate::modfacts::ModFacts, root: &Path, before: i6
             }
         }
     }
-    suspects.sort_by_key(|s| s.certainty);
-    Some((ns, reader_id))
+    // The reader before the failures that followed it.
+    suspects.sort_by_key(|s| (s.certainty, is_knock_on_why(&s.why)));
 }
 
 /// [`loading_failures_all`], knowing which mods are installed (`owns`).
@@ -2480,6 +2616,7 @@ fn loading_failures_by(text: &str, owns: Owns) -> (bool, Vec<(Raw, String)>, Vec
     let broken = lines.iter().any(|l| BROKEN.is_match(l));
     let mut out: Vec<(Raw, String)> = Vec::new();
     let mut undo: Vec<(Raw, String)> = Vec::new();
+    let mut first_step: Option<String> = None;
     for (i, l) in lines.iter().enumerate() {
         let Some(c) = LOAD_FAILED.captures(l) else { continue };
         if after_loading_event(l) {
@@ -2492,6 +2629,7 @@ fn loading_failures_by(text: &str, owns: Owns) -> (bool, Vec<(Raw, String)>, Vec
         // The error under it; the deepest "Caused by" is nearest the cause.
         let mut msg = String::new();
         let mut undoing = false;
+        let mut null = false;
         for (k, n) in lines.iter().enumerate().skip(i + 1).take(60) {
             if n.starts_with('[') {
                 break;
@@ -2501,7 +2639,15 @@ fn loading_failures_by(text: &str, owns: Owns) -> (bool, Vec<(Raw, String)>, Vec
                 && (k == i + 1 || n.trim_start().starts_with("Caused by:"))
             {
                 msg = m[1].trim().to_string();
+                null = n.contains("NullPointerException");
             }
+        }
+        // The step it failed in (`RegisterEvent`), the same as the first
+        // failure's: a part that step should have made was missing (null).
+        let this_step = l.split_once("during event ").and_then(|(_, r)| r.split(['@', ' ']).next()).map(str::to_string);
+        let same_step = this_step.is_some() && this_step == first_step;
+        if out.is_empty() {
+            first_step = this_step;
         }
         if out.iter().any(|(r, _)| r.mod_id == id) || undo.iter().any(|(r, _)| r.mod_id == id) {
             continue;
@@ -2531,6 +2677,10 @@ fn loading_failures_by(text: &str, owns: Owns) -> (bool, Vec<(Raw, String)>, Vec
             Some(first) if NOT_REGISTERED.is_match(&msg) => (
                 Certainty::Likely,
                 format!("{KNOCK_ON_SAME_STEP} {first} had already failed in the same step, and its error only says something wasn't there: \"{}\". That can follow from {first} failing first.", cut(&msg, 300)),
+            ),
+            Some(first) if null && same_step => (
+                Certainty::Likely,
+                format!("{KNOCK_ON_SAME_STEP} {first} had already failed in the same step, and its error only says something it needed was missing (\"NullPointerException: {}\"). That can follow from {first} failing first.", cut(&msg, 300)),
             ),
             _ if msg.is_empty() => (Certainty::Certain, "It failed while the game was loading, so the rest couldn't finish loading.".to_string()),
             _ => (Certainty::Certain, format!("It failed while the game was loading: \"{}\"", cut(&msg, 300))),
@@ -3330,6 +3480,157 @@ A detailed walkthrough of the error
     fn a_game_only_trace_names_no_mod() {
         let t = "Description: Rendering screen\n\njava.lang.NullPointerException\n\tat TRANSFORMER/minecraft@1.21.1/net.minecraft.client.X.y(X.java:1) ~[client-1.21.1-srg.jar%231!/:?] {}\n";
         assert!(signals(t).is_empty());
+    }
+
+    /// A player's crash, 2026-12-15, cut down: "Pose stack not empty" from
+    /// the game's own end-of-frame check. The only mod frame is Dynamic
+    /// Surroundings' frame timer, a `wrapOperation` around the whole frame,
+    /// right under the call of the step it wraps.
+    const POSE_STACK: &str = include_str!("crashdetect_fixtures/posestack-wrapper-crash.txt");
+    /// A game log shaped like NeoForge's (the player's own wasn't kept):
+    /// another mod's drawing error some minutes earlier, then the crash.
+    const POSE_STACK_LOG: &str = include_str!("crashdetect_fixtures/posestack-earlier-error-latest.log");
+
+    #[test]
+    fn a_wrapper_that_handed_the_step_on_is_not_where_it_crashed() {
+        let s = signals(POSE_STACK);
+        assert_eq!(s.len(), 1, "{s:?}");
+        assert_eq!((s[0].mod_id.as_str(), s[0].certainty, s[0].why.as_str()), ("dsurround", Certainty::Possible, HANDED_ON_WHY));
+        // Its own code threw (no game step under it yet): it's where it happened.
+        let own = POSE_STACK
+            .lines()
+            .filter(|l| !l.contains("Renderer.") && !l.contains("mixinextras$bridge$"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let s = signals(&own);
+        assert_eq!((s[0].mod_id.as_str(), s[0].certainty), ("dsurround", Certainty::Likely));
+        // Two wrappers around the same step: neither is where it happened.
+        let wrap = POSE_STACK.lines().find(|l| l.contains("wrapOperation$")).unwrap();
+        let outer = wrap.replace("$dsurround$timeFrame", "$othermod$wrapRender");
+        let two = POSE_STACK.replace(wrap, &format!("{wrap}\n{outer}"));
+        assert!(signals(&two).iter().all(|r| r.certainty == Certainty::Possible && r.why == HANDED_ON_WHY));
+    }
+
+    #[test]
+    fn a_pose_stack_crash_names_no_mod_and_says_why() {
+        let root = std::env::temp_dir().join(format!("hopper-posestack-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["crash-reports", "logs", "mods"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        fake_jar(&root.join("mods/dynamicsurroundings-1.0.jar"), "dsurround", "Dynamic Surroundings", "1.0");
+        fake_jar(&root.join("mods/coolmod-1.0.jar"), "coolmod", "Cool Mod", "1.0");
+        let mods = vec!["coolmod-1.0.jar".to_string(), "dynamicsurroundings-1.0.jar".to_string()];
+        let dir = root.join("mods");
+        let ids = |f: &str| crate::modjar::own_ids(&dir.join(f)).0;
+        let report = root.join("crash-reports/crash-2026-12-15_15.51.01-client.txt");
+        fs::write(&report, POSE_STACK).unwrap();
+
+        // The report alone: the frame timer is only on the way, nothing to
+        // turn off, and the advice says what the check means.
+        let c = from_report(&root, &report, &mods, ids).unwrap();
+        assert!(c.suspects.iter().all(|s| s.certainty == Certainty::Possible), "{:?}", c.suspects);
+        assert!(turn_off_offer(&c).is_empty());
+        // Nor named as the best guess: the card has no mod to name.
+        assert!(lead(&c).is_none(), "{:?}", lead(&c));
+        assert_eq!(plain_headline(&c, Some("Dynamic Surroundings")), "The game crashed, and Hopper is not sure which mod caused it.");
+        assert!(c.advice.contains("didn't finish it"), "{}", c.advice);
+
+        // Another mod's error earlier in the log is a side note, not the
+        // crash's own error: listed, worded as what it is, and not offered
+        // to turn off.
+        fs::write(root.join("logs/latest.log"), POSE_STACK_LOG).unwrap();
+        let c = from_report(&root, &report, &mods, ids).unwrap();
+        let cool = c.suspects.iter().find(|s| s.mod_id == "coolmod").expect("coolmod listed");
+        assert_eq!((cool.certainty, cool.why.as_str()), (Certainty::Possible, EARLIER_ERROR_WHY));
+        assert!(turn_off_offer(&c).is_empty());
+        assert!(lead(&c).is_none(), "{:?}", lead(&c));
+
+        // The log's first trace is the crash's own error: it still counts.
+        let same = POSE_STACK_LOG.replace("java.lang.NullPointerException: Cannot invoke \"Object.hashCode()\" because \"key\" is null", "java.lang.IllegalStateException: Pose stack not empty");
+        fs::write(root.join("logs/latest.log"), same).unwrap();
+        let c = from_report(&root, &report, &mods, ids).unwrap();
+        let cool = c.suspects.iter().find(|s| s.mod_id == "coolmod").expect("coolmod listed");
+        assert_eq!(cool.certainty, Certainty::Likely);
+        // Nothing needs it: no "mods that need it go too".
+        assert_eq!(cool.steps.last().map(String::as_str), Some("Or turn off Cool Mod and start again."));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A player's pack (2026-12-10): the first mod to fail while loading read
+    /// another mod's block before that mod had added it; every later failure
+    /// and the crash itself (a config read too early) follow from it.
+    const EARLY_READER_LOG: &str = include_str!("crashdetect_fixtures/loading-early-reader-latest.log");
+    const EARLY_READER_REPORT: &str = include_str!("crashdetect_fixtures/loading-early-reader-crash.txt");
+
+    #[test]
+    fn the_first_mod_to_fail_reading_another_mods_value_is_the_cause() {
+        let mods = [
+            ("large_meals-1.0.jar", "large_meals", "Large Meals"),
+            ("farmersdelight-1.0.jar", "farmersdelight", "Farmer's Delight"),
+            ("supplementaries-1.0.jar", "supplementaries", "Supplementaries"),
+            ("glitchcore-1.0.jar", "glitchcore", "GlitchCore"),
+            ("minecolonies-1.0.jar", "minecolonies", "MineColonies"),
+            ("hexerei-1.0.jar", "hexerei", "Hexerei"),
+            ("chefsdelight-1.0.jar", "chefsdelight", "Chef's Delight"),
+        ];
+        let root = server_root("earlyreader", &mods, ("crash-2026-12-10_16.55.05-client.txt", EARLY_READER_REPORT), EARLY_READER_LOG);
+        let files: Vec<String> = mods.iter().map(|m| m.0.to_string()).collect();
+        let dir = root.join("mods");
+        let ids = |f: &str| crate::modjar::own_ids(&dir.join(f)).0;
+        let report = root.join("crash-reports/crash-2026-12-10_16.55.05-client.txt");
+        let by = |c: &Crash, id: &str| c.suspects.iter().find(|s| s.mod_id == id).cloned().unwrap_or_else(|| panic!("{id} not listed: {:?}", c.suspects));
+
+        // Without the block in Farmer's Delight's files, nothing says the
+        // reader came too early: the owner stays the cause.
+        let c = from_report(&root, &report, &files, ids).unwrap();
+        assert!(by(&c, "farmersdelight").certainty < Certainty::Possible, "{:?}", c.suspects);
+
+        // Farmer's Delight has the block: the mod that asked for it first is
+        // the likely cause, and the failures after it are knock-ons of it.
+        let fd = dir.join("farmersdelight-1.0.jar");
+        {
+            use std::io::Write;
+            let mut z = zip::ZipWriter::new(fs::File::create(&fd).unwrap());
+            z.start_file::<_, ()>("META-INF/neoforge.mods.toml", Default::default()).unwrap();
+            write!(z, "modLoader=\"javafml\"\n[[mods]]\nmodId=\"farmersdelight\"\nversion=\"1.0\"\ndisplayName=\"Farmer's Delight\"\n").unwrap();
+            z.start_file::<_, ()>("assets/farmersdelight/blockstates/shepherds_pie_block.json", Default::default()).unwrap();
+            write!(z, "{{}}").unwrap();
+            z.finish().unwrap();
+        }
+        let c = from_report(&root, &report, &files, ids).unwrap();
+        let lm = by(&c, "large_meals");
+        assert_eq!(lm.certainty, Certainty::Likely, "{:?}", c.suspects);
+        assert!(lm.why.contains("before Farmer's Delight had added it"), "{}", lm.why);
+        assert_eq!(lm.steps.last().map(String::as_str), Some("Or turn off Large Meals and start again. Farmer's Delight can stay."));
+        assert_eq!(by(&c, "farmersdelight").certainty, Certainty::Possible);
+        assert_eq!(c.suspects[0].mod_id, "large_meals", "{:?}", c.suspects);
+        for id in ["glitchcore", "minecolonies"] {
+            let s = by(&c, id);
+            assert!(s.why.starts_with(KNOCK_ON_SAME_STEP) && s.why.contains("large_meals had already failed"), "{id}: {:?} {}", s.certainty, s.why);
+        }
+        assert!(by(&c, "supplementaries").why.contains("large_meals"), "{}", by(&c, "supplementaries").why);
+        // Another reader of Farmer's Delight's values no longer says it never
+        // added them.
+        let chef = by(&c, "chefsdelight");
+        assert!(chef.why.starts_with(KNOCK_ON_SAME_STEP) && !chef.why.contains("never registered"), "{}", chef.why);
+        assert_eq!(turn_off_offer(&c).first().map(|s| s.mod_id.as_str()), Some("large_meals"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The same pack's own log (2026-12-15) opens with NeoForge's update
+    /// check failing: a trace with no mod in it.
+    const VERSION_CHECK_LOG: &str = include_str!("crashdetect_fixtures/posestack-version-check-latest.log");
+
+    #[test]
+    fn a_logs_first_trace_ends_at_the_next_log_line() {
+        // The log has no blank line: the update check's trace must not run on
+        // into a mod's error minutes later and name that mod.
+        let log = format!("{VERSION_CHECK_LOG}{POSE_STACK_LOG}");
+        assert!(!log.contains("\n\n"));
+        assert!(signals(&log).is_empty(), "{:?}", signals(&log));
+        // A report's trace still runs to its blank line.
+        assert_eq!(signals(POSE_STACK).len(), 1);
     }
 
     #[test]
