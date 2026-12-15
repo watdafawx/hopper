@@ -91,6 +91,8 @@ pub enum Msg {
     /// An instance read again after a change outside Hopper, and which
     /// content folder changed (if that's what it was).
     DiskLoaded(PathBuf, Option<Box<Instance>>, Option<hopper::disk_watch::Area>),
+    /// F5's instances, each with the files it was read from as they were.
+    Refreshed(Vec<(DiskStamp, Instance)>),
     /// Jars were identified after an older copy went back: reload, then
     /// ask for updates again (the record now names the older file).
     Reidentified(PathBuf),
@@ -1647,6 +1649,10 @@ impl Store {
             }
             Msg::Disk(changes) => self.disk_changed(changes, cx),
             Msg::DiskLoaded(root, new, area) => self.disk_loaded(root, new, area, cx),
+            Msg::Refreshed(found) => {
+                self.on_refreshed(found);
+                cx.notify();
+            }
             Msg::Link(url) => cx.emit(StoreEvent::Link(url)),
             Msg::Running(now) => {
                 if self.running.is_empty() && !now.is_empty() {
@@ -2094,23 +2100,39 @@ impl Store {
     }
 
     pub fn refresh(&mut self) {
+        let found = read_instances(&self.settings.instances_root, &self.settings.launcher_dirs);
+        self.refreshed(found);
+    }
+
+    /// [`Store::refresh`] for F5: the instances are read off the UI thread (a
+    /// big pack's file runs to megabytes), the rest once they're in.
+    pub fn refresh_later(&self) {
+        let (root, dirs) = (self.settings.instances_root.clone(), self.settings.launcher_dirs.clone());
+        self.spawn(move || {
+            let found = read_instances(&root, &dirs);
+            Msg::Refreshed(found.into_iter().map(|i| (disk_stamp(&i.root), i)).collect())
+        });
+    }
+
+    /// F5's instances are in: one changed since it was read is read again.
+    fn on_refreshed(&mut self, found: Vec<(DiskStamp, Instance)>) {
+        let main = Path::new(&self.settings.instances_root).to_path_buf();
+        let found = found
+            .into_iter()
+            .map(|(stamp, i)| {
+                if stamp == disk_stamp(&i.root) || i.root.parent() != Some(main.as_path()) {
+                    return i;
+                }
+                instances::load_managed(&i.root).unwrap_or(i)
+            })
+            .collect();
+        self.refreshed(found);
+    }
+
+    fn refreshed(&mut self, found: Vec<Instance>) {
         // Images that failed (a network blip) get another try.
         self.images.retain(|_, v| !matches!(v, Image::Failed));
-        self.instances = hopper::time::timed("start-up: reading the instances", || instances::discover(Path::new(&self.settings.instances_root)));
-        // Other launchers' instances, managed where they are.
-        let main: Vec<PathBuf> = self.instances.iter().map(|i| i.root.clone()).collect();
-        let mut foreign = hopper::time::timed("start-up: other launchers' instances", || hopper::launchers::instances(&self.settings.launcher_dirs));
-        foreign.retain(|f| !main.contains(&f.root));
-        self.instances.extend(foreign);
-        self.instances.sort_by_key(|i| i.name.to_lowercase());
-        // A mod hunt an older Hopper left running: its mods go back on or
-        // off as before it (the hunt was removed).
-        for i in self.instances.iter_mut().filter(|i| hopper::bisect::path(&i.root).is_file()) {
-            match hopper::bisect::restore_leftover(i) {
-                Ok(n) => log::info!("{}: put back {} mods from an unfinished mod hunt", i.name, n.unwrap_or(0)),
-                Err(e) => log::warn!("{}: putting back the mod hunt's mods: {e:#}", i.name),
-            }
-        }
+        self.instances = found;
         self.pending.clear();
         hopper::time::timed("start-up: pending installs", || {
             for i in self.instances.clone() {
@@ -5863,6 +5885,25 @@ impl Preloaded {
         }
         m.remove(root).map(|p| p.inst).filter(|_| same)
     }
+}
+
+/// Hopper's instances and other launchers' (managed where they are), by name.
+fn read_instances(root: &str, launcher_dirs: &[hopper::settings::LauncherDir]) -> Vec<Instance> {
+    let mut found = hopper::time::timed("start-up: reading the instances", || instances::discover(Path::new(root)));
+    let main: Vec<PathBuf> = found.iter().map(|i| i.root.clone()).collect();
+    let mut foreign = hopper::time::timed("start-up: other launchers' instances", || hopper::launchers::instances(launcher_dirs));
+    foreign.retain(|f| !main.contains(&f.root));
+    found.extend(foreign);
+    found.sort_by_key(|i| i.name.to_lowercase());
+    // A mod hunt an older Hopper left running: its mods go back on or
+    // off as before it (the hunt was removed).
+    for i in found.iter_mut().filter(|i| hopper::bisect::path(&i.root).is_file()) {
+        match hopper::bisect::restore_leftover(i) {
+            Ok(n) => log::info!("{}: put back {} mods from an unfinished mod hunt", i.name, n.unwrap_or(0)),
+            Err(e) => log::warn!("{}: putting back the mod hunt's mods: {e:#}", i.name),
+        }
+    }
+    found
 }
 
 /// The folder a job's result has the store read again.

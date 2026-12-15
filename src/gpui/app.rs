@@ -950,10 +950,7 @@ impl AppView {
     }
 
     fn refresh(&mut self, _: &Refresh, _: &mut Window, cx: &mut Context<Self>) {
-        self.store.update(cx, |s, cx| {
-            s.refresh();
-            cx.notify();
-        });
+        self.store.read(cx).refresh_later();
     }
 
     fn dropped(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
