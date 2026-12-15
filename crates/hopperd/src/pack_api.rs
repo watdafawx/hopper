@@ -726,10 +726,14 @@ async fn job(
     if st.done {
         app.jobs.dismiss(job);
     }
-    Ok(Json(json!({
+    let mut v = json!({
         "id": st.id, "title": st.title, "detail": st.detail, "progress": st.progress,
         "done": st.done, "error": st.error, "cancelled": st.cancelled, "notes": st.notes, "result": result,
-    })))
+    });
+    if let (Some(v), Value::Object(w)) = (v.as_object_mut(), st.wire()) {
+        v.extend(w);
+    }
+    Ok(Json(v))
 }
 
 async fn cancel(

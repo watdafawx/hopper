@@ -89,10 +89,16 @@ async fn list(State(app): State<Arc<App>>, headers: HeaderMap, method: Method) -
     let jobs: Vec<Value> = sweep(&app)
         .into_iter()
         .map(|j| {
-            json!({
+            let mut v = json!({
                 "id": j.id, "title": j.title, "detail": j.detail, "progress": j.progress,
                 "done": j.done, "error": j.error, "notes": j.notes, "cancelled": j.cancelled,
-            })
+            });
+            // The count, the file's own progress and the website-only files,
+            // in the words the desktop's Tasks shows.
+            if let (Some(v), Value::Object(w)) = (v.as_object_mut(), j.wire()) {
+                v.extend(w);
+            }
+            v
         })
         .collect();
     Ok(Json(json!(jobs)))

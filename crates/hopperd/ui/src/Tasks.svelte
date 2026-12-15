@@ -4,12 +4,26 @@
   // comparisons) with a spinner, a bar, Cancel while one runs and Dismiss
   // after. Owner only: the list names servers others may not see.
   import { onMount, onDestroy } from 'svelte';
-  import { ListChecks, CircleCheck, CircleX, Copy } from '@lucide/svelte';
+  import { ListChecks, CircleCheck, CircleX, Copy, TriangleAlert, ChevronDown, ChevronUp, ExternalLink } from '@lucide/svelte';
   import { api, post } from './lib/api.js';
   import { say } from './lib/toast.svelte.js';
   import { plainError } from './lib/plainError.js';
 
   let jobs = $state([]);
+  // Tasks whose list of website-only mods is open.
+  let listOpen = $state({});
+  // A task's own line under its title: what it's on while it runs, and how
+  // far a stopped or partly failed one got when it ends.
+  function line(j) {
+    const own = j.error ? plainError(j.error) : j.detail;
+    if (!j.done || !j.summary) return own;
+    return j.cancelled || !own ? j.summary : `${own} · ${j.summary}`;
+  }
+  // Each page in a new tab (the panel has no download window); a browser
+  // may let only the first through, so the names in the list are links too.
+  function openPages(j) {
+    for (const w of j.web.items) if (w.state !== 'added') window.open(w.url, '_blank', 'noopener');
+  }
   let open = $state(false);
   let gone = $state(false);
   let wrap = $state();
@@ -124,13 +138,41 @@
                 </span>
                 <div class="txt">
                   <div class="t">{j.title}</div>
-                  <div class="d" class:bad={j.error && !j.cancelled}>{j.error ? plainError(j.error) : j.detail}</div>
+                  {#if j.done || !j.overall}<div class="d" class:bad={j.error && !j.cancelled}>{line(j)}</div>{/if}
                 </div>
                 {#if j.done && j.error && !j.cancelled}<button class="btn ghost sm" onclick={() => copy(j)}><Copy size={12} />Copy details</button>{/if}
                 <button class="btn ghost sm" title={j.done ? 'Remove from the list' : 'Stops at the next safe point'} onclick={() => act(j)}>{j.done ? 'Dismiss' : 'Cancel'}</button>
               </div>
-              {#if !j.done}
+              {#if !j.done && j.overall}
+                <!-- Many files: how many, one bar for all of them, then the file it's on. -->
+                <div class="cnt pb"><b>{j.overall.line}</b>
+                  <span class="ex">{#each j.overall.extras as e (e)}<span class:bad={e.endsWith('failed')} class:wn={!e.endsWith('failed')}>{e}</span>{/each}</span>
+                </div>
+                <div class="bar pb"><i style:width="{(j.progress ?? 0) * 100}%"></i></div>
+                <div class="file pb"><span>{j.detail}</span>{#if j.overall.bytes}<span>{j.overall.bytes}</span>{/if}</div>
+                {#if j.file_progress != null}<div class="thin pb"><i style:width="{j.file_progress * 100}%"></i></div>{/if}
+              {:else if !j.done}
                 <div class="bar pb" class:busy={j.progress == null}><i style:width="{(j.progress ?? 0) * 100}%"></i></div>
+              {/if}
+              {#if j.web}
+                <!-- One warning for all the files only the CurseForge website gives. -->
+                <div class="web pb">
+                  <div class="wt"><TriangleAlert size={13} />{j.web.title}</div>
+                  <div class="wa">
+                    <button class="btn ghost sm" onclick={() => (listOpen[j.id] = !listOpen[j.id])} aria-expanded={!!listOpen[j.id]}>
+                      {#if listOpen[j.id]}<ChevronUp size={12} />Hide the list{:else}<ChevronDown size={12} />Show the list{/if}
+                    </button>
+                    <span class="sp"></span>
+                    <button class="btn sm" onclick={() => openPages(j)}><ExternalLink size={12} />Open the pages</button>
+                  </div>
+                  {#if listOpen[j.id]}
+                    <ul class="wn-list">
+                      {#each j.web.items as w (w.url)}
+                        <li><a href={w.url} target="_blank" rel="noopener noreferrer">{w.name}</a><em class:ok={w.state === 'added'} class:bad={w.state === 'failed'}>{w.state === 'added' ? 'added' : w.state === 'failed' ? "didn't come" : 'waiting'}</em></li>
+                      {/each}
+                    </ul>
+                  {/if}
+                </div>
               {/if}
               {#each j.notes || [] as n, i (i)}<div class="note">{n}</div>{/each}
             </div>
@@ -159,6 +201,29 @@
   .d { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .d.bad { color: var(--red-text); }
   .pb { margin-left: 28px; }
+  /* The count, the file under the bar and the file's own thin bar: numbers
+     are tabular and the right side is anchored right, so growing from 9 to
+     10 to 100 moves nothing. */
+  .cnt { display: flex; align-items: baseline; gap: 8px; font-size: 11.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .cnt b { font-weight: 600; flex: none; }
+  .ex { margin-left: auto; display: flex; gap: 8px; min-width: 0; overflow: hidden; }
+  .ex .bad { color: var(--red-text); } .ex .wn { color: var(--t-gold); }
+  .file { display: flex; gap: 8px; font-size: 11px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .file span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .file span + span { flex: none; }
+  .thin { height: 2px; border-radius: 1px; background: var(--line); overflow: hidden; }
+  .thin i { display: block; height: 100%; background: color-mix(in srgb, var(--muted) 70%, transparent); transition: width .4s; }
+  .web { border: 1px solid color-mix(in srgb, var(--t-gold) 45%, transparent); background: color-mix(in srgb, var(--t-gold) 10%, transparent); border-radius: var(--radius); padding: 6px 8px; font-size: 11.5px; }
+  .wt { display: flex; gap: 6px; align-items: flex-start; }
+  .wt :global(svg) { flex: none; margin-top: 1px; color: var(--t-gold); }
+  .wa { display: flex; align-items: center; gap: 6px; margin-top: 4px; white-space: nowrap; }
+  .wa .sp { flex: 1; }
+  .wn-list { list-style: none; margin: 4px 0 0 18px; padding: 0; max-height: 8rem; overflow: auto; }
+  .wn-list li { display: flex; gap: 8px; padding: 1px 0; }
+  .wn-list a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); text-decoration: none; }
+  .wn-list a:hover { text-decoration: underline; }
+  .wn-list em { flex: none; font-style: normal; color: var(--muted); }
+  .wn-list em.ok { color: var(--t-green); } .wn-list em.bad { color: var(--red-text); }
   .note { margin-left: 28px; font-size: 11.5px; color: var(--t-gold); }
   .none { padding: 24px 0; text-align: center; color: var(--muted); font-size: 12px; }
 </style>
