@@ -141,6 +141,10 @@ pub struct WebFile {
     pub name: String,
     /// Its page on CurseForge.
     pub url: String,
+    /// Its CurseForge project, to open it beside the card; 0 when unknown.
+    pub project: u64,
+    /// Its icon's address ("" when unknown).
+    pub icon: String,
     /// The instance it goes into.
     pub root: std::path::PathBuf,
     pub state: WebState,
@@ -231,7 +235,10 @@ impl JobState {
             "summary": self.count_summary(),
             "web": self.web_title().map(|title| serde_json::json!({
                 "title": title,
-                "items": self.web.iter().map(|w| serde_json::json!({"name": w.name, "url": w.url, "state": state(w.state)})).collect::<Vec<_>>(),
+                "items": self.web.iter().map(|w| serde_json::json!({
+                    "name": w.name, "url": w.url, "state": state(w.state),
+                    "project": w.project.to_string(), "icon": w.icon,
+                })).collect::<Vec<_>>(),
             })),
         })
     }
@@ -737,28 +744,29 @@ impl Job {
     /// download window) gets it. It counts as waiting, not as stuck, and
     /// the card lists it once with the rest. The app is told at once, so
     /// the window can start while the other files still download.
-    pub fn web_file(&self, root: &std::path::Path, name: &str, url: &str) {
-        self.add_web(root, name, url, true);
+    pub fn web_file(&self, root: &std::path::Path, p: &crate::modpack::Pending) {
+        self.add_web(root, p, true);
     }
 
     /// [`Job::web_file`] for a job that records its files only when it
     /// ends (a pack changes all at once): listed now, handed to the
     /// download window with the rest at the end.
-    pub fn web_file_later(&self, root: &std::path::Path, name: &str, url: &str) {
-        self.add_web(root, name, url, false);
+    pub fn web_file_later(&self, root: &std::path::Path, p: &crate::modpack::Pending) {
+        self.add_web(root, p, false);
     }
 
-    fn add_web(&self, root: &std::path::Path, name: &str, url: &str, early: bool) {
-        if url.is_empty() {
+    fn add_web(&self, root: &std::path::Path, p: &crate::modpack::Pending, early: bool) {
+        if p.url.is_empty() {
             return;
         }
-        let (root, name, url) = (root.to_path_buf(), name.to_string(), url.to_string());
+        let (root, name, url) = (root.to_path_buf(), p.name.clone(), p.url.clone());
+        let (project, icon) = (p.project_id, p.addon.as_ref().map(|a| a.icon.clone()).unwrap_or_default());
         let shown = name.clone();
         let fresh = self.jobs.tick_with(self.id, |j| {
             if j.web.iter().any(|w| w.url == url) {
                 return false;
             }
-            j.web.push(WebFile { name, url: url.clone(), root: root.clone(), state: WebState::Waiting, sent: false });
+            j.web.push(WebFile { name, url: url.clone(), project, icon, root: root.clone(), state: WebState::Waiting, sent: false });
             if let Some(o) = j.overall.as_mut() {
                 o.waiting += 1;
             }
@@ -945,6 +953,28 @@ fn waited_line(n: usize, failed: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A website-only file as the code that finds it records it.
+    fn wp(name: &str, url: &str) -> crate::modpack::Pending {
+        crate::modpack::Pending { name: name.into(), url: url.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_website_file_keeps_its_project_and_icon_for_the_card_and_the_wire() {
+        let jobs = Jobs::default();
+        let job = jobs.start("Following a pack");
+        let root = std::path::Path::new("C:/g/i");
+        let p = crate::modpack::Pending {
+            project_id: 238222,
+            addon: Some(crate::instances::Addon { icon: "https://x/i.png".into(), ..Default::default() }),
+            ..wp("Create", "https://www.curseforge.com/create")
+        };
+        job.web_file(root, &p);
+        let s = &jobs.snapshot()[0];
+        assert_eq!((s.web[0].project, s.web[0].icon.as_str()), (238222, "https://x/i.png"));
+        let item = &s.wire()["web"]["items"][0];
+        assert_eq!((item["project"].as_str(), item["icon"].as_str()), (Some("238222"), Some("https://x/i.png")));
+    }
 
     #[test]
     fn a_job_waits_for_its_web_downloads() {
@@ -1220,10 +1250,10 @@ mod tests {
         job.expect(4, Unit::Mods, 0);
         job.file_done(0);
         let root = std::path::Path::new("C:/g/inst");
-        job.web_file(root, "Cool Rain", "https://www.curseforge.com/a");
-        job.web_file(root, "Miner's of Luck", "https://www.curseforge.com/b");
+        job.web_file(root, &wp("Cool Rain", "https://www.curseforge.com/a"));
+        job.web_file(root, &wp("Miner's of Luck", "https://www.curseforge.com/b"));
         // The same page twice is one file.
-        job.web_file(root, "Cool Rain", "https://www.curseforge.com/a");
+        job.web_file(root, &wp("Cool Rain", "https://www.curseforge.com/a"));
         let s = &jobs.snapshot()[0];
         let o = s.overall.clone().unwrap();
         assert_eq!((o.line(), o.extras()), ("1 / 4 mods".into(), vec!["2 waiting for you".to_string()]));
@@ -1245,7 +1275,7 @@ mod tests {
     fn files_found_before_the_total_still_count_as_waiting_once_it_comes() {
         let jobs = Jobs::default();
         let job = jobs.start("Installing a mod");
-        job.web_file(std::path::Path::new("C:/g/i"), "Create", "https://www.curseforge.com/create");
+        job.web_file(std::path::Path::new("C:/g/i"), &wp("Create", "https://www.curseforge.com/create"));
         assert!(jobs.snapshot()[0].overall.is_none());
         job.expect(3, Unit::Mods, 0);
         assert_eq!(overall(&jobs).waiting, 1);
@@ -1259,12 +1289,12 @@ mod tests {
         jobs.on_web_file(Arc::new(move |root, url, name| t.lock().unwrap().push((root.to_path_buf(), url.to_string(), name.to_string()))));
         let job = jobs.start("Updating mods");
         let root = std::path::Path::new("C:/g/i");
-        job.web_file(root, "A", "https://x/a");
-        job.web_file(root, "A", "https://x/a");
+        job.web_file(root, &wp("A", "https://x/a"));
+        job.web_file(root, &wp("A", "https://x/a"));
         // A pack that records its files only at the end lists, not hands over.
-        job.web_file_later(root, "B", "https://x/b");
+        job.web_file_later(root, &wp("B", "https://x/b"));
         // No page, nothing to hand over.
-        job.web_file(root, "C", "");
+        job.web_file(root, &wp("C", ""));
         assert_eq!(told.lock().unwrap().iter().map(|t| t.1.as_str()).collect::<Vec<_>>(), ["https://x/a"]);
         assert_eq!(jobs.snapshot()[0].web.len(), 2);
         assert!(!job.web_sent("https://x/a"));
@@ -1303,11 +1333,11 @@ mod tests {
         let job = jobs.start("Following a pack");
         let root = std::path::Path::new("C:/g/i");
         assert_eq!(jobs.snapshot()[0].web_title(), None);
-        job.web_file(root, "Cool Rain", "https://x/1");
+        job.web_file(root, &wp("Cool Rain", "https://x/1"));
         assert_eq!(jobs.snapshot()[0].web_title().as_deref(), Some("1 mod needs the CurseForge website"));
         job.expect(214, Unit::Mods, 0);
         for i in 2..=5 {
-            job.web_file(root, &format!("Mod {i}"), &format!("https://x/{i}"));
+            job.web_file(root, &wp(&format!("Mod {i}"), &format!("https://x/{i}")));
         }
         assert_eq!(jobs.snapshot()[0].web_title().as_deref(), Some("5 mods need the CurseForge website"));
         assert_eq!(jobs.snapshot()[0].busy_detail(), "Downloading (0/214)");
@@ -1370,7 +1400,7 @@ mod tests {
             // The first ones take longest, so they finish last.
             std::thread::sleep(std::time::Duration::from_millis(u64::from(40 - i) / 4));
             if i % 10 == 7 {
-                job.web_file(std::path::Path::new("C:/g/i"), "Waits", &format!("https://x/{i}"));
+                job.web_file(std::path::Path::new("C:/g/i"), &wp("Waits", &format!("https://x/{i}")));
             }
             *i
         });

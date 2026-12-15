@@ -1859,7 +1859,7 @@ fn apply_pack(
             };
             // The pack changes all at once, after the last file is here:
             // its website files are listed now, handed over then.
-            job.web_file_later(&root, &p.name, &p.url);
+            job.web_file_later(&root, &p);
             Fetched::Pending(p)
         };
         let r = match cf::download_url(f) {
@@ -3666,7 +3666,7 @@ fn apply_mrpack_with(
                 addon: plain_pack_addon(&f.path, &f.sha1()),
                 ..Default::default()
             };
-            job.web_file_later(&root, &p.name, &p.url);
+            job.web_file_later(&root, &p);
             Fetched::Pending(p)
         };
         // Mirrors in order.

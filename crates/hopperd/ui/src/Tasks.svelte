@@ -8,8 +8,12 @@
   import { api, post } from './lib/api.js';
   import { say } from './lib/toast.svelte.js';
   import { plainError } from './lib/plainError.js';
+  import ProjectPeek from './lib/ProjectPeek.svelte';
 
   let jobs = $state([]);
+  // The CurseForge project of the website-only mod whose name was clicked,
+  // open in the side panel (like a mod name anywhere else in the panel).
+  let peek = $state(null);
   // Tasks whose list of website-only mods is open.
   let listOpen = $state({});
   // A task's own line under its title: what it's on while it runs, and how
@@ -168,7 +172,12 @@
                   {#if listOpen[j.id]}
                     <ul class="wn-list">
                       {#each j.web.items as w (w.url)}
-                        <li><a href={w.url} target="_blank" rel="noopener noreferrer">{w.name}</a><em class:ok={w.state === 'added'} class:bad={w.state === 'failed'}>{w.state === 'added' ? 'added' : w.state === 'failed' ? "didn't come" : 'waiting'}</em></li>
+                        <li>
+                          {#if w.project && w.project !== '0'}
+                            <button class="mn" title="Open {w.name}" onclick={() => (peek = w.project)}>{#if w.icon}<img src={w.icon} alt="" width="16" height="16" loading="lazy" />{:else}<span class="ph"></span>{/if}<span class="ell">{w.name}</span></button>
+                          {:else}
+                            <a class="mn" href={w.url} target="_blank" rel="noopener noreferrer">{#if w.icon}<img src={w.icon} alt="" width="16" height="16" loading="lazy" />{:else}<span class="ph"></span>{/if}<span class="ell">{w.name}</span></a>
+                          {/if}<em class:ok={w.state === 'added'} class:bad={w.state === 'failed'}>{w.state === 'added' ? 'added' : w.state === 'failed' ? "didn't come" : 'waiting'}</em></li>
                       {/each}
                     </ul>
                   {/if}
@@ -182,6 +191,7 @@
         </div>
       </div>
     {/if}
+    {#if peek}<div class="tpeek"><ProjectPeek source="curseforge" id={peek} onClose={() => (peek = null)} /></div>{/if}
   </div>
 {/if}
 
@@ -190,6 +200,9 @@
   .tb { gap: 5px; }
   .acc { color: var(--t-acc); }
   .pop { position: absolute; right: 0; top: calc(100% + 6px); width: min(400px, calc(100vw - 32px)); z-index: 65; }
+  /* Narrow window: the button sits mid-bar, so a popover hanging from it
+     would run off the left edge. Pin it to the window instead. */
+  @media (max-width: 560px) { .pop { position: fixed; top: 48px; right: 16px; } }
   .ph { display: flex; align-items: center; padding: 12px 16px 6px; }
   .ph b { font-size: 13px; font-weight: 600; }
   .items { max-height: min(26rem, calc(100vh - 120px)); overflow: auto; padding: 0 16px 12px; }
@@ -220,8 +233,13 @@
   .wa .sp { flex: 1; }
   .wn-list { list-style: none; margin: 4px 0 0 18px; padding: 0; max-height: 8rem; overflow: auto; }
   .wn-list li { display: flex; gap: 8px; padding: 1px 0; }
-  .wn-list a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); text-decoration: none; }
-  .wn-list a:hover { text-decoration: underline; }
+  .mn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; font: inherit; text-align: left; color: var(--text); text-decoration: none; cursor: pointer; }
+  .mn:hover .ell { color: var(--t-acc); }
+  .mn img, .mn .ph { flex: none; width: 16px; height: 16px; border-radius: 3px; }
+  .mn .ph { background: var(--line); }
+  .ell { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tpeek { position: fixed; right: 12px; top: 64px; bottom: 12px; z-index: 66; width: min(400px, calc(100vw - 24px)); display: flex; }
+  .tpeek :global(.peek) { position: static; max-height: none; flex: 1; box-shadow: 0 20px 60px #000c; }
   .wn-list em { flex: none; font-style: normal; color: var(--muted); }
   .wn-list em.ok { color: var(--t-green); } .wn-list em.bad { color: var(--red-text); }
   .note { margin-left: 28px; font-size: 11.5px; color: var(--t-gold); }

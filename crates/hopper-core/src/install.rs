@@ -504,13 +504,12 @@ fn set_aside_strays(inst: &Instance, folder: &str, pattern: &str) -> anyhow::Res
 }
 
 fn add_pending_note(root: &std::path::Path, p: crate::modpack::Pending, job: &Job) -> anyhow::Result<()> {
-    let (name, url) = (p.name.clone(), p.url.clone());
-    crate::modpack::add_pending(root, &[p])?;
+    crate::modpack::add_pending(root, std::slice::from_ref(&p))?;
     // One line on the task for all of them, not a paragraph each.
-    if url.is_empty() {
-        job.note(format!("{name} can only be downloaded from the CurseForge website."));
+    if p.url.is_empty() {
+        job.note(format!("{} can only be downloaded from the CurseForge website.", p.name));
     } else {
-        job.web_file(root, &name, &url);
+        job.web_file(root, &p);
     }
     Ok(())
 }
@@ -1607,7 +1606,7 @@ pub fn apply_updates_with(
         if let Ok(Fetched::Pending(p)) = &r
             && crate::modpack::add_pending(&root, std::slice::from_ref(p)).is_ok()
         {
-            job.web_file(&root, &p.name, &p.url);
+            job.web_file(&root, p);
         }
         r
     });

@@ -72,7 +72,7 @@ impl TasksButton {
             .jobs()
             .snapshot()
             .into_iter()
-            .filter_map(|j| j.item.map(|i| i.icon))
+            .flat_map(|j| j.item.map(|i| i.icon).into_iter().chain(j.web.into_iter().map(|w| w.icon)))
             .filter(|i| !i.is_empty() && !self.asked.contains(i))
             .collect();
         if icons.is_empty() {
@@ -422,7 +422,7 @@ impl TasksButton {
                     )
                 })
                 .when_some(j.web_title(), |c, title| {
-                    c.child(web_box(j, title, self.lists_open.contains(&id), &steps, store.clone(), cx.entity(), &theme))
+                    c.child(web_box(j, title, self.lists_open.contains(&id), &steps, store.clone(), cx.entity(), &theme, cx))
                 })
                 .children(j.notes.iter().map(|n| note(n, &theme)))
         });
@@ -509,6 +509,7 @@ fn finished_line(j: &hopper::jobs::JobState) -> String {
 /// One warning box for all of a task's website-only files: how many need
 /// the CurseForge website, the one button that gets them, and their names
 /// in a list that opens (one short line each, with where each one is).
+#[allow(clippy::too_many_arguments)]
 fn web_box(
     j: &hopper::jobs::JobState,
     title: String,
@@ -517,6 +518,7 @@ fn web_box(
     store: Entity<Store>,
     me: Entity<TasksButton>,
     theme: &gpui_kit::component::Theme,
+    cx: &App,
 ) -> AnyElement {
     use hopper::jobs::WebState;
     let id = j.id;
@@ -544,11 +546,28 @@ fn web_box(
             (_, Some(s)) if s.is_stuck() => ("didn't come", theme.danger),
             _ => ("waiting", theme.muted_foreground),
         };
+        // Every listed mod shows its icon and opens its page beside the
+        // instance it goes into.
+        let icon = store.read(cx).image(&w.icon).map(|p| p.to_path_buf());
+        let (peek_store, root) = (store.clone(), w.root.clone());
         h_flex()
             .id(ElementId::Name(format!("task-web-{id}-{i}").into()))
             .gap_2()
             .text_xs()
-            .child(div().flex_1().min_w_0().truncate().child(w.name.clone()))
+            .child(
+                widgets::mod_link(
+                    ElementId::Name(format!("task-web-mod-{id}-{i}").into()),
+                    w.name.clone(),
+                    icon.as_deref(),
+                    w.project,
+                    move |project, _, cx| {
+                        let root = root.clone();
+                        peek_store.update(cx, |_, cx| cx.emit(crate::store::StoreEvent::Peek { root, project }));
+                    },
+                    cx,
+                )
+                .flex_1(),
+            )
             .child(div().flex_none().text_color(color).child(word))
     });
     v_flex()
