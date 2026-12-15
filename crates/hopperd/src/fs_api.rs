@@ -561,16 +561,19 @@ async fn ops(
 ) -> ApiResult<Json<Value>> {
     let e = server(&app, &headers, &method, &id)?;
     let name = e.name.clone();
-    let done = blocking(move || {
-        let mut done = Vec::new();
+    let (done, trashed) = blocking(move || {
+        let (mut done, mut trashed) = (Vec::new(), Vec::new());
         for op in b.ops {
             log::info!("{name}: {op:?}");
-            done.push(files::run(&e.root, op)?);
+            let (d, t) = files::run_traced(&e.root, op)?;
+            done.push(d);
+            trashed.extend(t);
         }
-        Ok(done)
+        Ok((done, trashed))
     })
     .await?;
-    Ok(Json(json!({ "done": done })))
+    // `trashed`: what went to the trash, each with the id that puts it back.
+    Ok(Json(json!({ "done": done, "trashed": trashed })))
 }
 
 async fn trash_list(

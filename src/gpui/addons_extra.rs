@@ -166,23 +166,22 @@ pub(crate) fn mods_subject(
     mods: Vec<(String, String)>,
     key: &str,
     cx: &App,
-) -> (String, AnyElement) {
+) -> (String, Vec<AnyElement>) {
     let plain = brief_names(mods.iter().map(|(n, _)| n.clone()).collect());
     let (shown, more) = brief_split(mods, |(n, _)| n.clone());
-    let n = shown.len();
-    // No gap: the words carry their own spaces, so a comma sits against the
-    // mod before it.
-    let mut line = h_flex().min_w_0().items_center();
+    // One piece per mod (the comma before it goes with it), so a narrow
+    // strip cuts between mods, never through an icon. No gap: the words
+    // carry their own spaces.
+    let words = |t: String| div().flex_none().whitespace_nowrap().child(t);
+    let mut pieces: Vec<AnyElement> = Vec::new();
     for (i, (_, file)) in shown.iter().enumerate() {
-        line = line.child(crate::logs::mod_ref(store, root, file, &format!("{key}:{i}"), cx));
-        if i + 1 < n || more > 0 {
-            line = line.child(div().flex_none().whitespace_nowrap().child(if i + 1 < n { ", " } else { " and " }));
-        }
+        let chip = crate::logs::mod_ref(store, root, file, &format!("{key}:{i}"), cx);
+        pieces.push(if i == 0 { chip } else { h_flex().items_center().child(words(", ".into())).child(chip).into_any_element() });
     }
     if more > 0 {
-        line = line.child(div().flex_none().whitespace_nowrap().child(format!("{more} more")));
+        pieces.push(words(format!(" and {more} more")).into_any_element());
     }
-    (plain, line.into_any_element())
+    (plain, pieces)
 }
 
 /// One thing a "required mod is missing" notice names: a mod the pack lacks
@@ -623,7 +622,7 @@ impl AddonsView {
                 .children(rows);
             out.push(
                 Notice::new("dups", Tier::Stop, title)
-                    .subject_rich(subject, rich)
+                    .subject_pieces(subject, rich)
                     .primary(move |fit| {
                         notice_slot::main_button(Button::new("keep-newest-all").small(), fit)
                             .label(if n > 1 { "Keep newest of all" } else { "Keep newest" })
@@ -1011,7 +1010,7 @@ impl AddonsView {
             );
         let mut notice = Notice::new("missing", if loaded_fine.is_some() { Tier::Info } else { Tier::Stop }, title)
             .icon(IconName::PackageX)
-            .subject_rich(subject, rich)
+            .subject_pieces(subject, rich)
             .details(details);
         if !installable.is_empty() {
             let k = installable.len();
@@ -1035,7 +1034,7 @@ impl AddonsView {
     /// the list; one that isn't yet shows its id and looks the project up on
     /// click (Browse searches for it when there is none). A jar the pack didn't
     /// get from a site has no page: its name and icon only.
-    fn lacks_line(&self, inst: &Instance, lacks: Vec<Lack>, cx: &mut Context<Self>) -> AnyElement {
+    fn lacks_line(&self, inst: &Instance, lacks: Vec<Lack>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (shown, more) = brief_split(lacks, Lack::text);
         let view = cx.entity();
         let root = inst.root.clone();
@@ -1047,9 +1046,8 @@ impl AddonsView {
         };
         let st = self.store.read(cx);
         let known = self.dep_projects.borrow();
-        // No gap: the words carry their own spaces.
-        let mut line = h_flex().min_w_0().items_center();
-        let n = shown.len();
+        // One piece per missing mod, so a narrow strip cuts between them.
+        let mut pieces: Vec<AnyElement> = Vec::new();
         for (i, l) in shown.into_iter().enumerate() {
             let project = known.get(&l.id).cloned().flatten();
             let dep_icon = project.as_ref().and_then(|(_, _, ic)| st.image(ic)).map(std::path::Path::to_path_buf);
@@ -1093,16 +1091,22 @@ impl AddonsView {
                 cx,
             )
             .font_semibold();
-            line = line
-                .child(dep)
-                .child(div().flex_none().whitespace_nowrap().child(" (for "))
-                .child(by)
-                .child(div().flex_none().whitespace_nowrap().child(if i + 1 < n || more > 0 { "), " } else { ")" }));
+            let words = |t: &'static str| div().flex_none().whitespace_nowrap().child(t);
+            pieces.push(
+                h_flex()
+                    .items_center()
+                    .when(i > 0, |r| r.child(words(", ")))
+                    .child(dep)
+                    .child(words(" (for "))
+                    .child(by)
+                    .child(words(")"))
+                    .into_any_element(),
+            );
         }
         if more > 0 {
-            line = line.child(div().flex_none().whitespace_nowrap().child(format!("and {more} more")));
+            pieces.push(div().flex_none().whitespace_nowrap().child(format!(", and {more} more")).into_any_element());
         }
-        line.into_any_element()
+        pieces
     }
 
     /// Downloads mods jars ask for by id; one that can't be found is

@@ -26,7 +26,7 @@ use hopper::cf;
 use hopper::install::{Risk, Update, load_problems};
 use hopper::instances::{Addon, Instance};
 use crate::addons_remove::{Taken, Undo};
-use hopper::removal::{Noun, Reach};
+use hopper::removal::{Kind, Noun, Reach};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -1978,11 +1978,25 @@ impl AddonsView {
         if let Some(dir) = self.global_dir() {
             return self.toggle_global(dir, files, on, window, cx);
         }
-        // What the others need of these, as of before they go.
-        let graph = if on { None } else { self.graph_now(cx) };
-        self.set_enabled(files.clone(), on, window, cx);
+        if on {
+            return self.set_enabled(files, true, window, cx);
+        }
+        // What the others need of these, as of before they go. A Hopper
+        // Server's jars are read by its panel: ask before they're switched.
+        let ready = self.graph_ready(cx);
+        if self.remote && !ready {
+            self.switch_off_remote(files, window, cx);
+            return;
+        }
+        let graph = self.graph_now(cx);
+        self.set_enabled(files.clone(), false, window, cx);
         if let Some(graph) = graph {
             self.note_switched_off(&files, graph, cx);
+            // The jars weren't read yet: the banner has the project info's
+            // answer now and the jars' as soon as they're read.
+            if !ready {
+                self.read_late_graph(Kind::Off, files, window, cx);
+            }
         }
     }
 
@@ -2155,6 +2169,7 @@ impl AddonsView {
         // name its row shows (an old copy says so).
         let one = (files.len() == 1).then(|| self.describe(&files, cx));
         let graph = store.read(cx).instance(&root).map(|i| self.graph_before(i));
+        let late = !self.graph_ready(cx);
         let reach = store.read(cx).removal_reach(&root, &files).map(|w| Reach { many: !w.groups.is_empty() || w.friends.len() > 1, who: w.for_whom() });
         // Backup folders are named by the second; allow for a tick.
         let since = std::time::SystemTime::now()
@@ -2184,7 +2199,7 @@ impl AddonsView {
         }
         // A loose jar leaves the instance as it was: read the folder again.
         self.sync(true, cx);
-        let mut taken = Taken { graph, reach, locked: locked.filter(|_| !moved.is_empty()), ..Default::default() };
+        let mut taken = Taken { graph, late, reach, locked: locked.filter(|_| !moved.is_empty()), ..Default::default() };
         for m in moved {
             let file = m.original.file_name().unwrap_or_default().to_string_lossy().to_string();
             let name = one
@@ -2225,7 +2240,16 @@ impl AddonsView {
         });
         let store = self.store.clone();
         self.selected.clear();
+        // The panel can't say what needed a mod once it's gone: when its answer
+        // isn't here yet, ask before the remove goes.
+        let ask = !self.graph_ready(cx);
         cx.spawn_in(window, async move |this, cx| {
+            let graph = if ask {
+                let r3 = root.clone();
+                cx.background_spawn(async move { crate::store::remote_removal(&r3).ok() }).await.or(graph)
+            } else {
+                graph
+            };
             let (r2, f2) = (root.clone(), files.clone());
             let r = cx.background_spawn(async move { crate::store::remote_remove(&r2, &f2) }).await;
             this.update_in(cx, |this, window, cx| {
@@ -5103,7 +5127,7 @@ Change version", a.file_name).into()
         let view = cx.entity().downgrade();
         Some(
             Notice::new("only-here", Tier::Info, title)
-                .subject_rich(subject, rich)
+                .subject_pieces(subject, rich)
                 .primary(move |fit| {
                     crate::notice_slot::main_button(Button::new("only-here-review").small(), fit)
                         .label("Review")

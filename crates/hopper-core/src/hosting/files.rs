@@ -515,7 +515,13 @@ fn copy_rec(from: &Path, to: &Path) -> anyhow::Result<()> {
 
 /// Runs one operation; returns a short summary.
 pub fn run(root: &Path, op: Op) -> anyhow::Result<String> {
-    match op {
+    run_traced(root, op).map(|(done, _)| done)
+}
+
+/// [`run`], and what it moved to the trash (to put it back with [`restore`]).
+pub fn run_traced(root: &Path, op: Op) -> anyhow::Result<(String, Vec<TrashItem>)> {
+    let done = |s: String| (s, Vec::new());
+    Ok(match op {
         Op::Mkdir { path } => {
             let p = resolve(root, &path)?;
             check_name(&p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())?;
@@ -523,7 +529,7 @@ pub fn run(root: &Path, op: Op) -> anyhow::Result<String> {
                 bail!("{path} already exists.");
             }
             fs::create_dir_all(&p)?;
-            Ok(format!("Made {path}"))
+            done(format!("Made {path}"))
         }
         Op::Rename { path, name } => {
             let p = resolve(root, &path)?;
@@ -536,7 +542,7 @@ pub fn run(root: &Path, op: Op) -> anyhow::Result<String> {
                 bail!("{name} already exists here.");
             }
             fs::rename(&p, &to).with_context(|| format!("renaming {path} (is the server using it?)"))?;
-            Ok(format!("Renamed to {name}"))
+            done(format!("Renamed to {name}"))
         }
         Op::Move { paths, to } => {
             let dest = resolve(root, &to)?;
@@ -560,7 +566,7 @@ pub fn run(root: &Path, op: Op) -> anyhow::Result<String> {
                 fs::rename(&p, &target).with_context(|| format!("moving {path}"))?;
                 n += 1;
             }
-            Ok(format!("Moved {n}"))
+            done(format!("Moved {n}"))
         }
         Op::Copy { paths, to } => {
             let dest = resolve(root, &to)?;
@@ -575,15 +581,16 @@ pub fn run(root: &Path, op: Op) -> anyhow::Result<String> {
                 let name = p.file_name().context("bad path")?.to_string_lossy().into_owned();
                 copy_rec(&p, &free_name(&dest, &name))?;
             }
-            Ok(format!("Copied {}", paths.len()))
+            done(format!("Copied {}", paths.len()))
         }
         Op::Trash { paths } => {
+            let mut items = Vec::new();
             for path in &paths {
-                trash(root, path)?;
+                items.push(trash(root, path)?);
             }
-            Ok(format!("Moved {} to the trash", paths.len()))
+            (format!("Moved {} to the trash", paths.len()), items)
         }
-    }
+    })
 }
 
 // ---- uploads -----------------------------------------------------------------

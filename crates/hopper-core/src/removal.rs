@@ -49,7 +49,12 @@ impl Graph {
                 g.uses.extend(of().map(|a| (b.file_name.clone(), a.file_name.clone())));
                 // Only a mod can stop the game, and only by losing one that's on.
                 if b.enabled && b.folder() == "mods" {
-                    let any: Vec<String> = of().filter(|a| a.enabled).map(|a| a.file_name.clone()).collect();
+                    let mut any: Vec<String> = of().filter(|a| a.enabled).map(|a| a.file_name.clone()).collect();
+                    // Only turned-off copies: it already can't load, and removing the
+                    // last of them is what the banner should say.
+                    if any.is_empty() {
+                        any = of().map(|a| a.file_name.clone()).collect();
+                    }
                     if !any.is_empty() {
                         g.needs.push(Need { file: b.file_name.clone(), any });
                     }
@@ -63,11 +68,27 @@ impl Graph {
     /// The project info and what each jar says it needs (what the loader
     /// checks). Opens every jar: run it off the UI thread.
     pub fn read(inst: &Instance) -> Graph {
+        Self::read_with(inst, &[])
+    }
+
+    /// [`Self::read`] as it was with `extra` still there: jars that went since
+    /// (removed or turned off), each by where it is now and the file name it
+    /// had. For a graph that arrives after the change it has to judge.
+    pub fn read_with(inst: &Instance, extra: &[(std::path::PathBuf, String)]) -> Graph {
         let mut g = Self::of_projects(inst);
         let dir = inst.mods_dir();
         let tracked = |f: &str| inst.addons.iter().find(|a| a.folder() == "mods" && a.file_name.eq_ignore_ascii_case(f));
         let name = |f: String| tracked(&f).map_or(f, |a| a.file_name.clone());
-        for (file, any) in crate::deps::met_needs(&dir) {
+        // A mod whose requirement is only turned off: it can't load now, and
+        // removing that jar is what the banner should say.
+        for m in crate::deps::missing(&dir) {
+            let Some(off) = m.disabled_provider else { continue };
+            let need = Need { file: name(m.file_name), any: vec![name(off.trim_end_matches(".disabled").to_string())] };
+            if !g.needs.contains(&need) {
+                g.needs.push(need);
+            }
+        }
+        for (file, any) in crate::deps::met_needs_with(&dir, extra) {
             if tracked(&file).is_none() {
                 let own = crate::deps::own_ids(&dir.join(&file)).1;
                 g.loose.insert(file.clone(), if own.is_empty() { file.clone() } else { own });
@@ -251,15 +272,33 @@ pub struct Change {
     pub dismissed: bool,
 }
 
+/// Where a file is now: gone, installed but turned off, or on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Has {
+    No,
+    Off,
+    On,
+}
+
 /// What the banner says now.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Banner {
+    /// What its buttons do: put removed files back, or turn them on. A
+    /// removal whose files came back turned off (a mod that was off when it
+    /// went) is a switch-off from then on.
+    pub kind: Kind,
     /// The files still gone that mods need.
     pub gone: Vec<String>,
     /// Turned-on mods that can't load.
     pub need: Vec<String>,
     /// Libraries nothing else needs (after a removal only).
     pub spare: Vec<String>,
+}
+
+impl Default for Banner {
+    fn default() -> Self {
+        Banner { kind: Kind::Removed, gone: Vec::new(), need: Vec::new(), spare: Vec::new() }
+    }
 }
 
 impl Banner {
@@ -284,20 +323,30 @@ impl Change {
         self.dismissed = false;
     }
 
-    /// What's wrong now. `on` says whether a file is installed and turned on
-    /// right now: a file that's back doesn't count as gone, and a mod that
-    /// was removed or turned off since isn't waiting to load.
-    pub fn banner(&self, on: impl Fn(&str) -> bool) -> Banner {
+    /// A graph that arrived after the change (read with the files that went
+    /// still counted): it only adds what the banner can say, so a banner the
+    /// player closed stays closed.
+    pub fn learn(&mut self, graph: Graph) {
+        self.graph.merge(graph);
+    }
+
+    /// What's wrong now. `has` says where a file is right now: a file that's
+    /// back on doesn't count as gone, and a mod that was removed or turned
+    /// off since isn't waiting to load.
+    pub fn banner(&self, has: impl Fn(&str) -> Has) -> Banner {
+        let on = |f: &str| has(f) == Has::On;
         let gone: Vec<String> = self.gone.iter().filter(|f| !on(f)).cloned().collect();
         let plan = self.graph.plan(&gone);
         let need: Vec<String> = plan.need.into_iter().filter(|f| on(f)).collect();
-        let spare: Vec<String> = if self.kind == Kind::Removed { plan.spare.into_iter().filter(|f| on(f)).collect() } else { Vec::new() };
         // Only what the need rows wait for.
-        let gone = gone
+        let gone: Vec<String> = gone
             .into_iter()
             .filter(|g| self.graph.needs.iter().any(|n| need.contains(&n.file) && n.any.contains(g)))
             .collect();
-        Banner { gone, need, spare }
+        // Put back from History, they're there but still off: turning them on is what's left.
+        let kind = if self.kind == Kind::Removed && !gone.is_empty() && gone.iter().all(|f| has(f) == Has::Off) { Kind::Off } else { self.kind };
+        let spare: Vec<String> = if kind == Kind::Removed { plan.spare.into_iter().filter(|f| on(f)).collect() } else { Vec::new() };
+        Banner { kind, gone, need, spare }
     }
 }
 
@@ -366,9 +415,9 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
-    /// `on` for a set of files that are installed and turned on.
-    fn on<'a>(files: &'a [&'a str]) -> impl Fn(&str) -> bool + 'a {
-        move |f| files.contains(&f)
+    /// `has` for a set of files that are installed and turned on.
+    fn on<'a>(files: &'a [&'a str]) -> impl Fn(&str) -> Has + 'a {
+        move |f| if files.contains(&f) { Has::On } else { Has::No }
     }
 
     #[test]
@@ -437,6 +486,14 @@ mod tests {
         assert_eq!(p.need, ["kitchen.jar"]);
         // The stray jar needs the library, so it isn't offered.
         assert!(p.spare.is_empty());
+        // Read after Maid went to History: without it the graph can't say who needed it,
+        // with its backup counted it says the same as before.
+        let backup = dir.join("backup");
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::rename(mods.join("Maid.jar"), backup.join("Maid.jar")).unwrap();
+        assert!(Graph::read(&i).plan(&s(&["Maid.jar"])).need.is_empty());
+        let late = Graph::read_with(&i, &[(backup.join("Maid.jar"), "Maid.jar".to_string())]);
+        assert_eq!(late.plan(&s(&["Maid.jar"])).need, ["kitchen.jar"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -542,6 +599,49 @@ mod tests {
         assert_eq!(c.banner(on(&["lib"])).spare, ["lib"]);
         let off = Change::new(Kind::Off, s(&["big"]), g);
         assert!(off.banner(on(&["lib"])).is_empty());
+    }
+
+    #[test]
+    fn a_removal_put_back_turned_off_is_a_switch_off_from_then_on() {
+        // B was off when it was removed; Put it back restores it off. Ars still can't load.
+        let g = Graph { needs: vec![Need { file: "ars".into(), any: s(&["b"]) }], ..Default::default() };
+        let c = Change::new(Kind::Removed, s(&["b"]), g);
+        let gone = c.banner(on(&["ars"]));
+        assert_eq!((gone.kind, gone.need.as_slice()), (Kind::Removed, ["ars".to_string()].as_slice()));
+        let off = c.banner(|f| match f {
+            "ars" => Has::On,
+            "b" => Has::Off,
+            _ => Has::No,
+        });
+        assert_eq!((off.kind, off.need, off.gone), (Kind::Off, s(&["ars"]), s(&["b"])));
+        assert!(off.spare.is_empty());
+        // Turned on: nothing left.
+        assert!(c.banner(on(&["ars", "b"])).is_empty());
+    }
+
+    #[test]
+    fn a_late_graph_only_adds_and_keeps_the_banner_closed() {
+        let mut c = Change::new(Kind::Removed, s(&["curios"]), Graph::default());
+        c.dismissed = true;
+        assert!(c.banner(on(&["ars"])).is_empty(), "nothing known yet");
+        c.learn(curios());
+        assert!(c.dismissed);
+        assert_eq!(c.banner(on(&["ars", "artifacts"])).need, ["ars", "artifacts"]);
+    }
+
+    #[test]
+    fn a_provider_that_is_only_off_is_what_removing_it_breaks() {
+        // Ars needs Curios (project 2); the only copy is turned off. Removing it leaves Ars unable to load.
+        let mut i = inst(&[("ars", 1, &[2]), ("curios", 2, &[])]);
+        i.addons[1].enabled = false;
+        let g = Graph::of_projects(&i);
+        assert_eq!(g.plan(&s(&["curios"])).need, ["ars"]);
+        // An enabled copy beside it is what counts, as before: the off one going changes nothing.
+        let mut j = inst(&[("ars", 1, &[2]), ("curios", 2, &[]), ("curios-old", 2, &[])]);
+        j.addons[2].enabled = false;
+        let g = Graph::of_projects(&j);
+        assert!(g.plan(&s(&["curios-old"])).need.is_empty());
+        assert_eq!(g.plan(&s(&["curios"])).need, ["ars"]);
     }
 
     #[test]

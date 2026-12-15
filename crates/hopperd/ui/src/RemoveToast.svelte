@@ -36,7 +36,7 @@
   <!-- Above the panel's own toast when both show. -->
   <div class="toast undo" class:up={!!toast.text} role="status">
     <div class="col">
-      <span>{removedText(u.names)}</span>
+      <span>{removedText(u.names, u.noun)}</span>
       {#each lines as l (l)}<span class="muted small">{l}</span>{/each}
     </div>
     <button class="btn sm" disabled={undoing} onclick={undo}><Undo2 size={13} />Undo</button>

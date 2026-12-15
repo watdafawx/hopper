@@ -17,6 +17,7 @@
   import { followJob } from './lib/jobs.js';
   import { download, queueUploads, transfers } from './lib/transfers.svelte.js';
   import { onDestroy, untrack } from 'svelte';
+  import { noteTrashed } from './lib/modsremove.svelte.js';
 
   let { server, openFiles, openBackups } = $props();
   const sid = $derived(server.id);
@@ -70,8 +71,17 @@
     s.has(w.name) ? s.delete(w.name) : s.add(w.name);
     packsOpen = s;
   }
-  // As desktop's Remove: no question, it can be got back (Files › Trash).
-  const removePack = (w, p) => run(`Moving ${p.name} to the trash`, () => del(`${base}/worlds/${enc(w.name)}/datapacks/${enc(p.name)}`), `${p.name} moved to the trash (Files › Trash).`);
+  // As desktop's Remove: no question, one toast with Undo (it's in Files › Trash too).
+  const removePack = (w, p) =>
+    run(
+      `Moving ${p.name} to the trash`,
+      async () => {
+        const r = await del(`${base}/worlds/${enc(w.name)}/datapacks/${enc(p.name)}`);
+        if (r?.trash) noteTrashed({ base, name: p.name, ids: [r.trash], onUndo: load });
+        return r;
+      },
+      (r) => (r?.trash ? '' : `${p.name} moved to the trash (Files › Trash).`),
+    );
 
   async function run(label, start, done) {
     busy = label;
@@ -79,7 +89,8 @@
     try {
       const r = await start();
       if (r?.job) await followJob(r.job, (st) => (busy = st.detail || label));
-      if (done) say(done);
+      const msg = typeof done === 'function' ? done(r) : done;
+      if (msg) say(msg);
       dlg = null;
     } catch (e) {
       if (dlg) error = e.message;

@@ -13,12 +13,13 @@
 use crate::addons::{AddonsView, Removed, undo_remove};
 use crate::notice_slot::{self, Notice, Tier};
 use crate::widgets;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
 use hopper::instances::Instance;
-use hopper::removal::{Change, Graph, Kind, Noun, Reach, Run};
+use hopper::removal::{Change, Graph, Has, Kind, Noun, Reach, Run};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -31,6 +32,18 @@ pub(crate) enum Undo {
     Local(Removed),
     /// It went to a Hopper Server's backups: the panel's token.
     Panel(String),
+    /// It went to a Hopper Server's trash (a data pack): the id that puts it back.
+    Trash(String),
+}
+
+impl Undo {
+    /// Where the removed file is now, when it's a file here.
+    fn backup(&self) -> Option<PathBuf> {
+        match self {
+            Undo::Local(r) => Some(r.backup.clone()),
+            Undo::Panel(_) | Undo::Trash(_) => None,
+        }
+    }
 }
 
 /// What one action took out, before the toast says so.
@@ -43,6 +56,10 @@ pub(crate) struct Taken {
     pub mods: Vec<(String, String, Option<Undo>)>,
     /// What each of the mods needed and what needed it, as of before.
     pub graph: Option<Graph>,
+    /// The graph is the project info's alone (the jars weren't read yet when
+    /// the mods went): the jars are read as soon as they can be, and the
+    /// banner and toast say more then.
+    pub late: bool,
     /// Who else gets the removal.
     pub reach: Option<Reach>,
     /// Locked mods friends had too (the toast's "Just for me").
@@ -56,6 +73,7 @@ impl Taken {
         self.mods.extend(o.mods);
         if self.graph.is_none() {
             self.graph = o.graph;
+            self.late = o.late;
         }
         if o.reach.is_some() {
             self.reach = o.reach;
@@ -106,12 +124,16 @@ pub(crate) struct Pending {
     undo: Vec<(String, Undo)>,
 }
 
-/// Whether `f` is installed and turned on now.
-fn file_on(inst: &Instance, remote: bool, f: &str) -> bool {
+/// Where `f` is now: installed and on, installed but turned off, or gone.
+fn file_has(inst: &Instance, remote: bool, f: &str) -> Has {
     match inst.addon_by_file(f) {
-        Some(a) => a.enabled,
-        // A jar Hopper doesn't track: it's there or it isn't.
-        None => !remote && inst.mods_dir().join(f).is_file(),
+        Some(a) if a.enabled => Has::On,
+        Some(_) => Has::Off,
+        // A jar Hopper doesn't track: it's there (on or off) or it isn't.
+        None if remote => Has::No,
+        None if inst.mods_dir().join(f).is_file() => Has::On,
+        None if inst.mods_dir().join(format!("{f}.disabled")).is_file() => Has::Off,
+        None => Has::No,
     }
 }
 
@@ -123,6 +145,86 @@ impl AddonsView {
             (Some(g), true) => g.clone(),
             _ => Graph::of_projects(inst),
         }
+    }
+
+    /// Whether what the jars say is read yet (a removal made before it has
+    /// the project info's answer, and the jars' follow).
+    pub(crate) fn graph_ready(&self, cx: &App) -> bool {
+        let Some(root) = self.root.as_ref() else { return true };
+        self.missing.graph.is_some() && self.missing.root.as_ref() == Some(root) && self.store.read(cx).instance(root).is_some()
+    }
+
+    /// A Hopper Server's mods switched off: its panel says what needed them
+    /// first (it can't once they are off), then they go.
+    pub(crate) fn switch_off_remote(&mut self, files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        let fallback = self.graph_now(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let r = root.clone();
+            let graph = cx.background_spawn(async move { crate::store::remote_removal(&r).ok() }).await.or(fallback);
+            this.update_in(cx, |this, window, cx| {
+                this.set_enabled(files.clone(), false, window, cx);
+                if let Some(graph) = graph {
+                    this.note_switched_off(&files, graph, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The jars are read now, with the files that went still counted, and what
+    /// they say joins the banner (and the toast, while it's open). Only for a
+    /// change made before the first read finished.
+    pub(crate) fn read_late_graph(&mut self, kind: Kind, files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(root), Some(inst)) = (self.root.clone(), self.root.as_ref().and_then(|r| self.store.read(cx).instance(r)).cloned()) else { return };
+        // Where each file is now: in History, or beside the others, turned off.
+        let extra: Vec<(PathBuf, String)> = match kind {
+            Kind::Removed => self
+                .change
+                .as_ref()
+                .filter(|p| p.root == root)
+                .map(|p| p.undo.iter().filter(|(f, _)| files.contains(f)).filter_map(|(f, u)| Some((u.backup()?, f.clone()))).collect())
+                .unwrap_or_default(),
+            Kind::Off => files.iter().map(|f| (inst.mods_dir().join(format!("{f}.disabled")), f.clone())).collect(),
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let g = cx.background_spawn(async move { Graph::read_with(&inst, &extra) }).await;
+            this.update_in(cx, |this, window, cx| this.learn_graph(root, files, g, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// A graph read after the change arrived: the banner may have something
+    /// to say now, and so may the toast if it's still open.
+    fn learn_graph(&mut self, root: PathBuf, files: Vec<String>, g: Graph, window: &mut Window, cx: &mut Context<Self>) {
+        if self.root.as_ref() != Some(&root) {
+            return;
+        }
+        if let Some(p) = self.change.as_mut().filter(|p| p.root == root) {
+            p.change.learn(g.clone());
+        }
+        // The toast counts the mods that need what this run took out; undone
+        // or closed, there's nothing to update.
+        if let Some(kept) = self.removed_open.clone() {
+            let more = {
+                let mut o = kept.borrow_mut();
+                match o.as_mut().filter(|o| o.root == root) {
+                    Some(o) => {
+                        let before = o.need.len();
+                        o.need.extend(g.plan(&files).need);
+                        let gone = o.gone.clone();
+                        o.need.retain(|f| !gone.contains(f));
+                        o.need.len() != before
+                    }
+                    None => false,
+                }
+            };
+            if more {
+                self.show_removal_toast(kept, window, cx);
+            }
+        }
+        cx.notify();
     }
 
     /// Removes the files, whatever they are (mods and packs: tracked, untracked,
@@ -162,7 +264,12 @@ impl AddonsView {
         }
         self.selected.clear();
         self.note_removed(&taken, cx);
+        // Removed before the jars were read: they're read now, files included.
+        let late: Vec<String> = if taken.late { taken.mods.iter().map(|(f, ..)| f.clone()).collect() } else { Vec::new() };
         self.removal_toast(taken, window, cx);
+        if !late.is_empty() {
+            self.read_late_graph(Kind::Removed, late, window, cx);
+        }
         cx.notify();
     }
 
@@ -230,7 +337,7 @@ impl AddonsView {
     fn pending_banner(&self, p: &Pending, cx: &App) -> Option<hopper::removal::Banner> {
         let inst = self.store.read(cx).instance(&p.root)?;
         let remote = self.remote;
-        Some(p.change.banner(|f| file_on(inst, remote, f)))
+        Some(p.change.banner(|f| file_has(inst, remote, f)))
     }
 
     /// The files the banner already covers: the "required mods are missing"
@@ -280,21 +387,28 @@ impl AddonsView {
         open.need.retain(|f| !gone.contains(f));
         open.run.join(taken.items, taken.names, taken.reach);
         merge_locked(&mut open.locked, taken.locked);
-        let need = open.need.len();
-        let mut lines: Vec<String> = Vec::new();
-        if need > 0 {
-            lines.push(hopper::removal::need_line(need, open.run.count()));
-        }
-        if let Some(r) = &open.run.reach {
-            lines.push(r.line());
-        }
-        let text = open.run.text();
-        let just_me = open.locked.is_some();
-        let (store, view) = (self.store.clone(), cx.entity().downgrade());
         let kept = Rc::new(RefCell::new(Some(open)));
         self.removed_open = Some(kept.clone());
+        self.show_removal_toast(kept, window, cx);
+    }
+
+    /// Puts up the toast for what `kept` holds (again, when more is known:
+    /// it replaces the one showing). Nothing when it was undone or closed.
+    fn show_removal_toast(&mut self, kept: Rc<RefCell<Option<OpenRun>>>, window: &mut Window, cx: &mut Context<Self>) {
+        let (id, text, lines, just_me) = {
+            let b = kept.borrow();
+            let Some(open) = b.as_ref() else { return };
+            let mut lines: Vec<String> = Vec::new();
+            if !open.need.is_empty() {
+                lines.push(hopper::removal::need_line(open.need.len(), open.run.count()));
+            }
+            if let Some(r) = &open.run.reach {
+                lines.push(r.line());
+            }
+            (open.root.to_string_lossy().to_string(), open.run.text(), lines, open.locked.is_some())
+        };
+        let (store, view) = (self.store.clone(), cx.entity().downgrade());
         let closed = kept.clone();
-        let id = root.to_string_lossy().to_string();
         let note = Notification::success(text)
             .id1::<RemovedToast>(SharedString::from(id))
             // Closed without it: the next removal gets a toast of its own.
@@ -359,7 +473,8 @@ impl AddonsView {
             return None;
         }
         let remote = self.remote;
-        let kind = p.change.kind;
+        // Put back from History but still off: it's a switch-off from then on.
+        let kind = b.kind;
         let graph = &p.change.graph;
         let name_of = |f: &str| -> String {
             inst.addon_by_file(f)
@@ -419,23 +534,26 @@ impl AddonsView {
         let need_names: Vec<String> = b.need.iter().map(|f| name_of(f)).collect();
         let (fix1, fix2) = hopper::removal::fix_labels(kind, b.gone.len(), b.need.len());
         let plain = hopper::removal::wont_start(&need_names, server);
-        // Each mod that can't load: its icon and name, opening its page beside the list.
-        let mut line = h_flex().min_w_0().items_center();
+        // Each mod that can't load: its icon and name, opening its page beside
+        // the list. One piece per mod (its comma goes with it), so a narrow
+        // strip cuts between mods and never through an icon.
+        let words = |t: String| div().flex_none().whitespace_nowrap().child(t);
         let shown: Vec<&String> = b.need.iter().take(2).collect();
         let more = b.need.len().saturating_sub(shown.len());
+        let mut pieces: Vec<AnyElement> = Vec::new();
         for (i, f) in shown.iter().enumerate() {
-            line = line.child(crate::logs::mod_ref(&self.store, &inst.root, f, &format!("need:{i}"), cx));
-            let sep = if i + 1 < shown.len() { if more > 0 { ", " } else { " and " } } else { "" };
-            if !sep.is_empty() {
-                line = line.child(div().flex_none().whitespace_nowrap().child(sep));
-            }
+            let chip = crate::logs::mod_ref(&self.store, &inst.root, f, &format!("need:{i}"), cx);
+            pieces.push(if i == 0 {
+                chip
+            } else {
+                h_flex().items_center().child(words(if more > 0 { ", " } else { " and " }.into())).child(chip).into_any_element()
+            });
         }
         if more > 0 {
-            line = line.child(div().flex_none().whitespace_nowrap().child(format!(" and {more} more")));
+            pieces.push(words(format!(" and {more} more")).into_any_element());
         }
         let tail = hopper::removal::start_tail(b.need.len(), server);
-        // One flat row (a nested row squeezed the names to nothing, so the tail drew over them).
-        let rich = line.child(div().flex_none().whitespace_nowrap().child(format!(". {tail}")));
+        pieces.push(words(format!(". {tail}")).into_any_element());
         // The files each fix acts on.
         let (gone, need) = (b.gone.clone(), b.need.clone());
         let view2 = view.clone();
@@ -455,19 +573,18 @@ impl AddonsView {
         Some(
             Notice::new("change", Tier::Choice, hopper::removal::cant_load(b.need.len(), &gone_names))
                 .icon(gpui_kit::assets::IconName::TriangleAlert)
-                .subject_rich(plain, rich)
+                .subject_pieces(plain, pieces)
                 .details(details)
                 .primary(move |fit| {
                     notice_slot::main_button(Button::new("change-put-back").small(), fit)
                         .label(fix1)
                         .on_click(cx_listener_free(view2, move |this, window, cx| pb(this, window, cx)))
                 })
-                .action_fit(move |_| {
-                    Button::new("change-take-too")
-                        .small()
-                        .outline()
-                        .label(fix2)
-                        .on_click(cx_listener_free(view, move |this, window, cx| tt(this, window, cx)))
+                // Beside the first button while there's room, then as its icon.
+                .action_fit(move |fit| {
+                    let b = Button::new("change-take-too").small().outline();
+                    let b = if fit.icons { b.icon(if kind == Kind::Removed { IconName::Trash } else { IconName::PowerOff }).tooltip(fix2) } else { b.label(fix2) };
+                    b.on_click(cx_listener_free(view, move |this, window, cx| tt(this, window, cx)))
                 })
                 .dismiss(dismiss),
         )
@@ -506,18 +623,18 @@ pub(crate) fn undo_items(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let (local, panel): (Vec<Removed>, Vec<String>) = items.into_iter().fold((Vec::new(), Vec::new()), |(mut l, mut p), u| {
+    let (mut local, mut panel, mut trash): (Vec<Removed>, Vec<String>, Vec<String>) = (Vec::new(), Vec::new(), Vec::new());
+    for u in items {
         match u {
-            Undo::Local(r) => l.push(r),
-            Undo::Panel(t) => p.push(t),
+            Undo::Local(r) => local.push(r),
+            Undo::Panel(t) => panel.push(t),
+            Undo::Trash(t) => trash.push(t),
         }
-        (l, p)
-    });
+    }
     if !local.is_empty() {
         undo_remove(store, root.clone(), local, window, cx);
     }
     // One token covers a whole bulk removal: the same one per file.
-    let mut panel = panel;
     let mut seen = std::collections::HashSet::new();
     panel.retain(|t| seen.insert(t.clone()));
     if !panel.is_empty() {
@@ -541,6 +658,24 @@ pub(crate) fn undo_items(
                         }
                         cx.notify();
                     });
+                    if let Err(e) = r {
+                        window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+    }
+    // Data packs a Hopper Server's trash holds: out of it, then the list again.
+    if !trash.is_empty() {
+        let (root2, view) = (root.clone(), view.cloned());
+        window
+            .spawn(cx, async move |cx| {
+                let r = cx.background_spawn(async move { crate::store::Store::remote_trash_restore(&root2, &trash) }).await;
+                cx.update(|window, cx| {
+                    if let Some(view) = view {
+                        view.update(cx, |this, cx| this.resync(cx)).ok();
+                    }
                     if let Err(e) = r {
                         window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
                     }

@@ -65,13 +65,18 @@
   // The name the player saw when it changed wins: a turned-off jar is listed by its file name.
   const nameOf = (f) => removing.change?.names[f] || modOf(f)?.name || f;
   const change = $derived(removing.change && removing.change.base === base && !removing.change.dismissed ? removing.change : null);
-  const bn = $derived(change && data ? banner(change, (f) => !!modOf(f)?.enabled) : null);
-  const labels = $derived(bn && change ? fixLabels(change.kind, bn.gone.length, bn.need.length) : ['', '']);
+  // Where a file is: on, installed but off, or gone (a removed mod that comes back off is a switch-off to undo).
+  const has = (f) => {
+    const m = modOf(f);
+    return !m ? 'no' : m.enabled ? 'on' : 'off';
+  };
+  const bn = $derived(change && data ? banner(change, has) : null);
+  const labels = $derived(bn && change ? fixLabels(bn.kind, bn.gone.length, bn.need.length) : ['', '']);
   const reload = () => (shared?.reload ? shared.reload() : load());
   const asMods = (files) => files.map((f) => ({ file: modOf(f)?.file || f, name: nameOf(f), icon: modOf(f)?.icon || '' }));
   const openMod = (f) => (shared?.peek ? shared.peek(modOf(f)?.file) : openMods());
-  const fixBack = () => putBack(change, asMods(bn.gone), reload);
-  const fixToo = () => takeToo(change, asMods(bn.need), alive, reload);
+  const fixBack = () => putBack({ ...change, kind: bn.kind }, asMods(bn.gone), reload);
+  const fixToo = () => takeToo({ ...change, kind: bn.kind }, asMods(bn.need), alive, reload);
   const dropSpare = (files) => removeMods(base, asMods(files), alive, { onUndo: reload });
   const showClient = () => (shared?.show ? shared.show('client') : openMods('client'));
 </script>

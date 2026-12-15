@@ -5,7 +5,7 @@ import { plan, newChange, joinChange, banner, nameList, cantLoad, wontStart, spa
 
 // Ars and Artifacts need Curios; Jade needs nothing.
 const curios = { needs: [{ file: 'ars', any: ['curios'] }, { file: 'artifacts', any: ['curios'] }], uses: [] };
-const on = (...files) => (f) => files.includes(f);
+const on = (...files) => (f) => (files.includes(f) ? 'on' : 'no');
 
 test('a second jar that meets the need keeps it off the list', () => {
   const g = { needs: [{ file: 'user', any: ['a', 'b'] }], uses: [] };
@@ -64,6 +64,17 @@ test('spare libraries are offered after a removal but not a switch-off', () => {
   const g = { needs: [], uses: [['big', 'lib']] };
   assert.deepEqual(banner(newChange('removed', ['big'], g, {}), on('lib')).spare, ['lib']);
   assert.deepEqual(banner(newChange('off', ['big'], g, {}), on('lib')).spare, []);
+});
+
+test('a removal put back turned off is a switch-off from then on', () => {
+  // B was off when it was removed; Put it back restores it off. Ars still can't load.
+  const g = { needs: [{ file: 'ars', any: ['b'] }], uses: [] };
+  const c = newChange('removed', ['b'], g, {});
+  const gone = banner(c, on('ars'));
+  assert.deepEqual([gone.kind, gone.need], ['removed', ['ars']]);
+  const off = banner(c, (f) => ({ ars: 'on', b: 'off' })[f] || 'no');
+  assert.deepEqual([off.kind, off.need, off.gone, off.spare], ['off', ['ars'], ['b'], []]);
+  assert.deepEqual(banner(c, on('ars', 'b')).need, []);
 });
 
 test('the words', () => {

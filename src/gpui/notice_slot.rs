@@ -64,6 +64,10 @@ pub struct Fit {
     /// The slot's first main action: the one filled button of the region.
     /// Every other main action is outlined.
     pub lead: bool,
+    /// The strip is short of room: a secondary action shows as its icon
+    /// (its label in the tooltip). Only [`Notice::action_fit`] buttons can;
+    /// the others keep their words and the strip folds them away instead.
+    pub icons: bool,
 }
 
 /// A button for a notice, built when the slot knows its [`Fit`].
@@ -91,10 +95,11 @@ pub struct Notice {
     /// The subject drawn with inline elements (mod names with their icons,
     /// each opening the mod's page) in place of its plain text, which stays
     /// for the tooltip and narrow layouts. See [`Notice::subject_rich`].
-    pub rich: Option<AnyElement>,
+    pub rich: Option<Vec<AnyElement>>,
     /// Its main action: the one kept in the "N more" list too.
     pub primary: Option<Act>,
-    /// Its other actions, on the strip.
+    /// Its other actions: on the strip while it has the room (words, then
+    /// icons), else under Details.
     pub actions: Vec<Act>,
     /// What "Details" opens under the strip (rows, more text).
     pub details: Option<AnyElement>,
@@ -147,9 +152,17 @@ impl Notice {
     /// strip draws, one line of inline elements that is clipped, not
     /// wrapped, at the strip's edge. Build the mod names with
     /// `widgets::mod_link` so each has its icon and opens its page.
-    pub fn subject_rich(mut self, plain: impl Into<SharedString>, rich: impl IntoElement) -> Self {
+    pub fn subject_rich(self, plain: impl Into<SharedString>, rich: impl IntoElement) -> Self {
+        self.subject_pieces(plain, vec![rich.into_any_element()])
+    }
+
+    /// [`Notice::subject_rich`] in pieces: where the strip is too narrow for
+    /// all of them it shows the first ones that fit whole, then "…". A piece
+    /// is a mod with its icon (a separator goes with the mod after it), so
+    /// an icon is never cut through.
+    pub fn subject_pieces(mut self, plain: impl Into<SharedString>, pieces: Vec<AnyElement>) -> Self {
         self = self.subject(plain);
-        self.rich = self.subject.is_some().then(|| rich.into_any_element());
+        self.rich = self.subject.is_some().then_some(pieces);
         self
     }
 
@@ -351,6 +364,44 @@ struct DockState {
     /// The strip flashing now, with its request number (it keys the
     /// animation, so every click flashes again).
     flashing: Option<(SharedString, u64)>,
+    /// Each strip's buttons fitted to the room it really has (see
+    /// [`widgets::Fit`]): the words, then icons, then under Details.
+    fits: std::collections::HashMap<SharedString, widgets::Fit>,
+    /// Each strip's subject: how many of its pieces show whole.
+    clips: std::collections::HashMap<SharedString, Clip>,
+}
+
+/// How much of a strip's subject shows: the pieces' widths as last drawn
+/// and how many of them fit whole.
+#[derive(Clone, Default)]
+struct Clip {
+    /// What the pieces said, so another text starts over.
+    key: SharedString,
+    /// Each piece's width, once it was drawn.
+    widths: Vec<Option<f32>>,
+    cut: usize,
+}
+
+/// The room a "…" takes after the last piece shown.
+const ELLIPSIS_W: f32 = 14.;
+
+/// How many leading pieces of widths `widths` show in `room` px: all when
+/// they fit, else the whole ones that fit beside a "…" (at least one: a
+/// piece wider than the room cuts itself).
+fn pieces_cut(widths: &[f32], room: f32) -> usize {
+    if widths.iter().sum::<f32>() <= room + 0.5 {
+        return widths.len();
+    }
+    let mut sum = 0.;
+    let mut k = 0;
+    for w in widths {
+        if sum + w + ELLIPSIS_W > room {
+            break;
+        }
+        sum += w;
+        k += 1;
+    }
+    k.max(1)
 }
 
 /// How long a strip flashes after its chip is clicked.
@@ -416,9 +467,10 @@ pub fn dock(dock_key: &str, notices: Vec<Notice>, window: &mut Window, cx: &mut 
         .into_iter()
         .enumerate()
         .map(|(i, n)| {
-            let fit = Fit { narrow, lead: Some(i) == lead };
+            let fit = Fit { narrow, lead: Some(i) == lead, icons: false };
             let flash = flashing.as_ref().filter(|(id, _)| *id == n.id).map(|(_, g)| *g);
-            strip(n, fit, &state, &open, flash, cx)
+            let row_fit = state.update(cx, |s, _| s.fits.entry(n.id.clone()).or_default().clone());
+            strip(n, fit, &state, &open, flash, row_fit, cx)
         })
         .collect();
     // The dock never takes more than about half the page: past that it
@@ -446,18 +498,33 @@ pub fn dock(dock_key: &str, notices: Vec<Notice>, window: &mut Window, cx: &mut 
 }
 
 /// One strip of the dock: its colour bar (red: stops play, amber: the rest),
-/// the title and subject on one line, the main button, and the chevron and ✕;
-/// its other buttons and details open under it. In a narrow page the sentence
-/// keeps its width and the button wraps under it.
-fn strip(n: Notice, fit: Fit, state: &Entity<DockState>, open: &HashSet<SharedString>, flash: Option<u64>, cx: &mut App) -> AnyElement {
+/// the title and subject on one line, the main button and the other buttons,
+/// and the chevron and ✕. The other buttons give way to the room, as the
+/// rest of the app does: words, then icons, then they fold under the
+/// chevron with the details (`row_fit`). In a page too narrow even for the
+/// main button beside the sentence, the button wraps under it.
+fn strip(
+    n: Notice,
+    fit: Fit,
+    state: &Entity<DockState>,
+    open: &HashSet<SharedString>,
+    flash: Option<u64>,
+    row_fit: widgets::Fit,
+    cx: &mut App,
+) -> AnyElement {
     let theme = cx.theme().clone();
     let color = match n.tier {
         Tier::Stop => theme.danger,
         _ => theme.warning,
     };
     let id = n.id.clone();
-    let actions: Vec<AnyElement> = n.actions.into_iter().map(|a| a(Fit { narrow: fit.narrow, lead: false })).collect();
-    let has_more = n.details.is_some() || !actions.is_empty();
+    // 0: every button with its words, 1: the other buttons as icons,
+    // 2: the other buttons folded under Details.
+    let has_actions = !n.actions.is_empty();
+    let level = if has_actions { row_fit.level().min(FOLD) } else { 0 };
+    let actions: Vec<AnyElement> = n.actions.into_iter().map(|a| a(Fit { narrow: fit.narrow, lead: false, icons: level >= 1 })).collect();
+    let (on_strip, folded) = if level >= FOLD { (Vec::new(), actions) } else { (actions, Vec::new()) };
+    let has_more = n.details.is_some() || !folded.is_empty();
     let is_open = has_more && open.contains(&id);
     let toggle_btn = has_more.then(|| {
         let (state, id2) = (state.clone(), id.clone());
@@ -491,7 +558,7 @@ fn strip(n: Notice, fit: Fit, state: &Entity<DockState>, open: &HashSet<SharedSt
     };
     // Narrow, the subject goes (it's in the tooltip) so the title keeps its room.
     let subject = n.subject.clone().filter(|_| !fit.narrow);
-    let rich = n.rich;
+    let rich = n.rich.map(|pieces| subject_row(&id, subject.clone().unwrap_or_default(), pieces, state, cx));
     let line = h_flex()
         .id(SharedString::from(format!("notice-line:{id}")))
         .flex_1()
@@ -519,21 +586,22 @@ fn strip(n: Notice, fit: Fit, state: &Entity<DockState>, open: &HashSet<SharedSt
             )
         })
         .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx));
+    let buttons = h_flex().flex_none().gap_1p5().items_center().children(n.primary.map(|p| p(fit))).children(on_strip);
+    let sentence = if has_actions {
+        // The buttons are fitted to the room: the row is laid out whole
+        // (the sentence at its least width) and steps a level when it
+        // doesn't fit. Wrapping under the sentence is the last resort.
+        let key = widgets::fit_key([n.title.as_ref(), n.subject.as_deref().unwrap_or(""), &folded.len().to_string()]);
+        let row = h_flex().w_full().gap_x_3().gap_y_1().items_center().when(level >= FOLD, |r| r.flex_wrap()).child(line).child(buttons);
+        row_fit.wrap(SharedString::from(format!("notice-fit:{id}")), row, FOLD, key, state.entity_id()).flex_1().min_w_0().into_any_element()
+    } else {
+        h_flex().flex_1().min_w_0().flex_wrap().gap_x_3().gap_y_1().items_center().child(line).child(buttons).into_any_element()
+    };
     let head = h_flex()
         .w_full()
         .gap_1()
         .items_start()
-        .child(
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .flex_wrap()
-                .gap_x_3()
-                .gap_y_1()
-                .items_center()
-                .child(line)
-                .children(n.primary.map(|p| h_flex().flex_none().child(p(fit)))),
-        )
+        .child(sentence)
         .children(toggle_btn.map(|b| div().flex_none().pt(px(2.)).child(b)))
         .children(close.map(|b| div().flex_none().pt(px(2.)).child(b)));
     let base = theme.secondary;
@@ -557,7 +625,7 @@ fn strip(n: Notice, fit: Fit, state: &Entity<DockState>, open: &HashSet<SharedSt
                     .gap_2()
                     .pb_1()
                     .pr_1p5()
-                    .when(!actions.is_empty(), |c| c.child(h_flex().flex_wrap().gap_1().children(actions)))
+                    .when(!folded.is_empty(), |c| c.child(h_flex().flex_wrap().gap_1().children(folded)))
                     .children(n.details),
             )
         });
@@ -576,6 +644,56 @@ fn strip(n: Notice, fit: Fit, state: &Entity<DockState>, open: &HashSet<SharedSt
             .into_any_element(),
         None => body.into_any_element(),
     }
+}
+
+/// The level at which a strip's other buttons fold under Details
+/// ([`strip`]).
+const FOLD: usize = 2;
+
+/// The strip's subject made of pieces: the ones that fit whole, then "…"
+/// when the rest don't. The room is the line's own width, known once it was
+/// laid out: the widths of the pieces are learned from the first frame that
+/// draws them all, then every frame is right (no piece, and no icon, is
+/// ever cut through).
+fn subject_row(id: &SharedString, key: SharedString, mut pieces: Vec<AnyElement>, state: &Entity<DockState>, cx: &mut App) -> AnyElement {
+    // One piece is its own line: it cuts itself with an ellipsis (a name).
+    if pieces.len() == 1 {
+        return pieces.pop().unwrap_or_else(|| div().into_any_element());
+    }
+    let n = pieces.len();
+    let clip = state.read(cx).clips.get(id).filter(|c| c.key == key && c.widths.len() == n).cloned();
+    let cut = clip.as_ref().map_or(n, |c| c.cut.min(n));
+    let (state2, id2, view) = (state.clone(), id.clone(), state.entity_id());
+    h_flex()
+        .relative()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .items_center()
+        .children(pieces.into_iter().take(cut).map(|p| div().flex_none().max_w_full().child(p)))
+        .when(cut < n, |r| r.child(div().flex_none().child("…")))
+        .child(canvas(|_, _, _| {}, |_, _, _, _| {}).absolute().inset_0())
+        .on_children_prepainted(move |b, _, cx| {
+            let Some(outer) = b.last() else { return };
+            let shown = cut.min(b.len().saturating_sub(1));
+            let mut widths = clip.as_ref().map_or_else(|| vec![None; n], |c| c.widths.clone());
+            for (i, w) in widths.iter_mut().enumerate().take(shown) {
+                *w = Some(f32::from(b[i].size.width));
+            }
+            // A piece never drawn has no width yet: draw them all once.
+            let want = match widths.iter().copied().collect::<Option<Vec<f32>>>() {
+                Some(all) => pieces_cut(&all, f32::from(outer.size.width)),
+                None => n,
+            };
+            let moved = want != cut;
+            state2.update(cx, |s, _| {
+                s.clips.insert(id2.clone(), Clip { key: key.clone(), widths, cut: want });
+            });
+            if moved {
+                cx.defer(move |cx| cx.notify(view));
+            }
+        })
+        .into_any_element()
 }
 
 /// The popover body of a chip that owns one page notice (the group chip): its
@@ -711,7 +829,7 @@ fn list_row(n: Notice, state: &Entity<SlotState>, open: &HashSet<SharedString>, 
                         .child(div().text_sm().font_semibold().truncate().child(n.title.clone()))
                         .when_some(n.subject.clone(), |c, s| match n.rich {
                             Some(rich) => c.child(
-                                div().w_full().min_w_0().text_xs().text_color(theme.muted_foreground).child(rich),
+                                div().w_full().min_w_0().text_xs().text_color(theme.muted_foreground).child(h_flex().min_w_0().items_center().children(rich)),
                             ),
                             None => c.child(widgets::caption(s, cx).text_xs()),
                         }),
@@ -751,12 +869,29 @@ fn blank(key: &str, id: &SharedString) -> AnyElement {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's `test` attribute would shadow the built-in one.
-    use super::{Tier, order};
+    use super::{ELLIPSIS_W, Tier, order, pieces_cut};
 
     #[test]
     fn order_puts_stops_first_then_newest() {
         let items = [(Tier::Info, 50), (Tier::Stop, 10), (Tier::Choice, 99), (Tier::Stop, 20), (Tier::Info, 60)];
         assert_eq!(order(&items), vec![3, 1, 2, 4, 0]);
+    }
+
+    #[test]
+    fn a_subject_shows_whole_pieces_and_then_an_ellipsis() {
+        // Jade, JEI, "and 3 more", the tail.
+        let w = [60., 50., 70., 150.];
+        assert_eq!(pieces_cut(&w, 400.), 4, "all fit");
+        assert_eq!(pieces_cut(&w, 330.), 4, "exactly");
+        // The tail goes first, with room for the "…" after the rest.
+        assert_eq!(pieces_cut(&w, 329.), 3);
+        assert_eq!(pieces_cut(&w, 180. + ELLIPSIS_W), 3);
+        assert_eq!(pieces_cut(&w, 179. + ELLIPSIS_W), 2);
+        assert_eq!(pieces_cut(&w, 110. + ELLIPSIS_W), 2);
+        assert_eq!(pieces_cut(&w, 109. + ELLIPSIS_W), 1);
+        // Never nothing: the first piece cuts itself.
+        assert_eq!(pieces_cut(&w, 20.), 1);
+        assert_eq!(pieces_cut(&w, 0.), 1);
     }
 
     #[test]

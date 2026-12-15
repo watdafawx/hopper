@@ -60,17 +60,22 @@ export function joinChange(c, gone, graph, names, tokens = {}) {
 }
 
 /**
- * What's wrong now. `on(file)`: whether a file is installed and turned on
- * right now: a file that's back doesn't count as gone, and a mod that was
- * removed or turned off since isn't waiting to load.
+ * What's wrong now. `has(file)`: where a file is right now, 'on' (installed
+ * and turned on), 'off' (installed, turned off) or 'no' (gone): a file that's
+ * back on doesn't count as gone, and a mod that was removed or turned off
+ * since isn't waiting to load. `kind` is what the banner's buttons do: a
+ * removal whose files came back still turned off (a mod that was off when it
+ * went) is a switch-off from then on.
  */
-export function banner(c, on) {
+export function banner(c, has) {
+  const on = (f) => has(f) === 'on';
   const away = c.gone.filter((f) => !on(f));
   const p = plan(c.graph, away);
-  const need = p.need.filter((f) => on(f));
-  const spare = c.kind === 'removed' ? p.spare.filter((f) => on(f)) : [];
+  const need = p.need.filter(on);
   const gone = away.filter((g) => (c.graph.needs || []).some((n) => need.includes(n.file) && n.any.includes(g)));
-  return { gone, need, spare };
+  const kind = c.kind === 'removed' && gone.length && gone.every((f) => has(f) === 'off') ? 'off' : c.kind;
+  const spare = kind === 'removed' ? p.spare.filter(on) : [];
+  return { kind, gone, need, spare };
 }
 
 /** "A", "A and B", "A, B and 3 more". */
@@ -101,5 +106,5 @@ export function fixLabels(kind, gone, need) {
 /** The toast's line when mods need what went: "2 mods need it." */
 export const needLine = (need, going) => `${need} mod${need === 1 ? '' : 's'} need${need === 1 ? 's' : ''} ${going === 1 ? 'it' : 'them'}.`;
 
-/** The toast: "Removed Jade", "Removed 3 mods". Short: Undo sits beside it. */
-export const removedText = (names) => (names.length === 1 ? `Removed ${names[0]}` : `Removed ${names.length} mods`);
+/** The toast: "Removed Jade", "Removed 3 mods" (`noun`: what they are). Short: Undo sits beside it. */
+export const removedText = (names, noun = 'mod') => (names.length === 1 ? `Removed ${names[0]}` : `Removed ${names.length} ${noun}s`);

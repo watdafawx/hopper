@@ -1277,8 +1277,9 @@ impl AddonsView {
         .detach();
     }
 
-    /// Remove on a Hopper Server: every copy goes to the server's trash
-    /// (Files › Trash puts it back), then the list is read again.
+    /// Remove on a Hopper Server: every copy goes to the server's trash, then
+    /// the list is read again. The usual toast with Undo, which takes them
+    /// out of the trash (a panel that doesn't say how says where they are).
     fn remove_remote_packs(&mut self, files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
         let paths: Vec<PathBuf> =
@@ -1287,13 +1288,18 @@ impl AddonsView {
             return;
         }
         let what = self.describe_packs(&files);
+        let names: Vec<(String, Noun)> = files.iter().map(|f| (self.describe_packs(std::slice::from_ref(f)), Noun::Pack)).collect();
         self.selected.clear();
         cx.spawn_in(window, async move |this, cx| {
             let r = cx.background_spawn(async move { crate::store::Store::remote_trash(&root, &paths) }).await;
             this.update_in(cx, |this, window, cx| {
                 this.resync(cx);
                 match r {
-                    Ok(()) => window.push_notification(
+                    Ok(ids) if !ids.is_empty() => {
+                        let taken = Taken { names, items: ids.into_iter().map(Undo::Trash).collect(), ..Default::default() };
+                        this.finish_removal(taken, window, cx);
+                    }
+                    Ok(_) => window.push_notification(
                         Notification::success(format!("Removed {what}. It's in the server's Files › Trash.")).autohide(true),
                         cx,
                     ),

@@ -369,12 +369,21 @@ pub fn dependents(mods_dir: &Path) -> HashMap<String, usize> {
 /// jar that needs it, the jars that meet it). The first stops loading once
 /// all of the others are gone (see [`crate::removal`]).
 pub fn met_needs(mods_dir: &Path) -> Vec<(String, Vec<String>)> {
-    let enabled = enabled_jars(mods_dir);
+    met_needs_with(mods_dir, &[])
+}
+
+/// [`met_needs`] as it was with `extra` still in: jars that went (removed,
+/// or turned off) since, each by where it is now and the name it had. Lets a
+/// graph read after a change still say what the change broke.
+pub fn met_needs_with(mods_dir: &Path, extra: &[(PathBuf, String)]) -> Vec<(String, Vec<String>)> {
+    let mut enabled = enabled_jars(mods_dir);
+    let named: HashMap<PathBuf, &str> = extra.iter().filter(|(p, n)| p.is_file() && !enabled.iter().any(|e| e.file_name().is_some_and(|f| f.to_string_lossy() == *n))).map(|(p, n)| (p.clone(), n.as_str())).collect();
+    enabled.extend(named.keys().cloned());
     let refs: Vec<&PathBuf> = enabled.iter().collect();
     let on = read_all(&refs);
     let v = view(&on);
     let ov = overrides(mods_dir);
-    let file = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let file = |p: &Path| named.get(p).map(|n| n.to_string()).unwrap_or_else(|| p.file_name().unwrap_or_default().to_string_lossy().into_owned());
     let mut providers: HashMap<String, Vec<String>> = HashMap::new();
     for (path, j) in &on {
         for id in seen_as(j, v).0 {

@@ -85,12 +85,26 @@ async function putBackTokens(base, tokens, onUndo) {
   }
 }
 
+/** Takes data packs out of a server's trash (what Files › Trash does), all in one go. */
+async function putBackTrash(base, ids, onUndo) {
+  try {
+    const fs = base.replace(/^\/servers\//, '/fs/');
+    for (const id of ids) await post(`${fs}/trash/restore`, { id });
+    say(`Put back ${ids.length === 1 ? '1 pack' : `${ids.length} packs`}.`);
+    onUndo?.();
+    return true;
+  } catch (e) {
+    say(e.message, true);
+    return false;
+  }
+}
+
 /** The toast's Undo: puts back everything removed while it was open. */
 export async function undoRun() {
   const u = removing.undo;
   if (!u) return false;
   removing.undo = null;
-  return putBackTokens(u.base, u.tokens, u.onUndo);
+  return u.trash ? putBackTrash(u.base, u.trash, u.onUndo) : putBackTokens(u.base, u.tokens, u.onUndo);
 }
 
 /** The banner's "Put it back": the removed files come back, or the mods turn on again. `mods`: { file, name } of the files. */

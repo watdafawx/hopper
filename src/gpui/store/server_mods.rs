@@ -855,8 +855,9 @@ impl Store {
     }
 
     /// Moves files under the stand-in `root` to the server's trash (Files ›
-    /// Trash puts them back).
-    pub fn remote_trash(root: &Path, paths: &[PathBuf]) -> anyhow::Result<()> {
+    /// Trash puts them back). The ids that put them back from here (none from
+    /// a Hopper Server that doesn't say).
+    pub fn remote_trash(root: &Path, paths: &[PathBuf]) -> anyhow::Result<Vec<String>> {
         let (c, r) = panel_of(root)?;
         let rels: Vec<String> = paths
             .iter()
@@ -865,9 +866,18 @@ impl Store {
             .filter(|p| !p.is_empty())
             .collect();
         if rels.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         c.trash(&r.id, &rels)
+    }
+
+    /// Puts back what [`Self::remote_trash`] took, by its ids.
+    pub fn remote_trash_restore(root: &Path, ids: &[String]) -> anyhow::Result<()> {
+        let (c, r) = panel_of(root)?;
+        for id in ids {
+            c.trash_restore(&r.id, id)?;
+        }
+        Ok(())
     }
 }
 

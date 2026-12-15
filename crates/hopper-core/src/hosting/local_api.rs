@@ -161,11 +161,13 @@ impl LocalApi {
             }
             (Method::Post, "/ops") => {
                 let ops: Vec<files::Op> = serde_json::from_value(body["ops"].clone()).context("reading the file operations")?;
-                let mut done = Vec::new();
+                let (mut done, mut trashed) = (Vec::new(), Vec::new());
                 for op in ops {
-                    done.push(files::run(root, op)?);
+                    let (d, t) = files::run_traced(root, op)?;
+                    done.push(d);
+                    trashed.extend(t);
                 }
-                Ok(json!({ "done": done }))
+                Ok(json!({ "done": done, "trashed": trashed }))
             }
             (Method::Get, "/trash") => Ok(json!({ "items": files::list_trash(root)? })),
             (Method::Get, "/history") => Ok(json!({ "versions": files::history(root, &path)? })),
@@ -294,8 +296,8 @@ impl LocalApi {
                 if !root.join(name).is_dir() {
                     bail!("There's no world \"{name}\".");
                 }
-                files::trash(root, &format!("{name}/datapacks/{file}"))?;
-                Ok(json!({ "ok": true }))
+                let item = files::trash(root, &format!("{name}/datapacks/{file}"))?;
+                Ok(json!({ "ok": true, "trash": item.id }))
             }
             (Method::Get, ["players"]) => {
                 let online = self.online();

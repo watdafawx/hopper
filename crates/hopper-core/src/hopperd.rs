@@ -1357,9 +1357,16 @@ impl Client {
         Ok(())
     }
 
-    /// Moves files on the server to its trash.
-    pub fn trash(&self, id: &str, rels: &[String]) -> anyhow::Result<()> {
-        self.post(&format!("/fs/{}/ops", enc(id)), json!({ "ops": [{ "op": "trash", "paths": rels }] }))?;
+    /// Moves files on the server to its trash. The ids that put them back
+    /// (none from a Hopper Server that doesn't say).
+    pub fn trash(&self, id: &str, rels: &[String]) -> anyhow::Result<Vec<String>> {
+        let v = self.post(&format!("/fs/{}/ops", enc(id)), json!({ "ops": [{ "op": "trash", "paths": rels }] }))?;
+        Ok(v["trashed"].as_array().into_iter().flatten().filter_map(|t| t["id"].as_str().map(str::to_string)).collect())
+    }
+
+    /// Puts a trashed item back where it was.
+    pub fn trash_restore(&self, id: &str, trash_id: &str) -> anyhow::Result<()> {
+        self.post(&format!("/fs/{}/trash/restore", enc(id)), json!({ "id": trash_id }))?;
         Ok(())
     }
 }
@@ -1946,7 +1953,7 @@ pub fn execute(
                 None => Err(anyhow::anyhow!("{} isn't on this server", src.display())),
             },
             SyncOp::Delete { path } if is_remote_root(path) => match remote_rel(root, path) {
-                Some(rel) => client.trash(&remote.id, &[rel]),
+                Some(rel) => client.trash(&remote.id, &[rel]).map(|_| ()),
                 None => Err(anyhow::anyhow!("{} isn't on this server", path.display())),
             },
             // Through the panel's own switch, so its mod list stays right.

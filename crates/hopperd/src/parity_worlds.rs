@@ -18,7 +18,8 @@ pub fn routes() -> Router<Arc<App>> {
 
 pub use hopper_core::hosting::worlds::check_pack_name;
 
-/// Moves a world's data pack to the server's trash (Files › Trash).
+/// Moves a world's data pack to the server's trash (Files › Trash), and says
+/// the trash id that puts it back.
 async fn remove_pack(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path((id, name, file)): Path<(String, String, String)>) -> ApiResult<Json<Value>> {
     require(&app, &headers, &method)?;
     let e = app.servers.get(&id).ok_or_else(|| not_found("server"))?;
@@ -30,11 +31,12 @@ async fn remove_pack(State(app): State<Arc<App>>, headers: HeaderMap, method: Me
     let rel = format!("{name}/datapacks/{file}");
     log::info!("{}: data pack {rel} to the trash", e.name);
     let root = e.root.clone();
-    tokio::task::spawn_blocking(move || crate::files::trash(&root, &rel))
+    let item = tokio::task::spawn_blocking(move || crate::files::trash(&root, &rel))
         .await
         .map_err(bad)?
         .map_err(|err| bad(format!("{err:#}")))?;
-    Ok(Json(json!({ "ok": true })))
+    // `trash`: the id that puts it back (POST /fs/{id}/trash/restore).
+    Ok(Json(json!({ "ok": true, "trash": item.id })))
 }
 
 #[cfg(test)]
