@@ -16,6 +16,7 @@ use super::register::{self, fold, merge, Log, Merge, Register};
 use super::wire::{self, Body, MemberStatus, Packet, WIRE_VERSION};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// A review card: records that wait for the player.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,6 +128,42 @@ pub struct Engine {
     /// Each friend's list of mods, with the state hash it was sent for. Kept
     /// apart from `members` so a status without the list doesn't drop it.
     pub states: BTreeMap<MemberId, (String, Vec<StateEntry>)>,
+    /// [`Engine::registers`] as last worked out (not saved).
+    pub(crate) folded: Folded,
+}
+
+/// The registers, and the log and trust they were folded from: the screens
+/// ask for them many times a frame, and a group's log runs to thousands of
+/// records.
+#[derive(Default)]
+pub(crate) struct Folded(std::sync::Mutex<Option<(FoldedFrom, Arc<BTreeMap<Key, Register>>)>>);
+
+/// The log as a fold reads it (records are only ever added) and the trust.
+type FoldedFrom = (usize, u64, u64, BTreeMap<MemberId, Trust>);
+
+impl Folded {
+    fn get(&self) -> std::sync::MutexGuard<'_, Option<(FoldedFrom, Arc<BTreeMap<Key, Register>>)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Clone for Folded {
+    fn clone(&self) -> Self {
+        Folded(std::sync::Mutex::new(self.get().clone()))
+    }
+}
+
+impl PartialEq for Folded {
+    /// Worked out from the other fields: never a difference of its own.
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Folded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Folded")
+    }
 }
 
 /// What an event to one member said, to post again only on a difference.
@@ -184,7 +221,7 @@ pub struct Retry {
 
 /// The registers of the log, and which winners wait for the player.
 struct Judged {
-    regs: BTreeMap<Key, Register>,
+    regs: Arc<BTreeMap<Key, Register>>,
     /// Winners the gate holds, with every reason (a clash is not held: the
     /// register keeps the non-destructive side, see `judged`).
     held: BTreeMap<Dot, Vec<Risk>>,
@@ -622,7 +659,7 @@ impl Engine {
     pub fn reviews(&self) -> Vec<Review> {
         let j = self.judged();
         let mut out = Vec::new();
-        for (key, reg) in &j.regs {
+        for (key, reg) in j.regs.iter() {
             if !reg.is_clash() {
                 continue;
             }
@@ -759,7 +796,7 @@ impl Engine {
     pub fn lands(&self) -> Vec<Step> {
         let j = self.judged();
         let mut steps = Vec::new();
-        for (key, reg) in &j.regs {
+        for (key, reg) in j.regs.iter() {
             let w = &reg.winner;
             if j.held.contains_key(&w.dot) {
                 continue;
@@ -815,7 +852,7 @@ impl Engine {
         let j = self.judged();
         let mut waits: Vec<(Key, Wait)> = Vec::new();
         // Held winners that would change this PC: each says what it waits for.
-        for (key, reg) in &j.regs {
+        for (key, reg) in j.regs.iter() {
             let w = &reg.winner;
             let Some(risks) = j.held.get(&w.dot) else { continue };
             if self.applied_of(key, &w.now) == w.now {
@@ -943,8 +980,19 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    /// The record that stands for `key`, as in [`Engine::registers`], from
+    /// this key's records only: the mods list asks for every row it draws.
     pub fn last_change(&self, key: &Key) -> Option<&Change> {
-        let winner = self.registers().get(key)?.winner.dot.clone();
+        let counts = |c: &Change| self.trust.get(&c.dot.author) != Some(&Trust::Ignore);
+        let records: Vec<&Change> = self.log.changes.values().map(|(c, _)| c).filter(|c| c.key == *key && counts(c)).collect();
+        if records.is_empty() {
+            return None;
+        }
+        // The old text of a Modrinth mod whose new text has records too.
+        if self.log.changes.values().any(|(c, _)| counts(c) && legacy_of(&c.key).as_ref() == Some(key)) {
+            return None;
+        }
+        let winner = register::settle(&records).winner.dot;
         self.log.changes.get(&winner).map(|(c, _)| c)
     }
 
@@ -1083,9 +1131,9 @@ impl Engine {
     /// new member is sent first.
     pub fn checkpoint(&self) -> Vec<Change> {
         let mut out: BTreeMap<Dot, Change> = BTreeMap::new();
-        for reg in self.registers().into_values() {
-            for c in std::iter::once(reg.winner).chain(reg.open) {
-                out.insert(c.dot.clone(), c);
+        for reg in self.registers().values() {
+            for c in std::iter::once(&reg.winner).chain(&reg.open) {
+                out.insert(c.dot.clone(), c.clone());
             }
         }
         out.into_values().collect()
@@ -1120,7 +1168,27 @@ impl Engine {
 
     /// The registers of the records that count here: everything but what a
     /// member set to "Ignore" made (those stay in the log for acks).
-    fn registers(&self) -> BTreeMap<Key, Register> {
+    fn registers(&self) -> Arc<BTreeMap<Key, Register>> {
+        let (mut sum_n, mut sum_lamport) = (0u64, 0u64);
+        for c in self.log.changes.keys() {
+            sum_n = sum_n.wrapping_add(c.n);
+        }
+        for (c, _) in self.log.changes.values() {
+            sum_lamport = sum_lamport.wrapping_add(c.lamport);
+        }
+        let from: FoldedFrom = (self.log.changes.len(), sum_n, sum_lamport, self.trust.clone());
+        let mut folded = self.folded.get();
+        if let Some((at, regs)) = &*folded
+            && *at == from
+        {
+            return regs.clone();
+        }
+        let regs = Arc::new(self.fold_registers());
+        *folded = Some((from, regs.clone()));
+        regs
+    }
+
+    fn fold_registers(&self) -> BTreeMap<Key, Register> {
         let mut regs = if self.trust.values().any(|t| *t == Trust::Ignore) {
             let mut log = Log::default();
             for (c, a) in self.log.changes.values() {
@@ -1206,9 +1274,11 @@ impl Engine {
         // A friend's plain change that puts back someone's update it had
         // taken in waits too: it is a follow-up, so it would land by itself
         // and roll the update back on every PC.
-        let mut by_key: BTreeMap<&Key, Vec<&Change>> = BTreeMap::new();
+        let mut by_key: BTreeMap<&Key, Vec<&Change>> = items.iter().map(|(c, _)| (&c.key, Vec::new())).collect();
         for (c, _) in self.log.changes.values() {
-            by_key.entry(&c.key).or_default().push(c);
+            if let Some(rs) = by_key.get_mut(&c.key) {
+                rs.push(c);
+            }
         }
         for (c, _) in &items {
             let back = by_key.get(&c.key).is_some_and(|rs| rs.iter().any(|r| gate::moves_back(c, r)));
@@ -1664,6 +1734,30 @@ mod tests {
         assert!(a.lands().is_empty());
         a.set_trust("b", Trust::Auto);
         assert_eq!(a.lands().len(), 1);
+    }
+
+    #[test]
+    fn the_last_change_of_a_key_is_its_registers_winner() {
+        let (mut a, mut b, mut c) = (pc("a"), pc("b"), pc("c"));
+        let new = Key::Mod("mr:abc".into());
+        let old = Key::Mod(local::legacy_mr_key("mr:abc").unwrap());
+        b.record(edit(mk(1), file(12)), T0);
+        b.record(edit(old.clone(), file(41)), T0);
+        c.record(edit(mk(1), off(13)), T0);
+        c.record(edit(mk(2), file(22)), T0);
+        send(&b, &mut a, T0);
+        send(&c, &mut a, T0);
+        a.record(edit(mk(2), off(23)), T0);
+        let keys = || [mk(1), mk(2), mk(3), old.clone(), new.clone()];
+        let same = |e: &Engine| keys().iter().all(|k| e.last_change(k).map(|c| &c.dot) == e.registers().get(k).map(|r| &r.winner.dot));
+        assert!(same(&a));
+        assert!(a.last_change(&old).is_some());
+        // The new text of the same mod: the old one no longer counts.
+        a.record(edit(new.clone(), file(42)), T0);
+        assert!(same(&a) && a.last_change(&old).is_none());
+        a.set_trust("c", Trust::Ignore);
+        assert!(same(&a));
+        assert_eq!(a.last_change(&mk(1)).unwrap().name, "b");
     }
 
     #[test]

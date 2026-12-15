@@ -107,6 +107,7 @@ pub fn decode(bytes: &[u8], copy: &str) -> Option<Engine> {
         retry: BTreeMap::new(),
         blocked: BTreeMap::new(),
         posting: Default::default(),
+        folded: Default::default(),
     })
 }
 
