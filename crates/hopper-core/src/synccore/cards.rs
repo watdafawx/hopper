@@ -265,12 +265,19 @@ pub fn cards(e: &Engine) -> Vec<Card> {
             }
             Risk::ManyRemovals { count } => {
                 let n = (*count).max(removes);
-                let take = Btn { label: "Remove them".into(), answer: Some(Answer::Take), lead: false, needs_tick: big, ticked: big.then(|| format!("Remove {}", count_mods(n))) };
+                // Turned off is not removed: the card says which it was.
+                let off = changes.iter().filter(|c| matches!(c.key, Key::Mod(_))).all(|c| matches!(c.now, Value::File { on: false, .. } | Value::PackOff));
+                let (did, stay, keep, take, short, tick) = if off {
+                    ("turned off", "They stay on here until you answer.", "Keep them on", "Turn them off", "Turn off", format!("I looked at the list. Turn off all {n} on this PC too."))
+                } else {
+                    ("removed", "They stay on this PC until you answer.", "Keep them", "Remove them", "Remove", tick_label(n))
+                };
+                let take = Btn { label: take.into(), answer: Some(Answer::Take), lead: false, needs_tick: big, ticked: big.then(|| format!("{short} {}", count_mods(n))) };
                 (
-                    format!("{who} removed {} at once.", count_mods(n)),
-                    "They stay on this PC until you answer.".to_string(),
-                    vec![btn("Keep them", Some(Answer::Keep), true), take],
-                    big.then(|| tick_label(n)),
+                    format!("{who} {did} {} at once.", count_mods(n)),
+                    stay.to_string(),
+                    vec![btn(keep, Some(Answer::Keep), true), take],
+                    big.then_some(tick),
                 )
             }
             Risk::PackBack => {
@@ -740,6 +747,16 @@ mod tests {
         // The safe answer is the filled one.
         assert!(c.buttons[0].lead && !take.lead);
         assert_eq!(c.buttons[0].label, "Keep them");
+    }
+
+    #[test]
+    fn many_turned_off_are_not_called_removed() {
+        let off = Value::File { file: "a.jar".into(), on: false };
+        let ch: Vec<Change> = (1..=12).map(|i| change("noah", i, &format!("cf:{i}"), file("a.jar"), off.clone(), "b", 100)).collect();
+        let c = &cards(&engine_with(ch, 200))[0];
+        assert_eq!(c.headline, "noah turned off 12 mods at once.");
+        assert_eq!(c.tick.as_deref(), Some("I looked at the list. Turn off all 12 on this PC too."));
+        assert_eq!((c.buttons[0].label.as_str(), button_label(&c.buttons[1], false), button_label(&c.buttons[1], true)), ("Keep them on", "Turn them off".to_string(), "Turn off 12 mods".to_string()));
     }
 
     #[test]
