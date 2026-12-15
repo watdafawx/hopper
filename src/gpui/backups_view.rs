@@ -125,6 +125,11 @@ impl BackupsView {
                     let projects = hopper::snapshots::projects_seen(&root);
                     let stems = crate::history_view::stems_of(&projects);
                     let notes = crate::history_view::notes_of(&sets);
+                    // Looked at, from wherever it opened: the header button's
+                    // badge clears. After the list is read, not beside it: two
+                    // scans of a long History at once slowed the dialog's
+                    // first frame.
+                    crate::history_button::mark_seen_now(&root);
                     (sets, projects, hopper::backups::copies_size(&root), stems, notes)
                 })
                 .await;
@@ -995,8 +1000,6 @@ pub fn open(store: Entity<Store>, root: PathBuf, window: &mut Window, cx: &mut A
 /// Opens an instance's History dialog: on its snapshots with `snap` open,
 /// else on History.
 pub fn open_at(store: Entity<Store>, root: PathBuf, snap: Option<String>, window: &mut Window, cx: &mut App) {
-    // Opening History, from anywhere, clears the header button's badge.
-    crate::history_button::mark_seen(&root, cx);
     open_with(store, root, None, snap, window, cx)
 }
 

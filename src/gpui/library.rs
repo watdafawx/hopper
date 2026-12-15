@@ -4050,11 +4050,10 @@ fn instance_menu(
         .when(!fold.history, |m| m.separator())
     })
     // The header's History button, folded in here for room: it opens the
-    // same window and marks it seen, as the button does.
+    // same window (which marks it seen).
     .when(fold.history, |m| {
         let (s, r) = (st(), r.clone());
         m.item(PopupMenuItem::new("History").icon(IconName::RotateCcwClock).on_click(move |_, window, cx| {
-            crate::history_button::mark_seen(&r, cx);
             crate::backups_view::open(s.clone(), r.clone(), window, cx)
         }))
         .separator()

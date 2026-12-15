@@ -100,14 +100,13 @@ fn save_seen(k: &str, newest: i64) {
 }
 
 /// Notes that an instance's History was looked at: everything in it up to
-/// now is seen. Also called when the dialog opens from anywhere else.
-/// Off the UI thread: it counts the whole History (thousands of entries).
-pub fn mark_seen(root: &Path, cx: &App) {
-    let s = Source::Folder(root.to_path_buf());
-    cx.background_spawn(async move { s.mark_seen() }).detach();
+/// now is seen. Blocks (it counts the whole History, thousands of
+/// entries): the History dialog calls it on its loading thread.
+pub fn mark_seen_now(root: &Path) {
+    Source::Folder(root.to_path_buf()).mark_seen();
 }
 
-/// [`mark_seen`] for a server on a Hopper Server (asks its panel, so off the
+/// [`mark_seen_now`] for a server on a Hopper Server (asks its panel, so off the
 /// UI thread).
 pub fn mark_seen_panel(t: &crate::panel_tabs::Target, cx: &mut App) {
     let s = Source::Panel(t.clone());
@@ -229,7 +228,6 @@ impl Render for HistoryButton {
         let theme = cx.theme();
         let (count, pulse, primary) = (self.count, self.pulse, theme.primary);
         let tip = tooltip(count);
-        let source = self.source.clone();
         let on_open = self.on_open.clone();
         div()
             .id("history-button")
@@ -245,8 +243,7 @@ impl Render for HistoryButton {
                     .when(self.labeled, |b| b.label("History"))
                     .tooltip(tip)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        let s = source.clone();
-                        cx.background_spawn(async move { s.mark_seen() }).detach();
+                        // The dialog notes it seen as it reads the list.
                         this.count = 0;
                         cx.notify();
                         on_open(window, cx);
