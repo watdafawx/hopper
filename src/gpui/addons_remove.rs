@@ -125,15 +125,25 @@ pub(crate) struct Pending {
 }
 
 /// Where `f` is now: installed and on, installed but turned off, or gone.
-fn file_has(inst: &Instance, remote: bool, f: &str) -> Has {
+fn file_has(inst: &Instance, remote_loose: Option<&[crate::store::RemoteLoose]>, f: &str) -> Has {
     match inst.addon_by_file(f) {
         Some(a) if a.enabled => Has::On,
         Some(_) => Has::Off,
-        // A jar Hopper doesn't track: it's there (on or off) or it isn't.
-        None if remote => Has::No,
-        None if inst.mods_dir().join(f).is_file() => Has::On,
-        None if inst.mods_dir().join(format!("{f}.disabled")).is_file() => Has::Off,
-        None => Has::No,
+        // A jar Hopper doesn't track: it's there (on or off) or it isn't. A
+        // Hopper Server's list names them by their file on the server.
+        None => {
+            let off = format!("{f}.disabled");
+            match remote_loose {
+                Some(loose) => match loose.iter().find(|l| l.file.eq_ignore_ascii_case(f) || l.file.eq_ignore_ascii_case(&off)) {
+                    Some(l) if l.file.eq_ignore_ascii_case(&off) => Has::Off,
+                    Some(_) => Has::On,
+                    None => Has::No,
+                },
+                None if inst.mods_dir().join(f).is_file() => Has::On,
+                None if inst.mods_dir().join(&off).is_file() => Has::Off,
+                None => Has::No,
+            }
+        }
     }
 }
 
@@ -336,8 +346,8 @@ impl AddonsView {
     /// What `p` says now, from the instance as it is.
     fn pending_banner(&self, p: &Pending, cx: &App) -> Option<hopper::removal::Banner> {
         let inst = self.store.read(cx).instance(&p.root)?;
-        let remote = self.remote;
-        Some(p.change.banner(|f| file_has(inst, remote, f)))
+        let loose = self.remote.then(|| self.store.read(cx).remote_loose(&p.root));
+        Some(p.change.banner(|f| file_has(inst, loose, f)))
     }
 
     /// The files the banner already covers: the "required mods are missing"
