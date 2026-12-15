@@ -138,6 +138,8 @@ pub fn unqueue(root: &Path, path: &Path) {
 /// Moves out or renames whatever the game has let go of; the rest stays
 /// queued. Returns how many went.
 pub fn flush(root: &Path) -> usize {
+    // Packs that were renamed under a running game, for the game's lists.
+    crate::pack_follow::flush(root);
     let l = list(root);
     if l.is_empty() {
         return 0;

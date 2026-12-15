@@ -235,6 +235,11 @@ pub fn undo(inst: &mut Instance, f: &Saved) -> anyhow::Result<PathBuf> {
             if fs::rename(&f.path, &dest).is_err() {
                 fs::copy(&f.path, &dest)?;
             }
+            // A pack that an update replaced and had on: the game's lists
+            // name the old file again, in the same place.
+            if let (Some(now), Some((folder, was))) = (f.now.as_deref(), f.restore_to.rsplit_once('/')) {
+                crate::pack_follow::follow(&inst.root, folder, now, was);
+            }
             forget(f);
             Ok(dest)
         }

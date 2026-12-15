@@ -78,7 +78,7 @@ pub fn locations(inst: &Instance, class: u32) -> Vec<Location> {
 }
 
 /// The JSON array on an options.txt line `key:[...]`.
-fn options_list(text: &str, key: &str) -> Option<Vec<String>> {
+pub(crate) fn options_list(text: &str, key: &str) -> Option<Vec<String>> {
     let prefix = format!("{key}:");
     let v = text.lines().find_map(|l| l.strip_prefix(&prefix))?;
     serde_json::from_str(v.trim()).ok()
@@ -168,7 +168,7 @@ fn line_end(l: &str) -> &'static str {
 
 /// Replaces the first line for which `is_key` holds (keeping its ending),
 /// or appends `new` when none.
-fn set_line(text: &str, is_key: impl Fn(&str) -> bool, new: &str) -> String {
+pub(crate) fn set_line(text: &str, is_key: impl Fn(&str) -> bool, new: &str) -> String {
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut found = false;
     let mut out = String::new();

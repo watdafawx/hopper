@@ -290,7 +290,9 @@ pub fn place_downloads(inst: &mut Instance, dir: &Path) -> anyhow::Result<Vec<St
     let mut placed = Vec::new();
     for (p, at) in &ready {
         let folder = if p.folder.is_empty() { "mods" } else { p.folder.as_str() };
-        let dest = inst.root.join(folder).join(&p.file_name);
+        // A loose pack that was switched off lands off.
+        let landed = crate::pack_follow::landing_name((p.addon.is_none() && !p.replaces.is_empty()).then_some(p.replaces.as_str()), &p.file_name);
+        let dest = inst.root.join(folder).join(&landed);
         fs::create_dir_all(dest.parent().unwrap_or(&inst.root))?;
         // Copy first: Downloads is often another drive.
         let tmp = dest.with_extension("hopper-tmp");
@@ -304,7 +306,7 @@ pub fn place_downloads(inst: &mut Instance, dir: &Path) -> anyhow::Result<Vec<St
             }
             None => {
                 fs::rename(&tmp, &dest)?;
-                retire_replaced(&inst.root, folder, p)?;
+                retire_replaced(&inst.root, folder, p, &landed)?;
             }
         }
         let _ = fs::remove_file(&tmp);
@@ -350,16 +352,19 @@ pub fn place_fetched(
 
 /// Moves the old file a loose pending file replaces (see
 /// [`Pending::replaces`]) into the instance's backups, once the new one is
-/// in its folder. Nothing to do when it has the new file's name (just
-/// overwritten) or is gone.
-fn retire_replaced(root: &Path, folder: &str, p: &Pending) -> anyhow::Result<()> {
+/// in its folder as `landed`. Nothing to do when it has that name (just
+/// overwritten) or is gone. What lists the old file as on follows to the new.
+fn retire_replaced(root: &Path, folder: &str, p: &Pending, landed: &str) -> anyhow::Result<()> {
     let old = p.replaces.as_str();
-    if old.is_empty() || old == p.file_name || !plain_file_name(old) {
+    if old.is_empty() || old == landed || !plain_file_name(old) {
         return Ok(());
     }
+    crate::pack_follow::follow(root, folder, old, landed);
     let at = root.join(folder).join(old);
     if at.exists() {
         crate::sync::backup_into(root, &at)?;
+        let on = |file_name: &str| crate::instances::Addon { file_name: file_name.into(), project_id: p.project_id, ..Default::default() };
+        crate::backups::note_swap(root, &on(old), &on(landed));
     }
     Ok(())
 }

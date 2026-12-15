@@ -711,6 +711,8 @@ impl Saved {
             }
             (_, _, None) => self.restore_to.clone(),
         };
+        // A pack with no known site ends in " · ".
+        let line = line.trim_end_matches(" · ").to_string();
         if self.reason.is_empty() { line } else { format!("{line} · by {}", self.reason) }
     }
 }

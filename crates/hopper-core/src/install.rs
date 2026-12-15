@@ -101,6 +101,8 @@ pub(crate) fn replace_addon(
     mut new: Addon,
     downloaded: &std::path::Path,
 ) -> anyhow::Result<()> {
+    // The file name the old entry's file had on disk, for the packs' lists.
+    let mut was = None;
     if let Some(old) = old {
         keep_history(&mut new, &old);
         // On or off as the player sees it, which the entry can lag behind:
@@ -108,6 +110,7 @@ pub(crate) fn replace_addon(
         // shows it already), or a jar turned off outside Hopper.
         let (old_path, seen_on) = seen_state(inst, &old);
         new.enabled = seen_on;
+        was = old_path.file_name().map(|n| n.to_string_lossy().into_owned());
         crate::locked::unqueue_rename(&inst.root, &inst.addon_path(&old));
         if !same_path(&old_path, &inst.addon_path(&new)) && !same_path(&old_path, downloaded) {
             // A running game holding the old jar doesn't stop the update:
@@ -131,6 +134,11 @@ pub(crate) fn replace_addon(
                 .with_context(|| format!("moving {} into place", to.display()))?;
             let _ = fs::remove_file(downloaded);
         }
+    }
+    // A resource pack or shader pack that was on stays on under its new
+    // name, in the same place in the game's lists.
+    if let (Some(was), Some(now)) = (was, to.file_name()) {
+        crate::pack_follow::follow(&inst.root, new.folder(), &was, &now.to_string_lossy());
     }
     // Another entry for the same file (the same pack from CurseForge and
     // Modrinth) is replaced, not doubled.
@@ -4176,5 +4184,97 @@ mod stale_offer_tests {
         assert_eq!(offer_from_list(&inst, 7, 85, Some(&kept), false, &list).unwrap().id, 86);
         inst.addons[0].locked = false;
         assert_eq!(offer_from_list(&inst, 7, 85, Some(&kept), false, &list).unwrap().id, 87);
+    }
+}
+
+#[cfg(test)]
+mod pack_swap_tests {
+    //! An update that gives a resource pack or shader a new file name keeps
+    //! it on, in the same place; a pack that was off stays off.
+    use crate::cf;
+    use crate::instances::{Addon, Instance};
+
+    fn setup(tag: &str, class: u32, file: &str, on: bool) -> Instance {
+        let root = std::env::temp_dir().join(format!("hopper-pack-swap-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folder = crate::instances::folder_for_class(class);
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+        let disk = if on { file.to_string() } else { format!("{file}.disabled") };
+        std::fs::write(root.join(folder).join(disk), b"old").unwrap();
+        Instance {
+            root,
+            addons: vec![Addon { project_id: 77, file_id: 1, file_name: file.into(), name: "Fancy".into(), enabled: on, class_id: class, ..Default::default() }],
+            ..Default::default()
+        }
+    }
+
+    fn update(inst: &mut Instance, class: u32, name: &str) {
+        let folder = crate::instances::folder_for_class(class);
+        let dest = inst.root.join(folder).join(name);
+        std::fs::write(&dest, b"new").unwrap();
+        let m = cf::Mod { id: 77, name: "Fancy".into(), class_id: Some(class), ..Default::default() };
+        let f = cf::File { id: 2, file_name: name.into(), ..Default::default() };
+        super::place_file(inst, &m, &f, false, &dest).unwrap();
+    }
+
+    fn list(inst: &Instance) -> Vec<String> {
+        crate::packs::resourcepack_order(inst)
+    }
+
+    #[test]
+    fn an_enabled_resource_pack_keeps_its_place() {
+        let mut inst = setup("on", cf::CLASS_RESOURCE_PACKS, "Fancy-1.0.zip", true);
+        let opts = "version:3955\nresourcePacks:[\"vanilla\",\"file/Other.zip\",\"file/Fancy-1.0.zip\",\"mod_resources\",\"file/Top.zip\"]\nincompatibleResourcePacks:[\"file/Fancy-1.0.zip\"]\n";
+        std::fs::write(inst.root.join("options.txt"), opts).unwrap();
+        update(&mut inst, cf::CLASS_RESOURCE_PACKS, "Fancy-1.1.zip");
+        assert_eq!(list(&inst), ["Top.zip", "Fancy-1.1.zip", "Other.zip"]);
+        let t = std::fs::read_to_string(inst.root.join("options.txt")).unwrap();
+        assert!(t.contains("incompatibleResourcePacks:[\"file/Fancy-1.1.zip\"]"), "{t}");
+        assert!(t.contains("\"mod_resources\""), "{t}");
+        assert!(!inst.root.join("resourcepacks/Fancy-1.0.zip").exists());
+        assert!(inst.root.join("resourcepacks/Fancy-1.1.zip").exists());
+        let _ = std::fs::remove_dir_all(&inst.root);
+    }
+
+    #[test]
+    fn a_pack_that_was_off_stays_off() {
+        let mut inst = setup("off", cf::CLASS_RESOURCE_PACKS, "Fancy-1.0.zip", false);
+        let opts = "resourcePacks:[\"vanilla\",\"file/Other.zip\"]\n";
+        std::fs::write(inst.root.join("options.txt"), opts).unwrap();
+        update(&mut inst, cf::CLASS_RESOURCE_PACKS, "Fancy-1.1.zip");
+        assert!(inst.root.join("resourcepacks/Fancy-1.1.zip.disabled").exists());
+        assert!(!inst.root.join("resourcepacks/Fancy-1.1.zip").exists());
+        assert_eq!(std::fs::read_to_string(inst.root.join("options.txt")).unwrap(), opts, "not switched on");
+        let _ = std::fs::remove_dir_all(&inst.root);
+    }
+
+    #[test]
+    fn a_pack_that_isnt_listed_is_not_switched_on() {
+        let mut inst = setup("unlisted", cf::CLASS_RESOURCE_PACKS, "Fancy-1.0.zip", true);
+        let opts = "resourcePacks:[\"vanilla\",\"file/Other.zip\"]\n";
+        std::fs::write(inst.root.join("options.txt"), opts).unwrap();
+        update(&mut inst, cf::CLASS_RESOURCE_PACKS, "Fancy-1.1.zip");
+        assert_eq!(std::fs::read_to_string(inst.root.join("options.txt")).unwrap(), opts);
+        let _ = std::fs::remove_dir_all(&inst.root);
+    }
+
+    #[test]
+    fn a_file_with_the_same_name_leaves_options_alone() {
+        let mut inst = setup("same", cf::CLASS_RESOURCE_PACKS, "Fancy.zip", true);
+        let opts = "resourcePacks:[\"vanilla\",\"file/Fancy.zip\"]\r\nz:1\r\n";
+        std::fs::write(inst.root.join("options.txt"), opts).unwrap();
+        update(&mut inst, cf::CLASS_RESOURCE_PACKS, "Fancy.zip");
+        assert_eq!(std::fs::read_to_string(inst.root.join("options.txt")).unwrap(), opts);
+        let _ = std::fs::remove_dir_all(&inst.root);
+    }
+
+    #[test]
+    fn the_picked_shader_follows() {
+        let mut inst = setup("shader", cf::CLASS_SHADERS, "Fancy-1.0.zip", true);
+        std::fs::create_dir_all(inst.root.join("config")).unwrap();
+        std::fs::write(inst.root.join("config/iris.properties"), "enableShaders=true\nshaderPack=Fancy-1.0.zip\n").unwrap();
+        update(&mut inst, cf::CLASS_SHADERS, "Fancy-1.1.zip");
+        assert_eq!(crate::instance_ops::active_shader(&inst).as_deref(), Some("Fancy-1.1.zip"));
+        let _ = std::fs::remove_dir_all(&inst.root);
     }
 }

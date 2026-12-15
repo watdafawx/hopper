@@ -562,13 +562,26 @@ pub fn put_pack(
     }
     let tmp = fetch(m, f, job)?;
     fs::create_dir_all(dir)?;
-    let dest = dir.join(&f.file_name);
+    // A pack that was switched off (x.zip.disabled) stays off.
+    let was = replaces.and_then(|o| o.file_name()).map(|n| n.to_string_lossy().into_owned());
+    let name = crate::pack_follow::landing_name(was.as_deref(), &f.file_name);
+    let dest = dir.join(&name);
     if fs::rename(&tmp, &dest).is_err() {
         fs::copy(&tmp, &dest)?;
         let _ = fs::remove_file(&tmp);
     }
-    if let Some(old) = replaces.filter(|o| *o != dest && o.exists()) {
-        crate::sync::backup_into(root, old)?;
+    if let (Some(old), Some(was)) = (replaces.filter(|o| *o != dest), was) {
+        // What lists the old file as on (the game's pack list, the shader
+        // pick, Paxi's order) lists the new one in its place.
+        if let Ok(rel) = dir.strip_prefix(root) {
+            crate::pack_follow::follow(root, &rel.to_string_lossy(), &was, &name);
+        }
+        if old.exists() {
+            crate::sync::backup_into(root, old)?;
+            // History says what took its place, so Undo can put the names back.
+            let at = |file_name: &str| crate::instances::Addon { file_name: file_name.into(), project_id: m.id, ..Default::default() };
+            crate::backups::note_swap(root, &at(&was), &at(&name));
+        }
     }
     // Remembered by name and hash, so it's known wherever it's moved.
     if let Some(s) = &f.source {
@@ -671,7 +684,7 @@ pub fn active_shader(inst: &Instance) -> Option<String> {
             let get = |k: &str| {
                 text.lines()
                     .find_map(|l| l.strip_prefix(&format!("{k}=")))
-                    .map(|v| v.trim().replace("\\:", ":"))
+                    .map(|v| crate::pack_follow::props_unescape(v.trim()))
             };
             if get("enableShaders").as_deref() == Some("false") {
                 return None;
@@ -1613,6 +1626,70 @@ mod loose_pending_tests {
         // A folder outside the instance has no pending entry to hold it.
         let m = cf::Mod { id: 1, slug: "x".into(), ..Default::default() };
         assert!(loose_pending(&root, &t.join("elsewhere"), &m, &cf::File::default(), None).is_err());
+        let _ = fs::remove_dir_all(&t);
+    }
+
+    /// A website-only update of a loose resource pack that is on in the game
+    /// keeps it on in the same place; Undo from History puts the old name
+    /// back in the list; a pack that was off lands off.
+    #[test]
+    fn a_loose_resource_pack_stays_on_or_off_and_undo_puts_the_name_back() {
+        let t = std::env::temp_dir().join(format!("hopper-loose-on-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let (root, dl) = (t.join("inst"), t.join("fetched"));
+        let dir = root.join("resourcepacks");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dl).unwrap();
+        let opts = |l: &str| format!("version:3955\nresourcePacks:[{l}]\nlang:en_us\n");
+        fs::write(root.join("options.txt"), opts(r#""vanilla","file/Under.zip","file/Fancy-1.0.zip","mod_resources","file/Top.zip""#)).unwrap();
+        let m = cf::Mod { id: 5, name: "Fancy".into(), slug: "fancy".into(), class_id: Some(cf::CLASS_RESOURCE_PACKS), ..Default::default() };
+        let f = |name: &str| cf::File { id: 9, file_name: name.into(), file_length: 3, ..Default::default() };
+        let mut inst = Instance { root: root.clone(), name: "t".into(), ..Default::default() };
+        for (old, on) in [("Fancy-1.0.zip", true), ("Off-1.0.zip.disabled", false)] {
+            fs::write(dir.join(old), b"old").unwrap();
+            let new = old.replace("1.0", "1.1").replace(".disabled", "");
+            let p = loose_pending(&root, &dir, &m, &f(&new), Some(&dir.join(old))).unwrap();
+            crate::modpack::add_pending(&root, &[p]).unwrap();
+            fs::write(dl.join(&new), b"new").unwrap();
+            crate::modpack::place_downloads(&mut inst, &dl).unwrap();
+            assert!(!dir.join(old).exists(), "{old} went to backups");
+            assert_eq!(dir.join(&new).exists(), on, "{new} on: {on}");
+            assert_eq!(dir.join(format!("{new}.disabled")).exists(), !on, "{new} off: {}", !on);
+        }
+        // On: the same place in the list, the others untouched.
+        let now = fs::read_to_string(root.join("options.txt")).unwrap();
+        assert_eq!(now, opts(r#""vanilla","file/Under.zip","file/Fancy-1.1.zip","mod_resources","file/Top.zip""#));
+        // History knows what took its place, and Undo names the old file again.
+        let sets = crate::backups::list(&root);
+        let saved = sets.iter().flat_map(|s| s.files.iter()).find(|s| s.name == "Fancy-1.0.zip").unwrap().clone();
+        assert_eq!((saved.change, saved.now.as_deref()), (crate::backups::Change::Updated, Some("Fancy-1.1.zip")));
+        crate::undo::undo(&mut inst, &saved).unwrap();
+        assert!(dir.join("Fancy-1.0.zip").exists());
+        let back = fs::read_to_string(root.join("options.txt")).unwrap();
+        assert_eq!(back, opts(r#""vanilla","file/Under.zip","file/Fancy-1.0.zip","mod_resources","file/Top.zip""#));
+        let _ = fs::remove_dir_all(&t);
+    }
+
+    /// A loader's pack keeps its place in Paxi's load order when its update
+    /// gets a new file name.
+    #[test]
+    fn paxi_load_order_keeps_the_place_of_an_updated_pack() {
+        let t = std::env::temp_dir().join(format!("hopper-loose-paxi-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let (root, dl) = (t.join("inst"), t.join("fetched"));
+        let paxi = root.join("config/paxi/resourcepacks");
+        fs::create_dir_all(&paxi).unwrap();
+        fs::create_dir_all(&dl).unwrap();
+        fs::write(root.join("config/paxi/resourcepack_load_order.json"), r#"{"loadOrder":["A.zip","Fancy-1.0.zip","Z.zip"]}"#).unwrap();
+        fs::write(paxi.join("Fancy-1.0.zip"), b"old").unwrap();
+        let m = cf::Mod { id: 5, name: "Fancy".into(), slug: "fancy".into(), class_id: Some(cf::CLASS_RESOURCE_PACKS), ..Default::default() };
+        let f = cf::File { id: 9, file_name: "Fancy-1.1.zip".into(), file_length: 3, ..Default::default() };
+        let p = loose_pending(&root, &paxi, &m, &f, Some(&paxi.join("Fancy-1.0.zip"))).unwrap();
+        crate::modpack::add_pending(&root, &[p]).unwrap();
+        fs::write(dl.join("Fancy-1.1.zip"), b"new").unwrap();
+        let mut inst = Instance { root: root.clone(), name: "t".into(), ..Default::default() };
+        crate::modpack::place_downloads(&mut inst, &dl).unwrap();
+        assert_eq!(crate::pack_where::paxi_order(&inst, cf::CLASS_RESOURCE_PACKS).unwrap(), ["A.zip", "Fancy-1.1.zip", "Z.zip"]);
         let _ = fs::remove_dir_all(&t);
     }
 }
