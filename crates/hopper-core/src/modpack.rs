@@ -3,7 +3,7 @@
 use crate::cf;
 use crate::install::addon_from;
 use crate::instances::{Addon, Instance, LaunchSettings, PackManifest, PackRef, folder_for_class};
-use crate::jobs::Job;
+use crate::jobs::{Job, Unit};
 use anyhow::Context;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -231,6 +231,9 @@ fn clear_pending_at(root: &Path) -> anyhow::Result<()> {
 /// Adds files to download by hand to an instance's list (a file already
 /// listed — or an older pending file of the same project — is replaced).
 pub fn add_pending(root: &Path, more: &[Pending]) -> anyhow::Result<()> {
+    // Several downloads find website-only files at once.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut list: Vec<Pending> = fs::read(root.join(PENDING_FILE))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -481,16 +484,14 @@ fn set_pending(root: &Path, mut pending: Vec<Pending>) -> anyhow::Result<()> {
 }
 
 fn note_pending(job: &Job, pending: &[Pending], from_downloads: bool) {
-    for p in pending {
-        job.note(format!(
-            "{} — download by hand: {}",
-            p.file_name,
-            if p.url.is_empty() { &p.reason } else { &p.url }
-        ));
+    // Files with a page are on the task's website list already (see
+    // [`Job::web_file`]); the others have no page to open, so they say why.
+    for p in pending.iter().filter(|p| p.url.is_empty()) {
+        job.note(format!("{} didn't download: {}", p.file_name, p.reason));
     }
-    if from_downloads && !pending.is_empty() {
+    if from_downloads && pending.iter().any(|p| !p.url.is_empty()) {
         job.note(format!(
-            "Put the files above in {} and run Update pack again; Hopper picks them up from there.",
+            "Files you download yourself go in {}; Hopper picks them up from there.",
             downloads_dir().map_or("your Downloads folder".into(), |d| d.display().to_string())
         ));
     }
@@ -1607,6 +1608,18 @@ enum Fetched {
     Skipped,
 }
 
+/// How [`parallel`] counts a pack file's result.
+fn fetched_outcome(r: &Fetched) -> Outcome {
+    match r {
+        Fetched::Done(s) => Outcome::Done(fs::metadata(&s.tmp).map_or(0, |m| m.len())),
+        // One with no page to open can't be waited for: it didn't come.
+        Fetched::Pending(p) if p.url.is_empty() => Outcome::Failed,
+        Fetched::Pending(_) => Outcome::Waiting,
+        Fetched::Failed(_) => Outcome::Failed,
+        Fetched::Skipped => Outcome::Skipped,
+    }
+}
+
 /// Sorts what [`parallel`] fetched; fails, leaving the instance alone,
 /// when the job was cancelled or any file failed.
 fn sort_fetched(got: Vec<Fetched>, job: &Job) -> anyhow::Result<(Vec<Staged>, Vec<Pending>)> {
@@ -1636,11 +1649,37 @@ fn refused(e: &anyhow::Error) -> bool {
     cf::http_status(e).is_some_and(|s| (400..500).contains(&s) && s != 408 && s != 429)
 }
 
+/// How one item of [`parallel`] went, for the job's count.
+pub(crate) enum Outcome {
+    /// In place, or needed nothing: `bytes` of it.
+    Done(u64),
+    Failed,
+    /// Only the CurseForge website gives it (already told to the job, see
+    /// [`Job::web_file`]).
+    Waiting,
+    /// Not a file to get at all.
+    Skipped,
+}
+
+/// What [`parallel`] counts: the kind of file, how many bytes in all (0:
+/// not known), the name shown while one downloads, and how each one went.
+pub(crate) struct Counting<'a, T, R> {
+    pub unit: Unit,
+    pub bytes: u64,
+    pub name: &'a (dyn Fn(&T) -> String + Sync),
+    pub outcome: &'a (dyn Fn(&R) -> Outcome + Sync),
+}
+
 /// Runs `f` over `items` on a few threads; results keep the items' order.
-/// Counts progress on `job`.
-pub(crate) fn parallel<T: Sync, R: Send>(items: &[T], job: &Job, f: impl Fn(usize, &T) -> R + Sync) -> Vec<R> {
+/// The job counts the files ("37 / 214 mods") as each one finishes, in
+/// whatever order; one file alone just shows its own bar.
+pub(crate) fn parallel<T: Sync, R: Send>(items: &[T], job: &Job, count: Counting<'_, T, R>, f: impl Fn(usize, &T) -> R + Sync) -> Vec<R> {
     let done = AtomicUsize::new(0);
     let next = AtomicUsize::new(0);
+    let counted = items.len() >= 2;
+    if counted {
+        job.expect(items.len(), count.unit, count.bytes);
+    }
     let out: Mutex<Vec<Option<R>>> = Mutex::new(items.iter().map(|_| None).collect());
     std::thread::scope(|s| {
         for _ in 0..PARALLEL_DOWNLOADS.min(items.len()) {
@@ -1648,11 +1687,22 @@ pub(crate) fn parallel<T: Sync, R: Send>(items: &[T], job: &Job, f: impl Fn(usiz
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(item) = items.get(i) else { break };
+                    job.detail(format!("Downloading {}", (count.name)(item)));
                     let r = f(i, item);
+                    if counted {
+                        match (count.outcome)(&r) {
+                            Outcome::Done(b) => job.file_done(b),
+                            Outcome::Failed => job.file_failed(),
+                            // Counted by `Job::web_file`.
+                            Outcome::Waiting => {}
+                            Outcome::Skipped => job.file_done(0),
+                        }
+                    }
                     out.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(r);
                     let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                    job.progress(n, items.len());
-                    job.detail(format!("Downloaded {n} of {}", items.len()));
+                    if !counted {
+                        job.progress(n, items.len());
+                    }
                 }
             });
         }
@@ -1772,7 +1822,19 @@ fn apply_pack(
 
     let staging = Staging::new(&inst.root)?;
     let downloads = downloads_dir();
-    let got = parallel(&files, job, |i, f| {
+    let root = inst.root.clone();
+    let unit = if files.iter().all(|f| mods.get(&f.mod_id).is_none_or(|m| m.class_id.unwrap_or(cf::CLASS_MODS) == cf::CLASS_MODS)) {
+        Unit::Mods
+    } else {
+        Unit::Files
+    };
+    let counting = Counting {
+        unit,
+        bytes: files.iter().map(|f| f.file_length).sum(),
+        name: &|f: &cf::File| f.file_name.clone(),
+        outcome: &fetched_outcome,
+    };
+    let got = parallel(&files, job, counting, |i, f| {
         if job.is_cancelled() {
             return Fetched::Failed("Cancelled".into());
         }
@@ -1785,7 +1847,7 @@ fn apply_pack(
         let folder = folder_for_class(m.class_id.unwrap_or(cf::CLASS_MODS));
         let tmp = staging.path(i, &f.file_name);
         let pending = |reason: String| {
-            Fetched::Pending(Pending {
+            let p = Pending {
                 name: m.name.clone(),
                 file_name: f.file_name.clone(),
                 folder: folder.to_string(),
@@ -1798,7 +1860,11 @@ fn apply_pack(
                 addon: Some(crate::install::addon_from(m, f, true)),
                 replaces: String::new(),
                 asked: None,
-            })
+            };
+            // The pack changes all at once, after the last file is here:
+            // its website files are listed now, handed over then.
+            job.web_file_later(&root, &p.name, &p.url);
+            Fetched::Pending(p)
         };
         let r = match cf::download_url(f) {
             Ok(url) => cf::download_checked(&url, &tmp, &f.expect(), Some(job), |_| {}),
@@ -3573,7 +3639,13 @@ fn apply_mrpack_with(
         .collect();
 
     let staging = Staging::new(&root)?;
-    let got = parallel(&todo, job, |i, f| {
+    let counting = Counting {
+        unit: Unit::Files,
+        bytes: todo.iter().map(|f| f.file_size).sum(),
+        name: &|f: &MrIndexFile| f.file_name().to_string(),
+        outcome: &fetched_outcome,
+    };
+    let got = parallel(&todo, job, counting, |i, f| {
         if job.is_cancelled() {
             return Fetched::Failed("Cancelled".into());
         }
@@ -3583,7 +3655,7 @@ fn apply_mrpack_with(
             sha1: f.sha1(),
         };
         let pending = |url: &str, reason: String| {
-            Fetched::Pending(Pending {
+            let p = Pending {
                 name: f.file_name().to_string(),
                 file_name: f.file_name().to_string(),
                 folder: f
@@ -3597,7 +3669,9 @@ fn apply_mrpack_with(
                 sha1: f.sha1(),
                 addon: plain_pack_addon(&f.path, &f.sha1()),
                 ..Default::default()
-            })
+            };
+            job.web_file_later(&root, &p.name, &p.url);
+            Fetched::Pending(p)
         };
         // Mirrors in order.
         let mut last = None;

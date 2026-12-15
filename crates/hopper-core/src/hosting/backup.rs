@@ -335,7 +335,7 @@ pub fn make(root: &Path, scope: Scope, kind: Kind, note: &str, server: Option<&L
         job.check_cancelled()?;
         if i % 50 == 0 {
             job.detail(format!("Backing up ({i}/{total} files)"));
-            job.progress(i, total);
+            job.counted(i, total, crate::jobs::Unit::Files);
         }
         // A file the server holds open is skipped, not fatal.
         match st.put_file(rel, &root.join(rel), prev.get(rel), !stored(rel)) {
@@ -617,7 +617,7 @@ pub fn restore(root: &Path, name: &str, only: &[String], job: &Job) -> anyhow::R
         }
         if i % 50 == 0 {
             job.detail(format!("Restoring ({i}/{total} files)"));
-            job.progress(i, total);
+            job.counted(i, total, crate::jobs::Unit::Files);
         }
         let dest = root.join(&rel);
         if let Some(p) = dest.parent() {
@@ -660,7 +660,7 @@ fn restore_snapshot(root: &Path, name: &str, only: &[String], job: &Job) -> anyh
         job.check_cancelled()?;
         if i % 50 == 0 {
             job.detail(format!("Restoring ({i}/{total} files)"));
-            job.progress(i, total);
+            job.counted(i, total, crate::jobs::Unit::Files);
         }
         st.write_file(f, &root.join(&f.path))?;
     }
@@ -705,7 +705,7 @@ pub fn convert(root: &Path, name: &str, job: &Job) -> anyhow::Result<Backup> {
             job.check_cancelled()?;
             if i % 50 == 0 {
                 job.detail(format!("Converting ({i}/{total} files)"));
-                job.progress(i, total);
+                job.counted(i, total, crate::jobs::Unit::Files);
             }
             let p = st.put_file(rel, &tmp.join(rel), None, !stored(rel))?;
             size += p.file.size;

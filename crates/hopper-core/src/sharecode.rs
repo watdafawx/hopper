@@ -965,10 +965,12 @@ pub fn apply_existing(inst: &mut Instance, share: &Share, prev: Option<&Share>, 
         })
         .collect();
     let mut owner: HashMap<u64, u64> = HashMap::new();
+    let mut sizes: HashMap<u64, u64> = HashMap::new();
     for chunk in cf_ids.chunks(500) {
         job.detail("Looking up the mods on CurseForge");
         for f in cf::get_files(chunk)? {
             owner.insert(f.id, f.mod_id);
+            sizes.insert(f.id, f.file_length);
         }
     }
     let mut now: Vec<Seen> = Vec::new();
@@ -1019,9 +1021,30 @@ pub fn apply_existing(inst: &mut Instance, share: &Share, prev: Option<&Share>, 
             }
         }
     }
-    for (i, (project, file, enabled)) in files.iter().enumerate() {
+    // The whole count is known now: the files to get, and the mods from
+    // links that aren't here yet.
+    let to_get = files.iter().filter(|(p, _, _)| !kept(inst, &Who::Project(*p))).count();
+    let bytes: u64 = files
+        .iter()
+        .filter(|(p, f, _)| !kept(inst, &Who::Project(*p)) && !inst.addons.iter().any(|a| a.project_id == *p && a.file_id == *f))
+        .map(|(_, f, _)| sizes.get(f).copied().unwrap_or(0))
+        .sum();
+    let from_links = share
+        .entries
+        .iter()
+        .filter(|e| match e {
+            Entry::Source { pin, .. } => {
+                !kept(inst, &source_who(&pin.source)) && crate::groupkey::pinned_here(inst, crate::groupkey::find_addon(inst, &format!("s:{}#{}", pin.source.url, pin.source.pattern)), pin).is_none()
+            }
+            _ => false,
+        })
+        .count();
+    // One file alone shows its own bar, unless the pack before it counted.
+    if to_get + from_links >= 2 || (to_get + from_links >= 1 && job.counting()) {
+        job.expect(to_get + from_links, crate::jobs::Unit::Mods, bytes);
+    }
+    for (project, file, enabled) in files.iter() {
         job.check_cancelled()?;
-        job.progress(i, files.len());
         if kept(inst, &Who::Project(*project)) {
             continue;
         }
@@ -1032,7 +1055,17 @@ pub fn apply_existing(inst: &mut Instance, share: &Share, prev: Option<&Share>, 
         }
         // Already here: nothing to download, only its switch to set.
         let here = inst.addons.iter().any(|a| a.project_id == *project && a.file_id == *file);
-        let put = if here { Ok(String::new()) } else { crate::install::install_file(inst, *project, *file, job) };
+        let put = if here {
+            Ok(crate::install::FileInstall::Installed(String::new()))
+        } else {
+            crate::install::install_file_outcome(inst, *project, *file, None, job)
+        };
+        match &put {
+            Err(_) => job.file_failed(),
+            // A website-only file counts as waiting (see `Job::web_file`).
+            Ok(crate::install::FileInstall::Pending(_)) => {}
+            Ok(crate::install::FileInstall::Installed(_)) => job.file_done(if here { 0 } else { sizes.get(file).copied().unwrap_or(0) }),
+        }
         match put {
             Err(e) => job.note(format!("Couldn't add a file: {e:#}")),
             Ok(_) if !enabled => {
@@ -1070,7 +1103,12 @@ pub fn apply_existing(inst: &mut Instance, share: &Share, prev: Option<&Share>, 
             }
             job.detail(format!("Getting {} from {}", pin.file, pin.source.publisher));
             crate::actor::claim_key(&key);
-            if let Err(e) = crate::sources::install_pinned(inst, pin, *enabled, job) {
+            let got = crate::sources::install_pinned(inst, pin, *enabled, job);
+            match &got {
+                Ok(_) => job.file_done(0),
+                Err(_) => job.file_failed(),
+            }
+            if let Err(e) = got {
                 match crate::sources::http::rate_limited(&e) {
                     Some(r) => limited = Some((r, limited.map_or(0, |(_, n)| n) + 1)),
                     None => job.note(format!("{}: {e:#}", pin.file)),

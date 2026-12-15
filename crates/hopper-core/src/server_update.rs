@@ -616,7 +616,13 @@ pub fn update_server(
     let watch = std::sync::Mutex::new(Watch::default());
     let places = kind_places(&ops);
     let results = crate::sync::execute_links(ops, &server.root, &links, &|s| {
-        job.progress(s.done as usize, s.total as usize);
+        // Two or more files: the bar counts them ("3 / 7 mods") and each
+        // upload shows its own progress; one alone follows its bytes.
+        if s.count >= 2 {
+            job.counted(s.index, s.count, crate::jobs::Unit::Mods);
+        } else {
+            job.progress(s.done as usize, s.total as usize);
+        }
         let Some(op) = s.op else {
             job.item(None);
             return;
@@ -625,7 +631,16 @@ pub fn update_server(
         job.detail(step_line(op, remote, s.from, at, of));
         let (name, icon, project) = mod_of(&diff, &who, op_path(op));
         let info = match op {
-            crate::model::SyncOp::Copy { .. } => watch.lock().unwrap_or_else(|e| e.into_inner()).step(&s, op),
+            crate::model::SyncOp::Copy { .. } => {
+                let mut w = watch.lock().unwrap_or_else(|e| e.into_inner());
+                let info = w.step(&s, op);
+                if s.count >= 2
+                    && let Some(sent) = w.sent.get(&s.index)
+                {
+                    job.progress(*sent as usize, crate::sync::op_weight(op) as usize);
+                }
+                info
+            }
             _ => op_path(op).file_name().unwrap_or_default().to_string_lossy().into_owned(),
         };
         job.item(Some(crate::jobs::JobItem { name, icon, project, info }));

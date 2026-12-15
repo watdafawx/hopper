@@ -468,6 +468,7 @@ pub fn install_many(from: &Instance, files: &[String], into: &Instance, allow_so
             continue;
         }
         job.detail(format!("{name} ({} of {})", n + 1, files.len()));
+        job.counted(n, files.len(), crate::jobs::Unit::Mods);
         // Each install saves its own copy of the instance: the next one starts
         // from what the last one wrote, or it would undo it.
         crate::instances::reload(&mut now);

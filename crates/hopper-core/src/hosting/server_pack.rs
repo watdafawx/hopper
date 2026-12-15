@@ -726,7 +726,7 @@ fn overlay(zip_path: &Path, plan: &Plan, root: &Path, job: &Job) -> anyhow::Resu
         job.check_cancelled()?;
         if done % 50 == 0 {
             job.detail(format!("Copying the server pack ({done}/{total})"));
-            job.progress(done, total);
+            job.counted(done, total, crate::jobs::Unit::Files);
         }
         let mut entry = z.by_index(i)?;
         if entry.is_dir() {

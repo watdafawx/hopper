@@ -205,11 +205,20 @@ pub fn run_with(fs: &dyn Fs, root: &Path, plan: &ApplyPlan, fetch: &dyn Fetch, j
 
     // 1. Stage every file first; a failed fetch fails only its own step.
     let stage = stage_dir(root);
+    // Each step counts as it's staged ("12 / 40 changes"); a file only the
+    // website gives is counted as waiting by its own entry.
+    let counted = total >= 2;
+    if counted {
+        job.expect(total, crate::jobs::Unit::Changes, 0);
+    }
     for (i, step) in plan.steps.iter().enumerate() {
-        job.progress(i, total);
+        if !counted {
+            job.progress(i, total);
+        }
         let Some(shape) = file_shape(step) else { continue };
         if job.is_cancelled() {
             results[i] = Some(Outcome::Failed("Cancelled".into()));
+            job.file_failed();
             continue;
         }
         let mut staged = None;
@@ -218,21 +227,28 @@ pub fn run_with(fs: &dyn Fs, root: &Path, plan: &ApplyPlan, fetch: &dyn Fetch, j
             let path = stage.join(&name);
             if let Err(e) = fs.create_dir_all(&stage) {
                 results[i] = Some(Outcome::Failed(format!("could not prepare the download folder: {e}")));
+                job.file_failed();
                 continue;
             }
             match fetch.fetch(file, &path) {
                 Err(e) => {
-                    results[i] = Some(outcome_of(&e));
+                    let o = outcome_of(&e);
+                    if o != Outcome::Blocked {
+                        job.file_failed();
+                    }
+                    results[i] = Some(o);
                     continue;
                 }
                 Ok(()) if !fs.exists(&path) => {
                     results[i] = Some(Outcome::Failed("the download left no file".into()));
+                    job.file_failed();
                     continue;
                 }
                 Ok(()) => staged = Some(format!(".hopper-sync/stage/{name}")),
             }
         }
         let moves = moves_of(step, shape, staged, fetch);
+        job.file_done(0);
         entries.push((i, Entry { key: step.key.clone(), by: step.by.clone(), moves, made: 0, state: State::Pending }));
     }
     // Removals swap first. A mod that changed its key keeps its file name (a
@@ -281,12 +297,23 @@ pub fn run_with(fs: &dyn Fs, root: &Path, plan: &ApplyPlan, fetch: &dyn Fetch, j
     for (i, step) in plan.steps.iter().enumerate() {
         if results[i].is_none() {
             results[i] = Some(match fetch.apply_other(step) {
-                Ok(()) => Outcome::Done,
-                Err(e) => outcome_of(&e),
+                Ok(()) => {
+                    job.file_done(0);
+                    Outcome::Done
+                }
+                Err(e) => {
+                    let o = outcome_of(&e);
+                    if o != Outcome::Blocked {
+                        job.file_failed();
+                    }
+                    o
+                }
             });
         }
     }
-    job.progress(total, total);
+    if !counted {
+        job.progress(total, total);
+    }
     ApplyReport {
         results: plan
             .steps

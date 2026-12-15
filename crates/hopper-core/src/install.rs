@@ -504,11 +504,14 @@ fn set_aside_strays(inst: &Instance, folder: &str, pattern: &str) -> anyhow::Res
 }
 
 fn add_pending_note(root: &std::path::Path, p: crate::modpack::Pending, job: &Job) -> anyhow::Result<()> {
-    let name = p.name.clone();
+    let (name, url) = (p.name.clone(), p.url.clone());
     crate::modpack::add_pending(root, &[p])?;
-    job.note(format!(
-        "{name}: the author only allows downloads from the CurseForge website. Hopper's download window gets it from there (or save it to Downloads yourself) and adds it when it arrives."
-    ));
+    // One line on the task for all of them, not a paragraph each.
+    if url.is_empty() {
+        job.note(format!("{name} can only be downloaded from the CurseForge website."));
+    } else {
+        job.web_file(root, &name, &url);
+    }
     Ok(())
 }
 
@@ -755,9 +758,18 @@ fn install_inner(
         job.note(n);
     }
 
-    for (i, (pm, pf)) in plan.iter().enumerate() {
-        job.progress(i, plan.len());
-        put_file(inst, pm, pf, false, job)?;
+    // The mod and what it needs: counted when there's more than one file
+    // (unless a batch around it counts its mods already).
+    let counted = plan.len() >= 2 && !job.counting();
+    if counted {
+        job.expect(plan.len(), crate::jobs::Unit::Mods, plan.iter().map(|(_, pf)| pf.file_length).sum());
+    }
+    for (pm, pf) in plan.iter() {
+        match put_file_outcome(inst, pm, pf, false, None, job)? {
+            FileInstall::Installed(_) if counted => job.file_done(pf.file_length),
+            // Counted as waiting by its website entry.
+            _ => {}
+        }
         added.push(pm.name.clone());
     }
     for n in suggest {
@@ -1569,12 +1581,30 @@ pub fn apply_updates_with(
     // time after. One file shows its bytes, several count files.
     let root = inst.root.clone();
     let one = todo.len() == 1;
-    let got = crate::modpack::parallel(&todo, job, |_, (m, u, from_pack)| {
+    let counting = crate::modpack::Counting {
+        unit: crate::jobs::Unit::Mods,
+        bytes: todo.iter().map(|(_, u, _)| u.file.file_length).sum(),
+        name: &|(m, _, _): &(cf::Mod, &Update, bool)| m.name.clone(),
+        outcome: &|r: &anyhow::Result<Fetched>| match r {
+            Ok(Fetched::File(dest)) => crate::modpack::Outcome::Done(fs::metadata(dest).map_or(0, |m| m.len())),
+            Ok(Fetched::Pending(_)) => crate::modpack::Outcome::Waiting,
+            Err(_) => crate::modpack::Outcome::Failed,
+        },
+    };
+    let got = crate::modpack::parallel(&todo, job, counting, |_, (m, u, from_pack)| {
         let total = u.file.file_length.max(1) as f32;
         on(u.project_id, Some(0.0));
-        fetch_file(&root, m, &u.file, *from_pack, job, one, &|n| {
+        let r = fetch_file(&root, m, &u.file, *from_pack, job, one, &|n| {
             on(u.project_id, Some((n as f32 / total).min(1.0)))
-        })
+        });
+        // A website-only file is on the task's list the moment it's found;
+        // the rest of the downloads go on.
+        if let Ok(Fetched::Pending(p)) = &r
+            && crate::modpack::add_pending(&root, std::slice::from_ref(p)).is_ok()
+        {
+            job.web_file(&root, &p.name, &p.url);
+        }
+        r
     });
     let fetched = todo.into_iter().zip(got).map(|((m, u, from_pack), r)| (m, u, from_pack, r)).collect();
     let pages = place_fetched(inst, fetched, job, on)?;

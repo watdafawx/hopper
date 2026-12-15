@@ -804,6 +804,9 @@ pub fn apply(
 
     // Mods.
     let total = plan.mods.len();
+    if total >= 2 {
+        job.expect(total, crate::jobs::Unit::Mods, 0);
+    }
     for (i, m) in plan.mods.iter().enumerate() {
         job.check_cancelled()?;
         if i % 20 == 0 {
@@ -821,6 +824,7 @@ pub fn apply(
             ModAction::Update => 1,
             ModAction::Remove => 2,
         }] += 1;
+        job.file_done(0);
     }
 
     // Files.

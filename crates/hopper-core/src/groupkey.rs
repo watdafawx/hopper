@@ -403,9 +403,16 @@ pub fn apply_with_pending(
     let mut failed: Vec<(String, anyhow::Error)> = Vec::new();
     let mut by_hand: Vec<(String, crate::modpack::Pending)> = Vec::new();
     let shipped = if todo.iter().any(|c| matches!(c.now, State::Removed | State::Unlisted)) { pack_ships(inst) } else { Default::default() };
+    // Each change counts when it's made ("12 / 40 mods"), whatever it does.
+    let counted = todo.len() >= 2;
+    if counted {
+        job.expect(todo.len(), crate::jobs::Unit::Changes, 0);
+    }
     for (n, c) in todo.iter().enumerate() {
         job.check_cancelled()?;
-        job.progress(n, todo.len());
+        if !counted {
+            job.progress(n, todo.len());
+        }
         let at = find_addon(inst, &c.key);
         let name = at.map(|i| inst.addons[i].name.clone()).unwrap_or_else(|| c.key.clone());
         // A jar the pack itself ships stays, whatever the member's code
@@ -415,12 +422,14 @@ pub fn apply_with_pending(
         if let Some(i) = at.filter(|&i| removes(c) && ships_jar(&shipped, &inst.addons[i])) {
             inst.addons[i].from_pack = true;
             job.note(keeps_pack_jar_note(&name));
+            job.file_done(0);
             continue;
         }
         // `merge` leaves these out already (and says so); any other caller
         // gets the same guard.
         if locked_out(inst, c) {
             job.note(format!("{name}: kept, you locked its version"));
+            job.file_done(0);
             continue;
         }
         let r: anyhow::Result<Option<crate::modpack::Pending>> = match (&c.now, &c.entry) {
@@ -457,9 +466,13 @@ pub fn apply_with_pending(
             (State::File { .. }, None) => Ok(None),
         };
         match r {
+            // Counted as waiting by its website entry (see `Job::web_file`).
             Ok(Some(p)) => by_hand.push((c.key.clone(), p)),
-            Ok(None) => {}
-            Err(e) => failed.push((name, e)),
+            Ok(None) => job.file_done(0),
+            Err(e) => {
+                job.file_failed();
+                failed.push((name, e));
+            }
         }
     }
     inst.save()?;

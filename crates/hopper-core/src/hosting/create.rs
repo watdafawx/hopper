@@ -907,7 +907,7 @@ fn copy_instance_files(inst: &Instance, root: &Path, mods: &[String], job: &Job)
     fs::create_dir_all(&mods_dir)?;
     for (i, m) in mods.iter().enumerate() {
         job.detail(format!("Copying mods ({}/{})", i + 1, mods.len()));
-        job.progress(i, mods.len());
+        job.counted(i, mods.len(), crate::jobs::Unit::Mods);
         fs::copy(inst.mods_dir().join(m), mods_dir.join(m)).with_context(|| format!("copying {m}"))?;
     }
     job.detail("Copying the pack's config");
@@ -1010,7 +1010,7 @@ pub fn server_content_zip(
         for (i, m) in keep.iter().enumerate() {
             job.check_cancelled()?;
             job.detail(format!("Packing mods ({}/{})", i + 1, keep.len()));
-            job.progress(i, total);
+            job.counted(i, total, crate::jobs::Unit::Files);
             w.start_file(format!("mods/{m}"), stored)?;
             let mut f = fs::File::open(inst.mods_dir().join(m)).with_context(|| format!("reading {m}"))?;
             std::io::copy(&mut f, &mut w)?;
@@ -1018,7 +1018,7 @@ pub fn server_content_zip(
         job.detail("Packing the pack's config");
         for (i, (from, rel)) in files.iter().enumerate() {
             job.check_cancelled()?;
-            job.progress(keep.len() + i, total);
+            job.counted(keep.len() + i, total, crate::jobs::Unit::Files);
             w.start_file(rel.as_str(), deflated)?;
             let mut f = fs::File::open(from).with_context(|| format!("reading {}", from.display()))?;
             std::io::copy(&mut f, &mut w)?;

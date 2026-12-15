@@ -691,7 +691,7 @@ pub fn apply_mods(root: &Path, fits: &[ModFit], update: bool, off_none: bool, of
     let Some(mut inst) = instances::load(root) else { return Vec::new() };
     let (mut updated, mut off, mut failed) = (0, 0, Vec::new());
     for (i, m) in fits.iter().enumerate() {
-        job.progress(i, fits.len());
+        job.counted(i, fits.len(), crate::jobs::Unit::Mods);
         let r = match m.fit {
             Fit::Update if update => {
                 job.detail(format!("Updating {}", m.name));

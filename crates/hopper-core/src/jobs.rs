@@ -45,6 +45,115 @@ pub struct JobState {
     /// Shown in the app when it ends, whether or not the app is in front
     /// (see [`Job::toast`]).
     pub toast: Option<Toast>,
+    /// How far a job with many files is in all: "37 / 214 mods". Once set,
+    /// `progress` is this, and per-file progress goes to `file_progress`.
+    pub overall: Option<Overall>,
+    /// The file it is on now, 0..=1 (a job without `overall` shows that
+    /// file as its one bar, so this stays `None` there).
+    pub file_progress: Option<f32>,
+    /// Files only the CurseForge website gives, in the order they came up
+    /// (see [`Job::web_file`]).
+    pub web: Vec<WebFile>,
+}
+
+/// What a job counts: mods, or files of other kinds too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Unit {
+    #[default]
+    Mods,
+    Files,
+    /// A sync's changes: some add a mod, some turn one off or take it out.
+    Changes,
+}
+
+impl Unit {
+    /// Counting both: two different kinds make the count "files".
+    fn with(self, other: Unit) -> Unit {
+        if self == other { self } else { Unit::Files }
+    }
+}
+
+/// How far a job with many files is. Files count when they are in place
+/// (or need nothing), fail, or wait for the player; the bar counts all
+/// three, so a file the player must fetch never makes it look stuck.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Overall {
+    pub total: usize,
+    /// In place, or needing nothing.
+    pub done: usize,
+    pub failed: usize,
+    /// Handed to the player (website-only files, see [`WebFile`]).
+    pub waiting: usize,
+    pub unit: Unit,
+    /// Bytes of the files whose size is known; 0 when it isn't.
+    pub bytes_total: u64,
+    pub bytes_done: u64,
+}
+
+impl Overall {
+    /// Files with an outcome, never more than the total.
+    pub fn handled(&self) -> usize {
+        (self.done + self.failed + self.waiting).min(self.total)
+    }
+
+    /// 0..=1 for the bar; `None` while the total is unknown.
+    pub fn fraction(&self) -> Option<f32> {
+        (self.total > 0).then(|| self.handled() as f32 / self.total as f32)
+    }
+
+    /// "mods" or "files".
+    pub fn noun(&self) -> &'static str {
+        match self.unit {
+            Unit::Mods => "mods",
+            Unit::Files => "files",
+            Unit::Changes => "changes",
+        }
+    }
+
+    /// "37 / 214 mods". Counts what is in place (not what waits or failed).
+    pub fn line(&self) -> String {
+        format!("{} / {} {}", self.done.min(self.total), self.total, self.noun())
+    }
+
+    /// What the count leaves out: "2 failed", "3 waiting for you".
+    pub fn extras(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        if self.failed > 0 {
+            v.push(format!("{} failed", self.failed));
+        }
+        if self.waiting > 0 {
+            v.push(format!("{} waiting for you", self.waiting));
+        }
+        v
+    }
+
+    /// "412 MB of 1.1 GB" once sizes are known.
+    pub fn bytes_line(&self) -> Option<String> {
+        (self.bytes_total > 0).then(|| format!("{} of {}", crate::instance_ops::human_bytes(self.bytes_done.min(self.bytes_total)), crate::instance_ops::human_bytes(self.bytes_total)))
+    }
+}
+
+/// A file only the CurseForge website gives: the author allows no other
+/// download. Hopper's download window gets it, or the player does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebFile {
+    /// The mod's name.
+    pub name: String,
+    /// Its page on CurseForge.
+    pub url: String,
+    /// The instance it goes into.
+    pub root: std::path::PathBuf,
+    pub state: WebState,
+    /// Already handed to the download window (so the end of the job doesn't
+    /// hand it over a second time).
+    pub sent: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebState {
+    Waiting,
+    Done,
+    Failed,
 }
 
 /// What a job's end says in the app's corner (see [`Job::toast`]).
@@ -155,7 +264,14 @@ pub struct Jobs {
     ticker: Option<crate::waker::Waker>,
     /// Cancel flags of jobs still listed, by id.
     cancels: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>,
+    /// Told when a job finds a file only the website gives, so the app can
+    /// open its download window at once (see [`Jobs::on_web_file`]).
+    web_sink: Arc<Mutex<Option<WebSink>>>,
 }
+
+/// Called with the instance folder, the page and the mod's name of a
+/// website-only file.
+pub type WebSink = Arc<dyn Fn(&std::path::Path, &str, &str) + Send + Sync>;
 
 /// A handle a worker thread updates.
 #[derive(Clone)]
@@ -172,6 +288,7 @@ impl Jobs {
             waker: Some(waker),
             ticker: None,
             cancels: Default::default(),
+            web_sink: Default::default(),
         }
     }
 
@@ -215,6 +332,9 @@ impl Jobs {
             queued: false,
             item: None,
             toast: None,
+            overall: None,
+            file_progress: None,
+            web: Vec::new(),
         });
         drop(g);
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -304,6 +424,21 @@ impl Jobs {
         let mut changed = false;
         {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            // The card's own list of website files hears first, held or not.
+            for j in g.1.iter_mut() {
+                if let Some(w) = j.web.iter_mut().find(|w| w.url == key && w.state == WebState::Waiting) {
+                    changed = true;
+                    w.state = if ok { WebState::Done } else { WebState::Failed };
+                    if let Some(o) = j.overall.as_mut() {
+                        o.waiting = o.waiting.saturating_sub(1);
+                        if ok {
+                            o.done += 1;
+                        } else {
+                            o.failed += 1;
+                        }
+                    }
+                }
+            }
             for j in g.1.iter_mut().filter(|j| j.waits.iter().any(|w| w == key)) {
                 changed = true;
                 j.waits.retain(|w| w != key);
@@ -356,6 +491,30 @@ impl Jobs {
         }
     }
 
+    /// [`Jobs::tick`], returning what `f` says (`None`: no such job).
+    fn tick_with<T>(&self, id: u64, f: impl FnOnce(&mut JobState) -> T) -> Option<T> {
+        let out = self.inner.lock().unwrap_or_else(|e| e.into_inner()).1.iter_mut().find(|j| j.id == id).map(f);
+        match &self.ticker {
+            Some(t) => t(),
+            None => self.repaint(),
+        }
+        out
+    }
+
+    /// Tells `sink` about each website-only file a job finds ([`Job::web_file`]).
+    pub fn on_web_file(&self, sink: WebSink) {
+        *self.web_sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
+    }
+
+    /// The download window has these pages: the jobs that found them
+    /// needn't hand them over again.
+    pub fn mark_sent(&self, urls: &[String]) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        for w in g.1.iter_mut().flat_map(|j| j.web.iter_mut()).filter(|w| urls.contains(&w.url)) {
+            w.sent = true;
+        }
+    }
+
     fn change(&self, id: u64, f: impl FnOnce(&mut JobState)) {
         if let Some(j) = self
             .inner
@@ -403,13 +562,139 @@ impl Job {
         self.jobs.update(self.id, |j| j.queued = waiting);
     }
 
+    /// How far the thing it's on goes. The job's one bar, unless it counts
+    /// its files ([`Job::expect`]): then the bar is the count and this is
+    /// the current file's own progress.
     pub fn progress(&self, done: usize, total: usize) {
         let p = if total == 0 {
             None
         } else {
             Some(done as f32 / total as f32)
         };
-        self.jobs.tick(self.id, |j| j.progress = p);
+        self.jobs.tick(self.id, |j| {
+            if j.overall.is_some() {
+                j.file_progress = p;
+            } else {
+                j.progress = p;
+            }
+        });
+    }
+
+    /// "`done` of `total`" for a loop that counts its own files. With two
+    /// or more it's the job's count ("12 / 40 files"); one alone just
+    /// moves the bar.
+    pub fn counted(&self, done: usize, total: usize, unit: Unit) {
+        if total < 2 {
+            self.progress(done, total);
+            return;
+        }
+        self.jobs.tick(self.id, |j| {
+            let o = j.overall.get_or_insert_with(Overall::default);
+            o.total = total;
+            o.unit = unit;
+            o.done = done.min(total);
+            j.file_progress = None;
+            sync_bar(j);
+        });
+    }
+
+    /// `n` more files to get, `bytes` of them in all (0: not known). Called
+    /// as soon as the number is known, and again when a later step adds
+    /// more (a pack's mods, then the ones on top). The bar then counts
+    /// files instead of showing the file it's on.
+    pub fn expect(&self, n: usize, unit: Unit, bytes: u64) {
+        self.jobs.tick(self.id, |j| {
+            let waiting = j.web.iter().filter(|w| w.state == WebState::Waiting).count();
+            let o = j.overall.get_or_insert_with(|| Overall { waiting, ..Default::default() });
+            o.unit = if o.total == 0 { unit } else { o.unit.with(unit) };
+            o.total += n;
+            o.bytes_total += bytes;
+            j.file_progress = None;
+            sync_bar(j);
+        });
+    }
+
+    /// Whether this job counts its files already (see [`Job::expect`]).
+    pub fn counting(&self) -> bool {
+        self.jobs.snapshot().iter().find(|j| j.id == self.id).is_some_and(|j| j.overall.is_some())
+    }
+
+    /// A file is in place (or needed nothing): `bytes` of it.
+    pub fn file_done(&self, bytes: u64) {
+        self.count(|o| {
+            o.done += 1;
+            o.bytes_done += bytes;
+        });
+    }
+
+    /// A file didn't come.
+    pub fn file_failed(&self) {
+        self.count(|o| o.failed += 1);
+    }
+
+    /// A file that failed before came after all (a retry): it counts once.
+    pub fn file_recovered(&self, bytes: u64) {
+        self.count(|o| {
+            o.failed = o.failed.saturating_sub(1);
+            o.done += 1;
+            o.bytes_done += bytes;
+        });
+    }
+
+    fn count(&self, f: impl FnOnce(&mut Overall)) {
+        self.jobs.tick(self.id, |j| {
+            if let Some(o) = j.overall.as_mut() {
+                f(o);
+            }
+            // The next file starts from nothing.
+            j.file_progress = None;
+            sync_bar(j);
+        });
+    }
+
+    /// A file only the CurseForge website gives: the player (or Hopper's
+    /// download window) gets it. It counts as waiting, not as stuck, and
+    /// the card lists it once with the rest. The app is told at once, so
+    /// the window can start while the other files still download.
+    pub fn web_file(&self, root: &std::path::Path, name: &str, url: &str) {
+        self.add_web(root, name, url, true);
+    }
+
+    /// [`Job::web_file`] for a job that records its files only when it
+    /// ends (a pack changes all at once): listed now, handed to the
+    /// download window with the rest at the end.
+    pub fn web_file_later(&self, root: &std::path::Path, name: &str, url: &str) {
+        self.add_web(root, name, url, false);
+    }
+
+    fn add_web(&self, root: &std::path::Path, name: &str, url: &str, early: bool) {
+        if url.is_empty() {
+            return;
+        }
+        let (root, name, url) = (root.to_path_buf(), name.to_string(), url.to_string());
+        let shown = name.clone();
+        let fresh = self.jobs.tick_with(self.id, |j| {
+            if j.web.iter().any(|w| w.url == url) {
+                return false;
+            }
+            j.web.push(WebFile { name, url: url.clone(), root: root.clone(), state: WebState::Waiting, sent: false });
+            if let Some(o) = j.overall.as_mut() {
+                o.waiting += 1;
+            }
+            sync_bar(j);
+            true
+        });
+        if fresh == Some(true) && early {
+            let sink = self.jobs.web_sink.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(sink) = sink {
+                sink(&root, &url, &shown);
+            }
+        }
+    }
+
+    /// The page the download window now has (see [`Jobs::mark_sent`]).
+    pub fn web_sent(&self, url: &str) -> bool {
+        self.jobs.snapshot().iter().find(|j| j.id == self.id).is_some_and(|j| j.web.iter().any(|w| w.url == url && w.sent))
     }
 
     /// What it's on now, under its detail; `None` drops the line.
@@ -509,7 +794,10 @@ impl Job {
     pub fn wait_for(&self, keys: &[String]) {
         self.jobs.update(self.id, |j| {
             for k in keys {
-                if !j.waits.contains(k) {
+                // One the download window already got (or gave up on) while
+                // the work ran is counted there, not waited for again.
+                let settled = j.web.iter().any(|w| &w.url == k && w.state != WebState::Waiting);
+                if !j.waits.contains(k) && !settled {
                     j.waits.push(k.clone());
                     j.waited += 1;
                 }
@@ -554,6 +842,13 @@ impl Job {
         if gone {
             self.jobs.dismiss(self.id);
         }
+    }
+}
+
+/// The bar follows the count once a job has one.
+fn sync_bar(j: &mut JobState) {
+    if let Some(p) = j.overall.as_ref().and_then(Overall::fraction) {
+        j.progress = Some(p);
     }
 }
 
@@ -764,5 +1059,213 @@ mod tests {
 
     fn running_id(jobs: &Jobs) -> u64 {
         jobs.snapshot()[0].id
+    }
+
+    fn overall(jobs: &Jobs) -> Overall {
+        jobs.snapshot()[0].overall.clone().expect("the job counts its files")
+    }
+
+    #[test]
+    fn the_total_can_come_late_and_grow() {
+        let jobs = Jobs::default();
+        let job = jobs.start("Following a pack");
+        // Nothing known yet: no count, an unsure bar, and early files change nothing.
+        job.file_done(5);
+        assert!(jobs.snapshot()[0].overall.is_none() && jobs.snapshot()[0].progress.is_none());
+        // The pack's mods first, then the ones on top of it.
+        job.expect(150, Unit::Mods, 3_000);
+        assert_eq!(jobs.snapshot()[0].progress, Some(0.0));
+        for _ in 0..75 {
+            job.file_done(20);
+        }
+        assert_eq!(overall(&jobs).line(), "75 / 150 mods");
+        assert_eq!(jobs.snapshot()[0].progress, Some(0.5));
+        job.expect(64, Unit::Mods, 0);
+        let o = overall(&jobs);
+        assert_eq!((o.line(), o.noun()), ("75 / 214 mods".into(), "mods"));
+        assert_eq!(o.bytes_line().as_deref(), Some("1 KB of 3 KB"));
+        // Other kinds of file turn "mods" into "files".
+        job.expect(2, Unit::Files, 0);
+        assert_eq!(overall(&jobs).noun(), "files");
+    }
+
+    #[test]
+    fn files_finishing_in_any_order_each_count_once() {
+        let jobs = Jobs::default();
+        let job = jobs.start("Updating mods");
+        job.expect(64, Unit::Mods, 0);
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let job = job.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..8 {
+                        job.file_done(1);
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let o = overall(&jobs);
+        assert_eq!((o.done, o.bytes_done, o.fraction()), (64, 64, Some(1.0)));
+        // Counting past the total (a step reported twice) never shows more than the total.
+        job.file_done(0);
+        assert_eq!(overall(&jobs).line(), "64 / 64 mods");
+        assert_eq!(jobs.snapshot()[0].progress, Some(1.0));
+    }
+
+    #[test]
+    fn a_retried_file_counts_once_and_failures_are_said() {
+        let jobs = Jobs::default();
+        let job = jobs.start("Updating mods");
+        job.expect(4, Unit::Mods, 0);
+        job.file_done(0);
+        job.file_failed();
+        job.file_failed();
+        let o = overall(&jobs);
+        assert_eq!((o.line(), o.extras()), ("1 / 4 mods".into(), vec!["2 failed".to_string()]));
+        // The bar counts the failed ones too: they are over, not pending.
+        assert_eq!(jobs.snapshot()[0].progress, Some(0.75));
+        job.file_recovered(0);
+        let o = overall(&jobs);
+        assert_eq!((o.done, o.failed, o.handled()), (2, 1, 3));
+    }
+
+    #[test]
+    fn files_waiting_for_the_website_count_without_sticking_the_bar() {
+        let jobs = Jobs::default();
+        let job = jobs.start("Following a pack");
+        job.expect(4, Unit::Mods, 0);
+        job.file_done(0);
+        let root = std::path::Path::new("C:/g/inst");
+        job.web_file(root, "Cool Rain", "https://www.curseforge.com/a");
+        job.web_file(root, "Miner's of Luck", "https://www.curseforge.com/b");
+        // The same page twice is one file.
+        job.web_file(root, "Cool Rain", "https://www.curseforge.com/a");
+        let s = &jobs.snapshot()[0];
+        let o = s.overall.clone().unwrap();
+        assert_eq!((o.line(), o.extras()), ("1 / 4 mods".into(), vec!["2 waiting for you".to_string()]));
+        assert_eq!(s.progress, Some(0.75), "the two the player must fetch are not holding the bar");
+        assert_eq!(s.web.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["Cool Rain", "Miner's of Luck"]);
+        // The download window gets one, and gives up on the other.
+        jobs.settle("https://www.curseforge.com/a", true);
+        jobs.settle("https://www.curseforge.com/b", false);
+        let s = &jobs.snapshot()[0];
+        let o = s.overall.clone().unwrap();
+        assert_eq!((o.done, o.failed, o.waiting), (2, 1, 0));
+        assert_eq!(s.web.iter().map(|w| w.state).collect::<Vec<_>>(), [WebState::Done, WebState::Failed]);
+        // A page that is settled is not waited for again when the job ends.
+        job.wait_for(&["https://www.curseforge.com/a".into(), "https://www.curseforge.com/c".into()]);
+        assert_eq!(jobs.snapshot()[0].waits, ["https://www.curseforge.com/c"]);
+    }
+
+    #[test]
+    fn files_found_before_the_total_still_count_as_waiting_once_it_comes() {
+        let jobs = Jobs::default();
+        let job = jobs.start("Installing a mod");
+        job.web_file(std::path::Path::new("C:/g/i"), "Create", "https://www.curseforge.com/create");
+        assert!(jobs.snapshot()[0].overall.is_none());
+        job.expect(3, Unit::Mods, 0);
+        assert_eq!(overall(&jobs).waiting, 1);
+    }
+
+    #[test]
+    fn the_download_window_hears_about_a_website_file_once_and_only_when_asked() {
+        let jobs = Jobs::default();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let t = told.clone();
+        jobs.on_web_file(Arc::new(move |root, url, name| t.lock().unwrap().push((root.to_path_buf(), url.to_string(), name.to_string()))));
+        let job = jobs.start("Updating mods");
+        let root = std::path::Path::new("C:/g/i");
+        job.web_file(root, "A", "https://x/a");
+        job.web_file(root, "A", "https://x/a");
+        // A pack that records its files only at the end lists, not hands over.
+        job.web_file_later(root, "B", "https://x/b");
+        // No page, nothing to hand over.
+        job.web_file(root, "C", "");
+        assert_eq!(told.lock().unwrap().iter().map(|t| t.1.as_str()).collect::<Vec<_>>(), ["https://x/a"]);
+        assert_eq!(jobs.snapshot()[0].web.len(), 2);
+        assert!(!job.web_sent("https://x/a"));
+        jobs.mark_sent(&["https://x/a".into()]);
+        assert!(job.web_sent("https://x/a") && !job.web_sent("https://x/b"));
+    }
+
+    #[test]
+    fn a_single_file_keeps_its_own_bar_and_a_counted_job_keeps_the_count() {
+        let jobs = Jobs::default();
+        let one = jobs.start("Installing Sodium");
+        one.progress(30, 100);
+        assert_eq!(jobs.snapshot()[0].progress, Some(0.3));
+        one.counted(0, 1, Unit::Mods);
+        assert!(jobs.snapshot()[0].overall.is_none(), "one file is no \"1 / 1\"");
+        let many = jobs.start("Updating mods");
+        many.expect(10, Unit::Mods, 0);
+        many.file_done(0);
+        // The file's own bytes move its thin bar, not the count's.
+        many.progress(50, 100);
+        let s = &jobs.snapshot()[1];
+        assert_eq!((s.progress, s.file_progress), (Some(0.1), Some(0.5)));
+        // The next file starts from nothing.
+        many.file_done(0);
+        assert_eq!(jobs.snapshot()[1].file_progress, None);
+        // A loop that counts for itself sets the count outright.
+        let loopy = jobs.start("Backing up");
+        loopy.counted(12, 40, Unit::Files);
+        loopy.counted(13, 40, Unit::Files);
+        assert_eq!(jobs.snapshot()[2].overall.as_ref().unwrap().line(), "13 / 40 files");
+    }
+
+    #[test]
+    fn a_cancelled_count_keeps_how_far_it_got() {
+        let jobs = Jobs::default();
+        let job = jobs.start("Updating mods");
+        job.expect(214, Unit::Mods, 0);
+        for _ in 0..37 {
+            job.file_done(0);
+        }
+        job.cancel();
+        job.finish::<()>(&Err(anyhow::anyhow!("Cancelled")));
+        let s = &jobs.snapshot()[0];
+        assert!(s.done && s.cancelled);
+        assert_eq!(s.overall.as_ref().unwrap().line(), "37 / 214 mods");
+    }
+
+    #[test]
+    fn files_counted_by_the_parallel_downloader_come_out_right_whatever_the_order() {
+        use crate::modpack::{Counting, Outcome};
+        let jobs = Jobs::default();
+        let job = jobs.start("Updating the pack");
+        let items: Vec<u32> = (0..40).collect();
+        let counting = Counting {
+            unit: Unit::Mods,
+            bytes: 400,
+            name: &|i: &u32| format!("mod-{i}.jar"),
+            outcome: &|r: &u32| match r % 10 {
+                3 => Outcome::Failed,
+                7 => Outcome::Waiting,
+                9 => Outcome::Skipped,
+                _ => Outcome::Done(10),
+            },
+        };
+        let out = crate::modpack::parallel(&items, &job, counting, |_, i| {
+            // The first ones take longest, so they finish last.
+            std::thread::sleep(std::time::Duration::from_millis(u64::from(40 - i) / 4));
+            if i % 10 == 7 {
+                job.web_file(std::path::Path::new("C:/g/i"), "Waits", &format!("https://x/{i}"));
+            }
+            *i
+        });
+        assert_eq!(out, items, "results keep the items' order");
+        let o = overall(&jobs);
+        // 4 failed, 4 waiting, the rest in place (the skipped ones count as in place).
+        assert_eq!((o.total, o.done, o.failed, o.waiting), (40, 32, 4, 4));
+        assert_eq!(o.bytes_done, 280);
+        assert_eq!(jobs.snapshot()[0].progress, Some(1.0));
+        // One item alone shows no count.
+        let one = jobs.start("One file");
+        let c = Counting { unit: Unit::Mods, bytes: 0, name: &|i: &u32| i.to_string(), outcome: &|_: &u32| Outcome::Done(0) };
+        crate::modpack::parallel(&[1u32], &one, c, |_, i| *i);
+        assert!(jobs.snapshot()[1].overall.is_none());
     }
 }
