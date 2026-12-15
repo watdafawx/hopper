@@ -93,7 +93,6 @@
   let hover = $state(null); // { i, x, y }
   let menu = $state(null); // { start, end, items, sel, x, y }
 
-  const problems = $derived(toks.filter((t) => t.level === 'error' || t.level === 'warn').length);
 
   function syncScroll() {
     if (hl && ta) { hl.scrollTop = ta.scrollTop; hl.scrollLeft = ta.scrollLeft; }
@@ -215,7 +214,6 @@
     </div>
   {/if}
 </div>
-{#if problems}<div class="tiny count">{problems} flag{problems === 1 ? '' : 's'} with a problem: hover {problems === 1 ? 'it' : 'them'} to see why.</div>{/if}
 
 <style>
   .ed { position: relative; background: var(--term); border: 1px solid var(--line); border-radius: var(--radius-lg); }
@@ -252,5 +250,4 @@
   .ins { color: var(--t-blue); white-space: nowrap; flex: none; }
   .det { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .foot { padding: 4px 8px 2px; border-top: 1px solid var(--line); margin-top: 4px; }
-  .count { color: var(--t-gold); margin-top: 4px; }
 </style>

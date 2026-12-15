@@ -185,8 +185,9 @@ fn target_of(install: Option<&hopper_core::java::JavaInstall>) -> Target {
 }
 
 /// What the Memory & Java page shows for these arguments: the generator's
-/// rows, clashes, the flags it doesn't cover and how the server would
-/// start (script line and args file). Desktop shows the same rows and warnings.
+/// rows, the flags it doesn't cover and how the server would start (script
+/// line and args file). The problems are for the box's text, as the editor
+/// shows it. Desktop shows the same rows and problems.
 fn jvm_view(e: &Entry, a: &JvmArgs, target: Target) -> Value {
     let line = a.args().iter().map(|f| hosting::jvm::quote(f)).collect::<Vec<_>>().join(" ");
     let o = Options::parse(&jvm_args::without_memory(&line));
@@ -196,11 +197,17 @@ fn jvm_view(e: &Entry, a: &JvmArgs, target: Target) -> Value {
     let explain: BTreeMap<String, String> =
         a.flags.iter().filter_map(|f| Some((f.clone(), jvm_args::explain(f)?))).collect();
     json!({
-        "rows": o.rows(target), "conflicts": jvm_args::conflicts(&line, target), "extra": o.extra,
+        "rows": o.rows(target), "extra": o.extra,
+        "problems": jvm_editor::problems(&a.flags.iter().map(|f| quote_arg(f)).collect::<Vec<_>>().join("\n"), target, jvm_editor::Memory::Dropped),
         "advice": jvm_advice::advice(&line, target, Side::Server),
         "start": start, "explain": explain,
         "target": { "major": target.major, "graalvm": target.graalvm, "oracle": target.oracle },
     })
+}
+
+/// An argument as a line of the box: quoted when it has spaces (`flagsToText` in the page).
+fn quote_arg(f: &str) -> String {
+    if f.chars().any(char::is_whitespace) { format!("\"{f}\"") } else { f.to_string() }
 }
 
 /// The Java arguments editor's marks for `text` (the box's lines): each
@@ -394,6 +401,7 @@ async fn preview_jvm(
         }
         // The editor's marks for the text as typed (before a pick rewrites it).
         v["spans"] = editor_spans(&b.flags_text, target);
+        v["problems"] = json!(jvm_editor::problems(&b.flags_text, target, jvm_editor::Memory::Dropped));
         Ok(v)
     })
     .await?;
