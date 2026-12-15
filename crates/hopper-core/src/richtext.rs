@@ -635,6 +635,15 @@ const ATTRIBUTED_TAGS: [&str; 28] = [
 /// inside `<pre>` or `<code>`), and Markdown links CurseForge left as text
 /// around its own link (`[Name](<a href=u>u</a>)`) made the link.
 fn unescape_tags(html: &str) -> std::borrow::Cow<'_, str> {
+    match unescape_tags_once(html) {
+        // A picture in a link (`[![alt](img)](url)`): the picture was read first,
+        // the link around it needs a second look.
+        std::borrow::Cow::Owned(first) if first.contains("](<a ") => std::borrow::Cow::Owned(unescape_tags_once(&first).into_owned()),
+        other => other,
+    }
+}
+
+fn unescape_tags_once(html: &str) -> std::borrow::Cow<'_, str> {
     if !html.contains("&lt;") && !html.contains("](<a ") {
         return std::borrow::Cow::Borrowed(html);
     }
@@ -684,17 +693,40 @@ fn unescape_tags(html: &str) -> std::borrow::Cow<'_, str> {
             }
         }
         if code == 0
+            && let Some((link, used)) = garbled_link(rest).or_else(|| garbled_open_a(rest))
+        {
+            out.push_str(&link);
+            i += used;
+            continue;
+        }
+        if code == 0
             && rest.starts_with('[')
             && let Some(mid) = rest.find("](<a ")
             && mid < 300
-            && !rest[1..mid].contains(['[', ']', '<', '>'])
+            && label_ok(&rest[1..mid])
             && let Some(tag_end) = rest[mid..].find('>')
-            && let Some(close) = rest[mid..].find("</a>)")
+            && let Some(close) = rest[mid..].find("</a>")
+            && tag_end < close
         {
             let tag = &rest[mid + 3..mid + tag_end];
-            if let Some(href) = attr(tag, "href") {
-                out.push_str(&format!("<a href=\"{}\">{}</a>", href.replace('"', "&quot;"), &rest[1..mid]));
-                i += mid + close + 5;
+            // The `)` that closes the link, or (the autolinker took it into
+            // the address) the one the address ends with.
+            let paren = rest[mid + close + 4..].starts_with(')');
+            if let Some(href) = attr(tag, "href").filter(|h| paren || h.ends_with(')')) {
+                let href = if paren { href.as_str() } else { trim_url_parens(&href) };
+                // `![alt](address)` is a picture, not a link with a `!` before it.
+                if out.ends_with('!') {
+                    out.pop();
+                    // Bold around a picture says nothing: `**![](url)**`.
+                    if out.ends_with("**") && rest[mid + close + 4 + usize::from(paren)..].starts_with("**") {
+                        out.truncate(out.len() - 2);
+                        i += 2;
+                    }
+                    out.push_str(&format!("<img src=\"{}\" alt=\"{}\">", href.replace('"', "&quot;"), rest[1..mid].replace('"', "&quot;")));
+                } else {
+                    out.push_str(&format!("<a href=\"{}\">{}</a>", href.replace('"', "&quot;"), &rest[1..mid]));
+                }
+                i += mid + close + 4 + usize::from(paren);
                 continue;
             }
         }
@@ -703,6 +735,79 @@ fn unescape_tags(html: &str) -> std::borrow::Cow<'_, str> {
         i += c.len_utf8();
     }
     std::borrow::Cow::Owned(out)
+}
+
+/// Whether `label` is the text of a Markdown link: no brackets or tags in it,
+/// except pictures (`[![alt](img)](url)`, read first).
+fn label_ok(label: &str) -> bool {
+    let mut rest = label;
+    while let Some(i) = rest.find("<img ") {
+        let Some(end) = rest[i..].find('>') else { return false };
+        if rest[..i].contains(['[', ']', '<', '>']) {
+            return false;
+        }
+        rest = &rest[i + end + 1..];
+    }
+    !rest.contains(['[', ']', '<', '>'])
+}
+
+/// An escaped `<a href="url">` whose address CurseForge's autolinker made a link
+/// of: `&lt;a href="<a href="url" ...>url</a>"&gt;`. The `<a>` it should be, and
+/// the bytes of `rest` it took.
+fn garbled_open_a(rest: &str) -> Option<(String, usize)> {
+    const HEAD: &str = "&lt;a href=\"<a ";
+    if !rest.get(..HEAD.len())?.eq_ignore_ascii_case(HEAD) {
+        return None;
+    }
+    let inner_end = rest.find('>').filter(|&e| e < 600)?;
+    let href = attr(&rest[HEAD.len() - 2..inner_end], "href")?;
+    let close = inner_end + rest[inner_end..].find("</a>")?;
+    let used = close + "</a>\"&gt;".len();
+    rest.get(close + 4..used)?.eq_ignore_ascii_case("\"&gt;").then(|| (format!("<a href=\"{}\">", href.replace('"', "&quot;")), used))
+}
+
+/// A Markdown link CurseForge's autolinker mangled, as an `<a>` and the bytes of
+/// `rest` it took: `\[Label\]([https://a.b/c](<a href="https://a.b/c)" ...>https://a.b/c)</a>)`
+/// (the brackets may be escaped). The address is the one in the brackets, less
+/// the closing parentheses it was followed by; without this the whole
+/// paragraph after it was swallowed into one link.
+fn garbled_link(rest: &str) -> Option<(String, usize)> {
+    let start = if rest.starts_with("\\[") { 2 } else { usize::from(rest.starts_with('[')) };
+    if start == 0 {
+        return None;
+    }
+    let body = &rest[start..];
+    // Only the near text is searched, so a page full of `[` stays linear.
+    let near = &body.as_bytes()[..body.len().min(300)];
+    let mid = near.windows(7).position(|w| w == b"]([http")?;
+    let label = body[..mid].trim_end_matches('\\');
+    if label.is_empty() || label.contains(['[', ']', '<', '>']) {
+        return None;
+    }
+    let url_at = mid + 3;
+    let gap = body.get(url_at..)?.find("](<a ").filter(|&g| g < 600)?;
+    let url = &body[url_at..url_at + gap];
+    if url.contains(char::is_whitespace) || url.contains(['<', '>', '"']) {
+        return None;
+    }
+    let tag_at = url_at + gap + 2;
+    let tag_end = body[tag_at..].find('>')? + tag_at;
+    let close = body[tag_end..].find("</a>")? + tag_end;
+    let url = trim_url_parens(url);
+    let used = start + close + 4 + usize::from(body[close + 4..].starts_with(')'));
+    Some((format!("<a href=\"{}\">{}</a>", url, label), used))
+}
+
+/// `url` without the closing parentheses (and backslashes) it ends with that
+/// no opening one in it matches: they belong to the sentence around the link.
+fn trim_url_parens(mut url: &str) -> &str {
+    loop {
+        let t = url.trim_end_matches('\\');
+        match t.strip_suffix(')') {
+            Some(u) if t.matches(')').count() > t.matches('(').count() => url = u,
+            _ => return t,
+        }
+    }
 }
 
 /// Whether the text of an escaped tag (`input id=&quot;x&quot;`) has an attribute with a quoted value.
@@ -993,6 +1098,9 @@ pub fn images(blocks: &[Block]) -> Vec<String> {
 /// `<pre>` / `<code>` (it would show monospace), and Markdown whose line
 /// breaks were lost on the way (see [`restore_breaks`]).
 pub fn parse_changelog(html: &str) -> Vec<Block> {
+    // Escaped tags and mangled links are put right once, for every way it is read below.
+    let html = unescape_tags(html);
+    let html = html.as_ref();
     let blocks = parse(html);
     if let Some(text) = all_code_text(&blocks)
         && has_markdown(&text)
@@ -1017,6 +1125,8 @@ pub fn parse_changelog(html: &str) -> Vec<Block> {
 /// read as HTML, but the Markdown typed among it is still read (see
 /// [`typed_markdown_in_html`]).
 pub fn parse_description(html: &str) -> Vec<Block> {
+    let html = unescape_tags(html);
+    let html = html.as_ref();
     let blocks = parse(html);
     if typed_markdown(&blocks, html) {
         return parse_markdown(&restore_breaks(&html_to_lines(html)));
@@ -1563,10 +1673,18 @@ fn glued_bullet(s: &str, i: usize) -> bool {
 /// Some text lost its breaks without leaving even a space (`New### Fixes-
 /// Fixed a bug.- Another`). With two or more such joins, the spaces are
 /// real ones, so only the joins are split: a ` - ` in a sentence stays.
-pub fn restore_breaks(md: &str) -> String {
-    if md.trim().contains('\n') || !has_markdown(md) {
-        return md.to_string();
+pub fn restore_breaks(original: &str) -> String {
+    if original.trim().contains('\n') {
+        return original.to_string();
     }
+    // Markdown whose markers were escaped on the way (`\## Title \* item`): the
+    // marks are what the author typed, so they are read as marks.
+    let unescaped = unescape_markers(original);
+    let md = unescaped.as_ref();
+    if !has_markdown(md) {
+        return original.to_string();
+    }
+    let flat_headings = !heading_marks(md).is_empty() || is_heading_start(md.trim_start());
     let mut out = String::with_capacity(md.len() + 32);
     let marks = heading_marks(md);
     let glued_bullets = md.match_indices("- ").filter(|&(i, _)| glued_bullet(md, i)).count();
@@ -1586,7 +1704,8 @@ pub fn restore_breaks(md: &str) -> String {
         } else if c == ' ' {
             let run = b[i..].iter().take_while(|&&c| c == b' ').count();
             let after = &md[i + run..];
-            let bullet = after.starts_with("- ")
+            // `* ` and `+ ` too, but only in text that has headings run into it.
+            let bullet = (after.starts_with("- ") || flat_headings && (after.starts_with("* ") || after.starts_with("+ ")))
                 && after[2..].chars().next().is_some_and(|n| n.is_uppercase() || n == '[' || n == '`');
             if run >= 2 {
                 out.truncate(out.trim_end().len());
@@ -1604,6 +1723,36 @@ pub fn restore_breaks(md: &str) -> String {
         i += c.len_utf8();
     }
     out
+}
+
+/// `md` with the backslash taken off the heading, bullet and plus marks that were
+/// escaped (`\## `, `\* `, `\- `, `\+ `) at the start of the text or after a space,
+/// when there are two or more (one is no proof). Text that has fewer is
+/// returned as it is.
+fn unescape_markers(md: &str) -> std::borrow::Cow<'_, str> {
+    let b = md.as_bytes();
+    // (where the backslash is, where the mark ends)
+    let mut marks: Vec<(usize, usize)> = Vec::new();
+    for i in md.match_indices('\\').map(|(i, _)| i).filter(|&i| i == 0 || b[i - 1] == b' ') {
+        let run = b[i + 1..].iter().take_while(|&&c| c == b'#').count();
+        let ok = if run > 0 { run <= 6 } else { matches!(b.get(i + 1), Some(b'*' | b'-' | b'+')) };
+        let end = i + 1 + run.max(1);
+        if ok && b.get(end) == Some(&b' ') {
+            marks.push((i, end));
+        }
+    }
+    if marks.len() < 2 {
+        return std::borrow::Cow::Borrowed(md);
+    }
+    let mut out = String::with_capacity(md.len());
+    let mut at = 0;
+    for (i, end) in marks {
+        out.push_str(&md[at..i]);
+        out.push_str(&md[i + 1..end]);
+        at = end;
+    }
+    out.push_str(&md[at..]);
+    std::borrow::Cow::Owned(out)
 }
 
 /// Whether parsed HTML still holds Markdown as plain text: a `# Heading`
@@ -3758,6 +3907,65 @@ mod tests {
         assert_eq!(d("<p>[Forge](Kreezxil) and [a](#top)</p>"), ["p [Forge](Kreezxil) and [a](#top)"]);
         let img = parse_description("<p>Look ![shot](https://x.y/a.png) here **now**</p>");
         assert!(img.iter().flat_map(|b| &b.spans).any(|s| s.image.as_deref() == Some("https://x.y/a.png")), "{img:?}");
+    }
+
+    /// A CurseForge changelog that is escaped Markdown with its breaks lost
+    /// (a shader's `\## New Features \* item \* item ## Fixes \* item`), with a
+    /// link CurseForge's autolinker mangled in it.
+    #[test]
+    fn escaped_flat_markdown_reads_as_headings_and_bullets() {
+        let html = r#"<p>\## New Features \* Colorwheel (1.2.9+ only) integration is now available (closes \[#14\]([https://x.y/issues/14))](<a href="https://x.y/issues/14/)/))" target="_blank" rel="nofollow">https://x.y/issues/14\)\))</a>. \* The target is configurable. \* The default has been lowered from 0.5 to 0.3. ## Improvements \* The BRDF is faster. ## Fixed Issues \* Vertex alpha overflows. \[GitHub Release\]([https://x.y/v2.8.0](<a href="https://x.y/v2.8.0)" target="_blank" rel="nofollow">https://x.y/v2.8.0)</a>)</p>"#;
+        let b = parse_changelog(html);
+        assert_eq!(
+            shape(&b),
+            [
+                "h2 New Features",
+                "b0 Colorwheel (1.2.9+ only) integration is now available (closes #14.",
+                "b0 The target is configurable.",
+                "b0 The default has been lowered from 0.5 to 0.3.",
+                "h2 Improvements",
+                "b0 The BRDF is faster.",
+                "h2 Fixed Issues",
+                "b0 Vertex alpha overflows. GitHub Release",
+            ],
+            "{b:?}"
+        );
+        let links: Vec<(&str, &str)> = b.iter().flat_map(|b| &b.spans).filter_map(|s| Some((s.text.as_str(), s.link.as_deref()?))).collect();
+        assert_eq!(links, [("#14", "https://x.y/issues/14"), ("GitHub Release", "https://x.y/v2.8.0")], "{b:?}");
+        // The same without the backslashes, and a plain text with the characters.
+        assert_eq!(shape(&parse_markdown_changelog("## A * One * Two ## B * Three")), ["h2 A", "b0 One", "b0 Two", "h2 B", "b0 Three"]);
+        for plain in ["Price \\* tax and 2 * Three", "a \\## b", "5 * Dragons and 3 + Cats"] {
+            assert_eq!(restore_breaks(plain), plain);
+        }
+    }
+
+    #[test]
+    fn markdown_links_and_pictures_curseforge_autolinked_are_links_and_pictures() {
+        let b = parse_changelog("<p>See ![shot](<a href=\"/linkout?remoteUrl=https%253a%252f%252fx.y%252fa.png\" target=\"_blank\" rel=\"nofollow\">https://x.y/a.png</a>) and [docs](<a href=\"https://x.y/d\">https://x.y/d</a>) here.</p>");
+        let spans: Vec<&Span> = b.iter().flat_map(|b| &b.spans).collect();
+        assert!(spans.iter().any(|s| s.image.as_deref() == Some("https://x.y/a.png") && s.text == "shot"), "{b:?}");
+        assert!(spans.iter().any(|s| s.link.as_deref() == Some("https://x.y/d") && s.text == "docs"), "{b:?}");
+        assert!(!b.iter().map(text).any(|t| t.contains('!') || t.contains("](")), "{b:?}");
+        // The autolinker took the closing parenthesis into the address.
+        let b = parse_changelog("<p>or [via the Message system](<a href=\"https://x.y/send)\" target=\"_blank\">https://x.y/send)</a>, THANK YOU! A [page](<a href=\"https://x.y/a_(b)\">https://x.y/a_(b)</a>) too.</p>");
+        let links: Vec<(&str, &str)> = b.iter().flat_map(|b| &b.spans).filter_map(|s| Some((s.text.as_str(), s.link.as_deref()?))).collect();
+        assert_eq!(links, [("via the Message system", "https://x.y/send"), ("page", "https://x.y/a_(b)")], "{b:?}");
+        assert_eq!(text(&b[0]), "or via the Message system, THANK YOU! A page too.");
+    }
+
+    #[test]
+    fn mangled_pictures_in_links_and_escaped_anchors_read_right() {
+        // `[![alt](img)](url)` badges, and bold around a picture.
+        let b = parse_description("<p>[![Discord](<a href=\"https://x.y/d.svg\">https://x.y/d.svg</a>)](<a href=\"https://discord.gg/q\">https://discord.gg/q</a>) text</p><p>**![](<a href=\"https://x.y/b.png\">https://x.y/b.png</a>)**</p>");
+        let spans: Vec<&Span> = b.iter().flat_map(|b| &b.spans).collect();
+        assert!(spans.iter().any(|s| s.image.as_deref() == Some("https://x.y/d.svg") && s.link.as_deref() == Some("https://discord.gg/q")), "{b:?}");
+        assert!(spans.iter().any(|s| s.image.as_deref() == Some("https://x.y/b.png")), "{b:?}");
+        assert!(!b.iter().map(text).any(|t| t.contains("**") || t.contains("](") || t.contains('[')), "{b:?}");
+        // An escaped `<a href>` whose address was autolinked.
+        let b = parse_changelog("<ul>&lt;li&gt;&lt;a href=\"<a href=\"https://x.y/t?p=2&amp;amp;t=1\" target=\"_blank\">https://x.y/t</a>\"&gt;23604&lt;/a&gt; Fixed roads&lt;/li&gt;</ul>");
+        let spans: Vec<&Span> = b.iter().flat_map(|b| &b.spans).collect();
+        assert!(spans.iter().any(|s| s.text == "23604" && s.link.is_some()), "{b:?}");
+        assert!(!b.iter().map(text).any(|t| t.contains('<') || t.contains("href")), "{b:?}");
     }
 
     /// Inline tags (`<tt>`, `<kbd>`, `<del>`, `<small>`, `<menu>`...) never show as typed,
