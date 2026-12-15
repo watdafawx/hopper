@@ -2569,10 +2569,24 @@ impl LibraryView {
             .gap_4()
             .min_w_0()
             .overflow_hidden()
-            .child(fact(
-                IconName::Box,
-                if fold.mc_short { inst.game_version.clone() } else { format!("Minecraft {}", inst.game_version) },
-            ))
+            .child({
+                let fg = theme.foreground;
+                // Opens Settings at the Minecraft version, as the memory does.
+                fact(
+                    IconName::Box,
+                    if fold.mc_short { inst.game_version.clone() } else { format!("Minecraft {}", inst.game_version) },
+                )
+                .id("hero-minecraft")
+                .clickable(cx)
+                .hover(move |s| s.text_color(fg))
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("Change this instance's Minecraft version").build(window, cx)
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_tab(InstTab::Settings, cx);
+                    this.settings.update(cx, |s, cx| s.jump_to_minecraft(cx));
+                }))
+            })
             .child({
                 let loader = store::loader_label(&inst.loader);
                 let f = fact(IconName::Blocks, if fold.loader_short { loader_name(&loader).to_string() } else { loader });

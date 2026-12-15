@@ -13,20 +13,92 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hopper::cf::{self, LoaderVersion};
+use hopper::hosting::version_change::{Counts, ModFit};
+use hopper::mc_change::{self, Pick};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const CHANNELS: [(u32, &str); 3] = [
     (1, "Release only"),
     (2, "Beta and release"),
     (3, "Alpha, beta and release"),
 ];
+
+/// The mod check of a Minecraft version change.
+#[derive(Default)]
+enum Look {
+    /// Nothing to check yet (no version picked, or its loader isn't settled).
+    #[default]
+    Idle,
+    Checking,
+    Done(Vec<ModFit>),
+}
+
+/// A Minecraft version change under way in the form: what the check found
+/// for the version picked, the options, and what the last change did.
+struct McChange {
+    /// The (Minecraft, loader) the check is for.
+    key: Option<(String, String)>,
+    look: Look,
+    /// Mods looked up and to look up, written by the check's threads.
+    progress: Arc<(AtomicUsize, AtomicUsize)>,
+    /// Told when the check lands, so a newer pick drops an older check.
+    seq: u64,
+    update: bool,
+    off_none: bool,
+    off_unknown: bool,
+    /// "Take a snapshot first": off unless ticked (no automatic backups).
+    snapshot: bool,
+    /// "I understand": a downloaded pack's Minecraft changes only after it.
+    ack: bool,
+    /// The change or Undo running as this job.
+    working: Option<u64>,
+    /// Why the last try failed.
+    error: Option<String>,
+    /// What each instance's last change did, for the result line and Undo.
+    done: HashMap<PathBuf, mc_change::Outcome>,
+}
+
+impl McChange {
+    fn new() -> Self {
+        McChange {
+            key: None,
+            look: Look::Idle,
+            progress: Arc::default(),
+            seq: 0,
+            update: true,
+            off_none: true,
+            off_unknown: false,
+            snapshot: false,
+            ack: false,
+            working: None,
+            error: None,
+            done: HashMap::new(),
+        }
+    }
+
+    /// Forgets the pick's check and ticks (another instance, or the pick is gone).
+    fn reset(&mut self) {
+        self.seq += 1;
+        self.key = None;
+        self.look = Look::Idle;
+        self.error = None;
+        self.ack = false;
+        self.snapshot = false;
+        self.update = true;
+        self.off_none = true;
+        self.off_unknown = false;
+    }
+}
 
 pub struct InstanceSettings {
     store: Entity<Store>,
@@ -49,6 +121,9 @@ pub struct InstanceSettings {
     has_pack: bool,
     versions: Vec<String>,
     loaders: HashMap<String, Vec<LoaderVersion>>,
+    /// Minecraft versions whose loader builds couldn't be listed (and why).
+    loaders_failed: HashMap<String, String>,
+    mc: McChange,
     /// What changes between the installed loader and the one picked:
     /// (picked, the builds in between or why not).
     loader_changes: Option<(String, Result<Vec<hopper::loader_changes::Change>, String>)>,
@@ -99,6 +174,8 @@ impl InstanceSettings {
             has_pack: false,
             versions: Vec::new(),
             loaders: HashMap::new(),
+            loaders_failed: HashMap::new(),
+            mc: McChange::new(),
             loader_changes: None,
             cf_loader: None,
             cf_writing: false,
@@ -123,6 +200,12 @@ impl InstanceSettings {
     pub fn jump_to_memory(&mut self, cx: &mut Context<Self>) {
         // The form's second part (see `render`): Memory, Java, arguments.
         self.scroll.scroll_to_top_of_item(1);
+        cx.notify();
+    }
+
+    /// Scrolls the Minecraft version into view (the header's Minecraft fact).
+    pub fn jump_to_minecraft(&mut self, cx: &mut Context<Self>) {
+        self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
 
@@ -169,6 +252,7 @@ impl InstanceSettings {
         self.channel = s.release_channel;
         self.use_my_options = s.use_my_options;
         self.has_pack = inst.pack.is_some();
+        self.mc.reset();
         self.want_loaders(cx);
         self.check_cf(inst, cx);
         cx.notify();
@@ -372,6 +456,7 @@ impl InstanceSettings {
         if gv.is_empty() || self.loaders.contains_key(&gv) {
             return;
         }
+        self.loaders_failed.remove(&gv);
         self.loaders.insert(gv.clone(), Vec::new());
         cx.spawn(async move |this, cx| {
             let key = gv.clone();
@@ -387,9 +472,11 @@ impl InstanceSettings {
                     Err(e) => {
                         log::warn!("loader versions: {e:#}");
                         this.loaders.remove(&key);
+                        this.loaders_failed.insert(key, format!("{e:#}"));
                     }
                 }
                 this.pick_recommended();
+                this.want_check(cx);
                 cx.notify();
             })
             .ok();
@@ -400,20 +487,221 @@ impl InstanceSettings {
     /// After a Minecraft change the loader is just "kind-"; take the
     /// recommended build for the new version.
     fn pick_recommended(&mut self) {
-        let Some(kind) = self.loader.strip_suffix('-') else {
+        if !self.loader.ends_with('-') {
             return;
-        };
-        let prefix = format!("{kind}-");
-        let options: Vec<&LoaderVersion> = self
-            .loaders
-            .get(&self.game_version)
-            .into_iter()
-            .flatten()
-            .filter(|v| v.name.starts_with(&prefix))
-            .collect();
-        if let Some(v) = options.iter().find(|v| v.recommended).or(options.first()) {
-            self.loader = v.name.clone();
         }
+        let builds = self.loaders.get(&self.game_version).map_or(&[][..], |v| v.as_slice());
+        if let Pick::Build(b) = mc_change::pick_loader(&self.loader, builds) {
+            self.loader = b;
+        }
+    }
+
+    /// The Minecraft version of the instance as saved.
+    fn saved_minecraft(&self, cx: &App) -> Option<String> {
+        Some(self.store.read(cx).instance(self.root.as_ref()?)?.game_version.clone())
+    }
+
+    /// A Minecraft version other than the saved one is picked.
+    fn mc_pending(&self, cx: &App) -> bool {
+        self.saved_minecraft(cx).is_some_and(|v| v != self.game_version)
+    }
+
+    /// Picks a Minecraft version: the loader follows it (the recommended
+    /// build, once its builds are listed); the saved version brings the
+    /// saved loader back.
+    fn pick_minecraft(&mut self, v: String, cx: &mut Context<Self>) {
+        if self.game_version == v {
+            return;
+        }
+        let saved = self.root.as_ref().and_then(|r| self.store.read(cx).instance(r)).map(|i| (i.game_version.clone(), i.loader.clone()));
+        self.game_version = v;
+        match saved {
+            Some((gv, loader)) if gv == self.game_version => self.loader = loader,
+            _ => {
+                if let Some(kind) = self.loader.split('-').next().filter(|k| !k.is_empty()) {
+                    self.loader = format!("{kind}-");
+                }
+            }
+        }
+        self.mc.error = None;
+        self.want_loaders(cx);
+        self.pick_recommended();
+        self.want_check(cx);
+        cx.notify();
+    }
+
+    /// Checks the mods for the version picked, off the UI thread (one
+    /// lookup per mod, 8 at a time), once its loader build is settled.
+    fn want_check(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        if !self.mc_pending(cx) {
+            self.mc.reset();
+            return;
+        }
+        // Wait for a loader build; "no build" blocks the change instead.
+        if self.loader.ends_with('-') {
+            self.mc.seq += 1;
+            self.mc.key = None;
+            self.mc.look = Look::Idle;
+            return;
+        }
+        let key = (self.game_version.clone(), self.loader.clone());
+        if self.mc.key.as_ref() == Some(&key) {
+            return;
+        }
+        let Some(inst) = self.store.read(cx).instance(&root).cloned() else { return };
+        self.mc.key = Some(key.clone());
+        self.mc.seq += 1;
+        self.mc.look = Look::Checking;
+        let (seq, progress) = (self.mc.seq, self.mc.progress.clone());
+        progress.0.store(0, Ordering::Relaxed);
+        progress.1.store(0, Ordering::Relaxed);
+        let finished = Arc::new(AtomicBool::new(false));
+        // The count in the line moves while the lookups run.
+        let (tick, fin) = (cx.weak_entity(), finished.clone());
+        cx.spawn(async move |_, cx| {
+            while !fin.load(Ordering::Relaxed) {
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                if tick.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let (mc, loader) = key;
+            let (mc2, loader2) = (mc.clone(), loader.clone());
+            let fits = cx
+                .background_spawn(async move {
+                    hopper::hosting::version_change::mod_check_with(&inst, &mc2, &loader2, &|done, total| {
+                        progress.0.store(done, Ordering::Relaxed);
+                        progress.1.store(total, Ordering::Relaxed);
+                    })
+                })
+                .await;
+            finished.store(true, Ordering::Relaxed);
+            this.update(cx, |this, cx| {
+                if this.mc.seq == seq {
+                    this.mc.look = Look::Done(fits);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Runs `work` as a job on the shown instance and, once it ends, hands
+    /// `after` what it returned (or why it failed). The change and Undo
+    /// both go through here.
+    fn run_job<T: Send + 'static>(
+        &mut self,
+        title: String,
+        work: impl FnOnce(&hopper::jobs::Job) -> anyhow::Result<T> + Send + 'static,
+        after: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.root.clone() else { return };
+        let slot: Arc<Mutex<Option<Result<T, String>>>> = Arc::default();
+        let (out, r2) = (slot.clone(), root.clone());
+        let id = self.store.read(cx).spawn_instance_job_id(&root, title, move |job| match work(job) {
+            Ok(v) => {
+                *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(v));
+                Ok(Msg::InstanceChanged(r2))
+            }
+            Err(e) => {
+                *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(format!("{e:#}")));
+                Err(e)
+            }
+        });
+        self.mc.working = Some(id);
+        self.mc.error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                let Ok(ended) = this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.store.read(cx).job_state(id).is_none_or(|j| j.done)
+                }) else {
+                    return;
+                };
+                if ended {
+                    break;
+                }
+            }
+            let r = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+            this.update(cx, |this, cx| {
+                this.mc.working = None;
+                // The job's own message may not have landed yet.
+                this.store.update(cx, |s, cx| s.reload_instance(&root, cx));
+                after(this, r.unwrap_or_else(|| Err("Cancelled".to_string())), cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Reads the instance again and installs its loader, after a change or Undo.
+    fn settled(&mut self, root: &std::path::Path, cx: &mut Context<Self>) {
+        if let Some(inst) = self.store.read(cx).instance(root).cloned() {
+            self.store.read(cx).install_loader(inst);
+        }
+        // The pack's update offer is for the Minecraft version it was looked
+        // up for: look again, so an "Update to" that no longer fits goes.
+        self.store.update(cx, |s, _| s.recheck_pack(root));
+        self.show_for(root.to_path_buf(), cx);
+    }
+
+    /// "Change to 1.21.4": updates and turns off mods as ticked, in the background.
+    fn start_change(&mut self, cx: &mut Context<Self>) {
+        let (Some(root), Look::Done(fits)) = (self.root.clone(), &self.mc.look) else { return };
+        let plan = mc_change::Plan {
+            minecraft: self.game_version.clone(),
+            loader: self.loader.clone(),
+            fits: fits.clone(),
+            update: self.mc.update,
+            off_none: self.mc.off_none,
+            off_unknown: self.mc.off_unknown,
+            snapshot: self.mc.snapshot,
+            pack_ack: self.mc.ack,
+            who: hopper::actor::Who::you(),
+        };
+        let name = self.store.read(cx).instance(&root).map(|i| i.name.clone()).unwrap_or_default();
+        let (title, r2) = (format!("Changing {name} to Minecraft {}", plan.minecraft), root.clone());
+        let work_root = root.clone();
+        self.run_job(
+            title,
+            move |job| mc_change::change(&work_root, &plan, job),
+            move |this, r, cx| match r {
+                Ok(out) => {
+                    this.mc.done.insert(r2.clone(), out);
+                    this.settled(&r2, cx);
+                }
+                Err(e) => this.mc.error = Some(e),
+            },
+            cx,
+        );
+    }
+
+    /// Undo of the last change: the snapshot taken before it comes back.
+    fn undo_change(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        let Some(out) = self.mc.done.get(&root).cloned() else { return };
+        let (title, r2, work_root) = (format!("Undoing the change to Minecraft {}", out.to_minecraft), root.clone(), root.clone());
+        self.run_job(
+            title,
+            move |_| mc_change::undo(&work_root, &out),
+            move |this, r, cx| match r {
+                Ok(()) => {
+                    this.mc.done.remove(&r2);
+                    this.settled(&r2, cx);
+                }
+                Err(e) => this.mc.error = Some(e),
+            },
+            cx,
+        );
     }
 
     /// The instance as the form would save it.
@@ -440,10 +728,9 @@ impl InstanceSettings {
         } else if inst.settings.own_window().is_some() {
             inst.settings.window_own = Some(false);
         }
-        if !self.has_pack {
-            inst.game_version = self.game_version.clone();
-        }
-        if !self.loader.ends_with('-') {
+        // A new Minecraft version is never saved here: "Change to ..." below
+        // checks the mods first, and the loader goes with it.
+        if inst.game_version == self.game_version && !self.loader.ends_with('-') {
             inst.loader = self.loader.clone();
         }
         Some(inst)
@@ -492,6 +779,225 @@ impl InstanceSettings {
     }
 }
 
+impl InstanceSettings {
+    /// Why there is no loader to pick for the Minecraft version picked.
+    fn no_builds_note(&self, kind: &str, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let gv = &self.game_version;
+        let name = hopper::hosting::version_change::kind_name(kind);
+        let name = if name.is_empty() { kind } else { name };
+        let (text, warn) = match (self.loaders.get(gv), self.loaders_failed.contains_key(gv)) {
+            (_, true) => (format!("Couldn't list {name} builds for Minecraft {gv}. Check your connection, then pick the version again."), true),
+            (Some(v), false) if !v.is_empty() => (format!("{name} has no build for Minecraft {gv}. Pick another version."), true),
+            _ => (format!("Looking up {name} builds…"), false),
+        };
+        Self::note(text, cx)
+            .when(warn, |d| d.text_color(theme.warning))
+            .into_any_element()
+    }
+
+    /// Muted small text that wraps (`widgets::caption` truncates, which would
+    /// widen the column around a long line).
+    fn note(text: impl Into<SharedString>, cx: &App) -> Div {
+        div().text_xs().text_color(cx.theme().muted_foreground).child(text.into())
+    }
+
+    fn tick(
+        &self,
+        id: &'static str,
+        label: impl Into<String>,
+        on: bool,
+        set: fn(&mut McChange, bool),
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::component::checkbox::Checkbox {
+        gpui_kit::component::checkbox::Checkbox::new(id)
+            .label(label.into())
+            .checked(on)
+            .on_change(cx.listener(move |this, v: &bool, _, cx| {
+                set(&mut this.mc, *v);
+                cx.notify();
+            }))
+    }
+
+    /// What the last change did, with Undo when a snapshot was taken first.
+    fn mc_result(&self, root: &std::path::Path, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.mc_pending(cx) {
+            return None;
+        }
+        let out = self.mc.done.get(root)?;
+        let success = cx.theme().success;
+        let hold = self.store.read(cx).hold_reason(root);
+        let busy = self.mc.working.is_some();
+        let row = h_flex()
+            .gap_2()
+            .items_center()
+            .flex_wrap()
+            .child(Icon::new(IconName::Check).small().flex_none().text_color(success))
+            .child(div().text_sm().child(mc_change::result_line(out)))
+            .when(out.can_undo(), |r| {
+                r.child(
+                    Button::new("mc-undo")
+                        .xsmall()
+                        .outline()
+                        .label("Undo")
+                        .tooltip(hold.unwrap_or("Puts back the snapshot taken first: the mods, the settings and this version"))
+                        .disabled(busy || hold.is_some())
+                        .on_click(cx.listener(|this, _, _, cx| this.undo_change(cx))),
+                )
+            });
+        Some(
+            v_flex()
+                .gap_1()
+                .w_full()
+                .min_w_0()
+                .max_w(rems(40.))
+                .child(row)
+                .when(!out.can_undo(), |c| {
+                    c.child(Self::note("No snapshot was taken, so there's no Undo here. History lists every mod it changed.", cx))
+                })
+                .when_some(self.mc.error.clone().filter(|_| busy || out.can_undo()), |c, e| {
+                    c.child(div().text_xs().text_color(cx.theme().danger).child(e))
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// Under the picker while another Minecraft version is picked: the loader
+    /// that goes with it, the mod check and its options, the pack warning,
+    /// and the button that does it.
+    fn mc_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.mc_pending(cx) {
+            return None;
+        }
+        let root = self.root.clone()?;
+        let from = self.saved_minecraft(cx)?;
+        let theme = cx.theme().clone();
+        let gv = self.game_version.clone();
+        let kind = self.loader.split('-').next().unwrap_or("").to_string();
+        let blocked = !kind.is_empty() && self.loader.ends_with('-');
+        let hold = self.store.read(cx).hold_reason(&root);
+        let job = self.mc.working.and_then(|id| self.store.read(cx).job_state(id));
+
+        // The mods for this version.
+        let (checked, counts): (AnyElement, Option<Counts>) = match &self.mc.look {
+            // The note above says why; nothing to check.
+            Look::Idle if blocked => (div().into_any_element(), None),
+            Look::Idle => (Self::note("Waiting for the loader…", cx).text_sm().into_any_element(), None),
+            Look::Checking => {
+                let (done, total) = (self.mc.progress.0.load(Ordering::Relaxed), self.mc.progress.1.load(Ordering::Relaxed));
+                let text = if total == 0 {
+                    format!("Checking the mods for Minecraft {gv}…")
+                } else {
+                    format!("Checking the mods for Minecraft {gv}… {done} of {total}")
+                };
+                (Self::note(text, cx).text_sm().into_any_element(), None)
+            }
+            Look::Done(fits) => {
+                let c = Counts::of(fits);
+                let mut parts = Vec::new();
+                if c.update > 0 {
+                    parts.push(format!("{} need another file", c.update));
+                }
+                if c.none > 0 {
+                    parts.push(format!("{} have none", c.none));
+                }
+                if c.unknown > 0 {
+                    parts.push(format!("{} unknown (not on CurseForge or Modrinth)", c.unknown));
+                }
+                let line = if c.total() == 0 { "No mods to check.".to_string() } else { mc_change::check_line(fits, &gv) };
+                (
+                    v_flex()
+                        .gap_0p5()
+                        .child(div().text_sm().child(line))
+                        .when(!parts.is_empty(), |d| d.child(Self::note(parts.join(" · "), cx)))
+                        .into_any_element(),
+                    Some(c),
+                )
+            }
+        };
+        let ready = counts.is_some();
+        let c = counts.unwrap_or_default();
+        let pack = self.has_pack;
+        let busy = self.mc.working.is_some();
+
+        let options = v_flex()
+            .gap_1()
+            .when(c.update > 0, |v| {
+                v.child(self.tick("mc-update", format!("Update the {} mods that have a file for {gv}", c.update), self.mc.update, |m, on| m.update = on, cx))
+            })
+            .when(c.none > 0, |v| {
+                v.child(self.tick("mc-off-none", format!("Turn off the {} with none", c.none), self.mc.off_none, |m, on| m.off_none = on, cx))
+            })
+            .when(c.unknown > 0, |v| {
+                v.child(self.tick("mc-off-unknown", format!("Turn off the {} unknown", c.unknown), self.mc.off_unknown, |m, on| m.off_unknown = on, cx))
+            });
+
+        // A modpack made for its own version: warn, and make the person say so.
+        let warning = pack.then(|| {
+            crate::crash_help::callout(theme.warning, cx)
+                .gap_2()
+                .p_3()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(Icon::new(IconName::TriangleAlert).small().flex_none().text_color(theme.warning))
+                        .child(div().text_sm().font_semibold().child(mc_change::RISK_TITLE)),
+                )
+                .children(mc_change::RISKS.iter().map(|r| div().text_sm().child(*r)))
+                .child(self.tick("mc-ack", mc_change::RISK_ACK, self.mc.ack, |m, on| m.ack = on, cx))
+        });
+
+        let ack_ok = !pack || self.mc.ack;
+        let label = if pack && self.mc.ack { mc_change::RISK_BUTTON.to_string() } else { format!("Change to {gv}") };
+        let go = Button::new("mc-change").primary().label(label);
+        let go = match &job {
+            Some(j) => widgets::busy_button(go.label(widgets::job_label(&j.detail, j.progress)), j.progress, cx),
+            None => go
+                .disabled(!ready || blocked || !ack_ok || hold.is_some())
+                .on_click(cx.listener(|this, _, _, cx| this.start_change(cx))),
+        };
+        let from2 = from.clone();
+        let buttons = h_flex()
+            .gap_2()
+            .items_center()
+            .flex_wrap()
+            .child(go)
+            .child(
+                Button::new("mc-cancel")
+                    .ghost()
+                    .label("Cancel")
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_minecraft(from2.clone(), cx))),
+            )
+            .when_some(hold, |r, why| r.child(Self::note(why, cx)));
+
+        Some(
+            v_flex()
+                .gap_3()
+                .p_3()
+                .w_full()
+                .min_w_0()
+                .max_w(rems(40.))
+                .rounded(theme.radius_lg)
+                .border_1()
+                .border_color(theme.border)
+                .child(div().text_sm().font_semibold().child(format!("Change Minecraft {from} to {gv}")))
+                .when(blocked, |v| v.child(self.no_builds_note(&kind, cx)))
+                .child(checked)
+                .when(ready && (c.update > 0 || c.none > 0 || c.unknown > 0), |v| v.child(options))
+                .children(warning)
+                .child(
+                    self.tick("mc-snapshot", "Take a snapshot first", self.mc.snapshot, |m, on| m.snapshot = on, cx),
+                )
+                .child(Self::note("Saves the mods and settings, not the worlds. It's what lets you undo this.", cx))
+                .child(buttons)
+                .when_some(self.mc.error.clone().filter(|_| !busy), |v, e| v.child(div().text_sm().text_color(theme.danger).child(e)))
+                .into_any_element(),
+        )
+    }
+}
+
 impl Render for InstanceSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(r) = self.pending.take() {
@@ -504,10 +1010,7 @@ impl Render for InstanceSettings {
         let view = cx.entity();
         let dirty = self.dirty(cx);
 
-        let minecraft: AnyElement = if self.has_pack {
-            widgets::caption(format!("{} (set by the modpack)", self.game_version), cx)
-                .into_any_element()
-        } else {
+        let minecraft: AnyElement = {
             let items = self
                 .versions
                 .iter()
@@ -517,31 +1020,20 @@ impl Render for InstanceSettings {
             let view = view.clone();
             let pick = Rc::new(move |ix: usize, _: &mut Window, cx: &mut App| {
                 if let Some(v) = versions.get(ix).cloned() {
-                    view.update(cx, |this, cx| {
-                        if this.game_version != v {
-                            this.game_version = v;
-                            // The loader build must match; pick one again.
-                            if let Some(kind) =
-                                this.loader.split('-').next().filter(|k| !k.is_empty())
-                            {
-                                this.loader = format!("{kind}-");
-                            }
-                            this.want_loaders(cx);
-                            this.pick_recommended();
-                            cx.notify();
-                        }
-                    });
+                    view.update(cx, |this, cx| this.pick_minecraft(v, cx));
                 }
             });
-            div()
-                .w_full().max_w(rems(FIELD_W))
-                .child(widgets::field_picker(
-                    "mc",
-                    self.game_version.clone(),
-                    items,
-                    rem,
-                    pick,
-                ))
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .children(self.mc_result(&root, cx))
+                .child(
+                    div()
+                        .w_full().max_w(rems(FIELD_W))
+                        .child(widgets::field_picker("mc", self.game_version.clone(), items, rem, pick)),
+                )
+                .children(self.mc_panel(cx))
                 .into_any_element()
         };
 
@@ -575,6 +1067,7 @@ impl Render for InstanceSettings {
                 })
                 .collect();
             let names: Vec<String> = options.iter().map(|v| v.name.clone()).collect();
+            let loader_note = options.is_empty().then(|| self.no_builds_note(&kind, cx));
             let view = view.clone();
             let pick = Rc::new(move |ix: usize, _: &mut Window, cx: &mut App| {
                 if let Some(n) = names.get(ix).cloned() {
@@ -587,8 +1080,9 @@ impl Render for InstanceSettings {
             });
             v_flex()
                 .gap_1p5()
-                .child(
-                    h_flex()
+                .child(match loader_note {
+                    Some(note) => note,
+                    None => h_flex()
                         .w_full().max_w(rems(FIELD_W))
                         .gap_2()
                         .child(div().flex_1().min_w_0().child(widgets::field_picker(
@@ -605,8 +1099,9 @@ impl Render for InstanceSettings {
                                 .icon(IconName::ScrollText)
                                 .tooltip("Loader versions and changelog")
                                 .on_click(move |_, window, cx| open_loader_log(form.clone(), window, cx))
-                        }),
-                )
+                        })
+                        .into_any_element(),
+                })
                 .when(self.has_pack, |r| {
                     r.child(
                         widgets::caption(
@@ -616,7 +1111,7 @@ impl Render for InstanceSettings {
                         .text_xs(),
                     )
                 })
-                .child(widgets::caption("Saving installs the new version.", cx).text_xs())
+                .when(!self.mc_pending(cx), |r| r.child(widgets::caption("Saving installs the new version.", cx).text_xs()))
                 .children(self.cf_loader.clone().map(|other| {
                     h_flex()
                         .gap_2()
@@ -668,7 +1163,7 @@ impl Render for InstanceSettings {
                     .label("Name")
                     .child(div().w_full().max_w(rems(FIELD_W)).child(Input::new(&self.name))),
             )
-            .child(Field::new().label("Minecraft").child(minecraft))
+            .child(Field::new().label("Minecraft").items_start().child(minecraft))
             .child(Field::new().label("Loader").items_start().child(loader));
         let bottom = settings_form(rem)
             .child(
