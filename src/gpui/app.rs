@@ -1529,7 +1529,6 @@ impl AppView {
     fn title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         // No tooltips under an open dialog: GPUI can leave one stuck over it.
         let dialog = window.has_active_dialog(cx);
-        crate::sync_chip::dialog_state(dialog, window);
         let rem: f32 = cx.theme().font_size.into();
         let vw: f32 = window.viewport_size().width.into();
         let room = (vw - 3. * 34. - 12.).max(0.);
@@ -1876,6 +1875,9 @@ impl Render for AppView {
         let friends_pop = (self.page == Page::Library && self.library.read(cx).friends_shown(cx))
             .then(|| self.library.read(cx).friends().clone())
             .and_then(|f| f.update(cx, |f, cx| f.overlay(window, cx)));
+        // A notice popover paints above these, so it waits for them to close.
+        let covered = window.has_active_dialog(cx) || self.tasks.read(cx).is_open() || appearance_pop.is_some() || friends_pop.is_some();
+        crate::sync_chip::covered_state(covered, window);
         let theme = cx.theme();
         let ring = theme.primary;
         v_flex()

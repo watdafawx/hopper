@@ -86,6 +86,10 @@ impl TasksButton {
         self.asked.extend(icons);
     }
 
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
     fn toggle(&mut self, cx: &mut Context<Self>) {
         self.open = !self.open;
         cx.notify();

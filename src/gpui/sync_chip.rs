@@ -371,18 +371,19 @@ pub fn dismiss_auto(window: &mut Window, cx: &mut App) -> bool {
 }
 
 thread_local! {
-    /// A notice popover is waiting for the open dialog to close, and whether a
-    /// dialog was up when the window last asked.
-    static HELD_BY_DIALOG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static DIALOG_WAS_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A notice popover is waiting for what covers it (a dialog, or one of the
+    /// window's own popovers) to close, and whether something did when the
+    /// window last drew.
+    static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static COVERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Called every frame by the window. When the dialog that held a notice
-/// popover back closes, redraws the chips: their view may be cached and would
-/// not notice by itself, so the popover would stay hidden.
-pub fn dialog_state(dialog: bool, window: &mut Window) {
-    let was = DIALOG_WAS_UP.replace(dialog);
-    if was && !dialog && HELD_BY_DIALOG.get() {
+/// Called every frame by the window. When what held a notice popover back
+/// closes, redraws the chips: their view may be cached and would not notice by
+/// itself, so the popover would stay hidden.
+pub fn covered_state(covered: bool, window: &mut Window) {
+    let was = COVERED.replace(covered);
+    if was && !covered && HELD.get() {
         window.refresh();
     }
 }
@@ -452,11 +453,11 @@ impl RenderOnce for ChipEl {
             return pop.open(open).on_open_change(move |o, _, cx| a2.update(cx, |a, _| a.open = *o)).into_any_element();
         }
         let other = OPENED.with(|o| o.borrow().as_ref().filter(|(id, at)| *id != *chip.id && at.elapsed() < std::time::Duration::from_secs(2)).map(|(id, _)| id.clone()));
-        // A dialog covers the window, so a notice must not open over it (its
-        // popover paints above the dialog layer). Not marking it seen keeps
-        // it for when the dialog closes.
-        let dialog = window.has_active_dialog(cx);
-        if !dialog && !chip.auto_open.is_empty() && first_sight(&chip.id, &chip.auto_open) && may_open(&chip.id, other.as_deref()) {
+        // A notice must not open over a dialog or one of the window's popovers
+        // (it paints above them). Not marking it seen keeps it for when they
+        // close.
+        let covered = window.has_active_dialog(cx) || COVERED.get();
+        if !covered && !chip.auto_open.is_empty() && first_sight(&chip.id, &chip.auto_open) && may_open(&chip.id, other.as_deref()) {
             // One automatic popover at a time: close the other one, however
             // long ago it drew (a higher-ranked chip takes over).
             if OPENED.with(|o| o.borrow().as_ref().is_some_and(|(id, _)| *id != *chip.id)) {
@@ -469,11 +470,10 @@ impl RenderOnce for ChipEl {
                 window.defer(cx, move |window, cx| prev.focus(window, cx));
             }
         }
-        // One that is already open hides while a dialog is up and comes back
-        // when it closes.
+        // One that is already open hides while covered and comes back after.
         let shown = auto.read(cx).open;
-        HELD_BY_DIALOG.set(dialog && (shown || !chip.auto_open.is_empty()));
-        let open = shown && !dialog;
+        HELD.set(covered && (shown || !chip.auto_open.is_empty()));
+        let open = shown && !covered;
         hold(&chip.id, open, &auto);
         let (a2, me) = (auto.clone(), chip.id.clone());
         pop.open(open)
