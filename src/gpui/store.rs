@@ -636,6 +636,9 @@ pub struct Store {
     /// Instances jobs are changing: each one's line of jobs, the running
     /// one first and the rest waiting their turn.
     lanes: Arc<hopper::lanes::Lanes>,
+    /// Instances jobs read again in their own thread as they ended
+    /// ([`preload`]).
+    preloaded: Preloaded,
     /// Instances whose game is being launched (the Play button says so).
     launching: Arc<std::sync::Mutex<std::collections::HashSet<PathBuf>>>,
     /// Mod updates of instances an update job is running on: the batch
@@ -1052,6 +1055,7 @@ impl Store {
             started_with: HashMap::new(),
             live_syncs: HashMap::new(),
             lanes: Default::default(),
+            preloaded: Default::default(),
             launching: Default::default(),
             update_queue: Default::default(),
             recent_updates: Default::default(),
@@ -1618,8 +1622,18 @@ impl Store {
                 // Only Hopper's own instances get an id written; a folder
                 // it only looks at is read as it is.
                 let managed = self.instance(&root).is_some() || root.parent() == Some(Path::new(&self.settings.instances_root));
-                let load = if managed { instances::load_managed } else { instances::load };
-                if let Some(new) = load(&root) {
+                // The job that ended read it already, unless it changed since.
+                let new = match self.preloaded.take(&root) {
+                    Some(mut inst) => {
+                        if managed {
+                            instances::give_id(&mut inst);
+                        }
+                        Some(inst)
+                    }
+                    None if managed => instances::load_managed(&root),
+                    None => instances::load(&root),
+                };
+                if let Some(new) = new {
                     self.put_instance(new);
                 }
                 if self.is_server_list(&root) {
@@ -3062,9 +3076,13 @@ impl Store {
 
     /// Runs `work` on a thread and handles the message it returns.
     pub fn spawn(&self, work: impl FnOnce() -> Msg + Send + 'static) {
-        let (tx, wake) = (self.tx.clone(), self.wake.clone());
+        let (tx, wake, preloaded) = (self.tx.clone(), self.wake.clone(), self.preloaded.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(work());
+            let msg = work();
+            if let Some(root) = reloads(&msg) {
+                preload(&preloaded, root);
+            }
+            let _ = tx.send(msg);
             wake();
         });
     }
@@ -3154,7 +3172,7 @@ impl Store {
             job.detail(hopper::lanes::waiting_text(ahead));
             job.show();
         }
-        let (tx, wake, lanes) = (self.tx.clone(), self.wake.clone(), self.lanes.clone());
+        let (tx, wake, lanes, preloaded) = (self.tx.clone(), self.wake.clone(), self.lanes.clone(), self.preloaded.clone());
         std::thread::spawn(move || {
             if queued.is_some()
                 && let Some(r) = &root
@@ -3189,6 +3207,12 @@ impl Store {
             if let Ok(Msg::Updated(_, _, pages, _)) = &r {
                 let pages: Vec<String> = pages.iter().filter(|u| !u.is_empty()).cloned().collect();
                 job.wait_for(&pages);
+            }
+            // While this job still holds the instance's lane.
+            if let Ok(msg) = &r
+                && let Some(root) = reloads(msg)
+            {
+                preload(&preloaded, root);
             }
             job.finish(&r);
             crate::hero_drift::job_ended();
@@ -3298,9 +3322,11 @@ impl Store {
         work: impl FnOnce(&Job) -> T + Send + 'static,
     ) -> Arc<std::sync::Mutex<Option<T>>> {
         let slot = Arc::new(std::sync::Mutex::new(None));
-        let out = slot.clone();
+        let (out, preloaded, at) = (slot.clone(), self.preloaded.clone(), root.to_path_buf());
         self.run_job(Some(root.to_path_buf()), title.into(), true, move |job| {
             let v = work(job);
+            // Its caller reads the instance again once it has the result.
+            preload(&preloaded, &at);
             *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
             Ok(Msg::Nothing)
         });
@@ -5804,6 +5830,74 @@ impl Drop for ClearQueue {
     }
 }
 
+/// Instances read in a job's thread, by folder ([`preload`]).
+#[derive(Clone, Default)]
+struct Preloaded(Arc<Mutex<HashMap<PathBuf, Preload>>>);
+
+struct Preload {
+    /// The instance's files as they were when it was read.
+    stamp: DiskStamp,
+    inst: Instance,
+    /// Reloads on their way that may take it (two jobs can end at once).
+    waiting: usize,
+}
+
+type DiskStamp = Vec<Option<(std::time::SystemTime, u64)>>;
+
+impl Preloaded {
+    fn put(&self, root: &Path, stamp: DiskStamp, inst: Instance) {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let waiting = m.get(root).map_or(0, |p| p.waiting) + 1;
+        m.insert(root.to_path_buf(), Preload { stamp, inst, waiting });
+    }
+
+    /// The instance as read for a reload, while its files are still as they
+    /// were then.
+    fn take(&self, root: &Path) -> Option<Instance> {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let p = m.get_mut(root)?;
+        p.waiting = p.waiting.saturating_sub(1);
+        let same = p.stamp == disk_stamp(root);
+        if same && p.waiting > 0 {
+            return Some(p.inst.clone());
+        }
+        m.remove(root).map(|p| p.inst).filter(|_| same)
+    }
+}
+
+/// The folder a job's result has the store read again.
+fn reloads(msg: &Msg) -> Option<&Path> {
+    match msg {
+        Msg::InstanceChanged(r) | Msg::Updated(r, ..) | Msg::Reidentified(r) => Some(r),
+        Msg::Added(inner, _) => reloads(inner),
+        _ => None,
+    }
+}
+
+/// Reads the instance a job changed in the job's thread, so the UI thread
+/// takes it as it is rather than reading it (a big pack's file runs to
+/// megabytes). Not a Hopper Server's: the store fetches those.
+fn preload(preloaded: &Preloaded, root: &Path) {
+    if !root.is_dir() || server_mods::remote(root).is_some() {
+        return;
+    }
+    // Plain `load`: the UI thread knows whether it's one of Hopper's own
+    // and gives it an id then.
+    if let Some(inst) = instances::load(root) {
+        let stamp = disk_stamp(root);
+        preloaded.put(root, stamp, inst);
+    }
+}
+
+/// What a change to the files [`instances::load`] reads shows in: the
+/// instance's own file, CurseForge's and the pack's, and its folders.
+fn disk_stamp(root: &Path) -> DiskStamp {
+    ["", instances::HOPPER_FILE, "minecraftinstance.json", "manifest.json", "mods", "resourcepacks", "shaderpacks"]
+        .iter()
+        .map(|p| std::fs::metadata(root.join(p)).ok().and_then(|m| Some((m.modified().ok()?, m.len()))))
+        .collect()
+}
+
 /// Notified as running jobs' detail and progress move (see `Store::job_ticks`).
 pub struct JobTicks;
 
@@ -5817,6 +5911,40 @@ fn warn_once(url: &str, step: &str, e: &anyhow::Error) {
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if seen.get_or_insert_with(Default::default).insert(format!("{step}|{url}")) {
         log::warn!("image {url}: {step} failed: {e:#}");
+    }
+}
+
+#[cfg(test)]
+mod preload_tests {
+    use super::{Msg, preload, reloads};
+    use std::path::Path;
+
+    #[test]
+    fn a_preload_counts_only_while_the_instance_is_as_read() {
+        let root = std::env::temp_dir().join(format!("hopper-preload-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        let mut inst = hopper::instances::Instance { name: "Test".into(), root: root.clone(), loader: "neoforge".into(), ..Default::default() };
+        inst.save().unwrap();
+        let msg = Msg::Added(Box::new(Msg::Updated(root.clone(), Vec::new(), Vec::new(), None)), None);
+        assert_eq!(reloads(&msg), Some(root.as_path()));
+        assert_eq!(reloads(&Msg::OpenUrls(Vec::new())), None::<&Path>);
+        let preloaded = super::Preloaded::default();
+        // Two jobs ended at once: each reload takes it, then it's gone.
+        preload(&preloaded, &root);
+        preload(&preloaded, &root);
+        assert_eq!(preloaded.take(&root).unwrap().name, "Test");
+        assert!(preloaded.take(&root).is_some());
+        assert!(preloaded.take(&root).is_none());
+        // A jar dropped in, or the instance saved again: read it anew.
+        preload(&preloaded, &root);
+        std::fs::write(root.join("mods").join("a.jar"), b"x").unwrap();
+        assert!(preloaded.take(&root).is_none());
+        preload(&preloaded, &root);
+        inst.loader = "fabric".into();
+        inst.save().unwrap();
+        assert!(preloaded.take(&root).is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
