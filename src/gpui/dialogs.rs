@@ -596,6 +596,7 @@ pub fn import_pack(store: Entity<Store>, window: &mut Window, cx: &mut App) {
                         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                         s.spawn_job(format!("Importing {name}"), move |job| {
                             let inst = hopper::modpack::import_file(&root, &path, &skip, job)?;
+                            job.detail(format!("Imported {} as a new instance", inst.name));
                             Ok(Msg::installed(inst.root, &[], None))
                         });
                     });
