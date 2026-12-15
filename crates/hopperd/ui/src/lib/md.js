@@ -13,6 +13,15 @@ const safe = (u) => /^https?:\/\/[^\s<>"]+$/i.test(u);
 // Spaces in an address (a typo that browsers forgive) are written as %20.
 const fix = (u) => u.trim().replace(/\s/g, '%20');
 
+// Raw HTML typed in Markdown (release notes do it): these tags show as what they mean,
+// the other HTML tags go and their text stays, and anything else (`<modid>`, `List<T>`) is text.
+const CODE_TAGS = new Set(['code', 'tt', 'kbd', 'samp', 'var']);
+const STYLE_TAGS = { b: 'b', strong: 'b', i: 'i', em: 'i', s: 's', del: 's', strike: 's' };
+const DROPPED_TAGS = new Set(
+  'u ins small big mark sub sup span font abbr cite q dfn time data bdi bdo ruby rt rp wbr p div center section article header footer nav aside main details summary figure figcaption blockquote h1 h2 h3 h4 h5 h6 ul ol li menu dl dt dd table thead tbody tfoot tr td th caption colgroup col hr pre label button input select option optgroup textarea form fieldset legend output meter progress'.split(' '),
+);
+const RAW_TAG = /^<(\/?)([a-zA-Z][a-zA-Z0-9]*)(\s[^<>]*)?\/?>/;
+
 /** `(destination "title")` at the start of `s`: the address and how much it takes, or null. */
 function destination(s) {
   if (s[0] !== '(') return null;
@@ -76,6 +85,9 @@ function inline(s) {
     text = '';
   };
   let i = 0;
+  let tag;
+  // Style tags opened and not yet closed, so a stray closing tag adds nothing.
+  const shut = {};
   while (i < s.length) {
     const c = s[i];
     if (c === '\\' && i + 1 < s.length && PUNCT.test(s[i + 1])) {
@@ -123,6 +135,35 @@ function inline(s) {
       flush();
       items.push({ html: '<br>' });
       i += /^<br\s*\/?>/i.exec(s.slice(i))[0].length;
+    } else if (c === '<' && (tag = RAW_TAG.exec(s.slice(i))) && (CODE_TAGS.has(tag[2].toLowerCase()) || tag[2].toLowerCase() in STYLE_TAGS || DROPPED_TAGS.has(tag[2].toLowerCase()) || tag[2].toLowerCase() === 'a')) {
+      const name = tag[2].toLowerCase();
+      const after = s.slice(i + tag[0].length);
+      const end = new RegExp(`</${name}\\s*>`, 'i').exec(after);
+      flush();
+      if (CODE_TAGS.has(name) && !tag[1] && end) {
+        items.push({ html: `<code>${esc(after.slice(0, end.index).trim())}</code>` });
+        i += tag[0].length + end.index + end[0].length;
+        continue;
+      }
+      if (name in STYLE_TAGS) {
+        const t = STYLE_TAGS[name];
+        if (!tag[1] && end) {
+          shut[t] = (shut[t] ?? 0) + 1;
+          items.push({ html: `<${t}>` });
+        } else if (tag[1] && shut[t] > 0) {
+          shut[t]--;
+          items.push({ html: `</${t}>` });
+        }
+      } else if (name === 'a' && !tag[1] && end) {
+        const href = /\shref\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag[3] ?? '');
+        const url = href ? (href[1] ?? href[2]).trim() : '';
+        if (safe(url)) {
+          items.push({ html: `<a href="${esc(url)}" target="_blank" rel="noreferrer">${inline(after.slice(0, end.index))}</a>` });
+          i += tag[0].length + end.index + end[0].length;
+          continue;
+        }
+      }
+      i += tag[0].length;
     } else if (c === '*' || c === '_' || (c === '~' && s[i + 1] === '~')) {
       let n = 1;
       while (s[i + n] === c) n++;

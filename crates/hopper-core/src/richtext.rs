@@ -446,11 +446,11 @@ impl Parser {
                 self.bold = self.bold.saturating_sub(1);
                 self.flush();
             }
-            ("ul" | "ol", false) => {
+            ("ul" | "ol" | "menu", false) => {
                 self.flush();
                 self.lists.push(name == "ol");
             }
-            ("ul" | "ol", true) => {
+            ("ul" | "ol" | "menu", true) => {
                 self.flush();
                 self.lists.pop();
             }
@@ -499,8 +499,8 @@ impl Parser {
             ("strong" | "b", true) => self.bold = self.bold.saturating_sub(1),
             ("em" | "i", false) => self.italic += 1,
             ("em" | "i", true) => self.italic = self.italic.saturating_sub(1),
-            ("code" | "kbd", false) => self.code += 1,
-            ("code" | "kbd", true) => self.code = self.code.saturating_sub(1),
+            ("code" | "kbd" | "tt" | "samp" | "var", false) => self.code += 1,
+            ("code" | "kbd" | "tt" | "samp" | "var", true) => self.code = self.code.saturating_sub(1),
             ("s" | "del" | "strike", false) => self.strike += 1,
             ("s" | "del" | "strike", true) => self.strike = self.strike.saturating_sub(1),
             ("pre", false) => {
@@ -616,9 +616,19 @@ fn style_px(style: &str, prop: &str) -> Option<u32> {
 
 /// Tags an author's HTML may hold that CurseForge's Markdown editor shows
 /// escaped (`&lt;center&gt;`), read back as tags. Code keeps its text.
-const ESCAPED_TAGS: [&str; 30] = [
+const ESCAPED_TAGS: [&str; 44] = [
     "center", "p", "div", "img", "a", "br", "details", "summary", "table", "thead", "tbody", "tr", "td", "th", "h1",
-    "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "b", "strong", "i", "em", "span", "hr", "u",
+    "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "b", "strong", "i", "em", "span", "hr", "u", "menu", "code", "tt",
+    "kbd", "samp", "var", "small", "mark", "sub", "sup", "ins", "del", "s", "strike",
+];
+
+/// More HTML elements, read back from their escaped form only when they carry
+/// an attribute (`&lt;input id="x"&gt;`; their closing tags always): a pasted page's markup, which nobody
+/// types as a placeholder the way they do `<time>` or `<label>` in a command.
+const ATTRIBUTED_TAGS: [&str; 28] = [
+    "input", "label", "textarea", "select", "option", "button", "form", "main", "section", "article", "header",
+    "footer", "nav", "aside", "figure", "figcaption", "font", "abbr", "cite", "q", "dfn", "time", "data", "output",
+    "fieldset", "legend", "blockquote", "dl",
 ];
 
 /// `html` with escaped tags of [`ESCAPED_TAGS`] turned back into tags (not
@@ -661,9 +671,10 @@ fn unescape_tags(html: &str) -> std::borrow::Cow<'_, str> {
                 .windows(4)
                 .position(|w| w == b"&gt;")
                 .filter(|&c| c < 600 && !after[..c].contains('<') && !after[..c].contains("&lt;"));
-            if ESCAPED_TAGS.contains(&name.as_str())
-                && matches!(next, Some(' ' | '/' | '&' | '\n'))
+            if matches!(next, Some(' ' | '/' | '&' | '\n'))
                 && let Some(c) = close
+                && (ESCAPED_TAGS.contains(&name.as_str())
+                    || ATTRIBUTED_TAGS.contains(&name.as_str()) && (name_start == 1 || has_attribute(&after[..c])))
             {
                 out.push('<');
                 out.push_str(&decode_entities(&rest[4..4 + c]));
@@ -692,6 +703,12 @@ fn unescape_tags(html: &str) -> std::borrow::Cow<'_, str> {
         i += c.len_utf8();
     }
     std::borrow::Cow::Owned(out)
+}
+
+/// Whether the text of an escaped tag (`input id=&quot;x&quot;`) has an attribute with a quoted value.
+fn has_attribute(escaped: &str) -> bool {
+    let t = decode_entities(escaped);
+    t.contains("=\"") || t.contains("='")
 }
 
 /// An href or src as an absolute URL: CurseForge's `/linkout?remoteUrl=`
@@ -1118,8 +1135,8 @@ fn esc(s: &str) -> String {
 
 /// Tags whose text is literal: `#` and `**` in code, tables and embeds are
 /// what the author meant, and the text of a link is the link.
-const LITERAL_TAGS: [&str; 17] = [
-    "pre", "code", "kbd", "samp", "script", "style", "iframe", "textarea", "table", "a", "button", "select", "svg", "math",
+const LITERAL_TAGS: [&str; 19] = [
+    "pre", "code", "kbd", "samp", "tt", "var", "script", "style", "iframe", "textarea", "table", "a", "button", "select", "svg", "math",
     "noscript", "title", "head",
 ];
 
@@ -1676,7 +1693,7 @@ fn html_to_lines(html: &str) -> String {
                     }
                 }
             }
-            "code" => out.push('`'),
+            "code" | "tt" | "kbd" | "samp" | "var" => out.push('`'),
             "br" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "div" | "ul" | "ol" => {
                 if closing || name == "br" {
                     out.push('\n');
@@ -3741,6 +3758,47 @@ mod tests {
         assert_eq!(d("<p>[Forge](Kreezxil) and [a](#top)</p>"), ["p [Forge](Kreezxil) and [a](#top)"]);
         let img = parse_description("<p>Look ![shot](https://x.y/a.png) here **now**</p>");
         assert!(img.iter().flat_map(|b| &b.spans).any(|s| s.image.as_deref() == Some("https://x.y/a.png")), "{img:?}");
+    }
+
+    /// Inline tags (`<tt>`, `<kbd>`, `<del>`, `<small>`, `<menu>`...) never show as typed,
+    /// raw or escaped, in HTML and in Markdown with raw HTML in it. Code-like ones
+    /// become code, `<del>`/`<s>`/`<strike>` strikethrough, the rest drop the tag
+    /// and keep the text (the block model has no underline).
+    #[test]
+    fn inline_tags_never_show_as_text() {
+        let flat = |b: &[Block]| -> String { b.iter().map(text).collect::<Vec<_>>().join("|") };
+        let kinds = |b: &[Block]| -> Vec<(String, bool, bool)> { b.iter().flat_map(|b| &b.spans).map(|s| (s.text.clone(), s.code, s.strike)).collect() };
+        for html in [
+            "<p>Full Changelog: <tt>v1...v2</tt> <kbd>K</kbd> <samp>s</samp> <var>v</var></p>",
+            "<p>Full Changelog: &lt;tt&gt;v1...v2&lt;/tt&gt; &lt;kbd&gt;K&lt;/kbd&gt; &lt;samp&gt;s&lt;/samp&gt; &lt;var&gt;v&lt;/var&gt;</p>",
+        ] {
+            for b in [parse(html), parse_changelog(html), parse_description(html)] {
+                let k = kinds(&b);
+                assert_eq!(flat(&b), "Full Changelog: v1...v2 K s v", "{html}");
+                assert!(k.iter().any(|(t, c, _)| t == "v1...v2" && *c), "{k:?}");
+                assert!(k.iter().any(|(t, c, _)| t == "K" && *c) && k.iter().any(|(t, c, _)| t == "v" && *c), "{k:?}");
+            }
+        }
+        // Struck, and tags that only drop: the text stays.
+        let esc = "<p>&lt;del&gt;old&lt;/del&gt; &lt;s&gt;gone&lt;/s&gt; &lt;strike&gt;x&lt;/strike&gt; &lt;ins&gt;new&lt;/ins&gt; H&lt;sub&gt;2&lt;/sub&gt;O &lt;small&gt;fine&lt;/small&gt; &lt;mark&gt;hi&lt;/mark&gt; E=mc&lt;sup&gt;2&lt;/sup&gt;</p>";
+        let b = parse(esc);
+        assert_eq!(flat(&b), "old gone x new H2O fine hi E=mc2", "{b:?}");
+        assert_eq!(kinds(&b).iter().filter(|(_, _, s)| *s).map(|(t, _, _)| t.as_str()).collect::<Vec<_>>(), ["old", "gone", "x"], "{b:?}");
+        // An escaped, empty `<menu>` and a pasted page's attributed tags leave nothing behind.
+        let junk = "<p>Hi &lt;menu id=&quot;m1&quot; type=&quot;context&quot;&gt;&lt;/menu&gt;&lt;input id=&quot;q&quot; style=&quot;display:none&quot;&gt; there &lt;font color=&quot;red&quot;&gt;red&lt;/font&gt;</p>";
+        assert_eq!(flat(&parse(junk)), "Hi |there red");
+        // A placeholder in a command, and generics, stay as typed.
+        let keep = "<p>/timer &lt;time&gt; &lt;label&gt; and List&lt;T&gt; and &lt;modid&gt;, 1 &lt; 2</p>";
+        assert_eq!(flat(&parse(keep)), "/timer <time> <label> and List<T> and <modid>, 1 < 2");
+        // Markdown with raw HTML typed in it.
+        let md = "Full Changelog: <tt>a...b</tt>, <u>under</u>, <small>x</small>, <del>old</del>, <b>bold</b> and `<tt>` in code";
+        let b = parse_markdown(md);
+        assert_eq!(flat(&b), "Full Changelog: a...b, under, x, old, bold and <tt> in code", "{b:?}");
+        assert!(kinds(&b).iter().any(|(t, c, _)| t == "a...b" && *c) && kinds(&b).iter().any(|(t, _, s)| t == "old" && *s), "{b:?}");
+        // A changelog that is Markdown with these tags in it.
+        let log = "<p># Changes</p><p>- <tt>abc</tt> fixed <kbd>F3</kbd></p><p>- **bold** <del>old</del></p>";
+        let b = parse_changelog(log);
+        assert_eq!(shape(&b), ["h1 Changes", "b0 abc fixed F3", "b0 bold old"], "{b:?}");
     }
 
     /// `+ item` is a bullet like `- item` and `* item`, but only as the first
