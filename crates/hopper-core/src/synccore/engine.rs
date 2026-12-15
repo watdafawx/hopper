@@ -1493,10 +1493,11 @@ fn card_id(kind: &str, a: &str, b: &str) -> u64 {
     h
 }
 
-/// The loader's kind: "neoforge" of "neoforge 21.1.77".
+/// The loader's kind: "neoforge" of "neoforge-21.1.77" (as instances keep
+/// it) or "neoforge 21.1.77".
 fn loader_kind(v: &Value) -> Option<&str> {
     match v {
-        Value::Text(t) => t.split_whitespace().next(),
+        Value::Text(t) => t.split([' ', '-']).next(),
         _ => None,
     }
 }
@@ -1920,14 +1921,14 @@ mod tests {
     #[test]
     fn a_loader_bump_follows_another_kind_is_told() {
         let mut e = Engine::new("pack", "b", "b");
-        e.applied.insert(Key::Loader, Value::Text("neoforge 21.1.77".into()));
+        e.applied.insert(Key::Loader, Value::Text("neoforge-21.1.77".into()));
         let mut a = Engine::new("pack", "a", "a");
         a.applied = e.applied.clone();
-        a.record(edit(Key::Loader, Value::Text("neoforge 21.1.80".into())), T0);
+        a.record(edit(Key::Loader, Value::Text("neoforge-21.1.80".into())), T0);
         send(&a, &mut e, T0);
         assert_eq!(e.lands().len(), 1);
         settle(&mut e);
-        a.record(edit(Key::Loader, Value::Text("forge 52.0.1".into())), T0);
+        a.record(edit(Key::Loader, Value::Text("forge-52.0.1".into())), T0);
         send(&a, &mut e, T0);
         assert!(e.lands().is_empty());
         let told = e.not_followed();
