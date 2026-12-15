@@ -1039,7 +1039,8 @@ mod tests {
             fs::write(&downloaded, "a2").unwrap();
             crate::install::replace_addon(&mut inst, Some(old), new, &downloaded).unwrap();
             inst.save().unwrap();
-            let p = website_mod(&root, 401, b"late");
+            // The website holds back B's new version.
+            let p = website_mod(&root, 6, b"late");
             crate::backups::mark_pack(&root, since.max(0) as u64, &crate::backups::PackMark::new("The Pack".into(), "2.0".into()));
             drop(g);
             (p, batch)
@@ -1048,7 +1049,13 @@ mod tests {
         // A restart: nothing but the files on disk.
         let reread = crate::modpack::pending_downloads(&crate::instances::load(&root).unwrap());
         assert_eq!(reread[0].asked, p.asked);
-        // It arrives days later, from another thread.
+        // It arrives days later, from another thread. The update's folders
+        // are dated back so the late file can't share one with them.
+        let kept = root.join(crate::sync::BACKUP_DIR);
+        for e in fs::read_dir(&kept).unwrap().flatten() {
+            let when: i64 = e.file_name().to_string_lossy().parse().unwrap();
+            fs::rename(e.path(), kept.join((when - 86_400).to_string())).unwrap();
+        }
         arrives_in(&dl, &p, b"late");
         let (r2, d2) = (root.clone(), dl.clone());
         std::thread::spawn(move || {
@@ -1063,7 +1070,7 @@ mod tests {
         assert_eq!(mine.len(), 1, "the update and its late file are one row: {sets:?}");
         let row = mine[0];
         assert!(row.pack.as_ref().is_some_and(|m| m.name == "The Pack"), "the row keeps its pack mark: {:?}", row.pack);
-        assert!(row.files.iter().any(|f| f.title() == "Web 401" && f.change == crate::backups::Change::Added));
+        assert!(row.files.iter().any(|f| f.name == "b.jar" && f.change == crate::backups::Change::Updated), "{:?}", row.files);
         assert!(row.files.iter().all(|f| f.who.as_ref().is_some_and(Who::is_you) && f.batch == batch), "{:?}", row.files);
         fs::remove_dir_all(&root).unwrap();
     }
