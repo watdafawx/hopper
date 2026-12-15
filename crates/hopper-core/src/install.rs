@@ -991,6 +991,63 @@ pub fn remove(inst: &mut Instance, idx: usize) -> anyhow::Result<()> {
     inst.save()
 }
 
+/// [`set_enabled_later`] for many files with one save at the end: a save
+/// each rewrote hopper.json once per file (Select all, Disable on a
+/// 600-mod pack froze the window for seconds). Stops at the first error;
+/// the files switched before it stay switched and are saved.
+pub fn set_enabled_many_later(inst: &mut Instance, files: &[String], enabled: bool) -> anyhow::Result<()> {
+    let mut changed = false;
+    let mut r = Ok(());
+    for f in files {
+        let Some(i) = inst.addons.iter().position(|a| &a.file_name == f) else { continue };
+        let a = inst.addons[i].clone();
+        // This switch replaces one still waiting for the game.
+        crate::locked::unqueue_rename(&inst.root, &inst.addon_path(&a));
+        if a.enabled == enabled {
+            continue;
+        }
+        let from = inst.addon_path(&a);
+        inst.addons[i].enabled = enabled;
+        let to = inst.addon_path(&inst.addons[i]);
+        if let Err(e) = fs::rename(&from, &to) {
+            inst.addons[i].enabled = a.enabled;
+            let e = anyhow::Error::from(e).context(format!("renaming {}", from.display()));
+            // The game holds it: switched once the game lets go.
+            r = if crate::locked::is_locked(&e) { crate::locked::queue_rename(&inst.root, &from, &to) } else { Err(e) };
+            if r.is_err() {
+                break;
+            }
+            continue;
+        }
+        changed = true;
+    }
+    let saved = if changed { inst.save() } else { Ok(()) };
+    r.and(saved)
+}
+
+/// [`remove`] for many files (`None`: a jar the instance doesn't track)
+/// with one save at the end. Stops at the first error; the files moved
+/// before it stay removed and are saved.
+pub fn remove_many(inst: &mut Instance, files: &[String]) -> anyhow::Result<()> {
+    let mut changed = false;
+    let mut r = Ok(());
+    for f in files {
+        let step = match inst.addons.iter().position(|a| &a.file_name == f) {
+            Some(i) => move_out(&inst.root, &inst.addon_path(&inst.addons[i]), false).map(|()| {
+                inst.addons.remove(i);
+                changed = true;
+            }),
+            None => remove_loose_file(inst, f),
+        };
+        if let Err(e) = step {
+            r = Err(e);
+            break;
+        }
+    }
+    let saved = if changed { inst.save() } else { Ok(()) };
+    r.and(saved)
+}
+
 /// `e`, explained when Windows refused because a running game has the file
 /// open. NeoForge (and Forge 1.17+) open mod jars in a way that lets them
 /// be renamed and deleted while playing; Fabric and older Forge don't.
@@ -2862,6 +2919,59 @@ mod locked_tests {
         assert!(format!("{:#}", super::explain_locked(locked)).starts_with("the game has this file open"));
         let other = anyhow::Error::from(std::io::Error::from_raw_os_error(5));
         assert!(!format!("{:#}", super::explain_locked(other)).contains("the game"));
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use crate::instances::{Addon, Instance};
+    use std::fs;
+
+    fn pack(tag: &str, n: usize) -> Instance {
+        let dir = std::env::temp_dir().join(format!("hopper-batch-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("mods")).unwrap();
+        let addons = (0..n)
+            .map(|i| {
+                fs::write(dir.join("mods").join(format!("m{i}.jar")), b"x").unwrap();
+                Addon { project_id: 100 + i as u64, file_id: 1, file_name: format!("m{i}.jar"), name: format!("M{i}"), enabled: true, class_id: crate::cf::CLASS_MODS, ..Default::default() }
+            })
+            .collect();
+        let inst = Instance { name: "t".into(), root: dir, game_version: "1.21.1".into(), addons, ..Default::default() };
+        inst.save().unwrap();
+        inst
+    }
+
+    #[test]
+    fn many_switches_are_one_save_with_every_file_renamed() {
+        let mut inst = pack("switch", 4);
+        let files = ["m1.jar", "m3.jar", "missing.jar"].map(String::from);
+        super::set_enabled_many_later(&mut inst, &files, false).unwrap();
+        let mods = inst.root.join("mods");
+        assert!(mods.join("m1.jar.disabled").exists() && mods.join("m3.jar.disabled").exists());
+        assert!(mods.join("m0.jar").exists() && mods.join("m2.jar").exists());
+        let saved = crate::instances::load(&inst.root).unwrap();
+        let off: Vec<&str> = saved.addons.iter().filter(|a| !a.enabled).map(|a| a.file_name.as_str()).collect();
+        assert_eq!(off, ["m1.jar", "m3.jar"]);
+        // Back on: the same files, the same way.
+        super::set_enabled_many_later(&mut inst, &files, true).unwrap();
+        assert!(mods.join("m1.jar").exists() && !mods.join("m1.jar.disabled").exists());
+        assert!(crate::instances::load(&inst.root).unwrap().addons.iter().all(|a| a.enabled));
+        let _ = fs::remove_dir_all(&inst.root);
+    }
+
+    #[test]
+    fn many_removals_keep_the_rest_and_save_once() {
+        let mut inst = pack("remove", 3);
+        fs::write(inst.root.join("mods").join("loose.jar"), b"x").unwrap();
+        let files = ["m0.jar", "loose.jar", "m2.jar"].map(String::from);
+        super::remove_many(&mut inst, &files).unwrap();
+        let mods = inst.root.join("mods");
+        assert!(!mods.join("m0.jar").exists() && !mods.join("loose.jar").exists() && !mods.join("m2.jar").exists());
+        assert!(mods.join("m1.jar").exists());
+        let names: Vec<String> = crate::instances::load(&inst.root).unwrap().addons.into_iter().map(|a| a.file_name).collect();
+        assert_eq!(names, ["m1.jar"]);
+        let _ = fs::remove_dir_all(&inst.root);
     }
 }
 
