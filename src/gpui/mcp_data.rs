@@ -360,10 +360,11 @@ fn install(store: &Entity<Store>, args: &Value, cx: &mut App) -> Reply {
     let id = args["id"].as_u64().ok_or("id is needed")?;
     let root = inst.root.clone();
     let instances_root = PathBuf::from(&s.settings().instances_root);
-    s.spawn_instance_job(&root, format!("Installing project {id} into {}", inst.name), move |job| {
+    s.spawn_instance_job(&root, format!("Installing a mod into {}", inst.name), move |job| {
         let mut inst = inst;
         crate::store::fresh(&mut inst);
         let m = hopper::source::get_mod(id)?;
+        job.title(format!("Installing {} into {}", m.name, inst.name));
         let class = m.class_id.unwrap_or(cf::CLASS_MODS);
         // Website-only files (the project or a dependency) go to the
         // download window, as from Browse; the task ends when they're in.

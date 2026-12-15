@@ -640,6 +640,12 @@ impl Job {
         Ok(())
     }
 
+    /// A better title, once the job knows it (the mod's name, not its number).
+    pub fn title(&self, t: impl Into<String>) {
+        let t = t.into();
+        self.jobs.update(self.id, |j| j.title = t);
+    }
+
     pub fn detail(&self, d: impl Into<String>) {
         let d = d.into();
         self.jobs.tick(self.id, |j| j.detail = d);
