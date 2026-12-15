@@ -185,9 +185,13 @@ impl JavaForm {
                 InputEvent::Change => {
                     // The box shows one flag per line; the saved value has them on one.
                     this.args_text = this.args.saved(cx);
+                    this.args.suggest(window, cx);
                     cx.notify();
                 }
-                InputEvent::Blur => this.args.tidy(window, cx),
+                InputEvent::Blur => {
+                    this.args.close_menu(cx);
+                    this.args.tidy(window, cx)
+                }
                 _ => {}
             }),
         ];
@@ -956,8 +960,8 @@ impl JavaForm {
         };
         let editor = {
             let editor = Editor::new(&self.args.state).h_full();
-            let boxed = self.args.with_handle(editor, h, |this: &mut Self| &mut this.args, &self.store, cx);
-            self.args.tab_accepts(if wide { boxed } else { boxed.max_w(rems(FIELD_W)) })
+            let boxed = self.args.with_handle(editor, h, |this: &mut Self| &mut this.args, &self.store, cx).child(self.args.menu());
+            self.args.keys(if wide { boxed } else { boxed.max_w(rems(FIELD_W)) })
         };
         let advice = self.advice_list(target, cx).map(|l| div().w_0().min_w_full().child(l));
         let tools = h_flex()
