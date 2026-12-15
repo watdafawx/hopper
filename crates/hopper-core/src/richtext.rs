@@ -1625,11 +1625,16 @@ fn looks_like_markdown(blocks: &[Block]) -> bool {
 fn html_to_lines(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
+    // Where the outermost open `<b>` put its `**` (and how deep bold is), so
+    // the closing mark can sit against the text: `**a **b` is not bold.
+    let mut bold_at: Option<usize> = None;
+    let mut bold_depth = 0usize;
     while let Some(i) = rest.find('<') {
         out.push_str(&decode_entities(&rest[..i]));
         rest = &rest[i..];
         let end = rest.find('>').map_or(rest.len(), |e| e + 1);
         let tag = &rest[..end];
+        let closing = tag.starts_with("</");
         let name: String = tag
             .trim_start_matches('<')
             .trim_start_matches('/')
@@ -1638,13 +1643,42 @@ fn html_to_lines(html: &str) -> String {
             .collect::<String>()
             .to_ascii_lowercase();
         match name.as_str() {
-            "a" | "img" => out.push_str(tag),
+            // Italics and strikethrough pass through as the tags the block
+            // parser knows; `<u>` has no counterpart in the block model.
+            "a" | "img" | "em" | "i" | "s" | "del" | "strike" => out.push_str(tag),
             // Bold and code are Markdown too: dropping them would also let
             // `<mode>` in a code span read as a tag.
-            "strong" | "b" => out.push_str("**"),
+            "strong" | "b" if !closing => {
+                if bold_depth == 0 {
+                    bold_at = Some(out.len());
+                }
+                bold_depth += 1;
+            }
+            "strong" | "b" => {
+                bold_depth = bold_depth.saturating_sub(1);
+                if bold_depth == 0
+                    && let Some(at) = bold_at.take()
+                {
+                    // Spaces inside the marks move out, and an empty pair
+                    // is dropped: `** **` would show as typed.
+                    let inner = out.split_off(at);
+                    let text = inner.trim();
+                    if text.is_empty() {
+                        out.push_str(&inner);
+                    } else {
+                        let lead = &inner[..inner.len() - inner.trim_start().len()];
+                        let trail = &inner[inner.trim_end().len()..];
+                        out.push_str(lead);
+                        out.push_str("**");
+                        out.push_str(text);
+                        out.push_str("**");
+                        out.push_str(trail);
+                    }
+                }
+            }
             "code" => out.push('`'),
             "br" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "div" | "ul" | "ol" => {
-                if tag.starts_with("</") || name == "br" {
+                if closing || name == "br" {
                     out.push('\n');
                 }
             }
@@ -1653,6 +1687,7 @@ fn html_to_lines(html: &str) -> String {
         rest = &rest[end..];
     }
     out.push_str(&decode_entities(rest));
+    // An unclosed `<b>` still shows its text, as the HTML reader does.
     out
 }
 
@@ -3425,6 +3460,23 @@ mod tests {
         assert!(b.iter().any(|b| matches!(b.kind, Kind::Bullet(_)) && text(b) == "Nuclear line: uranium"));
         assert!(b.iter().any(|b| matches!(b.kind, Kind::Bullet(_)) && text(b).contains("Teleport Upgrade")));
         assert!(b.iter().any(|b| text(b) == "Grows 15\u{D7}15\u{D7}15."));
+    }
+
+    /// The editor's italics and strikethrough survive the Markdown route; bold
+    /// keeps its marks against the text; underline has no block counterpart.
+    #[test]
+    fn description_typed_as_markdown_keeps_editor_styles() {
+        let html = "<p># Title</p>\n<p>## Part</p>\n<p>Some <em>slanted</em> and <i>leaning</i> and <s>old</s> and <del>gone</del>, <u>under</u> text.</p>\n<p>A <strong>bold </strong>word, <b> padded</b>, <b><b>nested</b></b>, <b> </b>empty.</p>";
+        let b = parse_description(html);
+        let spans: Vec<&Span> = b.iter().flat_map(|b| &b.spans).collect();
+        let has = |t: &str, bold, italic, strike| spans.iter().any(|s| (s.text.as_str(), s.bold, s.italic, s.strike) == (t, bold, italic, strike));
+        assert!(has("slanted", false, true, false) && has("leaning", false, true, false), "{b:?}");
+        assert!(has("old", false, false, true) && has("gone", false, false, true), "{b:?}");
+        assert!(spans.iter().any(|s| s.text.contains("under") && !s.bold && !s.italic), "underline drops, text stays: {b:?}");
+        assert!(has("bold", true, false, false) && has("padded", true, false, false) && has("nested", true, false, false), "{b:?}");
+        let all: String = b.iter().map(text).collect::<Vec<_>>().join("|");
+        assert!(all.contains("A bold word, padded, nested, empty."), "{all}");
+        assert!(!all.contains("**"), "{all}");
     }
 
     /// Descriptions that are fine as they are must come back exactly as
