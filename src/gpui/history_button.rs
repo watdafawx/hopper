@@ -101,8 +101,10 @@ fn save_seen(k: &str, newest: i64) {
 
 /// Notes that an instance's History was looked at: everything in it up to
 /// now is seen. Also called when the dialog opens from anywhere else.
-pub fn mark_seen(root: &Path) {
-    Source::Folder(root.to_path_buf()).mark_seen();
+/// Off the UI thread: it counts the whole History (thousands of entries).
+pub fn mark_seen(root: &Path, cx: &App) {
+    let s = Source::Folder(root.to_path_buf());
+    cx.background_spawn(async move { s.mark_seen() }).detach();
 }
 
 /// [`mark_seen`] for a server on a Hopper Server (asks its panel, so off the

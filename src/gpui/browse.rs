@@ -3798,7 +3798,53 @@ impl BrowseView {
         })
     }
 
-    fn results(&self, target: Option<Instance>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The search box (and the Filters toggle), above the results' part:
+    /// inside it, each blink of the caret laid out every result again.
+    fn search_row(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div().px_6().pt_5().child(
+            h_flex().gap_2()
+            // Where this row ends, for the Filters drawer to open under.
+            .relative()
+            .child(measure_bottom(&self.bar_bottom))
+            .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                // Down from the search box goes into the results.
+                .capture_action(cx.listener(|this, _: &gpui_kit::component::input::MoveDown, w, cx| {
+                    if !this.shown_results().is_empty() {
+                        cx.stop_propagation();
+                        this.list_focus.focus(w, cx);
+                        if this.selected.is_none() {
+                            this.key_move(1, w, cx);
+                        }
+                    }
+                }))
+                .child(
+                    widgets::search_input(&self.search)
+                        .prefix(Icon::new(IconName::Search).small())
+                        .cleanable(true),
+                ),
+            )
+            // The filters stepped aside for the project panel:
+            // this brings them back over the list.
+            .when(self.filters_hidden.get(), |r| {
+                r.child(
+                    Button::new("browse-filters-toggle")
+                        .outline()
+                        .icon(IconName::SlidersHorizontal)
+                        .label("Filters")
+                        .selected(self.filters_open)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.filters_open = !this.filters_open;
+                            cx.notify();
+                        })),
+                )
+            }),
+        )
+    }
+
+    fn results(&self, target: Option<std::sync::Arc<Instance>>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let global = target
             .as_ref()
             .and_then(|t| self.global.get(&t.root))
@@ -3856,52 +3902,12 @@ impl BrowseView {
             // A hint of the site's color, so it's clear where results come
             // from (the saved list mixes both).
             .child(
+                // Under the search row (`search_row`, drawn by the page).
                 v_flex()
                     .px_6()
-                    .pt_5()
+                    .pt_2()
                     .pb_3()
                     .gap_2()
-                    .child(
-                        h_flex().gap_2()
-                        // Where this row ends, for the Filters drawer to open under.
-                        .relative()
-                        .child(measure_bottom(&self.bar_bottom))
-                        .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            // Down from the search box goes into the results.
-                            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::MoveDown, w, cx| {
-                                if !this.shown_results().is_empty() {
-                                    cx.stop_propagation();
-                                    this.list_focus.focus(w, cx);
-                                    if this.selected.is_none() {
-                                        this.key_move(1, w, cx);
-                                    }
-                                }
-                            }))
-                            .child(
-                                widgets::search_input(&self.search)
-                                    .prefix(Icon::new(IconName::Search).small())
-                                    .cleanable(true),
-                            ),
-                        )
-                        // The filters stepped aside for the project panel:
-                        // this brings them back over the list.
-                        .when(self.filters_hidden.get(), |r| {
-                            r.child(
-                                Button::new("browse-filters-toggle")
-                                    .outline()
-                                    .icon(IconName::SlidersHorizontal)
-                                    .label("Filters")
-                                    .selected(self.filters_open)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.filters_open = !this.filters_open;
-                                        cx.notify();
-                                    })),
-                            )
-                        }),
-                    )
                     .children(did_you_mean)
                     .child(
                         h_flex()
@@ -6865,7 +6871,12 @@ impl Render for BrowseView {
             cx.notify();
         }
         let filters = AnyView::from(filters).cached(StyleRefinement::default().w(rems(filters_w)).flex_none().h_full());
-        let results = AnyView::from(results).cached(StyleRefinement::default().flex_1().min_w_0().h_full());
+        let results = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(self.search_row(cx))
+            .child(AnyView::from(results).cached(StyleRefinement::default().w_full().flex_1().min_h_0()));
         // The panel too, so a redraw from above (a file flying into the
         // tasks button) doesn't rebuild the project and its description
         // every frame. Outside a peek it's open only with a project or an

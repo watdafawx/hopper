@@ -1080,7 +1080,9 @@ impl Render for ConfigsTab {
             c.into_any_element()
         } else {
             match view {
-                Some(v) => v.into_any_element(),
+                // Cached: a blink in the search box above redraws this tab,
+                // and the open file's settings needn't be built again.
+                Some(v) => AnyView::from(v).cached(StyleRefinement::default().size_full()).into_any_element(),
                 None => div().into_any_element(),
             }
         };

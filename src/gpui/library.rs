@@ -1498,11 +1498,13 @@ impl LibraryView {
         (collapsed, width, from)
     }
 
-    /// The instance list or the rail, drawn in a part of its own.
+    /// The instance list or the rail, drawn in a part of its own. Not the
+    /// list's header (`sidebar_head`): its search box would redraw every
+    /// row each time the caret blinks.
     fn sidebar_list(&self, cx: &mut Context<Self>) -> AnyElement {
         match self.sidebar_size(cx) {
             (true, ..) => self.rail(cx).into_any_element(),
-            (false, width, _) => self.full_sidebar(width, cx).into_any_element(),
+            (false, width, _) => v_flex().w(rems(width)).h_full().child(self.instance_list(cx)).into_any_element(),
         }
     }
 
@@ -1512,7 +1514,16 @@ impl LibraryView {
     /// meanwhile (clipped), so it's drawn once, not per frame.
     fn sidebar(&self, list: Entity<Part<Self>>, cx: &mut Context<Self>) -> AnyElement {
         let (collapsed, width, from) = self.sidebar_size(cx);
-        let inner = AnyView::from(list).cached(StyleRefinement::default().w(rems(width)).flex_none().h_full());
+        let inner = if collapsed {
+            AnyView::from(list).cached(StyleRefinement::default().w(rems(width)).flex_none().h_full()).into_any_element()
+        } else {
+            v_flex()
+                .w(rems(width))
+                .h_full()
+                .child(self.sidebar_head(cx))
+                .child(AnyView::from(list).cached(StyleRefinement::default().w(rems(width)).flex_1().min_h_0()))
+                .into_any_element()
+        };
         let theme = cx.theme();
         let (handle_bg, active) = (theme.primary, self.drag_width.is_some());
         div()
@@ -1653,11 +1664,11 @@ impl LibraryView {
             )
     }
 
-    fn full_sidebar(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The list's title, buttons, search box and sort, above its part.
+    fn sidebar_head(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let recent = self.store.read(cx).settings().library_by_recent;
         v_flex()
-            .w(rems(width))
-            .h_full()
+            .flex_none()
             .child(
                 v_flex()
                     .gap_3()
@@ -1735,7 +1746,6 @@ impl LibraryView {
                     )
                     .child(self.sort_bar(recent, cx)),
             )
-            .child(self.instance_list(cx))
     }
 
     /// Name or Recent, styled like Browse's sort row: a SORT label and a
@@ -4044,7 +4054,7 @@ fn instance_menu(
     .when(fold.history, |m| {
         let (s, r) = (st(), r.clone());
         m.item(PopupMenuItem::new("History").icon(IconName::RotateCcwClock).on_click(move |_, window, cx| {
-            crate::history_button::mark_seen(&r);
+            crate::history_button::mark_seen(&r, cx);
             crate::backups_view::open(s.clone(), r.clone(), window, cx)
         }))
         .separator()

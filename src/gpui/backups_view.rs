@@ -995,7 +995,7 @@ pub fn open(store: Entity<Store>, root: PathBuf, window: &mut Window, cx: &mut A
 /// else on History.
 pub fn open_at(store: Entity<Store>, root: PathBuf, snap: Option<String>, window: &mut Window, cx: &mut App) {
     // Opening History, from anywhere, clears the header button's badge.
-    crate::history_button::mark_seen(&root);
+    crate::history_button::mark_seen(&root, cx);
     open_with(store, root, None, snap, window, cx)
 }
 
