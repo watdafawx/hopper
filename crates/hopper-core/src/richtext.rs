@@ -2089,6 +2089,9 @@ fn link_at<'a>(s: &'a str, refs: &Refs) -> Option<(&'a str, String, usize)> {
     let text = s.get(1..close)?;
     let after = &s[close + 1..];
     if after.starts_with('(') {
+        if let Some((url, end)) = link_destination(after) {
+            return Some((text, url.to_string(), close + 1 + end));
+        }
         let end = after.find(')')?;
         let mut url = &after[1..end];
         if let Some((u, _)) = url.split_once(' ') {
@@ -2107,6 +2110,48 @@ fn link_at<'a>(s: &'a str, refs: &Refs) -> Option<(&'a str, String, usize)> {
         return refs.get(&ref_key(key)).map(|u| (text, u.clone(), close + 1 + label.len() + 2));
     }
     refs.get(&ref_key(text)).map(|u| (text, u.clone(), close + 1))
+}
+
+/// The address and length of an inline link's `(destination "title")` at the
+/// start of `after`: `<...>` may hold anything but `>`, a plain one may hold
+/// balanced parentheses (`x_(y)`), and a title may follow.
+fn link_destination(after: &str) -> Option<(&str, usize)> {
+    let body = after.strip_prefix('(')?;
+    let (url, rest) = if let Some(angled) = body.strip_prefix('<') {
+        let end = angled.find(['>', '\n'])?;
+        if angled.as_bytes()[end] != b'>' {
+            return None;
+        }
+        (&angled[..end], &angled[end + 1..])
+    } else {
+        let mut depth = 0usize;
+        let mut end = body.len();
+        for (i, c) in body.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' if depth == 0 => {
+                    end = i;
+                    break;
+                }
+                ')' => depth -= 1,
+                c if c.is_whitespace() => {
+                    end = i;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        (&body[..end], &body[end..])
+    };
+    let rest = rest.trim_start();
+    let rest = match rest.chars().next() {
+        Some(q @ ('"' | '\'')) => {
+            let close = rest[1..].find(q)?;
+            rest[1 + close + 1..].trim_start()
+        }
+        _ => rest,
+    };
+    rest.starts_with(')').then(|| (url, after.len() - rest.len() + 1))
 }
 
 /// CJK punctuation and fullwidth signs (`、。「」（）！`).
@@ -2238,7 +2283,10 @@ fn inline_md_run(s: &str, refs: &Refs, depth: u32) -> (String, bool) {
         }
         let link = if rest.starts_with("![") {
             link_at(&rest[1..], refs).map(|(alt, url, used)| {
-                let html = format!("<img src=\"{}\" alt=\"{}\">", url.replace('"', "%22"), alt.replace('"', "&quot;"));
+                // `#w=16` is the width [`to_markdown`] keeps with a picture.
+                let (src, width) = crate::imgcache::split_width(&url);
+                let size = width.map(|w| format!(" width=\"{w}\"")).unwrap_or_default();
+                let html = format!("<img src=\"{}\"{size} alt=\"{}\">", src.replace('"', "%22"), alt.replace('"', "&quot;"));
                 (html, used + 1)
             })
         } else if rest.starts_with('[') {
@@ -2715,8 +2763,13 @@ fn plain_line(line: &str) -> String {
 pub fn to_markdown(blocks: &[Block]) -> String {
     fn escape(t: &str) -> String {
         let mut out = String::with_capacity(t.len());
-        for c in t.chars() {
-            if matches!(c, '\\' | '*' | '_' | '`' | '[' | ']' | '#' | '<' | '>' | '|' | '~') {
+        for (i, c) in t.char_indices() {
+            // `&amp;` typed as text is those five characters, not an `&`.
+            let entity = c == '&' && {
+                let r = &t[i + 1..];
+                r.find(';').is_some_and(|e| (1..=32).contains(&e) && r[..e].chars().all(|c| c.is_ascii_alphanumeric() || c == '#'))
+            };
+            if entity || matches!(c, '\\' | '*' | '_' | '`' | '[' | ']' | '#' | '<' | '>' | '|' | '~') {
                 out.push('\\');
             }
             out.push(c);
@@ -2726,7 +2779,8 @@ pub fn to_markdown(blocks: &[Block]) -> String {
     fn url(u: &str) -> String {
         format!("<{}>", u.replace('>', "%3E"))
     }
-    fn span(s: &Span) -> String {
+    /// A link or a picture, complete with its own markers.
+    fn solid(s: &Span) -> String {
         if let Some(img) = &s.image {
             let alt: String = s.text.chars().filter(|c| !matches!(c, '[' | ']' | '\n')).collect();
             let t = format!("![{alt}]({})", url(&s.image_key().unwrap_or_default()));
@@ -2740,21 +2794,7 @@ pub fn to_markdown(blocks: &[Block]) -> String {
         // Markers must hug the text, so spaces move outside them.
         let (lead, rest) = text.split_at(text.len() - text.trim_start().len());
         let (core, trail) = rest.split_at(rest.trim_end().len());
-        let mut t = if s.code {
-            format!("`{}`", core.replace('`', "'"))
-        } else if s.link.is_none() {
-            // A bare URL becomes a link of its own; escaped, its `#` or `_`
-            // would end up in the address.
-            bare_urls(core)
-                .into_iter()
-                .map(|(part, is_url)| match is_url {
-                    true => format!("[{}]({})", escape(part), url(part)),
-                    false => escape(part),
-                })
-                .collect()
-        } else {
-            escape(core)
-        };
+        let mut t = if s.code { format!("`{}`", core.replace('`', "'")) } else { escape(core) };
         if s.strike && !s.code {
             t = format!("~~{t}~~");
         }
@@ -2764,13 +2804,164 @@ pub fn to_markdown(blocks: &[Block]) -> String {
         if s.bold {
             t = format!("**{t}**");
         }
-        if let Some(u) = &s.link {
-            t = format!("[{t}]({})", url(u));
+        match &s.link {
+            Some(u) => format!("{lead}[{t}]({}){trail}", url(u)),
+            None => format!("{lead}{t}{trail}"),
         }
-        format!("{lead}{t}{trail}")
+    }
+    /// Text without a link of its own, ready for the markers around it.
+    struct Atom {
+        text: String,
+        bold: bool,
+        italic: bool,
+        strike: bool,
+        code: bool,
+    }
+    fn atom(s: &Span) -> Atom {
+        let text = s.text.replace('\n', " ");
+        let text = if s.code {
+            let (lead, rest) = text.split_at(text.len() - text.trim_start().len());
+            let (core, trail) = rest.split_at(rest.trim_end().len());
+            if core.is_empty() { text.clone() } else { format!("{lead}`{}`{trail}", core.replace('`', "'")) }
+        } else {
+            // A bare URL becomes a link of its own; escaped, its `#` or `_`
+            // would end up in the address.
+            bare_urls(&text)
+                .into_iter()
+                .map(|(part, is_url)| match is_url {
+                    true => format!("[{}]({})", escape(part), url(part)),
+                    false => escape(part),
+                })
+                .collect()
+        };
+        Atom { text, bold: s.bold, italic: s.italic, strike: s.strike && !s.code, code: s.code }
+    }
+    /// Markers (`**`, `*`, `~~`) around the runs of `atoms` that share a style,
+    /// one style after the other as `order` lists them (indexes into bold,
+    /// italic, strike); spaces stay outside them.
+    fn wrap(atoms: &[Atom], order: &[usize], level: usize) -> String {
+        let Some(&which) = order.get(level) else {
+            return atoms.iter().map(|a| a.text.as_str()).collect();
+        };
+        let flag = |a: &Atom| [a.bold, a.italic, a.strike][which];
+        let mark = ["**", "*", "~~"][which];
+        let mut out = String::new();
+        let mut i = 0;
+        while i < atoms.len() {
+            let on = flag(&atoms[i]);
+            let n = atoms[i..].iter().take_while(|a| flag(a) == on).count();
+            let inner = wrap(&atoms[i..i + n], order, level + 1);
+            if on && !inner.trim().is_empty() {
+                let (lead, rest) = inner.split_at(inner.len() - inner.trim_start().len());
+                let (core, trail) = rest.split_at(rest.trim_end().len());
+                out.push_str(&format!("{lead}{mark}{core}{mark}{trail}"));
+            } else {
+                out.push_str(&inner);
+            }
+            i += n;
+        }
+        out
+    }
+    /// How many pairs of markers [`wrap`] would write in this order.
+    fn pairs(atoms: &[Atom], order: &[usize], level: usize) -> usize {
+        let Some(&which) = order.get(level) else { return 0 };
+        let flag = |a: &Atom| [a.bold, a.italic, a.strike][which];
+        let mut total = 0;
+        let mut i = 0;
+        while i < atoms.len() {
+            let on = flag(&atoms[i]);
+            let n = atoms[i..].iter().take_while(|a| flag(a) == on).count();
+            total += usize::from(on) + pairs(&atoms[i..i + n], order, level + 1);
+            i += n;
+        }
+        total
+    }
+    /// The nesting with the fewest markers: a sentence in italics with a bold
+    /// phrase at its end is one italic pair around one bold pair, not two
+    /// italic pairs and a bold one pressed together (`****`).
+    fn styled(atoms: &[Atom]) -> String {
+        let (bold_first, italic_first) = ([0, 1, 2], [1, 0, 2]);
+        let order = if pairs(atoms, &italic_first, 0) < pairs(atoms, &bold_first, 0) { italic_first } else { bold_first };
+        wrap(atoms, &order, 0)
+    }
+    /// A marker next to punctuation only works when a space or more
+    /// punctuation is on the other side (`**:**` after a letter shows as
+    /// typed), so punctuation at the edge of a styled run moves out of it.
+    fn free_edges(atoms: Vec<Atom>, before: Option<char>, after: Option<char>) -> Vec<Atom> {
+        let punct = |c: char| c.is_ascii_punctuation() || (!c.is_alphanumeric() && !c.is_whitespace());
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric());
+        let mut out: Vec<Atom> = Vec::with_capacity(atoms.len());
+        let n = atoms.len();
+        let firsts: Vec<Option<char>> = atoms.iter().map(|a| a.text.chars().next()).collect();
+        for (k, mut a) in atoms.into_iter().enumerate() {
+            let styled = (a.bold || a.italic || a.strike) && !a.code;
+            if styled {
+                let prev = out.last().and_then(|p| p.text.chars().next_back()).or(before);
+                let lead = a.text.chars().take_while(|&c| punct(c)).count();
+                if word(prev) && lead > 0 {
+                    let cut = a.text.char_indices().nth(lead).map_or(a.text.len(), |(i, _)| i);
+                    let head = Atom { text: a.text[..cut].to_string(), bold: false, italic: false, strike: false, code: false };
+                    a.text.drain(..cut);
+                    out.push(head);
+                }
+                let next = if k + 1 < n { firsts[k + 1] } else { after };
+                let trail = a.text.chars().rev().take_while(|&c| punct(c)).count();
+                if word(next) && trail > 0 && !a.text.is_empty() {
+                    let cut = a.text.char_indices().rev().nth(trail - 1).map_or(0, |(i, _)| i);
+                    let tail = Atom { text: a.text[cut..].to_string(), bold: false, italic: false, strike: false, code: false };
+                    a.text.truncate(cut);
+                    out.push(a);
+                    out.push(tail);
+                    continue;
+                }
+            }
+            out.push(a);
+        }
+        out
     }
     fn line(spans: &[Span]) -> String {
-        spans.iter().map(span).collect::<String>().trim().to_string()
+        // Runs of text without a link or picture are styled together, so
+        // neighbours with the same style share one pair of markers.
+        let mut out = String::new();
+        let mut run: Vec<Atom> = Vec::new();
+        let mut push = |out: &mut String, piece: &str| {
+            // `!` before a link would make it a picture.
+            if piece.starts_with('[') && out.ends_with('!') && !out.ends_with("\\!") {
+                out.pop();
+                out.push_str("\\!");
+            }
+            out.push_str(piece);
+        };
+        let flush = |out: &mut String, run: &mut Vec<Atom>, after: Option<char>, push: &mut dyn FnMut(&mut String, &str)| {
+            if run.is_empty() {
+                return;
+            }
+            let mut atoms = std::mem::take(run);
+            // A space between two bold (or italic, struck) words is bold too,
+            // so they share one pair of markers.
+            for i in 1..atoms.len().saturating_sub(1) {
+                if atoms[i].text.trim().is_empty() && !atoms[i].code {
+                    let (b, it, st) = (atoms[i - 1].bold && atoms[i + 1].bold, atoms[i - 1].italic && atoms[i + 1].italic, atoms[i - 1].strike && atoms[i + 1].strike);
+                    atoms[i].bold |= b;
+                    atoms[i].italic |= it;
+                    atoms[i].strike |= st;
+                }
+            }
+            let atoms = free_edges(atoms, out.chars().next_back(), after);
+            push(out, &styled(&atoms));
+        };
+        for (i, s) in spans.iter().enumerate() {
+            if s.image.is_some() || s.link.is_some() {
+                let piece = solid(s);
+                flush(&mut out, &mut run, piece.chars().next(), &mut push);
+                push(&mut out, &piece);
+            } else {
+                run.push(atom(s));
+            }
+            let _ = i;
+        }
+        flush(&mut out, &mut run, None, &mut push);
+        out.trim().to_string()
     }
     let mut out = String::new();
     let mut table_cols: Option<usize> = None;
@@ -4184,5 +4375,67 @@ Villager, Iron Golem
             seen += 1;
         }
         assert!(seen >= 40, "{seen} fixtures");
+    }
+
+    /// What `to_markdown` writes must read back as the same text and styles,
+    /// both in a Markdown viewer and in [`parse_markdown`] (update lists
+    /// are trimmed that way).
+    #[test]
+    fn to_markdown_reads_back_the_same() {
+        let pages = [
+            // Bold punctuation next to a letter has no valid markers.
+            "<p><b>Block API:</b>A set and <b>done!</b>Next, <i>Yes,</i>or no</p>",
+            // Neighbours with one style share a pair of markers.
+            "<p><b>Put the .zip in</b> <b><code>/saves</code></b> <b>now</b></p>",
+            // An italic sentence ending in a bold phrase, no space between.
+            "<p><i>Current values, restore </i><b><i>all of them</i></b><i>.</i></p>",
+            "<p><b>one </b><i>two</i> <b><i>three</i> four</b></p>",
+            // `!` before a link must not make a picture.
+            "<p>Great<b>!</b><a href=\"https://x.y/z\">link</a> and wow!<a href=\"https://x.y/z\">two</a></p>",
+            // Text that looks like an entity stays text.
+            "<p>-&amp;gt; and &amp;amp;t=1</p>",
+            // A small picture stays in its line.
+            "<p>Requires <a href=\"https://c.x/g\"><img src=\"https://m.x/a.png\" width=\"16\"></a> <a href=\"https://c.x/g\">Glitch</a> now</p>",
+            // A link address with parentheses.
+            "<p><a href=\"https://en.wikipedia.org/wiki/Rust_(language)\">Rust</a> and (<a href=\"https://x.y/a?b=(1)\">b</a>)</p>",
+        ];
+        for html in pages {
+            let a = parse(html);
+            let md = to_markdown(&a);
+            let b = parse_markdown(&md);
+            assert_eq!(a.len(), b.len(), "{html}\n{md}\n{a:?}\n{b:?}");
+            let (ta, tb): (String, String) = (a.iter().map(text).collect(), b.iter().map(text).collect());
+            assert_eq!(ta.split_whitespace().collect::<String>(), tb.split_whitespace().collect::<String>(), "{html}\n{md}");
+        }
+    }
+
+    #[test]
+    fn to_markdown_keeps_markers_valid() {
+        let md = |html: &str| to_markdown(&parse(html));
+        // Punctuation leaves the markers; neighbours share one pair.
+        assert_eq!(md("<p><b>Block API:</b>A set</p>"), "**Block API**:A set");
+        assert_eq!(md("<p><b>Block API:</b> A set</p>"), "**Block API:** A set");
+        assert_eq!(md("<p><b>Put in</b> <b><code>/x</code></b> <b>now</b></p>"), "**Put in `/x` now**");
+        assert_eq!(md("<p><b>Wow!</b>Next</p>"), "**Wow**!Next");
+        // Nested styles that start together, and one that ends a sentence.
+        assert_eq!(md("<p><i>soft </i><b><i>loud</i></b></p>"), "*soft **loud***");
+        // `!` before a link stays text.
+        assert_eq!(md("<p>wow!<a href=\"https://x.y/\">go</a></p>"), "wow\\![go](<https://x.y/>)");
+        // An entity typed as text stays text.
+        assert_eq!(md("<p>a &amp;gt; b &amp; c</p>"), "a \\&gt; b & c");
+    }
+
+    #[test]
+    fn link_destinations_may_hold_parentheses_and_titles() {
+        let url = |md: &str| parse_markdown(md).iter().flat_map(|b| b.spans.clone()).find_map(|s| s.link);
+        assert_eq!(url("[a](<https://x.y/p_(q)>)").as_deref(), Some("https://x.y/p_(q)"));
+        assert_eq!(url("[a](https://x.y/p_(q)) tail").as_deref(), Some("https://x.y/p_(q)"));
+        assert_eq!(url("[a](https://x.y/ \"a title (x)\")").as_deref(), Some("https://x.y/"));
+        assert_eq!(url("[a](<https://x.y/a b?c=1&d=2>)").as_deref(), Some("https://x.y/a b?c=1&d=2"));
+        assert_eq!(url("see (a [b](https://x.y/) c)").as_deref(), Some("https://x.y/"));
+        // A width kept with a picture makes it a small inline one again.
+        let b = parse_markdown("Needs ![G](<https://x.y/i.png#w=16>) now");
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert_eq!(b[0].spans.iter().find(|s| s.image.is_some()).and_then(|s| s.width), Some(16));
     }
 }
