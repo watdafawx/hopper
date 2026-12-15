@@ -18,6 +18,7 @@ use crate::install::Update;
 use crate::instances::{Addon, Instance};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 /// The content kinds an instance lists in its own tab, in tab order: mods,
 /// resource packs, shaders, data packs.
@@ -254,35 +255,99 @@ fn read_all(path: &Path) -> HashMap<String, Vec<Update>> {
 /// The list saved for an instance by an earlier run, minus offers whose
 /// file changed since.
 pub fn load(root: &Path, addons: &[Addon]) -> Option<Vec<Update>> {
-    let mut all = read_all(&saved_path()?);
-    let mut list = all.remove(&root.to_string_lossy().to_string())?;
+    let mut list = load_from(&saved_path()?, &root.to_string_lossy())?;
     list.retain_mut(|u| still_applies(u, addons));
     Some(list)
 }
 
-/// Saves an instance's list for the next run (`None` forgets it).
+/// An instance's saved list, counting one still waiting to be written.
+fn load_from(path: &Path, key: &str) -> Option<Vec<Update>> {
+    // Nothing is half written while this is held.
+    let _w = lock(&WRITING);
+    if let Some(l) = lock(&QUEUED).lists.get(key) {
+        return l.clone();
+    }
+    read_all(path).remove(key)
+}
+
+/// Saves an instance's list for the next run (`None` forgets it). The
+/// file holds every instance's list, and an Update all saves once per
+/// finished mod: reading and writing it each time stalled the window, so
+/// a thread of its own writes it, and lists that come faster than the disk
+/// are merged (the newest per instance wins). One lost on a sudden exit
+/// only shows offers a check soon corrects.
 pub fn save(root: &Path, list: Option<&[Update]>) {
     let Some(path) = saved_path() else { return };
-    let mut all = read_all(&path);
-    let key = root.to_string_lossy().to_string();
-    match list {
-        Some(l) => {
-            if all.get(&key).is_some_and(|old| same(old, l)) {
+    queue(path, root.to_string_lossy().into_owned(), list.map(<[Update]>::to_vec));
+}
+
+/// Lists waiting for the writer, by instance, and whether it runs.
+#[derive(Default)]
+struct Queued {
+    lists: HashMap<String, Option<Vec<Update>>>,
+    busy: bool,
+}
+
+static QUEUED: std::sync::LazyLock<Mutex<Queued>> = std::sync::LazyLock::new(Mutex::default);
+/// Held while a batch is taken and written, so [`load_from`] never reads
+/// the file between the two.
+static WRITING: Mutex<()> = Mutex::new(());
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn queue(path: PathBuf, key: String, list: Option<Vec<Update>>) {
+    let mut q = lock(&QUEUED);
+    q.lists.insert(key, list);
+    if q.busy {
+        return;
+    }
+    q.busy = true;
+    drop(q);
+    let p = path.clone();
+    if std::thread::Builder::new().name("update-list-save".into()).spawn(move || write_queued(&p)).is_err() {
+        write_queued(&path);
+    }
+}
+
+/// Writes batches until none waits.
+fn write_queued(path: &Path) {
+    loop {
+        let _w = lock(&WRITING);
+        let batch = {
+            let mut q = lock(&QUEUED);
+            if q.lists.is_empty() {
+                q.busy = false;
                 return;
             }
-            all.insert(key, l.to_vec());
-        }
-        None => {
-            if all.remove(&key).is_none() {
-                return;
+            std::mem::take(&mut q.lists)
+        };
+        write_lists(path, batch);
+    }
+}
+
+fn write_lists(path: &Path, batch: HashMap<String, Option<Vec<Update>>>) {
+    let mut all = read_all(path);
+    let mut changed = false;
+    for (key, list) in batch {
+        changed |= match list {
+            Some(l) if all.get(&key).is_some_and(|old| same(old, &l)) => false,
+            Some(l) => {
+                all.insert(key, l);
+                true
             }
-        }
+            None => all.remove(&key).is_some(),
+        };
+    }
+    if !changed {
+        return;
     }
     let Ok(bytes) = serde_json::to_vec(&all) else { return };
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Err(e) = crate::instances::write_atomic(&path, &bytes) {
+    if let Err(e) = crate::instances::write_atomic(path, &bytes) {
         log::warn!("saving the mod update lists: {e:#}");
     }
 }
@@ -591,5 +656,33 @@ mod tests {
         let back: Vec<Update> = serde_json::from_slice(&serde_json::to_vec(&v).unwrap()).unwrap();
         assert!(same(&v, &back));
         assert_eq!(back[0].file.file_name, "new-1.jar");
+    }
+
+    /// Many saves in a row end with the newest list per instance, in the
+    /// file and for a load that comes before the writer is done.
+    #[test]
+    fn queued_saves_keep_the_newest_list() {
+        let dir = std::env::temp_dir().join(format!("hopper-update-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("mod-updates.json");
+        write_lists(&path, HashMap::from([("gone".to_string(), Some(vec![offer(9, "z.jar", 90)]))]));
+        for n in 1..=50 {
+            queue(path.clone(), "a".into(), Some((1..=n).map(|i| offer(i, "a.jar", i * 10)).collect()));
+        }
+        queue(path.clone(), "b".into(), Some(vec![offer(2, "b.jar", 20)]));
+        queue(path.clone(), "gone".into(), None);
+        assert_eq!(load_from(&path, "a").map(|l| l.len()), Some(50));
+        assert!(load_from(&path, "gone").is_none());
+        // Once the writer is done, the file says the same.
+        let t = std::time::Instant::now();
+        while lock(&QUEUED).busy {
+            assert!(t.elapsed() < std::time::Duration::from_secs(10), "the writer never finished");
+            std::thread::yield_now();
+        }
+        let all = read_all(&path);
+        assert_eq!(all.get("a").map(Vec::len), Some(50));
+        assert_eq!(all.get("b").map(Vec::len), Some(1));
+        assert!(!all.contains_key("gone"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
