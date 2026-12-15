@@ -20,6 +20,12 @@
 # upload also R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_ENDPOINT, R2_BUCKET.
 # Needs OpenSSL 3 (Git for Windows ships it), gh unless the files and
 # -NotesFile are given, and the AWS CLI to upload.
+#
+# Pruning: after latest.json is up, prune-mirror.ps1 deletes this product's
+# release files older than the newest -Keep versions (default 3); clients never
+# read them (older versions come from GitHub). The R2 token must be allowed to
+# delete objects. A prune failure only warns: the release is already published.
+# -NoPrune skips it; -DryRun never prunes.
 
 param(
     [Parameter(Mandatory)][string]$Tag,
@@ -32,6 +38,9 @@ param(
     # The notes as a file; default: the GitHub release's body.
     [string]$NotesFile,
     [string]$Repo = 'watdafawx/hopper',
+    # How many versions of this product stay on the mirror.
+    [ValidateRange(1, 1000)][int]$Keep = 3,
+    [switch]$NoPrune,
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
@@ -167,6 +176,16 @@ try {
         "Mirror: $Product $version published."
     } finally {
         foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
+    }
+    # After latest.json, so it never names a deleted file. Never fails the release.
+    if (-not $NoPrune) {
+        try {
+            $global:LASTEXITCODE = 0
+            & (Join-Path $PSScriptRoot 'prune-mirror.ps1') -Product $Product -Keep $Keep
+            if ($LASTEXITCODE -ne 0) { Write-Warning "Mirror: $Product was not pruned (exit $LASTEXITCODE); the release is published." }
+        } catch {
+            Write-Warning "Mirror: pruning $Product failed, the release is published anyway: $_"
+        }
     }
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue

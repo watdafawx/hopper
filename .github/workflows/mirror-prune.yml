@@ -1,0 +1,63 @@
+name: Prune update mirror
+
+# Deletes old release files from the update mirror (the R2 bucket), keeping the
+# newest 3 versions per product (scripts/prune-mirror.ps1). Run by hand; the
+# release workflows already prune after each publish. Start with a dry run:
+#
+#   gh workflow run mirror-prune.yml -f product=hopper -f dry_run=true
+#
+# then read the log (gh run list --workflow mirror-prune.yml; gh run view <id> --log)
+# and, when it lists the right files, run it again with -f dry_run=false.
+
+on:
+  workflow_dispatch:
+    inputs:
+      product:
+        description: Which mirror folder to prune
+        type: choice
+        options: [both, hopper, hopperd]
+        default: both
+      dry_run:
+        description: Only list what would be deleted
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-prune
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prune the mirror
+        shell: pwsh
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          PRODUCT: ${{ inputs.product }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if (-not ($env:R2_ACCESS_KEY_ID -and $env:R2_SECRET_ACCESS_KEY -and $env:R2_ENDPOINT -and $env:R2_BUCKET)) {
+            "No mirror secrets (R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_ENDPOINT, R2_BUCKET): skipped."
+            exit 0
+          }
+          $products = if ($env:PRODUCT -eq 'both') { @('hopper', 'hopperd') } else { @($env:PRODUCT) }
+          $dry = $env:DRY_RUN -eq 'true'
+          $failed = @()
+          foreach ($p in $products) {
+            "== $p$(if ($dry) { ' (dry run)' })"
+            $global:LASTEXITCODE = 0
+            if ($dry) { ./scripts/prune-mirror.ps1 -Product $p -DryRun } else { ./scripts/prune-mirror.ps1 -Product $p }
+            if ($LASTEXITCODE -ne 0) { $failed += $p }
+          }
+          if ($failed) {
+            "::error title=Mirror prune::Nothing was deleted for: $($failed -join ', ') (see the warning above)."
+            exit 1
+          }
