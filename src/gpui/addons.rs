@@ -909,6 +909,9 @@ pub struct AddonsView {
     pub(crate) selected: HashSet<String>,
     /// What the selection bar says about the picks (see [`BulkFacts`]).
     bulk_facts: Option<BulkFacts>,
+    /// The headings and rows as a cached view of their own: a caret blink
+    /// in the search box redraws this view, and they needn't draw again.
+    table_part: Option<Entity<crate::part::Part<AddonsView>>>,
     /// The selection bar's "Install in another instance" list while it is open.
     bar_menu: Option<Entity<PopupMenu>>,
     /// Resource packs Paxi (or another global folder) also has: shown,
@@ -1106,6 +1109,7 @@ impl AddonsView {
             sort: (SortCol::Added, false),
             selected: HashSet::new(),
             bulk_facts: None,
+            table_part: None,
             bar_menu: None,
             pick: PickState::default(),
             pick_anchor: None,
@@ -1162,6 +1166,19 @@ impl AddonsView {
     /// `logos::LogoLayer`.
     pub fn logos(&self) -> &crate::logos::Slots {
         &self.logos
+    }
+
+    /// The view the rows are drawn in, under which their logos are marked.
+    pub(crate) fn table_view(&self) -> Option<EntityId> {
+        self.table_part.as_ref().map(Entity::entity_id)
+    }
+
+    /// Whether the caret blinks in the search box. Each blink redraws this
+    /// view and every view around it; the views around leave their caches
+    /// off meanwhile, so the cached table inside is reused as it was (a view
+    /// drawn again inside a cached one that redraws is always drawn again).
+    pub(crate) fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.search.read(cx).focus_handle(cx).is_focused(window)
     }
 
     pub(crate) fn open_peek(&mut self, project: u64, cx: &mut Context<Self>) {
@@ -3491,6 +3508,151 @@ impl AddonsView {
         self.marks = None;
         self.want_marks(cx);
         cx.notify();
+    }
+
+    /// The column headings and the rows (or why there are none): a view of
+    /// their own (see `table_part`), drawn from the table `render` keeps.
+    fn table_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(inst) = self.table.inst.clone() else {
+            return div().into_any_element();
+        };
+        let rows = self.table.rows.clone();
+        let header = self.header(&rows, &inst, cx);
+        let count = rows.len();
+        let body: AnyElement = if count == 0 {
+            let filtered = !(self.query.is_empty() && self.show == Show::All && !self.added_only && !self.cfg_changed_only);
+            // Only the Updates filter on, and nothing to update.
+            let up_to_date = self.show == Show::Updates && self.query.is_empty() && !self.added_only;
+            // Only the pack's own mods have newer files: say so, and list them.
+            let n_pack = self.table.pack_ups.by_pid.len();
+            let state = if up_to_date && n_pack > 0 {
+                widgets::empty_state(
+                    IconName::CircleCheck,
+                    "Your mods are up to date",
+                    Some("Some mods the pack ships have newer files. They update one at a time.".into()),
+                    cx,
+                )
+                .child(
+                    Button::new("empty-pack-newer")
+                        .small()
+                        .outline()
+                        .label(format!("Newer than the pack ships ({n_pack})"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show = Show::PackNewer;
+                            cx.notify();
+                        })),
+                )
+            } else if up_to_date {
+                widgets::empty_state(
+                    IconName::CircleCheck,
+                    "All up to date",
+                    Some("Every item here is on its newest version.".into()),
+                    cx,
+                )
+                .child(
+                    Button::new("empty-show-all")
+                        .small()
+                        .outline()
+                        .label("Show all")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show = Show::All;
+                            cx.notify();
+                        })),
+                )
+            } else if filtered {
+                widgets::empty_state(
+                    IconName::Search,
+                    "Nothing matches",
+                    Some("No item here fits the search and filters.".into()),
+                    cx,
+                )
+                .child(
+                    Button::new("empty-clear")
+                        .small()
+                        .outline()
+                        .label("Clear search and filters")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.search.update(cx, |s, cx| s.set_value("", window, cx));
+                            this.query.clear();
+                            this.show = Show::All;
+                            this.added_only = false;
+                            this.cfg_changed_only = false;
+                            cx.notify();
+                        })),
+                )
+            } else if let Some(empty) = self.location_empty(cx) {
+                empty
+            } else {
+                self.content_empty(cx)
+            };
+            widgets::empty_top(state).into_any_element()
+        } else {
+            // The list measures its first row twice before drawing the rows
+            // on screen (see `render_rows`).
+            self.measuring = 2;
+            div()
+                .id("addon-table")
+                .on_drag_move::<PickDrag>(cx.listener(|this, e: &DragMoveEvent<PickDrag>, window, cx| {
+                    let row_h = rems(ROW_H).to_pixels(window.rem_size());
+                    drag_pick::moved(this, e.event.position.y, row_h, window, cx)
+                }))
+                .on_mouse_up(MouseButton::Left, cx.listener(|this, _, w, cx| drag_pick::released(this, w, cx)))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, w, cx| drag_pick::released(this, w, cx)))
+                .on_hover(cx.listener(|this, h: &bool, _, _| this.settle.pointer_in = *h))
+                // The mouse takes over: the key cursor's row stops showing
+                // its controls, and a menu that closed without saying so
+                // lets its row go too.
+                .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+                    if this.keys {
+                        this.keys = false;
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.menu_for = None))
+                .track_focus(&self.focus)
+                .key_context("AddonsTable")
+                .on_action(cx.listener(|this, _: &RowUp, _, cx| this.on_row_key(-1, cx)))
+                .on_action(cx.listener(|this, _: &RowDown, _, cx| this.on_row_key(1, cx)))
+                .on_action(cx.listener(|this, _: &RowPageUp, _, cx| this.on_row_key(-10, cx)))
+                .on_action(cx.listener(|this, _: &RowPageDown, _, cx| this.on_row_key(10, cx)))
+                .on_action(cx.listener(|this, _: &RowFirst, _, cx| this.move_cursor(0, cx)))
+                .on_action(cx.listener(|this, _: &RowLast, _, cx| this.move_cursor(isize::MAX, cx)))
+                .on_action(cx.listener(Self::on_toggle))
+                .on_action(cx.listener(Self::on_open))
+                .on_action(cx.listener(|this, _: &RowStretchUp, _, cx| this.stretch(-1, cx)))
+                .on_action(cx.listener(|this, _: &RowStretchDown, _, cx| this.stretch(1, cx)))
+                .on_action(cx.listener(|this, _: &RowPickAll, _, cx| this.pick_all(cx)))
+                .on_action(cx.listener(|this, _: &RowRemove, w, cx| this.on_remove_key(w, cx)))
+                .on_action(cx.listener(|this, _: &RowPickNone, _, cx| {
+                    // Nothing picked: Esc goes on to close the panel or page.
+                    if this.selected.is_empty() {
+                        cx.propagate();
+                        return;
+                    }
+                    this.selected.clear();
+                    cx.notify();
+                }))
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .child(
+                    uniform_list(
+                        "addon-rows",
+                        count,
+                        cx.processor(|this, range: Range<usize>, window, cx| {
+                            this.render_rows(range, window, cx)
+                        }),
+                    )
+                    .track_scroll(&self.scroll)
+                    .size_full()
+                    .map(|l| if self.cols.slim { l.px(rems(SLIM_MARGIN)) } else { l.px_6() })
+                    // Room for the floating selection bar under the last row.
+                    .map(|l| if self.selected.is_empty() { l.pb_4() } else { l.pb_20() }),
+                )
+                .vertical_scrollbar(&self.scroll)
+                .into_any_element()
+        };
+        v_flex().size_full().child(header).child(body).into_any_element()
     }
 
     fn render_rows(
@@ -6974,7 +7136,6 @@ impl Render for AddonsView {
         let tabs = self.location_row(cx);
         let global_head = self.location_caption(cx);
         let updates = self.table.updates.clone();
-        let rows = self.table.rows.clone();
         // Narrow with the instance list open: offer its room, once.
         let hint = self.class == cf::CLASS_MODS
             && self.list_open
@@ -6983,147 +7144,28 @@ impl Render for AddonsView {
             && window.viewport_size().width < px(1100.);
         let toolbar = self.toolbar(&inst, &updates, hint, cx);
         let bulk = self.bulk_bar(&inst, &updates, cx);
-        let header = self.header(&rows, &inst, cx);
-        let count = rows.len();
-        let body: AnyElement = if count == 0 {
-            let filtered = !(self.query.is_empty() && self.show == Show::All && !self.added_only && !self.cfg_changed_only);
-            // Only the Updates filter on, and nothing to update.
-            let up_to_date = self.show == Show::Updates && self.query.is_empty() && !self.added_only;
-            // Only the pack's own mods have newer files: say so, and list them.
-            let n_pack = self.table.pack_ups.by_pid.len();
-            let state = if up_to_date && n_pack > 0 {
-                widgets::empty_state(
-                    IconName::CircleCheck,
-                    "Your mods are up to date",
-                    Some("Some mods the pack ships have newer files. They update one at a time.".into()),
+        let table = self
+            .table_part
+            .get_or_insert_with(|| {
+                let view = cx.entity();
+                crate::part::Part::new(
+                    &view,
+                    |a, me, _, cx| {
+                        // Its logos are marked again as it lays out.
+                        a.logos.clear(me);
+                        a.table_body(cx)
+                    },
                     cx,
                 )
-                .child(
-                    Button::new("empty-pack-newer")
-                        .small()
-                        .outline()
-                        .label(format!("Newer than the pack ships ({n_pack})"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show = Show::PackNewer;
-                            cx.notify();
-                        })),
-                )
-            } else if up_to_date {
-                widgets::empty_state(
-                    IconName::CircleCheck,
-                    "All up to date",
-                    Some("Every item here is on its newest version.".into()),
-                    cx,
-                )
-                .child(
-                    Button::new("empty-show-all")
-                        .small()
-                        .outline()
-                        .label("Show all")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show = Show::All;
-                            cx.notify();
-                        })),
-                )
-            } else if filtered {
-                widgets::empty_state(
-                    IconName::Search,
-                    "Nothing matches",
-                    Some("No item here fits the search and filters.".into()),
-                    cx,
-                )
-                .child(
-                    Button::new("empty-clear")
-                        .small()
-                        .outline()
-                        .label("Clear search and filters")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.search.update(cx, |s, cx| s.set_value("", window, cx));
-                            this.query.clear();
-                            this.show = Show::All;
-                            this.added_only = false;
-                            this.cfg_changed_only = false;
-                            cx.notify();
-                        })),
-                )
-            } else if let Some(empty) = self.location_empty(cx) {
-                empty
-            } else {
-                self.content_empty(cx)
-            };
-            widgets::empty_top(state).into_any_element()
-        } else {
-            // The list measures its first row twice before drawing the rows
-            // on screen (see `render_rows`).
-            self.measuring = 2;
-            div()
-                .id("addon-table")
-                .on_drag_move::<PickDrag>(cx.listener(|this, e: &DragMoveEvent<PickDrag>, window, cx| {
-                    let row_h = rems(ROW_H).to_pixels(window.rem_size());
-                    drag_pick::moved(this, e.event.position.y, row_h, window, cx)
-                }))
-                .on_mouse_up(MouseButton::Left, cx.listener(|this, _, w, cx| drag_pick::released(this, w, cx)))
-                .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, w, cx| drag_pick::released(this, w, cx)))
-                .on_hover(cx.listener(|this, h: &bool, _, _| this.settle.pointer_in = *h))
-                // The mouse takes over: the key cursor's row stops showing
-                // its controls, and a menu that closed without saying so
-                // lets its row go too.
-                .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
-                    if this.keys {
-                        this.keys = false;
-                        cx.notify();
-                    }
-                }))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.menu_for = None))
-                .track_focus(&self.focus)
-                .key_context("AddonsTable")
-                .on_action(cx.listener(|this, _: &RowUp, _, cx| this.on_row_key(-1, cx)))
-                .on_action(cx.listener(|this, _: &RowDown, _, cx| this.on_row_key(1, cx)))
-                .on_action(cx.listener(|this, _: &RowPageUp, _, cx| this.on_row_key(-10, cx)))
-                .on_action(cx.listener(|this, _: &RowPageDown, _, cx| this.on_row_key(10, cx)))
-                .on_action(cx.listener(|this, _: &RowFirst, _, cx| this.move_cursor(0, cx)))
-                .on_action(cx.listener(|this, _: &RowLast, _, cx| this.move_cursor(isize::MAX, cx)))
-                .on_action(cx.listener(Self::on_toggle))
-                .on_action(cx.listener(Self::on_open))
-                .on_action(cx.listener(|this, _: &RowStretchUp, _, cx| this.stretch(-1, cx)))
-                .on_action(cx.listener(|this, _: &RowStretchDown, _, cx| this.stretch(1, cx)))
-                .on_action(cx.listener(|this, _: &RowPickAll, _, cx| this.pick_all(cx)))
-                .on_action(cx.listener(|this, _: &RowRemove, w, cx| this.on_remove_key(w, cx)))
-                .on_action(cx.listener(|this, _: &RowPickNone, _, cx| {
-                    // Nothing picked: Esc goes on to close the panel or page.
-                    if this.selected.is_empty() {
-                        cx.propagate();
-                        return;
-                    }
-                    this.selected.clear();
-                    cx.notify();
-                }))
-                .flex_1()
-                .min_h_0()
-                .relative()
-                .child(
-                    uniform_list(
-                        "addon-rows",
-                        count,
-                        cx.processor(|this, range: Range<usize>, window, cx| {
-                            this.render_rows(range, window, cx)
-                        }),
-                    )
-                    .track_scroll(&self.scroll)
-                    .size_full()
-                    .map(|l| if self.cols.slim { l.px(rems(SLIM_MARGIN)) } else { l.px_6() })
-                    // Room for the floating selection bar under the last row.
-                    .map(|l| if self.selected.is_empty() { l.pb_4() } else { l.pb_20() }),
-                )
-                .vertical_scrollbar(&self.scroll)
-                .into_any_element()
-        };
+            })
+            .clone();
         let list = v_flex()
             .gap_3()
             .children(tabs)
             .children(global_head)
             .child(toolbar)
-            .child(v_flex().flex_1().min_h_0().child(header).child(body));
+            // The column's size is in the cache style (a cached view sizes by it).
+            .child(AnyView::from(table).cached(StyleRefinement::default().flex_1().min_h_0().w_full()));
         list.size_full().relative().children(bulk).into_any_element()
     }
 }

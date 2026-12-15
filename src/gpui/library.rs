@@ -3024,12 +3024,19 @@ impl LibraryView {
             .into_any_element()
     }
 
-    fn tab_body(&self, inst: &Instance, cx: &mut Context<Self>) -> AnyElement {
+    fn tab_body(&self, inst: &Instance, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         // Every tab has its own arm: a new one won't compile until it has a body.
         match self.tab {
             InstTab::Mods | InstTab::ResourcePacks | InstTab::Shaders | InstTab::Datapacks => {
                 self.addons_drawn.set(true);
-                cached(self.addons.clone())
+                // Uncached while its search box has the caret: each blink
+                // redraws the tab, and a cached tab that redraws draws its
+                // cached table again too (see `AddonsView::typing`).
+                if self.typing(window, cx) {
+                    div().size_full().child(self.addons.clone()).into_any_element()
+                } else {
+                    cached(self.addons.clone())
+                }
             }
             InstTab::Overview => self.overview_body(inst, cx),
             InstTab::Server => self.server_tab(cx),
@@ -3039,6 +3046,12 @@ impl LibraryView {
             InstTab::Settings => cached(self.settings.clone()),
             InstTab::Logs => cached(self.logs.clone()),
         }
+    }
+
+    /// Whether the caret blinks in the open Mods (or packs) tab's search box.
+    fn typing(&self, window: &Window, cx: &App) -> bool {
+        matches!(self.tab, InstTab::Mods | InstTab::ResourcePacks | InstTab::Shaders | InstTab::Datapacks)
+            && self.addons.read(cx).typing(window, cx)
     }
 
     /// The open tab's cached view. Not Overview (drawn with the page) nor
@@ -3347,7 +3360,7 @@ impl LibraryView {
         let header = self.header(&inst, cx);
         let tabs = self.tabs(&inst, window.has_active_dialog(cx), cx);
         let sub_tabs = self.sub_tabs(&inst, window, cx);
-        let body = self.tab_body(&inst, cx);
+        let body = self.tab_body(&inst, window, cx);
         let anim = format!("{}:{}", inst.root.display(), self.tab.label());
         // The page scrolls when the header, tabs and notices leave the tab
         // less than DETAIL_CONTENT_MIN (zoom 200 in a small window): a flex
@@ -3759,7 +3772,8 @@ impl Render for LibraryView {
         // Cached while the hero rests. While it moves, each of its frames
         // would miss the cache and redraw every cached tab inside; left
         // uncached, a hero frame only re-lays out the page around the tab.
-        let page = if crate::hero_drift::moving(cx) {
+        // The same while a caret blinks in the tab's search box.
+        let page = if crate::hero_drift::moving(cx) || self.typing(window, cx) {
             div().flex_1().min_w_0().h_full().child(AnyView::from(page)).into_any_element()
         } else {
             AnyView::from(page).cached(StyleRefinement::default().flex_1().min_w_0().h_full()).into_any_element()
@@ -3881,9 +3895,9 @@ impl LibraryView {
     /// when the page drew it, and the peek when it's open. Called as the
     /// page draws; a reused page keeps what it said.
     fn show_logos(&self, cx: &App) {
-        let table = self.addons_drawn.get().then(|| self.addons.entity_id());
+        let table = self.addons_drawn.get().then(|| [Some(self.addons.entity_id()), self.addons.read(cx).table_view()]);
         let peek = self.peek_shown(cx).map(|p| p.entity_id());
-        self.addons.read(cx).logos().show(table.into_iter().chain(peek));
+        self.addons.read(cx).logos().show(table.into_iter().flatten().flatten().chain(peek));
     }
 }
 
