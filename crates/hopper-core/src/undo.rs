@@ -240,10 +240,34 @@ pub fn undo(inst: &mut Instance, f: &Saved) -> anyhow::Result<PathBuf> {
             if let (Some(now), Some((folder, was))) = (f.now.as_deref(), f.restore_to.rsplit_once('/')) {
                 crate::pack_follow::follow(&inst.root, folder, now, was);
             }
+            // A removed pack (or its Paxi copy) whose entry went with it:
+            // the entry comes back too, or its row would be a nameless file.
+            if let Some(a) = f.src.as_ref().and_then(|r| r.addon.as_ref())
+                && entry_goes_back(inst, a, &dest)
+            {
+                inst.addons.push(a.clone());
+                inst.save()?;
+            }
             forget(f);
             Ok(dest)
         }
     }
+}
+
+/// Whether `a`, the entry History noted for a file put back at `dest`, goes
+/// back in the instance: the file is that entry's own (in its folder, or a
+/// pack's copy in another of its places, such as Paxi) and nothing in the
+/// instance stands for it now, by file or by project. An update's Undo
+/// finds the newer file's entry and leaves the list alone.
+fn entry_goes_back(inst: &Instance, a: &Addon, dest: &Path) -> bool {
+    let name = dest.file_name().unwrap_or_default().to_string_lossy();
+    let file = name.strip_suffix(".disabled").unwrap_or(&name);
+    file.eq_ignore_ascii_case(&a.file_name)
+        && (a.is_pack_class() || inst.addon_path(a) == dest)
+        && !inst
+            .addons
+            .iter()
+            .any(|x| x.file_name.eq_ignore_ascii_case(&a.file_name) || (a.project_id != 0 && x.project_id == a.project_id))
 }
 
 /// Undoes a record-only entry: removes a mod that was added (it goes to
@@ -713,5 +737,89 @@ mod tests {
         assert_eq!(closest(&r, &files), 1);
         r.addon = Some(Addon { file_date: "2025-12".into(), ..Default::default() });
         assert_eq!(closest(&r, &files), 2);
+    }
+
+    /// An instance with one tracked resource pack, `p.zip`, in its own
+    /// folder and in Paxi's.
+    fn pack_instance(tag: &str) -> Instance {
+        let dir = std::env::temp_dir().join(format!("hopper-undo-rp-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for d in ["resourcepacks", "config/paxi/resourcepacks", "mods"] {
+            fs::create_dir_all(dir.join(d)).unwrap();
+            fs::write(dir.join(d).join(if d == "mods" { "m.jar" } else { "p.zip" }), d).unwrap();
+        }
+        let a = |f: &str, pid: u64, class_id: u32| Addon {
+            file_name: f.into(),
+            project_id: pid,
+            file_id: pid * 10,
+            name: format!("Name {pid}"),
+            author: "Someone".into(),
+            date_added: "2026-09-07T08:52:31Z".into(),
+            enabled: true,
+            class_id,
+            ..Default::default()
+        };
+        let inst = Instance { name: "rp".into(), root: dir, addons: vec![a("m.jar", 1, cf::CLASS_MODS), a("p.zip", 5, cf::CLASS_RESOURCE_PACKS)], ..Default::default() };
+        inst.save().unwrap();
+        inst
+    }
+
+    /// History's entry that puts back `rel` (relative to the instance).
+    fn saved_for(inst: &Instance, rel: &str) -> Saved {
+        crate::backups::list(&inst.root).into_iter().flat_map(|s| s.files).find(|f| f.restore_to == rel).unwrap()
+    }
+
+    /// A pack removed with its row (the Packs tab's Remove: Paxi's copy set
+    /// aside first, then the instance's with its entry) comes back from
+    /// History as the same row, whichever copy goes back first, and once.
+    #[test]
+    fn a_removed_pack_comes_back_with_its_entry() {
+        let mut inst = pack_instance("removed");
+        let paxi = inst.root.join("config/paxi/resourcepacks/p.zip");
+        crate::sync::backup_into(&inst.root, &paxi).unwrap().unwrap();
+        crate::install::remove_many(&mut inst, &["p.zip".to_string()]).unwrap();
+        assert!(inst.addon_by_file("p.zip").is_none());
+
+        // History names it from the entry, for both copies.
+        let own = saved_for(&inst, "resourcepacks/p.zip");
+        assert_eq!(own.src.as_ref().and_then(|r| r.addon.as_ref()).map(|a| a.name.as_str()), Some("Name 5"));
+        let copy = saved_for(&inst, "config/paxi/resourcepacks/p.zip");
+        assert!(copy.src.is_some());
+
+        // Paxi's copy first: the row is back whole.
+        undo(&mut inst, &copy).unwrap();
+        assert!(paxi.is_file());
+        let a = inst.addon_by_file("p.zip").expect("the entry is back");
+        assert_eq!((a.name.as_str(), a.author.as_str(), a.project_id, a.date_added.as_str()), ("Name 5", "Someone", 5, "2026-09-07T08:52:31Z"));
+        assert!(crate::instances::load(&inst.root).unwrap().addon_by_file("p.zip").is_some(), "and saved");
+        // Then the instance's own: the file, no second entry.
+        let own = saved_for(&inst, "resourcepacks/p.zip");
+        undo(&mut inst, &own).unwrap();
+        assert!(inst.root.join("resourcepacks/p.zip").is_file());
+        assert_eq!(inst.addons.iter().filter(|a| a.project_id == 5).count(), 1);
+        let _ = fs::remove_dir_all(&inst.root);
+    }
+
+    /// An update's Undo puts the old zip back beside the entry of the newer
+    /// one: no second entry for the project. A config never carries one.
+    #[test]
+    fn a_pack_entry_never_doubles_and_configs_have_none() {
+        let mut inst = pack_instance("updated");
+        let old = inst.root.join("resourcepacks/p.zip");
+        crate::sync::backup_into(&inst.root, &old).unwrap().unwrap();
+        // The update's new file has the entry now.
+        inst.addons[1].file_name = "p-2.zip".into();
+        fs::write(inst.root.join("resourcepacks/p-2.zip"), "new").unwrap();
+        inst.save().unwrap();
+        let own = saved_for(&inst, "resourcepacks/p.zip");
+        undo(&mut inst, &own).unwrap();
+        assert!(old.is_file());
+        assert_eq!(inst.addons.iter().filter(|a| a.project_id == 5).map(|a| a.file_name.as_str()).collect::<Vec<_>>(), ["p-2.zip"]);
+
+        fs::create_dir_all(inst.root.join("config")).unwrap();
+        let cfg = inst.root.join("config/p.zip.toml");
+        fs::write(&cfg, "x").unwrap();
+        assert!(crate::backups::ids_for(&inst.root, &cfg).is_none());
+        let _ = fs::remove_dir_all(&inst.root);
     }
 }
