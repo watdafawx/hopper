@@ -630,6 +630,13 @@ fn inst_print(inst: &Instance) -> u64 {
         (a.enabled, a.from_pack, a.locked, a.class_id, &a.env, &a.date_added).hash(&mut h);
         (&a.mr_project, &a.page, &a.locked_version).hash(&mut h);
     }
+    h.finish()
+}
+
+fn fingerprint(store: &Store, root: &Path, class: u32, inst: u64) -> Option<u64> {
+    store.instance(root)?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (root, class, inst).hash(&mut h);
     // Modrinth's word on untagged mods' sides landed.
     hopper::modsides::generation().hash(&mut h);
     // Switches waiting for the game show on the switch and in the notice.
@@ -1396,13 +1403,17 @@ impl AddonsView {
         // server's crash has its own strip on the Servers page.
         if let Some(root) = self.root.clone().filter(|_| !self.server) {
             let c = self.store.update(cx, |s, _| s.crash(&root).cloned());
-            // A mod turned off since the crash isn't marked any more.
-            let off: HashSet<String> = self
-                .store
-                .read(cx)
-                .instance(&root)
-                .map(|i| i.addons.iter().filter(|a| !a.enabled).map(|a| a.file_name.trim_end_matches(".disabled").to_lowercase()).collect())
-                .unwrap_or_default();
+            // A mod turned off since the crash isn't marked any more (read
+            // only when there was one: this runs on every store change).
+            let off: HashSet<String> = match c {
+                Some(_) => self
+                    .store
+                    .read(cx)
+                    .instance(&root)
+                    .map(|i| i.addons.iter().filter(|a| !a.enabled).map(|a| a.file_name.trim_end_matches(".disabled").to_lowercase()).collect())
+                    .unwrap_or_default(),
+                None => HashSet::new(),
+            };
             let mods_dir = root.join("mods");
             let stop = c.as_ref().and_then(|c| {
                 let st = c.stopped.clone()?;
@@ -1445,7 +1456,16 @@ impl AddonsView {
             self.table = Table::default();
             return;
         };
-        let sig = fingerprint(self.store.read(cx), &root, self.class);
+        let rev = self.store.read(cx).inst_rev();
+        let print = match &self.inst_print {
+            Some((r, p, h)) if *r == rev && *p == root => *h,
+            _ => {
+                let h = self.store.read(cx).instance(&root).map_or(0, inst_print);
+                self.inst_print = Some((rev, root.clone(), h));
+                h
+            }
+        };
+        let sig = fingerprint(self.store.read(cx), &root, self.class, print);
         // A data pack folder or a world came or went.
         let force = self.folder_moved(&root) || force;
         if !force && sig == self.table.sig {
