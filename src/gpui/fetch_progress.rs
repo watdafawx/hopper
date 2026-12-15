@@ -346,17 +346,12 @@ pub fn show_files(store: &Entity<Store>, root: &Path, list: &[hopper::modpack::P
                             .flex_1()
                             .min_w_0()
                             .child(div().text_sm().truncate().child(p.name.clone()))
-                            .child(
-                                widgets::caption(
-                                    match files.iter().find(|f| f.url == p.url) {
-                                        Some(f) => format!("{} · {}", p.file_name, f.shown_step().label(f.size)),
-                                        None if p.url.is_empty() => p.reason.clone(),
-                                        None => p.file_name.clone(),
-                                    },
-                                    cx,
-                                )
-                                .text_xs(),
-                            ),
+                            // Why it didn't come is a sentence: it wraps.
+                            .child(match files.iter().find(|f| f.url == p.url) {
+                                _ if p.url.is_empty() => crate::crash_view::note_text(p.reason.clone(), cx),
+                                Some(f) => widgets::caption(format!("{} · {}", p.file_name, f.shown_step().label(f.size)), cx).text_xs(),
+                                None => widgets::caption(p.file_name.clone(), cx).text_xs(),
+                            }),
                     )
                     .when(!p.url.is_empty(), |r| {
                         r.child(
