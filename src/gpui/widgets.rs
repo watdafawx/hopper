@@ -5084,6 +5084,41 @@ mod fit_tests {
     }
 }
 
+/// What of `text` stays with the thing before it (a space, a comma, a period)
+/// and the words after, each with its own space.
+fn flow_split(text: &str) -> (&str, Vec<&str>) {
+    let at = text.find(|c: char| !" ,.;:)".contains(c)).unwrap_or(text.len());
+    let (lead, rest) = text.split_at(at);
+    (lead, rest.split_inclusive(' ').collect())
+}
+
+/// Adds `text` to a wrapping line word by word. Punctuation after a mod's
+/// name stays on the name's line, never alone at the start of the next.
+pub fn flow_words(items: &mut Vec<AnyElement>, text: &str) {
+    let (lead, words) = flow_split(text);
+    let word = |w: &str| div().flex_none().child(w.to_string()).into_any_element();
+    if !lead.is_empty() {
+        match items.pop() {
+            Some(before) => items.push(h_flex().max_w_full().min_w_0().items_center().child(before).child(word(lead)).into_any_element()),
+            None => items.push(word(lead)),
+        }
+    }
+    items.extend(words.into_iter().map(word));
+}
+
+#[cfg(test)]
+mod flow_tests {
+    use super::flow_split;
+
+    #[test]
+    fn punctuation_stays_with_what_came_before() {
+        assert_eq!(flow_split(", which isn't here."), (", ", vec!["which ", "isn't ", "here."]));
+        assert_eq!(flow_split(" needs "), (" ", vec!["needs "]));
+        assert_eq!(flow_split("."), (".", vec![]));
+        assert_eq!(flow_split("Mia removed "), ("", vec!["Mia ", "removed "]));
+    }
+}
+
 #[cfg(test)]
 mod short_label_tests {
     use super::short_label;

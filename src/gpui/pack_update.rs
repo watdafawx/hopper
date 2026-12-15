@@ -1716,15 +1716,15 @@ impl UpdatePreview {
                         cx,
                     ))
                     .child("needs")
-                    .child(widgets::mod_link(
+                    // The period sits against the name.
+                    .child(h_flex().child(widgets::mod_link(
                         SharedString::from(format!("need:{}", n.file)),
                         n.name.clone(),
                         img2.as_deref(),
                         n.project,
                         open,
                         cx,
-                    ))
-                    .child("."),
+                    )).child("."))
             )
             .child(div().text_sm().child(format!("{to} no longer includes it. Without it the game won't start.")))
             .child(

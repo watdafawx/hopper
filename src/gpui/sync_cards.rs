@@ -169,15 +169,16 @@ fn card_view(card: Card, env: &Env, window: &mut Window, cx: &mut App) -> AnyEle
 
     // The headline, with the mod's icon and name where the text says {mod}.
     let first = card.mods.first().map(|m| mod_info(env, m, cx));
-    let mut head = h_flex().min_w_0().flex_wrap().items_center().text_sm();
+    let mut head = Vec::new();
     let (before, after) = card.headline.split_once(MOD).map_or((card.headline.as_str(), ""), |(a, b)| (a, b));
-    head = head.child(div().child(before.to_string()));
+    widgets::flow_words(&mut head, before);
     if card.headline.contains(MOD)
         && let Some(info) = &first
     {
-        head = head.child(link(env, format!("card-mod:{key}").into(), info, cx));
-        head = head.child(div().child(after.to_string()));
+        head.push(link(env, format!("card-mod:{key}").into(), info, cx).into_any_element());
+        widgets::flow_words(&mut head, after);
     }
+    let head = h_flex().min_w_0().flex_wrap().items_center().text_sm().children(head);
 
     let mut body = v_flex().min_w_0().flex_1().gap_1().child(head);
     if !card.stays.is_empty() {

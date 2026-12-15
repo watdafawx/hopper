@@ -574,23 +574,23 @@ fn needs_line(store: &Entity<Store>, root: &Path, needs: &[hopper::groupdeps::Ne
     // mod before it.
     // The line wraps: in the chip's popover a long sentence must not squeeze
     // the mod names to nothing and leave their icons on top of the words.
-    let mut line = h_flex().w_full().min_w_0().flex_wrap().items_center();
+    let mut line = Vec::new();
     for (i, piece) in hopper::groupdeps::detail_pieces(needs).into_iter().enumerate() {
-        line = match piece {
-            Piece::Text(t) => line.child(div().min_w_0().child(t)),
+        match piece {
+            Piece::Text(t) => crate::widgets::flow_words(&mut line, &t),
             Piece::Need(k) => {
                 let n = &needs[k];
                 let (project, icon) = s.group_need_project(&n.id).unwrap_or_default();
-                line.child(peek(format!("need-dep:{i}"), n.name.clone(), s.image(&icon).map(Path::to_path_buf), project, cx))
+                line.push(peek(format!("need-dep:{i}"), n.name.clone(), s.image(&icon).map(Path::to_path_buf), project, cx));
             }
             Piece::By(name) => {
                 let jar = needs.iter().flat_map(|n| n.by.iter()).find(|(by, _)| *by == name).map(|(_, f)| f.as_str());
                 let a = jar.and_then(|f| inst.and_then(|i| i.addons.iter().find(|a| a.file_name.eq_ignore_ascii_case(f))));
-                line.child(peek(format!("need-by:{i}"), name, a.and_then(|a| s.image(&a.icon)).map(Path::to_path_buf), a.map_or(0, |a| a.project_id), cx))
+                line.push(peek(format!("need-by:{i}"), name, a.and_then(|a| s.image(&a.icon)).map(Path::to_path_buf), a.map_or(0, |a| a.project_id), cx));
             }
-        };
+        }
     }
-    line.into_any_element()
+    h_flex().w_full().min_w_0().flex_wrap().items_center().children(line).into_any_element()
 }
 
 #[cfg(test)]
