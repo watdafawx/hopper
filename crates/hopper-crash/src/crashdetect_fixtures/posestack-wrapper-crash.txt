@@ -1,0 +1,22 @@
+---- Minecraft Crash Report ----
+// Hey, that tickles! Hehehe!
+
+Time: 2026-12-15 15:51:01
+Description: Unexpected error
+
+java.lang.IllegalStateException: Pose stack not empty
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.renderer.LevelRenderer.checkPoseStack(LevelRenderer.java:1244) ~[client-1.21.1-20240808.144430-srg.jar%23446!/:?] {re:mixin,pl:mixin:APP:mixins.iris.json:MixinLevelRenderer from mod iris,pl:mixin:APP:supplementaries-common.mixins.json:LevelRendererMixin from mod supplementaries,pl:mixin:APP:dsurround.mixins.json:core.MixinLevelRenderer from mod dsurround,pl:mixin:A}
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.renderer.LevelRenderer.renderLevel(LevelRenderer.java:1040) ~[client-1.21.1-20240808.144430-srg.jar%23446!/:?] {re:mixin,pl:mixin:A}
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.renderer.GameRenderer.renderLevel(GameRenderer.java:1271) ~[client-1.21.1-20240808.144430-srg.jar%23446!/:?] {re:mixin,pl:mixin:A}
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.renderer.GameRenderer.render(GameRenderer.java:1024) ~[client-1.21.1-20240808.144430-srg.jar%23446!/:?] {re:mixin,pl:mixin:A}
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.Minecraft.mixinextras$bridge$render$358(Minecraft.java) ~[client-1.21.1-20240808.144430-srg.jar%23446!/:?] {re:mixin,pl:mixin:APP:dsurround.mixins.json:core.MixinMinecraftClient from mod dsurround,pl:mixin:A}
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.Minecraft.wrapOperation$edn000$dsurround$timeFrame(Minecraft.java:21081) ~[client-1.21.1-20240808.144430-srg.jar%23446!/:?] {re:mixin,pl:mixin:APP:dsurround.mixins.json:core.MixinMinecraftClient from mod dsurround,pl:mixin:A}
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.Minecraft.runTick(Minecraft.java:1195) ~[client-1.21.1-20240808.144430-srg.jar%23446!/:?] {re:mixin,pl:mixin:A}
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.Minecraft.run(Minecraft.java:807) ~[client-1.21.1-20240808.144430-srg.jar%23446!/:?] {re:mixin,pl:mixin:A}
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.main.Main.main(Main.java:230) ~[client-1.21.1-20240808.144430-srg.jar%23446!/:?] {re:mixin,pl:mixin:A}
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+
+
+A detailed walkthrough of the error, its code path and all known details is as follows:
+---------------------------------------------------------------------------------------

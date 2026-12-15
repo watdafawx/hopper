@@ -500,6 +500,12 @@ pub fn advice(text: &str, log: &str, native: &str, server: bool) -> String {
     if !server && crate::crashengine::resized_too_early(text) == Some(crate::crashengine::Resize::Outside) {
         return "The game window changed size (resized, maximized or moved to another screen) while the game was still loading, and a mod wasn't ready for that. Start the game again and leave the window alone until the title screen shows.".into();
     }
+    // The game's own end-of-frame check (`LevelRenderer.checkPoseStack`)
+    // found a drawing step that was started and never finished. Whoever
+    // left it open had already returned, so its code isn't in the trace.
+    if !server && crate::crashtrace::report_error(text).is_some_and(|e| e.ends_with("Pose stack not empty")) {
+        return "A mod that draws things in the world started a drawing step and didn't finish it, and the game's own check found that at the end of the frame. The crash can't show which mod: it had already finished drawing. If it happens again, turn off the mods you added or updated last, one at a time.".into();
+    }
     // A loop no report frame explains, and no mod in the log either: say
     // what happened and where to look.
     if let Some(l) = crate::crashloop::truncated(text)
