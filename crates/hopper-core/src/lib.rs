@@ -78,6 +78,7 @@ pub mod lanes;
 pub mod jvm_advice;
 pub mod jvm_args;
 pub mod jvm_editor;
+pub mod jvm_flags;
 pub mod launch;
 pub mod launchers;
 pub mod locked;

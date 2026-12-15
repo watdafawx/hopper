@@ -5,6 +5,7 @@
 //! both mark the same flags the same way.
 
 use crate::jvm_args::{self, Target};
+use crate::jvm_flags;
 use serde::Serialize;
 use std::ops::Range;
 
@@ -159,7 +160,7 @@ fn takes_value(key: &str) -> Option<bool> {
 
 /// Arguments after these are the option's value, not flags.
 fn takes_next(t: &str) -> bool {
-    t.starts_with("--add-") || matches!(t, "-cp" | "-classpath" | "--class-path" | "-jar" | "--module-path" | "-p")
+    t.starts_with("--add-") || matches!(t, "-cp" | "-classpath" | "--class-path" | "-jar" | "--module-path" | "-p") || jvm_flags::takes_next(t)
 }
 
 /// Every argument in `text` with its colouring parts and what's wrong.
@@ -171,7 +172,10 @@ pub fn analyze(text: &str, target: Target, memory: Memory) -> Vec<Span> {
         .enumerate()
         .map(|(i, (r, t))| {
             let (n, v) = parts(t);
-            let explain = jvm_args::explain(t);
+            // What the Generator writes it may rewrite: say so beside the sentence.
+            let explain = jvm_args::explain(t).map(|e| {
+                if jvm_flags::generator_controls(t) { format!("{e} The Generator sets this one too.") } else { e }
+            });
             let mut problems = Vec::new();
             let mut level = if explain.is_some() { Level::Ok } else { Level::Unknown };
             let prev_takes = i > 0 && takes_next(toks[i - 1].1);
@@ -209,6 +213,22 @@ pub fn analyze(text: &str, target: Target, memory: Memory) -> Vec<Span> {
             } else if t.starts_with("-D") && jvm_args::key(t).is_empty() {
                 level = Level::Error;
                 problems.push("Missing the property's name after -D.".into());
+            }
+            // A known option's value, or the near match for one Hopper doesn't know.
+            if let Some(u) = jvm_flags::find(t) {
+                for (sev, msg) in jvm_flags::check_value(&u) {
+                    if sev == jvm_flags::Sev::Error {
+                        level = Level::Error;
+                    } else if level != Level::Error {
+                        level = Level::Warn;
+                    }
+                    problems.push(msg);
+                }
+            } else if level == Level::Unknown
+                && let Some(near) = jvm_flags::suggest(t)
+            {
+                level = Level::Warn;
+                problems.push(format!("Hopper doesn't know this flag. Did you mean {near}? It's kept as it is."));
             }
             let base = r.start;
             Span {
@@ -293,6 +313,41 @@ pub fn analyze(text: &str, target: Target, memory: Memory) -> Vec<Span> {
         }
     }
     spans
+}
+
+/// One thing wrong in the arguments, for the list beside the editor.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Problem {
+    /// The lines (from 1) of the arguments it is about.
+    pub lines: Vec<usize>,
+    pub level: Level,
+    /// The first argument it is about.
+    pub flag: String,
+    pub text: String,
+}
+
+/// Every error and warning in `text` (the box's text, one argument per
+/// line), most serious first and the same message once for all its lines.
+pub fn problems(text: &str, target: Target, memory: Memory) -> Vec<Problem> {
+    let mut out: Vec<Problem> = Vec::new();
+    for s in analyze(text, target, memory) {
+        if !matches!(s.level, Level::Warn | Level::Error) {
+            continue;
+        }
+        let line = text[..s.range.start].matches('\n').count() + 1;
+        for msg in &s.problems {
+            match out.iter_mut().find(|p| p.text == *msg && p.level == s.level) {
+                Some(p) => {
+                    if !p.lines.contains(&line) {
+                        p.lines.push(line);
+                    }
+                }
+                None => out.push(Problem { lines: vec![line], level: s.level, flag: text[s.range.clone()].to_string(), text: msg.clone() }),
+            }
+        }
+    }
+    out.sort_by_key(|p| (p.level != Level::Error, p.lines[0]));
+    out
 }
 
 /// One suggestion while typing a flag.
@@ -464,7 +519,144 @@ mod tests {
         assert!(complete("-X").len() > 20);
         assert!(complete("-").is_empty());
         assert!(complete("Use").is_empty());
-        assert!(complete("-XX:+AlwaysPreTouch").is_empty());
+        assert!(complete("-XX:+AlwaysPreTouch").iter().all(|s| s.insert != "-XX:+AlwaysPreTouch"));
         assert_eq!(word_at("-Xmx4G -XX:+Al", 14), (7, "-XX:+Al"));
+    }
+
+    /// What the editor would say about `text` on this Java: the problems' messages.
+    fn said(text: &str, target: Target) -> Vec<String> {
+        problems(text, target, Memory::Free).into_iter().map(|p| p.text).collect()
+    }
+
+    const T25: Target = Target { major: Some(25), graalvm: false, oracle: false };
+    const GRAAL25: Target = Target { major: Some(25), graalvm: true, oracle: false };
+
+    #[test]
+    fn known_flags_are_explained_not_unknown() {
+        // The flag from the screenshot that Hopper used to call unknown, and other documented ones.
+        let text = "-XX:G1PeriodicGCInterval=30000 -XX:+HeapDumpOnOutOfMemoryError -XX:NativeMemoryTracking=summary -Xlog:gc*:file=gc.log -XX:MaxRAMPercentage=75 -Dfile.encoding=UTF-8 --add-opens java.base/java.lang=ALL-UNNAMED -javaagent:agent.jar";
+        let s = analyze(text, T25, Memory::Free);
+        for sp in &s {
+            assert!(sp.level != Level::Unknown, "{} -> {:?}", &text[sp.range.clone()], sp.problems);
+            assert!(sp.explain.is_some() || sp.range.len() < 3 || !text[sp.range.clone()].starts_with('-') , "{}", &text[sp.range.clone()]);
+        }
+        // The value of --add-opens is not a flag.
+        assert_eq!(s.iter().filter(|sp| sp.level == Level::Ok).count(), s.len());
+        // Unknown ones stay as they are: unknown, no problem.
+        let s = analyze("-XX:+TotallyMadeUpFlag -Dmy.own=1", T25, Memory::Free);
+        assert!(s.iter().all(|sp| sp.level == Level::Unknown && sp.problems == [UNKNOWN]));
+        assert!(said("-XX:+TotallyMadeUpFlag", T25).is_empty());
+    }
+
+    #[test]
+    fn typos_get_the_near_match() {
+        let text = "-XX:MaxGCPauseMilis=50\n-XX:+UseG1GCC\n-Duser.langauge=en";
+        let s = analyze(text, T25, Memory::Free);
+        assert!(s.iter().all(|sp| sp.level == Level::Warn), "{s:?}");
+        assert!(s[0].problems[0].contains("Did you mean -XX:MaxGCPauseMillis?"));
+        assert!(s[1].problems[0].contains("-XX:+UseG1GC"));
+        assert!(s[2].problems[0].contains("-Duser.language"));
+    }
+
+    #[test]
+    fn values_are_checked() {
+        let s = analyze("-XX:MaxGCPauseMillis=fast -Xmx4X -XX:ShenandoahGCMode=nope -Dhttp.proxyPort=abc", T25, Memory::Free);
+        assert_eq!(s[0].level, Level::Error);
+        assert!(s[0].problems[0].contains("whole number"));
+        assert_eq!(s[1].level, Level::Error);
+        assert!(s[1].problems[0].contains("size"));
+        assert_eq!(s[2].level, Level::Error);
+        assert!(s[2].problems[0].contains("satb"));
+        // A bad property value only warns.
+        assert_eq!(s[3].level, Level::Warn);
+    }
+
+    #[test]
+    fn flags_follow_the_java() {
+        let j8 = Target { major: Some(8), ..T25 };
+        // Too new for Java 8, and Java 8 has no -Xlog.
+        let m = said("-XX:+UseZGC -Xlog:gc -XX:+UseCompactObjectHeaders", j8);
+        assert!(m.iter().any(|t| t.contains("-XX:+UseZGC needs Java 11")), "{m:?}");
+        assert!(m.iter().any(|t| t.contains("-Xlog:gc needs Java 9")), "{m:?}");
+        // Removed: CMS on 21, the old GC logging flags on 17, PermSize on 21.
+        let m = said("-XX:+UseConcMarkSweepGC -XX:+PrintGCDateStamps -XX:MaxPermSize=256m", Target { major: Some(21), ..T25 });
+        assert!(m.iter().all(|t| t.contains("removed in Java") || t.contains("ignores")), "{m:?}");
+        assert_eq!(m.len(), 3);
+        // Experimental needs its unlock before it; with it, fine.
+        let m = said("-XX:+UseEpsilonGC -XX:+UnlockExperimentalVMOptions", T25);
+        assert!(m.iter().any(|t| t.contains("needs -XX:+UnlockExperimentalVMOptions before it")), "{m:?}");
+        assert!(said("-XX:+UnlockExperimentalVMOptions -XX:+UseEpsilonGC", T25).is_empty());
+        // Diagnostic flags need the other unlock.
+        let m = said("-XX:+UnlockExperimentalVMOptions -XX:+AlwaysPreTouchStacks", T25);
+        assert!(m.iter().any(|t| t.contains("UnlockDiagnosticVMOptions")), "{m:?}");
+        // Compact headers: experimental on 24, plain on 25, unknown before.
+        let j24 = Target { major: Some(24), ..T25 };
+        assert!(said("-XX:+UseCompactObjectHeaders", j24)[0].contains("Unlock"));
+        assert!(said("-XX:+UseCompactObjectHeaders", T25).is_empty());
+        assert!(said("-XX:+UseCompactObjectHeaders", Target { major: Some(21), ..T25 })[0].contains("needs Java 24"));
+        // Deprecated but working.
+        let m = said("-XX:+UseBiasedLocking", Target { major: Some(17), ..T25 });
+        assert!(m[0].contains("deprecated since Java 15"), "{m:?}");
+    }
+
+    #[test]
+    fn collectors_and_memory_clash() {
+        let m = said("-XX:+UseG1GC -XX:+UseParallelGC -XX:+UseZGC", T25);
+        assert!(m.iter().any(|t| t.contains("Two garbage collectors")), "{m:?}");
+        let m = said("-Xms8G -Xmx4G", T25);
+        assert!(m.iter().any(|t| t.contains("-Xms is bigger than -Xmx")), "{m:?}");
+        // ZGC's tuning does nothing without ZGC; Shenandoah's neither.
+        let m = said("-XX:+UseG1GC -XX:ZCollectionInterval=5", T25);
+        assert!(m.iter().any(|t| t.contains("does nothing without -XX:+UseZGC")), "{m:?}");
+        assert!(said("-XX:+UseZGC -XX:ZCollectionInterval=5", T25).is_empty());
+        // -Xmx wins over the percentage flag.
+        let m = said("-Xmx4G -XX:MaxRAMPercentage=50", T25);
+        assert!(m.iter().any(|t| t.contains("MaxRAMPercentage isn't used")), "{m:?}");
+        // Duplicates with different values: Java uses the last.
+        let m = said("-XX:MaxGCPauseMillis=50 -XX:MaxGCPauseMillis=200", T25);
+        assert!(m.iter().any(|t| t.contains("Set again later as")), "{m:?}");
+    }
+
+    #[test]
+    fn graal_options_need_graal() {
+        let m = said("-Djdk.graal.Inline=false -Djdk.graal.Vectorization=true", T25);
+        assert!(m.iter().any(|t| t.contains("GraalVM")), "{m:?}");
+        // Community Graal has the first, not the Oracle-only second.
+        let m = said("-Djdk.graal.Inline=false -Djdk.graal.Vectorization=true", GRAAL25);
+        assert!(m.iter().any(|t| t.contains("only in Oracle GraalVM")), "{m:?}");
+        let oracle = Target { oracle: true, ..GRAAL25 };
+        assert!(said("-Djdk.graal.Inline=false -Djdk.graal.Vectorization=true -XX:+UseJVMCICompiler -XX:+EnableJVMCI", oracle).is_empty());
+    }
+
+    #[test]
+    fn problems_group_and_number_lines() {
+        let text = "-XX:+UseG1GC\n-Xmx4G\n-XX:+UseZGC\n-XX:MaxGCPauseMilis=5";
+        let p = problems(text, T25, Memory::Free);
+        // The two-collector error once, for both lines, first because it is an error.
+        assert_eq!(p[0].level, Level::Error);
+        assert_eq!(p[0].lines, [1, 3]);
+        assert_eq!(p[0].flag, "-XX:+UseG1GC");
+        assert_eq!(p[1].level, Level::Warn);
+        assert_eq!(p[1].lines, [4]);
+        assert_eq!(p.len(), 2);
+    }
+
+    #[test]
+    fn hoppers_own_presets_and_real_lines_are_clean() {
+        use crate::java::{Side, presets};
+        for side in [Side::Client, Side::Server] {
+            for (name, args) in presets(side) {
+                for t in [Target { major: Some(21), ..T25 }, T25] {
+                    let args = crate::jvm_args::without_memory(args);
+                    // Presets that don't fit a Java say so by name elsewhere; here they must not misfire.
+                    let m = said(&one_per_line(&args), t);
+                    assert!(m.iter().all(|x| !x.contains("Hopper doesn't know")), "{name}: {m:?}");
+                }
+            }
+        }
+        // A real modpack line on GraalVM 25 (Community), from a user's instance.
+        let line = "-Xms6G -Xmx14G -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:MaxGCPauseMillis=50 -XX:G1NewSizePercent=20 -XX:G1PeriodicGCInterval=30000 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M -XX:G1ReservePercent=15 -XX:G1MixedGCCountTarget=4 -XX:G1MixedGCLiveThresholdPercent=90 -XX:G1RSetUpdatingPauseTimePercent=5 -XX:+PerfDisableSharedMem -XX:+DisableExplicitGC -XX:+UseCompactObjectHeaders -XX:+UseJVMCICompiler -XX:+EagerJVMCI -XX:ReservedCodeCacheSize=512m -Duser.language=en -Duser.country=US -XX:SoftRefLRUPolicyMSPerMB=50 -XX:MaxDirectMemorySize=4G -XX:MaxMetaspaceSize=2G";
+        let m = said(&one_per_line(line), GRAAL25);
+        assert!(m.is_empty(), "{m:?}");
     }
 }

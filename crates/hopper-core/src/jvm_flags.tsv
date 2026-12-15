@@ -1,0 +1,559 @@
+# JVM options Hopper knows. Tab-separated; lines starting with # are skipped.
+# form: xx (-XX:Name, +/- or =value), att (-Xmx4G), col (-Name:value), flag (-Name), prop (-Dname=value), long (--name value)
+# since / ignored / removed / deprecated: first Java major where the option works / is accepted but ignored / is refused / warns (0: never)
+# gates: x11-14,d17- = experimental (needs -XX:+UnlockExperimentalVMOptions) or diagnostic (-XX:+UnlockDiagnosticVMOptions) from-to Java major (open end)
+# range: min..max (sizes in bytes or with a k/m/g suffix). Version facts were measured by running each option on Java 8, 11-25 (Temurin, Zulu 12-15); Java 9 and 10 take the neighbours' values.
+# The sentences are Hopper's own wording.
+xx	InitialHeapSize	size	mem	8	0	0	0			Memory Java claims when it starts. Same as -Xms.
+xx	MaxHeapSize	size	mem	8	0	0	0			The most memory the game's heap may use. Same as -Xmx.
+xx	MinHeapSize	size	mem	13	0	0	0			The smallest the heap may shrink to.
+xx	NewSize	size	mem	8	0	0	0			Starting size of the part of memory for new objects.
+xx	MaxNewSize	size	mem	8	0	0	0			Largest size of the part of memory for new objects.
+xx	NewRatio	int	mem	8	0	0	0			How many times bigger the old-object memory is than the new-object memory.
+xx	SurvivorRatio	int	mem	8	0	0	0		1..	How big the new-object memory is compared with each survivor space.
+xx	InitialSurvivorRatio	int	mem	8	0	0	0		3..	Starting size of the survivor spaces, as a ratio to new-object memory.
+xx	TargetSurvivorRatio	pct	mem	8	0	0	0		..100	How full the survivor space may get before objects move to old memory.
+xx	MaxTenuringThreshold	int	mem	8	0	0	0		..16	How many cleanups an object survives before it moves to old memory (0 to 15).
+xx	InitialTenuringThreshold	int	mem	8	0	0	0		..16	Starting number of cleanups an object survives before moving to old memory.
+xx	MaxRAMPercentage	dbl	mem	8	0	0	0		0.000..100.000	Biggest heap as a share of the PC's memory when -Xmx isn't set.
+xx	MinRAMPercentage	dbl	mem	8	0	0	0		0.000..100.000	Biggest heap as a share of memory on PCs with little memory, when -Xmx isn't set.
+xx	InitialRAMPercentage	dbl	mem	8	0	0	0		0.000..100.000	Starting heap as a share of the PC's memory when -Xms isn't set.
+xx	MaxRAM	size	mem	8	0	0	0			The amount of memory Java assumes the PC has, when it works out sizes itself.
+xx	MinHeapFreeRatio	pct	mem	8	0	0	0		..100	The heap grows when less than this share of it is free after a cleanup.
+xx	MaxHeapFreeRatio	pct	mem	8	0	0	0		..100	The heap shrinks when more than this share of it is free after a cleanup.
+xx	AlwaysPreTouch	bool	mem	8	0	0	0			Claims all of the memory up front, so startup is slower but there are fewer hitches later.
+xx	AlwaysPreTouchStacks	bool	mem	21	0	0	0	d21-		Also touches thread stacks at start, so they don't grow in the middle of the game.
+xx	UseCompressedOops	bool	mem	8	0	0	0			Smaller object pointers; on by default below 32 GB of heap.
+xx	UseCompressedClassPointers	bool	mem	8	0	0	25			Smaller pointers to class data; on by default.
+xx	ObjectAlignmentInBytes	int	mem	8	0	0	0		8..256	How objects line up in memory; 8 is normal, bigger values allow a larger compressed heap.
+xx	HeapBaseMinAddress	size	mem	8	0	0	0			Lowest address Java may put the heap at.
+xx	MaxDirectMemorySize	size	mem	8	0	0	0			Caps memory outside the heap that mods use for buffers.
+xx	UseLargePages	bool	mem	8	0	0	0			Uses large memory pages; on Windows it needs the Lock Pages in Memory right, or Java warns and ignores it.
+xx	LargePageSizeInBytes	size	mem	8	0	0	0			The size of large memory pages to ask for.
+xx	UseTransparentHugePages	bool	mem	8	0	0	0			Large memory pages on Linux; Java on Windows doesn't know this flag and won't start with it.
+xx	UseNUMA	bool	mem	8	0	0	0			Spreads memory across CPU nodes on multi-socket or Threadripper machines.
+xx	UseNUMAInterleaving	bool	mem	8	0	0	0			Interleaves memory across CPU nodes instead of placing it by thread.
+xx	UseContainerSupport	bool	mem	8	0	0	0			Reads memory and CPU limits from a container (Docker) instead of the whole PC; Linux only.
+xx	ActiveProcessorCount	int	mem	8	0	0	0			Tells Java to act as if the PC had this many CPU threads.
+xx	SoftRefLRUPolicyMSPerMB	int	mem	8	0	0	0			How long Java keeps cached objects that are only softly held; lower frees memory sooner.
+xx	UseCompactObjectHeaders	bool	mem	24	0	0	0	x24-24		Smaller object headers, saving memory and often speed.
+xx	ShrinkHeapInSteps	bool	mem	11	0	0	0			Shrinks the heap a bit at a time instead of all at once.
+xx	ExitOnOutOfMemoryError	bool	err	8	0	0	0			Quits at once when Java runs out of memory, instead of limping on.
+xx	CrashOnOutOfMemoryError	bool	err	8	0	0	0			Crashes with a report when Java runs out of memory.
+xx	HeapDumpOnOutOfMemoryError	bool	err	8	0	0	0			Writes the whole memory to a file when Java runs out, for finding the cause; the file is as big as the heap.
+xx	HeapDumpPath	str	err	8	0	0	0			Where the memory dump goes after running out of memory.
+xx	HeapDumpBeforeFullGC	bool	err	8	0	0	0			Writes a memory dump before every full cleanup.
+xx	HeapDumpAfterFullGC	bool	err	8	0	0	0			Writes a memory dump after every full cleanup.
+xx	ErrorFile	str	err	8	0	0	0			Where Java writes its crash report (hs_err file).
+xx	OnError	str	err	8	0	0	0			A command to run when Java crashes.
+xx	OnOutOfMemoryError	str	err	8	0	0	0			A command to run when Java runs out of memory.
+xx	ShowMessageBoxOnError	bool	err	8	0	0	0			Shows a message box and waits when Java crashes, so a debugger can attach.
+xx	CreateCoredumpOnCrash	bool	err	11	0	0	0			Makes an operating system core dump when Java crashes.
+xx	ErrorFileToStderr	bool	err	8	0	0	0			Prints the crash report to the console instead of a file.
+xx	ErrorFileToStdout	bool	err	8	0	0	0			Prints the crash report to standard output instead of a file.
+xx	ShowCodeDetailsInExceptionMessages	bool	err	14	0	0	0			Adds the names of the missing things to NullPointerException messages.
+xx	OmitStackTraceInFastThrow	bool	err	8	0	0	0			Drops the details from errors Java throws often; turn it off (-XX:-) to get full error logs while debugging.
+xx	MaxJavaStackTraceDepth	int	err	8	0	0	0		..1073741823	How many lines a stack trace keeps.
+xx	StackTraceInThrowable	bool	err	8	0	0	0			Whether errors record their stack trace at all.
+xx	PrintConcurrentLocks	bool	err	8	0	0	0			Includes lock details in thread dumps.
+xx	UseG1GC	bool	gc	8	0	0	0			G1 garbage collector: Java's default and a safe all-rounder for most packs.
+xx	UseZGC	bool	gc	11	0	0	0	x11-14		ZGC garbage collector: very short pauses even with big heaps, for a bit more memory and CPU.
+xx	UseShenandoahGC	bool	gc	11	0	0	0	x12-14		Shenandoah garbage collector: short pauses like ZGC; Oracle's Java builds don't include it.
+xx	UseParallelGC	bool	gc	8	0	0	0			Parallel collector: high throughput but long pauses, which show as lag spikes in games.
+xx	UseSerialGC	bool	gc	8	0	0	0			Single-threaded collector for tiny heaps; too slow for Minecraft.
+xx	UseEpsilonGC	bool	gc	11	0	0	0	x11-		A collector that never frees memory, for testing only.
+xx	UseConcMarkSweepGC	bool	gc	8	14	15	11			The old CMS collector; removed in Java 14, so newer Java won't start with it.
+xx	UseParNewGC	bool	gc	8	0	11	8			The young-memory part of the old CMS collector; removed along with it.
+xx	UseParallelOldGC	bool	gc	8	15	16	14			Makes the Parallel collector clean old memory on several threads too; always on in newer Java.
+xx	UseAdaptiveSizePolicy	bool	gc	8	0	0	0			Lets the Parallel collector resize memory areas on its own as it learns.
+xx	ParallelGCThreads	uint	gc	8	0	0	0		..2147483647	Threads the collector uses while the game is paused; Java picks from your CPU count.
+xx	ConcGCThreads	uint	gc	8	0	0	0		..4294967295	Threads the collector uses while the game keeps running; Java picks from your CPU count.
+xx	UseDynamicNumberOfGCThreads	bool	gc	8	0	0	0			Lets the collector use fewer threads when there's little to do.
+xx	UseGCOverheadLimit	bool	gc	8	0	0	0			Gives up with an error when almost all the time goes to cleaning memory.
+xx	GCTimeRatio	uint	gc	8	0	0	0		..4294967295	How much more time the game should get than cleanup, as a ratio.
+xx	MaxGCPauseMillis	uint	gc	8	0	0	0		1..	The pause time the collector aims for, in milliseconds.
+xx	GCPauseIntervalMillis	uint	gc	8	0	0	0			The time the collector aims to leave between pauses, in milliseconds.
+xx	DisableExplicitGC	bool	gc	8	0	0	0			Ignores mods that ask for a full garbage collection, which would freeze the game for a moment.
+xx	ExplicitGCInvokesConcurrent	bool	gc	8	0	0	0			Turns a requested full cleanup into a short background one.
+xx	ScavengeBeforeFullGC	bool	gc	8	23	24	0			Cleans new memory before every full cleanup.
+xx	ParallelRefProcEnabled	bool	gc	8	0	0	0			Cleans up references on several threads, shortening pauses.
+xx	ParallelRefProcBalancingEnabled	bool	gc	8	0	0	0			Spreads reference clean-up evenly across threads.
+xx	ClassUnloading	bool	gc	8	0	0	0			Lets the collector unload classes nothing uses any more.
+xx	ClassUnloadingWithConcurrentMark	bool	gc	8	0	0	0			Unloads unused classes while the game keeps running.
+xx	UseTLAB	bool	gc	8	0	0	0			Gives each thread its own patch of new memory, which is much faster.
+xx	ResizeTLAB	bool	gc	8	0	0	0			Lets Java resize each thread's patch of new memory as needed.
+xx	TLABSize	size	gc	8	0	0	0			The starting size of each thread's patch of new memory.
+xx	MinTLABSize	size	gc	8	0	0	0		1..	The smallest size of each thread's patch of new memory.
+xx	UseStringDeduplication	bool	gc	8	0	0	0			Stores identical text only once, saving some memory for a little CPU.
+xx	StringDeduplicationAgeThreshold	uint	gc	8	0	0	0		1..15	How many cleanups a piece of text survives before it is checked for duplicates.
+xx	PerfDisableSharedMem	bool	perf	8	0	0	0			Stops Java writing stats to a file, which can stall it on slow disks.
+xx	UsePerfData	bool	perf	8	0	0	0			Whether Java records live stats for tools like jstat.
+xx	PerfDataSamplingInterval	int	perf	8	25	0	0		10..2147483647	How often Java samples its live stats, in milliseconds.
+xx	PerfDataSaveToFile	bool	perf	8	0	0	0			Saves the live stats to a file when Java quits.
+xx	PerfDataMemorySize	size	perf	8	0	0	0		128..2097152	How much memory the live stats use.
+xx	UseStringCache	bool	old	8	8	11	0			Old string cache from Java 6; removed long ago.
+xx	AggressiveOpts	bool	old	8	12	13	11			A bundle of speed experiments from Java 7 and 8; removed in newer Java.
+xx	UseBiasedLocking	bool	old	8	18	19	15			An old locking trick; turned off by default in Java 15 and removed in 18.
+xx	UseFastAccessorMethods	bool	old	8	0	11	0			An old speed-up for simple getter methods; removed in newer Java.
+xx	UseCGroupMemoryLimitForHeap	bool	old	8	0	11	0	x8-		Old way to read memory limits from a container; replaced by UseContainerSupport.
+xx	UseGCLogFileRotation	bool	old	8	0	11	0			Old way to rotate GC log files; use -Xlog with filecount and filesize instead.
+xx	NumberOfGCLogFiles	uint	old	8	0	11	0			Old: how many rotated GC log files to keep.
+xx	GCLogFileSize	size	old	8	0	11	0			Old: how big each rotated GC log file gets.
+xx	PrintGC	bool	old	8	0	0	11			Old way to log each garbage collection; use -Xlog:gc instead.
+xx	PrintGCDetails	bool	old	8	0	0	11			Old way to log detailed cleanups; use -Xlog:gc* instead.
+xx	PrintGCTimeStamps	bool	old	8	0	11	0			Old: adds times to GC log lines; use -Xlog decorators instead.
+xx	PrintGCDateStamps	bool	old	8	0	11	0			Old: adds dates to GC log lines; use -Xlog decorators instead.
+xx	PrintHeapAtGC	bool	old	8	0	11	0			Old: prints the heap at every cleanup; use -Xlog:gc+heap instead.
+xx	PrintTenuringDistribution	bool	old	8	0	11	0			Old: prints how objects age; use -Xlog:gc+age instead.
+xx	PrintGCApplicationStoppedTime	bool	old	8	0	11	0			Old: prints how long the game was paused; use -Xlog:safepoint instead.
+xx	PrintCompilation	bool	jit	8	0	0	0			Prints each method as it is compiled.
+xx	PrintFlagsFinal	bool	dbg	8	0	0	0			Prints every setting Java ends up with, then continues.
+xx	PrintFlagsInitial	bool	dbg	8	0	0	0			Prints every setting Java starts with.
+xx	PrintCommandLineFlags	bool	dbg	8	0	0	0			Prints the settings Java picked on its own at startup.
+xx	PrintStringTableStatistics	bool	dbg	8	0	0	0			Prints stats about interned text when Java quits.
+xx	PermSize	size	old	8	8	17	0			Old: size of the permanent generation, which Java 8 removed.
+xx	MaxPermSize	size	old	8	8	17	0			Old: biggest size of the permanent generation, which Java 8 removed.
+xx	G1HeapRegionSize	size	g1	8	0	0	0		..536870912	Size of G1's heap regions; bigger regions suit big heaps (1M to 32M).
+xx	G1NewSizePercent	pct	g1	8	0	0	0	x8-	..100	Smallest share of the heap G1 keeps for new objects; Aikar raises it because Minecraft makes lots of short-lived objects.
+xx	G1MaxNewSizePercent	pct	g1	8	0	0	0	x8-	..100	Largest share of the heap G1 gives to new objects.
+xx	G1ReservePercent	pct	g1	8	0	0	0		..50	Memory G1 keeps free so it doesn't run out in a burst.
+xx	G1HeapWastePercent	pct	g1	8	0	0	0		..100	How much garbage G1 leaves behind rather than spend time collecting.
+xx	G1MixedGCCountTarget	uint	g1	8	0	0	0			How many collections G1 spreads old-memory cleanup over.
+xx	G1MixedGCLiveThresholdPercent	uint	g1	8	0	0	0	x8-	..100	Regions fuller than this are skipped by G1's old-memory cleanup.
+xx	G1RSetUpdatingPauseTimePercent	uint	g1	8	0	0	0		..100	Share of a pause G1 spends on bookkeeping.
+xx	G1OldCSetRegionThresholdPercent	uint	g1	8	0	0	0	x8-	..100	The most old regions G1 cleans in one pause, as a share of the heap.
+xx	G1ConcRefinementThreads	uint	g1	8	0	0	0		..268435455	Threads G1 uses to keep its bookkeeping up to date in the background.
+xx	G1SummarizeRSetStatsPeriod	uint	g1	8	0	0	0	d8-		How often G1 prints bookkeeping stats, in cleanups.
+xx	G1PeriodicGCInterval	uint	g1	12	0	0	0			How often G1 cleans up when the game is idle, in milliseconds; 0 turns it off.
+xx	G1PeriodicGCSystemLoadThreshold	dbl	g1	12	0	0	0		0.000..	The PC load above which G1's idle cleanup is skipped.
+xx	G1UseAdaptiveIHOP	bool	g1	11	0	0	0			Lets G1 learn when to start cleaning old memory instead of using a fixed level.
+xx	G1AdaptiveIHOPNumInitialSamples	uint	g1	11	0	0	0	x11-	1..	How many cleanups G1 watches before it starts adjusting when to begin.
+xx	G1ConcRSLogCacheSize	uint	g1	8	21	24	0		..27	Size of a G1 bookkeeping buffer.
+xx	G1EagerReclaimRemSetThreshold	uint	g1	17	0	0	0	x17-		Limit for how large an object's bookkeeping may be before G1 stops reclaiming it early.
+xx	G1UseConcMarkReferenceProcessing	bool	g1	8	0	11	0	x8-		Handles references while the game keeps running.
+xx	G1SATBBufferSize	size	g1	8	0	0	0			Size of buffers G1 uses while marking.
+xx	G1RefProcDrainInterval	uint	g1	8	0	0	0		1..2147483647	How often G1 processes references while cleaning.
+xx	InitiatingHeapOccupancyPercent	uint	g1	8	0	0	0		..100	How full the heap gets before G1 starts cleaning old memory.
+xx	G1ConfidencePercent	uint	g1	8	0	0	0		1..100	How cautious G1's pause predictions are.
+xx	G1RebuildRemSetChunkSize	size	g1	11	0	0	0	x11-	4096..33554432	Size of the pieces G1 rebuilds its bookkeeping in.
+xx	ZGenerational	bool	z	21	24	0	23			Makes ZGC generational on Java 21 and 22, which is much faster; Java 23+ does this on its own.
+xx	ZCollectionInterval	dbl	z	14	0	0	0	x14-14		How often ZGC cleans up when idle, in seconds; 0 leaves it to Java.
+xx	ZFragmentationLimit	dbl	z	14	0	0	0	x14-14	0.000..100.000	How scattered memory may get before ZGC compacts it.
+xx	ZAllocationSpikeTolerance	dbl	z	14	0	0	0	x14-14		How much ZGC expects memory use to spike.
+xx	ZUncommit	bool	z	14	0	0	0	x14-14		Gives unused memory back to the PC.
+xx	ZUncommitDelay	uint	z	14	0	0	0	x14-14		Seconds ZGC waits before giving unused memory back.
+xx	ZProactive	bool	z	14	0	0	0	d14-14		Lets ZGC clean up before it is strictly needed.
+xx	ZStatisticsInterval	uint	z	14	0	0	0	d14-	1..4294967295	How often ZGC prints stats, in seconds.
+xx	ZVerifyViews	bool	z	14	0	24	0	d14-		Checks ZGC's memory views; for testing.
+xx	ZYoungCompactionLimit	dbl	z	21	0	0	0		0.000..100.000	How scattered young memory may get before ZGC compacts it.
+xx	ZBufferStoreBarriers	bool	z	21	0	0	0	d21-		Buffers ZGC's store checks to save time.
+xx	ZMarkStackSpaceLimit	size	z	14	25	0	0	x14-14	33554432..1099511627776	Limit for memory ZGC uses to track what is alive.
+xx	ShenandoahGCMode	enum:satb\|iu\|passive\|generational	shen	14	0	0	0	x14-14		How Shenandoah works; generational cleans new objects on their own, which suits Minecraft's many short-lived ones.
+xx	ShenandoahGCHeuristics	enum:adaptive\|static\|compact\|aggressive	shen	11	0	0	0	x12-14		When Shenandoah decides to start cleaning.
+xx	ShenandoahUncommit	bool	shen	11	0	0	0	x11-		Gives unused memory back to the PC.
+xx	ShenandoahUncommitDelay	uint	shen	11	0	0	0	x11-		Milliseconds Shenandoah waits before giving unused memory back.
+xx	ShenandoahGuaranteedGCInterval	uint	shen	11	0	0	0	x11-		The longest time between cleanups, in milliseconds.
+xx	ShenandoahAllocSpikeFactor	uint	shen	11	0	0	0	x11-	..100	How much Shenandoah expects memory use to spike.
+xx	ShenandoahFreeThreshold	uint	shen	12	0	14	0	x12-	..100	How little memory may be free before Shenandoah starts cleaning.
+xx	ShenandoahMinFreeThreshold	uint	shen	11	0	0	0	x11-	..100	The least free memory Shenandoah tries to keep.
+xx	ShenandoahInitFreeThreshold	uint	shen	11	0	0	0	x11-	..100	How little memory may be free at the start before Shenandoah cleans.
+xx	ShenandoahAllocationThreshold	uint	shen	11	0	0	0	x11-	..100	How much new memory triggers a Shenandoah cleanup.
+xx	ShenandoahPacing	bool	shen	11	0	0	0	x11-		Slows the game's memory use a little when Shenandoah falls behind.
+xx	ShenandoahAlwaysPreTouch	bool	shen	12	0	14	0	d12-		Shenandoah's own pre-touch of memory.
+xx	ShenandoahPreclean	bool	shen	11	0	16	0	d11-11,x12-13,d14-		Cleans a bit early so the real pause is shorter.
+xx	ShenandoahGarbageThreshold	uint	shen	11	0	0	0	x11-	..100	How full of garbage a region must be before Shenandoah cleans it.
+xx	ShenandoahLearningSteps	uint	shen	11	0	0	0	x11-	..100	How many cleanups Shenandoah watches before it trusts its own predictions.
+xx	ShenandoahMinRegionSize	size	shen	11	0	0	0	x11-		Smallest size of Shenandoah's heap regions.
+xx	ShenandoahMaxRegionSize	size	shen	11	0	0	0	x11-		Largest size of Shenandoah's heap regions.
+xx	ShenandoahRegionSize	size	shen	14	0	0	0	x14-		Size of Shenandoah's heap regions.
+xx	ShenandoahElasticTLAB	bool	shen	11	0	21	0	d11-		Lets Shenandoah size each thread's patch of new memory to fit.
+xx	ShenandoahCriticalFreeThreshold	uint	shen	11	0	0	0	x11-	..100	How little memory may be free before Shenandoah does an emergency cleanup.
+xx	ShenandoahMinYoungPercentage	uint	shen	24	0	0	0	x24-	..100	Smallest share of the heap for new objects in generational Shenandoah.
+xx	ShenandoahMaxYoungPercentage	uint	shen	24	0	0	0	x24-	..100	Largest share of the heap for new objects in generational Shenandoah.
+xx	PSChunkLargeArrays	bool	par	8	0	0	0			Splits large arrays between threads in Parallel GC.
+xx	YoungPLABSize	size	par	8	0	0	0			Size of a thread's buffer for objects moved out of new memory.
+xx	OldPLABSize	size	par	8	0	0	0			Size of a thread's buffer for objects moved into old memory.
+xx	UseMaximumCompactionOnSystemGC	bool	par	8	0	0	0			Fully compacts the heap on a requested full cleanup.
+xx	MaxGCMinorPauseMillis	uint	par	8	23	24	8			The pause time the Parallel collector aims for on small cleanups.
+xx	AdaptiveSizePolicyWeight	uint	par	8	0	0	0		..100	How much Parallel GC trusts recent cleanups when resizing.
+xx	AdaptiveSizeThroughPutPolicy	uint	par	8	0	0	0		..1	How the Parallel collector weighs speed when resizing.
+xx	YoungGenerationSizeIncrement	uint	par	8	0	0	0		..100	How fast the Parallel collector grows new memory, in percent.
+xx	TenuredGenerationSizeIncrement	uint	par	8	0	0	0		..100	How fast the Parallel collector grows old memory, in percent.
+xx	MetaspaceSize	size	meta	8	0	0	0			Class memory size at which Java first cleans up and grows it.
+xx	MaxMetaspaceSize	size	meta	8	0	0	0			Caps the memory used for loaded classes; big modpacks load a lot of them, so set it high or leave it out.
+xx	MinMetaspaceFreeRatio	pct	meta	8	0	0	0		..99	Class memory grows when less than this share is free after a cleanup.
+xx	MaxMetaspaceFreeRatio	pct	meta	8	0	0	0		..100	Class memory shrinks when more than this share is free after a cleanup.
+xx	MetaspaceReclaimPolicy	enum:balanced\|aggressive	meta	16	21	0	0			How eagerly Java gives unused class memory back to the PC.
+xx	CompressedClassSpaceSize	size	meta	8	0	0	0		1048576..4294967296	How much memory is set aside for class data (up to 3 GB).
+xx	UseSharedSpaces	bool	meta	8	19	0	18			Uses the shared class archive to start faster.
+xx	RequireSharedSpaces	bool	meta	8	19	0	18			Quits if the shared class archive can't be used.
+xx	AutoCreateSharedArchive	bool	meta	19	0	0	0			Makes a class archive when the game quits, so the next start is faster.
+xx	SharedArchiveFile	str	meta	8	0	0	0	d8-10		Which class archive file to use.
+xx	SharedClassListFile	str	meta	8	0	0	0			The list of classes to put in a class archive.
+xx	DumpLoadedClassList	str	meta	8	0	0	0			Writes the list of loaded classes to this file.
+xx	ArchiveClassesAtExit	str	meta	13	0	0	0			Writes a class archive of everything loaded when the game quits.
+xx	BytecodeVerificationRemote	bool	sec	8	0	0	0	d13-		Checks classes from outside Java itself, such as mods; turning it off is faster but unsafe.
+xx	BytecodeVerificationLocal	bool	sec	8	0	0	0	d13-		Checks Java's own classes too.
+xx	TraceClassLoading	bool	old	8	16	17	11			Old: prints each class as it loads; use -Xlog:class+load instead.
+xx	TraceClassUnloading	bool	old	8	16	17	11			Old: prints each class as it unloads; use -Xlog:class+unload instead.
+xx	ReservedCodeCacheSize	size	code	8	0	0	0		4096..	Room for compiled code; big modpacks can fill the default 240 MB, then Java stops compiling and slows down.
+xx	InitialCodeCacheSize	size	code	8	0	0	0		4096..	How much room for compiled code Java claims at start.
+xx	CodeCacheExpansionSize	size	code	8	0	0	0		32768..	How much the code cache grows each time.
+xx	SegmentedCodeCache	bool	code	11	0	0	0			Splits the code cache into separate areas for different kinds of code.
+xx	UseCodeCacheFlushing	bool	code	8	0	0	0			Throws out old compiled code when the cache fills up.
+xx	NonNMethodCodeHeapSize	size	code	11	0	0	0		4096..	Size of the code cache area for Java's own internal code.
+xx	ProfiledCodeHeapSize	size	code	11	0	0	0			Size of the code cache area for code that is still being measured.
+xx	NonProfiledCodeHeapSize	size	code	11	0	0	0			Size of the code cache area for fully optimized code.
+xx	PrintCodeCache	bool	code	8	0	0	0			Prints how full the code cache is when Java quits.
+xx	TieredCompilation	bool	jit	8	0	0	0			Compiles quickly first, then again with more care for hot code; on by default and best for games.
+xx	TieredStopAtLevel	int	jit	8	0	0	0		..4	Stops the tiered compiler at this level (0 to 4); 1 compiles fast but runs slower.
+xx	CICompilerCount	int	jit	8	0	0	0		..2147483647	How many compiler threads Java uses.
+xx	BackgroundCompilation	bool	jit	8	0	0	0			Lets the game keep running while code is being compiled.
+xx	CompileThreshold	int	jit	8	0	0	0		-9223372036854775808..	How many times a method runs before it is compiled when tiered compilation is off.
+xx	Tier3InvocationThreshold	int	jit	8	0	0	0		..2147483647	Calls before a method gets its first compile in the tiered compiler.
+xx	Tier4InvocationThreshold	int	jit	8	0	0	0		..2147483647	Calls before a method gets its best compile in the tiered compiler.
+xx	Tier3CompileThreshold	int	jit	8	0	0	0		..2147483647	Work done in a method before its first tiered compile.
+xx	Tier4CompileThreshold	int	jit	8	0	0	0		..2147483647	Work done in a method before its best tiered compile.
+xx	Tier3DelayOn	int	jit	8	0	0	0		..2147483647	Delays the first tiered compile when the compiler queue is long.
+xx	Tier0ProfilingStartPercentage	int	jit	8	0	0	0		..2147483647	When to start measuring code that isn't compiled yet.
+xx	UseJVMCICompiler	bool	gra	11	0	0	0	x11-		Uses the Graal compiler for hot code; GraalVM only, where it's usually on already.
+xx	EnableJVMCI	bool	gra	11	0	0	0	x11-		Turns on the interface Graal compiles through; GraalVM only.
+xx	EagerJVMCI	bool	gra	11	0	0	0	x11-		Starts the Graal compiler at launch instead of on first use, so early gameplay is smoother; GraalVM only.
+xx	UseJVMCINativeLibrary	bool	gra	13	0	0	0	x13-		Runs the Graal compiler as a native library, which uses less heap; GraalVM only.
+xx	JVMCIThreads	int	gra	11	0	0	0	x11-	1..2147483647	How many threads the Graal compiler uses.
+xx	JVMCIHostThreads	int	gra	11	0	0	0	x11-	1..2147483647	How many threads the Graal compiler uses on the host.
+xx	JVMCICounterSize	int	gra	11	0	0	0	x11-	..1000000	Size of Graal's counters.
+xx	BootstrapJVMCI	bool	gra	11	0	0	0	x11-		Warms up the Graal compiler by compiling itself at start; slows startup.
+xx	UseCompiler	bool	jit	8	0	0	0			Turns compiling on or off; off makes the game very slow.
+xx	DontCompileHugeMethods	bool	jit	8	0	0	0			Skips compiling very big methods; turning it off compiles them anyway.
+xx	MaxInlineLevel	int	jit	8	0	0	0		..2147483647	How deep the compiler follows calls to merge them into one.
+xx	MaxInlineSize	int	jit	8	0	0	0		..2147483647	The largest method the compiler merges into its caller.
+xx	FreqInlineSize	int	jit	8	0	0	0		..2147483647	The largest busy method the compiler merges into its caller.
+xx	InlineSmallCode	int	jit	8	0	0	0		..2147483647	Already-compiled methods bigger than this are not merged into callers.
+xx	MaxNodeLimit	int	jit	8	0	0	0		1000..715827882	Limit for how big a method's optimization graph may get.
+xx	LoopUnrollLimit	int	jit	8	0	0	0		..536870911	How far the compiler unrolls loops.
+xx	EliminateAllocations	bool	jit	8	0	0	0			Avoids creating objects that never leave a method.
+xx	DoEscapeAnalysis	bool	jit	8	0	0	0			Checks which objects stay inside a method so they can be skipped.
+xx	EliminateLocks	bool	jit	8	0	0	0			Removes locking the compiler can prove is not needed.
+xx	OptimizeStringConcat	bool	jit	8	0	0	0			Compiles text joining into faster code.
+xx	UseSuperWord	bool	jit	8	0	0	0			Lets the compiler use SIMD instructions for loops.
+xx	UseAVX	int	jit	8	0	0	0		..3	The newest AVX instruction set Java may use (0 to 3); lower it if a CPU bug causes crashes.
+xx	UseSSE	int	jit	8	0	0	0		..4	The newest SSE instruction set Java may use.
+xx	UseCountedLoopSafepoints	bool	jit	8	0	0	0			Puts pause checks into counted loops.
+xx	UseLoopCounter	bool	jit	8	0	0	0			Counts loop runs to decide when to compile.
+xx	UseOnStackReplacement	bool	jit	8	0	0	0			Switches to compiled code in the middle of a long loop.
+xx	UseFMA	bool	jit	11	0	0	0			Uses fused multiply-add CPU instructions.
+xx	UseVectorCmov	bool	jit	11	0	0	0			Uses vector conditional moves in compiled loops.
+xx	UseNewLongLShift	bool	jit	8	0	0	0			Uses a newer way to shift long numbers.
+xx	UseCharacterCompareIntrinsics	bool	jit	11	0	0	0	d11-		Uses special CPU instructions to compare text.
+xx	UseCMoveUnconditionally	bool	jit	11	0	0	0			Uses conditional moves instead of branches whenever possible.
+xx	UseTypeProfile	bool	jit	8	0	0	0			Measures which types run through code, to compile it better.
+xx	TypeProfileLevel	int	jit	8	0	0	0		..4294967295	How much type information Java measures.
+xx	UseInlineCaches	bool	jit	8	0	0	0			Caches the target of method calls.
+xx	UseLoopPredicate	bool	jit	8	0	0	0			Moves checks out of loops.
+xx	RangeCheckElimination	bool	jit	8	0	0	0			Removes array bounds checks the compiler can prove are not needed.
+xx	CompilationMode	enum:default\|quick-only\|high-only\|high-only-quick-internal	jit	14	0	0	0			Picks which compilers Java uses; quick-only skips the strong one.
+xx	CompileCommand	str	jit	8	0	0	0			Tells the compiler to treat one method specially.
+xx	CompileCommandFile	str	jit	8	0	0	0			A file of special compile instructions.
+xx	CompileOnly	str	jit	8	0	0	0			Compiles only the named methods.
+xx	Inline	bool	jit	8	0	0	0			Lets the compiler merge small methods into their callers; on by default.
+xx	UseDynamicNumberOfCompilerThreads	bool	jit	11	0	0	0			Starts compiler threads only as needed.
+xx	PrintInlining	bool	jit	8	0	0	0	d8-		Prints which methods get merged into others.
+xx	UnlockDiagnosticVMOptions	bool	unlock	8	0	0	0			Allows diagnostic flags; must come before them or Java won't start.
+xx	UnlockExperimentalVMOptions	bool	unlock	8	0	0	0			Allows experimental flags; must come before them or Java won't start.
+xx	UnlockCommercialFeatures	bool	old	8	0	11	0			Unlocked paid Oracle features in Java 8; removed.
+xx	ThreadStackSize	size	os	8	0	0	0		..1048576	Stack size per thread; raise it only if a crash says StackOverflowError. Same as -Xss.
+xx	VMThreadStackSize	size	os	8	0	0	0		..9007199254740991	Stack size of Java's own main thread.
+xx	CompilerThreadStackSize	size	os	8	0	0	0		..9007199254740991	Stack size of the compiler threads.
+xx	UseThreadPriorities	bool	os	8	0	0	0			Lets Java use thread priorities.
+xx	ThreadPriorityPolicy	int	os	8	0	0	0		..1	How Java maps thread priorities to the system.
+xx	UseSystemMemoryBarrier	bool	os	20	0	0	0	x20-20		Uses the system's memory barrier to speed up thread checks.
+xx	UseOSErrorReporting	bool	err	8	0	0	0			Lets the system's own error reporting show up when Java crashes.
+xx	RelaxAccessControlCheck	bool	sec	8	0	0	0			Relaxes some access checks; for old code.
+xx	UseAltSigs	bool	os	8	0	11	0			Uses other signals than the ones Java normally takes.
+xx	ReduceSignalUsage	bool	os	8	0	0	0			Stops Java using some system signals.
+xx	UseSignalChaining	bool	os	8	0	0	0			Lets Java share system signals with other libraries.
+xx	HeapSizePerGCThread	size	gc	8	0	0	0		4096..	How much heap each collector thread covers.
+xx	TLABWasteTargetPercent	uint	gc	8	0	0	0		1..100	How much of each thread's new-memory patch may go unused.
+xx	NativeMemoryTracking	enum:off\|summary\|detail	nmt	8	0	0	0			Tracks Java's own memory use outside the heap; summary is cheap, detail is slow.
+xx	PrintNMTStatistics	bool	nmt	8	0	0	0	d8-		Prints Java's memory use by area when it quits.
+xx	StartFlightRecording	str	jfr	8	0	0	0			Starts a Java Flight Recorder recording at launch.
+xx	FlightRecorderOptions	str	jfr	8	0	0	0			Settings for the Flight Recorder, such as where it stores data.
+xx	FlightRecorder	bool	old	8	0	0	13			Old Java 8 switch for the Flight Recorder.
+xx	LogCompilation	bool	dbg	8	0	0	0	d8-		Writes a detailed compile log to a file.
+xx	LogFile	str	dbg	8	0	0	0	d8-		Where Java writes its detailed logs.
+xx	LogVMOutput	bool	dbg	8	0	0	0	d8-		Writes Java's own output to a log file.
+xx	DisplayVMOutputToStderr	bool	dbg	8	0	0	0			Shows Java's own output on the error console.
+xx	DisplayVMOutputToStdout	bool	dbg	8	0	0	0			Shows Java's own output on the normal console.
+xx	VerifyBeforeGC	bool	dbg	8	0	0	0	d8-		Checks the heap before every cleanup; very slow.
+xx	VerifyAfterGC	bool	dbg	8	0	0	0	d8-		Checks the heap after every cleanup; very slow.
+xx	PrintClassHistogram	bool	dbg	8	0	0	0			Prints which classes use the most memory when Java is sent a break signal.
+xx	EnableDynamicAgentLoading	bool	sec	11	0	0	0			Allows tools to attach to a running game; Java 21+ warns when it happens.
+xx	DisableAttachMechanism	bool	sec	8	0	0	0			Stops tools from attaching to the running game.
+xx	StartAttachListener	bool	sec	8	0	0	0			Starts the listener that tools attach to when Java starts.
+xx	ShowHiddenFrames	bool	dbg	8	0	0	0	d8-		Shows Java's internal stack frames in errors.
+xx	TraceExceptions	bool	dbg	8	16	17	11			Prints every exception thrown; extremely noisy.
+xx	PrintSafepointStatistics	bool	old	8	12	13	11			Old: prints stats about game pauses; use -Xlog:safepoint instead.
+xx	PrintAssembly	bool	dbg	8	0	0	0	d8-		Prints the machine code of compiled methods; needs an extra library.
+xx	UseJumpTables	bool	jit	8	0	0	0			Uses jump tables for switch statements.
+xx	FailOverToOldVerifier	bool	sec	8	14	15	13			Falls back to the old class checker when the new one fails.
+xx	UseNewCode	bool	dbg	8	0	0	0	d8-		Switches on newer unfinished code paths.
+xx	JavaMonitorsInStackTrace	bool	dbg	8	0	0	0			Shows held locks in stack traces.
+xx	UseVtableBasedCHA	bool	jit	17	24	25	0	d17-		Uses method tables to decide which calls can be merged.
+xx	UseFastUnorderedTimeStamps	bool	perf	8	0	0	0	x8-		Cheaper timing for logs and stats; experimental, needs the unlock.
+xx	AllowUserSignalHandlers	bool	os	8	0	0	0			Lets other libraries install signal handlers.
+xx	MaxFDLimit	bool	os	8	0	0	0			Raises the limit on open files to the maximum.
+xx	PreserveFramePointer	bool	dbg	8	0	0	0			Keeps frame pointers so profilers can read stacks.
+xx	CompactStrings	bool	mem	11	0	0	0			Stores text that is only Latin letters in one byte per character, saving memory; on by default.
+xx	ExtensiveErrorReports	bool	err	11	0	0	0			Adds more detail to Java's crash report.
+xx	VMOptionsFile	str	misc	11	0	0	0			Reads more Java options from a file.
+xx	AllocateHeapAt	str	mem	11	0	0	0			Puts the heap in a file on another drive, such as non-volatile memory.
+xx	NeverActAsServerClassMachine	bool	mem	8	0	0	0			Makes Java behave as on a small PC: it picks the serial collector and small sizes.
+xx	SharedArchiveConfigFile	str	meta	11	0	0	0			A settings file for making a shared class archive.
+xx	VerifySharedSpaces	bool	meta	8	0	0	0			Checks the shared class archive for damage when it is loaded; slower start.
+xx	UseHugeTLBFS	bool	mem	8	0	0	0			Uses large pages from the Linux huge-page file system.
+xx	UseSHM	bool	mem	8	0	0	0			Uses shared memory for large pages on Linux.
+xx	AggressiveHeap	bool	mem	8	0	0	0			Sets many memory and collector options at once for long-running big jobs; not for games.
+xx	PrintAdaptiveSizePolicy	bool	old	8	0	11	0			Prints how the Parallel collector resizes memory.
+xx	InitialRAMFraction	int	old	8	23	24	11		1..	Old: the starting heap as a fraction of the PC's memory; use InitialRAMPercentage.
+xx	MaxRAMFraction	int	old	8	23	24	11		1..	Old: the biggest heap as a fraction of the PC's memory; use MaxRAMPercentage.
+xx	MinRAMFraction	int	old	8	23	24	11		1..	Old: the biggest heap on small PCs as a fraction of memory; use MinRAMPercentage.
+xx	CompileThresholdScaling	dbl	jit	11	0	0	0		0.000..	Makes Java compile code sooner (below 1) or later (above 1).
+xx	CompilerDirectivesFile	str	jit	11	0	0	0	d11-		A file of compiler instructions.
+xx	CompilerDirectivesPrint	bool	jit	11	0	0	0	d11-		Prints the compiler instructions in use.
+xx	C1MaxInlineSize	int	jit	15	0	0	0		..2147483647	The largest method the fast compiler merges into its caller.
+xx	MaxTrivialSize	int	jit	8	0	0	0		..2147483647	Methods smaller than this are always merged into callers.
+xx	C1MaxTrivialSize	int	jit	15	0	0	0		..2147483647	Methods smaller than this are always merged into callers by the fast compiler.
+xx	AllocatePrefetchDistance	int	jit	8	0	0	0		-1..512	How far ahead memory is fetched when objects are created.
+xx	AllocatePrefetchLines	int	jit	8	0	0	0		1..64	How many cache lines are fetched ahead when objects are created.
+xx	AllocatePrefetchStepSize	int	jit	8	0	0	0		1..512	Step between prefetches when objects are created.
+xx	AllocatePrefetchStyle	int	jit	8	0	0	0		..3	How memory is fetched ahead when objects are created.
+xx	AllocatePrefetchInstr	int	jit	8	0	0	0		-9223372036854775808..	Which CPU instruction fetches memory ahead when objects are created.
+xx	AllocateInstancePrefetchLines	int	jit	8	0	0	0		1..64	How many cache lines are fetched ahead for each new object.
+xx	LoopStripMiningIter	int	jit	11	0	0	0		..4294967295	How many loop runs go between pause checks in long loops.
+xx	LoopStripMiningIterShortLoop	int	jit	11	0	0	0		..4294967295	Loops shorter than this skip the strip-mining split.
+xx	UseCondCardMark	bool	jit	8	0	0	0			Skips repeated bookkeeping writes for the collector.
+xx	StartAggressiveSweepingAt	int	code	11	0	0	0		..100	How full the code cache gets before Java clears out old compiled code more eagerly.
+xx	UseAES	bool	jit	8	0	0	0			Uses the CPU's AES instructions for encryption.
+xx	UseAESIntrinsics	bool	jit	8	0	0	0	d11-		Uses faster built-in code for AES encryption.
+xx	UseAESCTRIntrinsics	bool	jit	11	0	0	0	d11-		Uses faster built-in code for AES in counter mode.
+xx	UseGHASHIntrinsics	bool	jit	8	0	0	0	d11-		Uses faster built-in code for GHASH, part of secure connections.
+xx	UseChaCha20Intrinsics	bool	jit	20	0	0	0	d20-		Uses faster built-in code for ChaCha20 encryption.
+xx	UsePoly1305Intrinsics	bool	jit	20	0	0	0	d20-		Uses faster built-in code for Poly1305 checks.
+xx	UseBASE64Intrinsics	bool	jit	11	0	0	0			Uses faster built-in code for Base64 text.
+xx	UseAdler32Intrinsics	bool	jit	11	0	0	0	d11-		Uses faster built-in code for Adler-32 checksums.
+xx	UseCRC32Intrinsics	bool	jit	8	0	0	0	d11-		Uses faster built-in code for CRC-32 checksums, used when reading zip and jar files.
+xx	UseCRC32CIntrinsics	bool	jit	11	0	0	0	d11-		Uses faster built-in code for CRC-32C checksums.
+xx	UseSHA	bool	jit	8	0	0	0			Uses the CPU's SHA instructions for hashing.
+xx	UseSHA1Intrinsics	bool	jit	8	0	0	0	d11-		Uses faster built-in code for SHA-1 hashes.
+xx	UseSHA256Intrinsics	bool	jit	8	0	0	0	d11-		Uses faster built-in code for SHA-256 hashes.
+xx	UseSHA512Intrinsics	bool	jit	8	0	0	0	d11-		Uses faster built-in code for SHA-512 hashes.
+xx	UseMathExactIntrinsics	bool	jit	8	0	0	0	d11-		Uses faster built-in code for exact maths.
+xx	UseMultiplyToLenIntrinsic	bool	jit	8	0	0	0	d11-		Uses faster built-in code for big-number multiplication.
+xx	UseSquareToLenIntrinsic	bool	jit	8	0	0	0	d11-		Uses faster built-in code for squaring big numbers.
+xx	UseMulAddIntrinsic	bool	jit	8	0	0	0	d11-		Uses faster built-in code for big-number multiply-add.
+xx	UseMontgomeryMultiplyIntrinsic	bool	jit	8	0	0	0	d11-		Uses faster built-in code for Montgomery multiplication.
+xx	UseMontgomerySquareIntrinsic	bool	jit	8	0	0	0	d11-		Uses faster built-in code for Montgomery squaring.
+xx	UseRTMLocking	bool	jit	8	24	25	0			Uses the CPU's transactional memory for locks; most CPUs no longer have it.
+xx	UseRTMDeopt	bool	jit	8	24	25	23			Falls back from transactional locks when they keep failing.
+xx	RTMAbortRatio	int	jit	8	0	24	0	x8-	..100	How often transactional locks may fail before Java stops using them, in percent.
+xx	RTMRetryCount	int	jit	8	24	25	23		..2147483647	How many times a failed transactional lock is tried again.
+xx	UseBranchProtection	enum:none\|standard\|pac-ret	jit	19	0	0	0			Adds return-address protection on ARM CPUs; ARM only.
+xx	PrintFlagsRanges	bool	dbg	11	0	0	0			Prints the allowed range of every setting, then continues.
+att	Xmx	size	mem	8	0	0	0		2m..	Most memory Java may use; the right end of the memory slider sets it.
+att	Xms	size	mem	8	0	0	0		1m..	Memory Java claims at start; the left end of the memory slider sets it (256 MB when it's at the start).
+att	Xmn	size	mem	8	0	0	0		1m..	Size of the part of memory for new objects; Minecraft makes many short-lived objects, so a bigger one can help.
+att	Xss	size	mem	8	0	0	0		1k..	Stack size per thread; raise it only if a crash says StackOverflowError.
+col	Xlog	str	log	9	0	0	0			Logs what Java is doing (garbage collection, class loading and more). Written as -Xlog:what:where:details.
+col	Xloggc	str	old	8	0	0	9			Old way to write the garbage collection log to a file; use -Xlog:gc:file=name instead.
+col	Xshare	enum:auto\|on\|off\|dump	meta	8	0	0	0			Whether Java starts from its shared class archive, which makes startup faster; auto is the default.
+col	Xverify	enum:none\|remote\|all	sec	8	0	0	13			Whether Java checks mod and game classes as it loads them; none is faster but unsafe and on its way out.
+col	Xcheck	enum:jni	dbg	8	0	0	0			Extra checks on native code; slows the game, for finding crashes.
+col	Xrunjdwp	str	dbg	8	0	0	0			Starts a debugger port so a developer can attach to the game.
+col	verbose	enum:class\|gc\|jni\|module	log	8	0	0	0			Prints what Java is doing in that area; -verbose:gc is the old way to log cleanups.
+col	javaagent	str	agent	8	0	0	0			Loads a Java agent (a jar that changes the game as it loads); only use ones you trust.
+col	agentlib	str	agent	8	0	0	0			Loads a native agent library by name, such as a debugger or profiler.
+col	agentpath	str	agent	8	0	0	0			Loads a native agent from a file path.
+col	Xbootclasspath/a	str	misc	8	0	0	0			Adds a jar to Java's own class path; mods that need it say so.
+flag	Xint	none	jit	8	0	0	0			Runs without compiling, which makes the game extremely slow; for debugging only.
+flag	Xcomp	none	jit	8	0	0	0			Compiles everything on first use, which makes startup extremely slow; for testing only.
+flag	Xmixed	none	jit	8	0	0	0			Runs and compiles code as needed; this is the default.
+flag	Xbatch	none	jit	8	0	0	0			Waits for each compile to finish before going on; makes the game slower.
+flag	Xnoclassgc	none	gc	8	0	0	0			Never unloads classes, using a little more memory.
+flag	Xrs	none	os	8	0	0	0			Stops Java reacting to some system signals such as logging off.
+flag	Xusealtsigs	none	os	8	0	11	0			Uses other system signals than Java's usual ones.
+flag	Xdiag	none	dbg	8	0	0	0			Prints extra messages from Java.
+flag	Xfuture	none	sec	8	0	24	13			Checks classes as strictly as future Java will.
+flag	Xdebug	none	dbg	8	0	0	22			Old switch for debugging; not needed any more.
+flag	noverify	none	sec	8	0	0	13			Skips checking classes as they load; unsafe and on its way out.
+flag	server	none	misc	8	0	0	0			Picks the server VM, which is the only one 64-bit Java has.
+flag	client	none	misc	8	0	0	0			Picks the client VM, which 64-bit Java doesn't have.
+flag	d64	none	old	8	0	11	0			Old switch for 64-bit Java; it is ignored.
+flag	ea	none	dbg	8	0	0	0			Turns on assertion checks, which makes the game a bit slower.
+flag	esa	none	dbg	8	0	0	0			Turns on assertion checks in Java's own classes.
+long	add-opens	str	mod	9	0	0	0			Opens a package of a Java module to a mod's code; written as module/package=target, e.g. java.base/java.lang=ALL-UNNAMED.
+long	add-exports	str	mod	9	0	0	0			Lets mods use a package of a Java module; written as module/package=target.
+long	add-modules	str	mod	9	0	0	0			Adds Java modules to the game's start-up set, such as java.sql.
+long	add-reads	str	mod	9	0	0	0			Lets one Java module read another; written as module=target.
+long	patch-module	str	mod	9	0	0	0			Replaces parts of a Java module with other classes; written as module=path.
+long	limit-modules	str	mod	9	0	0	0			Limits which Java modules the game can see.
+long	module-path	str	mod	9	0	0	0			Folders and jars Java looks in for modules.
+long	enable-preview	none	misc	11	0	0	0			Allows features of Java that are still in preview.
+long	enable-native-access	str	mod	16	0	0	0			Allows named modules to call native code without a warning (ALL-UNNAMED for mods).
+long	illegal-access	enum:permit\|warn\|debug\|deny	mod	9	17	0	16			Whether mods may reach into Java's insides; Java 17 removed it and ignores it, so use --add-opens instead.
+long	sun-misc-unsafe-memory-access	enum:allow\|warn\|debug\|deny	mod	23	0	0	0			Whether mods may use Unsafe's raw memory calls; Java warns about them from 24.
+prop	file.encoding	str	prop	8	0	0	0			The text encoding Java uses for files; UTF-8 is the default from Java 18 on.
+prop	stdout.encoding	str	prop	19	0	0	0			The encoding for text printed to the console.
+prop	stderr.encoding	str	prop	19	0	0	0			The encoding for error text printed to the console.
+prop	sun.stdout.encoding	str	prop	8	0	0	0			Older name for stdout.encoding.
+prop	sun.stderr.encoding	str	prop	8	0	0	0			Older name for stderr.encoding.
+prop	user.language	str	prop	8	0	0	0			The language Java reports to mods; set to en when a mod breaks with your system language (Turkish is the classic one).
+prop	user.country	str	prop	8	0	0	0			The country Java reports; with user.language it fixes number and date formats some mods misread.
+prop	user.region	str	prop	8	0	0	0			Older name for user.country: the country Java reports to mods.
+prop	user.timezone	str	prop	8	0	0	0			The time zone Java uses, such as Europe/Paris; fixes wrong times in logs.
+prop	java.io.tmpdir	str	prop	8	0	0	0			The folder Java uses for temporary files.
+prop	java.net.preferIPv4Stack	bool	prop	8	0	0	0			Uses IPv4 only, which fixes connection trouble on some networks.
+prop	java.net.preferIPv6Addresses	enum:true\|false\|system	prop	8	0	0	0			Whether Java tries IPv6 addresses before IPv4 ones.
+prop	java.net.useSystemProxies	bool	prop	8	0	0	0			Uses the proxy settings of your system.
+prop	java.awt.headless	bool	prop	8	0	0	0			Runs without any windows; for servers only.
+prop	java.library.path	str	prop	8	0	0	0			Folders Java looks in for native libraries (dll files).
+prop	java.security.egd	str	prop	8	0	0	0			Where Java gets random numbers from; file:/dev/urandom speeds up startup on Linux servers.
+prop	java.util.logging.config.file	str	prop	8	0	0	0			A settings file for Java's own logging.
+prop	java.rmi.server.hostname	str	prop	8	0	0	0			The address remote tools use to reach this Java.
+prop	sun.java2d.d3d	bool	prop	8	0	0	0			Turns Windows' Direct3D drawing for the game's window on or off.
+prop	sun.java2d.opengl	bool	prop	8	0	0	0			Turns OpenGL drawing for Java's own windows on or off.
+prop	sun.java2d.noddraw	bool	prop	8	0	0	0			Stops Java using DirectDraw on Windows, which can fix flicker.
+prop	sun.java2d.uiScale	dbl	prop	9	0	0	0			Scales Java's own windows by this factor.
+prop	jdk.nio.maxCachedBufferSize	int	prop	8	0	0	0			Caps the memory each thread keeps for file and network buffers, stopping slow memory growth outside the heap.
+prop	sun.net.client.defaultConnectTimeout	int	prop	8	0	0	0			How long Java waits to connect, in milliseconds.
+prop	sun.net.client.defaultReadTimeout	int	prop	8	0	0	0			How long Java waits for data, in milliseconds.
+prop	http.proxyHost	str	prop	8	0	0	0			The web proxy to use for http addresses.
+prop	http.proxyPort	int	prop	8	0	0	0		1..65535	The web proxy's port for http addresses.
+prop	https.proxyHost	str	prop	8	0	0	0			The web proxy to use for https addresses.
+prop	https.proxyPort	int	prop	8	0	0	0		1..65535	The web proxy's port for https addresses.
+prop	http.nonProxyHosts	str	prop	8	0	0	0			Addresses that skip the web proxy, separated by bars.
+prop	https.protocols	str	prop	8	0	0	0			Which secure protocols https connections may use, such as TLSv1.2,TLSv1.3.
+prop	jdk.tls.client.protocols	str	prop	8	0	0	0			Which secure protocols Java's clients may use, such as TLSv1.2,TLSv1.3.
+prop	javax.net.ssl.trustStore	str	prop	8	0	0	0			A file of certificates Java trusts; set it when a custom certificate is rejected.
+prop	javax.net.ssl.trustStorePassword	str	prop	8	0	0	0			The password of that certificate file.
+prop	javax.net.debug	str	prop	8	0	0	0			Prints details of secure connections; very noisy.
+prop	com.sun.management.jmxremote	bool	prop	8	0	0	0			Lets monitoring tools connect to this Java.
+prop	com.sun.management.jmxremote.port	int	prop	8	0	0	0		1..65535	The port monitoring tools connect to.
+prop	com.sun.management.jmxremote.authenticate	bool	prop	8	0	0	0			Whether monitoring tools must log in.
+prop	com.sun.management.jmxremote.ssl	bool	prop	8	0	0	0			Whether monitoring tools connect over a secure link.
+prop	log4j2.formatMsgNoLookups	bool	prop	8	0	0	0			Turns off the Log4Shell lookup hole in old Minecraft versions.
+prop	log4j2.configurationFile	str	prop	8	0	0	0			A custom settings file for Minecraft's logging.
+prop	log4j.configurationFile	str	prop	8	0	0	0			A custom settings file for Minecraft's logging (older name).
+prop	log4j2.disable.jmx	bool	prop	8	0	0	0			Stops the logger from offering itself to monitoring tools.
+prop	log4j.skipJansi	bool	prop	8	0	0	0			Skips coloured console text, which fixes odd characters in some consoles.
+prop	terminal.ansi	bool	prop	8	0	0	0			Turns coloured text in Minecraft's server console on or off.
+prop	fml.ignoreInvalidMinecraftCertificates	bool	prop	8	0	0	0			Lets Forge start even if the Minecraft jar's signature doesn't match.
+prop	fml.ignorePatchDiscrepancies	bool	prop	8	0	0	0			Lets Forge start even if the game jar differs from what it expects.
+prop	fml.readTimeout	int	prop	8	0	0	0			How long Forge waits for a server's reply, in seconds.
+prop	fml.queryResult	enum:confirm\|cancel	prop	8	0	0	0			Answers Forge's questions at start-up (such as loading a world with missing mods) for you.
+prop	fml.doNotBackup	bool	prop	8	0	0	0			Stops Forge making a backup before it loads a world with changed mods.
+prop	forge.logging.console.level	enum:trace\|debug\|info\|warn\|error\|fatal	prop	8	0	0	0			How much Forge prints to the console.
+prop	minecraft.launcher.brand	str	prop	8	0	0	0			The name of the launcher that started the game.
+prop	minecraft.launcher.version	str	prop	8	0	0	0			The version of the launcher that started the game.
+prop	minecraft.api.auth.host	str	prop	8	0	0	0			Which server the game logs in with.
+prop	minecraft.api.account.host	str	prop	8	0	0	0			Which server the game asks about your account.
+prop	minecraft.api.session.host	str	prop	8	0	0	0			Which server the game joins sessions with.
+prop	minecraft.api.services.host	str	prop	8	0	0	0			Which server the game asks for online services.
+prop	org.lwjgl.librarypath	str	prop	8	0	0	0			The folder LWJGL (the game's graphics library) loads its native files from.
+prop	org.lwjgl.util.Debug	bool	prop	8	0	0	0			Makes LWJGL print debug messages.
+prop	org.lwjgl.util.DebugLoader	bool	prop	8	0	0	0			Makes LWJGL print how it finds its native files.
+prop	org.lwjgl.system.allocator	str	prop	8	0	0	0			Which memory allocator LWJGL uses, such as system or jemalloc.
+prop	org.lwjgl.opengl.libname	str	prop	8	0	0	0			Which OpenGL library LWJGL loads.
+prop	org.lwjgl.glfw.libname	str	prop	8	0	0	0			Which GLFW library LWJGL loads.
+prop	com.mojang.eula.agree	bool	prop	8	0	0	0			Agrees to Minecraft's EULA for a server without an eula.txt.
+prop	using.aikars.flags	str	prop	8	0	0	0			Marks that Aikar's flags are in use; only a label for the server.
+prop	aikars.new.flags	bool	prop	8	0	0	0			Marks that Aikar's newer flags are in use; only a label for the server.
+prop	Paper.IgnoreJavaVersion	bool	prop	8	0	0	0			Lets Paper start on a Java it doesn't officially support.
+prop	polyglot.engine.WarnInterpreterOnly	bool	prop	11	0	0	0			Hides the warning that Graal runs without its own compiler.
+col	XshowSettings	enum:all\|locale\|properties\|vm\|system	dbg	8	0	0	0			Prints Java's settings at start, then carries on.
+flag	Xinternalversion	none	dbg	8	0	0	0			Prints Java's detailed version and quits.
+long	finalization	enum:enabled\|disabled	misc	18	0	0	0			Turns the old finalizer mechanism on or off.
+col	splash	str	misc	8	0	0	0			Shows a splash image while Java starts.
+prop	jdk.graal.CompilerConfiguration	enum:community\|economy\|enterprise	gra	21	0	0	0			Picks the Graal compiler's optimizations; "enterprise" needs Oracle GraalVM, the Community build won't start with it.
+prop	jdk.graal.ShowConfiguration	enum:none\|info\|verbose	gra	21	0	0	0			Prints which Graal setup is in use when it compiles its first method.
+prop	jdk.graal.CompilationFailureAction	enum:Silent\|Print\|Diagnose\|ExitVM	gra	21	0	0	0			What Graal does when a compile fails: nothing, print it, collect details or quit.
+prop	jdk.graal.CompilationBailoutAsFailure	bool	gra	21	0	0	0			Treats a compile that gives up as a failure.
+prop	jdk.graal.CompileGraalWithC1Only	bool	gra	21	0	0	0			Compiles Graal itself with the fast compiler only, which warms up sooner.
+prop	jdk.graal.DiagnoseOptions	str	gra	21	0	0	0			Which extra details Graal collects after a failed compile.
+prop	jdk.graal.DumpPath	str	gra	21	0	0	0			Where Graal writes its debug dumps.
+prop	jdk.graal.MaxCompilationProblemsPerAction	int	gra	21	0	0	0			How many compile problems Graal reports before it stops.
+prop	jdk.graal.SystemicCompilationFailureRate	int	gra	21	0	0	0			How many compile failures in a row make Graal quit, as a percentage.
+prop	jdk.graal.TuneInlinerExploration	dbl	grae	21	0	0	0			Lets Graal try more inlining, for faster code at the cost of compile time.
+prop	jdk.graal.UsePriorityInlining	bool	gra	21	0	25	0			Graal inlines the most useful calls first; older GraalVM only.
+prop	jdk.graal.Vectorization	bool	grae	21	0	0	0			Graal uses SIMD instructions for loops where it can.
+prop	jdk.graal.VectorIntrinsics	bool	grae	21	0	0	0			Graal uses SIMD instructions for Java's vector helper classes.
+prop	jdk.graal.OptDuplication	bool	grae	21	0	0	0			Graal duplicates code paths to optimize each one.
+prop	jdk.graal.OptDeDuplication	bool	grae	21	0	0	0			Graal merges code that has become identical.
+prop	jdk.graal.OptMethodDuplication	bool	grae	21	0	0	0			Graal duplicates whole methods to optimize each use.
+prop	jdk.graal.DuplicationBudgetFactor	dbl	grae	21	0	0	0			How much bigger code may grow when Graal duplicates it.
+prop	jdk.graal.MaxDuplicationFactor	dbl	gra	21	0	0	0			How much a method may grow through duplication.
+prop	jdk.graal.Inline	bool	gra	21	0	0	0			Lets Graal merge small methods into their callers.
+prop	jdk.graal.InlineDuringParsing	bool	gra	21	0	0	0			Lets Graal merge methods while it reads them.
+prop	jdk.graal.InlineGraalStubs	bool	gra	21	0	0	0			Merges Graal's own helper stubs into compiled code.
+prop	jdk.graal.InlineVTableStubs	bool	gra	21	0	0	0			Merges virtual-call stubs into compiled code.
+prop	jdk.graal.MaximumInliningSize	int	gra	21	0	0	0			The largest method Graal merges into another.
+prop	jdk.graal.MaximumRecursiveInlining	int	gra	21	0	0	0			How many times Graal merges a method into itself.
+prop	jdk.graal.TrivialInliningSize	int	gra	21	0	0	0			Methods smaller than this are always merged.
+prop	jdk.graal.Intrinsify	bool	gra	21	0	0	0			Swaps well-known Java methods for faster built-in code.
+prop	jdk.graal.EmitStringSubstitutions	bool	gra	21	0	0	0			Uses faster built-in code for some text methods.
+prop	jdk.graal.StringIndexOfConstantLimit	int	gra	21	0	0	0			Longest fixed text Graal builds a faster search for.
+prop	jdk.graal.ArrayRegionEqualsConstantLimit	int	gra	21	0	0	0			Longest fixed array part Graal compares at compile time.
+prop	jdk.graal.PartialEscapeAnalysis	bool	gra	21	0	0	0			Avoids creating objects that only live a short while inside a method.
+prop	jdk.graal.MaximumEscapeAnalysisArrayLength	int	gra	21	0	0	0			The longest array escape analysis will look at.
+prop	jdk.graal.ConditionalElimination	bool	gra	21	0	0	0			Removes checks Graal can prove are not needed.
+prop	jdk.graal.EarlyGVN	bool	gra	21	0	0	0			Removes repeated calculations early.
+prop	jdk.graal.EarlyLICM	bool	gra	21	0	0	0			Moves calculations out of loops early.
+prop	jdk.graal.EarlyExpandCheckCast	bool	grae	21	0	0	0			Expands type checks early.
+prop	jdk.graal.EnterpriseEarlyGVN	bool	grae	21	0	0	0			Removes repeated calculations early, the stronger way.
+prop	jdk.graal.EnterprisePartialUnroll	bool	grae	21	0	0	0			Unrolls loops partly, the stronger way.
+prop	jdk.graal.EnterpriseRangeCheckElimination	bool	grae	21	0	0	0			Removes array bounds checks, the stronger way.
+prop	jdk.graal.EnterpriseReadElimination	bool	grae	21	0	0	0			Avoids re-reading values, the stronger way.
+prop	jdk.graal.FullUnroll	bool	gra	21	0	0	0			Fully unrolls short loops.
+prop	jdk.graal.PartialUnroll	bool	gra	21	0	0	0			Unrolls loops partly.
+prop	jdk.graal.LoopPeeling	bool	gra	21	0	0	0			Peels the first run of a loop out of it.
+prop	jdk.graal.LoopPredication	bool	gra	21	0	0	0			Moves loop checks in front of the loop.
+prop	jdk.graal.LoopUnswitch	bool	gra	21	0	0	0			Splits a loop in two when it has a fixed condition inside.
+prop	jdk.graal.LoopInversion	bool	grae	21	0	0	0			Turns loops inside out so they check their end once.
+prop	jdk.graal.LoopRotation	bool	grae	21	0	0	0			Rotates loops so they check their end once.
+prop	jdk.graal.LoopHeaderAlignment	int	gra	21	0	0	0			How loops line up in memory, in bytes.
+prop	jdk.graal.LoopBoundOptimizationPhase	bool	grae	21	0	0	0			Tightens the bounds of loops.
+prop	jdk.graal.DetectInvertedLoopsAsCounted	bool	grae	21	0	0	0			Treats some inverted loops as counted ones.
+prop	jdk.graal.SimulationBasedLoopPeeling	bool	grae	21	0	0	0			Tries loop peeling out first and keeps it only if it helps.
+prop	jdk.graal.StripMineCountedLoops	bool	grae	21	0	0	0			Cuts counted loops into smaller runs.
+prop	jdk.graal.StripMineNonCountedLoops	bool	grae	21	0	0	0			Cuts other loops into smaller runs.
+prop	jdk.graal.RemoveLoopSafepoints	bool	gra	21	0	0	0			Skips pause checks in loops that finish fast.
+prop	jdk.graal.OptimizeLoopAccesses	bool	grae	21	0	0	0			Speeds up how loops read and write memory.
+prop	jdk.graal.OptAssumptions	bool	gra	21	0	0	0			Lets Graal assume things about loaded classes and undo them if wrong.
+prop	jdk.graal.OptConditionalMoves	bool	grae	21	0	0	0			Replaces some branches with conditional moves.
+prop	jdk.graal.OptConvertDeoptsToGuards	bool	gra	21	0	0	0			Turns rarely-taken slow paths into cheap checks.
+prop	jdk.graal.OptExactArithmetic	bool	grae	21	0	0	0			Uses CPU overflow checks for exact arithmetic.
+prop	jdk.graal.OptFloatingReads	bool	gra	21	0	0	0			Lets Graal move memory reads to better places.
+prop	jdk.graal.OptImplicitNullChecks	bool	gra	21	0	0	0			Lets the CPU catch missing objects instead of explicit checks.
+prop	jdk.graal.OptLockElimination	bool	grae	21	0	0	0			Removes locking Graal can prove is not needed.
+prop	jdk.graal.OptReadElimination	bool	gra	21	0	0	0			Avoids re-reading values Graal already knows.
+prop	jdk.graal.OptWriteBarrierElimination	bool	grae	21	0	0	0			Removes garbage-collector bookkeeping writes it can prove are not needed.
+prop	jdk.graal.OptimisticAliasingAnalysis	bool	grae	21	0	0	0			Guesses that memory accesses don't overlap, and undoes it if wrong.
+prop	jdk.graal.OptimizeLongJumps	bool	gra	21	0	0	0			Picks shorter jump instructions where it can.
+prop	jdk.graal.PartialRedundancyScheduling	bool	grae	21	0	0	0			Moves repeated calculations to a better place.
+prop	jdk.graal.ReassociateExpressions	bool	gra	21	0	0	0			Reorders maths so more of it can be worked out early.
+prop	jdk.graal.RemoveNeverExecutedCode	bool	gra	21	0	0	0			Drops code that has never run.
+prop	jdk.graal.SpeculativeGuardMovement	bool	gra	21	0	0	0			Moves checks earlier on a guess, and undoes it if wrong.
+prop	jdk.graal.SpeculativeStoreCheck	bool	grae	21	0	0	0			Checks stores on a guess, and undoes it if wrong.
+prop	jdk.graal.MoveGuardsUpwards	bool	gra	21	0	0	0			Moves checks up so they run once.
+prop	jdk.graal.DeoptsToDisableOptimisticOptimization	int	gra	21	0	0	0			How many slow-path hits turn a guessed optimization off.
+prop	jdk.graal.UseTrappingNullChecks	bool	gra	21	0	0	0			Lets the CPU trap on missing objects instead of checking.
+prop	jdk.graal.UseBranchesWithin32ByteBoundary	bool	gra	21	0	0	0			Lines jumps up to work around a CPU bug.
+prop	jdk.graal.AssemblyGCBarriers	bool	gra	21	0	0	0			Uses hand-written code for garbage-collector bookkeeping.
+prop	jdk.graal.MinimalBulkZeroingSize	int	gra	21	0	0	0			Smallest memory clear that gets special treatment.
+prop	jdk.graal.BlindConstants	bool	grae	21	0	0	0			Scrambles constants in compiled code with a random key.
+prop	jdk.graal.MinimumBlindedConstantSize	int	grae	21	0	0	0			Smallest constant that gets scrambled.
+prop	jdk.graal.SpectrePHTBarriers	enum:None\|AllTargets\|GuardTargets\|NonDeoptGuardTargets	gra	21	0	0	0			Adds protection against the Spectre CPU flaw, at a speed cost.
+prop	jdk.graal.SpectrePHTIndexMasking	bool	gra	21	0	0	0			Masks array indexes as protection against the Spectre CPU flaw.
+prop	jdk.graal.TypicalGraphSize	int	grae	21	0	0	0			The graph size Graal plans its inlining around.
+prop	jvmci.Compiler	str	gra	21	0	0	0			Which compiler JVMCI uses; graal for the Graal compiler.
+prop	jvmci.PrintConfig	bool	gra	21	0	0	0			Prints the values Java exposes to the Graal compiler.
