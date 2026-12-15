@@ -103,7 +103,7 @@ pub fn page(id: u64) -> anyhow::Result<(Vec<Block>, Option<Vec<cf::Screenshot>>)
         return Ok((crate::sources::page::description(id)?, None));
     }
     if !is_mr(id) {
-        return Ok((richtext::parse(&cf::description(id)?), None));
+        return Ok((richtext::parse_description(&cf::description(id)?), None));
     }
     let p = modrinth::project(&real_id(id)?)?;
     let shots = modrinth::project_to_mod(&p, "").screenshots;

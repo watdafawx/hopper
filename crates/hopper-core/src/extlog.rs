@@ -181,7 +181,7 @@ pub fn expand(blocks: Vec<Block>, f: &cf::File) -> Vec<Block> {
     let Some(target) = parse_target(&url) else { return blocks };
     match resolve(&target, f) {
         Ok(Some(md)) => {
-            let mut out = richtext::parse_markdown(&md);
+            let mut out = richtext::parse_markdown_changelog(&md);
             if out.is_empty() {
                 return blocks;
             }

@@ -988,6 +988,66 @@ pub fn parse_changelog(html: &str) -> Vec<Block> {
     blocks
 }
 
+/// A CurseForge project description. It is HTML, but some authors type
+/// Markdown into the box (`<p># Title</p>`, `<p>**bold**</p>`, a list as
+/// `- a<br>- b`), which would show as typed. A page that is only paragraphs
+/// and line breaks and reads as Markdown (see [`typed_markdown`]) is parsed
+/// as Markdown; real headings, lists, tables, code and videos mean the author
+/// used the editor, and the HTML is read as it is.
+pub fn parse_description(html: &str) -> Vec<Block> {
+    let blocks = parse(html);
+    if typed_markdown(&blocks, html) {
+        return parse_markdown(&restore_breaks(&html_to_lines(html)));
+    }
+    blocks
+}
+
+/// Whether a description's `blocks` (parsed from `html`) are Markdown typed
+/// into the editor: nothing but paragraphs, no list, table or code markup,
+/// and either two `# Heading` paragraphs, or one and `**bold**` /
+/// `` `code` `` in two blocks. Stricter than [`looks_like_markdown`]: a
+/// `# comment` line in a config snippet or a lone `**` must not turn a page
+/// into Markdown.
+fn typed_markdown(blocks: &[Block], html: &str) -> bool {
+    if !blocks.iter().all(|b| matches!(b.kind, Kind::Para | Kind::Bullet(_) | Kind::Numbered(_))) {
+        return false;
+    }
+    // `- a<br>- b` already reads as a list; a real `<ul>` is the editor's.
+    let lower = html.to_ascii_lowercase();
+    if ["<ul", "<ol", "<li", "<table", "<pre", "<h1", "<h2", "<h3", "<h4", "<h5", "<h6", "<iframe"].iter().any(|t| lower.contains(t)) {
+        return false;
+    }
+    let marked = blocks
+        .iter()
+        .filter(|b| {
+            let t: String = b.spans.iter().filter(|s| s.image.is_none() && !s.code).map(|s| s.text.as_str()).collect();
+            t.matches("**").count() >= 2 || t.matches('`').count() >= 2
+        })
+        .count();
+    let heads = heading_paragraphs(&lower);
+    heads >= 2 || heads == 1 && marked >= 2
+}
+
+/// How many `<p>` in `html` (lower case) are one `# Heading` line and
+/// nothing else: a `<br>` in it means a pasted snippet, not a typed title.
+fn heading_paragraphs(html: &str) -> usize {
+    let mut n = 0;
+    let mut rest = html;
+    while let Some(i) = rest.find("<p") {
+        rest = &rest[i + 2..];
+        if !rest.starts_with(['>', ' ']) {
+            continue;
+        }
+        let Some(open) = rest.find('>') else { break };
+        let inner = &rest[open + 1..];
+        let inner = &inner[..inner.find("</p>").unwrap_or(inner.len())];
+        if is_heading_start(inner) && !inner.contains("<br") {
+            n += 1;
+        }
+    }
+    n
+}
+
 /// Markdown release notes (Modrinth, GitHub) as blocks, with lost line
 /// breaks restored first.
 pub fn parse_markdown_changelog(md: &str) -> Vec<Block> {
@@ -2681,6 +2741,54 @@ mod tests {
         // Real HTML lists and headings keep going through the HTML parser.
         let html = "<h2>New</h2><ul><li>Added <code>x</code>- see below</li><li>Fixed a-b</li></ul><p>done.## not a heading</p>";
         assert_eq!(parse_changelog(html), parse(html));
+    }
+
+    /// A real CurseForge description (shortened): Markdown typed into the
+    /// editor, one `<p>` per line and `<br>` inside lists.
+    const TYPED_MD: &str = "<p># Mod Plus</p>\n<p>An addon for Mod, adding seeds.</p>\n<p>Available for **Minecraft 1.21.1** and **26.1.2** (NeoForge).</p>\n<p>## \u{1F331} New Seeds</p>\n<p>- **Mekanism**: alloys, fuel<br>- **Nuclear line**: uranium<br>- **Fusion line**: tritium (needs Generators)</p>\n<p>Search `@modplus` in JEI.</p>\n<p>## \u{26A1} Energy</p>\n<p>- **Plant Controller**: sort your plants<br>&nbsp; - Teleport Upgrade: drops go to a chest<br>&nbsp; - Animation Upgrade: fixed growth stage</p>\n<p>Grows 15&times;15&times;15.</p>";
+
+    #[test]
+    fn description_typed_as_markdown_is_read_as_markdown() {
+        let b = parse_description(TYPED_MD);
+        let kinds: Vec<&Kind> = b.iter().map(|b| &b.kind).collect();
+        let heads = |n| kinds.iter().filter(|k| ***k == Kind::Heading(n)).count();
+        assert_eq!((heads(1), heads(2)), (1, 2), "{kinds:?}");
+        assert_eq!(text(&b[0]), "Mod Plus");
+        assert!(b.iter().all(|b| !text(b).contains("**") && !text(b).contains("##") && !text(b).starts_with("- ")), "{b:?}");
+        assert!(b.iter().flat_map(|b| &b.spans).any(|s| s.bold && s.text == "Minecraft 1.21.1"));
+        assert!(b.iter().flat_map(|b| &b.spans).any(|s| s.code && s.text == "@modplus"));
+        assert!(b.iter().any(|b| matches!(b.kind, Kind::Bullet(_)) && text(b) == "Nuclear line: uranium"));
+        assert!(b.iter().any(|b| matches!(b.kind, Kind::Bullet(_)) && text(b).contains("Teleport Upgrade")));
+        assert!(b.iter().any(|b| text(b) == "Grows 15\u{D7}15\u{D7}15."));
+    }
+
+    /// Descriptions that are fine as they are must come back exactly as
+    /// `parse` makes them.
+    #[test]
+    fn description_good_shapes_stay_as_they_are() {
+        let pages = [
+            // Plain text with the characters Markdown uses.
+            "<p>Written in C# and C## for 1.20.1 - 1.21.1. See #1234 and #5678.</p><p>Use **at your own risk** here.</p>",
+            // A lone Markdown-looking line, or a line of each, is not proof.
+            "<p>## Not a heading</p><p>Some text</p>",
+            "<p>## Not a heading</p><p>Some **text**</p>",
+            "<p>**Note** this</p><p>and **that** too</p><p>`a` and `b`</p>",
+            // A config snippet whose comments start with `#`.
+            "<p>colors {<br>&nbsp; # [default: #FF996922]<br>&nbsp; S:a=#FF996922</p><p>&nbsp; # [default: #FF5A3A1D]<br>&nbsp; S:b=#FF5B3B1D</p><p>**x** and **y**</p>",
+            // Real editor markup around `#` and `**` text.
+            "<h2>Features</h2><p># one</p><p>## two</p><p>**a** **b** **c**</p>",
+            "<ul><li>## one</li><li>## two</li></ul><p>**a** **b**</p>",
+            "<pre># install\n## then run\n**x** **y**</pre><p>done</p>",
+            "<p># one</p><p>## two</p><table><tr><td>**a**</td><td>**b**</td></tr></table>",
+            "<p># one</p><p>## two</p><iframe src=\"https://www.youtube.com/embed/abc\"></iframe>",
+            "<p>Set <code>**a**</code> and <code>## b</code></p><p><code># c</code> <code># d</code></p>",
+            "<p><strong>Features</strong></p><p>Plain text</p>",
+            "<p>&nbsp;</p>",
+            "",
+        ];
+        for h in pages {
+            assert_eq!(parse_description(h), parse(h), "{h}");
+        }
     }
 
     #[test]
