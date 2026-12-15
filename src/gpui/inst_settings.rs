@@ -1499,8 +1499,9 @@ impl Render for InstanceSettings {
                         // Changed from outside while edited: the choice comes first.
                         late
                     } else if let Some(line) = dirty.then(|| self.share_line(cx)).flatten() {
-                        // What else Save does in a group copy: one line, cut when narrow.
-                        widgets::caption(line, cx).flex_1().min_w_0().font_medium().into_any_element()
+                        // What else Save does in a group copy: wraps to a second line
+                        // when narrow, never cut off.
+                        div().flex_1().min_w_0().text_sm().text_color(cx.theme().muted_foreground).font_medium().child(line).into_any_element()
                     } else if dirty {
                         widgets::caption("Unsaved changes", cx).font_medium().into_any_element()
                     } else {
@@ -1745,4 +1746,89 @@ fn open_loader_log(form: Entity<InstanceSettings>, window: &mut Window, cx: &mut
         });
     });
     open_loader_versions(store, root, Some(on_used), window, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    // Named imports: `super::*` would bring in gpui_kit's own `test` macro.
+    use super::{Other, Seen};
+    use hopper::form_follow::Step;
+    use hopper::instances::WindowSetting;
+
+    fn seen() -> Seen {
+        Seen {
+            name: "ATM".into(),
+            minecraft: ("1.21.1".into(), "neoforge-21.1.100".into()),
+            window: None,
+            channel: 1,
+            options: false,
+        }
+    }
+
+    /// Gives `o` the `n`th value that isn't the base's (n = 1, 2).
+    fn set(o: Other, s: &mut Seen, n: u32) {
+        match o {
+            Other::Name => s.name = format!("ATM {n}"),
+            Other::Minecraft => s.minecraft = (format!("1.21.{}", n + 1), format!("neoforge-21.1.{}", 100 + n)),
+            Other::Window => s.window = Some(WindowSetting { width: 1280 + n, ..Default::default() }),
+            Other::Channel => s.channel = 1 + n,
+            Other::Options => s.options = n == 1,
+        }
+    }
+
+    fn with(o: Other, n: u32) -> Seen {
+        let mut s = seen();
+        if n > 0 {
+            set(o, &mut s, n);
+        }
+        s
+    }
+
+    /// Each setting follows the three-way rule: what the player left alone
+    /// takes the new value, what they edited stays, the same needs nothing.
+    #[test]
+    fn each_setting_takes_what_was_left_alone_and_keeps_what_was_edited() {
+        for o in Other::ALL {
+            let (base, theirs, mine) = (with(o, 0), with(o, 1), with(o, 2));
+            assert_eq!(o.step(&base, &theirs, &base), Step::Take, "{} left alone", o.what());
+            assert_eq!(o.step(&base, &base, &mine), Step::Same, "{} nothing came in", o.what());
+            assert_eq!(o.step(&base, &theirs, &theirs), Step::Same, "{} already the same", o.what());
+            // A save moved the baseline to the player's value: a later change is taken, not a clash.
+            assert_eq!(o.step(&mine, &theirs, &mine), Step::Take, "{} after a save", o.what());
+            // The switch has only two values, so an edit can't differ from both.
+            if o != Other::Options {
+                assert_eq!(o.step(&base, &theirs, &mine), Step::Clash, "{} edited", o.what());
+            }
+        }
+    }
+
+    /// The other settings never sway one: a Minecraft change doesn't
+    /// count as a name edit.
+    #[test]
+    fn a_change_to_one_setting_leaves_the_others_alone() {
+        let (base, mut saved) = (seen(), seen());
+        saved.minecraft = ("1.21.4".into(), "neoforge-21.4.1".into());
+        let form = seen();
+        for o in Other::ALL {
+            let want = if o == Other::Minecraft { Step::Take } else { Step::Same };
+            assert_eq!(o.step(&base, &saved, &form), want, "{}", o.what());
+        }
+    }
+
+    /// The version and the loader build are one pick: a new loader build
+    /// alone is a change of it, and an edit of either counts as an edit.
+    #[test]
+    fn the_version_and_loader_are_judged_together() {
+        let base = seen();
+        let mut build = seen();
+        build.minecraft.1 = "neoforge-21.1.200".into();
+        assert_eq!(Other::Minecraft.step(&base, &build, &base), Step::Take);
+        let mut mine = seen();
+        mine.minecraft.0 = "1.20.1".into();
+        assert_eq!(Other::Minecraft.step(&base, &build, &mine), Step::Clash);
+        // A window of their own versus the default is a change too.
+        let mut own = seen();
+        own.window = Some(WindowSetting::default());
+        assert_eq!(Other::Window.step(&base, &own, &base), Step::Take);
+    }
 }
