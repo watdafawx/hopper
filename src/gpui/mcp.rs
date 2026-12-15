@@ -142,7 +142,23 @@ fn serve(window: &mut Window, cx: &mut Context<AppView>) -> Task<()> {
                         Some(r) => Ok(r),
                         None => return,
                     },
-                    cmd => cx.update(|window, cx| input(cmd, window, cx)),
+                    cmd => {
+                        // Timed like navigates: a slow click handler shows in the frame log.
+                        let what = match &cmd {
+                            Command::Click { .. } => "click",
+                            Command::Key(_) => "key",
+                            Command::Type(_) => "type",
+                            Command::Scroll { .. } => "scroll",
+                            Command::Drag { .. } => "drag",
+                            _ => "",
+                        };
+                        let t = std::time::Instant::now();
+                        let r = cx.update(|window, cx| input(cmd, window, cx));
+                        if !what.is_empty() {
+                            crate::frame_log::note(what, t.elapsed().as_secs_f64() * 1000.);
+                        }
+                        r
+                    }
                 };
                 let Ok(r) = r else { return };
                 let _ = reply.send(r);
