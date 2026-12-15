@@ -128,6 +128,11 @@ pub struct Engine {
     /// Each friend's list of mods, with the state hash it was sent for. Kept
     /// apart from `members` so a status without the list doesn't drop it.
     pub states: BTreeMap<MemberId, (String, Vec<StateEntry>)>,
+    /// The Java keys ([`Key::JAVA`]) this player switched on for this copy.
+    /// Off (the default), nothing of that key leaves or lands here: the
+    /// group's records of it still come in (acked, hashed, passed on) but
+    /// are never applied, held, compared or shown as differing.
+    pub shared: BTreeSet<Key>,
     /// [`Engine::registers`] as last worked out (not saved).
     pub(crate) folded: Folded,
 }
@@ -250,7 +255,7 @@ impl Engine {
     pub fn record(&mut self, edit: Edit, online_at: u64) -> Dot {
         // A pack's copy of a mod the pack ships twice is never removed for
         // the group: its removal is no change to send. (`n` 0: no record.)
-        if pack_keeps_out(&self.pack_keeps, &edit.key, &edit.now) {
+        if pack_keeps_out(&self.pack_keeps, &edit.key, &edit.now) || !self.counts_here(&edit.key) {
             return Dot { author: self.me.clone(), n: 0 };
         }
         let n = self.next_n();
@@ -346,8 +351,53 @@ impl Engine {
     pub fn drift(&self, disk: &Snapshot) -> Vec<Drift> {
         let mut d = local::drift(&self.applied, disk);
         // Nor copies the pack ships twice: no button may share their removal.
-        d.retain(|d| !self.kept_here.contains(&d.key) && !self.pack_keeps.contains(&d.key));
+        // Nor a Java setting switched off: it is this PC's own.
+        d.retain(|d| !self.kept_here.contains(&d.key) && !self.pack_keeps.contains(&d.key) && self.counts_here(&d.key));
         d
+    }
+
+    /// Whether `key`'s records apply on this PC: not one this Hopper doesn't
+    /// know, and for a Java key, only while its switch is on.
+    pub fn counts_here(&self, key: &Key) -> bool {
+        match key {
+            Key::Unknown(_) => false,
+            k if k.is_java() => self.shared.contains(k),
+            _ => true,
+        }
+    }
+
+    /// The group's value of `key` when anyone has shared one (the register's
+    /// winner), switched on here or not: what turning the switch on would
+    /// bring, for the player to see before they do.
+    pub fn group_value(&self, key: &Key) -> Option<&Change> {
+        let winner = self.registers().get(key)?.winner.dot.clone();
+        self.log.changes.get(&winner).map(|(c, _)| c).filter(|c| c.now != Value::Gone)
+    }
+
+    /// Turns a Java switch of this copy on or off. Switching is no change of
+    /// its own. On, with a value in the group: this PC takes the group's
+    /// (`here` is what it has now, so the plan moves it). On with none yet:
+    /// `here` becomes the group's (a record, returned). Off: this PC's value
+    /// stays as it is and nothing more of the key leaves or lands.
+    pub fn switch(&mut self, key: &Key, on: bool, here: Value) -> Option<Dot> {
+        if !key.is_java() {
+            return None;
+        }
+        self.retry.remove(key);
+        self.blocked.remove(key);
+        if !on {
+            self.shared.remove(key);
+            self.applied.remove(key);
+            return None;
+        }
+        self.shared.insert(key.clone());
+        if self.group_value(key).is_some() {
+            self.applied.insert(key.clone(), here);
+            return None;
+        }
+        let dot = self.record(Edit { key: key.clone(), now: here.clone(), why: Why::Player, batch: String::new() }, 0);
+        self.applied.insert(key.clone(), here);
+        Some(dot)
     }
 
     /// "Share with friends" for mods that were kept only here: each one's
@@ -660,7 +710,7 @@ impl Engine {
         let j = self.judged();
         let mut out = Vec::new();
         for (key, reg) in j.regs.iter() {
-            if !reg.is_clash() {
+            if !reg.is_clash() || !self.counts_here(key) {
                 continue;
             }
             let other = clash_other(reg);
@@ -798,7 +848,7 @@ impl Engine {
         let mut steps = Vec::new();
         for (key, reg) in j.regs.iter() {
             let w = &reg.winner;
-            if j.held.contains_key(&w.dot) {
+            if j.held.contains_key(&w.dot) || !self.counts_here(key) {
                 continue;
             }
             let from = self.applied_of(key, &w.now);
@@ -1238,7 +1288,7 @@ impl Engine {
         let mut items = Vec::new();
         for reg in regs.values() {
             let c = &reg.winner;
-            if c.dot.author == self.me || self.taken.contains(&c.dot) {
+            if c.dot.author == self.me || self.taken.contains(&c.dot) || !self.counts_here(&c.key) {
                 continue;
             }
             let Some((_, Some(arrival))) = self.log.changes.get(&c.dot) else { continue };
@@ -1908,6 +1958,74 @@ mod tests {
         let mut a = pc("a");
         let p = Packet { version: WIRE_VERSION + 1, from: "b".into(), group: "g".into(), copies: BTreeMap::new() };
         assert!(a.receive(p, Arrival::default()).refused);
+    }
+
+    /// A record of a key from a newer Hopper is acked and hashed like any,
+    /// so its author isn't stuck sending it and nobody asks for everything,
+    /// but it never lands, waits or differs here.
+    #[test]
+    fn an_unknown_key_is_acked_but_never_applied() {
+        let mut a = pc("a");
+        let mut b = pc("b");
+        let future = Key::Unknown(r#"{"Shaders":"cf:9"}"#.into());
+        // The record as b's newer Hopper made it, held as unknown by a.
+        b.log.insert(
+            Change {
+                dot: Dot { author: "b".into(), n: 1 },
+                key: future.clone(),
+                was: Value::Gone,
+                now: Value::Unknown(r#"{"Range":[1,2]}"#.into()),
+                name: "b".into(),
+                lamport: 1,
+                seen: Seen::default(),
+                online_at: T0,
+                batch: "b:1".into(),
+                why: Why::Player,
+            },
+            None,
+        );
+        act(&mut b, edit(mk(2), off(21)), T0);
+        let got = send(&b, &mut a, T0);
+        assert_eq!(got.new, 2);
+        assert!(a.seen().covers(&Dot { author: "b".into(), n: 1 }));
+        assert_eq!(a.hash(), b.hash());
+        let lands: Vec<Key> = a.lands().into_iter().map(|s| s.key).collect();
+        assert_eq!(lands, vec![mk(2)]);
+        settle(&mut a);
+        assert!(a.reviews().is_empty());
+        assert!(a.drift(&disk_of(&a)).is_empty());
+        assert_eq!(a.status(&disk_of(&a)), Status::InSync);
+        // Recording one is refused (nothing here makes such a key).
+        assert_eq!(a.record(edit(future, Value::Gone), T0).n, 0);
+    }
+
+    #[test]
+    fn a_java_key_is_recorded_and_lands_only_while_switched_on() {
+        let mut a = pc("a");
+        let mut b = pc("b");
+        let args = |s: &str| Value::Text(s.into());
+        assert_eq!(a.record(edit(Key::JvmArgs, args("-XX:+UseG1GC")), T0).n, 0);
+        assert!(a.log.changes.is_empty());
+        // Switched on with nothing in the group: a's text becomes the group's.
+        let dot = a.switch(&Key::JvmArgs, true, args("-XX:+UseG1GC")).expect("a record");
+        assert_eq!(dot.n, 1);
+        send(&a, &mut b, T0);
+        assert!(b.lands().is_empty(), "b's switch is off");
+        assert_eq!(b.group_value(&Key::JvmArgs).map(|c| c.now.clone()), Some(args("-XX:+UseG1GC")));
+        // b switches on with its own text: the group's lands, no record.
+        assert_eq!(b.switch(&Key::JvmArgs, true, args("-XX:+UseZGC")), None);
+        let steps = b.lands();
+        assert_eq!(steps.len(), 1);
+        assert_eq!((steps[0].from.clone(), steps[0].to.clone()), (args("-XX:+UseZGC"), args("-XX:+UseG1GC")));
+        // Off again: nothing lands, the setting is b's own, nothing differs.
+        b.switch(&Key::JvmArgs, false, args("-XX:+UseZGC"));
+        assert!(b.lands().is_empty());
+        let mut disk = disk_of(&b);
+        disk.values.insert(Key::JvmArgs, args("-XX:+UseParallelGC"));
+        assert!(b.drift(&disk).is_empty());
+        // Switches aren't for other keys.
+        assert_eq!(b.switch(&mk(1), false, Value::Gone), None);
+        assert!(b.counts_here(&mk(1)));
     }
 
     fn snap(items: &[(u64, Value)]) -> Snapshot {

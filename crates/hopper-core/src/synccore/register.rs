@@ -183,12 +183,21 @@ pub fn hash(registers: &BTreeMap<Key, Register>) -> String {
         }
     };
     for (key, reg) in registers {
+        // Keys after the first five hash as the JSON they travel as, so a
+        // Hopper that doesn't know one (it holds it as `Key::Unknown`, that
+        // same JSON) gets the same hash as one that does.
+        let json;
         let (kind, id) = match key {
             Key::Mod(s) => ("mod", s.as_str()),
             Key::Lock(s) => ("lock", s.as_str()),
             Key::Loader => ("loader", ""),
             Key::Pack => ("pack", ""),
             Key::Game => ("game", ""),
+            Key::Unknown(raw) => ("json", raw.as_str()),
+            other => {
+                json = serde_json::to_string(other).unwrap_or_default();
+                ("json", json.as_str())
+            }
         };
         // Lengths first, so "a" + "bc" and "ab" + "c" can't collide.
         eat(kind.as_bytes());

@@ -54,7 +54,7 @@ pub fn entries(applied: &BTreeMap<Key, Value>, kept: &BTreeSet<Key>) -> Vec<Stat
             Value::File { file, on: false } => StateEntry(id.clone(), file.clone(), OFF),
             Value::PackDefault => StateEntry(id.clone(), String::new(), PACK_ON),
             Value::PackOff => StateEntry(id.clone(), String::new(), PACK_OFF),
-            Value::Gone | Value::PackRemoved | Value::Text(_) => continue,
+            Value::Gone | Value::PackRemoved | Value::Text(_) | Value::Unknown(_) => continue,
         };
         out.push(entry);
     }

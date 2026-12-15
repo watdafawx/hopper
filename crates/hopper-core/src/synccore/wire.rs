@@ -11,7 +11,10 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
 /// Packets of any other version are refused ("Mia's Hopper is out of date").
-pub const WIRE_VERSION: u8 = 1;
+/// 2: the Java keys (`Key::JvmArgs`, `Memory`, `Java`) and tolerant keys.
+/// Keys and values are read tolerantly since 2 ([`Key::Unknown`]), so a new
+/// key needs no new version.
+pub const WIRE_VERSION: u8 = 2;
 
 /// A packet over this many bytes (after deflate + base64url) goes in parts.
 pub const MAX_PART: usize = 60 * 1024;
@@ -57,9 +60,24 @@ pub struct MemberStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Body {
     /// The records some member hasn't acked yet.
-    Tail(Vec<Change>),
+    Tail(#[serde(deserialize_with = "lenient")] Vec<Change>),
     /// The winning record (and open clash records) of every key.
-    Checkpoint(Vec<Change>),
+    Checkpoint(#[serde(deserialize_with = "lenient")] Vec<Change>),
+}
+
+/// A list of records where one that can't be read at all (a shape a newer
+/// Hopper made that even [`Key::Unknown`] can't hold) is left out, logged,
+/// and the others are still taken in.
+fn lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Change>, D::Error> {
+    let raw = Vec::<serde_json::Value>::deserialize(d)?;
+    let mut out = Vec::with_capacity(raw.len());
+    for v in raw {
+        match serde_json::from_value::<Change>(v) {
+            Ok(c) => out.push(c),
+            Err(e) => log::warn!("group sync: a record this Hopper can't read was left out: {e}"),
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,8 +145,13 @@ pub fn encode(p: &Packet) -> Vec<String> {
 /// in a field of 20 000 bytes, so the desktop cuts to that.
 pub fn encode_with(p: &Packet, max_part: usize) -> Vec<String> {
     let json = serde_json::to_vec(p).expect("a packet is plain data");
+    encode_json(&json, p.version, max_part)
+}
+
+/// The relay bodies for a packet's JSON.
+fn encode_json(json: &[u8], version: u8, max_part: usize) -> Vec<String> {
     let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
-    z.write_all(&json).expect("writing to memory");
+    z.write_all(json).expect("writing to memory");
     let packed = z.finish().expect("writing to memory");
     let text = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(packed);
     let set = set_id(&text);
@@ -142,7 +165,7 @@ pub fn encode_with(p: &Packet, max_part: usize) -> Vec<String> {
     chunks
         .iter()
         .enumerate()
-        .map(|(i, c)| format!("{}.{set}.{i}.{n}.{c}", p.version))
+        .map(|(i, c)| format!("{version}.{set}.{i}.{n}.{c}"))
         .collect()
 }
 
@@ -491,12 +514,67 @@ mod tests {
     #[test]
     fn another_version_is_refused_as_out_of_date() {
         let mut p = packet(1, 1);
-        p.version = 2;
+        p.version = WIRE_VERSION + 1;
         let err = decode(&encode(&p)).unwrap_err();
-        assert_eq!(err.downcast_ref::<WireError>(), Some(&WireError::OutOfDate { version: 2 }));
+        assert_eq!(err.downcast_ref::<WireError>(), Some(&WireError::OutOfDate { version: WIRE_VERSION + 1 }));
         // The header alone decides: the rest is never read.
         let err = decode(&["0.not-even-a-packet".to_string()]).unwrap_err();
         assert_eq!(err.downcast_ref::<WireError>(), Some(&WireError::OutOfDate { version: 0 }));
+    }
+
+    #[test]
+    fn a_packet_from_a_hopper_before_the_java_keys_is_out_of_date() {
+        let mut p = packet(1, 2);
+        p.version = 1;
+        let err = decode(&encode(&p)).unwrap_err();
+        assert_eq!(err.downcast_ref::<WireError>(), Some(&WireError::OutOfDate { version: 1 }));
+    }
+
+    /// A newer Hopper's packet with a key and a value this one doesn't know,
+    /// and a record of a shape it can't read at all: the known records and
+    /// the unknown key are taken in, the unreadable record alone is left out.
+    #[test]
+    fn a_packet_from_the_future_keeps_every_record_it_can() {
+        let p = packet(1, 3);
+        let mut json = serde_json::to_value(&p).unwrap();
+        let recs = &mut json["copies"]["pack-0"][0]["Tail"];
+        recs[0]["key"] = serde_json::json!({ "Shaders": "cf:9" });
+        recs[0]["now"] = serde_json::json!({ "Range": { "from": 1, "to": 2 } });
+        recs[1]["why"] = serde_json::json!({ "Teleported": { "to": "moon" } });
+        json["copies"]["pack-0"][1]["future_field"] = serde_json::json!(true);
+        let parts = encode_json(&serde_json::to_vec(&json).unwrap(), WIRE_VERSION, MAX_PART);
+        let got = decode(&parts).expect("taken in");
+        let Body::Tail(recs) = &got.copies["pack-0"].0 else { panic!("a tail") };
+        assert_eq!(recs.len(), 2, "only the unreadable record is left out");
+        assert_eq!(recs[0].key, Key::Unknown(r#"{"Shaders":"cf:9"}"#.into()));
+        assert_eq!(recs[0].now, Value::Unknown(r#"{"Range":{"from":1,"to":2}}"#.into()));
+        let Body::Tail(sent) = &p.copies["pack-0"].0 else { unreachable!() };
+        assert_eq!(recs[1], sent[2]);
+        // Passed on, the unknown record is the same bytes as it came.
+        let again = serde_json::to_value(&recs[0]).unwrap();
+        assert_eq!(again["key"], serde_json::json!({ "Shaders": "cf:9" }));
+        assert_eq!(again["now"], serde_json::json!({ "Range": { "from": 1, "to": 2 } }));
+    }
+
+    #[test]
+    fn the_java_keys_travel_and_hash_like_unknown_ones() {
+        use super::super::register::{fold, hash, Log};
+        let mut c = change("mia", 1, Key::JvmArgs);
+        c.now = Value::Text("-XX:+UseG1GC".into());
+        let back: Change = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
+        for k in [Key::Memory, Key::Java] {
+            let s = serde_json::to_string(&k).unwrap();
+            assert_eq!(serde_json::from_str::<Key>(&s).unwrap(), k);
+        }
+        // A Hopper that didn't know JvmArgs holds it as unknown JSON and
+        // still agrees on the register hash.
+        let mut unknown = c.clone();
+        unknown.key = Key::Unknown(serde_json::to_string(&Key::JvmArgs).unwrap());
+        let (mut a, mut b) = (Log::default(), Log::default());
+        a.insert(c, None);
+        b.insert(unknown, None);
+        assert_eq!(hash(&fold(&a)), hash(&fold(&b)));
     }
 
     #[test]

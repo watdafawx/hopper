@@ -591,6 +591,13 @@ impl Group {
     pub fn clock_skew(&mut self, who: &str, secs: i64) {
         self.pc_mut(who).skew = secs;
     }
+    /// Turns one of this PC's Java switches on or off (Settings > Group
+    /// sync), with what this PC has for it now.
+    pub fn java_switch(&mut self, who: &str, key: &Key, on: bool) {
+        let pc = self.pc_mut(who);
+        let here = pc.disk_value(key);
+        pc.engine.switch(key, on, here);
+    }
     /// Damages saved state: drops `author`'s record `n`.
     pub fn forget_record(&mut self, who: &str, author: &str, n: u64) {
         let dot = Dot { author: author.to_string(), n };

@@ -29,6 +29,7 @@ mod disk;
 mod diverge;
 mod dropbox;
 mod everyday;
+mod java;
 mod membership;
 mod packs;
 mod undo;

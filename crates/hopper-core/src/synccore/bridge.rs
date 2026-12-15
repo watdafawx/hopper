@@ -351,6 +351,8 @@ impl Fetch for InstFetch<'_> {
                     None => anyhow::bail!("the mod {} locked isn't in this instance", step.name),
                 }
             }
+            // The engine never plans these (P2 wires the Java keys).
+            Key::JvmArgs | Key::Memory | Key::Java | Key::Unknown(_) => Ok(()),
         }
     }
 }

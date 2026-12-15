@@ -26,7 +26,11 @@ impl Seen {
 
 /// What a change is about. Mod keys carry their kind and folder
 /// ("cf:3", "mr:AANobbMI", "src:<file>", "shader:cf:5", "rp:mr:x").
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+///
+/// Read tolerantly: a key a newer Hopper made comes in as [`Key::Unknown`]
+/// instead of failing the whole packet, so a new key never needs a new wire
+/// version.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Key {
     Mod(String),
     /// A mod's lock, by the mod's key.
@@ -36,10 +40,101 @@ pub enum Key {
     Pack,
     /// The Minecraft version of a plain instance (no modpack).
     Game,
+    /// The instance's Java arguments without memory and without what never
+    /// leaves a PC ([`crate::jvm_share::shareable`]). Like the two below,
+    /// it moves only between members who switched it on for this copy.
+    JvmArgs,
+    /// The memory: `"<xms>/<xmx>"` in MB, `-` for no `-Xms`, or `"auto"`
+    /// ([`crate::jvm_share::Memory`]).
+    Memory,
+    /// The Java to run it with, as a kind and a version ("graalvm 25"),
+    /// never a path ([`crate::jvm_share::JavaSpec`]).
+    Java,
+    /// A key this Hopper doesn't know, as the JSON it came as. Kept in the
+    /// log (so it is acked, hashed and passed on like any record), never
+    /// applied, shown or compared.
+    Unknown(String),
+}
+
+impl Key {
+    /// The keys behind the three per-copy Java switches.
+    pub const JAVA: [Key; 3] = [Key::JvmArgs, Key::Memory, Key::Java];
+
+    /// One of the keys a member shares only when switched on.
+    pub fn is_java(&self) -> bool {
+        matches!(self, Key::JvmArgs | Key::Memory | Key::Java)
+    }
+}
+
+/// The keys this Hopper knows, as they travel (the derived, externally
+/// tagged shape every version so far wrote).
+#[derive(Serialize, Deserialize)]
+enum KnownKey {
+    Mod(String),
+    Lock(String),
+    Loader,
+    Pack,
+    Game,
+    JvmArgs,
+    Memory,
+    Java,
+}
+
+/// Says once per run which unknown key or value came in.
+fn note_unknown(what: &str, raw: &str) {
+    static SAID: std::sync::Mutex<Option<std::collections::BTreeSet<String>>> = std::sync::Mutex::new(None);
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if said.get_or_insert_with(Default::default).insert(format!("{what}{raw}")) {
+        log::info!("group sync: a {what} from a newer Hopper ({raw}) is kept but not used here");
+    }
+}
+
+/// Writes `raw` JSON back as it came, so a record passed on is unchanged.
+fn write_raw<S: serde::Serializer>(raw: &str, s: S) -> Result<S::Ok, S::Error> {
+    let v: serde_json::Value = serde_json::from_str(raw).map_err(serde::ser::Error::custom)?;
+    v.serialize(s)
+}
+
+impl Serialize for Key {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let k = match self {
+            Key::Mod(m) => KnownKey::Mod(m.clone()),
+            Key::Lock(m) => KnownKey::Lock(m.clone()),
+            Key::Loader => KnownKey::Loader,
+            Key::Pack => KnownKey::Pack,
+            Key::Game => KnownKey::Game,
+            Key::JvmArgs => KnownKey::JvmArgs,
+            Key::Memory => KnownKey::Memory,
+            Key::Java => KnownKey::Java,
+            Key::Unknown(raw) => return write_raw(raw, s),
+        };
+        k.serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for Key {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        Ok(match KnownKey::deserialize(&v) {
+            Ok(KnownKey::Mod(m)) => Key::Mod(m),
+            Ok(KnownKey::Lock(m)) => Key::Lock(m),
+            Ok(KnownKey::Loader) => Key::Loader,
+            Ok(KnownKey::Pack) => Key::Pack,
+            Ok(KnownKey::Game) => Key::Game,
+            Ok(KnownKey::JvmArgs) => Key::JvmArgs,
+            Ok(KnownKey::Memory) => Key::Memory,
+            Ok(KnownKey::Java) => Key::Java,
+            Err(_) => {
+                let raw = v.to_string();
+                note_unknown("key", &raw);
+                Key::Unknown(raw)
+            }
+        })
+    }
 }
 
 /// What a key is.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Value {
     /// Not in the instance (removed, or never added).
     #[default]
@@ -50,11 +145,67 @@ pub enum Value {
     PackDefault,
     PackOff,
     PackRemoved,
-    /// A loader, game or pack version, or a lock's pinned file.
+    /// A loader, game or pack version, a lock's pinned file, or a Java
+    /// setting.
+    Text(String),
+    /// A value this Hopper doesn't know, as the JSON it came as (read
+    /// tolerantly like [`Key::Unknown`]). Never applied.
+    Unknown(String),
+}
+
+#[derive(Serialize, Deserialize)]
+enum KnownValue {
+    Gone,
+    File { file: String, on: bool },
+    PackDefault,
+    PackOff,
+    PackRemoved,
     Text(String),
 }
 
+impl Serialize for Value {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let v = match self {
+            Value::Gone => KnownValue::Gone,
+            Value::File { file, on } => KnownValue::File { file: file.clone(), on: *on },
+            Value::PackDefault => KnownValue::PackDefault,
+            Value::PackOff => KnownValue::PackOff,
+            Value::PackRemoved => KnownValue::PackRemoved,
+            Value::Text(t) => KnownValue::Text(t.clone()),
+            Value::Unknown(raw) => return write_raw(raw, s),
+        };
+        v.serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for Value {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        Ok(match KnownValue::deserialize(&v) {
+            Ok(KnownValue::Gone) => Value::Gone,
+            Ok(KnownValue::File { file, on }) => Value::File { file, on },
+            Ok(KnownValue::PackDefault) => Value::PackDefault,
+            Ok(KnownValue::PackOff) => Value::PackOff,
+            Ok(KnownValue::PackRemoved) => Value::PackRemoved,
+            Ok(KnownValue::Text(t)) => Value::Text(t),
+            Err(_) => {
+                let raw = v.to_string();
+                note_unknown("value", &raw);
+                Value::Unknown(raw)
+            }
+        })
+    }
+}
+
 impl Value {
+    /// The text of a [`Value::Text`], else empty.
+    pub fn text(&self) -> &str {
+        match self {
+            Value::Text(t) => t,
+            _ => "",
+        }
+    }
+
     /// Whether going from `was` to this takes a mod away or turns it off
     /// (the destructive side of a clash).
     pub fn takes_away(&self, was: &Value) -> bool {
