@@ -1,7 +1,7 @@
 //! An instance's Settings tab: name, Minecraft and loader, memory and Java,
 //! how the game's window opens and which updates to offer.
 
-use crate::java_form::{FIELD_W, FORM_W, JavaForm, settings_form};
+use crate::java_form::{FIELD_W, FORM_W, JavaForm, Part, settings_form};
 use crate::window_form::WindowForm;
 use crate::store::{Msg, Store, loader_label, open_path};
 use crate::widgets;
@@ -20,6 +20,7 @@ use gpui_kit::*;
 use hopper::cf::{self, LoaderVersion};
 use hopper::hosting::version_change::{Counts, ModFit};
 use hopper::mc_change::{self, Pick};
+use hopper::synccore::Key;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -100,6 +101,71 @@ impl McChange {
     }
 }
 
+/// The settings besides memory, Java and arguments that a change from outside
+/// can reach, as the saved instance has them (see `InstanceSettings::seen`).
+#[derive(Clone, Default, PartialEq)]
+struct Seen {
+    name: String,
+    /// Minecraft version and loader build: picked together.
+    minecraft: (String, String),
+    /// The instance's own window (None: it follows the default).
+    window: Option<hopper::instances::WindowSetting>,
+    channel: u32,
+    options: bool,
+}
+
+impl Seen {
+    fn of(inst: &hopper::instances::Instance) -> Seen {
+        Seen {
+            name: inst.name.clone(),
+            minecraft: (inst.game_version.clone(), inst.loader.clone()),
+            window: inst.settings.own_window(),
+            channel: inst.settings.release_channel,
+            options: inst.settings.use_my_options,
+        }
+    }
+}
+
+/// One of the settings [`Seen`] covers.
+#[derive(Clone, Copy, PartialEq)]
+enum Other {
+    Name,
+    Minecraft,
+    Window,
+    Channel,
+    Options,
+}
+
+impl Other {
+    const ALL: [Other; 5] = [Other::Name, Other::Minecraft, Other::Window, Other::Channel, Other::Options];
+
+    /// Reads after "The".
+    fn what(self) -> &'static str {
+        match self {
+            Other::Name => "name",
+            Other::Minecraft => "Minecraft version",
+            Other::Window => "window",
+            Other::Channel => "update channel",
+            Other::Options => "Minecraft settings switch",
+        }
+    }
+
+    /// The setting's value in `s`, as text to compare.
+    fn of(self, s: &Seen) -> String {
+        match self {
+            Other::Name => s.name.clone(),
+            Other::Minecraft => format!("{}|{}", s.minecraft.0, s.minecraft.1),
+            Other::Window => format!("{:?}", s.window),
+            Other::Channel => s.channel.to_string(),
+            Other::Options => s.options.to_string(),
+        }
+    }
+
+    fn step(self, base: &Seen, saved: &Seen, form: &Seen) -> hopper::form_follow::Step {
+        hopper::form_follow::step(&self.of(base), &self.of(saved), &self.of(form))
+    }
+}
+
 pub struct InstanceSettings {
     store: Entity<Store>,
     root: Option<PathBuf>,
@@ -113,10 +179,14 @@ pub struct InstanceSettings {
     window_own_loaded: bool,
     window_base: hopper::instances::WindowSetting,
     java: Entity<JavaForm>,
-    /// The memory, Java and arguments as last loaded into the Java form, so
-    /// a change saved meanwhile (a group's sync) shows instead of being
-    /// saved back over.
-    java_loaded: (u32, String, String),
+    /// What the form last took from the saved instance (besides the memory,
+    /// Java and arguments, which the Java form keeps), so a change that lands
+    /// from outside while the page is open (a group's sync, a Minecraft
+    /// change) is told from the player's own edit.
+    seen: Seen,
+    /// Settings changed from outside that the player had edited: their edit
+    /// stays until they pick ("Use theirs" / "Keep mine").
+    late: Vec<Other>,
     game_version: String,
     loader: String,
     channel: u32,
@@ -171,7 +241,8 @@ impl InstanceSettings {
             window_own_loaded: false,
             window_base: Default::default(),
             java,
-            java_loaded: Default::default(),
+            seen: Seen::default(),
+            late: Vec::new(),
             game_version: String::new(),
             loader: String::new(),
             channel: 1,
@@ -248,7 +319,8 @@ impl InstanceSettings {
         } else {
             ("Default", default_mem, None)
         };
-        self.java_loaded = (mem, path.clone(), args.trim().to_string());
+        self.seen = Seen::of(&inst);
+        self.late.clear();
         self.java.update(cx, |j, cx| {
             j.set_fallback(label, fallback, hint, cx);
             j.set(mem, &path, &args, Some(gv), window, cx)
@@ -753,20 +825,119 @@ impl InstanceSettings {
         hopper::java_sync::save_line(&sj.group, &|k| sj.on.contains(k), &saved.settings, &edited.settings)
     }
 
-    /// Shows the memory, Java and arguments saved since the form loaded them
-    /// (a group's change, the group's Java once downloaded), unless the
-    /// player is editing them.
-    fn follow_saved_java(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(inst) = self.root.as_ref().and_then(|r| self.store.read(cx).instance(r)) else { return };
-        let s = &inst.settings;
-        let saved = (s.memory_mb, s.java_path.clone(), s.java_args.trim().to_string());
-        if saved == self.java_loaded || self.java.read(cx).values() != self.java_loaded {
+    /// Takes in what the saved instance says now, while the form is open (a
+    /// group's sync, a Minecraft change from elsewhere, a Java download that
+    /// finished). What the player hasn't touched shows the new value at once;
+    /// what they edited keeps their text and offers the new one. The Java form
+    /// does the same for the memory, Java and arguments.
+    fn follow_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        let (java, gv, seen) = {
+            let Some(inst) = self.store.read(cx).instance(&root) else { return };
+            let s = &inst.settings;
+            ((s.memory_mb, s.java_path.clone(), s.java_args.trim().to_string()), inst.game_version.clone(), Seen::of(inst))
+        };
+        let store = self.store.clone();
+        let who = move |p: Part, cx: &App| {
+            let key = match p {
+                Part::Memory => Key::Memory,
+                Part::Java => Key::Java,
+                Part::Args => Key::JvmArgs,
+            };
+            store.read(cx).sync_java(&root)?.theirs(&key)?.by
+        };
+        self.java.update(cx, |j, cx| j.follow(java, &who, Some(gv), window, cx));
+        if seen == self.seen && self.late.is_empty() {
             return;
         }
-        let gv = inst.game_version.clone();
-        self.java_loaded = saved.clone();
-        let (mem, path, args) = saved;
-        self.java.update(cx, |j, cx| j.set(mem, &path, &args, Some(gv), window, cx));
+        let form = self.form_seen(cx);
+        let base = std::mem::replace(&mut self.seen, seen.clone());
+        let mut take: Vec<Other> = Vec::new();
+        for o in Other::ALL {
+            match o.step(&base, &seen, &form) {
+                hopper::form_follow::Step::Take => take.push(o),
+                hopper::form_follow::Step::Clash => {
+                    if !self.late.contains(&o) {
+                        self.late.push(o);
+                    }
+                }
+                // Already the same, or the player edited it back to theirs.
+                hopper::form_follow::Step::Same if o.of(&form) == o.of(&seen) => self.late.retain(|l| *l != o),
+                hopper::form_follow::Step::Same => {}
+            }
+        }
+        for o in take {
+            self.late.retain(|l| *l != o);
+            self.take(o, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// What the form shows of the settings [`Seen`] covers.
+    fn form_seen(&self, cx: &App) -> Seen {
+        Seen {
+            name: self.name.read(cx).value().trim().to_string(),
+            minecraft: (self.game_version.clone(), self.loader.clone()),
+            window: self.window_own.then(|| self.window_form.read(cx).value(cx)),
+            channel: self.channel,
+            options: self.use_my_options,
+        }
+    }
+
+    /// Shows the saved instance's value of one setting in the form.
+    fn take(&mut self, o: Other, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(inst) = self.root.as_ref().and_then(|r| self.store.read(cx).instance(r)).cloned() else { return };
+        match o {
+            Other::Name => {
+                let name = inst.name.clone();
+                self.name.update(cx, |i, cx| i.set_value(name, window, cx));
+            }
+            Other::Minecraft => {
+                self.game_version = inst.game_version.clone();
+                self.loader = inst.loader.clone();
+                // The check of a version picked is for the old one.
+                self.mc.reset();
+                self.loader_changes = None;
+                self.want_loaders(cx);
+                self.check_cf(inst, cx);
+            }
+            Other::Window => {
+                let own = inst.settings.own_window().is_some();
+                let shown = inst.settings.effective_window(self.store.read(cx).settings().default_window);
+                self.window_own = own;
+                self.window_own_loaded = own;
+                self.window_base = shown;
+                self.window_form.update(cx, |f, cx| f.set(shown, window, cx));
+            }
+            Other::Channel => self.channel = inst.settings.release_channel,
+            Other::Options => self.use_my_options = inst.settings.use_my_options,
+        }
+        cx.notify();
+    }
+
+    /// The line by Save when settings changed from outside under the player's
+    /// edits: what, and the choice.
+    fn late_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.late.is_empty() {
+            return None;
+        }
+        let what: Vec<&str> = self.late.iter().map(|o| o.what()).collect();
+        let text = format!("The {} changed elsewhere since you began editing.", match what.as_slice() {
+            [one] => one.to_string(),
+            [init @ .., last] => format!("{} and {last}", init.join(", ")),
+            [] => String::new(),
+        });
+        let theirs = Button::new("late-theirs-all").small().outline().label("Use theirs").on_click(cx.listener(|this, _, w, cx| {
+            for o in std::mem::take(&mut this.late) {
+                this.take(o, w, cx);
+            }
+            cx.notify();
+        }));
+        let mine = Button::new("late-mine-all").small().ghost().label("Keep mine").on_click(cx.listener(|this, _, _, cx| {
+            this.late.clear();
+            cx.notify();
+        }));
+        Some(h_flex().flex_1().min_w_0().flex_wrap().items_center().gap_2().child(div().text_sm().font_medium().child(text)).child(h_flex().gap_1().child(theirs).child(mine)).into_any_element())
     }
 
     /// The form differs from what is saved.
@@ -798,9 +969,16 @@ impl InstanceSettings {
         let group = self.store.read(cx).sync_java(&root).map(|j| j.group).unwrap_or_default();
         match inst.save() {
             Ok(()) => {
+                // What the form shows is the saved copy now: a change landing
+                // next is told from an edit by this, not by the older load.
+                self.seen = Seen::of(&saved);
+                self.late.clear();
+                self.java.update(cx, |j, cx| j.saved(cx));
+                // The store reads it back now, not on a later message: until it
+                // does, it still holds the old copy, and the form would take
+                // that for a change from outside and show the old text again.
+                self.store.update(cx, |s, cx| s.reload_instance(&root, cx));
                 let store = self.store.read(cx);
-                let r = root.clone();
-                store.spawn(move || Msg::InstanceChanged(r));
                 if new_loader {
                     store.install_loader(saved);
                     // Its changes are now the installed version's.
@@ -1042,7 +1220,7 @@ impl Render for InstanceSettings {
         let Some(root) = self.root.clone() else {
             return div().into_any_element();
         };
-        self.follow_saved_java(window, cx);
+        self.follow_saved(window, cx);
         let rem = window.rem_size();
         let view = cx.entity();
         let dirty = self.dirty(cx);
@@ -1317,13 +1495,16 @@ impl Render for InstanceSettings {
                             .disabled(!dirty)
                             .on_click(cx.listener(|this, _, w, cx| this.save(w, cx))),
                     )
-                    .child(if let Some(line) = dirty.then(|| self.share_line(cx)).flatten() {
+                    .child(if let Some(late) = self.late_view(cx) {
+                        // Changed from outside while edited: the choice comes first.
+                        late
+                    } else if let Some(line) = dirty.then(|| self.share_line(cx)).flatten() {
                         // What else Save does in a group copy: one line, cut when narrow.
-                        widgets::caption(line, cx).flex_1().min_w_0().font_medium()
+                        widgets::caption(line, cx).flex_1().min_w_0().font_medium().into_any_element()
                     } else if dirty {
-                        widgets::caption("Unsaved changes", cx).font_medium()
+                        widgets::caption("Unsaved changes", cx).font_medium().into_any_element()
                     } else {
-                        widgets::caption("All saved", cx)
+                        widgets::caption("All saved", cx).into_any_element()
                     }),
             );
         v_flex()

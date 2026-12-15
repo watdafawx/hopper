@@ -23,6 +23,63 @@ use std::rc::Rc;
 
 mod side;
 
+/// What a form's values are: memory MB, Java path, arguments.
+pub type Values = (u32, String, String);
+
+/// The three values a change from outside (a group's sync) can reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Memory,
+    Java,
+    Args,
+}
+
+impl Part {
+    const ALL: [Part; 3] = [Part::Memory, Part::Java, Part::Args];
+
+    fn ix(self) -> usize {
+        self as usize
+    }
+
+    /// Reads after "changed".
+    fn what(self) -> &'static str {
+        match self {
+            Part::Memory => "the memory",
+            Part::Java => "the Java",
+            Part::Args => "these arguments",
+        }
+    }
+
+    fn of(self, v: &Values) -> String {
+        match self {
+            Part::Memory => v.0.to_string(),
+            Part::Java => v.1.clone(),
+            Part::Args => v.2.clone(),
+        }
+    }
+
+    fn put(self, into: &mut Values, from: &Values) {
+        match self {
+            Part::Memory => into.0 = from.0,
+            Part::Java => into.1 = from.1.clone(),
+            Part::Args => into.2 = from.2.clone(),
+        }
+    }
+}
+
+/// A change that came in while the player had edited the same value: it
+/// waits for "Use theirs" or "Keep mine". `by` is who made it.
+struct Late {
+    by: Option<String>,
+}
+
+/// A change taken at once: the quiet line under the field, shown while the
+/// field still has `shown`.
+struct Took {
+    note: String,
+    shown: String,
+}
+
 /// What the preset name box is for.
 #[derive(Clone, Copy, PartialEq)]
 enum Naming {
@@ -75,6 +132,16 @@ pub struct JavaForm {
     /// The arguments are shared with a group copy's group: flags this Java
     /// can't use are greyed in the box ([`args_editor::Context::shared`]).
     shared_args: bool,
+    /// What the form last took from the saved copy (the instance): a value
+    /// that moved on there is a change from outside, told from an edit by
+    /// comparing the form with this.
+    base: Option<Values>,
+    /// The saved copy as the last [`Self::follow`] saw it: what "Use theirs" takes.
+    theirs: Values,
+    /// Changes kept apart from the player's edit, by [`Part`].
+    late: [Option<Late>; 3],
+    /// Changes taken at once, by [`Part`].
+    took: [Option<Took>; 3],
     _subscriptions: Vec<Subscription>,
 }
 
@@ -149,6 +216,10 @@ impl JavaForm {
             naming: None,
             name,
             shared_args: false,
+            base: None,
+            theirs: Default::default(),
+            late: Default::default(),
+            took: Default::default(),
             _subscriptions: subs,
         }
     }
@@ -192,8 +263,23 @@ impl JavaForm {
         cx.notify();
     }
 
-    /// Loads values to edit.
+    /// Loads the saved copy to edit: the form starts clean, with nothing waiting.
     pub fn set(
+        &mut self,
+        memory_mb: u32,
+        java_path: &str,
+        args: &str,
+        game_version: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.put(memory_mb, java_path, args, game_version, window, cx);
+        self.base = Some(self.values());
+        self.late = Default::default();
+        self.took = Default::default();
+    }
+
+    fn put(
         &mut self,
         memory_mb: u32,
         java_path: &str,
@@ -216,6 +302,97 @@ impl JavaForm {
         // Loading changes nothing: the value stays as saved until edited.
         self.args_text = args.to_string();
         cx.notify();
+    }
+
+    /// The saved copy now (memory, Java, arguments), seen while the form is
+    /// open. A value that moved on there since the form last took it is a
+    /// change from outside (a group's sync): a value the player hasn't touched
+    /// shows the new one at once with a quiet "Updated by Mia"; one they
+    /// edited keeps their text and offers the new one ("Mia changed these
+    /// arguments": Use theirs / Keep mine). Never saves, never drops an edit.
+    /// `by` says who made each change.
+    pub fn follow(
+        &mut self,
+        saved: Values,
+        by: &dyn Fn(Part, &App) -> Option<String>,
+        game_version: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use hopper::form_follow::{Step, step, updated_note};
+        // The Minecraft version ranks the Javas offered.
+        if self.game_version != game_version {
+            self.game_version = game_version.clone();
+            cx.notify();
+        }
+        let form = self.values();
+        let Some(base) = self.base.replace(saved.clone()) else { return };
+        if base == saved && self.late.iter().all(Option::is_none) {
+            return;
+        }
+        self.theirs = saved.clone();
+        let mut next = form.clone();
+        let mut take = false;
+        for p in Part::ALL {
+            let (b, s, f) = (p.of(&base), p.of(&saved), p.of(&form));
+            match step(&b, &s, &f) {
+                Step::Take => {
+                    p.put(&mut next, &saved);
+                    take = true;
+                    self.late[p.ix()] = None;
+                    self.took[p.ix()] = Some(Took { note: updated_note(by(p, cx).as_deref()), shown: s });
+                }
+                Step::Clash => self.late[p.ix()] = Some(Late { by: by(p, cx) }),
+                // Already the same, or the player edited it back to theirs.
+                Step::Same if f == s => self.late[p.ix()] = None,
+                Step::Same => {}
+            }
+        }
+        if take {
+            self.put(next.0, &next.1, &next.2, game_version, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The form was saved: what it shows is the saved copy now, so a change
+    /// that lands next is told from an edit by this, not by the older load.
+    pub fn saved(&mut self, cx: &mut Context<Self>) {
+        self.base = Some(self.values());
+        self.late = Default::default();
+        self.took = Default::default();
+        cx.notify();
+    }
+
+    /// "Use theirs": the saved copy's value in place of the player's edit.
+    fn use_theirs(&mut self, p: Part, window: &mut Window, cx: &mut Context<Self>) {
+        let mut next = self.values();
+        p.put(&mut next, &self.theirs.clone());
+        self.late[p.ix()] = None;
+        self.put(next.0, &next.1, &next.2, self.game_version.clone(), window, cx);
+    }
+
+    /// The change that came in, or the quiet line about the one taken, for
+    /// a field (None: nothing to say).
+    fn note(&self, p: Part, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        if let Some(late) = &self.late[p.ix()] {
+            let line = div().text_xs().text_color(theme.foreground).child(hopper::form_follow::changed_note(p.what(), late.by.as_deref()));
+            let theirs = Button::new(("late-theirs", p.ix())).small().outline().label("Use theirs").on_click(cx.listener(move |this, _, w, cx| this.use_theirs(p, w, cx)));
+            let mine = Button::new(("late-mine", p.ix())).small().ghost().label("Keep mine").on_click(cx.listener(move |this, _, _, cx| {
+                this.late[p.ix()] = None;
+                cx.notify();
+            }));
+            return Some(h_flex().w_full().min_w_0().flex_wrap().items_center().gap_2().child(line).child(h_flex().gap_1().child(theirs).child(mine)).into_any_element());
+        }
+        let took = self.took[p.ix()].as_ref().filter(|t| p.of(&self.values()) == t.shown)?;
+        Some(widgets::fine_print(took.note.clone(), cx).into_any_element())
+    }
+
+    /// A field with its note (or the choice) under it; `above` puts it over.
+    fn with_note(&self, p: Part, field: AnyElement, above: bool, cx: &mut Context<Self>) -> AnyElement {
+        let Some(note) = self.note(p, cx) else { return field };
+        let col = v_flex().w_full().min_w_0().gap_1p5();
+        if above { col.child(note).child(field) } else { col.child(field).child(note) }.into_any_element()
     }
 
     /// (memory MB, Java path, arguments)
@@ -896,10 +1073,12 @@ impl JavaForm {
         };
         let args = div().relative().w_full().min_w_0().child(body).child(measure);
 
+        // What came in from outside while the form was open (a group's sync):
+        // the quiet "Updated by" line, or the choice when an edit is in the way.
         [
-            memory.into_any_element(),
-            java.into_any_element(),
-            args.into_any_element(),
+            self.with_note(Part::Memory, memory.into_any_element(), false, cx),
+            self.with_note(Part::Java, java.into_any_element(), false, cx),
+            self.with_note(Part::Args, args.into_any_element(), true, cx),
         ]
     }
 

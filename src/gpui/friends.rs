@@ -3342,8 +3342,7 @@ fn names_old_friends(st: &hopper::syncchip::SyncState) -> bool {
 /// A friend in the group whose Hopper is too old to take this PC's
 /// changes in (the only place besides the pack update that says so).
 fn out_of_date(name: &str) -> String {
-    let who = if name.is_empty() { "A friend" } else { name };
-    format!("{who}'s Hopper is out of date, so they don't get your changes until they update it.")
+    format!("{} is out of date, so they don't get your changes until they update it.", hopper::syncchip::hopper_of(name))
 }
 
 /// Who gets a pack of yours, in a few words: the groups by name, then the
@@ -3946,6 +3945,7 @@ mod tests {
     fn an_out_of_date_friend_is_named_and_told_what_to_do() {
         assert!(out_of_date("Sam").starts_with("Sam's Hopper is out of date"));
         assert!(out_of_date("").starts_with("A friend's Hopper"));
+        assert!(out_of_date("A member of Drunk Gamblers").starts_with("The Hopper of a member of Drunk Gamblers is out of date"));
         assert!(out_of_date("Sam").contains("update"));
     }
 

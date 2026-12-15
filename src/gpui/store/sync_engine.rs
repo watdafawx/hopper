@@ -1071,7 +1071,7 @@ impl Store {
         let mut from: Vec<String> = waiting.steps.iter().map(|s| s.name.clone()).filter(|n| !n.is_empty()).collect();
         from.sort();
         from.dedup();
-        let too_old = slot.newer.iter().find(|m| slot.engine.outdated.contains(*m)).map(|m| self.sync_member_name(m));
+        let too_old = slot.newer.iter().find(|m| slot.engine.outdated.contains(*m)).map(|m| self.sync_member_name(slot, m));
         // Who could still take this PC's changes in: friends of the group on an
         // older Hopper never will; a current one that hasn't acked yet may.
         let me = self.mailbox_id();
@@ -1079,7 +1079,7 @@ impl Store {
         let others = self.mailbox_groups().iter().find(|g| g.id == slot.group).map(|g| g.members.as_slice()).unwrap_or_default();
         for m in others.iter().filter(|m| m.joined && m.id != me && !slot.newer.contains(&m.id)) {
             if slot.engine.outdated.contains(&m.id) {
-                friends_old.push(if m.name.is_empty() { self.sync_member_name(&m.id) } else { m.name.clone() });
+                friends_old.push(if m.name.is_empty() { self.sync_member_name(slot, &m.id) } else { m.name.clone() });
             } else if !slot.engine.acked_by(&m.id) {
                 current_unacked = true;
             }
@@ -1135,8 +1135,17 @@ impl Store {
         matches!(self.sync_status(), super::friends::SyncStatus::Ok)
     }
 
-    fn sync_member_name(&self, id: &str) -> String {
-        self.mailbox_friends().iter().find(|f| f.id == id).map(|f| f.name.clone()).filter(|n| !n.is_empty()).unwrap_or_default()
+    /// A group member's name for a line about them: their friend name, else
+    /// the name they sent the group, else the group's own list; a member none
+    /// of those name is "A member of <group>", never a bare "a friend".
+    fn sync_member_name(&self, slot: &Slot, id: &str) -> String {
+        let group = self.mailbox_groups().iter().find(|g| g.id == slot.group);
+        hopper::syncchip::member_name(
+            self.mailbox_friends().iter().find(|f| f.id == id).map(|f| f.name.as_str()),
+            slot.engine.members.get(id).map(|m| m.name.as_str()),
+            group.and_then(|g| g.members.iter().find(|m| m.id == id)).map(|m| m.name.as_str()),
+            group.map_or("", |g| g.name.as_str()),
+        )
     }
 
     /// The friends whose Hopper is older than this one (they can't send what
@@ -1144,7 +1153,7 @@ impl Store {
     /// pack update's lines.
     pub fn sync_old_friends(&self, root: &Path) -> Vec<String> {
         let Some(slot) = self.sync.slots.values().find(|s| s.root == root) else { return Vec::new() };
-        slot.engine.outdated.iter().filter(|m| !slot.newer.contains(*m)).map(|m| self.sync_member_name(m)).collect()
+        slot.engine.outdated.iter().filter(|m| !slot.newer.contains(*m)).map(|m| self.sync_member_name(slot, m)).collect()
     }
 
     /// The "Needs you" cards of the copy, without the ones put aside.
