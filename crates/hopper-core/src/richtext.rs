@@ -1256,15 +1256,75 @@ pub fn parse_markdown(md: &str) -> Vec<Block> {
     parse(&markdown_to_html(md))
 }
 
-/// Whether `line` opens or closes a fenced code block. A fence is a line of
-/// three or more backticks, and an opening one may carry a language
-/// ("```rust") but no backtick after it: "```text```" on one line is inline
-/// code. Taking it for a fence turned every later fence inside out, so a
-/// description showed its text as code and its code as text.
-fn is_fence(line: &str, in_code: bool) -> bool {
+/// The character (`` ` `` or `~`) and length of a line that opens a fenced
+/// code block: three or more of them, then an optional language ("```rust").
+/// A backtick fence has no backtick after it: "```text```" on one line is
+/// inline code. Taking it for a fence turned every later fence inside out, so
+/// a description showed its text as code and its code as text.
+fn fence_open(line: &str) -> Option<(u8, usize)> {
     let t = line.trim();
-    let n = t.bytes().take_while(|&c| c == b'`').count();
-    n >= 3 && (in_code || !t[n..].contains('`'))
+    let ch = *t.as_bytes().first().filter(|&&c| c == b'`' || c == b'~')?;
+    let n = t.bytes().take_while(|&c| c == ch).count();
+    (n >= 3 && (ch == b'~' || !t[n..].contains('`'))).then_some((ch, n))
+}
+
+/// Whether `line` closes a fence of `n` of `ch`: a run of it at least as long
+/// and nothing else (so a ``` line inside a ```` fence is code).
+fn fence_close(line: &str, ch: u8, n: usize) -> bool {
+    let t = line.trim();
+    t.len() >= n && t.bytes().all(|c| c == ch)
+}
+
+/// An ATX heading (`## Title`, `## Title ##`, a bare `##`): its level and
+/// text. The marks need a space, a tab or the end of the line after them, so
+/// `#1234` and `#hashtag` are text.
+fn atx_heading(trimmed: &str) -> Option<(usize, &str)> {
+    let level = trimmed.bytes().take_while(|&c| c == b'#').count();
+    let rest = &trimmed[level..];
+    if !(1..=6).contains(&level) || !(rest.is_empty() || rest.starts_with([' ', '\t'])) {
+        return None;
+    }
+    let mut text = rest.trim();
+    // A closing run of `#` (`## Title ##`) is not part of the title.
+    let open = text.trim_end_matches('#');
+    if open.is_empty() || open.ends_with([' ', '\t']) {
+        text = open.trim_end();
+    }
+    Some((level, text))
+}
+
+/// A thematic break: three or more `-`, `*` or `_`, alone on the line (spaces
+/// allowed between them).
+fn is_rule(trimmed: &str) -> bool {
+    let mut marks = trimmed.chars().filter(|c| !c.is_whitespace());
+    let Some(first) = marks.next().filter(|c| matches!(c, '-' | '*' | '_')) else {
+        return false;
+    };
+    let rest: Vec<char> = marks.collect();
+    rest.len() >= 2 && rest.iter().all(|&c| c == first)
+}
+
+/// Whether the lines of `para` end inside an HTML tag (`<img` ... `src="x"`).
+fn open_tag(para: &[String]) -> bool {
+    para.iter().rev().find_map(|l| l.rfind(['<', '>']).map(|i| l.as_bytes()[i] == b'<')).unwrap_or(false)
+}
+
+/// `line` without the `\` that ends it when that is a hard line break (an
+/// odd number of backslashes, and a line of text follows).
+fn hard_break<'a>(line: &'a str, more: Option<&&str>) -> Option<&'a str> {
+    let slashes = line.bytes().rev().take_while(|&c| c == b'\\').count();
+    (slashes % 2 == 1 && more.is_some_and(|m| !m.trim().is_empty())).then(|| &line[..line.len() - 1])
+}
+
+/// The text after the `>` of a quoted line (`> text`, `>text`, a bare `>`).
+/// A `>` run into other punctuation (`>_<`, `>=`) is not a quote.
+fn quote_body(trimmed: &str) -> Option<&str> {
+    let rest = trimmed.strip_prefix('>')?;
+    match rest.chars().next() {
+        None | Some(' ' | '\t') => Some(rest.strip_prefix([' ', '\t']).unwrap_or(rest)),
+        Some(c) if c.is_alphanumeric() || matches!(c, '>' | '#' | '*' | '-' | '`' | '[' | '!' | '|') => Some(rest),
+        _ => None,
+    }
 }
 
 fn markdown_to_html(md: &str) -> String {
@@ -1272,28 +1332,46 @@ fn markdown_to_html(md: &str) -> String {
     // nothing themselves.
     let mut refs = Refs::new();
     let mut lines: Vec<&str> = Vec::new();
-    let mut fenced = false;
+    let mut fence: Option<(u8, usize)> = None;
     for raw in md.lines() {
-        if is_fence(raw.trim_end(), fenced) {
-            fenced = !fenced;
-        } else if !fenced && let Some((label, url)) = ref_def(raw) {
-            refs.entry(label).or_insert(url);
-            continue;
+        match fence {
+            Some((ch, n)) => {
+                if fence_close(raw, ch, n) {
+                    fence = None;
+                }
+            }
+            None => {
+                if let Some(f) = fence_open(raw) {
+                    fence = Some(f);
+                } else if let Some((label, url)) = ref_def(raw) {
+                    refs.entry(label).or_insert(url);
+                    continue;
+                }
+            }
         }
         lines.push(raw);
     }
-    let inl = |s: &str| inline_md_with(s, &refs, 0);
+    md_blocks(&lines, &refs, false)
+}
+
+/// `lines` of Markdown as HTML. Inside a block quote (`quote`), paragraph
+/// text is italic and every line is a paragraph of its own; headings, lists,
+/// code and tables in it come out as they do outside.
+fn md_blocks(lines: &[&str], refs: &Refs, quote: bool) -> String {
+    let inl = |s: &str| inline_md_with(s, refs, 0);
     let mut out = String::new();
     let mut para: Vec<String> = Vec::new();
     // Open lists, as (indentation width, numbered?).
     let mut lists: Vec<(usize, bool)> = Vec::new();
-    let mut in_code = false;
+    let mut fence: Option<(u8, usize)> = None;
     let mut in_table = false;
+    // The last list item: where it starts in `out`, its text, and where it ends.
+    let mut last_item: Option<(usize, String, usize)> = None;
+    // Quoted text is italic.
+    let quoted = |text: String| if quote { format!("<i>{text}</i>") } else { text };
     let flush_para = |out: &mut String, para: &mut Vec<String>| {
         if !para.is_empty() {
-            out.push_str("<p>");
-            out.push_str(&inl(&para.join(" ")));
-            out.push_str("</p>");
+            out.push_str(&format!("<p>{}</p>", quoted(inl(&para.join(" ")))));
             para.clear();
         }
     };
@@ -1309,18 +1387,30 @@ fn markdown_to_html(md: &str) -> String {
             *in_table = false;
         }
     };
-    for raw in lines {
-        let line = raw.trim_end();
-        if is_fence(line, in_code) {
-            flush_para(&mut out, &mut para);
-            close_table(&mut out, &mut in_table);
-            out.push_str(if in_code { "</pre>" } else { "<pre>" });
-            in_code = !in_code;
+    let mut next = 0;
+    while next < lines.len() {
+        let raw = lines[next];
+        next += 1;
+        let mut line = raw.trim_end();
+        let hard = hard_break(line, lines.get(next));
+        if let Some(stripped) = hard.filter(|_| fence.is_none()) {
+            line = stripped.trim_end();
+        }
+        if let Some((ch, n)) = fence {
+            if fence_close(line, ch, n) {
+                out.push_str("</pre>");
+                fence = None;
+            } else {
+                out.push_str(&line.replace('&', "&amp;").replace('<', "&lt;"));
+                out.push('\n');
+            }
             continue;
         }
-        if in_code {
-            out.push_str(&line.replace('&', "&amp;").replace('<', "&lt;"));
-            out.push('\n');
+        if let Some(f) = fence_open(line) {
+            flush_para(&mut out, &mut para);
+            close_table(&mut out, &mut in_table);
+            out.push_str("<pre>");
+            fence = Some(f);
             continue;
         }
         let trimmed = line.trim_start();
@@ -1355,19 +1445,20 @@ fn markdown_to_html(md: &str) -> String {
             close_lists(&mut out, &mut lists, 0);
             continue;
         }
-        if let Some(level) = (1..=6)
-            .rev()
-            .find(|&n| trimmed.starts_with(&format!("{} ", "#".repeat(n))))
-        {
+        if let Some((level, title)) = atx_heading(trimmed) {
             flush_para(&mut out, &mut para);
             close_lists(&mut out, &mut lists, 0);
-            out.push_str(&format!(
-                "<h{level}>{}</h{level}>",
-                inl(trimmed[level + 1..].trim())
-            ));
+            out.push_str(&format!("<h{level}>{}</h{level}>", inl(title)));
             continue;
         }
-        if matches!(trimmed, "---" | "***" | "___") {
+        // `Title` over a line of `=` is a heading too.
+        if !para.is_empty() && trimmed.bytes().all(|c| c == b'=') {
+            let title = inl(&para.join(" "));
+            para.clear();
+            out.push_str(&format!("<h1>{title}</h1>"));
+            continue;
+        }
+        if is_rule(trimmed) {
             flush_para(&mut out, &mut para);
             close_lists(&mut out, &mut lists, 0);
             out.push_str("<hr>");
@@ -1384,6 +1475,16 @@ fn markdown_to_html(md: &str) -> String {
                     .flatten()
                     .map(|item| (item, true))
             });
+        // `- ## Title`: the title is a heading, not a bullet.
+        if let Some((item, _)) = bullet
+            && let Some((level, title)) = atx_heading(item.trim_start())
+        {
+            flush_para(&mut out, &mut para);
+            close_lists(&mut out, &mut lists, 0);
+            out.push_str(&format!("<h{level}>{}</h{level}>", inl(title)));
+            last_item = None;
+            continue;
+        }
         if let Some((item, numbered)) = bullet {
             flush_para(&mut out, &mut para);
             while lists.last().is_some_and(|&(d, _)| indent < d) {
@@ -1394,29 +1495,60 @@ fn markdown_to_html(md: &str) -> String {
                 lists.push((indent, numbered));
                 out.push_str(if numbered { "<ol>" } else { "<ul>" });
             }
-            out.push_str(&format!("<li>{}</li>", inl(item)));
+            let at = out.len();
+            out.push_str(&format!("<li>{}</li>", quoted(inl(item))));
+            last_item = Some((at, item.to_string(), out.len()));
             continue;
         }
         if !lists.is_empty() && indent > 0 {
-            // Continuation of a list item.
-            out.push_str(&format!("<li>{}</li>", inl(trimmed)));
+            // A quote in a list item is shown where it is.
+            if !open_tag(&para)
+                && let Some(first) = quote_body(trimmed)
+            {
+                let mut inner = vec![first];
+                while let Some(more) = lines.get(next).and_then(|l| quote_body(l.trim_start())) {
+                    inner.push(more);
+                    next += 1;
+                }
+                out.push_str(&md_blocks(&inner, refs, true));
+                continue;
+            }
+            // The rest of a list item's text: the next line of the same item
+            // (set again, so `**bold**` can span the break).
+            match last_item.take() {
+                Some((at, text, end)) if out.len() == end => {
+                    out.truncate(at);
+                    let text = format!("{text} {trimmed}");
+                    out.push_str(&format!("<li>{}</li>", quoted(inl(&text))));
+                    last_item = Some((at, text, out.len()));
+                }
+                _ => out.push_str(&format!("<li>{}</li>", quoted(inl(trimmed)))),
+            }
             continue;
         }
         close_lists(&mut out, &mut lists, 0);
-        if let Some(q) = trimmed.strip_prefix("> ") {
+        // (A line that starts with `>` inside a tag spread over lines is that tag's end.)
+        if !open_tag(&para)
+            && let Some(first) = quote_body(trimmed)
+        {
             flush_para(&mut out, &mut para);
-            out.push_str(&format!("<p><i>{}</i></p>", inl(q)));
+            let mut inner = vec![first];
+            while let Some(more) = lines.get(next).and_then(|l| quote_body(l.trim_start())) {
+                inner.push(more);
+                next += 1;
+            }
+            out.push_str(&md_blocks(&inner, refs, true));
             continue;
         }
         para.push(trimmed.to_string());
-        if raw.ends_with("  ") {
+        if quote || hard.is_some() || raw.ends_with("  ") {
             flush_para(&mut out, &mut para);
         }
     }
     flush_para(&mut out, &mut para);
     close_lists(&mut out, &mut lists, 0);
     close_table(&mut out, &mut in_table);
-    if in_code {
+    if fence.is_some() {
         out.push_str("</pre>");
     }
     out
@@ -1491,11 +1623,16 @@ const MAX_INLINE_DEPTH: u32 = 4;
 fn link_at<'a>(s: &'a str, refs: &Refs) -> Option<(&'a str, String, usize)> {
     let mut depth = 0usize;
     let mut close = None;
+    let mut escaped = false;
     for (i, c) in s.char_indices() {
         if i > MAX_LINK_TEXT {
             break;
         }
+        if std::mem::take(&mut escaped) {
+            continue;
+        }
         match c {
+            '\\' => escaped = true,
             '[' => depth += 1,
             ']' => {
                 depth = depth.saturating_sub(1);
@@ -1531,6 +1668,16 @@ fn link_at<'a>(s: &'a str, refs: &Refs) -> Option<(&'a str, String, usize)> {
     refs.get(&ref_key(text)).map(|u| (text, u.clone(), close + 1))
 }
 
+/// CJK punctuation and fullwidth signs (`、。「」（）！`).
+fn fullwidth_punct(c: char) -> bool {
+    !c.is_alphanumeric() && matches!(c as u32, 0x3000..=0x303F | 0xFF00..=0xFFEF)
+}
+
+/// A kana, hangul or ideograph letter.
+fn cjk_letter(c: char) -> bool {
+    matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF)
+}
+
 /// Whether a run of `*` or `_` between `prev` and `next` may open and may
 /// close emphasis (CommonMark's flanking rules): `2 * 3` and `snake_case`
 /// are not emphasis, `*this*` and `_this_` are.
@@ -1541,7 +1688,12 @@ fn emphasis_sides(prev: char, next: char, underscore: bool) -> (bool, bool) {
     if underscore {
         (left && (!right || punct(prev)), right && (!left || punct(next)))
     } else {
-        (left, right)
+        // CJK text has no spaces: `**例如。**这是` closes after fullwidth
+        // punctuation that a letter follows, and `是**（注意）**` opens before it.
+        (
+            left || !next.is_whitespace() && fullwidth_punct(next) && cjk_letter(prev),
+            right || !prev.is_whitespace() && fullwidth_punct(prev) && cjk_letter(next),
+        )
     }
 }
 
@@ -1565,6 +1717,23 @@ fn inline_md_with(s: &str, refs: &Refs, depth: u32) -> String {
     let last_tilde = s.rfind("~~");
     while i < b.len() {
         let rest = &s[i..];
+        // A backslash before punctuation makes it plain text (`\*`, `\[`, `\_`).
+        if rest.starts_with('\\')
+            && let Some(c) = rest[1..].chars().next().filter(char::is_ascii_punctuation)
+        {
+            match c {
+                '*' => stars_left -= 1,
+                '_' => unders_left -= 1,
+                _ => {}
+            }
+            match c {
+                '<' => out.push_str("&lt;"),
+                '&' => out.push_str("&amp;"),
+                _ => out.push(c),
+            }
+            i += 2;
+            continue;
+        }
         // An autolink: `<https://…>`.
         if (rest.starts_with("<http://") || rest.starts_with("<https://"))
             && let Some(end) = rest.find('>')
@@ -1728,6 +1897,76 @@ fn accented(ent: &str) -> Option<char> {
     to.chars().nth(i)
 }
 
+/// The rest of the HTML 4 entities (`&laquo;`, `&hearts;`, `&scaron;`, Greek
+/// letters, arrows, math) and the few HTML 5 ones pages use (`&check;`).
+fn named(ent: &str) -> Option<char> {
+    const LATIN1: [&str; 96] = [
+        "nbsp", "iexcl", "cent", "pound", "curren", "yen", "brvbar", "sect", "uml", "copy", "ordf", "laquo", "not", "shy",
+        "reg", "macr", "deg", "plusmn", "sup2", "sup3", "acute", "micro", "para", "middot", "cedil", "sup1", "ordm", "raquo",
+        "frac14", "frac12", "frac34", "iquest", "Agrave", "Aacute", "Acirc", "Atilde", "Auml", "Aring", "AElig", "Ccedil",
+        "Egrave", "Eacute", "Ecirc", "Euml", "Igrave", "Iacute", "Icirc", "Iuml", "ETH", "Ntilde", "Ograve", "Oacute", "Ocirc",
+        "Otilde", "Ouml", "times", "Oslash", "Ugrave", "Uacute", "Ucirc", "Uuml", "Yacute", "THORN", "szlig", "agrave",
+        "aacute", "acirc", "atilde", "auml", "aring", "aelig", "ccedil", "egrave", "eacute", "ecirc", "euml", "igrave",
+        "iacute", "icirc", "iuml", "eth", "ntilde", "ograve", "oacute", "ocirc", "otilde", "ouml", "divide", "oslash",
+        "ugrave", "uacute", "ucirc", "uuml", "yacute", "thorn", "yuml",
+    ];
+    const GREEK_UPPER: [&str; 24] = [
+        "Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta", "Theta", "Iota", "Kappa", "Lambda", "Mu", "Nu", "Xi",
+        "Omicron", "Pi", "Rho", "Sigma", "Tau", "Upsilon", "Phi", "Chi", "Psi", "Omega",
+    ];
+    const GREEK_LOWER: [&str; 25] = [
+        "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "mu", "nu", "xi",
+        "omicron", "pi", "rho", "sigmaf", "sigma", "tau", "upsilon", "phi", "chi", "psi", "omega",
+    ];
+    const OTHER: [(&str, u32); 115] = [
+        ("OElig", 338), ("oelig", 339), ("Scaron", 352), ("scaron", 353), ("Yuml", 376), ("fnof", 402), ("circ", 710),
+        ("tilde", 732), ("zwnj", 0x200C), ("zwj", 0x200D), ("lrm", 0x200E), ("rlm", 0x200F), ("sbquo", 0x201A),
+        ("bdquo", 0x201E), ("dagger", 0x2020), ("Dagger", 0x2021), ("permil", 0x2030), ("lsaquo", 0x2039),
+        ("rsaquo", 0x203A), ("euro", 0x20AC), ("prime", 0x2032), ("Prime", 0x2033), ("oline", 0x203E), ("frasl", 0x2044),
+        ("image", 0x2111), ("weierp", 0x2118), ("real", 0x211C), ("alefsym", 0x2135), ("uarr", 0x2191), ("darr", 0x2193),
+        ("harr", 0x2194), ("crarr", 0x21B5), ("lArr", 0x21D0), ("uArr", 0x21D1), ("rArr", 0x21D2), ("dArr", 0x21D3),
+        ("hArr", 0x21D4), ("forall", 0x2200), ("part", 0x2202), ("exist", 0x2203), ("empty", 0x2205), ("nabla", 0x2207),
+        ("isin", 0x2208), ("notin", 0x2209), ("ni", 0x220B), ("prod", 0x220F), ("sum", 0x2211), ("minus", 0x2212),
+        ("lowast", 0x2217), ("radic", 0x221A), ("prop", 0x221D), ("infin", 0x221E), ("ang", 0x2220), ("and", 0x2227),
+        ("or", 0x2228), ("cap", 0x2229), ("cup", 0x222A), ("int", 0x222B), ("there4", 0x2234), ("sim", 0x223C),
+        ("cong", 0x2245), ("asymp", 0x2248), ("ne", 0x2260), ("equiv", 0x2261), ("le", 0x2264), ("ge", 0x2265),
+        ("sub", 0x2282), ("sup", 0x2283), ("nsub", 0x2284), ("sube", 0x2286), ("supe", 0x2287), ("oplus", 0x2295),
+        ("otimes", 0x2297), ("perp", 0x22A5), ("sdot", 0x22C5), ("lceil", 0x2308), ("rceil", 0x2309), ("lfloor", 0x230A),
+        ("rfloor", 0x230B), ("lang", 0x27E8), ("rang", 0x27E9), ("loz", 0x25CA), ("spades", 0x2660), ("clubs", 0x2663),
+        ("hearts", 0x2665), ("diams", 0x2666), ("thetasym", 0x3D1), ("upsih", 0x3D2), ("piv", 0x3D6), ("hyphen", 0x2010),
+        ("check", 0x2713), ("cross", 0x2717), ("star", 0x2606), ("starf", 0x2605), ("phone", 0x260E), ("female", 0x2640),
+        ("male", 0x2642), ("sung", 0x266A), ("flat", 0x266D), ("sharp", 0x266F), ("excl", 0x21), ("num", 0x23),
+        ("dollar", 0x24), ("percnt", 0x25), ("lpar", 0x28), ("rpar", 0x29), ("ast", 0x2A), ("plus", 0x2B),
+        ("comma", 0x2C), ("period", 0x2E), ("sol", 0x2F), ("colon", 0x3A), ("semi", 0x3B), ("equals", 0x3D),
+        ("quest", 0x3F),
+    ];
+    if let Some(i) = LATIN1.iter().position(|n| *n == ent) {
+        return char::from_u32(160 + i as u32);
+    }
+    if let Some(i) = GREEK_UPPER.iter().position(|n| *n == ent) {
+        // The capital letters skip one code point (there is no capital final sigma).
+        return char::from_u32(913 + i as u32 + u32::from(i >= 17));
+    }
+    if let Some(i) = GREEK_LOWER.iter().position(|n| *n == ent) {
+        return char::from_u32(945 + i as u32);
+    }
+    if let Some((_, c)) = OTHER.iter().find(|(n, _)| *n == ent) {
+        return char::from_u32(*c);
+    }
+    match ent {
+        "lbrack" | "lsqb" => Some('['),
+        "rbrack" | "rsqb" => Some(']'),
+        "lbrace" | "lcub" => Some('{'),
+        "rbrace" | "rcub" => Some('}'),
+        "lowbar" => Some('_'),
+        "bsol" => Some('\\'),
+        "verbar" | "vert" => Some('|'),
+        "commat" => Some('@'),
+        "Tab" => Some('\t'),
+        _ => None,
+    }
+}
+
 pub fn decode_entities(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
@@ -1769,6 +2008,7 @@ pub fn decode_entities(s: &str) -> String {
             "times" => Some('×'),
             "szlig" => Some('ß'),
             _ if accented(ent).is_some() => accented(ent),
+            _ if named(ent).is_some() => named(ent),
             _ if ent.starts_with("#x") => u32::from_str_radix(&ent[2..], 16)
                 .ok()
                 .and_then(char::from_u32),
@@ -2789,6 +3029,156 @@ mod tests {
         for h in pages {
             assert_eq!(parse_description(h), parse(h), "{h}");
         }
+    }
+
+    /// Blocks as one short line each: `h2 Title`, `p text`, `b0 item`, `rule`.
+    /// Italic-only text gets a `*` after the tag (`p* quoted`).
+    fn shape(blocks: &[Block]) -> Vec<String> {
+        blocks
+            .iter()
+            .map(|b| {
+                let tag = match &b.kind {
+                    Kind::Para => "p".to_string(),
+                    Kind::Heading(n) => format!("h{n}"),
+                    Kind::Bullet(d) => format!("b{d}"),
+                    Kind::Numbered(d) => format!("n{d}"),
+                    Kind::Rule => "rule".to_string(),
+                    Kind::Code => "code".to_string(),
+                    Kind::Row(_) => "row".to_string(),
+                    Kind::Video(_) => "video".to_string(),
+                };
+                let italic = !b.spans.is_empty() && b.spans.iter().all(|s| s.italic);
+                format!("{tag}{} {}", if italic { "*" } else { "" }, text(b).trim())
+            })
+            .collect()
+    }
+
+    fn md_shape(md: &str) -> Vec<String> {
+        shape(&parse_markdown(md))
+    }
+
+    /// Markdown that already rendered right must keep coming out the same.
+    #[test]
+    fn markdown_good_shapes_stay_as_they_are() {
+        // Quotes: one italic paragraph per line, not run together.
+        assert_eq!(md_shape("> one\n> two\n\nafter"), ["p* one", "p* two", "p after"]);
+        assert_eq!(md_shape("> **bold** and *more*"), ["p* bold and more"]);
+        // `>` that is not a quote.
+        assert_eq!(md_shape(">_< sad\n>= 5"), ["p >_< sad >= 5"]);
+        // Headings, and `#` that is not one.
+        assert_eq!(
+            md_shape("# One\n## Two\n###### Six\n####### Seven\n#hashtag\nSee #1234 and C#"),
+            ["h1 One", "h2 Two", "h6 Six", "p ####### Seven #hashtag See #1234 and C#"]
+        );
+        // Lists, nesting, numbers.
+        assert_eq!(md_shape("- a\n  - b\n- c\n\n1. x\n2. y"), ["b0 a", "b1 b", "b0 c", "n0 x", "n0 y"]);
+        // Code stays code: `#`, `>` and `**` in it stay as typed.
+        assert_eq!(
+            md_shape("```\n# not a heading\n> not a quote\n**x**\n```\nafter"),
+            ["code # not a heading\n> not a quote\n**x**", "p after"]
+        );
+        // Rules; a `---` under a line of text stays a rule.
+        assert_eq!(md_shape("a\n\n---\n\n***\n\n___\n\nb"), ["p a", "rule ", "rule ", "rule ", "p b"]);
+        assert_eq!(md_shape("text\n---\nmore"), ["p text", "rule ", "p more"]);
+        // Text with the characters Markdown uses and nothing to close them.
+        let plain = "2 * 3 = 6, snake_case, a_b_c, 5 > 3, C:\\Users\\me, <3, a - b";
+        assert_eq!(md_shape(plain), [format!("p {plain}")]);
+        // Tables.
+        let t = parse_markdown("| a | b |\n|---|---|\n| 1 | 2 |\n\nafter");
+        assert!(matches!(t.as_slice(), [Block { kind: Kind::Row(_), .. }, Block { kind: Kind::Row(_), .. }, _]), "{t:?}");
+        // A list item's second line stays with its item only when indented.
+        assert_eq!(md_shape("- one\ntwo"), ["b0 one", "p two"]);
+    }
+
+    #[test]
+    fn markdown_headings_follow_commonmark() {
+        // A closing run of `#`, a tab, an empty one, and `#` inside the title.
+        assert_eq!(md_shape("## Title ##\n#\tTabbed\n###### Six ######\n# C#\n#\n## \nafter"), ["h2 Title", "h1 Tabbed", "h6 Six", "h1 C#", "p after"]);
+        // An empty heading line doesn't swallow the line after it.
+        assert_eq!(md_shape("##\nText follows"), ["p Text follows"]);
+        // `Title` over `=====`.
+        assert_eq!(md_shape("Title\n=====\nbody"), ["h1 Title", "p body"]);
+        assert_eq!(md_shape("Two\nlines\n==\nbody"), ["h1 Two lines", "p body"]);
+        assert_eq!(md_shape("=====\nnot under text"), ["p ===== not under text"]);
+        // A list item that is a heading.
+        assert_eq!(md_shape("- ## In a list\n  more text\n- plain"), ["h2 In a list", "p more text", "b0 plain"]);
+        assert_eq!(md_shape("- ### Replaced [a](https://x.y) with b\n- #### Mods"), ["h3 Replaced a with b", "h4 Mods"]);
+    }
+
+    #[test]
+    fn markdown_quotes_keep_headings_lists_and_code() {
+        assert_eq!(md_shape("> ### Title\n> - a\n> - b\n>\n> text"), ["h3 Title", "b0* a", "b0* b", "p* text"]);
+        assert_eq!(md_shape(">### Tight\n>text"), ["h3 Tight", "p* text"]);
+        assert_eq!(md_shape("> > nested\n> back"), ["p* nested", "p* back"]);
+        assert_eq!(md_shape("> ```\n> # code\n> ```"), ["code # code"]);
+        assert_eq!(md_shape("> | a | b |\n> |---|---|\n> | 1 | 2 |").len(), 2);
+        // A lone `>` shows nothing.
+        assert_eq!(md_shape(">\n>\ntext\n>"), ["p text"]);
+        // A quote in a list item stays where it is.
+        assert_eq!(md_shape("- item\n  > quoted\n- next"), ["b0 item", "p* quoted", "b0 next"]);
+        // A tag spread over lines keeps its closing `>`.
+        let b = parse_markdown("<a href=\"https://x.y\">\n  <img\n    src=\"https://x.y/i.png\"\n  >\n</a>");
+        assert!(b.iter().any(|b| b.spans.iter().any(|s| s.image.is_some())), "{b:?}");
+        assert!(b.iter().all(|b| !text(b).contains('>')), "{b:?}");
+    }
+
+    #[test]
+    fn markdown_fences_and_rules() {
+        assert_eq!(md_shape("~~~\n# in tilde\n~~~\nafter"), ["code # in tilde", "p after"]);
+        // A shorter run inside a longer fence is code.
+        assert_eq!(md_shape("````\n```\nnested\n```\n````\nafter"), ["code ```\nnested\n```", "p after"]);
+        // Any run of three or more, spaces allowed.
+        assert_eq!(md_shape("a\n\n-----\n\n_ _ _\n\n* * *\n\n________\n\nb"), ["p a", "rule ", "rule ", "rule ", "rule ", "p b"]);
+        // But not text that starts like one.
+        assert_eq!(md_shape("--\n**bold**"), ["p -- bold"]);
+    }
+
+    #[test]
+    fn markdown_backslash_escapes_make_punctuation_text() {
+        assert_eq!(
+            md_shape("\\[DARK\\] pack \\*note\\* \\_x\\_ 3\\.5 \\\\ done"),
+            ["p [DARK] pack *note* _x_ 3.5 \\ done"]
+        );
+        // The shrug, as GitHub shows it.
+        assert_eq!(md_shape("¯\\\\\\_(ツ)\\_/¯"), ["p ¯\\_(ツ)_/¯"]);
+        // A backslash before a letter is a backslash.
+        assert_eq!(md_shape("C:\\Users\\me\\mods"), ["p C:\\Users\\me\\mods"]);
+        // In link text and in code.
+        let b = parse_markdown("[\\[x\\] pack](https://a.b) and `C:\\.mc` and \\<tag\\>");
+        assert_eq!(text(&b[0]), "[x] pack and C:\\.mc and <tag>");
+        assert!(b[0].spans.iter().any(|s| s.link.as_deref() == Some("https://a.b") && s.text == "[x] pack"));
+        assert!(b[0].spans.iter().any(|s| s.code && s.text == "C:\\.mc"));
+    }
+
+    #[test]
+    fn markdown_list_items_wrap_and_hard_break() {
+        // A wrapped item is one item; markers can span the wrap.
+        assert_eq!(md_shape("- one\n  continues here\n- two"), ["b0 one continues here", "b0 two"]);
+        let b = parse_markdown("- a **bold\n  words** d\n  1. x\n  2. y");
+        assert!(b[0].spans.iter().any(|s| s.bold && s.text == "bold words"), "{b:?}");
+        assert_eq!(text(&b[0]), "a bold words d");
+        // A backslash ends a line hard, and only when a line follows.
+        assert_eq!(md_shape("line one\\\nline two"), ["p line one", "p line two"]);
+        assert_eq!(md_shape("ends with \\"), ["p ends with \\"]);
+        assert_eq!(md_shape("- **Title**\\\n  description"), ["b0 Title description"]);
+    }
+
+    #[test]
+    fn named_entities_decode() {
+        assert_eq!(decode_entities("&laquo;a&raquo; &scaron; &hearts; &Omega;&alpha;&sigma;&sigmaf; &check; &frac12;"), "«a» š ♥ Ωασς ✓ ½");
+        assert_eq!(decode_entities("&zwj;&lrm;"), "\u{200D}\u{200E}");
+        // What isn't an entity stays.
+        assert_eq!(decode_entities("AT&T; &nosuchthing; & &"), "AT&T; &nosuchthing; & &");
+    }
+
+    #[test]
+    fn markdown_emphasis_next_to_cjk_punctuation() {
+        let b = parse_markdown("**例如，如果水位提高 10。**这是因为 和 是**（注意）**文字 以及**「引用」**。");
+        let bold: Vec<&str> = b[0].spans.iter().filter(|s| s.bold).map(|s| s.text.as_str()).collect();
+        assert_eq!(bold, ["例如，如果水位提高 10。", "（注意）", "「引用」"], "{b:?}");
+        assert!(!text(&b[0]).contains("**"));
+        // Ordinary text is unchanged.
+        assert_eq!(md_shape("a**b** and 2**3 = 8"), ["p ab and 2**3 = 8"]);
     }
 
     #[test]
