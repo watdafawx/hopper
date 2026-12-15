@@ -7,7 +7,7 @@ import { getContext, setContext } from 'svelte';
 const KEY = Symbol('mods-shared');
 
 export function provideModsShared() {
-  const s = $state({ list: null, chip: null, show: null, reload: null, want: null });
+  const s = $state({ list: null, chip: null, show: null, reload: null, peek: null, want: null });
   setContext(KEY, s);
   return s;
 }

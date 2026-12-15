@@ -206,7 +206,6 @@ const ENTRIES: &[Entry] = &[
     e(C::General, "start-page", "Hopper opens on", "The page Hopper shows when it starts. Last used picks up where you left off.", "start page library browse servers sync resume continue last"),
     e(C::General, "instance-tab", "Instances open on", "The tab an instance shows first when Hopper starts. Last used opens the tab you had open.", "overview mods tab start resume continue last"),
     e(C::General, "browse-sort", "Browse sorts by", "How Browse orders results when it opens. Last used keeps the sort you picked last.", "sort order popularity downloads newest updated name featured last"),
-    e(C::General, "dependents", "Mods others need", "Turning off a mod that others need, or turning on one that needs mods that are off.", "dependencies deps required library"),
     e(C::General, "translate", "Translate mod text", "Translate non-English changelogs and descriptions on this PC, nothing is sent anywhere. Each language downloads once (about 300 MB).", "translate translation language english chinese russian japanese korean changelog description offline"),
     e(C::General, "translate-langs", "Translation models", "Languages downloaded for translation. Remove one to free its space.", "translate translation language model download disk space remove"),
     e(C::Accounts, "account", "Microsoft accounts", "Switch which one starts your instances, add another, or sign one out.", "sign in login microsoft profile skin"),
@@ -1335,12 +1334,6 @@ impl SettingsPage {
     // ---- categories ----------------------------------------------------------------
 
     fn general(&self, s: &hopper::settings::Settings, rem: Pixels, cx: &mut Context<Self>) -> Vec<Block> {
-        let mode = s.dependents.clone();
-        let deps_ix = match mode.as_str() {
-            "all" => 1,
-            "only" => 2,
-            _ => 0,
-        };
         vec![Block::card(
             None,
             vec![
@@ -1365,23 +1358,6 @@ impl SettingsPage {
                     |st, v| st.browse_sort = v,
                     rem,
                 )),
-                Row::new("dependents").control(div().w(rems(15.)).child(widgets::picker(
-                    "dependents",
-                    ["Ask each time", "Change them too", "Only change that mod"][deps_ix].to_string(),
-                    ["Ask each time", "Change them too", "Only change that mod"]
-                        .iter()
-                        .enumerate()
-                        .map(|(i, l)| (l.to_string(), i == deps_ix))
-                        .collect(),
-                    rem,
-                    {
-                        let store = self.store.clone();
-                        Rc::new(move |ix, _, cx| {
-                            let v = ["ask", "all", "only"][ix.min(2)].to_string();
-                            store.update(cx, |s, cx| s.update_settings(|st| st.dependents = v, cx));
-                        })
-                    },
-                ))),
                 Row::new("translate").control(self.switch("translate", s.translate, |st, v| st.translate = v, cx)),
                 Row::new("translate-langs").below(self.translate_models(cx)),
             ],

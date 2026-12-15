@@ -1,6 +1,6 @@
 <script>
   // The mod remove question and its Undo, for every Remove on this page (Mods, the crash card, the editor's mod panel).
-  import ModsRemove from './ModsRemove.svelte';
+  import RemoveToast from './RemoveToast.svelte';
   import RemoveServer from './RemoveServer.svelte';
   import { session, outside, roleLabel, lookOnly } from './lib/me.svelte.js';
   import Avatar from './Avatar.svelte';
@@ -521,7 +521,7 @@
 {#if packOpen && s}{#key packFile}<PackUpdate server={s} check={packOpen} file={packFile} compareFirst={packCompare} onClose={() => (packOpen = null)} onDone={() => checkPack(true)} openFiles={(p) => nav('files', p)} onOtherVersion={openVersions} />{/key}{/if}
 {#if versionsOpen && s}<PackVersions server={s} check={versionsOpen} onPick={openUpdate} onClose={() => (versionsOpen = null)} />{/if}
 {#if loaderOpen && s}<LoaderVersions server={s} onClose={() => (loaderOpen = false)} />{/if}
-<ModsRemove />
+<RemoveToast />
 {#if s && session.owner}<RemoveServer bind:this={removal} server={s} bind:inRoot={deletable} />{/if}
 <style>
   .pad { padding: 18px; }

@@ -1,61 +1,105 @@
-// What removing mods does to the rest, for the Remove dialog: the same walk
-// and words as Hopper desktop (hopper-core/src/removal.rs; keep the two the
-// same). `graph` is the server's GET mods/removal.
+// What removing or turning off mods does to the rest, and the words for it:
+// the same walk and words as Hopper desktop (hopper-core/src/removal.rs; keep
+// the two the same). `graph` is the server's GET mods/removal.
 
 /**
- * What to list when `removing` go and `ticked` go with them: `need` (mods
- * that won't load without what's going; rows stay put as more are ticked,
- * new ones come at the end), `spare` (libraries nothing staying needs) and
- * `ticked`, the ticks still listed.
+ * What `going` (removed or turned off) does to the rest: `need` (mods that
+ * won't load without what's going) and `spare` (libraries nothing staying
+ * needs).
  */
-export function plan(graph, removing, ticked) {
-  const out = new Set(removing);
-  const gone = new Set(removing);
+export function plan(graph, going) {
+  const gone = new Set(going);
   const need = [];
+  for (const n of graph.needs || []) {
+    if (!gone.has(n.file) && !need.includes(n.file) && n.any.every((f) => gone.has(f))) need.push(n.file);
+  }
   const users = new Map();
   for (const [user, lib] of graph.uses || []) {
     if (!users.has(lib)) users.set(lib, []);
     users.get(lib).push(user);
   }
-  for (;;) {
-    const more = new Set();
-    for (const n of graph.needs || []) {
-      if (!out.has(n.file) && !need.includes(n.file) && n.any.every((f) => gone.has(f))) more.add(n.file);
-    }
-    need.push(...more);
-    const spare = [...users.keys()].filter((lib) => {
-      if (out.has(lib) || need.includes(lib)) return false;
-      const goes = (f) => f === lib || gone.has(f);
-      const by = users.get(lib);
-      return by.some((u) => u !== lib && gone.has(u)) && by.every(goes) && (graph.needs || []).every((n) => !n.any.includes(lib) || goes(n.file));
-    });
-    const before = gone.size;
-    for (const t of ticked) if (need.includes(t) || spare.includes(t)) gone.add(t);
-    if (gone.size === before) return { need, spare, ticked: new Set([...gone].filter((f) => !out.has(f))) };
-  }
+  const spare = [...users.keys()].filter((lib) => {
+    if (gone.has(lib) || need.includes(lib)) return false;
+    const goes = (f) => f === lib || gone.has(f);
+    const by = users.get(lib);
+    return by.some((u) => u !== lib && gone.has(u)) && by.every(goes) && (graph.needs || []).every((n) => !n.any.includes(lib) || goes(n.file));
+  });
+  return { need, spare };
 }
 
-/** `ticked` with every mod that needs what's going, down the chain. */
-export function tickAll(graph, removing, ticked) {
-  const t = new Set(ticked);
-  for (;;) {
-    const before = t.size;
-    for (const f of plan(graph, removing, t).need) t.add(f);
-    if (t.size === before) return t;
-  }
+/** `a` with what `b` knows too (a graph read after an earlier change). */
+function merge(a, b) {
+  const add = (list, more) => {
+    const seen = new Set(list.map((x) => JSON.stringify(x)));
+    return [...list, ...more.filter((x) => !seen.has(JSON.stringify(x)))];
+  };
+  const needs = add(a.needs || [], b.needs || []);
+  const uses = add(a.uses || [], b.uses || []);
+  return { needs, uses, loose: { ...(b.loose || {}), ...(a.loose || {}) } };
 }
 
-/** The dialog's intro on a Hopper Server. */
-export const serverIntro = (n) => `${n === 1 ? 'It goes' : 'They go'} to the server's backups. You can undo this from Mods › History.`;
-
-/** Over the mods that need what's going. */
-export function needHeading(rows, removing, all) {
-  const what = removing === 1 ? 'it' : 'them';
-  if (rows === 1) return all ? `This mod needs ${what}, so it's removed too.` : `This mod needs ${what}. The server won't start if it stays.`;
-  return all ? `These mods need ${what}, so they're removed too.` : `These mods need ${what}. The server won't start if they stay.`;
+/**
+ * What the banner above the list is about: files that were removed (`kind`
+ * 'removed') or turned off ('off'), what they needed, and how to put them
+ * back (`tokens`, by file, for a removal). A second change of the same kind
+ * joins it, so the banner stays one.
+ */
+export function newChange(kind, gone, graph, names, tokens = {}) {
+  return { kind, gone: [...gone], graph, names: { ...names }, tokens: { ...tokens }, dismissed: false };
 }
 
-export const spareHeading = (n) => (n === 1 ? 'Also remove this? Nothing else needs it.' : 'Also remove these? Nothing else needs them.');
+export function joinChange(c, gone, graph, names, tokens = {}) {
+  return {
+    ...c,
+    gone: [...c.gone, ...gone.filter((f) => !c.gone.includes(f))],
+    graph: merge(c.graph, graph),
+    names: { ...c.names, ...names },
+    tokens: { ...c.tokens, ...tokens },
+    dismissed: false,
+  };
+}
 
-/** The confirm button: "Remove", or "Remove 3 mods". */
-export const removeLabel = (n) => (n > 1 ? `Remove ${n} mods` : 'Remove');
+/**
+ * What's wrong now. `on(file)`: whether a file is installed and turned on
+ * right now: a file that's back doesn't count as gone, and a mod that was
+ * removed or turned off since isn't waiting to load.
+ */
+export function banner(c, on) {
+  const away = c.gone.filter((f) => !on(f));
+  const p = plan(c.graph, away);
+  const need = p.need.filter((f) => on(f));
+  const spare = c.kind === 'removed' ? p.spare.filter((f) => on(f)) : [];
+  const gone = away.filter((g) => (c.graph.needs || []).some((n) => need.includes(n.file) && n.any.includes(g)));
+  return { gone, need, spare };
+}
+
+/** "A", "A and B", "A, B and 3 more". */
+export function nameList(names) {
+  if (names.length <= 2) return names.join(' and ');
+  return `${names[0]}, ${names[1]} and ${names.length - 2} more`;
+}
+
+/** The banner's line: "3 mods can't load without Curios API." */
+export const cantLoad = (need, without) => `${need} mod${need === 1 ? '' : 's'} can't load without ${nameList(without)}.`;
+
+/** After who they are: what happens at start. */
+export const startTail = (need) => `The server won't start with ${need === 1 ? 'it' : 'them'} on.`;
+
+/** Under the banner's line: who they are, and what happens at start. */
+export const wontStart = (need) => `${nameList(need)}. ${startTail(need.length)}`;
+
+/** The banner's line over libraries nothing else needs. */
+export const spareLine = (libs) => (libs.length === 1 ? `Nothing else needs ${libs[0]} now.` : `Nothing else needs ${libs.length} libraries now.`);
+
+/** The banner's two buttons: put the files back, or take the mods that need them along. */
+export function fixLabels(kind, gone, need) {
+  const it = gone === 1 ? 'it' : 'them';
+  if (kind === 'removed') return [`Put ${it} back`, `Remove ${need === 1 ? 'it' : 'those'} too`];
+  return [`Turn ${it} back on`, `Turn ${need === 1 ? 'it' : 'those'} off too`];
+}
+
+/** The toast's line when mods need what went: "2 mods need it." */
+export const needLine = (need, going) => `${need} mod${need === 1 ? '' : 's'} need${need === 1 ? 's' : ''} ${going === 1 ? 'it' : 'them'}.`;
+
+/** The toast: "Removed Jade", "Removed 3 mods". Short: Undo sits beside it. */
+export const removedText = (names) => (names.length === 1 ? `Removed ${names[0]}` : `Removed ${names.length} mods`);

@@ -1,13 +1,15 @@
-//! What removing mods does to the rest, for the Remove dialog (Hopper
-//! desktop and Hopper Server): the mods that stop the game starting without
-//! them, the libraries nothing else needs, and the words for both.
+//! What removing or turning off mods does to the rest (Hopper desktop and
+//! Hopper Server): the mods that stop the game starting without them, the
+//! libraries nothing else needs, and the words for both. Removing acts at
+//! once: [`Run`] is what the one undo toast counts, [`Change`] is what the
+//! banner above the list says until it's fixed.
 //!
 //! The web UI walks the same [`Graph`] in `ui/src/lib/removeplan.js`; keep
 //! the two the same.
 
 use crate::instances::Instance;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 /// One requirement of a turned-on mod: `file` stops loading once every jar
 /// in `any` is gone.
@@ -28,16 +30,13 @@ pub struct Graph {
     pub loose: BTreeMap<String, String>,
 }
 
-/// What the dialog lists for one set of ticks.
+/// What a set of mods going (removed or turned off) does to the rest.
 #[derive(Debug, Default, PartialEq)]
 pub struct Plan {
-    /// Mods that won't load without what's going. Rows stay put as more are
-    /// ticked: the ones a tick brings in are added at the end.
+    /// Mods that won't load without what's going.
     pub need: Vec<String>,
     /// Libraries nothing staying needs.
     pub spare: Vec<String>,
-    /// The ticks still listed: the ones to remove too.
-    pub ticked: BTreeSet<String>,
 }
 
 impl Graph {
@@ -97,109 +96,254 @@ impl Graph {
         self.uses.sort_by_cached_key(|(_, lib)| (shown(lib), lib.clone()));
     }
 
-    /// What to list when `removing` go and `ticked` go with them. A tick on
-    /// a mod no longer listed (the one that brought it in was unticked)
-    /// doesn't count.
-    pub fn plan(&self, removing: &[String], ticked: &BTreeSet<String>) -> Plan {
-        let removing: HashSet<&str> = removing.iter().map(String::as_str).collect();
-        let mut gone = removing.clone();
-        let mut need: Vec<&str> = Vec::new();
-        loop {
-            let mut found = HashSet::new();
-            let more: Vec<&str> = self
-                .needs
-                .iter()
-                .filter(|n| n.any.iter().all(|f| gone.contains(f.as_str())))
-                .map(|n| n.file.as_str())
-                .filter(|f| !removing.contains(f) && !need.contains(f) && found.insert(*f))
-                .collect();
-            need.extend(more);
-            let mut seen = HashSet::new();
-            let spare: Vec<&str> = self
-                .uses
-                .iter()
-                .map(|(_, lib)| lib.as_str())
-                .filter(|lib| seen.insert(*lib) && !removing.contains(lib) && !need.contains(lib))
-                .filter(|lib| {
-                    let goes = |f: &str| f == *lib || gone.contains(f);
-                    let users = || self.uses.iter().filter(|(_, l)| l == lib).map(|(u, _)| u.as_str());
-                    users().any(|u| u != *lib && gone.contains(u))
-                        && users().all(goes)
-                        && self.needs.iter().filter(|n| n.any.iter().any(|f| f == lib)).all(|n| goes(&n.file))
-                })
-                .collect();
-            let before = gone.len();
-            gone.extend(ticked.iter().map(String::as_str).filter(|t| need.contains(t) || spare.contains(t)));
-            if gone.len() == before {
-                return Plan {
-                    ticked: gone.difference(&removing).map(|f| f.to_string()).collect(),
-                    need: need.into_iter().map(str::to_string).collect(),
-                    spare: spare.into_iter().map(str::to_string).collect(),
-                };
+    /// Adds what `other` knows (a graph read after an earlier change), so
+    /// the walk covers every file that went since.
+    pub fn merge(&mut self, other: Graph) {
+        for n in other.needs {
+            if !self.needs.contains(&n) {
+                self.needs.push(n);
             }
+        }
+        for u in other.uses {
+            if !self.uses.contains(&u) {
+                self.uses.push(u);
+            }
+        }
+        for (k, v) in other.loose {
+            self.loose.entry(k).or_insert(v);
         }
     }
 
-    /// `ticked` with every mod that needs what's going, down the chain.
-    pub fn tick_all(&self, removing: &[String], ticked: &BTreeSet<String>) -> BTreeSet<String> {
-        let mut t = ticked.clone();
-        loop {
-            let before = t.len();
-            t.extend(self.plan(removing, &t).need);
-            if t.len() == before {
-                return t;
+    /// What `going` (removed or turned off) does to the rest.
+    pub fn plan(&self, going: &[String]) -> Plan {
+        let going: HashSet<&str> = going.iter().map(String::as_str).collect();
+        let mut found = HashSet::new();
+        let need: Vec<&str> = self
+            .needs
+            .iter()
+            .filter(|n| n.any.iter().all(|f| going.contains(f.as_str())))
+            .map(|n| n.file.as_str())
+            .filter(|f| !going.contains(f) && found.insert(*f))
+            .collect();
+        let mut seen = HashSet::new();
+        let spare: Vec<&str> = self
+            .uses
+            .iter()
+            .map(|(_, lib)| lib.as_str())
+            .filter(|lib| seen.insert(*lib) && !going.contains(lib) && !need.contains(lib))
+            .filter(|lib| {
+                let goes = |f: &str| f == *lib || going.contains(f);
+                let users = || self.uses.iter().filter(|(_, l)| l == lib).map(|(u, _)| u.as_str());
+                users().any(|u| u != *lib && going.contains(u))
+                    && users().all(goes)
+                    && self.needs.iter().filter(|n| n.any.iter().any(|f| f == lib)).all(|n| goes(&n.file))
+            })
+            .collect();
+        Plan { need: need.into_iter().map(str::to_string).collect(), spare: spare.into_iter().map(str::to_string).collect() }
+    }
+}
+
+// ---- the toast: one run of removals ------------------------------------
+
+/// What a removal took out, for "Removed 3 packs".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Noun {
+    Mod,
+    Pack,
+    File,
+}
+
+impl Noun {
+    fn many(self) -> &'static str {
+        match self {
+            Noun::Mod => "mods",
+            Noun::Pack => "packs",
+            Noun::File => "files",
+        }
+    }
+}
+
+/// Who else gets a change: "Weekend crew and 3 friends".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reach {
+    pub who: String,
+    /// A group or several friends: "get", not "gets".
+    pub many: bool,
+}
+
+impl Reach {
+    /// The toast's muted line.
+    pub fn line(&self) -> String {
+        format!("{} {} this too.", self.who, if self.many { "get" } else { "gets" })
+    }
+}
+
+/// Everything removed while one undo toast stays open. A removal while it's
+/// open joins it: the toast counts up and Undo puts the whole run back. Each
+/// removal is still its own step in History. `T` is what Undo needs for one
+/// removal (where the file went, or the panel's token).
+#[derive(Clone, Debug)]
+pub struct Run<T> {
+    pub items: Vec<T>,
+    names: Vec<(String, Noun)>,
+    pub reach: Option<Reach>,
+}
+
+impl<T> Default for Run<T> {
+    fn default() -> Self {
+        Run { items: Vec::new(), names: Vec::new(), reach: None }
+    }
+}
+
+impl<T> Run<T> {
+    /// One removal: the files it took out (`names`, one per file) and what
+    /// puts them back. The newest word on who gets it wins.
+    pub fn join(&mut self, items: Vec<T>, names: Vec<(String, Noun)>, reach: Option<Reach>) {
+        self.items.extend(items);
+        self.names.extend(names);
+        if reach.is_some() {
+            self.reach = reach;
+        }
+    }
+
+    pub fn count(&self) -> usize {
+        self.names.len()
+    }
+
+    /// "Removed Jade", "Removed 3 mods". Short: Undo sits beside it.
+    pub fn text(&self) -> String {
+        match self.names.as_slice() {
+            [] => "Nothing was removed".to_string(),
+            [(name, _)] => format!("Removed {name}"),
+            all => {
+                let noun = if all.iter().all(|(_, n)| *n == all[0].1) { all[0].1 } else { Noun::File };
+                format!("Removed {} {}", all.len(), noun.many())
             }
         }
     }
 }
 
-/// The dialog's intro for this PC: `n` files go, `unknown` of them can't be
-/// downloaded again, and `reach` names who else loses them.
-pub fn intro(n: usize, unknown: usize, reach: Option<&str>) -> String {
-    let (file, they) = if n == 1 { ("The file is", "It's") } else { ("The files are", "They're") };
-    let mut s = format!("{file} deleted from this PC. You can undo this from History");
-    s.push_str(&match unknown.min(n) {
-        0 => ".".to_string(),
-        u if u == n && n == 1 => ", which keeps a copy because it can't be downloaded again.".to_string(),
-        u if u == n => ", which keeps copies because they can't be downloaded again.".to_string(),
-        1 => ". One of them can't be downloaded again, so History keeps a copy of it.".to_string(),
-        u => format!(". {u} can't be downloaded again, so History keeps copies of them."),
-    });
-    if let Some(who) = reach {
-        s.push_str(&format!(" {they} removed for {who} too."));
+/// The toast's line when mods need what went: "2 mods need it."
+pub fn need_line(need: usize, going: usize) -> String {
+    format!("{need} mod{} need{} {}.", if need == 1 { "" } else { "s" }, if need == 1 { "s" } else { "" }, if going == 1 { "it" } else { "them" })
+}
+
+// ---- the banner: what the change left broken ---------------------------
+
+/// Whether files were removed or turned off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Removed,
+    Off,
+}
+
+/// What removing or turning off mods left: the banner above the list says
+/// so while it's true, and clears itself once it's fixed. A second change of
+/// the same kind joins it, so the banner stays one.
+#[derive(Clone, Debug)]
+pub struct Change {
+    pub kind: Kind,
+    /// The files that went (removed or turned off), over every change that joined.
+    pub gone: Vec<String>,
+    /// What each one needed and what needed it, as of before the change.
+    pub graph: Graph,
+    /// The player closed it; the next change shows it again.
+    pub dismissed: bool,
+}
+
+/// What the banner says now.
+#[derive(Debug, Default, PartialEq)]
+pub struct Banner {
+    /// The files still gone that mods need.
+    pub gone: Vec<String>,
+    /// Turned-on mods that can't load.
+    pub need: Vec<String>,
+    /// Libraries nothing else needs (after a removal only).
+    pub spare: Vec<String>,
+}
+
+impl Banner {
+    pub fn is_empty(&self) -> bool {
+        self.need.is_empty() && self.spare.is_empty()
     }
-    s
 }
 
-/// The intro on a Hopper Server.
-pub fn server_intro(n: usize) -> String {
-    let goes = if n == 1 { "It goes" } else { "They go" };
-    format!("{goes} to the server's backups. You can undo this from Mods › History.")
-}
+impl Change {
+    pub fn new(kind: Kind, gone: Vec<String>, graph: Graph) -> Self {
+        Change { kind, gone, graph, dismissed: false }
+    }
 
-/// Over the mods that need what's going: `rows` of them, for `removing`
-/// mods picked; `all` once every one is ticked.
-pub fn need_heading(rows: usize, removing: usize, all: bool, server: bool) -> String {
-    let what = if removing == 1 { "it" } else { "them" };
-    let game = if server { "server" } else { "game" };
-    match (rows == 1, all) {
-        (true, false) => format!("This mod needs {what}. The {game} won't start if it stays."),
-        (false, false) => format!("These mods need {what}. The {game} won't start if they stay."),
-        (true, true) => format!("This mod needs {what}, so it's removed too."),
-        (false, true) => format!("These mods need {what}, so they're removed too."),
+    /// Another change of the same kind: one banner for both.
+    pub fn join(&mut self, gone: Vec<String>, graph: Graph) {
+        for f in gone {
+            if !self.gone.contains(&f) {
+                self.gone.push(f);
+            }
+        }
+        self.graph.merge(graph);
+        self.dismissed = false;
+    }
+
+    /// What's wrong now. `on` says whether a file is installed and turned on
+    /// right now: a file that's back doesn't count as gone, and a mod that
+    /// was removed or turned off since isn't waiting to load.
+    pub fn banner(&self, on: impl Fn(&str) -> bool) -> Banner {
+        let gone: Vec<String> = self.gone.iter().filter(|f| !on(f)).cloned().collect();
+        let plan = self.graph.plan(&gone);
+        let need: Vec<String> = plan.need.into_iter().filter(|f| on(f)).collect();
+        let spare: Vec<String> = if self.kind == Kind::Removed { plan.spare.into_iter().filter(|f| on(f)).collect() } else { Vec::new() };
+        // Only what the need rows wait for.
+        let gone = gone
+            .into_iter()
+            .filter(|g| self.graph.needs.iter().any(|n| need.contains(&n.file) && n.any.contains(g)))
+            .collect();
+        Banner { gone, need, spare }
     }
 }
 
-/// Over the libraries that could go too.
-pub fn spare_heading(n: usize) -> &'static str {
-    if n == 1 { "Also remove this? Nothing else needs it." } else { "Also remove these? Nothing else needs them." }
+/// "A", "A and B", "A, B and 3 more".
+pub fn name_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [a] => a.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [a, b, rest @ ..] => format!("{a}, {b} and {} more", rest.len()),
+    }
 }
 
-/// The confirm button: "Remove", or "Remove 3 mods".
-pub fn remove_label(n: usize, mods: bool) -> String {
-    match n {
-        0 | 1 => "Remove".to_string(),
-        n => format!("Remove {n} {}", if mods { "mods" } else { "files" }),
+/// The banner's line: "3 mods can't load without Curios API."
+pub fn cant_load(need: usize, without: &[String]) -> String {
+    format!("{need} mod{} can't load without {}.", if need == 1 { "" } else { "s" }, name_list(without))
+}
+
+/// Under it, after who they are: what happens at start.
+pub fn start_tail(need: usize, server: bool) -> String {
+    format!("The {} won't start with {} on.", if server { "server" } else { "game" }, if need == 1 { "it" } else { "them" })
+}
+
+/// Under it: who they are, and what happens at start.
+pub fn wont_start(need: &[String], server: bool) -> String {
+    format!("{}. {}", name_list(need), start_tail(need.len(), server))
+}
+
+/// The banner's line over libraries nothing else needs.
+pub fn spare_line(libs: &[String]) -> String {
+    match libs {
+        [one] => format!("Nothing else needs {one} now."),
+        many => format!("Nothing else needs {} libraries now.", many.len()),
+    }
+}
+
+/// The banner's two buttons: put the files back, or take the mods that need
+/// them along (`gone`: files the first brings back, `need`: mods the second acts on).
+pub fn fix_labels(kind: Kind, gone: usize, need: usize) -> (String, String) {
+    let it = if gone == 1 { "it" } else { "them" };
+    match kind {
+        Kind::Removed => (format!("Put {it} back"), format!("Remove {} too", if need == 1 { "it" } else { "those" })),
+        Kind::Off => (
+            if gone == 1 { "Turn it back on".to_string() } else { "Turn them back on".to_string() },
+            format!("Turn {} off too", if need == 1 { "it" } else { "those" }),
+        ),
     }
 }
 
@@ -222,52 +366,47 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
-    fn set(v: &[&str]) -> BTreeSet<String> {
-        v.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn a_tick_brings_in_what_needs_it_and_unticking_takes_it_out() {
-        // top -> mid -> maid, and kitchen -> maid.
-        let g = Graph::of_projects(&inst(&[("maid", 1, &[]), ("mid", 2, &[1]), ("kitchen", 3, &[1]), ("top", 4, &[2])]));
-        let going = s(&["maid"]);
-        assert_eq!(g.plan(&going, &set(&[])).need, ["kitchen", "mid"]);
-        let p = g.plan(&going, &set(&["mid"]));
-        assert_eq!(p.need, ["kitchen", "mid", "top"]);
-        let p = g.plan(&going, &set(&["mid", "top"]));
-        assert_eq!(p.ticked, set(&["mid", "top"]));
-        // "mid" unticked: "top" is no longer listed, so it isn't ticked either.
-        let p = g.plan(&going, &set(&["top"]));
-        assert_eq!(p.need, ["kitchen", "mid"]);
-        assert!(p.ticked.is_empty());
-        assert_eq!(g.tick_all(&going, &set(&[])), set(&["kitchen", "mid", "top"]));
+    /// `on` for a set of files that are installed and turned on.
+    fn on<'a>(files: &'a [&'a str]) -> impl Fn(&str) -> bool + 'a {
+        move |f| files.contains(&f)
     }
 
     #[test]
     fn a_second_jar_that_meets_the_need_keeps_it_off_the_list() {
         let g = Graph { needs: vec![Need { file: "user".into(), any: s(&["a", "b"]) }], ..Default::default() };
-        assert!(g.plan(&s(&["a"]), &set(&[])).need.is_empty());
-        assert_eq!(g.plan(&s(&["a", "b"]), &set(&[])).need, ["user"]);
+        assert!(g.plan(&s(&["a"])).need.is_empty());
+        assert_eq!(g.plan(&s(&["a", "b"])).need, ["user"]);
     }
 
     #[test]
     fn only_libraries_nothing_else_needs_are_offered() {
         let i = inst(&[("big", 1, &[2, 3]), ("lib-a", 2, &[4]), ("shared", 3, &[]), ("lib-deep", 4, &[]), ("other", 5, &[3]), ("loose", 0, &[])]);
         let g = Graph::of_projects(&i);
-        // lib-deep shows once lib-a, which needs it, is going too.
-        assert_eq!(g.plan(&s(&["big"]), &set(&[])).spare, ["lib-a"]);
-        assert_eq!(g.plan(&s(&["big"]), &set(&["lib-a"])).spare, ["lib-a", "lib-deep"]);
-        assert_eq!(g.plan(&s(&["big"]), &set(&["lib-deep"])).ticked, set(&[]));
-        assert_eq!(g.plan(&s(&["big", "other"]), &set(&[])).spare, ["lib-a", "shared"]);
-        assert!(g.plan(&s(&["lib-deep"]), &set(&[])).spare.is_empty());
+        assert_eq!(g.plan(&s(&["big"])).spare, ["lib-a"]);
+        assert_eq!(g.plan(&s(&["big", "other"])).spare, ["lib-a", "shared"]);
+        // lib-deep shows once lib-a, which needs it, goes too.
+        assert_eq!(g.plan(&s(&["big", "lib-a"])).spare, ["lib-deep"]);
+        assert!(g.plan(&s(&["lib-deep"])).spare.is_empty());
     }
 
     #[test]
-    fn a_library_of_a_mod_that_goes_too_is_offered() {
-        // addon needs maid and its own library.
+    fn a_library_a_staying_mod_still_needs_is_kept() {
+        // addon needs maid and its own library; maid goes, addon stays (it can't load).
         let g = Graph::of_projects(&inst(&[("maid", 1, &[]), ("addon", 2, &[1, 3]), ("addon-lib", 3, &[])]));
-        assert!(g.plan(&s(&["maid"]), &set(&[])).spare.is_empty());
-        assert_eq!(g.plan(&s(&["maid"]), &set(&["addon"])).spare, ["addon-lib"]);
+        let p = g.plan(&s(&["maid"]));
+        assert_eq!(p.need, ["addon"]);
+        assert!(p.spare.is_empty());
+        // Once the addon goes too, its library is spare.
+        assert_eq!(g.plan(&s(&["maid", "addon"])).spare, ["addon-lib"]);
+    }
+
+    #[test]
+    fn merging_graphs_keeps_every_need() {
+        let mut a = Graph { needs: vec![Need { file: "x".into(), any: s(&["a"]) }], ..Default::default() };
+        let b = Graph { needs: vec![Need { file: "x".into(), any: s(&["a"]) }, Need { file: "y".into(), any: s(&["b"]) }], loose: [("l.jar".to_string(), "L".to_string())].into(), ..Default::default() };
+        a.merge(b);
+        assert_eq!(a.needs.len(), 2);
+        assert_eq!(a.loose.len(), 1);
     }
 
     #[test]
@@ -294,29 +433,131 @@ mod tests {
         i.root = dir.clone();
         let g = Graph::read(&i);
         assert_eq!(g.loose.get("stray.jar").map(String::as_str), Some("Name stray"));
-        let p = g.plan(&s(&["Maid.jar"]), &set(&[]));
+        let p = g.plan(&s(&["Maid.jar"]));
         assert_eq!(p.need, ["kitchen.jar"]);
         // The stray jar needs the library, so it isn't offered.
         assert!(p.spare.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // ---- toast ----
+
+    #[test]
+    fn one_removal_is_plain_and_a_bulk_one_is_one_line() {
+        let mut run: Run<u8> = Run::default();
+        run.join(vec![1], vec![("Jade".into(), Noun::Mod)], None);
+        assert_eq!(run.text(), "Removed Jade");
+        let mut bulk: Run<u8> = Run::default();
+        bulk.join((0..12).collect(), (0..12).map(|i| (format!("m{i}"), Noun::Mod)).collect(), None);
+        assert_eq!(bulk.text(), "Removed 12 mods");
+        assert_eq!(bulk.items.len(), 12);
+    }
+
+    #[test]
+    fn rapid_removals_join_and_the_toast_counts_up() {
+        let mut run: Run<&str> = Run::default();
+        run.join(vec!["jade"], vec![("Jade".into(), Noun::Mod)], None);
+        assert_eq!(run.text(), "Removed Jade");
+        run.join(vec!["jei"], vec![("JEI".into(), Noun::Mod)], None);
+        assert_eq!(run.text(), "Removed 2 mods");
+        run.join(vec!["curios"], vec![("Curios API".into(), Noun::Mod)], None);
+        assert_eq!(run.text(), "Removed 3 mods");
+        // Undo has all three.
+        assert_eq!(run.items, ["jade", "jei", "curios"]);
+        assert_eq!(run.count(), 3);
+    }
+
+    #[test]
+    fn packs_count_as_packs_and_a_mix_as_files() {
+        let mut run: Run<u8> = Run::default();
+        run.join(vec![1], vec![("A".into(), Noun::Pack)], None);
+        run.join(vec![2], vec![("B".into(), Noun::Pack)], None);
+        run.join(vec![3, 4], vec![("C".into(), Noun::Pack), ("D".into(), Noun::Pack)], None);
+        assert_eq!(run.text(), "Removed 4 packs");
+        run.join(vec![5], vec![("E".into(), Noun::Mod)], None);
+        assert_eq!(run.text(), "Removed 5 files");
+    }
+
+    #[test]
+    fn the_friends_line_follows_the_newest_word() {
+        let mut run: Run<u8> = Run::default();
+        let crew = Reach { who: "Weekend crew and 3 friends".into(), many: true };
+        run.join(vec![1], vec![("A".into(), Noun::Mod)], Some(crew.clone()));
+        // A removal nobody gets (Only on this PC) doesn't take the line away.
+        run.join(vec![2], vec![("B".into(), Noun::Mod)], None);
+        assert_eq!(run.reach, Some(crew.clone()));
+        assert_eq!(crew.line(), "Weekend crew and 3 friends get this too.");
+        assert_eq!(Reach { who: "Mia".into(), many: false }.line(), "Mia gets this too.");
+    }
+
+    // ---- banner ----
+
+    fn curios() -> Graph {
+        // Ars and Artifacts need Curios; Jade needs nothing.
+        Graph {
+            needs: vec![Need { file: "ars".into(), any: s(&["curios"]) }, Need { file: "artifacts".into(), any: s(&["curios"]) }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn removing_a_mod_others_need_shows_them_and_clears_when_it_is_back() {
+        let c = Change::new(Kind::Removed, s(&["curios"]), curios());
+        let b = c.banner(on(&["ars", "artifacts", "jade"]));
+        assert_eq!(b.need, ["ars", "artifacts"]);
+        assert_eq!(b.gone, ["curios"]);
+        // Put it back: nothing left to say.
+        assert!(c.banner(on(&["ars", "artifacts", "jade", "curios"])).is_empty());
+    }
+
+    #[test]
+    fn a_needer_removed_too_leaves_the_banner() {
+        let c = Change::new(Kind::Removed, s(&["curios"]), curios());
+        assert_eq!(c.banner(on(&["artifacts"])).need, ["artifacts"]);
+        assert!(c.banner(on(&[])).is_empty());
+    }
+
+    #[test]
+    fn a_second_removal_joins_the_banner() {
+        let mut c = Change::new(Kind::Removed, s(&["curios"]), curios());
+        c.dismissed = true;
+        let g2 = Graph { needs: vec![Need { file: "jade".into(), any: s(&["geckolib"]) }], ..Default::default() };
+        c.join(s(&["geckolib"]), g2);
+        assert!(!c.dismissed, "the next change shows it again");
+        let b = c.banner(on(&["ars", "artifacts", "jade"]));
+        assert_eq!(b.need, ["ars", "artifacts", "jade"]);
+        assert_eq!(b.gone, ["curios", "geckolib"]);
+    }
+
+    #[test]
+    fn nothing_needing_it_means_no_banner() {
+        let c = Change::new(Kind::Removed, s(&["jade"]), curios());
+        assert!(c.banner(on(&["ars", "artifacts"])).is_empty());
+    }
+
+    #[test]
+    fn spare_libraries_are_offered_after_a_removal_but_not_a_switch_off() {
+        let g = Graph::of_projects(&inst(&[("big", 1, &[2]), ("lib", 2, &[])]));
+        let c = Change::new(Kind::Removed, s(&["big"]), g.clone());
+        assert_eq!(c.banner(on(&["lib"])).spare, ["lib"]);
+        let off = Change::new(Kind::Off, s(&["big"]), g);
+        assert!(off.banner(on(&["lib"])).is_empty());
+    }
+
     #[test]
     fn the_words() {
-        assert_eq!(intro(1, 0, None), "The file is deleted from this PC. You can undo this from History.");
-        assert_eq!(
-            intro(1, 1, Some("Mia")),
-            "The file is deleted from this PC. You can undo this from History, which keeps a copy because it can't be downloaded again. It's removed for Mia too."
-        );
-        assert_eq!(
-            intro(3, 1, Some("Weekend crew and 3 friends")),
-            "The files are deleted from this PC. You can undo this from History. One of them can't be downloaded again, so History keeps a copy of it. They're removed for Weekend crew and 3 friends too."
-        );
-        assert_eq!(server_intro(1), "It goes to the server's backups. You can undo this from Mods › History.");
-        assert_eq!(need_heading(2, 1, false, false), "These mods need it. The game won't start if they stay.");
-        assert_eq!(need_heading(1, 2, false, true), "This mod needs them. The server won't start if it stays.");
-        assert_eq!(need_heading(2, 1, true, false), "These mods need it, so they're removed too.");
-        assert_eq!(remove_label(1, true), "Remove");
-        assert_eq!(remove_label(3, true), "Remove 3 mods");
+        assert_eq!(need_line(2, 1), "2 mods need it.");
+        assert_eq!(need_line(1, 3), "1 mod needs them.");
+        assert_eq!(name_list(&s(&["Ars Nouveau", "Artifacts", "Jade"])), "Ars Nouveau, Artifacts and 1 more");
+        assert_eq!(name_list(&s(&["A", "B"])), "A and B");
+        assert_eq!(cant_load(3, &s(&["Curios API"])), "3 mods can't load without Curios API.");
+        assert_eq!(cant_load(1, &s(&["A", "B", "C", "D"])), "1 mod can't load without A, B and 2 more.");
+        assert_eq!(wont_start(&s(&["Ars Nouveau", "Artifacts"]), false), "Ars Nouveau and Artifacts. The game won't start with them on.");
+        assert_eq!(wont_start(&s(&["Ars Nouveau"]), true), "Ars Nouveau. The server won't start with it on.");
+        assert_eq!(spare_line(&s(&["GeckoLib"])), "Nothing else needs GeckoLib now.");
+        assert_eq!(spare_line(&s(&["A", "B"])), "Nothing else needs 2 libraries now.");
+        assert_eq!(fix_labels(Kind::Removed, 1, 3), ("Put it back".to_string(), "Remove those too".to_string()));
+        assert_eq!(fix_labels(Kind::Removed, 2, 1), ("Put them back".to_string(), "Remove it too".to_string()));
+        assert_eq!(fix_labels(Kind::Off, 1, 2), ("Turn it back on".to_string(), "Turn those off too".to_string()));
     }
 }

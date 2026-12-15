@@ -8,6 +8,8 @@ use crate::addons::{
     col_env, col_trash, find_backup, in_class, undo_remove,
 };
 use crate::addons_extra::is_hopper_file;
+use crate::addons_remove::{Taken, Undo};
+use hopper::removal::Noun;
 use crate::crash_help::callout;
 use crate::store::open_folder;
 use crate::widgets;
@@ -1250,33 +1252,23 @@ impl AddonsView {
         self.resync(cx);
     }
 
-    /// Moves untracked packs to the instance's backups, with Undo.
-    pub(crate) fn remove_loose(&mut self, files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(dir), Some(root)) = (self.own_dir(), self.root.clone()) else { return };
-        let what = if files.len() == 1 { self.describe_packs(&files) } else { format!("{} packs", files.len()) };
-        let mut moved: Vec<Removed> = Vec::new();
+    /// Moves untracked packs to the instance's backups. Returns what went,
+    /// for the toast (`finish_removal`).
+    pub(crate) fn remove_loose(&mut self, files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Taken {
+        let (Some(dir), Some(root)) = (self.own_dir(), self.root.clone()) else { return Taken::default() };
+        let mut taken = Taken::default();
         for f in &files {
             let original = Self::global_path(&dir, f);
             match hopper::sync::backup_into(&root, &original) {
-                Ok(Some(backup)) => moved.push(Removed { original, backup, addon: None }),
+                Ok(Some(backup)) => {
+                    taken.names.push((self.describe_packs(std::slice::from_ref(f)), Noun::Pack));
+                    taken.items.push(Undo::Local(Removed { original, backup, addon: None }));
+                }
                 Ok(None) => {}
                 Err(e) => window.push_notification(Notification::error(format!("{f}: {e:#}")), cx),
             }
         }
-        self.selected.clear();
         self.resync(cx);
-        if moved.is_empty() {
-            return;
-        }
-        let store = self.store.clone();
-        self.undo_toast(
-            format!("Removed {what}. Undo here or in History."),
-            Rc::new(move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                undo_remove(&store, root.clone(), moved.clone(), window, cx);
-                this.resync(cx);
-            }),
-            window,
-            cx,
-        );
+        taken
     }
 }

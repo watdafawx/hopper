@@ -2,6 +2,8 @@
 //! friends), required mods that are missing, shader notes and mod profiles.
 
 use crate::addons::{AddonsEvent, AddonsView};
+use crate::addons_remove::{Taken, Undo};
+use hopper::removal::Noun;
 use crate::notice_slot::{self, Notice, Tier};
 use crate::widgets::{self, Clickable as _};
 use gpui_kit::assets::IconName;
@@ -236,6 +238,10 @@ pub struct MissingDeps {
     pub rollbacks: std::collections::HashMap<String, (i64, hopper::backups::Saved)>,
     /// Roll backs running now, by file name.
     pub rolling: std::collections::HashSet<String>,
+    /// What each mod needs and what needs it, as of the last change to the
+    /// mods folder: what a removal or switch-off is judged by (so the answer
+    /// is at hand the moment a mod goes, before its jar is).
+    pub graph: Option<hopper::removal::Graph>,
 }
 
 impl AddonsView {
@@ -362,11 +368,12 @@ impl AddonsView {
             ghosts: if same { std::mem::take(&mut self.missing.ghosts) } else { Default::default() },
             rollbacks: if same { std::mem::take(&mut self.missing.rollbacks) } else { Default::default() },
             rolling: if same { std::mem::take(&mut self.missing.rolling) } else { Default::default() },
+            graph: if same { self.missing.graph.take() } else { None },
         };
         let root = inst.root.clone();
         let snapshot = inst.clone();
         cx.spawn(async move |this, cx| {
-            let (hopper::deps::Problems { missing: list, dups, blockers, loaded_fine }, rollbacks) = cx
+            let (hopper::deps::Problems { missing: list, dups, blockers, loaded_fine }, rollbacks, graph) = cx
                 .background_spawn(async move {
                     match panel {
                         Some(r) => (
@@ -375,6 +382,7 @@ impl AddonsView {
                                 Default::default()
                             }),
                             Default::default(),
+                            crate::store::remote_removal(&snapshot.root).ok(),
                         ),
                         None => {
                             let p = hopper::deps::problems(&snapshot);
@@ -386,7 +394,10 @@ impl AddonsView {
                                 .iter()
                                 .filter_map(|b| Some((b.file_name.clone(), hopper::undo::brought_by(&sets, &b.file_name)?)))
                                 .collect();
-                            (p, rollbacks)
+                            // What a removal or switch-off will be judged by: read
+                            // now, while the jars are still there.
+                            let graph = hopper::removal::Graph::read(&snapshot);
+                            (p, rollbacks, Some(graph))
                         }
                     }
                 })
@@ -394,6 +405,7 @@ impl AddonsView {
             this.update(cx, |this, cx| {
                 if this.missing.root.as_ref() == Some(&root) && this.missing.mtime == mtime && this.missing.listed == listed && this.missing.against == against {
                     this.missing.rollbacks = rollbacks;
+                    this.missing.graph = graph;
                     this.missing.dups = dups;
                     this.want_ghosts(&blockers, cx);
                     this.missing.blockers = blockers;
@@ -514,20 +526,23 @@ impl AddonsView {
     }
 
     /// Moves packs out of the global folder into the instance's backups.
-    pub(crate) fn remove_global(&mut self, dir: PathBuf, files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.root.clone() else { return };
-        let mut moved = 0;
+    /// Returns what went, for the toast (`finish_removal`).
+    pub(crate) fn remove_global(&mut self, dir: PathBuf, files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Taken {
+        let Some(root) = self.root.clone() else { return Taken::default() };
+        let mut taken = Taken::default();
         for f in &files {
-            match hopper::sync::backup_into(&root, &Self::global_path(&dir, f)) {
-                Ok(_) => moved += 1,
+            let original = Self::global_path(&dir, f);
+            match hopper::sync::backup_into(&root, &original) {
+                Ok(Some(backup)) => {
+                    taken.names.push((f.clone(), Noun::Pack));
+                    taken.items.push(Undo::Local(crate::addons::Removed { original, backup, addon: None }));
+                }
+                Ok(None) => {}
                 Err(e) => window.push_notification(Notification::error(format!("{f}: {e:#}")), cx),
             }
         }
-        if moved > 0 {
-            let what = if moved == 1 { files[0].clone() } else { format!("{moved} packs") };
-            window.push_notification(Notification::success(format!("Removed {what}. Undo from the instance's History.")), cx);
-        }
         self.reload_globals(cx);
+        taken
     }
 
     /// Updates packs in the global folder in place (the old file goes to
@@ -589,8 +604,7 @@ impl AddonsView {
             let extra: Vec<String> = dups.iter().flat_map(|d| d.files[1..].to_vec()).collect();
             let n = dups.len();
             let title = format!("{n} mod{} in twice: the game won't start with both", if n == 1 { " is" } else { "s are" });
-            let what = if n == 1 { dups[0].name.clone() } else { format!("{n} older duplicates") };
-            let keep = cx.listener(move |this, _: &ClickEvent, window, cx| this.remove(extra.clone(), what.clone(), window, cx));
+            let keep = cx.listener(move |this, _: &ClickEvent, window, cx| this.remove_picked(extra.clone(), window, cx));
             let (subject, rich) = mods_subject(
                 &self.store,
                 &inst.root,
@@ -635,7 +649,6 @@ impl AddonsView {
                 // stays, even the one that doesn't load.
                 let older = if loads { d.removable() } else { d.files[1..].to_vec() };
                 let stays: Vec<String> = d.files[1..].iter().filter(|f| !older.contains(f)).cloned().collect();
-                let what = d.name.clone();
                 let addon = inst.addons.iter().find(|a| a.file_name == d.files[0]);
                 let (pid, icon) = (
                     addon.map_or(0, |a| a.project_id),
@@ -690,7 +703,7 @@ impl AddonsView {
                     } else {
                         "Remove the older copies (undo from History)"
                     })
-                    .on_click(cx.listener(move |this, _, window, cx| this.remove(older.clone(), what.clone(), window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.remove_picked(older.clone(), window, cx)))
                     .into_any_element();
                 widgets::detail_row(text, vec![keep]).into_any_element()
             })
@@ -724,7 +737,13 @@ impl AddonsView {
 
     /// "N required mods are missing", with Enable or Find for each.
     pub(crate) fn missing_banner(&self, inst: &Instance, cx: &mut Context<Self>) -> Option<Notice> {
-        if self.missing.root.as_ref() != Some(&inst.root) || self.missing.list.is_empty() {
+        if self.missing.root.as_ref() != Some(&inst.root) {
+            return None;
+        }
+        // What the banner after a removal or switch-off already says isn't said twice.
+        let covered = self.covered_by_banner(&inst.root, cx);
+        let missing: Vec<&Missing> = self.missing.list.iter().filter(|m| !covered.contains(&m.file_name)).collect();
+        if missing.is_empty() {
             return None;
         }
         // A group copy already says this in its sync strip, with a button that
@@ -734,10 +753,8 @@ impl AddonsView {
         }
         let theme = cx.theme();
         let loaded_fine = self.missing.loaded_fine;
-        let n = self.missing.list.len();
-        let mut installable: Vec<String> = self
-            .missing
-            .list
+        let n = missing.len();
+        let mut installable: Vec<String> = missing
             .iter()
             .filter(|m| m.disabled_provider.is_none())
             .map(|m| m.needs.clone())
@@ -750,7 +767,7 @@ impl AddonsView {
         let one_primary = false;
         // One row per mod, naming everything it lacks.
         let mut groups: Vec<(&str, Vec<&hopper::deps::Missing>)> = Vec::new();
-        for m in &self.missing.list {
+        for &m in &missing {
             match groups.iter_mut().find(|(name, _)| *name == m.mod_name) {
                 Some((_, v)) => v.push(m),
                 None => groups.push((&m.mod_name, vec![m])),
@@ -760,7 +777,7 @@ impl AddonsView {
         // up once in the background, the way Install finds it.
         let unknown: Vec<String> = {
             let known = self.dep_projects.borrow();
-            let mut v: Vec<String> = self.missing.list.iter().map(|m| m.needs.clone()).filter(|id| !known.contains_key(id)).collect();
+            let mut v: Vec<String> = missing.iter().map(|m| m.needs.clone()).filter(|id| !known.contains_key(id)).collect();
             v.dedup();
             v
         };
@@ -959,7 +976,7 @@ impl AddonsView {
         let key = hopper::settings::notice_key(
             &inst.root.to_string_lossy(),
             "missing",
-            &self.missing.list.iter().map(|m| format!("{}>{}", m.mod_name, m.needs)).collect::<Vec<_>>().join(";"),
+            &missing.iter().map(|m| format!("{}>{}", m.mod_name, m.needs)).collect::<Vec<_>>().join(";"),
         );
         // It loaded fine anyway: only a note, which can be hidden.
         if loaded_fine.is_some() && notice_slot::hidden(&self.store, &key, cx) {
@@ -970,8 +987,7 @@ impl AddonsView {
         // opens its page beside the list; the plain text is the tooltip.
         let lacks: Vec<Lack> = {
             let known = self.dep_projects.borrow();
-            self.missing
-                .list
+            missing
                 .iter()
                 .map(|m| Lack {
                     id: m.needs.clone(),

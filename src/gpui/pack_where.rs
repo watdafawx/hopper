@@ -6,7 +6,9 @@
 //! `hopper::pack_where`; here are the rows, the pill, dragging and the
 //! warning before a modpack's own Paxi pack leaves Paxi.
 
-use crate::addons::{AddonsView, ROW_H, Row, in_class};
+use crate::addons::{AddonsView, ROW_H, Removed, Row, in_class};
+use crate::addons_remove::{Taken, Undo};
+use hopper::removal::Noun;
 use crate::addons_extra::{pack_addon, pack_files};
 use crate::widgets;
 use gpui_kit::assets::IconName;
@@ -1305,45 +1307,47 @@ impl AddonsView {
 
     /// Remove: every copy outside the instance's own folder goes to
     /// backups; returns the files that also have one there, for the
-    /// usual removal.
-    pub(crate) fn where_remove(&mut self, files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Vec<String> {
+    /// usual removal, and what went, for the toast (`finish_removal`).
+    pub(crate) fn where_remove(&mut self, files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> (Vec<String>, Taken) {
         // A Hopper Server's data packs live only in its folders, all on the panel.
         if self.remote {
             self.remove_remote_packs(files, window, cx);
-            return Vec::new();
+            return (Vec::new(), Taken::default());
         }
-        let Some(root) = self.root.clone() else { return files };
+        let Some(root) = self.root.clone() else { return (files, Taken::default()) };
         let mut rest = Vec::new();
-        let mut moved = 0;
+        let mut taken = Taken::default();
         for f in &files {
             let Some(e) = self.where_entry(f).cloned() else {
                 rest.push(f.clone());
                 continue;
             };
+            let mut any = false;
             for c in e.copies.iter().filter(|c| c.key != pw::INSTANCE) {
                 match hopper::sync::backup_into(&root, &c.path) {
-                    Ok(_) => moved += 1,
+                    Ok(Some(backup)) => {
+                        any = true;
+                        taken.items.push(Undo::Local(Removed { original: c.path.clone(), backup, addon: None }));
+                    }
+                    Ok(None) => {}
                     Err(err) => window.push_notification(Notification::error(format!("{f}: {err:#}")), cx),
                 }
+            }
+            if any {
+                taken.names.push((self.describe_packs(std::slice::from_ref(f)), Noun::Pack));
             }
             if e.copy_in(pw::INSTANCE).is_some() {
                 rest.push(f.clone());
             }
         }
-        if moved > 0 && rest.is_empty() {
-            let what = self.describe_packs(&files);
-            window.push_notification(Notification::success(format!("Removed {what}. Undo here or in History.")), cx);
-        }
-        self.selected.clear();
-        // Nothing moved (only the instance's own copies, removed after the
-        // question): the folders are as they were, so no re-read before the
-        // dialog opens.
-        if moved > 0 {
-            self.resync(cx);
-        } else {
+        // Nothing moved (only the instance's own copies, removed after this):
+        // the folders are as they were, so no re-read.
+        if taken.items.is_empty() {
             cx.notify();
+        } else {
+            self.resync(cx);
         }
-        rest
+        (rest, taken)
     }
 
     /// Each update runs on the file it replaces, in every folder that file

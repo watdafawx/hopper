@@ -3,7 +3,7 @@
 //! - `POST /servers/{id}/mods/version-lock`: keeps one offered file out
 //!   (desktop's "Lock 1.2.3 (keep 1.2.2)"): the update stays listed, but the
 //!   table and the review leave it alone unless asked with Shift+click.
-//! - `GET /servers/{id}/mods/removal`: what the Remove question lists: the
+//! - `GET /servers/{id}/mods/removal`: what a remove or switch-off breaks: the
 //!   mods that need each one and the libraries it could take along.
 //! - `POST /servers/{id}/mods/undo-remove`: the Undo on "Removed X": puts the
 //!   jars a remove moved to `.hopper-backups` back, with their entries.

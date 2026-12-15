@@ -1,42 +1,30 @@
 // Mod actions shared by the Mods table, its menu, the bulk bar, the side
-// panel and the Versions dialog, so each one asks and words things the same
-// way (as Hopper desktop does).
+// panel and the Versions dialog, so each one acts and words things the same
+// way (as Hopper desktop does): removing acts at once with one toast and
+// Undo, and what a remove or switch-off leaves broken is a banner above the
+// list (see modsremove.svelte.js).
 import { api, post } from './api.js';
 import { say } from './toast.svelte.js';
-import { confirmIt, choose } from './dialog.svelte.js';
+import { confirmIt } from './dialog.svelte.js';
 import { followJob } from './jobs.js';
 import { plainError } from './plainError.js';
-import { removing, askRemove, offerUndo } from './modsremove.svelte.js';
-import { plan, serverIntro } from './removeplan.js';
+import { removing, loadGraph, modsChanged, noteRemoved, noteOff } from './modsremove.svelte.js';
 
 const what = (mods) => (mods.length === 1 ? mods[0].name : `${mods.length} mods`);
 const restart = (alive) => (alive ? ' Restart the server to apply.' : '');
 
 /**
- * Turns mods on or off. Turning off, the mods that need them are asked
- * about; turning on, the mods they need that are off. True when anything
- * changed.
+ * Turns mods on or off, no question first. Turning off, the mods that need
+ * them get the banner (it has the way back); the switch is the undo. True
+ * when anything changed.
  */
-export async function setOn(base, mods, on, alive) {
-  let files = mods.map((m) => m.file);
+export async function setOn(base, mods, on) {
   try {
-    const { mods: rel } = await post(`${base}/mods/related`, { files, on });
-    if (rel.length) {
-      const n = rel.length;
-      const names = rel.map((r) => r.name).join(', ');
-      const w = what(mods);
-      const pick = await choose(on ? `Turn on ${w}?` : `Turn off ${w}?`, {
-        body: on
-          ? `${w} needs ${names}, which ${n === 1 ? 'is' : 'are'} off. The server stops at loading without ${n === 1 ? 'it' : 'them'}.`
-          : `${n === 1 ? 'This mod needs' : 'These mods need'} ${w}: ${names}. The server stops at loading while a mod it needs is off.`,
-        ok: `Turn ${on ? 'on' : 'off'} all ${n + files.length}`,
-        alt: `Only ${w}`,
-      });
-      if (!pick) return false;
-      if (pick === 'ok') files = [...files, ...rel.map((r) => r.file)];
-    }
-    const r = await post(`${base}/mods/toggle-many`, { files, enabled: on });
-    if (r.restart_needed) say(`Turned ${on ? 'on' : 'off'} ${r.changed === 1 ? '1 mod' : `${r.changed} mods`}.${restart(true)}`);
+    // What the others need of these, as of before they go off.
+    const info = on ? null : await loadGraph(base);
+    await post(`${base}/mods/toggle-many`, { files: mods.map((m) => m.file), enabled: on });
+    modsChanged(base);
+    if (info) noteOff({ base, mods, info });
     return true;
   } catch (e) {
     say(e.message, true);
@@ -45,34 +33,18 @@ export async function setOn(base, mods, on, alive) {
 }
 
 /**
- * Removes mods (moved to .hopper-backups), as desktop asks: the mods that
- * need them, and the libraries nothing else needs once they go (both
- * offered, unticked). "Removed X" then offers Undo; `onUndo` runs after it put
- * them back.
+ * Removes mods (moved to .hopper-backups) at once, no question. "Removed X"
+ * offers Undo (one toast: a remove while it's open joins it); the mods that
+ * need what went are the banner's. `onUndo` runs after Undo put them back.
  */
 export async function removeMods(base, mods, alive, { onUndo = () => {} } = {}) {
-  let files = mods.map((m) => m.file);
-  // The lists are extras: the question still makes sense without them.
-  const load = api(`${base}/mods/removal`).catch(() => ({ graph: {}, mods: {} }));
-  const w = what(mods);
-  if (removing.hosts) {
-    const extra = await askRemove(files, w, mods.length === 1 ? mods[0].icon : '', load);
-    if (!extra) return false;
-    files = [...files, ...extra];
-  } else {
-    const { graph, mods: info } = await load;
-    const need = plan(graph, files, new Set()).need.map((f) => info[f]?.name || f);
-    const ok = await confirmIt(`Remove ${w}?`, {
-      body: `${serverIntro(files.length)}${need.length ? ` The server won't start while these stay: ${need.join(', ')}.` : ''}`,
-      ok: 'Remove',
-    });
-    if (!ok) return false;
-  }
+  // What the others need of these, as of before they go.
+  const info = await loadGraph(base);
   try {
-    const r = await post(`${base}/mods/remove-many`, { files });
-    const text = `Removed ${r.removed === 1 && files.length === 1 ? w : `${r.removed} mods`}. ${r.removed === 1 ? "It's" : "They're"} in Mods › History.${restart(alive)}`;
-    if (r.undo && removing.hosts) offerUndo({ base, token: r.undo, text, alive, onUndo });
-    else say(text);
+    const r = await post(`${base}/mods/remove-many`, { files: mods.map((m) => m.file) });
+    modsChanged(base);
+    if (r.undo) noteRemoved({ base, mods, info, token: r.undo, alive, onUndo });
+    else say(`Removed ${what(mods)}. It's in Mods › History.${restart(alive)}`);
     return true;
   } catch (e) {
     say(e.message, true);
@@ -93,17 +65,46 @@ export async function takeOut(base, files) {
   }
 }
 
-/** Puts the last remove back (the toast's Undo). */
-export async function undoRemove(u) {
+/** Puts removed files back by the server's tokens, all in one go. */
+async function putBackTokens(base, tokens, onUndo) {
   try {
-    const r = await post(`${u.base}/mods/undo-remove`, { token: u.token });
-    say(`Put back ${r.restored === 1 ? '1 mod' : `${r.restored} mods`}.${r.restart_needed ? ' Restart the server to load them.' : ''}`);
-    u.onUndo?.();
+    let restored = 0;
+    let restartNeeded = false;
+    for (const token of new Set(tokens)) {
+      const r = await post(`${base}/mods/undo-remove`, { token });
+      restored += r.restored;
+      restartNeeded ||= !!r.restart_needed;
+    }
+    modsChanged(base);
+    say(`Put back ${restored === 1 ? '1 mod' : `${restored} mods`}.${restartNeeded ? ' Restart the server to load them.' : ''}`);
+    onUndo?.();
     return true;
   } catch (e) {
     say(e.message, true);
     return false;
   }
+}
+
+/** The toast's Undo: puts back everything removed while it was open. */
+export async function undoRun() {
+  const u = removing.undo;
+  if (!u) return false;
+  removing.undo = null;
+  return putBackTokens(u.base, u.tokens, u.onUndo);
+}
+
+/** The banner's "Put it back": the removed files come back, or the mods turn on again. `mods`: { file, name } of the files. */
+export async function putBack(change, mods, reload) {
+  if (change.kind === 'off') return (await setOn(change.base, mods, true)) && (reload(), true);
+  const tokens = mods.map((m) => change.tokens[m.file]).filter(Boolean);
+  return putBackTokens(change.base, tokens, reload);
+}
+
+/** The banner's "Remove those too" / "Turn those off too": acts on the mods that can't load. */
+export async function takeToo(change, mods, alive, reload) {
+  const ok = change.kind === 'off' ? await setOn(change.base, mods, false) : await removeMods(change.base, mods, alive, { onUndo: reload });
+  if (ok) reload();
+  return ok;
 }
 
 /** Ignores or allows updates (desktop's lock). */

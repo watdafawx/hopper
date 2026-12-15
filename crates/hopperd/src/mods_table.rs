@@ -23,7 +23,6 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/v1/servers/{id}/mods/changelogs", get(changelogs))
         .route("/api/v1/servers/{id}/mods/files-changes", get(files_changes))
         .route("/api/v1/settings/files-changes", get(files_setting).put(set_files_setting))
-        .route("/api/v1/servers/{id}/mods/related", post(related))
         .route("/api/v1/servers/{id}/mods/toggle-many", post(toggle_many))
         .route("/api/v1/servers/{id}/mods/remove-many", post(remove_many))
         .route("/api/v1/servers/{id}/mods/lock-many", post(lock_many))
@@ -257,38 +256,6 @@ async fn set_files_setting(
     Ok(Json(json!({ "ok": true })))
 }
 
-// ---- related mods -------------------------------------------------------------
-
-#[derive(Deserialize)]
-struct RelatedBody {
-    files: Vec<String>,
-    #[serde(default)]
-    on: bool,
-}
-
-/// Turning mods off: the mods that need them. Turning on: the mods they
-/// need that are off. Asked before switching, like desktop.
-async fn related(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    method: Method,
-    Path(id): Path<String>,
-    Json(b): Json<RelatedBody>,
-) -> ApiResult<Json<Value>> {
-    let e = entry(&app, &headers, &method, &id)?;
-    let v = blocking(move || {
-        let inst = crate::mods_api::instance_of(&e)?;
-        let files: Vec<String> = b
-            .files
-            .iter()
-            .filter_map(|f| inst.addons.iter().find(|a| same_file(&a.file_name, f)).map(|a| a.file_name.clone()))
-            .collect();
-        let rel = if b.on { inst.missing_deps_of(&files) } else { inst.dependents_of(&files) };
-        Ok(json!({ "mods": rel.iter().map(|a| json!({ "file": a.file_name, "name": a.name })).collect::<Vec<_>>() }))
-    })
-    .await?;
-    Ok(Json(v))
-}
 
 // ---- bulk -----------------------------------------------------------------------
 

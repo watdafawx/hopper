@@ -389,10 +389,6 @@ pub struct Settings {
     pub browse_sort: String,
     /// The Browse sort picked last, for an empty `browse_sort`.
     pub last_sort: String,
-    /// Turning a mod off or on that others depend on (or that needs mods
-    /// that are off): "ask" (or empty), "all" to change them too, "only"
-    /// to change just that mod.
-    pub dependents: String,
     /// Days a downloaded pack (kept to compare and install updates without
     /// downloading it again) stays after it was last used; 0 keeps them.
     pub pack_keep_days: u32,
@@ -823,7 +819,6 @@ impl Default for Settings {
             last_tab: String::new(),
             browse_sort: String::new(),
             last_sort: String::new(),
-            dependents: String::new(),
             pack_keep_days: 30,
             image_cache_gb: crate::imgcache::DEFAULT_GB,
             web_downloads: 4,

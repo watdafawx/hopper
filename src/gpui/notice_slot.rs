@@ -439,8 +439,8 @@ pub fn dock(dock_key: &str, notices: Vec<Notice>, window: &mut Window, cx: &mut 
             .py_2()
             .relative()
             .child(v_flex().w_full().gap_1p5().children(strips))
-            // Toasts stay above the dock (`toasts::dock`).
-            .child(canvas(|b, window, cx| crate::toasts::dock("notice-dock", b, window, cx), |_, _, _, _| {}).absolute().size_full())
+            // Toasts stay above the dock (`toasts::dock`). `inset_0`: with no inset the canvas sat below the strips, so the stack landed on them.
+            .child(canvas(|b, window, cx| crate::toasts::dock("notice-dock", b, window, cx), |_, _, _, _| {}).absolute().inset_0())
             .into_any_element(),
     )
 }

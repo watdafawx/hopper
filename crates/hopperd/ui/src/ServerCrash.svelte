@@ -238,7 +238,7 @@
   async function turnOff(files) {
     busy = true;
     const ms = files.map(modOf).filter(Boolean);
-    if (ms.length && (await setOn(base, ms, false, alive))) {
+    if (ms.length && (await setOn(base, ms, false))) {
       picking = false;
       await load();
     }

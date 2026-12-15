@@ -360,50 +360,6 @@ impl Instance {
             .collect()
     }
 
-    /// Enabled addons that need any of `files`, directly or through each
-    /// other (turning `files` off leaves these without what they need).
-    pub fn dependents_of(&self, files: &[String]) -> Vec<&Addon> {
-        let mut set: Vec<&Addon> = self.addons.iter().filter(|a| files.contains(&a.file_name)).collect();
-        let mut out: Vec<&Addon> = Vec::new();
-        loop {
-            let ids: Vec<u64> = set.iter().map(|a| a.project_id).filter(|p| *p != 0).collect();
-            let more: Vec<&Addon> = self
-                .addons
-                .iter()
-                .filter(|a| a.enabled && !files.contains(&a.file_name))
-                .filter(|a| !out.iter().any(|o| o.file_name == a.file_name))
-                .filter(|a| a.requires.iter().any(|r| ids.contains(r)))
-                .collect();
-            if more.is_empty() {
-                return out;
-            }
-            out.extend(more.iter().copied());
-            set = more;
-        }
-    }
-
-    /// Disabled addons that `files` need, directly or through each other
-    /// (turning `files` on without these stops the game at loading).
-    pub fn missing_deps_of(&self, files: &[String]) -> Vec<&Addon> {
-        let mut set: Vec<&Addon> = self.addons.iter().filter(|a| files.contains(&a.file_name)).collect();
-        let mut out: Vec<&Addon> = Vec::new();
-        loop {
-            let need: Vec<u64> = set.iter().flat_map(|a| a.requires.iter().copied()).collect();
-            let more: Vec<&Addon> = self
-                .addons
-                .iter()
-                .filter(|a| !a.enabled && a.project_id != 0 && need.contains(&a.project_id))
-                .filter(|a| !files.contains(&a.file_name))
-                .filter(|a| !out.iter().any(|o| o.file_name == a.file_name))
-                .collect();
-            if more.is_empty() {
-                return out;
-            }
-            out.extend(more.iter().copied());
-            set = more;
-        }
-    }
-
     pub fn mods_dir(&self) -> PathBuf {
         self.root.join("mods")
     }
@@ -1635,38 +1591,6 @@ mod tests {
         assert_eq!(back.addons.len(), 1);
         assert_eq!(back.addons[0].project_id, 2, "the newer entry stays");
         fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn dependency_chains() {
-        let addon = |file: &str, id: u64, on: bool, requires: &[u64]| Addon {
-            file_name: file.into(),
-            name: file.into(),
-            project_id: id,
-            enabled: on,
-            requires: requires.to_vec(),
-            ..Default::default()
-        };
-        let mut inst = Instance {
-            addons: vec![
-                addon("lib", 1, true, &[]),
-                addon("mid", 2, true, &[1]),
-                addon("top", 3, true, &[2]),
-                addon("other", 4, true, &[]),
-                addon("off", 5, false, &[1]),
-            ],
-            ..Default::default()
-        };
-        let names = |v: Vec<&Addon>| v.iter().map(|a| a.file_name.clone()).collect::<Vec<_>>();
-        // Turning lib off strands mid, and top through mid; "off" is off already.
-        assert_eq!(names(inst.dependents_of(&["lib".into()])), ["mid", "top"]);
-        assert!(inst.dependents_of(&["other".into()]).is_empty());
-        // Turning top on needs mid and lib on.
-        for a in &mut inst.addons {
-            a.enabled = a.file_name == "other";
-        }
-        assert_eq!(names(inst.missing_deps_of(&["top".into()])), ["mid", "lib"]);
-        assert!(inst.missing_deps_of(&["lib".into()]).is_empty());
     }
 
     use super::*;

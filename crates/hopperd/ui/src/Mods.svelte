@@ -17,6 +17,7 @@
   import Notice from './lib/Notice.svelte';
   import { mainClass } from './lib/noticeorder.js';
   import { modsShared } from './lib/modsShared.svelte.js';
+  import { seeMods } from './lib/modsremove.svelte.js';
   import { twiceOf, clientOnOf } from './lib/modsnotes.js';
   import { onDestroy } from 'svelte';
   import DropJars from './DropJars.svelte';
@@ -358,6 +359,7 @@
       // Another server opened meanwhile: not its list.
       if (b !== base) return;
       data = d;
+      seeMods(b, d.mods || []);
       // Categories arrive from the sites in the background: look again.
       if ((d.categories_pending || d.sides_pending) && catTries++ < 6) setTimeout(() => b === base && load(), 4000);
     } catch (e) {
@@ -476,7 +478,7 @@
     e?.preventDefault();
     e?.stopPropagation();
     if (e && clickSwallowed()) return;
-    if (await setOn(base, [m], !m.enabled, alive)) await load();
+    if (await setOn(base, [m], !m.enabled)) await load();
   }
 
   // Remove, with Undo in its toast (it reloads the list once they're back).
@@ -484,14 +486,14 @@
 
   if (shared) {
     shared.want = null;
-    Object.assign(shared, { list: () => data, chip: () => chip, show: (c) => (chip = c), reload: () => changed(true) });
+    Object.assign(shared, { list: () => data, chip: () => chip, show: (c) => (chip = c), reload: () => changed(true), peek: (file) => { const m = data?.mods?.find((x) => x.file === file); if (m) peek(m); } });
   }
-  onDestroy(() => shared && Object.assign(shared, { list: null, chip: null, show: null, reload: null }));
+  onDestroy(() => shared && Object.assign(shared, { list: null, chip: null, show: null, reload: null, peek: null }));
 
   async function bulk(kind) {
     const list = selMods;
     let ok = false;
-    if (kind === 'on' || kind === 'off') ok = await setOn(base, list, kind === 'on', alive);
+    if (kind === 'on' || kind === 'off') ok = await setOn(base, list, kind === 'on');
     else if (kind === 'lock') ok = await setLocked(base, list.filter((m) => m.source), !allLocked);
     else if (kind === 'remove') ok = await drop(list);
     else if (kind === 'update') return (reviewing = offers(selUpdates));
@@ -548,7 +550,7 @@
       label: countLabel(on ? 'Turning on' : 'Turning off', on ? 'All on' : 'All off'),
       onCommit: async (files) => {
         // All at once, so what they need is checked once, for the lot.
-        if (await setOn(base, mods.filter((x) => files.includes(x.file)), on, alive)) await load();
+        if (await setOn(base, mods.filter((x) => files.includes(x.file)), on)) await load();
       },
     });
   }
