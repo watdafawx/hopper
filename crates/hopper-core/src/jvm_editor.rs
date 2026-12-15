@@ -159,7 +159,7 @@ fn takes_value(key: &str) -> Option<bool> {
 }
 
 /// Arguments after these are the option's value, not flags.
-fn takes_next(t: &str) -> bool {
+pub(crate) fn takes_next(t: &str) -> bool {
     t.starts_with("--add-") || matches!(t, "-cp" | "-classpath" | "--class-path" | "-jar" | "--module-path" | "-p") || jvm_flags::takes_next(t)
 }
 
