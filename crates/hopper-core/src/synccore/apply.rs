@@ -213,6 +213,15 @@ pub fn plan_downloads(plan: &ApplyPlan) -> bool {
     plan.steps.iter().any(step_downloads)
 }
 
+/// The finished card's line: "Updated 6 mods", or "Made 4 changes" when not
+/// every change was a mod's. `None` when nothing went in.
+pub fn done_line(plan: &ApplyPlan, report: &ApplyReport) -> Option<String> {
+    let n = report.results.iter().filter(|r| r.outcome == Outcome::Done).count();
+    let mods = plan.steps.iter().all(|s| matches!(s.key, Key::Mod(_)));
+    let s = if n == 1 { "" } else { "s" };
+    (n > 0).then(|| if mods { format!("Updated {n} mod{s}") } else { format!("Made {n} change{s}") })
+}
+
 pub fn run(root: &Path, plan: &ApplyPlan, fetch: &dyn Fetch, job: &Job) -> ApplyReport {
     run_with(&RealFs, root, plan, fetch, job)
 }
@@ -878,5 +887,20 @@ mod tests {
         run(&s.0, &plan, &Shop::default(), &counted);
         counted.show();
         assert_eq!(jobs.snapshot()[0].count().map(|o| o.line()), Some("3 / 3 mods".to_string()));
+    }
+
+    #[test]
+    fn the_finished_card_says_what_went_in() {
+        let plan = |steps: Vec<Step>| ApplyPlan { steps, waits: vec![] };
+        let report = |outcomes: Vec<Outcome>| ApplyReport {
+            results: outcomes.into_iter().map(|outcome| StepResult { key: Key::Loader, by: dot("ana", 1), outcome }).collect(),
+        };
+        let mods = plan(vec![step(1, Value::Gone, on("a"), "ana"), step(2, Value::Gone, on("b"), "ana")]);
+        assert_eq!(done_line(&mods, &report(vec![Outcome::Done, Outcome::Done])), Some("Updated 2 mods".into()));
+        // A failure is counted beside it by the card, not here.
+        assert_eq!(done_line(&mods, &report(vec![Outcome::Done, Outcome::Failed("x".into())])), Some("Updated 1 mod".into()));
+        assert_eq!(done_line(&mods, &report(vec![Outcome::Blocked])), None);
+        let mixed = plan(vec![step(1, Value::Gone, on("a"), "ana"), setting(Key::Memory, "-/4096")]);
+        assert_eq!(done_line(&mixed, &report(vec![Outcome::Done, Outcome::Done])), Some("Made 2 changes".into()));
     }
 }

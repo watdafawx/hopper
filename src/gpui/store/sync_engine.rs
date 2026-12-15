@@ -781,6 +781,9 @@ impl Store {
                 if let Err(e) = fetch.finish(&plan, &report) {
                     log::warn!("updating the instance's records after a sync apply: {e:#}");
                 }
+                if let Some(line) = apply::done_line(&plan, &report) {
+                    job.detail(line);
+                }
                 report
             }));
             let report = run.unwrap_or_else(|_| failed(&plan, "Hopper hit a bug and stopped this task."));
