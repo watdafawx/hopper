@@ -1060,30 +1060,48 @@ pub fn set_enabled_many_later(inst: &mut Instance, files: &[String], enabled: bo
 /// is only queued to go, and has none yet): the toast's Undo needs them,
 /// and looking for 600 of them afterwards read History's folder 600 times.
 pub fn remove_many(inst: &mut Instance, files: &[String], kept: &mut Vec<(std::path::PathBuf, std::path::PathBuf)>) -> anyhow::Result<()> {
-    let mut changed = false;
-    let mut r = Ok(());
-    // History's notes for the lot written once, before the save.
-    let notes = crate::backups::batch_notes();
+    let (gone, r) = move_many_out(inst, files, kept);
+    let saved = if drop_entries(inst, &gone) { inst.save() } else { Ok(()) };
+    r.and(saved)
+}
+
+/// The files half of [`remove_many`], with the instance left as it is: each
+/// file goes to History (or is queued to go, when the game holds it) and its
+/// copy there joins `kept`. Returns the files that left, whose entries are
+/// the caller's to drop ([`drop_entries`]), and the error that stopped it.
+/// The desktop moves them on a thread, then drops the entries from the
+/// instance file as it is by then (a switch flipped meanwhile stays).
+pub fn move_many_out(inst: &Instance, files: &[String], kept: &mut Vec<(std::path::PathBuf, std::path::PathBuf)>) -> (Vec<String>, anyhow::Result<()>) {
+    let mut gone = Vec::new();
+    // History's notes for the lot written once.
+    let _notes = crate::backups::batch_notes();
     for f in files {
-        let (path, i) = match inst.addons.iter().position(|a| &a.file_name == f) {
-            Some(i) => (inst.addon_path(&inst.addons[i]), Some(i)),
-            None => (inst.mods_dir().join(f), None),
+        let path = match inst.addons.iter().find(|a| &a.file_name == f) {
+            Some(a) => inst.addon_path(a),
+            None => inst.mods_dir().join(f),
         };
-        let step = move_out(&inst.root, &path, false).map(|copy| {
-            if let Some(i) = i {
-                inst.addons.remove(i);
-                changed = true;
+        match move_out(&inst.root, &path, false) {
+            Ok(copy) => {
+                kept.extend(copy.map(|c| (path, c)));
+                gone.push(f.clone());
             }
-            kept.extend(copy.map(|c| (path, c)));
-        });
-        if let Err(e) = step {
-            r = Err(e);
-            break;
+            Err(e) => return (gone, Err(e)),
         }
     }
-    drop(notes);
-    let saved = if changed { inst.save() } else { Ok(()) };
-    r.and(saved)
+    (gone, Ok(()))
+}
+
+/// Takes the entries of `files` out of the instance (one each, as
+/// [`remove`] does). Whether any was there.
+pub fn drop_entries(inst: &mut Instance, files: &[String]) -> bool {
+    let mut changed = false;
+    for f in files {
+        if let Some(i) = inst.addons.iter().position(|a| &a.file_name == f) {
+            inst.addons.remove(i);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// `e`, explained when Windows refused because a running game has the file
@@ -3039,6 +3057,32 @@ mod batch_tests {
         assert!(mods.join("m1.jar").exists());
         let names: Vec<String> = crate::instances::load(&inst.root).unwrap().addons.into_iter().map(|a| a.file_name).collect();
         assert_eq!(names, ["m1.jar"]);
+        let _ = fs::remove_dir_all(&inst.root);
+    }
+
+    /// Files moved on a thread, entries dropped from the file read again:
+    /// a switch saved while they moved isn't undone by the removal's save.
+    #[test]
+    fn moved_files_drop_their_entries_from_the_file_as_it_is_now() {
+        let inst = pack("move-then-drop", 3);
+        let files = ["m0.jar".to_string()];
+        let mut kept = Vec::new();
+        let (gone, r) = super::move_many_out(&inst, &files, &mut kept);
+        r.unwrap();
+        assert_eq!(gone, files);
+        assert_eq!(kept.len(), 1);
+        // Meanwhile the player turned m2 off (saved from the window's copy).
+        let mut window = inst.clone();
+        super::set_enabled_many_later(&mut window, &["m2.jar".to_string()], false).unwrap();
+        let mut now = crate::instances::load(&inst.root).unwrap();
+        assert!(super::drop_entries(&mut now, &gone));
+        now.save().unwrap();
+        let saved = crate::instances::load(&inst.root).unwrap();
+        let names: Vec<(&str, bool)> = saved.addons.iter().map(|a| (a.file_name.as_str(), a.enabled)).collect();
+        assert_eq!(names, [("m1.jar", true), ("m2.jar", false)]);
+        assert!(!inst.root.join("mods").join("m0.jar").exists());
+        // Nothing left to drop the second time.
+        assert!(!super::drop_entries(&mut now, &gone));
         let _ = fs::remove_dir_all(&inst.root);
     }
 

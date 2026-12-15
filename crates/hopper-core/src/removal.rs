@@ -235,11 +235,25 @@ impl<T> Run<T> {
     pub fn text(&self) -> String {
         match self.names.as_slice() {
             [] => "Nothing was removed".to_string(),
-            [(name, _)] => format!("Removed {name}"),
-            all => {
-                let noun = if all.iter().all(|(_, n)| *n == all[0].1) { all[0].1 } else { Noun::File };
-                format!("Removed {} {}", all.len(), noun.many())
-            }
+            all => said("Removed", all),
+        }
+    }
+
+    /// While `more` are still on their way to History (with what went
+    /// already): "Removing Jade…", "Removing 3 mods…".
+    pub fn text_removing(&self, more: &[(String, Noun)]) -> String {
+        let all: Vec<(String, Noun)> = self.names.iter().chain(more).cloned().collect();
+        format!("{}…", said("Removing", &all))
+    }
+}
+
+/// "<verb> Jade", "<verb> 3 mods" (a mix of kinds counts as files).
+fn said(verb: &str, all: &[(String, Noun)]) -> String {
+    match all {
+        [(name, _)] => format!("{verb} {name}"),
+        _ => {
+            let noun = if all.iter().all(|(_, n)| *n == all[0].1) { all[0].1 } else { Noun::File };
+            format!("{verb} {} {}", all.len(), noun.many())
         }
     }
 }
@@ -508,6 +522,18 @@ mod tests {
         bulk.join((0..12).collect(), (0..12).map(|i| (format!("m{i}"), Noun::Mod)).collect(), None);
         assert_eq!(bulk.text(), "Removed 12 mods");
         assert_eq!(bulk.items.len(), 12);
+    }
+
+    #[test]
+    fn files_still_moving_read_as_removing_with_what_went() {
+        let mut run: Run<u8> = Run::default();
+        assert_eq!(run.text_removing(&[("Jade".into(), Noun::Mod)]), "Removing Jade…");
+        run.join(vec![1], vec![("Jade".into(), Noun::Mod)], None);
+        let more: Vec<(String, Noun)> = (0..578).map(|i| (format!("m{i}"), Noun::Mod)).collect();
+        assert_eq!(run.text_removing(&more), "Removing 579 mods…");
+        assert_eq!(run.text_removing(&[("A".into(), Noun::Pack)]), "Removing 2 files…");
+        // Once they're in, the usual words.
+        assert_eq!(run.text(), "Removed Jade");
     }
 
     #[test]

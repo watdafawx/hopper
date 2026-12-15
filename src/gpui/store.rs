@@ -476,10 +476,24 @@ thread_local! {
 /// it: `None` when it ended without running (cancelled while it waited).
 pub async fn work_done<T>(exec: gpui::BackgroundExecutor, slot: Arc<std::sync::Mutex<Option<T>>>) -> Option<T> {
     // The job holds the other handle until its work ran or was dropped.
+    // Looked at often: a removal's toast says "Removing…" till then.
     while Arc::strong_count(&slot) > 1 {
-        exec.timer(Duration::from_millis(150)).await;
+        exec.timer(Duration::from_millis(30)).await;
     }
     slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// What a [`Store::queue_remove`] task did.
+pub struct RemoveDone {
+    /// Each file that went to History, by where it was, with where it is
+    /// (a file the game holds is only queued to go, and has none yet).
+    pub kept: Vec<(PathBuf, PathBuf)>,
+    /// Their projects, to drop from the update list.
+    ids: Vec<u64>,
+    /// Whether any was a file the instance doesn't track.
+    loose: bool,
+    /// Why it stopped early (what went before it stays gone).
+    pub error: Option<String>,
 }
 
 /// A job's copy of its instance, read again from disk when the job waited
@@ -4286,6 +4300,53 @@ impl Store {
     /// Mods switched while the game holds their jar, and what they turn into.
     pub fn waiting_switches(&self, root: &Path) -> Option<&HashMap<String, bool>> {
         self.waiting.get(root)
+    }
+
+    /// [`Store::remove_files`] as a task on the instance's lane (behind any
+    /// other change to it, in order): the files move to History on its
+    /// thread, so removing hundreds of mods doesn't hold the window. Pick
+    /// the result up with [`work_done`], then call [`Store::removed`].
+    /// `None` when the instance is gone.
+    pub fn queue_remove(&self, root: &Path, files: Vec<String>) -> Option<Arc<Mutex<Option<RemoveDone>>>> {
+        let inst = self.instance_shared(root)?;
+        let title = match files.as_slice() {
+            [one] => format!("Removing {one}"),
+            many => format!("Removing {}", hopper::words::count(many.len(), "file")),
+        };
+        Some(self.queue_work(root, title, move |_| {
+            let mut inst = (*inst).clone();
+            fresh(&mut inst);
+            let ids: HashMap<String, u64> = inst
+                .addons
+                .iter()
+                .filter(|a| files.contains(&a.file_name))
+                .map(|a| (a.file_name.clone(), a.project_id))
+                .collect();
+            let loose = files.iter().any(|f| !ids.contains_key(f));
+            let _one = (files.len() > 1).then(|| hopper::actor::batch(&inst.root, hopper::actor::Who::you()));
+            let mut kept = Vec::new();
+            let (gone, r) = install::move_many_out(&inst, &files, &mut kept);
+            // Their entries go from the file as it is now: a switch flipped
+            // while the files moved was saved there, and stays.
+            instances::reload(&mut inst);
+            let saved = if install::drop_entries(&mut inst, &gone) { inst.save() } else { Ok(()) };
+            RemoveDone {
+                ids: gone.iter().filter_map(|f| ids.get(f).copied()).collect(),
+                loose,
+                kept,
+                error: r.and(saved).err().map(|e| format!("{:#}", install::explain_locked(e))),
+            }
+        }))
+    }
+
+    /// After a [`Store::queue_remove`] task: the instance read again (its
+    /// thread read it already) and the gone mods' offers dropped.
+    pub fn removed(&mut self, root: &Path, done: &RemoveDone, cx: &mut Context<Self>) {
+        self.reload_instance(root, cx);
+        self.drop_updates(root, &done.ids);
+        if done.loose && !self.is_server_list(root) {
+            self.pack_files_changed(root);
+        }
     }
 
     /// Removes files for good; History keeps where to download each again

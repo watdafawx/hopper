@@ -2307,7 +2307,7 @@ impl ServersView {
         // the folder again and this page's own scan doesn't, so the two
         // counts drifted apart.
         let n_jars = match self.store.read(cx).instance(&s.root).filter(|_| self.mods_shown.as_ref() == Some(&s.root)) {
-            Some(i) => crate::addons::shown_count(i, hopper::cf::CLASS_MODS) + self.mods_table.read(cx).loose_count(),
+            Some(i) => self.mods_table.read(cx).shown_total(i, hopper::cf::CLASS_MODS),
             None => self.rows().len(),
         };
         let theme = cx.theme().clone();

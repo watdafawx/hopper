@@ -2768,12 +2768,12 @@ impl LibraryView {
         // plus the loose jars in the folder.
         let counts: Vec<Option<usize>> = {
             let full = self.store.read(cx).instance(&inst.root);
-            let loose = self.addons.read(cx).loose_count();
+            let table = self.addons.read(cx);
             shown
                 .iter()
                 .map(|t| {
                     let c = t.class().filter(|_| t.group().is_none())?;
-                    Some(full.map_or(0, |i| crate::addons::shown_count(i, c)) + if c == cf::CLASS_MODS { loose } else { 0 })
+                    Some(full.map_or(0, |i| table.shown_total(i, c)))
                 })
                 .collect()
         };

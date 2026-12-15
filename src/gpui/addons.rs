@@ -584,14 +584,45 @@ pub(crate) struct RowsKey {
     updates_first: bool,
     yours_first: bool,
     sort: (SortCol, bool),
+    /// Files being removed changed (see `removing`).
+    removing: u64,
 }
 
 /// Everything the table shows from the store, hashed: a different value
 /// means the table must be rebuilt. Cheap (no I/O, no allocation).
-fn fingerprint(store: &Store, root: &Path, class: u32) -> Option<u64> {
-    let inst = store.instance(root)?;
+/// The Update pill's words: how its update goes (`updating`: downloading,
+/// or waiting its turn), or the download window's step for a file only
+/// CurseForge's website gives out.
+fn pill_words(updating: Option<bool>, progress: Option<f32>, fetch: Option<&crate::fetch_progress::FetchView>, from_web: bool) -> String {
+    match (updating, progress) {
+        _ if fetch.is_some() => fetch.map(|v| v.pill_label()).unwrap_or_default(),
+        // Downloaded, waiting for the rest of its batch to be put in place.
+        (Some(true), Some(p)) if p >= 1.0 => "Installing".to_string(),
+        (Some(true), Some(p)) => format!("Updating {}%", (p * 100.0).floor() as u32),
+        (Some(true), None) => "Updating".to_string(),
+        (Some(false), _) => "Queued".to_string(),
+        (None, _) if from_web => "Download".to_string(),
+        (None, _) => "Update".to_string(),
+    }
+}
+
+/// The Update pill's fill and words for project `pid` as the store has
+/// them now (the row reads the same when it's drawn).
+fn pill_now(store: &Store, root: &Path, pid: u64, from_web: bool) -> (Option<f32>, String) {
+    let updating = store.update_state(root, pid);
+    let fetch = store.fetch_view(Some(root), pid).filter(|_| from_web);
+    let progress = updating
+        .filter(|u| *u)
+        .and_then(|_| store.update_progress(root, pid))
+        .or_else(|| fetch.as_ref().filter(|v| v.running()).and_then(|v| v.progress));
+    (progress, pill_words(updating, progress, fetch.as_ref(), from_web))
+}
+
+/// The instance's part of [`fingerprint`]: hundreds of mods, so it's kept
+/// till the store's instances change (`Store::inst_rev`).
+fn inst_print(inst: &Instance) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (root, class, &inst.name, &inst.loader, &inst.game_version).hash(&mut h);
+    (&inst.name, &inst.loader, &inst.game_version).hash(&mut h);
     inst.pack.as_ref().map(|p| (p.project_id, p.file_id)).hash(&mut h);
     inst.mod_profiles.len().hash(&mut h);
     for a in &inst.addons {
@@ -778,18 +809,31 @@ struct LockedToast;
 /// Undo of an install: takes out the files it brought in, all at once (one
 /// change in History, which undoes them together).
 pub(crate) fn take_out(store: &Entity<Store>, root: &Path, files: &[String], window: &mut Window, cx: &mut App) {
-    let r = store.update(cx, |s, cx| {
-        let r = s.remove_files(root, files, &mut Vec::new());
-        cx.notify();
-        r
-    });
-    window.push_notification(
-        match r {
-            Ok(()) => Notification::success(format!("Took out {}. Undo in History.", took_out_text(files.len()))),
-            Err(e) => Notification::error(hopper::plain_error::plain(e)),
-        },
-        cx,
-    );
+    // On the instance's lane, off the window's thread (a pack's worth of mods).
+    let Some(slot) = store.read(cx).queue_remove(root, files.to_vec()) else {
+        window.push_notification(Notification::error("That instance is gone."), cx);
+        return;
+    };
+    let (store, root, n) = (store.clone(), root.to_path_buf(), files.len());
+    window
+        .spawn(cx, async move |cx| {
+            let Some(done) = crate::store::work_done(cx.background_executor().clone(), slot).await else { return };
+            cx.update(|window, cx| {
+                store.update(cx, |s, cx| {
+                    s.removed(&root, &done, cx);
+                    cx.notify();
+                });
+                window.push_notification(
+                    match done.error {
+                        None => Notification::success(format!("Took out {}. Undo in History.", took_out_text(n))),
+                        Some(e) => Notification::error(hopper::plain_error::plain(e)),
+                    },
+                    cx,
+                );
+            })
+            .ok();
+        })
+        .detach();
 }
 
 /// "Sodium" is one mod, "4 mods" are several.
@@ -930,6 +974,12 @@ pub struct AddonsView {
     /// The open "Removed …" toast: what has been removed while it stayed open
     /// (a removal meanwhile joins it).
     pub(crate) removed_open: Option<Rc<std::cell::RefCell<Option<crate::addons_remove::OpenRun>>>>,
+    /// Removals whose files a task is still moving to History.
+    pub(crate) moving: Vec<Rc<std::cell::RefCell<crate::addons_remove::Moving>>>,
+    /// Their files (no ".disabled"): the rows leave them out meanwhile.
+    pub(crate) removing: HashSet<String>,
+    /// Moves when `removing` does (the rows are built again).
+    pub(crate) removing_rev: u64,
     /// What the last removal or switch-off left broken, for the banner.
     pub(crate) change: Option<crate::addons_remove::Pending>,
     /// Jars in the mods folder Hopper doesn't track, by folder mtime.
@@ -1030,6 +1080,10 @@ pub struct AddonsView {
     slide_gen: u64,
     /// Redraws while updates run (button progress) and lets rows go.
     _ticker: Option<Task<()>>,
+    /// What the rows showed at the ticker's last look (see `tick`).
+    tick_shape: Option<(u64, u64)>,
+    /// [`inst_print`] of the instance shown, as of `Store::inst_rev`.
+    inst_print: Option<(u64, PathBuf, u64)>,
     /// The row whose ⋯ menu is open (its button stays shown).
     menu_for: Option<String>,
     /// The mod whose config panel is open (its config button stays lit).
@@ -1116,6 +1170,9 @@ impl AddonsView {
             swept: HashSet::new(),
             locked_open: None,
             removed_open: None,
+            moving: Vec::new(),
+            removing: HashSet::new(),
+            removing_rev: 0,
             change: None,
             loose: (None, Vec::new()),
             table: Table::default(),
@@ -1149,6 +1206,8 @@ impl AddonsView {
             slide: None,
             slide_gen: 0,
             _ticker: None,
+            tick_shape: None,
+            inst_print: None,
             menu_for: None,
             config_open: None,
             cfg_index: None,
@@ -1502,6 +1561,7 @@ impl AddonsView {
             updates_first: self.updates_first,
             yours_first: self.yours_first,
             sort: self.sort,
+            removing: self.removing_rev,
         }
     }
 
@@ -1886,6 +1946,8 @@ impl AddonsView {
             .iter()
             .enumerate()
             .filter(|(_, a)| in_class(a, self.class))
+            // On its way to History.
+            .filter(|(_, a)| !self.leaving(&a.file_name))
             // An old copy left off shows as a chip on the copy that's on.
             .filter(|(_, a)| !hidden_copy(&self.table.extra, &a.file_name))
             .filter(|(_, a)| !self.added_only || inst.pack.is_none() || !a.from_pack)
@@ -1980,6 +2042,7 @@ impl AddonsView {
             out.extend(
                 loose
                     .iter()
+                    .filter(|f| !self.leaving(f))
                     .filter(|f| hopper::fuzzy::words_match(q, &[f.as_str()]))
                     .cloned()
                     .map(Row::Loose),
@@ -2235,46 +2298,61 @@ impl AddonsView {
         let late = !self.graph_ready(cx);
         let reach = store.read(cx).removal_reach(&root, &files).map(|w| Reach { many: !w.groups.is_empty() || w.friends.len() > 1, who: w.for_whom() });
         let locked = self.locked_change(&files, true, cx);
-        let mut kept = Vec::new();
-        let r = store.update(cx, |s, cx| {
-            let r = s.remove_files(&root, &files, &mut kept);
-            cx.notify();
-            r
-        });
-        // Each file that went to History, by where it was (a file the game
-        // holds is only queued to go, and has no copy there yet).
-        let mut kept: HashMap<PathBuf, PathBuf> = kept.into_iter().collect();
-        let moved: Vec<Removed> = before
-            .into_iter()
-            .filter_map(|(original, addon)| {
-                let backup = kept.remove(&original)?;
-                Some(Removed {
-                    original,
-                    backup,
-                    addon,
-                })
+        // The files move to History on a task's thread (hundreds take a
+        // while); their rows go now, and the toast says "Removing…" till
+        // they're in.
+        let Some(slot) = store.read(cx).queue_remove(&root, files.clone()) else {
+            window.push_notification(Notification::error("That instance is gone."), cx);
+            return Taken::default();
+        };
+        let mods_dir = root.join("mods");
+        // Each file: its name on disk, the name the toast gives it, and what it is.
+        let said: Vec<(String, String, Noun)> = before
+            .iter()
+            .map(|(original, addon)| {
+                let file = original.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let name = one
+                    .clone()
+                    .unwrap_or_else(|| addon.as_ref().map(|a| a.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| file.clone()));
+                (file, name, if original.starts_with(&mods_dir) { Noun::Mod } else { Noun::Pack })
             })
             .collect();
-        if let Err(e) = r {
-            window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
-        }
-        // A loose jar leaves the instance as it was: read the folder again.
-        self.sync(true, cx);
-        let mut taken = Taken { graph, late, reach, locked: locked.filter(|_| !moved.is_empty()), ..Default::default() };
-        for m in moved {
-            let file = m.original.file_name().unwrap_or_default().to_string_lossy().to_string();
-            let name = one
-                .clone()
-                .unwrap_or_else(|| m.addon.as_ref().map(|a| a.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| file.clone()));
-            let is_mod = m.original.starts_with(root.join("mods"));
-            let undo = Undo::Local(m);
-            if is_mod {
-                // A mod that was turned off is a file on disk with ".disabled" on it; the graph and the banner know it by its name.
-                taken.mods.push((file.trim_end_matches(".disabled").to_string(), name.clone(), Some(undo.clone())));
-            }
-            taken.names.push((name, if is_mod { Noun::Mod } else { Noun::Pack }));
-            taken.items.push(undo);
-        }
+        let m = Rc::new(std::cell::RefCell::new(crate::addons_remove::Moving { root: root.clone(), files: files.clone(), back: HashSet::new(), late: false }));
+        self.start_moving(m.clone());
+        let mut taken = Taken { graph, late, reach, locked, ..Default::default() };
+        // A mod that was turned off is a file on disk with ".disabled" on it;
+        // the graph and the banner know it by its name.
+        taken.mods = said.iter().filter(|(.., k)| *k == Noun::Mod).map(|(f, n, _)| (f.trim_end_matches(".disabled").to_string(), n.clone(), None)).collect();
+        taken.moving.push((m.clone(), said.iter().map(|(_, n, k)| (n.clone(), *k)).collect()));
+        cx.spawn_in(window, async move |this, cx| {
+            let done = crate::store::work_done(cx.background_executor().clone(), slot).await;
+            this.update_in(cx, |this, window, cx| {
+                let Some(done) = done else {
+                    // Cancelled while it waited its turn: nothing went.
+                    this.landed(m, Vec::new(), None, window, cx);
+                    return;
+                };
+                store.update(cx, |s, cx| {
+                    s.removed(&root, &done, cx);
+                    cx.notify();
+                });
+                // Each file that went to History, by where it was (a file the
+                // game holds is only queued to go, and has no copy there yet).
+                let mut kept: HashMap<PathBuf, PathBuf> = done.kept.into_iter().collect();
+                let moved = before
+                    .into_iter()
+                    .zip(said)
+                    .filter_map(|((original, addon), (file, name, noun))| {
+                        let backup = kept.remove(&original)?;
+                        Some((file, name, noun, Undo::Local(Removed { original, backup, addon })))
+                    })
+                    .collect();
+                this.landed(m, moved, done.error, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
         taken
     }
 
@@ -2692,7 +2770,19 @@ impl AddonsView {
     /// the folder here: this runs on every draw, and listing a big mods
     /// folder each frame made scrolling stutter.
     pub(crate) fn loose_count(&self) -> usize {
-        self.loose.1.len()
+        self.loose.1.iter().filter(|f| !self.leaving(f)).count()
+    }
+
+    /// `file` is on its way to History: its row has gone already.
+    fn leaving(&self, file: &str) -> bool {
+        !self.removing.is_empty() && self.removing.contains(file.trim_end_matches(".disabled"))
+    }
+
+    /// What a tab's count says for `class`: what the table's "All" shows,
+    /// less files still on their way to History.
+    pub(crate) fn shown_total(&self, inst: &Instance, class: u32) -> usize {
+        let going = inst.addons.iter().filter(|a| in_class(a, class) && self.leaving(&a.file_name)).count();
+        shown_count(inst, class).saturating_sub(going) + if class == cf::CLASS_MODS { self.loose_count() } else { 0 }
     }
 
     fn toolbar(
@@ -2711,7 +2801,9 @@ impl AddonsView {
         let mut pending = updates.clone();
         pending.retain(|u| !self.recent.get(&u.project_id).is_some_and(|r| r.from.eq_ignore_ascii_case(&u.from)));
         let updates = &pending;
-        let of_class = || inst.addons.iter().filter(|a| in_class(a, self.class) && !hidden_copy(&self.table.extra, &a.file_name));
+        let of_class = || {
+            inst.addons.iter().filter(|a| in_class(a, self.class) && !hidden_copy(&self.table.extra, &a.file_name) && !self.leaving(&a.file_name))
+        };
         // One row per file for packs: two copies of the same name (the
         // instance's and Paxi's) are one row, so they are one update here,
         // the same as in the header and the list.

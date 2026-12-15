@@ -64,6 +64,27 @@ pub(crate) struct Taken {
     pub reach: Option<Reach>,
     /// Locked mods friends had too (the toast's "Just for me").
     pub locked: Option<crate::store::LockedChange>,
+    /// Files still on their way to History (a task moves them), with the
+    /// names the toast says until they're in: the toast reads "Removing…"
+    /// till then, and their Undo joins it when they land.
+    pub moving: Vec<(Rc<RefCell<Moving>>, Vec<(String, Noun)>)>,
+}
+
+/// A removal whose files a task is moving to History (`Store::queue_remove`).
+pub(crate) struct Moving {
+    pub root: PathBuf,
+    /// Its files, as the rows name them.
+    pub files: Vec<String>,
+    /// Mods asked back before they landed (the toast's Undo, the banner's
+    /// Put it back), by name without ".disabled": back as soon as they land.
+    pub back: HashSet<String>,
+    /// Removed before the jars were read: they're read once the files land.
+    pub late: bool,
+}
+
+/// A file's name as the banner and graph know it (no ".disabled").
+fn plain(f: &str) -> &str {
+    f.trim_end_matches(".disabled")
 }
 
 impl Taken {
@@ -71,6 +92,7 @@ impl Taken {
         self.items.extend(o.items);
         self.names.extend(o.names);
         self.mods.extend(o.mods);
+        self.moving.extend(o.moving);
         if self.graph.is_none() {
             self.graph = o.graph;
             self.late = o.late;
@@ -109,6 +131,23 @@ pub(crate) struct OpenRun {
     /// count; the banner may also carry an earlier removal's).
     gone: Vec<String>,
     need: std::collections::BTreeSet<String>,
+    /// Removals whose files are still moving, with their names.
+    moving: Vec<(Rc<RefCell<Moving>>, Vec<(String, Noun)>)>,
+}
+
+impl OpenRun {
+    /// "Removed 3 mods", or "Removing 3 mods…" while some still move.
+    fn text(&self) -> String {
+        if self.moving.is_empty() {
+            return self.run.text();
+        }
+        let more: Vec<(String, Noun)> = self.moving.iter().flat_map(|(_, n)| n.iter().cloned()).collect();
+        self.run.text_removing(&more)
+    }
+
+    fn count(&self) -> usize {
+        self.run.count() + self.moving.iter().map(|(_, n)| n.len()).sum::<usize>()
+    }
 }
 
 /// Names the "Removed …" toast, one per instance.
@@ -284,13 +323,17 @@ impl AddonsView {
 
     /// After a removal: the banner for what it broke, and the toast.
     pub(crate) fn finish_removal(&mut self, taken: Taken, window: &mut Window, cx: &mut Context<Self>) {
-        if taken.items.is_empty() {
+        if taken.items.is_empty() && taken.moving.is_empty() {
             return;
         }
         self.selected.clear();
         self.note_removed(&taken, cx);
-        // Removed before the jars were read: they're read now, files included.
-        let late: Vec<String> = if taken.late { taken.mods.iter().map(|(f, ..)| f.clone()).collect() } else { Vec::new() };
+        // Removed before the jars were read: they're read now, files included
+        // (ones still moving, once they land).
+        for (m, _) in &taken.moving {
+            m.borrow_mut().late = taken.late;
+        }
+        let late: Vec<String> = if taken.late { taken.mods.iter().filter(|(.., u)| u.is_some()).map(|(f, ..)| f.clone()).collect() } else { Vec::new() };
         self.removal_toast(taken, window, cx);
         if !late.is_empty() {
             self.read_late_graph(Kind::Removed, late, window, cx);
@@ -363,7 +406,8 @@ impl AddonsView {
         let inst = self.store.read(cx).instance(&p.root)?;
         let loose = self.remote.then(|| self.store.read(cx).remote_loose(&p.root));
         let here = if loose.is_some() { HashSet::new() } else { mods_here(inst) };
-        Some(p.change.banner(|f| file_has(inst, loose, &here, f)))
+        // Files on their way to History are gone already, as the rows say.
+        Some(p.change.banner(|f| if self.removing.contains(plain(f)) { Has::No } else { file_has(inst, loose, &here, f) }))
     }
 
     /// The files the banner already covers: the "required mods are missing"
@@ -402,7 +446,7 @@ impl AddonsView {
         let Some(root) = self.root.clone() else { return };
         let prev = self.removed_open.take().and_then(|open| open.borrow_mut().take()).filter(|o| o.root == root);
         let mut open =
-            prev.unwrap_or_else(|| OpenRun { root: root.clone(), run: Run::default(), locked: None, gone: Vec::new(), need: Default::default() });
+            prev.unwrap_or_else(|| OpenRun { root: root.clone(), run: Run::default(), locked: None, gone: Vec::new(), need: Default::default(), moving: Vec::new() });
         // The banner already says who can't load; the toast says how many this run broke.
         let files: Vec<String> = taken.mods.iter().map(|(f, ..)| f.clone()).collect();
         if let Some(g) = &taken.graph {
@@ -412,6 +456,7 @@ impl AddonsView {
         let gone = open.gone.clone();
         open.need.retain(|f| !gone.contains(f));
         open.run.join(taken.items, taken.names, taken.reach);
+        open.moving.extend(taken.moving);
         merge_locked(&mut open.locked, taken.locked);
         let kept = Rc::new(RefCell::new(Some(open)));
         self.removed_open = Some(kept.clone());
@@ -421,17 +466,17 @@ impl AddonsView {
     /// Puts up the toast for what `kept` holds (again, when more is known:
     /// it replaces the one showing). Nothing when it was undone or closed.
     fn show_removal_toast(&mut self, kept: Rc<RefCell<Option<OpenRun>>>, window: &mut Window, cx: &mut Context<Self>) {
-        let (id, text, lines, just_me) = {
+        let (id, text, lines, just_me, moving) = {
             let b = kept.borrow();
             let Some(open) = b.as_ref() else { return };
             let mut lines: Vec<String> = Vec::new();
             if !open.need.is_empty() {
-                lines.push(hopper::removal::need_line(open.need.len(), open.run.count()));
+                lines.push(hopper::removal::need_line(open.need.len(), open.count()));
             }
             if let Some(r) = &open.run.reach {
                 lines.push(r.line());
             }
-            (open.root.to_string_lossy().to_string(), open.run.text(), lines, open.locked.is_some())
+            (open.root.to_string_lossy().to_string(), open.text(), lines, open.locked.is_some(), !open.moving.is_empty())
         };
         let (store, view) = (self.store.clone(), cx.entity().downgrade());
         let closed = kept.clone();
@@ -447,6 +492,12 @@ impl AddonsView {
                 let (store2, store, view, k1, k2) = (store.clone(), store.clone(), view.clone(), kept.clone(), kept.clone());
                 let undo = Button::new("undo-remove").label("Undo").small().disabled(done).on_click(cx.listener(move |note, _, window, cx| {
                     if let Some(o) = k1.borrow_mut().take() {
+                        // Still moving: each comes back as soon as it lands.
+                        for (m, _) in &o.moving {
+                            let mut m = m.borrow_mut();
+                            let all: Vec<String> = m.files.iter().map(|f| plain(f).to_string()).collect();
+                            m.back.extend(all);
+                        }
                         undo_items(&store, Some(&view), o.root, o.run.items, window, cx);
                     }
                     note.dismiss(window, cx);
@@ -483,7 +534,9 @@ impl AddonsView {
                     .into_any_element()
             })
             // A toast with a button never goes by itself unless this says so.
-            .autohide(true);
+            // While files still move it stays, so Undo is there till they're
+            // in; "Removed" then replaces it and goes after the usual while.
+            .autohide(!moving);
         window.push_notification(note, cx);
     }
 
@@ -619,16 +672,101 @@ impl AddonsView {
         let (back, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut p.undo).into_iter().partition(|(f, _)| files.contains(f));
         p.undo = keep;
         let items: Vec<Undo> = back.into_iter().map(|(_, u)| u).collect();
+        // Ones still moving come back as soon as they land.
+        for m in &self.moving {
+            let mut m = m.borrow_mut();
+            let asked: Vec<String> = m.files.iter().map(|f| plain(f)).filter(|f| files.iter().any(|x| x == f)).map(str::to_string).collect();
+            m.back.extend(asked);
+        }
         // The toast's Undo has nothing left to put back once the whole run is back.
         if let Some(kept) = &self.removed_open {
             let mut open = kept.borrow_mut();
-            if open.as_ref().is_some_and(|o| o.root == root && items.len() >= o.run.items.len()) {
+            if open.as_ref().is_some_and(|o| o.root == root && o.moving.is_empty() && items.len() >= o.run.items.len()) {
                 *open = None;
             }
         }
         let store = self.store.clone();
         undo_items(&store, None, root, items, window, cx);
         self.resync(cx);
+    }
+
+    // ---- files moving to History ---------------------------------------
+
+    /// A removal's files start moving: their rows go at once.
+    pub(crate) fn start_moving(&mut self, m: Rc<RefCell<Moving>>) {
+        self.moving.push(m);
+        self.moving_changed();
+    }
+
+    /// The files of the removals still moving, which the rows leave out.
+    fn moving_changed(&mut self) {
+        self.removing = self.moving.iter().flat_map(|m| m.borrow().files.iter().map(|f| plain(f).to_string()).collect::<Vec<_>>()).collect();
+        self.removing_rev += 1;
+    }
+
+    /// A removal's files are in History (or as many as went before an
+    /// error): their Undo joins the toast and the banner, those asked back
+    /// meanwhile come straight back, and the instance is read again.
+    /// `moved`: each file that went, with its Undo, as the toast names it.
+    pub(crate) fn landed(
+        &mut self,
+        m: Rc<RefCell<Moving>>,
+        moved: Vec<(String, String, Noun, Undo)>,
+        error: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.moving.retain(|x| !Rc::ptr_eq(x, &m));
+        self.moving_changed();
+        if let Some(e) = error {
+            window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
+        }
+        let (root, late) = (m.borrow().root.clone(), m.borrow().late);
+        let (back, kept): (Vec<_>, Vec<_>) = moved.into_iter().partition(|(f, ..)| m.borrow().back.contains(plain(f)));
+        // The banner can put these back now.
+        if let Some(p) = self.change.as_mut().filter(|p| p.root == root) {
+            p.undo.extend(kept.iter().filter(|(_, _, n, _)| *n == Noun::Mod).map(|(f, _, _, u)| (plain(f).to_string(), u.clone())));
+        }
+        // The toast says they're in (or, when none went, goes).
+        if let Some(open) = self.removed_open.clone() {
+            let shown = {
+                let mut b = open.borrow_mut();
+                match b.as_mut().filter(|o| o.moving.iter().any(|(x, _)| Rc::ptr_eq(x, &m))) {
+                    Some(o) => {
+                        o.moving.retain(|(x, _)| !Rc::ptr_eq(x, &m));
+                        let items = kept.iter().map(|(.., u)| u.clone()).collect();
+                        let names = kept.iter().map(|(_, n, k, _)| (n.clone(), *k)).collect();
+                        o.run.join(items, names, None);
+                        if o.count() == 0 {
+                            *b = None;
+                            Some(false)
+                        } else {
+                            Some(true)
+                        }
+                    }
+                    None => None,
+                }
+            };
+            match shown {
+                Some(true) => self.show_removal_toast(open, window, cx),
+                Some(false) => window.remove_notification1::<RemovedToast>(SharedString::from(root.to_string_lossy().to_string()), cx),
+                None => {}
+            }
+        }
+        // No view for it to read again: this is that view, mid-update, and
+        // it reads the folder again below.
+        if !back.is_empty() {
+            undo_items(&self.store, None, root.clone(), back.into_iter().map(|(.., u)| u).collect(), window, cx);
+        }
+        if late {
+            let mods: Vec<String> = kept.iter().filter(|(_, _, n, _)| *n == Noun::Mod).map(|(f, ..)| plain(f).to_string()).collect();
+            if !mods.is_empty() {
+                self.read_late_graph(Kind::Removed, mods, window, cx);
+            }
+        }
+        // A loose jar leaves the instance as it was: read the folder again.
+        self.sync(true, cx);
+        cx.notify();
     }
 }
 
