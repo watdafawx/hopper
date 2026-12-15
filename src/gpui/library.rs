@@ -2648,7 +2648,18 @@ impl LibraryView {
             self.sizes
                 .get(&inst.root)
                 .and_then(|s| *s)
-                .map(|n| crate::hero::soft_fact(IconName::HardDrive, hopper::instance_ops::human_bytes(n), cx)),
+                .map(|n| {
+                    // Opens the instance's folder (instances are always on this PC).
+                    let (root, fg) = (inst.root.clone(), theme.foreground);
+                    div().child(
+                        crate::hero::soft_fact(IconName::HardDrive, hopper::instance_ops::human_bytes(n), cx)
+                            .id("hero-size")
+                            .clickable(cx)
+                            .hover(move |s| s.text_color(fg))
+                            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Open folder").build(window, cx))
+                            .on_click(move |_, _, _| store::open_path(&root)),
+                    )
+                }),
         ]
         .into_iter()
         .flatten()
