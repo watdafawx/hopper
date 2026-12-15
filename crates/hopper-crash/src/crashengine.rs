@@ -348,7 +348,7 @@ pub fn weigh(
     let any_frame = |id: &str| frames.iter().any(|f| f.owner().eq_ignore_ascii_case(id));
 
     // Where each mod is in the trace (for the "Why" list).
-    for c in cands.iter_mut() {
+    for c in cands.iter_mut().filter(|c| !c.s.mod_id.is_empty()) {
         if let Some((i, f)) = frames.iter().enumerate().find(|(_, f)| f.owner().eq_ignore_ascii_case(&c.s.mod_id)) {
             let how = match &f.mixin {
                 Some((_, how)) => format!(" (its {how} mixin in {})", short(&f.class)),
