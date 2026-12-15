@@ -291,6 +291,64 @@ pub fn claim(key: &str, file: Option<&str>, who: &Who) {
     });
 }
 
+/// The action behind a file that arrives later (a website-only download
+/// the player's browser or Hopper's download window brings in, long after
+/// the task that asked for it ended). Kept with the waiting file, so it
+/// lands as part of that action: same person, same History row, same Undo.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Asked {
+    pub who: Who,
+    /// The action's batch; empty when it noted nothing ([`Self::quiet`]).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub batch: String,
+    /// Nobody's change to note (a new instance's first mods).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
+    /// History's Undo put it back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub undo: bool,
+}
+
+/// Who asked, on this thread, for the mod `key` / `file` in `root` that
+/// is about to be left waiting for a download. Resolved like a change in
+/// the same moment ([`tag_for_addon`]); `None` when no action did (the
+/// player's own add, which stays "You").
+pub fn asked_by(root: &Path, key: &str, file: &str) -> Option<Asked> {
+    let r = norm(root);
+    SCOPES.with(|v| {
+        let v = v.borrow();
+        let s = v.iter().rev().find(|s| s.root == r)?;
+        if s.quiet {
+            return Some(Asked { who: Who::you(), batch: s.batch.clone(), quiet: true, undo: s.undo });
+        }
+        let who = s.keys.get(key).filter(|_| !key.is_empty()).or_else(|| s.files.get(&base(file))).cloned().or_else(|| s.all.then(|| s.default.clone().unwrap_or_default()))?;
+        Some(Asked { who, batch: s.batch.clone(), quiet: false, undo: false })
+    })
+}
+
+/// [`Asked`] by `who` as part of the innermost scope on `root` (its batch),
+/// for a request made where no scope was up. `None` without a scope.
+pub fn asked_as(root: &Path, who: &Who) -> Option<Asked> {
+    let r = norm(root);
+    SCOPES.with(|v| v.borrow().iter().rev().find(|s| s.root == r && !s.quiet).map(|s| Asked { who: who.clone(), batch: s.batch.clone(), quiet: false, undo: false }))
+}
+
+/// The file `asked` for arrives, on this thread, until the guard drops:
+/// whatever it changes is that action's own, in its batch.
+pub fn arrive(root: &Path, asked: &Asked) -> Guard {
+    push(Scope {
+        root: norm(root),
+        batch: asked.batch.clone(),
+        default: Some(asked.who.clone()),
+        keys: HashMap::new(),
+        files: HashMap::new(),
+        all: true,
+        quiet: asked.quiet,
+        undo: asked.undo,
+    })
+}
+
 /// Until dropped, everything this thread changes in the innermost scope
 /// is its own, claimed or not: a pack update a follow runs, which changes
 /// whatever the pack's new version changes.
@@ -765,6 +823,167 @@ mod tests {
         assert_eq!((edits[0].key.clone(), edits[0].why.clone()), (Key::JvmArgs, Why::undo_of_last()));
         local::unwatch(&root);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A website-only mod the action `by` asks for: waiting in the
+    /// instance's list, with the bytes it will arrive as.
+    fn website_mod(root: &Path, project: u64, body: &[u8]) -> crate::modpack::Pending {
+        let file_name = format!("web-{project}.jar");
+        let addon = Addon { project_id: project, file_id: project * 10, file_name: file_name.clone(), name: format!("Web {project}"), enabled: true, ..Default::default() };
+        let p = crate::modpack::Pending {
+            name: addon.name.clone(),
+            file_name,
+            folder: "mods".into(),
+            project_id: project,
+            file_id: project * 10,
+            size: body.len() as u64,
+            sha1: crate::modrinth::sha1(body),
+            addon: Some(addon),
+            ..Default::default()
+        };
+        crate::modpack::add_pending(root, &[p.clone()]).unwrap();
+        crate::modpack::pending_downloads(&crate::instances::load(root).unwrap()).into_iter().find(|q| q.project_id == project).unwrap()
+    }
+
+    /// The browser's save of a pending file into `dl`.
+    fn arrives_in(dl: &Path, p: &crate::modpack::Pending, body: &[u8]) {
+        fs::create_dir_all(dl).unwrap();
+        fs::write(dl.join(&p.file_name), body).unwrap();
+    }
+
+    /// The reported bug: the mods whose authors only allow the website came
+    /// in later (out of order, after the follow's task had ended, from another
+    /// thread) and read "You added X", each with its own Undo. They belong to
+    /// the follow that asked: its friend, its batch, one Undo all. A website-only
+    /// mod the player added on their own stays theirs.
+    #[test]
+    fn website_only_mods_arriving_late_belong_to_the_follow_that_asked() {
+        record_in_tests();
+        let root = instance("late-follow");
+        let dl = root.join("Downloads");
+        let robin = Who::friend("Robin", "mb2", "", "All the Mods 10");
+        let bodies: [(u64, &[u8]); 3] = [(101, b"one"), (102, b"two!"), (103, b"three")];
+        let before_batch;
+        // The follow: a mod it can download, and three it can't.
+        let waiting: Vec<_> = {
+            let _s = begin(&root, Some(robin.clone()));
+            crate::actor::claim_key("p:7");
+            let mut inst = crate::instances::load(&root).unwrap();
+            fs::write(root.join("mods/c.jar"), "c").unwrap();
+            inst.addons.push(Addon { project_id: 7, file_name: "c.jar".into(), name: "C".into(), enabled: true, ..Default::default() });
+            inst.save().unwrap();
+            before_batch = entries(&root).into_iter().find(|f| f.title() == "C").map(|f| f.batch).unwrap();
+            bodies.iter().map(|(p, b)| {
+                claim_key(&format!("p:{p}"));
+                website_mod(&root, *p, b)
+            }).collect()
+        };
+        assert!(!before_batch.is_empty());
+        assert!(waiting.iter().all(|p| p.asked.as_ref().is_some_and(|a| a.who == robin && a.batch == before_batch)));
+        // The player's own website-only add, later and unrelated.
+        let mine = website_mod(&root, 104, b"mine");
+        assert_eq!(mine.asked, None);
+        // The list is on disk, so it survives a restart.
+        let reread = crate::modpack::pending_downloads(&crate::instances::load(&root).unwrap());
+        assert_eq!(reread.iter().filter(|p| p.asked.is_some()).count(), 3);
+
+        // They arrive from another thread, out of order, one at a time.
+        let order: [(usize, &[u8]); 4] = [(2, b"three"), (3, b"mine"), (0, b"one"), (1, b"two!")];
+        for (i, body) in order {
+            let p = if i == 3 { mine.clone() } else { waiting[i].clone() };
+            arrives_in(&dl, &p, body);
+            let (root, dl) = (root.clone(), dl.clone());
+            std::thread::spawn(move || {
+                record_in_tests();
+                let mut inst = crate::instances::load(&root).unwrap();
+                crate::modpack::place_downloads(&mut inst, &dl).unwrap();
+            })
+            .join()
+            .unwrap();
+        }
+        let inst = crate::instances::load(&root).unwrap();
+        for (p, _) in bodies {
+            assert!(inst.addons.iter().any(|a| a.project_id == p) && root.join(format!("mods/web-{p}.jar")).is_file());
+        }
+        assert!(crate::modpack::pending_downloads(&inst).is_empty());
+
+        let sets = crate::backups::history(&root);
+        // The follow is one set: its own mod and the three that came later.
+        let follow = sets.iter().find(|s| s.files.iter().any(|f| f.title() == "C")).unwrap();
+        let mut names: Vec<String> = follow.files.iter().map(|f| f.title()).collect();
+        names.sort();
+        assert_eq!(names, ["C", "Web 101", "Web 102", "Web 103"]);
+        assert!(follow.files.iter().all(|f| f.who.as_ref() == Some(&robin) && f.batch == before_batch), "{:?}", follow.files);
+        assert_eq!(follow.headline().as_deref(), Some("Updated from Robin's All the Mods 10"));
+        // The player's own one is a row of theirs, and nothing says "You added" for the rest.
+        let yours: Vec<_> = sets.iter().flat_map(|s| &s.files).filter(|f| f.who.as_ref().is_some_and(Who::is_you)).collect();
+        assert_eq!(yours.len(), 1, "{yours:?}");
+        assert_eq!((yours[0].title().as_str(), yours[0].batch.as_str()), ("Web 104", ""));
+        // Undo all of the follow takes all four out.
+        let mut inst = inst;
+        for f in follow.files.clone() {
+            crate::undo::undo(&mut inst, &f).unwrap();
+        }
+        let inst = crate::instances::load(&root).unwrap();
+        assert!(!inst.addons.iter().any(|a| matches!(a.project_id, 7 | 101..=103)));
+        assert!(inst.addons.iter().any(|a| a.project_id == 104));
+        assert!(!crate::backups::history(&root).iter().any(|s| s.files.iter().any(|f| f.who.as_ref() == Some(&robin) && f.change == crate::backups::Change::Added)));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A new instance's first mods aren't changes, so the website-only
+    /// mods of its pack, arriving later, aren't either.
+    #[test]
+    fn website_only_mods_of_a_new_instance_are_nobodys_change() {
+        record_in_tests();
+        let root = instance("late-new");
+        let dl = root.join("Downloads");
+        let p = {
+            let _q = quiet(&root);
+            website_mod(&root, 201, b"first")
+        };
+        assert!(p.asked.as_ref().is_some_and(|a| a.quiet));
+        arrives_in(&dl, &p, b"first");
+        let mut inst = crate::instances::load(&root).unwrap();
+        crate::modpack::place_downloads(&mut inst, &dl).unwrap();
+        assert!(root.join("mods/web-201.jar").is_file());
+        assert!(entries(&root).is_empty(), "{:?}", entries(&root));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// "Update all" is one row; a file the website held back joins it when
+    /// it comes, and a retry outside the run (finishing the pack) keeps that.
+    #[test]
+    fn a_website_only_update_joins_the_bulk_run_that_asked_for_it() {
+        record_in_tests();
+        let root = instance("late-bulk");
+        let dl = root.join("Downloads");
+        let (p, batch) = {
+            let g = batch(&root, Who::you());
+            let batch = SCOPES.with(|v| v.borrow().last().map(|s| s.batch.clone())).unwrap();
+            let p = website_mod(&root, 301, b"newer");
+            drop(g);
+            (p, batch)
+        };
+        assert_eq!(p.asked, Some(Asked { who: Who::you(), batch: batch.clone(), ..Default::default() }));
+        // Asked again with no action up: still the run's.
+        let again = website_mod(&root, 301, b"newer");
+        assert_eq!(again.asked, p.asked);
+        arrives_in(&dl, &p, b"newer");
+        let mut inst = crate::instances::load(&root).unwrap();
+        crate::modpack::place_downloads(&mut inst, &dl).unwrap();
+        let added = entries(&root).into_iter().find(|f| f.title() == "Web 301").unwrap();
+        assert_eq!((added.batch.as_str(), added.who.as_ref().is_some_and(Who::is_you)), (batch.as_str(), true));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn waiting_files_from_before_who_asked_still_read() {
+        let p: crate::modpack::Pending = serde_json::from_str(r#"{"name":"X","file_name":"x.jar","url":"u"}"#).unwrap();
+        assert_eq!(p.asked, None);
+        let a = Asked { who: Who::friend("Mia", "mb1", "g1", ""), batch: "b1".into(), quiet: false, undo: true };
+        let back: Asked = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+        assert_eq!(back, a);
     }
 
     #[test]

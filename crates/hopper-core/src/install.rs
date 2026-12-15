@@ -384,6 +384,7 @@ fn website_only_pending(m: &cf::Mod, f: &cf::File, folder: &str, from_pack: bool
         sha1: e.sha1,
         addon: Some(addon_from(m, f, from_pack)),
         replaces: String::new(),
+        asked: None,
     }
 }
 

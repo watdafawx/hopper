@@ -156,6 +156,42 @@ pub struct Pending {
     /// loader's folder): the old file in `folder` it replaces, which goes
     /// to the instance's backups when the new one is in place.
     pub replaces: String,
+    /// The action that asked for it (a follow, an update run, a group's
+    /// change), so the file lands as part of that action in History however
+    /// late it arrives. None: the player's own add.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked: Option<crate::actor::Asked>,
+}
+
+/// Tells the waiting files of `project` in the instance at `root` that
+/// `asked` wants them, unless an action already did: for a request made where
+/// no action was known (a group's download, which runs before its records).
+pub fn ask_for(root: &Path, project: u64, asked: &crate::actor::Asked) -> anyhow::Result<()> {
+    let mut list: Vec<Pending> = fs::read(root.join(PENDING_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut changed = false;
+    for p in list.iter_mut().filter(|p| p.project_id == project && p.asked.is_none()) {
+        p.asked = Some(asked.clone());
+        changed = true;
+    }
+    if changed { write_pending(root, &list) } else { Ok(()) }
+}
+
+/// Notes on each of `list` which action asks for it now (see
+/// [`crate::actor::asked_by`]). One asked outside any action (a retry, or
+/// finishing a pack) keeps what its older entry in `old` said, so the
+/// request stays the first one's until the file is in or dismissed.
+fn stamp_asked(root: &Path, list: &mut [Pending], old: &[Pending]) {
+    for p in list {
+        let key = match &p.addon {
+            Some(a) => crate::groupkey::addon_key(a),
+            None if p.project_id != 0 => format!("p:{}", p.project_id),
+            None => String::new(),
+        };
+        let carried = p.asked.take();
+        p.asked = crate::actor::asked_by(root, &key, &p.file_name)
+            .or_else(|| old.iter().find(|o| o.file_name == p.file_name || (p.project_id != 0 && o.project_id == p.project_id)).and_then(|o| o.asked.clone()))
+            .or(carried);
+    }
 }
 
 /// Files the last pack install or update of `inst` could not download.
@@ -199,10 +235,12 @@ pub fn add_pending(root: &Path, more: &[Pending]) -> anyhow::Result<()> {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
+    let mut more = more.to_vec();
+    stamp_asked(root, &mut more, &list);
     list.retain(|p| {
         !more.iter().any(|m| m.file_name == p.file_name || (m.project_id != 0 && m.project_id == p.project_id))
     });
-    list.extend(more.iter().cloned());
+    list.extend(more);
     write_pending(root, &list)
 }
 
@@ -288,7 +326,27 @@ pub fn ready_downloads(inst_root: &Path, dir: &Path) -> Vec<(Pending, PathBuf)> 
 pub fn place_downloads(inst: &mut Instance, dir: &Path) -> anyhow::Result<Vec<String>> {
     let ready = ready_downloads(&inst.root, dir);
     let mut placed = Vec::new();
-    for (p, at) in &ready {
+    // Each file lands as part of the action that asked for it (a follow, an
+    // update run), saved under that action's name and batch, however long
+    // after it ended the file came. One save per action: History reads who
+    // did what when the instance is saved.
+    let mut actions: Vec<Option<crate::actor::Asked>> = Vec::new();
+    for (p, _) in &ready {
+        if !actions.contains(&p.asked) {
+            actions.push(p.asked.clone());
+        }
+    }
+    for action in actions {
+        let _lands = action.as_ref().map(|a| crate::actor::arrive(&inst.root, a));
+        place_ready(inst, ready.iter().filter(|(p, _)| p.asked == action), &mut placed)?;
+    }
+    Ok(placed)
+}
+
+/// [`place_downloads`] for the files of one action.
+fn place_ready<'a>(inst: &mut Instance, ready: impl Iterator<Item = &'a (Pending, PathBuf)>, placed: &mut Vec<String>) -> anyhow::Result<()> {
+    let ready: Vec<&(Pending, PathBuf)> = ready.collect();
+    for (p, at) in ready.iter().copied() {
         let folder = if p.folder.is_empty() { "mods" } else { p.folder.as_str() };
         // A loose pack that was switched off lands off.
         let landed = crate::pack_follow::landing_name((p.addon.is_none() && !p.replaces.is_empty()).then_some(p.replaces.as_str()), &p.file_name);
@@ -322,7 +380,7 @@ pub fn place_downloads(inst: &mut Instance, dir: &Path) -> anyhow::Result<Vec<St
         write_pending(&inst.root, &left)?;
         inst.save()?;
     }
-    Ok(placed)
+    Ok(())
 }
 
 /// Puts the instance's pending files in place from `dirs` as they land,
@@ -412,6 +470,14 @@ fn write_pending(root: &Path, pending: &[Pending]) -> anyhow::Result<()> {
     fs::write(&tmp, serde_json::to_vec_pretty(pending)?)?;
     fs::rename(&tmp, root.join(PENDING_FILE))?;
     Ok(())
+}
+
+/// Makes `pending` the instance's list after a pack install or update,
+/// each file noting the action that asks for it ([`stamp_asked`]).
+fn set_pending(root: &Path, mut pending: Vec<Pending>) -> anyhow::Result<()> {
+    let old = fs::read(root.join(PENDING_FILE)).ok().and_then(|b| serde_json::from_slice::<Vec<Pending>>(&b).ok()).unwrap_or_default();
+    stamp_asked(root, &mut pending, &old);
+    write_pending(root, &pending)
 }
 
 fn note_pending(job: &Job, pending: &[Pending], from_downloads: bool) {
@@ -1731,6 +1797,7 @@ fn apply_pack(
                 sha1: f.expect().sha1,
                 addon: Some(crate::install::addon_from(m, f, true)),
                 replaces: String::new(),
+                asked: None,
             })
         };
         let r = match cf::download_url(f) {
@@ -1785,7 +1852,7 @@ fn apply_pack(
     })?;
     drop(staging);
     note_pending(job, &pending, true);
-    write_pending(&inst.root, &pending)?;
+    set_pending(&inst.root, pending)?;
     // The files moved: record them before anything else can fail.
     inst.save()?;
 
@@ -3594,7 +3661,7 @@ fn apply_mrpack_with(
     })?;
     drop(staging);
     note_pending(job, &pending, false);
-    write_pending(&root, &pending)?;
+    set_pending(&root, pending)?;
     inst.save()?;
 
     // Overrides, then client overrides on top.

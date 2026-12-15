@@ -1369,6 +1369,9 @@ pub(crate) fn get_from_website(
     let at = root.to_path_buf();
     s.spawn_instance_job(root, title, move |job| {
         let (m, file) = hopper::undo::website_file(&r)?;
+        // This is Undo's work: the file that arrives later is put back too,
+        // not a new add of yours.
+        let _undo = hopper::actor::undoing(&at);
         let before = crate::store::Before::at(&at);
         let class = m.class_id.unwrap_or(hopper::cf::CLASS_MODS);
         let place = hopper::browse::Placement { instances_root: &instances_root, target: Some(inst), dest: None, only_here: false };

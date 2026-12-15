@@ -224,6 +224,7 @@ pub fn repair(inst: &Instance, job: &Job) -> anyhow::Result<usize> {
                     sha1: expect.sha1,
                     addon: Some((*a).clone()),
                     replaces: String::new(),
+                    asked: None,
                 });
             }
         }
@@ -628,6 +629,7 @@ fn loose_pending(
             .and_then(|o| o.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
+        asked: None,
     })
 }
 

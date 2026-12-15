@@ -270,6 +270,16 @@ impl<'a> InstFetch<'a> {
         let friend = |step: &Step| self.who_of(step);
         let claim = |a: &Addon, who: &crate::actor::Who| crate::actor::claim(&crate::groupkey::addon_key(a), Some(&a.file_name), who);
         let mut twins: Vec<Twin> = Vec::new();
+        // A file only the CurseForge website gives is still on its way (the
+        // download ran before this): whenever it arrives, it is that step's
+        // author's change, in this pass's batch.
+        for step in &plan.steps {
+            let blocked = report.results.iter().any(|r| r.key == step.key && r.by == step.by && r.outcome == Outcome::Blocked);
+            let (Some(project), Some(asked)) = (blocked.then(|| project_of(&step.key)).flatten(), crate::actor::asked_as(&self.root, &friend(step))) else { continue };
+            if let Err(e) = crate::modpack::ask_for(&self.root, project, &asked) {
+                log::warn!("noting who asked for a waiting file: {e:#}");
+            }
+        }
         for step in &plan.steps {
             let Some(r) = report.results.iter().find(|r| r.key == step.key && r.by == step.by) else { continue };
             if r.outcome != Outcome::Done || !matches!(step.key, Key::Mod(_)) || !is_jar_step(step) {
