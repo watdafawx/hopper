@@ -880,6 +880,7 @@ use crate::widgets::DIALOG_TOP;
 
 impl Render for BackupsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _t = crate::frame_log::span("history.render");
         let n_snaps = self.snaps.as_ref().map_or(0, Vec::len);
         // A server on this PC opens the same History on its folder; its
         // own Backups tab stands in for snapshots.

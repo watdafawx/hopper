@@ -3803,6 +3803,7 @@ impl Picks for SyncPanel {
 
 impl Render for SyncPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _t = crate::frame_log::span("sync.render");
         let Some(root) = self.server.clone() else {
             // No servers at all is a different page from "none picked".
             let none = self.store.read(cx).servers().is_empty();

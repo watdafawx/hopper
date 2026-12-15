@@ -1460,6 +1460,7 @@ impl WorldsView {
 
 impl Render for WorldsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _t = crate::frame_log::span("worlds.render");
         if self.root.is_none() {
             return div().into_any_element();
         }
@@ -1879,6 +1880,7 @@ impl ScreenshotsView {
 
 impl Render for ScreenshotsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _t = crate::frame_log::span("shots.render");
         let Some(root) = self.root.clone() else {
             return div().into_any_element();
         };

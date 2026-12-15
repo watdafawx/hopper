@@ -3575,6 +3575,7 @@ impl SettingsPage {
 
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _t = crate::frame_log::span("settings.render");
         let s = self.store.read(cx).settings().clone();
         let cat = self.category;
         let blocks = match cat {

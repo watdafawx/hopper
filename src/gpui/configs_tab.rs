@@ -919,6 +919,7 @@ impl ConfigsTab {
 
 impl Render for ConfigsTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _t = crate::frame_log::span("configs.render");
         let theme = cx.theme().clone();
         let Some(root) = self.root.clone() else { return div().into_any_element() };
         let Some(idx) = self.index.clone() else {

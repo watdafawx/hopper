@@ -2927,6 +2927,7 @@ impl ServersView {
 
 impl Render for ServersView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _t = crate::frame_log::span("servers.render");
         if !self.store.read(cx).server_tools() {
             return self.intro(cx);
         }

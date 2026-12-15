@@ -684,6 +684,7 @@ fn widgets_pop(panel: Stateful<Div>) -> AnyElement {
 
 impl Render for TasksButton {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _t = crate::frame_log::span("tasks.render");
         let jobs = self.store.read(cx).jobs().snapshot();
         let running: Vec<_> = jobs.iter().filter(|j| !j.done).collect();
         let attention = jobs

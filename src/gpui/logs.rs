@@ -565,6 +565,7 @@ impl LogsView {
 
 impl Render for LogsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _t = crate::frame_log::span("logs.render");
         let Some(root) = self.root.clone() else {
             return div().into_any_element();
         };

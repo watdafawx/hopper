@@ -1214,6 +1214,7 @@ impl InstanceSettings {
 
 impl Render for InstanceSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _t = crate::frame_log::span("inst_settings.render");
         if let Some(r) = self.pending.take() {
             cx.defer_in(window, move |this, window, cx| this.load(r, window, cx));
         }
