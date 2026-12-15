@@ -302,20 +302,20 @@ impl Memory {
         }
     }
 
-    /// "8 to 10 GB", "10 GB", "Automatic".
+    /// "8 to 10 GB", "10.5 GB", "Automatic".
     pub fn label(self) -> String {
         match self {
             Memory::Auto => "Automatic".into(),
-            Memory::Set { xms: Some(a), xmx } if a < xmx => format!("{} to {}", gb_num(a), crate::memory::gb(xmx)),
-            Memory::Set { xmx, .. } => crate::memory::gb(xmx),
+            Memory::Set { xms: Some(a), xmx } if a < xmx => format!("{} to {} GB", gb_num(a), gb_num(xmx)),
+            Memory::Set { xmx, .. } => format!("{} GB", gb_num(xmx)),
         }
     }
 }
 
-/// "8" of "8 GB", "1.5" of "1.5 GB".
+/// "8" of "8 GB", "10.5" of "10.5 GB": a set amount reads as the slider
+/// shows it, not rounded.
 fn gb_num(mb: u32) -> String {
-    let g = crate::memory::gb(mb);
-    g.trim_end_matches(" GB").to_string()
+    if mb % 1024 == 0 { (mb / 1024).to_string() } else { format!("{:.1}", f64::from(mb) / 1024.0) }
 }
 
 /// Which build of Java a group uses: the kind Hopper can tell apart and
@@ -723,6 +723,8 @@ mod tests {
             assert_eq!(Memory::parse(bad), None, "{bad}");
         }
         assert_eq!(m.label(), "6 to 14 GB");
+        // A half step of the slider reads the same here.
+        assert_eq!(Memory::Set { xms: None, xmx: 10752 }.label(), "10.5 GB");
         // A 16 GB PC gives at most 15 GB; 12 GB asked of an 8 GB PC is cut.
         let max16 = crate::jvm_args::memory_max_mb(16384);
         assert_eq!(m.fit(max16), (m, false));
