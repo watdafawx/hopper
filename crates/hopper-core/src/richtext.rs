@@ -1018,7 +1018,7 @@ fn has_markdown(text: &str) -> bool {
     let t = text.trim_start();
     is_heading_start(t)
         || t.lines().any(|l| is_heading_start(l.trim_start()))
-        || heading_marks(t).next().is_some()
+        || !heading_marks(t).is_empty()
         || t.matches("**").count() >= 4
 }
 
@@ -1028,12 +1028,51 @@ fn is_heading_start(s: &str) -> bool {
     (1..=6).contains(&n) && s[n..].starts_with(' ')
 }
 
-/// Byte offsets of heading marks (`## `) that follow a space inside a line.
-fn heading_marks(s: &str) -> impl Iterator<Item = usize> + '_ {
-    s.match_indices(" #").filter_map(|(i, _)| {
-        let rest = &s[i + 1..];
-        is_heading_start(rest).then_some(i + 1)
-    })
+/// Byte offsets of heading marks (`## `) inside a line: after a space, or
+/// glued to the text before (`done.## Next`) when two or more are (a lone
+/// `C## x` proves nothing).
+fn heading_marks(s: &str) -> Vec<usize> {
+    let mut marks: Vec<usize> = s
+        .match_indices(" #")
+        .filter_map(|(i, _)| is_heading_start(&s[i + 1..]).then_some(i + 1))
+        .collect();
+    let glued = glued_heading_marks(s);
+    if glued.len() >= 2 {
+        marks.extend(glued);
+        marks.sort_unstable();
+    }
+    marks
+}
+
+/// `##` to `######` and a space, right after text that is not a space or `#`.
+fn glued_heading_marks(s: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut prev: Option<char> = None;
+    for (i, c) in s.char_indices() {
+        if c == '#' && prev.is_some_and(|p| !p.is_whitespace() && p != '#') {
+            let n = s[i..].chars().take_while(|&c| c == '#').count();
+            let after = s[i + n..].strip_prefix(' ');
+            if (2..=6).contains(&n) && after.and_then(|a| a.chars().next()).is_some_and(|a| !a.is_whitespace()) {
+                out.push(i);
+            }
+        }
+        prev = Some(c);
+    }
+    out
+}
+
+/// Whether the `- ` at byte `i` is a list item glued to the text before it
+/// (`translation- The mod`, `right.- /dev`): a word then `- ` and a capital,
+/// or a sentence end then `- ` and anything.
+fn glued_bullet(s: &str, i: usize) -> bool {
+    let Some(item) = s[i..].strip_prefix("- ").and_then(|a| a.chars().next()) else {
+        return false;
+    };
+    let Some(prev) = s[..i].chars().next_back() else {
+        return false;
+    };
+    !item.is_whitespace()
+        && ((prev.is_alphabetic() || prev == '`') && item.is_uppercase() || matches!(prev, '.' | '!' | '?' | ')'))
 }
 
 /// Markdown that lost its line breaks (they became spaces somewhere on the
@@ -1041,12 +1080,18 @@ fn heading_marks(s: &str) -> impl Iterator<Item = usize> + '_ {
 /// back: before a heading mark, before `- ` followed by a capital letter or
 /// a link, and at runs of two or more spaces. Text that still has line
 /// breaks is returned as it is.
+///
+/// Some text lost its breaks without leaving even a space (`New### Fixes-
+/// Fixed a bug.- Another`). With two or more such joins, the spaces are
+/// real ones, so only the joins are split: a ` - ` in a sentence stays.
 pub fn restore_breaks(md: &str) -> String {
     if md.trim().contains('\n') || !has_markdown(md) {
         return md.to_string();
     }
     let mut out = String::with_capacity(md.len() + 32);
-    let marks: Vec<usize> = heading_marks(md).collect();
+    let marks = heading_marks(md);
+    let glued_bullets = md.match_indices("- ").filter(|&(i, _)| glued_bullet(md, i)).count();
+    let no_spaces = glued_heading_marks(md).len() >= 2 || glued_bullets >= 2;
     let b = md.as_bytes();
     let mut i = 0;
     while i < md.len() {
@@ -1055,6 +1100,10 @@ pub fn restore_breaks(md: &str) -> String {
             // The space before the mark is already out.
             out.truncate(out.trim_end().len());
             out.push_str("\n\n");
+        } else if no_spaces {
+            if c == '-' && glued_bullet(md, i) {
+                out.push('\n');
+            }
         } else if c == ' ' {
             let run = b[i..].iter().take_while(|&&c| c == b' ').count();
             let after = &md[i + run..];
@@ -1105,7 +1154,8 @@ fn looks_like_markdown(blocks: &[Block]) -> bool {
 }
 
 /// `html` as text lines for [`parse_markdown`]: block ends and `<br>` become
-/// line breaks, links and images stay tags, other tags go, entities decode.
+/// line breaks, links and images stay tags, bold and code become `**` and
+/// backticks, other tags go, entities decode.
 fn html_to_lines(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
@@ -1123,6 +1173,10 @@ fn html_to_lines(html: &str) -> String {
             .to_ascii_lowercase();
         match name.as_str() {
             "a" | "img" => out.push_str(tag),
+            // Bold and code are Markdown too: dropping them would also let
+            // `<mode>` in a code span read as a tag.
+            "strong" | "b" => out.push_str("**"),
+            "code" => out.push('`'),
             "br" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "div" | "ul" | "ol" => {
                 if tag.starts_with("</") || name == "br" {
                     out.push('\n');
@@ -2571,6 +2625,62 @@ mod tests {
         assert_eq!(parse_changelog(html), parse(html));
         let plain = "<p>Fixed the C# bridge</p><p>Used `x` once</p>";
         assert_eq!(parse_changelog(plain), parse(plain));
+    }
+
+    /// A real CurseForge file changelog (shortened): Markdown whose line
+    /// breaks were removed without a space, bold and code already HTML.
+    const GLUED: &str = "# Changelog - Mod Name v4.0.2.5 (Minecraft 1.21.1, NeoForge)## ✨ New### Chinese (Simplified) translation- The mod now speaks Simplified Chinese (zh_cn), kept up by <strong>KetherINF</strong> (credited in the Mods menu), with the latest corrections.### Difficulty set by the modpack- The new option <code>difficulty.mode</code> makes it the mode of every new world. <code>/dev mod difficulty &lt;mode&gt;</code> still changes a world's mode.### <code>/dev mod doctor</code>- Prints what a bug report needs.## 🔧 Changed### Hard is now the default- New worlds start on <strong>Hard</strong>.## 🐛 Fixes### Batteries counted twice- The first upgrade was recorded twice. Shields upgraded from now on are counted right.- <code>/dev mod augment</code> made a shield with 40 batteries instead of 20.### Guide- The badge no longer covers the last line.- French: the chapter is no longer cut off.";
+
+    #[test]
+    fn changelog_with_breaks_lost_without_spaces_comes_back() {
+        let b = parse_changelog(GLUED);
+        let kinds: Vec<Kind> = b.iter().map(|b| b.kind.clone()).collect();
+        let bullets = kinds.iter().filter(|k| **k == Kind::Bullet(0)).count();
+        let heads = |n| kinds.iter().filter(|k| **k == Kind::Heading(n)).count();
+        assert_eq!((heads(1), heads(2), heads(3), bullets), (1, 3, 6, 8), "{kinds:?}");
+        assert_eq!(text(&b[0]), "Changelog - Mod Name v4.0.2.5 (Minecraft 1.21.1, NeoForge)");
+        assert!(b.iter().all(|b| !text(b).contains("##") && !text(b).contains("- ") || b.kind == Kind::Heading(1)));
+        // Bold and code survive, and `<mode>` is text, not a tag.
+        assert!(b.iter().flat_map(|b| &b.spans).any(|s| s.bold && s.text == "KetherINF"));
+        assert!(b.iter().flat_map(|b| &b.spans).any(|s| s.code && s.text == "/dev mod difficulty <mode>"));
+        // A sentence end followed by `- ` splits a list; the heading holding code ends at its own `- `.
+        assert!(b.iter().any(|b| b.kind == Kind::Heading(3) && text(b) == "/dev mod doctor"));
+        assert!(b.iter().any(|b| b.kind == Kind::Bullet(0) && text(b) == "/dev mod augment made a shield with 40 batteries instead of 20."));
+        // The same typed as Markdown (Modrinth, GitHub).
+        let md = GLUED.replace("<strong>", "**").replace("</strong>", "**").replace("<code>", "`").replace("</code>", "`").replace("&lt;", "<").replace("&gt;", ">");
+        let m: Vec<Kind> = parse_markdown_changelog(&md).iter().map(|b| b.kind.clone()).collect();
+        assert_eq!(m.iter().filter(|k| **k == Kind::Bullet(0)).count(), 8);
+    }
+
+    /// Changelogs that are fine as they are must come back unchanged.
+    #[test]
+    fn changelog_breaks_restore_leaves_good_text_alone() {
+        let one_line = [
+            "Fixed the mod-name crash - Mostly on mac",
+            "Works with 1.20.1 - 1.21.1, see #1234 and C# code",
+            "Fixed C## thing and a-b- Cde",
+            "Fixed a crash. - Another sentence. See https://example.com/page#top for more",
+            "Fixed: state-of-the-art- Art",
+            // Glued, but once is not proof.
+            "Notes: done.- Next",
+            "Changelog: done.## Next",
+        ];
+        for s in one_line {
+            assert_eq!(restore_breaks(s), s, "{s}");
+            let html = format!("<p>{s}</p>");
+            assert_eq!(parse_changelog(&html), parse(&html), "{s}");
+        }
+        let multi = [
+            "# Changelog\n\n## [5.1.0] - 2025-03-01\n\n### Added\n- Boulders for modded ores\n- Toggles\n\n### Fixed\n- Crash on world load- Mostly\n",
+            "Fixed the C# bridge\nUpdated mod-name\n\n- one - two\n- see #1234\n",
+        ];
+        for s in multi {
+            assert_eq!(restore_breaks(s), s, "{s}");
+            assert_eq!(parse_markdown_changelog(s), parse_markdown(s), "{s}");
+        }
+        // Real HTML lists and headings keep going through the HTML parser.
+        let html = "<h2>New</h2><ul><li>Added <code>x</code>- see below</li><li>Fixed a-b</li></ul><p>done.## not a heading</p>";
+        assert_eq!(parse_changelog(html), parse(html));
     }
 
     #[test]
