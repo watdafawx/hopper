@@ -985,21 +985,30 @@ pub fn parse_changelog(html: &str) -> Vec<Block> {
     if looks_like_markdown(&blocks) {
         return parse_markdown(&restore_breaks(&html_to_lines(html)));
     }
-    blocks
+    // Real HTML with a little Markdown typed among it.
+    match typed_markdown_in_html(html) {
+        std::borrow::Cow::Borrowed(_) => blocks,
+        std::borrow::Cow::Owned(fixed) => parse(&fixed),
+    }
 }
 
 /// A CurseForge project description. It is HTML, but some authors type
 /// Markdown into the box (`<p># Title</p>`, `<p>**bold**</p>`, a list as
 /// `- a<br>- b`), which would show as typed. A page that is only paragraphs
 /// and line breaks and reads as Markdown (see [`typed_markdown`]) is parsed
-/// as Markdown; real headings, lists, tables, code and videos mean the author
-/// used the editor, and the HTML is read as it is.
+/// as Markdown. A page with real headings, lists, tables, code or videos is
+/// read as HTML, but the Markdown typed among it is still read (see
+/// [`typed_markdown_in_html`]).
 pub fn parse_description(html: &str) -> Vec<Block> {
     let blocks = parse(html);
     if typed_markdown(&blocks, html) {
         return parse_markdown(&restore_breaks(&html_to_lines(html)));
     }
-    blocks
+    // A page of real HTML with a few typed Markdown lines among it.
+    match typed_markdown_in_html(html) {
+        std::borrow::Cow::Borrowed(_) => blocks,
+        std::borrow::Cow::Owned(fixed) => parse(&fixed),
+    }
 }
 
 /// Whether a description's `blocks` (parsed from `html`) are Markdown typed
@@ -1046,6 +1055,399 @@ fn heading_paragraphs(html: &str) -> usize {
         }
     }
     n
+}
+
+/// One piece of an HTML page: a run of text, or a tag.
+enum Tok<'a> {
+    Text(&'a str),
+    Tag { raw: &'a str, name: String, closing: bool },
+}
+
+/// Where a tag starts in `s`: a `<` followed by a letter, `/`, `!` or `?`.
+/// Any other `<` ("a < b", "<3") is text.
+fn next_tag(s: &str) -> Option<usize> {
+    s.match_indices('<')
+        .map(|(i, _)| i)
+        .find(|&i| s[i + 1..].starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')))
+}
+
+fn tokens(html: &str) -> Vec<Tok<'_>> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while !rest.is_empty() {
+        match next_tag(rest) {
+            None => {
+                out.push(Tok::Text(rest));
+                break;
+            }
+            Some(i) if i > 0 => {
+                out.push(Tok::Text(&rest[..i]));
+                rest = &rest[i..];
+            }
+            Some(_) => {
+                let end = if rest.starts_with("<!--") {
+                    rest.find("-->").map_or(rest.len(), |e| e + 3)
+                } else {
+                    rest.find('>').map_or(rest.len(), |e| e + 1)
+                };
+                let raw = &rest[..end];
+                let name: String = raw
+                    .trim_start_matches('<')
+                    .trim_start_matches('/')
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric())
+                    .collect();
+                out.push(Tok::Tag { raw, name: name.to_ascii_lowercase(), closing: raw.starts_with("</") });
+                rest = &rest[end..];
+            }
+        }
+    }
+    out
+}
+
+/// A text node as plain text, its `&nbsp;` kept as non-breaking spaces (a page
+/// indents with them).
+fn text_of(s: &str) -> String {
+    decode_entities(&s.replace("&nbsp;", "\u{a0}"))
+}
+
+/// Text as it goes back into HTML.
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// Tags whose text is literal: `#` and `**` in code, tables and embeds are
+/// what the author meant, and the text of a link is the link.
+const LITERAL_TAGS: [&str; 17] = [
+    "pre", "code", "kbd", "samp", "script", "style", "iframe", "textarea", "table", "a", "button", "select", "svg", "math",
+    "noscript", "title", "head",
+];
+
+/// Of those, the ones that hold whole blocks, which are left alone entirely.
+const WALLED_TAGS: [&str; 7] = ["pre", "table", "script", "style", "iframe", "textarea", "head"];
+
+/// Tags that start or end a block of text; `<br>` breaks a line inside one.
+const BLOCK_TAGS: [&str; 33] = [
+    "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ul", "ol", "blockquote", "center", "hr", "details", "summary",
+    "table", "thead", "tbody", "tfoot", "tr", "td", "th", "pre", "iframe", "video", "section", "article", "header",
+    "footer", "dl", "dt", "dd",
+];
+
+/// `text` (plain, entities decoded) with the Markdown typed into it made
+/// HTML, or `None` when it holds none. Only whole pairs count (`**a**`,
+/// `*a*`, `_a_`, `` `a` ``, `~~a~~`, `[a](https://b)`, `![a](https://b)`); a
+/// `*` or `_` inside a word (`2*3*4`, `snake_case`) or an address, and a
+/// backslash (a Windows path), are plain text.
+fn typed_inline(text: &str) -> Option<String> {
+    if !text.contains(['*', '_', '`', '~', '[']) {
+        return None;
+    }
+    // Private characters stand in for what must not be read as Markdown.
+    const SLASH: char = '\u{E000}';
+    const STAR: char = '\u{E001}';
+    const UNDER: char = '\u{E002}';
+    let chars: Vec<char> = text.chars().collect();
+    let mut guarded = String::with_capacity(text.len());
+    let mut in_address = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            in_address = false;
+        }
+        if c == ':' && chars[i..].starts_with(&[':', '/', '/']) {
+            in_address = true;
+        }
+        if matches!(c, '*' | '_') {
+            let mut j = i;
+            while j < chars.len() && chars[j] == c {
+                j += 1;
+            }
+            let in_word = i > 0 && chars[i - 1].is_alphanumeric() && chars.get(j).is_some_and(|n| n.is_alphanumeric());
+            let mark = if in_word || in_address { if c == '*' { STAR } else { UNDER } } else { c };
+            guarded.extend(std::iter::repeat_n(mark, j - i));
+            i = j;
+            continue;
+        }
+        guarded.push(if c == '\\' { SLASH } else { c });
+        i += 1;
+    }
+    // Whole pairs only: `**a ** b` or a lone `_x` would run to the end.
+    let (html, open) = inline_md_run(&esc(&guarded), &Refs::new(), 0);
+    let made = ["<strong>", "<em>", "<code>", "<del>", "<a href=", "<img "].iter().any(|t| html.contains(t));
+    // `*.*` and `**` around nothing are marks of the text, not emphasis.
+    let empty_pair = ["strong", "em", "del"].iter().any(|t| {
+        html.match_indices(&format!("<{t}>")).any(|(i, m)| {
+            let inner = &html[i + m.len()..];
+            !inner[..inner.find(&format!("</{t}>")).unwrap_or(inner.len())].chars().any(char::is_alphanumeric)
+        })
+    });
+    // A link or a picture needs an address.
+    let addresses_ok = html.match_indices("href=\"").chain(html.match_indices("src=\"")).all(|(i, m)| {
+        let url = &html[i + m.len()..];
+        ["http://", "https://", "mailto:", "#", "/"].iter().any(|p| url.starts_with(p))
+    });
+    (made && !open && !empty_pair && addresses_ok).then(|| html.replace(SLASH, "\\").replace(STAR, "*").replace(UNDER, "_"))
+}
+
+/// The level of a `# Title` line (one to six `#` and a space), if it is one.
+fn typed_heading(s: &str) -> Option<usize> {
+    let t = s.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{a0}');
+    let level = t.bytes().take_while(|&c| c == b'#').count();
+    let rest = t[level..].trim();
+    // An indented line (`&nbsp;` is how a page indents), or `# [default: x]`,
+    // is a line of code or config.
+    let indented = s[..s.len() - t.len()].chars().filter(|&c| c == '\u{a0}').count() >= 2;
+    let annotation = rest.starts_with('[') && rest.ends_with(']');
+    ((1..=6).contains(&level) && t[level..].starts_with(char::is_whitespace) && !rest.is_empty() && !indented && !annotation)
+        .then_some(level)
+}
+
+/// A line that starts a Markdown list or is another heading.
+fn starts_list_or_heading(s: &str) -> bool {
+    let t = s.trim_start();
+    typed_heading(t).is_some()
+        || ["- ", "* ", "+ ", "• "].iter().any(|p| t.starts_with(p))
+        || t.split_once(". ").is_some_and(|(n, _)| !n.is_empty() && n.len() < 3 && n.bytes().all(|c| c.is_ascii_digit()))
+}
+
+/// One line of text in a block: the tokens it spans, and its text.
+struct Line {
+    from: usize,
+    to: usize,
+    text: String,
+    /// Holds a picture, a video or an embed.
+    media: bool,
+    /// Starts inside code or a link.
+    literal_start: bool,
+}
+
+impl Line {
+    fn new(from: usize) -> Line {
+        Line { from, to: from, text: String::new(), media: false, literal_start: false }
+    }
+
+    fn blank(&self) -> bool {
+        !self.media && self.text.trim_matches(|c: char| c.is_whitespace() || c == '\u{a0}').is_empty()
+    }
+}
+
+/// A block of text between block tags: its lines, whether it holds a table, a
+/// `<pre>` or an embed, and the level when it is a real heading's text.
+struct TextBlock {
+    lines: Vec<Line>,
+    walled: bool,
+    heading: Option<usize>,
+    /// Inside a list item.
+    in_item: bool,
+}
+
+/// What a line turns out to be.
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    /// `# Title`: a heading of this level.
+    Heading(usize),
+    /// A real heading's text that still starts with its `##`.
+    Marks(usize),
+    /// `> text`.
+    Quote,
+}
+
+/// A page's Markdown typed into the editor among real HTML: `html` with
+/// that Markdown made HTML, or `html` itself when there is none.
+///
+/// - A text line `# Title` (one to six `#`) is a heading when it is alone in
+///   its paragraph, the first line over a list or another heading, or after
+///   a blank line, and the page has at least two such lines: one is no
+///   proof, since a `# comment` line of a pasted config is a lone line too.
+///   A real heading that still carries its marks (`<h3>## Title ##</h3>`)
+///   loses them. `> text` alone in a paragraph is a quote, on a page that
+///   has Markdown otherwise.
+/// - Whole pairs of `**bold**`, `*italic*`, `` `code` ``, `~~strike~~` and
+///   `[links](https://…)` in text are those; see [`typed_inline`].
+///
+/// Code, tables, embeds and link text are never touched, and neither is a
+/// URL, `C#`, `#1234`, a `# [default: ...]` comment among config lines, or a
+/// `**` that has no partner.
+fn typed_markdown_in_html(html: &str) -> std::borrow::Cow<'_, str> {
+    if !html.contains(['*', '_', '`', '~', '[', '#']) && !html.contains("&gt;") {
+        return std::borrow::Cow::Borrowed(html);
+    }
+    let toks = tokens(html);
+    // Whether each token is inside a literal tag, and inside a walled one.
+    let (mut literal, mut walled) = (vec![false; toks.len()], vec![false; toks.len()]);
+    let (mut lit_open, mut wall_open) = (0u32, 0u32);
+    for (i, t) in toks.iter().enumerate() {
+        if let Tok::Tag { name, closing, .. } = t {
+            let n = name.as_str();
+            let step = |depth: u32| if *closing { depth.saturating_sub(1) } else { depth + 1 };
+            if LITERAL_TAGS.contains(&n) {
+                lit_open = step(lit_open);
+            }
+            if WALLED_TAGS.contains(&n) {
+                wall_open = step(wall_open);
+            }
+        }
+        literal[i] = lit_open > 0;
+        walled[i] = wall_open > 0;
+    }
+    // Blocks of lines.
+    let mut blocks: Vec<TextBlock> = Vec::new();
+    let mut lines: Vec<Line> = Vec::new();
+    let mut cur = Line::new(0);
+    let (mut block_walled, mut block_heading, mut block_in_item, mut items) = (false, None, false, 0u32);
+    for (i, t) in toks.iter().enumerate() {
+        match t {
+            Tok::Text(s) => {
+                let text = text_of(s);
+                if cur.blank() && !text.trim_matches(|c: char| c.is_whitespace() || c == '\u{a0}').is_empty() {
+                    cur.literal_start = literal[i];
+                }
+                cur.text.push_str(&text);
+                block_walled |= walled[i];
+            }
+            Tok::Tag { name, closing, .. } if BLOCK_TAGS.contains(&name.as_str()) => {
+                cur.to = i;
+                lines.push(std::mem::replace(&mut cur, Line::new(i + 1)));
+                blocks.push(TextBlock {
+                    lines: std::mem::take(&mut lines),
+                    walled: block_walled,
+                    heading: block_heading.take(),
+                    in_item: block_in_item,
+                });
+                if name == "li" {
+                    items = if *closing { items.saturating_sub(1) } else { items + 1 };
+                }
+                block_in_item = items > 0;
+                block_walled = walled[i];
+                if !*closing && name.len() == 2 && name.starts_with('h') && name.as_bytes()[1].is_ascii_digit() {
+                    block_heading = Some((name.as_bytes()[1] - b'0') as usize);
+                }
+            }
+            Tok::Tag { name, .. } if name.as_str() == "br" => {
+                cur.to = i;
+                lines.push(std::mem::replace(&mut cur, Line::new(i + 1)));
+            }
+            Tok::Tag { name, .. } => {
+                if matches!(name.as_str(), "img" | "video" | "source" | "embed" | "object") {
+                    cur.media = true;
+                }
+            }
+        }
+    }
+    cur.to = toks.len();
+    lines.push(cur);
+    blocks.push(TextBlock { lines, walled: block_walled, heading: block_heading, in_item: block_in_item });
+    // Which lines read as headings or quotes.
+    let mut marks: Vec<(&Line, Mark)> = Vec::new();
+    let mut headings = 0;
+    for block in blocks.iter().filter(|b| !b.walled) {
+        let lines = &block.lines;
+        if block.heading.is_some() {
+            if let Some(first) = lines.iter().find(|l| !l.blank())
+                && let Some(level) = typed_heading(&first.text)
+            {
+                marks.push((first, Mark::Marks(level)));
+            }
+            continue;
+        }
+        // A list item is not a place for a heading.
+        if block.in_item {
+            continue;
+        }
+        let content: Vec<usize> = (0..lines.len()).filter(|&i| !lines[i].blank() && !lines[i].literal_start).collect();
+        for (n, &i) in content.iter().enumerate() {
+            let l = &lines[i];
+            let alone = content.len() == 1;
+            if let Some(level) = typed_heading(&l.text) {
+                let over_list = n == 0 && content.get(1).is_some_and(|&j| starts_list_or_heading(&lines[j].text));
+                let after_blank = i > 0 && lines[i - 1].blank();
+                if alone || over_list || after_blank {
+                    marks.push((l, Mark::Heading(level)));
+                    headings += 1;
+                }
+            } else if alone && l.text.trim_start().strip_prefix("> ").is_some_and(|q| !q.trim().is_empty()) {
+                marks.push((l, Mark::Quote));
+            }
+        }
+    }
+    // One lone `# line` is no proof.
+    let typed_page = headings >= 2;
+    marks.retain(|(_, m)| !matches!(m, Mark::Heading(_)) || typed_page);
+    // Text with Markdown in it.
+    let mut inline: Vec<Option<String>> = vec![None; toks.len()];
+    for (i, t) in toks.iter().enumerate() {
+        if let Tok::Text(s) = t
+            && !literal[i]
+            && !walled[i]
+        {
+            inline[i] = typed_inline(&decode_entities(s));
+        }
+    }
+    let evidence = typed_page || inline.iter().any(Option::is_some) || marks.iter().any(|(_, m)| matches!(m, Mark::Marks(_)));
+    marks.retain(|(_, m)| *m != Mark::Quote || evidence);
+    if marks.is_empty() && inline.iter().all(Option::is_none) {
+        return std::borrow::Cow::Borrowed(html);
+    }
+    // Text rewritten by a mark, and the tags put around lines.
+    let mut text: Vec<Option<String>> = vec![None; toks.len()];
+    let mut before: Vec<&str> = vec![""; toks.len() + 1];
+    let mut after: Vec<&str> = vec![""; toks.len() + 1];
+    let words = |t: &Tok| match t {
+        Tok::Text(s) => text_of(s),
+        Tok::Tag { .. } => String::new(),
+    };
+    let blank = |s: &str| s.trim_matches(|c: char| c.is_whitespace() || c == '\u{a0}').is_empty();
+    for (l, mark) in &marks {
+        // The first text with something in it loses the marks.
+        let Some(first) = (l.from..l.to).find(|&i| !blank(&words(&toks[i]))) else { continue };
+        let plain = words(&toks[first]);
+        let lead = plain.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{a0}');
+        let (level, wrap): (usize, Option<(&str, &str)>) = match mark {
+            Mark::Heading(n) => (*n, Some((["<h1>", "<h2>", "<h3>", "<h4>", "<h5>", "<h6>"][n - 1], ["</h1>", "</h2>", "</h3>", "</h4>", "</h5>", "</h6>"][n - 1]))),
+            Mark::Marks(n) => (*n, None),
+            Mark::Quote => (0, Some(("<i>", "</i>"))),
+        };
+        let rest = if level > 0 {
+            // The marks are all in this text.
+            (lead.bytes().take_while(|&c| c == b'#').count() == level).then(|| lead[level..].trim_start())
+        } else {
+            lead.strip_prefix("> ").map(str::trim_start)
+        };
+        let Some(rest) = rest else { continue };
+        text[first] = Some(esc(rest));
+        if let Some((open, close)) = wrap {
+            before[l.from] = open;
+            after[l.to] = close;
+        }
+        // A closing run of marks (`## Title ##`).
+        if level > 0
+            && let Some(last) = (l.from..l.to).rev().find(|&i| !blank(&words(&toks[i])))
+        {
+            let base = text[last].as_deref().map(decode_entities).unwrap_or_else(|| words(&toks[last]));
+            let t = base.trim_end();
+            let open = t.trim_end_matches('#');
+            if open.len() != t.len() && open.ends_with(' ') {
+                text[last] = Some(esc(open.trim_end()));
+            }
+        }
+    }
+    let mut out = String::with_capacity(html.len() + 64);
+    for (i, t) in toks.iter().enumerate() {
+        out.push_str(before[i]);
+        match t {
+            Tok::Tag { raw, .. } => out.push_str(raw),
+            Tok::Text(s) => match (&text[i], &inline[i]) {
+                (Some(t), _) if !literal[i] => out.push_str(&typed_inline(&decode_entities(t)).unwrap_or_else(|| t.clone())),
+                (Some(t), _) => out.push_str(t),
+                (None, Some(h)) => out.push_str(h),
+                (None, None) => out.push_str(s),
+            },
+        }
+        out.push_str(after[i + 1]);
+    }
+    out.push_str(before[toks.len()]);
+    std::borrow::Cow::Owned(out)
 }
 
 /// Markdown release notes (Modrinth, GitHub) as blocks, with lost line
@@ -1188,9 +1590,13 @@ pub fn restore_breaks(md: &str) -> String {
 }
 
 /// Whether parsed HTML still holds Markdown as plain text: a `# Heading`
-/// line when the page has no real headings, or `**bold**` / `` `code` ``
-/// typed in two or more blocks.
+/// line when the page has no real headings, `**bold**` / `` `code` `` typed
+/// in two or more blocks, or a line starting with an escaped marker (`\- `,
+/// `\## `): who escapes one is writing Markdown.
 fn looks_like_markdown(blocks: &[Block]) -> bool {
+    if blocks.iter().any(|b| matches!(b.kind, Kind::Para | Kind::Bullet(_) | Kind::Numbered(_)) && b.spans.first().is_some_and(|s| s.image.is_none() && !s.code && ["\\-", "\\*", "\\+", "\\#", "\\>"].iter().any(|e| s.text.trim_start().starts_with(e)))) {
+        return true;
+    }
     if blocks.iter().any(|b| matches!(b.kind, Kind::Heading(_) | Kind::Code)) {
         return false;
     }
@@ -1700,8 +2106,14 @@ fn emphasis_sides(prev: char, next: char, underscore: bool) -> (bool, bool) {
 /// Inline Markdown: code, images, links, bold, italics, strikethrough.
 /// `depth` counts links inside links.
 fn inline_md_with(s: &str, refs: &Refs, depth: u32) -> String {
+    inline_md_run(s, refs, depth).0
+}
+
+/// [`inline_md_with`], and whether bold, italics or strikethrough was still
+/// open at the end of the text, where it was closed for the HTML.
+fn inline_md_run(s: &str, refs: &Refs, depth: u32) -> (String, bool) {
     if depth > MAX_INLINE_DEPTH {
-        return s.replace('<', "&lt;");
+        return (s.replace('<', "&lt;"), false);
     }
     let mut out = String::new();
     let b = s.as_bytes();
@@ -1865,6 +2277,7 @@ fn inline_md_with(s: &str, refs: &Refs, depth: u32) -> String {
         out.push(c);
         i += c.len_utf8();
     }
+    let open = strike || bold || italic;
     if strike {
         out.push_str("</del>");
     }
@@ -1874,7 +2287,7 @@ fn inline_md_with(s: &str, refs: &Refs, depth: u32) -> String {
     if italic {
         out.push_str("</em>");
     }
-    out
+    (out, open)
 }
 
 /// Latin letters with a mark, like `eacute` (é) or `Ouml` (Ö): pack pages
@@ -2923,8 +3336,20 @@ mod tests {
     fn changelog_real_html_and_plain_text_unchanged() {
         let html = "<h2>Fixes</h2><ul><li>a <b>b</b></li></ul>";
         assert_eq!(parse_changelog(html), parse(html));
-        let plain = "<p>Fixed the C# bridge</p><p>Used `x` once</p>";
+        let plain = "<p>Fixed the C# bridge, #1234 and 2*3*4</p><p>Bound to ` (the grave key) and a_b_c</p>";
         assert_eq!(parse_changelog(plain), parse(plain));
+    }
+
+    /// Markdown typed among the HTML of a changelog is read, as in a description.
+    #[test]
+    fn changelog_reads_markdown_typed_among_html() {
+        let b = parse_changelog("<p>Fixed the C# bridge</p><p>Used `x` once, **really**</p>");
+        assert!(b[1].spans.iter().any(|s| s.code && s.text == "x") && b[1].spans.iter().any(|s| s.bold && s.text == "really"), "{b:?}");
+        let g = parse_changelog("<p>**General Update**<br>1. Adjust the denoiser<br>2. Fix bugs</p>");
+        assert!(g[0].spans.iter().any(|s| s.bold && s.text == "General Update"), "{g:?}");
+        // A line that starts with an escaped marker is Markdown source.
+        let e = parse_changelog("<p>\\- Add support for 1.21.9</p>\n<p>\\- Fixed AO passage in ice</p>");
+        assert_eq!(shape(&e), ["b0 Add support for 1.21.9", "b0 Fixed AO passage in ice"]);
     }
 
     /// A real CurseForge file changelog (shortened): Markdown whose line
@@ -3008,27 +3433,71 @@ mod tests {
     fn description_good_shapes_stay_as_they_are() {
         let pages = [
             // Plain text with the characters Markdown uses.
-            "<p>Written in C# and C## for 1.20.1 - 1.21.1. See #1234 and #5678.</p><p>Use **at your own risk** here.</p>",
-            // A lone Markdown-looking line, or a line of each, is not proof.
+            "<p>Written in C# and C## for 1.20.1 - 1.21.1. See #1234 and #5678.</p>",
+            "<p>2*3*4 = 24, snake_case_name, 5 * 6 * 7, a * b, 3 < 4, Q&amp;A, C:\\Users\\me\\mods, see https://x.y/a_b_c/_d_ and **</p>",
+            "<p>Press [Esc] or [1] then (x) and [a]b(c).</p>",
+            // A lone Markdown-looking line is not proof.
             "<p>## Not a heading</p><p>Some text</p>",
-            "<p>## Not a heading</p><p>Some **text**</p>",
-            "<p>**Note** this</p><p>and **that** too</p><p>`a` and `b`</p>",
+            "<p>&gt; arrow</p><p>Some text</p>",
             // A config snippet whose comments start with `#`.
-            "<p>colors {<br>&nbsp; # [default: #FF996922]<br>&nbsp; S:a=#FF996922</p><p>&nbsp; # [default: #FF5A3A1D]<br>&nbsp; S:b=#FF5B3B1D</p><p>**x** and **y**</p>",
-            // Real editor markup around `#` and `**` text.
-            "<h2>Features</h2><p># one</p><p>## two</p><p>**a** **b** **c**</p>",
-            "<ul><li>## one</li><li>## two</li></ul><p>**a** **b**</p>",
+            "<p>colors {<br>&nbsp; # [default: #FF996922]<br>&nbsp; S:a=#FF996922</p><p>&nbsp; # [default: #FF5A3A1D]<br>&nbsp; S:b=#FF5B3B1D</p>",
+            "<p>[general]<br># Range: 0 ~ 100<br>size = 5<br># Range: 0 ~ 9<br>depth = 2</p>",
+            // `#` and `**` in a list item, code, an embed or a link.
+            "<ul><li>## one</li><li>## two</li></ul><p>Done</p>",
             "<pre># install\n## then run\n**x** **y**</pre><p>done</p>",
-            "<p># one</p><p>## two</p><table><tr><td>**a**</td><td>**b**</td></tr></table>",
-            "<p># one</p><p>## two</p><iframe src=\"https://www.youtube.com/embed/abc\"></iframe>",
             "<p>Set <code>**a**</code> and <code>## b</code></p><p><code># c</code> <code># d</code></p>",
+            "<p><a href=\"https://x.y\">**not bold**</a> and <kbd>_k_</kbd></p>",
+            "<table><tr><td>**a**</td><td>`b`</td></tr></table>",
+            // Real HTML.
             "<p><strong>Features</strong></p><p>Plain text</p>",
+            "<h2>Features</h2><p>Text with <em>style</em></p>",
             "<p>&nbsp;</p>",
             "",
         ];
         for h in pages {
             assert_eq!(parse_description(h), parse(h), "{h}");
         }
+    }
+
+    /// Markdown typed among real HTML is read; what is around it is not touched.
+    #[test]
+    fn description_reads_markdown_typed_among_html() {
+        let d = |h: &str| shape(&parse_description(h));
+        // Bold, italic, code, strike and links in a text node.
+        let b = parse_description("<p>Use **at your own risk**, *really*, `x`, ~~old~~ and [docs](https://x.y). Not snake_case_name or 2*3*4.</p>");
+        let styled: Vec<(&str, bool, bool, bool, bool)> =
+            b[0].spans.iter().filter(|s| s.bold || s.italic || s.code || s.strike || s.link.is_some()).map(|s| (s.text.as_str(), s.bold, s.italic, s.code, s.strike)).collect();
+        assert_eq!(
+            styled,
+            [("at your own risk", true, false, false, false), ("really", false, true, false, false), ("x", false, false, true, false), ("old", false, false, false, true), ("docs", false, false, false, false)],
+            "{b:?}"
+        );
+        assert!(text(&b[0]).ends_with("Not snake_case_name or 2*3*4."), "{b:?}");
+        // Typed headings, on a page with real HTML around them.
+        assert_eq!(d("<h2>Features</h2><p># one</p><p>## two</p><p>**a** **b**</p>"), ["h2 Features", "h1 one", "h2 two", "p a b"]);
+        assert_eq!(d("<p># one</p><p>## two ##</p><table><tr><td>**a**</td><td>**b**</td></tr></table>")[..2], ["h1 one", "h2 two"]);
+        let t = parse_description("<p># one</p><p>## two</p><table><tr><td>**a**</td><td>**b**</td></tr></table>");
+        assert!(matches!(&t[2].kind, Kind::Row(c) if c[0][0].text == "**a**" && !c[0][0].bold), "{t:?}");
+        // A heading line over a list, after a blank line, with a leading `<br>` and a nbsp.
+        assert_eq!(
+            d("<p><br># Trailer:</p><p>### Basic info:<br>- one<br>- two</p><p>text<br>&nbsp;<br>## Install</p>"),
+            ["h1 Trailer:", "h3 Basic info:", "b0 one", "b0 two", "p text", "h2 Install"]
+        );
+        assert_eq!(d("<p>&nbsp;# Bandit Village</p><div>### This <strong>pack</strong> aims</div>"), ["h1 Bandit Village", "h3 This pack aims"]);
+        // Marks inside a heading's own tags, and on a real heading.
+        assert_eq!(d("<div><strong># </strong><span><strong>Title</strong></span></div><p>## Next</p>"), ["h1 Title", "h2 Next"]);
+        assert_eq!(d("<h3><span style=\"color:#f00\">## 1.16 beta! ##</span></h3><p>text</p>"), ["h3 1.16 beta!", "p text"]);
+        // The config lines stay, the typed bold does not.
+        let c = parse_description("<p>colors {<br># [default: #FF9]<br>S:a=#FF9</p><p># [default: #FF5]<br>S:b=#FF5</p><p>**x** and **y**</p>");
+        assert!(c.iter().all(|b| b.kind == Kind::Para), "{c:?}");
+        assert!(text(&c[3]).starts_with("# [default: #FF5]"), "{c:?}");
+        assert!(c.last().unwrap().spans.iter().any(|s| s.bold && s.text == "y"), "{c:?}");
+        // A quote, on a page that has Markdown otherwise.
+        assert_eq!(d("<p>&gt; <strong>Note</strong>: careful</p><p>**Bold** line</p>"), ["p* Note: careful", "p Bold line"]);
+        // A link without an address leaves its text as it is; pictures read too.
+        assert_eq!(d("<p>[Forge](Kreezxil) and [a](#top)</p>"), ["p [Forge](Kreezxil) and [a](#top)"]);
+        let img = parse_description("<p>Look ![shot](https://x.y/a.png) here **now**</p>");
+        assert!(img.iter().flat_map(|b| &b.spans).any(|s| s.image.as_deref() == Some("https://x.y/a.png")), "{img:?}");
     }
 
     /// Blocks as one short line each: `h2 Title`, `p text`, `b0 item`, `rule`.
