@@ -910,6 +910,7 @@ fn copy_instance_files(inst: &Instance, root: &Path, mods: &[String], job: &Job)
         job.counted(i, mods.len(), crate::jobs::Unit::Mods);
         fs::copy(inst.mods_dir().join(m), mods_dir.join(m)).with_context(|| format!("copying {m}"))?;
     }
+    job.counted(mods.len(), mods.len(), crate::jobs::Unit::Mods);
     job.detail("Copying the pack's config");
     let mut files = 0;
     for d in SERVER_DIRS {

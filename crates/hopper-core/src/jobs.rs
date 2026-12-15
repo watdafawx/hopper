@@ -687,6 +687,8 @@ impl Job {
             o.total = total;
             o.unit = unit;
             o.done = done.min(total);
+            // A count of its own: the downloads' sizes don't belong to it.
+            (o.bytes_total, o.bytes_done) = (0, 0);
             j.file_progress = None;
             sync_bar(j);
         });
@@ -1371,6 +1373,10 @@ mod tests {
         loopy.counted(12, 40, Unit::Files);
         loopy.counted(13, 40, Unit::Files);
         assert_eq!(jobs.snapshot()[2].overall.as_ref().unwrap().line(), "13 / 40 files");
+        // After downloads, the loop's count carries no download sizes.
+        loopy.expect(2, Unit::Files, 1000);
+        loopy.counted(1, 3, Unit::Mods);
+        assert_eq!(jobs.snapshot()[2].overall.as_ref().unwrap().bytes_line(), None);
     }
 
     #[test]
