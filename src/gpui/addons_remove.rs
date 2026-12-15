@@ -21,7 +21,7 @@ use gpui_kit::*;
 use hopper::instances::Instance;
 use hopper::removal::{Change, Graph, Has, Kind, Noun, Reach, Run};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -125,7 +125,8 @@ pub(crate) struct Pending {
 }
 
 /// Where `f` is now: installed and on, installed but turned off, or gone.
-fn file_has(inst: &Instance, remote_loose: Option<&[crate::store::RemoteLoose]>, f: &str) -> Has {
+/// `here` is the mods folder's files, lower-case (see [`mods_here`]).
+fn file_has(inst: &Instance, remote_loose: Option<&[crate::store::RemoteLoose]>, here: &HashSet<String>, f: &str) -> Has {
     match inst.addon_by_file(f) {
         Some(a) if a.enabled => Has::On,
         Some(_) => Has::Off,
@@ -139,12 +140,26 @@ fn file_has(inst: &Instance, remote_loose: Option<&[crate::store::RemoteLoose]>,
                     Some(_) => Has::On,
                     None => Has::No,
                 },
-                None if inst.mods_dir().join(f).is_file() => Has::On,
-                None if inst.mods_dir().join(&off).is_file() => Has::Off,
+                None if here.contains(&f.to_lowercase()) => Has::On,
+                None if here.contains(&off.to_lowercase()) => Has::Off,
                 None => Has::No,
             }
         }
     }
+}
+
+/// The files in the instance's mods folder, lower-case (Windows names
+/// match either way). Read once for the banner: a look at the disk per file
+/// that went, twice, on every frame, took ~20 ms with hundreds removed.
+fn mods_here(inst: &Instance) -> HashSet<String> {
+    std::fs::read_dir(inst.mods_dir())
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                .map(|e| e.file_name().to_string_lossy().to_lowercase())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 impl AddonsView {
@@ -347,7 +362,8 @@ impl AddonsView {
     fn pending_banner(&self, p: &Pending, cx: &App) -> Option<hopper::removal::Banner> {
         let inst = self.store.read(cx).instance(&p.root)?;
         let loose = self.remote.then(|| self.store.read(cx).remote_loose(&p.root));
-        Some(p.change.banner(|f| file_has(inst, loose, f)))
+        let here = if loose.is_some() { HashSet::new() } else { mods_here(inst) };
+        Some(p.change.banner(|f| file_has(inst, loose, &here, f)))
     }
 
     /// The files the banner already covers: the "required mods are missing"
@@ -700,5 +716,37 @@ pub(crate) fn undo_items(
     // Packs the instance doesn't track aren't in its list: read the folders again.
     if let Some(view) = view {
         view.update(cx, |this, cx| this.resync(cx)).ok();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{file_has, mods_here};
+    use hopper::instances::{Addon, Instance};
+    use hopper::removal::Has;
+
+    /// The folder read once says what a look at each file said: on, off
+    /// (".disabled"), or gone, whatever the case of the name.
+    #[test]
+    fn the_mods_folder_read_once_says_where_files_are() {
+        let root = std::env::temp_dir().join(format!("hopper-mods-here-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("mods").join("sub.jar")).unwrap();
+        std::fs::write(root.join("mods").join("Loose.jar"), b"").unwrap();
+        std::fs::write(root.join("mods").join("off.jar.disabled"), b"").unwrap();
+        let inst = Instance {
+            root: root.clone(),
+            addons: vec![Addon { file_name: "tracked.jar".into(), enabled: false, ..Addon::default() }],
+            ..Instance::default()
+        };
+        let here = mods_here(&inst);
+        let has = |f: &str| file_has(&inst, None, &here, f);
+        assert_eq!(has("loose.jar"), Has::On);
+        assert_eq!(has("off.jar"), Has::Off);
+        assert_eq!(has("gone.jar"), Has::No);
+        // A folder isn't a file; a tracked entry answers for itself.
+        assert_eq!(has("sub.jar"), Has::No);
+        assert_eq!(has("tracked.jar"), Has::Off);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
