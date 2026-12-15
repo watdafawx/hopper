@@ -49,6 +49,17 @@ pub fn launcher_exe(launcher_dir: &Path) -> PathBuf {
     launcher_dir.join("minecraft.exe")
 }
 
+/// The NeoForge and Forge installers refuse a folder no launcher ever ran
+/// in ("you need to run the launcher first"), so give it an empty profile list.
+fn seed_profiles(launcher_dir: &Path) -> std::io::Result<()> {
+    let path = launcher_dir.join("launcher_profiles.json");
+    if path.exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(launcher_dir)?;
+    fs::write(path, r#"{"profiles":{},"settings":{},"version":3}"#)
+}
+
 /// Makes sure `versions/<id>/<id>.json` exists for the instance's loader.
 pub fn ensure_loader(inst: &Instance, launcher_dir: &Path, job: &Job) -> anyhow::Result<String> {
     let id = version_id(&inst.loader, &inst.game_version);
@@ -88,6 +99,7 @@ pub fn ensure_loader(inst: &Instance, launcher_dir: &Path, job: &Job) -> anyhow:
     } else {
         bail!("Don't know how to install loader {}", inst.loader);
     };
+    seed_profiles(launcher_dir)?;
     let installer = crate::paths::temp_dir().join(format!("hopper-{id}-installer.jar"));
     job.detail(format!("Downloading the {} installer", inst.loader));
     cf::download(&installer_url, &installer, |_| {})?;
@@ -370,6 +382,18 @@ mod tests {
             "fabric-loader-0.16.5-1.21.1"
         );
         assert_eq!(version_id("", "1.21.1"), "1.21.1");
+    }
+
+    #[test]
+    fn a_new_launcher_folder_gets_a_profile_list_once() {
+        let dir = std::env::temp_dir().join(format!("hopper-seed-{}", std::process::id()));
+        let file = dir.join("launcher_profiles.json");
+        seed_profiles(&dir).unwrap();
+        assert!(fs::read_to_string(&file).unwrap().contains("\"profiles\""));
+        fs::write(&file, "mine").unwrap();
+        seed_profiles(&dir).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "mine");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
