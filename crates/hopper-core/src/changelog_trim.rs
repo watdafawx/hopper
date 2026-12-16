@@ -108,8 +108,28 @@ fn heading_versions(line: &str) -> Option<(Level, Vec<String>)> {
         }
         t
     };
-    let v = version_tokens(text);
+    let v = named_versions(text);
     (!v.is_empty()).then_some((level, v))
+}
+
+/// Words that make the version after them the one the notes are counted from
+/// ("Changes since 1.2.2"), not the one they belong to.
+const COUNTED_FROM: [&str; 12] = ["since", "from", "after", "vs", "vs.", "versus", "relative to", "compared to", "compared with", "相较", "相比", "对比"];
+
+/// The versions a heading is about.
+fn named_versions(heading: &str) -> Vec<String> {
+    let low = heading.to_lowercase();
+    let mut at = 0;
+    version_tokens(&low)
+        .into_iter()
+        .filter(|v| {
+            let i = at + low[at..].find(v.as_str()).unwrap_or(0);
+            at = i + v.len();
+            // "since v1.2.2", "since version 1.2.2", "相较于 1.2.2"
+            let before = low[..i].trim_end().trim_end_matches('v').trim_end().trim_end_matches("version").trim_end().trim_end_matches('于');
+            !COUNTED_FROM.iter().any(|w| before.strip_suffix(w).is_some_and(|rest| !rest.ends_with(|c: char| c.is_ascii_alphabetic())))
+        })
+        .collect()
 }
 
 fn join(lines: &[&str]) -> String {
@@ -454,6 +474,19 @@ mod tests {
 
 ## Oh-The-Trees-You'll-Grow-NeoForge-1.21.1-5.3.1
 - First release";
+
+    #[test]
+    fn a_heading_counted_from_the_installed_version_is_still_news() {
+        let md = "## Applied Enhancements 1.2.3\nMinecraft 1.21.1 · NeoForge\n\n### English · Changes since 1.2.2\n- Fixed stuck plans\n\n### 简体中文 · 相较 1.2.2 的改动\n- 修复了卡住问题";
+        let t = trim_card(md, &v("1.2.3"), Some((&v("1.2.2"), None)));
+        assert_eq!(t, Trimmed::whole(md));
+        assert_eq!(trim_to_newer("## 1.2.3\n- a\n\n## Changes since version 1.2.2\n- b", &v("1.2.2"), None).earlier_count, 0);
+        // The same words with a "v", and a range: only the version counted
+        // from is skipped.
+        assert_eq!(trim_to_newer("## 1.2.3\n- a\n\n## Compared to v1.2.2\n- b", &v("1.2.2"), None).earlier_count, 0);
+        let ranges = "## Changes from 1.2.2 to 1.2.3\n- new\n\n## Changes from 1.2.1 to 1.2.2\n- old";
+        assert_eq!(trim_to_newer(ranges, &v("1.2.2"), None).newer, "## Changes from 1.2.2 to 1.2.3\n- new");
+    }
 
     #[test]
     fn oh_the_trees() {
