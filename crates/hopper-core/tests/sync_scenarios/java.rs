@@ -32,6 +32,20 @@ fn a_friend_who_touched_nothing_gets_what_is_shared() {
     assert_eq!(g.status("B"), Status::InSync);
 }
 
+/// The same when the group's value hasn't landed yet (the friend is playing).
+#[test]
+fn a_change_made_before_the_groups_lands_is_kept() {
+    let mut g = pair();
+    g.game("B", true);
+    g.java_switch("A", &Key::JvmArgs, true);
+    g.settle();
+    g.edit("B", Key::JvmArgs, t("-XX:+UseSerialGC"));
+    g.game("B", false);
+    g.settle();
+    assert_eq!(g.value("B", &Key::JvmArgs), t("-XX:+UseSerialGC"));
+    assert_eq!(g.value("A", &Key::JvmArgs), t("-XX:+UseG1GC"));
+}
+
 /// The friend's own change stays theirs: it neither reaches the group nor is
 /// replaced by the group's next one.
 #[test]

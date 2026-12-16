@@ -182,9 +182,9 @@ pub struct SyncCore {
     /// Website-only download pages the download window already opened by
     /// itself for a group copy, this run (see [`Store::sync_fetch_by_hand`]).
     fetched: HashSet<String>,
-    /// Javas already fetched for a group this run: a download that failed
-    /// isn't started again every few seconds.
-    java_fetched: HashSet<hopper::jvm_share::Get>,
+    /// When each Java was last fetched for a group: a download that failed
+    /// is tried again, but not every few seconds.
+    java_fetched: HashMap<hopper::jvm_share::Get, std::time::Instant>,
 }
 
 impl SyncCore {
@@ -1524,20 +1524,25 @@ impl Store {
             }
             let path = inst.settings.java_path.trim();
             let install = javas.iter().find(|j| !path.is_empty() && j.exe.to_string_lossy().eq_ignore_ascii_case(path));
-            if !path.is_empty() && install.is_none() {
-                continue;
-            }
-            if hopper::jvm_share::JavaSpec::of(path, install) == Some(spec) {
+            // A Java picked by hand from somewhere Hopper doesn't look.
+            let unknown = !path.is_empty() && install.is_none();
+            if !unknown && hopper::jvm_share::JavaSpec::of(path, install) == Some(spec) {
                 continue;
             }
             let req = hopper::java::requirement(&inst.game_version, hopper::java::Side::Client);
+            let have = install.map_or(req.major, |j| j.major);
             let to = match hopper::jvm_share::pick_java(spec, javas, &req) {
-                hopper::jvm_share::JavaPick::Auto => String::new(),
-                hopper::jvm_share::JavaPick::Use { exe, same_kind: true } => exe.to_string_lossy().into_owned(),
                 hopper::jvm_share::JavaPick::Download { get, .. } => {
-                    gets.push(get);
+                    if !(unknown && hopper::java::inspect(Path::new(path)).is_some_and(|j| hopper::jvm_share::JavaSpec::of(path, Some(&j)) == Some(spec))) {
+                        gets.push(get);
+                    }
                     continue;
                 }
+                _ if unknown => continue,
+                hopper::jvm_share::JavaPick::Auto => String::new(),
+                hopper::jvm_share::JavaPick::Use { exe, same_kind: true } => exe.to_string_lossy().into_owned(),
+                // Another build of the group's version beats another version.
+                hopper::jvm_share::JavaPick::Use { exe, same_kind: false } if matches!(spec, hopper::jvm_share::JavaSpec::Of { major, .. } if major != have) => exe.to_string_lossy().into_owned(),
                 _ => continue,
             };
             if to != path {
@@ -1554,7 +1559,8 @@ impl Store {
             }
         }
         for get in gets {
-            if self.sync.java_fetched.insert(get) {
+            if self.sync.java_fetched.get(&get).is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(600)) {
+                self.sync.java_fetched.insert(get, std::time::Instant::now());
                 match get {
                     hopper::jvm_share::Get::Temurin(major) => self.download_java(major),
                     hopper::jvm_share::Get::OracleGraal(major) => self.download_graalvm(major),
@@ -1586,11 +1592,13 @@ impl Store {
         }
         // "Automatic" is Mojang's own Java, never a GraalVM: a friend who
         // only follows the group must still be able to press Play.
-        let target = if inst.settings.java_path.trim().is_empty() {
+        let path = inst.settings.java_path.trim();
+        let target = if path.is_empty() {
             let major = hopper::java::requirement(&inst.game_version, hopper::java::Side::Client).major;
             hopper::jvm_args::Target { major: Some(major), graalvm: false, oracle: false }
         } else {
-            hopper::jvm_args::Target::of(&self.java_listed(&inst.settings.java_path)?)
+            // Play can come before anything looked for Javas.
+            hopper::jvm_args::Target::of(&self.java_listed(path).or_else(|| hopper::java::inspect(Path::new(path)))?)
         };
         let fit = hopper::jvm_share::for_java(&inst.settings.java_args, target);
         (!fit.skipped.is_empty()).then(|| fit.kept.join(" "))

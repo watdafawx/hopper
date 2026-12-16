@@ -52,6 +52,10 @@ struct Saved {
     /// The Java switches turned on (`Engine::shared`).
     #[serde(default)]
     shared: Vec<Key>,
+    /// Unused since 0.114, but 0.113.x refuses a file without it and starts
+    /// over, so going back a version would lose the switches and unsent changes.
+    #[serde(default)]
+    limits: serde_json::Value,
     /// Written by 0.113.5: the player answered its Java question.
     #[serde(default, skip_serializing)]
     java_asked: bool,
@@ -81,6 +85,7 @@ pub fn encode(e: &Engine) -> Vec<u8> {
         pack_keeps_at: e.pack_keeps_at.clone(),
         shared: e.shared.iter().cloned().collect(),
         java_asked: false,
+        limits: serde_json::json!({ "away_secs": 86_400, "many_removals": 5 }),
         opted_out: Some(e.opted_out.iter().cloned().collect()),
     };
     serde_json::to_vec(&saved).expect("saved state is plain data")

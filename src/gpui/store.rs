@@ -1953,9 +1953,9 @@ impl Store {
                 self.set_pairing(&server, &instance, cx);
             }
             Msg::Javas(j) => {
+                // A group copy waiting for this Java moves on the next sync
+                // tick, after the player's own saves have been read.
                 self.javas = Some(j);
-                // A Java a group copy waited for may be here now.
-                self.sync_java_follow();
             }
             Msg::SelfUpdate(u) => self.self_update = Some(u),
             // A manual check or an install may have started meanwhile.

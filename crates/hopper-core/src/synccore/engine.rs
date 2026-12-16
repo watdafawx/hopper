@@ -264,8 +264,13 @@ impl Engine {
         // Only a switch the player turned on sends their Java. A follower who
         // changes it keeps their own from then on, and the group's stays.
         if edit.key.is_java() && !self.shared.contains(&edit.key) {
-            if matches!(edit.why, Why::Player | Why::Undo { .. }) && self.applied.remove(&edit.key).is_some() {
-                self.opted_out.insert(edit.key.clone());
+            // "Keep ours" on a card says the same. So does a change made before
+            // the group's value has landed here (the game is running).
+            if matches!(edit.why, Why::Player | Why::Undo { .. } | Why::Answer { .. }) {
+                let had = self.applied.remove(&edit.key).is_some();
+                if had || self.group_value(&edit.key).is_some() {
+                    self.opted_out.insert(edit.key.clone());
+                }
             }
             return Dot { author: self.me.clone(), n: 0 };
         }
