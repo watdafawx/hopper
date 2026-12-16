@@ -275,6 +275,84 @@ pub struct GroupLook {
     pub button: Option<String>,
 }
 
+/// Who has this PC's last changes, for a copy with nothing else to say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SentNews {
+    /// Friends who have them, and friends who don't yet, by name.
+    pub have: Vec<String>,
+    pub waiting: Vec<String>,
+    /// Someone waiting has received them and is still putting them in.
+    pub arriving: bool,
+    /// When they were sent.
+    pub at: u64,
+}
+
+/// How long the chip goes on saying everyone has them before it is "In sync"
+/// again.
+const NEWS_SECS: u64 = 3 * 24 * 3600;
+
+/// "Mia", "Mia and Sam", "3 friends"... and whether it takes "have".
+fn friends_named(who: &[String]) -> (String, bool) {
+    if who.len() > 3 { (format!("{} friends", who.len()), true) } else { old_friends(who) }
+}
+
+/// Under one send: "Mia and Sam have it".
+pub fn who_has(have: &[String], waiting: &[String]) -> String {
+    match (have, waiting) {
+        ([], []) => String::new(),
+        ([_, _, ..], []) => "everyone has it".into(),
+        ([], [_, _, ..]) => "no one has it yet".into(),
+        ([], [one]) => format!("{} doesn't have it yet", old_friends(std::slice::from_ref(one)).0),
+        (some, _) => {
+            let (names, plural) = friends_named(some);
+            format!("{names} {} it", if plural { "have" } else { "has" })
+        }
+    }
+}
+
+/// What a quiet copy's chip says in place of "In sync" or "N changes sent":
+/// whether friends have what this PC sent. `None` leaves the state's own words.
+pub fn sent_look(state: &SyncState, news: &SentNews, group: &str, now: u64) -> Option<GroupLook> {
+    use Glyph::Check;
+    if !matches!(state, SyncState::InSync { .. } | SyncState::Sending { held: false, .. }) {
+        return None;
+    }
+    let (have, total) = (news.have.len(), news.have.len() + news.waiting.len());
+    if total == 0 || (news.waiting.is_empty() && now.saturating_sub(news.at) > NEWS_SECS) {
+        return None;
+    }
+    let only = || friends_named(if have == 0 { &news.waiting } else { &news.have }).0;
+    let (label, short) = if news.waiting.is_empty() {
+        (if total == 1 { format!("{} has it", only()) } else { "Friends have it".to_string() }, "Received".to_string())
+    } else {
+        let label = if total == 1 {
+            format!("{} doesn't have it yet", only())
+        } else if have == 0 {
+            "Not received yet".to_string()
+        } else {
+            format!("{have} of {total} friends have it")
+        };
+        (label, format!("{have}/{total} have it"))
+    };
+    let line = if news.waiting.is_empty() {
+        "Everyone has your last changes.".to_string()
+    } else {
+        let (names, plural) = friends_named(&news.waiting);
+        match (news.arriving, have) {
+            (true, _) => format!("{names} {} still taking them in.", if plural { "are" } else { "is" }),
+            (false, 0) => format!("{names} {} them next time they open Hopper.", if plural { "get" } else { "gets" }),
+            (false, _) => format!("{names} {} the rest next time they open Hopper.", if plural { "get" } else { "gets" }),
+        }
+    };
+    let tone = if have > 0 { Tone::Good } else { Tone::Quiet };
+    let button = match state {
+        SyncState::InSync { .. } => Some("Check now".to_string()),
+        _ => None,
+    };
+    let title = format!("Sent to {}", if group.trim().is_empty() { "your friends" } else { group });
+    Some(GroupLook { look: Look::new(Source::Group, tone, Check, label, &short), title, line, button })
+}
+
 /// The friends on an older Hopper, in a sentence's subject, and whether it
 /// takes "are": "Alice", "Alice and Bob", "Alice, Bob and Cara"; "A friend"
 /// when none has a name, and "Alice and 2 more" when only some do.
@@ -1344,6 +1422,37 @@ mod sync_state_tests {
         assert_eq!(hopper_of(&member_of("Drunk Gamblers")), "The Hopper of a member of Drunk Gamblers");
         let line = |who: &str| group_look(&SyncState::WaitingForUpdate { who: vec![who.to_string()], others: false }, 0).line;
         assert_eq!(line(&member_of("Drunk Gamblers")), "A member of Drunk Gamblers is on an older Hopper. Your changes are saved and reach them once they update.");
+    }
+
+    #[test]
+    fn a_quiet_chip_says_who_has_the_last_changes() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let quiet = SyncState::Sending { changes: 2, held: false };
+        let news = SentNews { have: names(&["Mia", "Sam"]), waiting: names(&["Noah"]), arriving: false, at: 1_000 };
+        let g = sent_look(&quiet, &news, "Weekend Crew", 2_000).unwrap();
+        assert_eq!((g.title.as_str(), g.line.as_str(), g.button), ("Sent to Weekend Crew", "Noah gets the rest next time they open Hopper.", None));
+        assert!(format!("{:?}", g.look).contains("2 of 3 friends have it"));
+        // Everyone: said for a few days, then the chip is "In sync" again.
+        let all = SentNews { have: names(&["Mia"]), at: 1_000, ..SentNews::default() };
+        let done = SyncState::InSync { checked: None };
+        let g = sent_look(&done, &all, "", 2_000).unwrap();
+        assert_eq!((g.title.as_str(), g.button.as_deref()), ("Sent to your friends", Some("Check now")));
+        assert!(format!("{:?}", g.look).contains("Mia has it"));
+        assert_eq!(sent_look(&done, &all, "", 1_000 + 4 * 24 * 3600), None);
+        // Anything that needs attention keeps its own words.
+        assert_eq!(sent_look(&SyncState::NeedsYou { cards: 1 }, &news, "", 2_000), None);
+        assert_eq!(sent_look(&quiet, &SentNews::default(), "", 2_000), None);
+    }
+
+    #[test]
+    fn under_a_send_are_the_friends_who_have_it() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(who_has(&names(&["Mia", "Sam"]), &names(&["Noah"])), "Mia and Sam have it");
+        assert_eq!(who_has(&names(&["Mia"]), &names(&["Noah"])), "Mia has it");
+        assert_eq!(who_has(&names(&["Mia", "Sam"]), &[]), "everyone has it");
+        assert_eq!(who_has(&names(&["Mia"]), &[]), "Mia has it");
+        assert_eq!(who_has(&[], &names(&["Noah"])), "Noah doesn't have it yet");
+        assert_eq!(who_has(&names(&["A", "B", "C", "D"]), &names(&["E"])), "4 friends have it");
     }
 
     #[test]

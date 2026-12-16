@@ -13,8 +13,10 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::*;
-use hopper::synccore::Answer;
-use hopper::synccore::cards::{Btn, Card, CardMod, DriftRow, MOD, What};
+use hopper::syncchip::who_has;
+use hopper::synccore::cards::{Btn, Card, CardMod, DriftRow, MOD, What, what_between};
+use hopper::synccore::sent::{Sent, say_coming, say_sent};
+use hopper::synccore::{Answer, Key, Step, Value};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -56,6 +58,179 @@ pub struct Env {
     /// "Use mine for everyone": this PC's other file of the mod becomes the
     /// group's.
     pub use_mine: Rc<dyn Fn(&DriftRow, &mut Window, &mut App)>,
+    /// A friend's face, by their Minecraft id and name.
+    pub face: Rc<dyn Fn(&str, &str, &mut App) -> AnyElement>,
+}
+
+/// One of this PC's sends, as the popover lists it.
+#[derive(Clone)]
+pub struct SentRow {
+    pub sent: Sent,
+    /// Who has it (Minecraft id, name), and who doesn't yet.
+    pub have: Vec<(String, String)>,
+    pub waiting: Vec<String>,
+}
+
+/// More changes to come than this are counted by kind, to open on a click.
+const COMING_LISTED: usize = 8;
+
+/// The key's mod as a change names it: its file, or the key's id.
+fn change_file<'a>(key: &'a Key, was: &'a Value, now: &'a Value) -> &'a str {
+    let file = |v: &'a Value| match v {
+        Value::File { file, .. } => Some(file.as_str()),
+        _ => None,
+    };
+    file(now).or_else(|| file(was)).unwrap_or(match key {
+        Key::Mod(id) | Key::Lock(id) => id,
+        _ => "",
+    })
+}
+
+fn kind_icon(key: &Key, from: &Value, to: &Value, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let (icon, color) = match (key, what_between(from, to)) {
+        (Key::Mod(_), What::Added) => (IconName::Plus, theme.success),
+        (Key::Mod(_), What::Removed) => (IconName::Minus, theme.danger),
+        (Key::Mod(_) | Key::Loader | Key::Pack | Key::Game, _) => (IconName::ArrowUp, theme.info),
+        _ => (IconName::Settings, theme.info),
+    };
+    gpui_kit::component::Icon::new(icon).small().flex_none().text_color(color).into_any_element()
+}
+
+/// `text` with the mod's icon and link where [`MOD`] stands.
+fn with_mod(env: &Env, id: SharedString, text: &str, info: Option<&ModInfo>, cx: &App) -> Div {
+    let line = h_flex().min_w_0().flex_wrap().gap_x_1().items_center().text_sm();
+    match (text.split_once(MOD), info) {
+        (Some((before, after)), Some(info)) => line
+            .children((!before.trim().is_empty()).then(|| div().child(before.trim().to_string())))
+            .child(link(env, id, info, cx))
+            .children((!after.trim().is_empty()).then(|| div().min_w_0().child(after.trim_start().to_string()))),
+        _ => line.child(text.to_string()),
+    }
+}
+
+/// This PC's last sends, newest first, each with the faces of who has it.
+pub fn sent_view(rows: Vec<SentRow>, env: Env, cx: &mut App) -> AnyElement {
+    (env.want)(rows.iter().flat_map(|r| r.sent.changes.iter().filter_map(|c| key_text(&c.key))).collect(), cx);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let mut list = v_flex().w_full().gap_1();
+    for (ix, row) in rows.into_iter().enumerate() {
+        let changes = &row.sent.changes;
+        let first = changes.iter().find(|c| matches!(c.key, Key::Mod(_))).or_else(|| changes.iter().find(|c| matches!(c.key, Key::Lock(_))));
+        let info = first.map(|c| mod_of(&env, change_file(&c.key, &c.was, &c.now), &c.key, cx));
+        let text = say_sent(changes, &|_| MOD.to_string());
+        let lead = changes.first().map(|c| kind_icon(&c.key, &c.was, &c.now, cx));
+        let has = who_has(&row.have.iter().map(|(_, n)| n.clone()).collect::<Vec<_>>(), &row.waiting);
+        let when = if row.sent.at > 0 && now >= row.sent.at { hopper::groupstatus::ago(now, row.sent.at) } else { String::new() };
+        let sub = [when, has].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        let faces: Vec<AnyElement> = row.have.iter().take(3).map(|(mc, name)| (env.face)(mc, name, cx)).collect();
+        let theme = cx.theme();
+        list = list.child(
+            h_flex()
+                .id(("sent-row", ix))
+                .w_full()
+                .gap_2()
+                .p_2()
+                .items_center()
+                .rounded(theme.radius)
+                .bg(theme.muted.opacity(0.5))
+                .children(lead)
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .flex_1()
+                        .child(with_mod(&env, format!("sent-mod:{ix}").into(), &text, info.as_ref(), cx))
+                        .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(sub)),
+                )
+                .child(h_flex().flex_none().gap_1().children(faces)),
+        );
+    }
+    list.into_any_element()
+}
+
+/// One change still to come, and who made it.
+fn coming_row(ix: usize, step: &Step, env: &Env, cx: &App) -> AnyElement {
+    let is_mod = matches!(step.key, Key::Mod(_) | Key::Lock(_));
+    let info = is_mod.then(|| mod_of(env, change_file(&step.key, &step.from, &step.to), &step.key, cx));
+    let text = say_coming(&step.key, &step.from, &step.to, MOD);
+    let theme = cx.theme();
+    h_flex()
+        .id(("coming-row", ix))
+        .w_full()
+        .gap_2()
+        .p_2()
+        .items_center()
+        .rounded(theme.radius)
+        .bg(theme.muted.opacity(0.5))
+        .child(kind_icon(&step.key, &step.from, &step.to, cx))
+        .child(with_mod(env, format!("coming-mod:{ix}").into(), &text, info.as_ref(), cx).flex_1())
+        .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(step.name.clone()))
+        .into_any_element()
+}
+
+/// The heading a long list counts a change under; `None` stays listed.
+fn coming_group(step: &Step) -> Option<&'static str> {
+    matches!(step.key, Key::Mod(_)).then(|| match what_between(&step.from, &step.to) {
+        What::Added => "added",
+        What::Removed => "removed",
+        What::Updated => "updated",
+        What::TurnedOff => "turned off",
+        What::TurnedOn => "turned on",
+        What::Differs | What::Other => "changed",
+    })
+}
+
+/// What "Behind" will change here. A long list is counted by kind.
+pub fn coming_view(steps: Vec<Step>, env: Env, window: &mut Window, cx: &mut App) -> AnyElement {
+    (env.want)(steps.iter().filter_map(|s| key_text(&s.key)).collect(), cx);
+    let mut list = v_flex().w_full().gap_1();
+    if steps.len() <= COMING_LISTED {
+        for (ix, step) in steps.iter().enumerate() {
+            list = list.child(coming_row(ix, step, &env, cx));
+        }
+        return list.into_any_element();
+    }
+    // The loader, the Java settings and the like are few and matter: listed.
+    for (ix, step) in steps.iter().enumerate().filter(|(_, s)| coming_group(s).is_none()) {
+        list = list.child(coming_row(ix, step, &env, cx));
+    }
+    let open = window.use_keyed_state(ElementId::Name("coming-open".into()), cx, |_, _| std::collections::HashSet::<&'static str>::new());
+    for (g, what) in ["updated", "added", "removed", "turned off", "turned on", "changed"].into_iter().enumerate() {
+        let of: Vec<(usize, &Step)> = steps.iter().enumerate().filter(|(_, s)| coming_group(s) == Some(what)).collect();
+        if of.is_empty() {
+            continue;
+        }
+        let shown = open.read(cx).contains(what);
+        let says = format!("{} {} {what}", of.len(), if of.len() == 1 { "mod" } else { "mods" });
+        let o = open.clone();
+        list = list.child(
+            h_flex()
+                .id(("coming-group", g))
+                .w_full()
+                .gap_2()
+                .p_2()
+                .items_center()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().muted.opacity(0.5))
+                .clickable(cx)
+                .child(gpui_kit::component::Icon::new(if shown { IconName::ChevronDown } else { IconName::ChevronRight }).small())
+                .child(div().text_sm().child(says))
+                .on_click(move |_, _, cx| {
+                    o.update(cx, |v, cx| {
+                        if !v.remove(what) {
+                            v.insert(what);
+                        }
+                        cx.notify();
+                    })
+                }),
+        );
+        if shown {
+            for (ix, step) in of {
+                list = list.child(coming_row(ix, step, &env, cx));
+            }
+        }
+    }
+    list.into_any_element()
 }
 
 /// The chip's popover is 27.5 rem wide (`group_pack`): when the window leaves

@@ -3,7 +3,7 @@
 //! notes inside, built from the pure structs in `hopper::synccore::cards`
 //! and `hopper::syncchip::group_look`. No friend, no group, no relay.
 
-use crate::sync_cards::{Env, ModInfo, name_of_file};
+use crate::sync_cards::{Env, ModInfo, SentRow, name_of_file};
 use crate::sync_chip::{Action, Chip, Run, Section};
 use gpui_kit::assets::IconName;
 use crate::sync_put_back::Span;
@@ -12,15 +12,16 @@ use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::{WindowExt as _, v_flex};
 use gpui_kit::*;
 use hopper::synccore::cards::{Btn, Card, CardMod, DriftRow, UndoPlan, UndoRow, What, drift_row};
-use hopper::synccore::model::{Key, Value};
-use hopper::synccore::{Answer, Drift, Risk};
+use hopper::synccore::model::{Change, Dot, Key, Seen, Value, Why};
+use hopper::synccore::sent::Sent;
+use hopper::synccore::{Answer, Drift, Risk, Step};
 use hopper::syncchip::{BehindStep, SyncState, group_look};
 use std::rc::Rc;
 
 /// What every `sy-*` name shows, for `sync_chip::PREVIEWS`.
 pub const NAMES: &[&str] = &[
     "sy-needs", "sy-needs-one", "sy-needs-differs", "sy-needs-big", "sy-differs", "sy-differs-big", "sy-differs-narrow", "sy-ood", "sy-behind", "sy-getting", "sy-game", "sy-failed", "sy-sending", "sy-waiting-update", "sy-held",
-    "sy-not-sent", "sy-offline", "sy-insync", "sy-notes",
+    "sy-not-sent", "sy-offline", "sy-insync", "sy-notes", "sy-sent", "sy-behind-big",
 ];
 
 /// The jar names the cards use; the long one tests wrapping.
@@ -40,7 +41,49 @@ fn env() -> Env {
         put_back: Rc::new(|_, _, _| {}),
         share: Rc::new(|_, _, _| {}),
         use_mine: Rc::new(|_, _, _| {}),
+        face: Rc::new(|_: &str, name: &str, cx: &mut App| crate::widgets::letter_tile(name, gpui_kit::component::ActiveTheme::theme(cx).primary, rems(1.25), cx)),
     }
+}
+
+/// What a friend's changes look like before they land; `big` is a week of them.
+fn coming(big: bool) -> Vec<Step> {
+    let file = |f: &str| Value::File { file: f.into(), on: true };
+    let text = |t: &str| Value::Text(t.into());
+    let step = |key: Key, from: Value, to: Value, name: &str| Step { key, from, to, by: Dot { author: String::new(), n: 1 }, name: name.into(), why: Why::Player };
+    let mut out = vec![
+        step(Key::Mod("jade".into()), Value::Gone, file("jade-15.10.3.jar"), "Mia"),
+        step(Key::Mod("map".into()), file("xaeros-minimap-24.2.jar"), Value::Gone, "Mia"),
+        step(Key::Loader, text("neoforge-21.1.268"), text("neoforge-21.1.250"), "Noah"),
+        step(Key::JvmArgs, Value::Gone, text("-XX:+UseZGC"), "Noah"),
+    ];
+    if big {
+        for (i, f) in JARS.iter().enumerate() {
+            out.push(step(Key::Mod(format!("u{i}")), file("old.jar"), file(f), "Mia"));
+        }
+    }
+    out
+}
+
+fn sent_rows() -> Vec<SentRow> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let row = |ago: u64, steps: Vec<Step>, have: &[&str], waiting: &[&str]| SentRow {
+        sent: Sent {
+            at: now - ago,
+            last: 1,
+            changes: steps
+                .into_iter()
+                .map(|s| Change { dot: s.by, key: s.key, was: s.from, now: s.to, name: s.name, lamport: 1, seen: Seen::default(), online_at: now - ago, batch: String::new(), why: s.why })
+                .collect(),
+        },
+        have: have.iter().map(|n| (String::new(), n.to_string())).collect(),
+        waiting: waiting.iter().map(|n| n.to_string()).collect(),
+    };
+    let all = coming(true);
+    vec![
+        row(300, vec![all[0].clone(), all[4].clone(), all[5].clone()], &["Mia", "Sam"], &["Noah"]),
+        row(90_000, vec![all[2].clone()], &["Mia", "Sam"], &["Noah"]),
+        row(260_000, vec![all[9].clone(), all[3].clone()], &["Mia", "Noah", "Sam"], &[]),
+    ]
 }
 
 fn mods(n: usize, what: What) -> Vec<CardMod> {
@@ -180,6 +223,8 @@ fn state_of(name: &str) -> (SyncState, usize) {
         "sy-not-sent" => (SyncState::NotSent { changes: 2 }, 0),
         "sy-offline" => (SyncState::Offline { to_send: 2 }, 0),
         "sy-notes" => (SyncState::InSync { checked: None }, 2),
+        "sy-sent" => (SyncState::Sending { changes: 2, held: false }, 0),
+        "sy-behind-big" => (SyncState::Behind { changes: 16, from: vec!["Mia".into(), "Noah".into()], step: BehindStep::Waiting }, 0),
         _ => (SyncState::InSync { checked: None }, 0),
     }
 }
@@ -191,12 +236,19 @@ pub fn chip(name: &str) -> Option<Chip> {
     }
     let (state, notes) = state_of(name);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let gl = group_look(&state, now);
-    let actions: Vec<Action> = gl
+    let news = (name == "sy-sent").then(|| {
+        let news = hopper::syncchip::SentNews { have: vec!["Mia".into(), "Sam".into()], waiting: vec!["Noah".into()], arriving: false, at: now - 300 };
+        hopper::syncchip::sent_look(&state, &news, "Weekend Crew", now)
+    });
+    let gl = news.flatten().unwrap_or_else(|| group_look(&state, now));
+    let mut actions: Vec<Action> = gl
         .button
         .iter()
         .map(|label| Action { label: label.clone().into(), icon: Some(IconName::RefreshCw), primary: true, disabled: false, run: noop() })
         .collect();
+    if name == "sy-sent" {
+        actions.push(Action { label: "See history".into(), icon: Some(IconName::RotateCcwClock), primary: false, disabled: false, run: noop() });
+    }
     let body: Option<crate::sync_chip::Body> = match &state {
         SyncState::NeedsYou { .. } => {
             let cs = cards(name);
@@ -210,6 +262,11 @@ pub fn chip(name: &str) -> Option<Chip> {
                 crate::sync_cards::drift_view(rs.clone(), env(), narrow, window, cx)
             }))
         }
+        SyncState::Behind { .. } => {
+            let big = name == "sy-behind-big";
+            Some(Rc::new(move |window, cx| crate::sync_cards::coming_view(coming(big), env(), window, cx)))
+        }
+        _ if name == "sy-sent" => Some(Rc::new(move |_, cx| crate::sync_cards::sent_view(sent_rows(), env(), cx))),
         _ => None,
     };
     let mut sections = vec![Section { title: gl.title.clone().into(), line: gl.line.clone().into(), progress: None, body, actions }];
@@ -228,7 +285,7 @@ pub fn chip(name: &str) -> Option<Chip> {
             actions: Vec::new(),
         });
     }
-    let wide = matches!(state, SyncState::NeedsYou { .. } | SyncState::Differs { .. });
+    let wide = matches!(state, SyncState::NeedsYou { .. } | SyncState::Differs { .. } | SyncState::Behind { .. }) || name == "sy-sent";
     Some(Chip { id: "group".into(), look: gl.look, progress: None, sections, auto_open: Vec::new(), width: wide.then_some(27.5), on_click: None })
 }
 

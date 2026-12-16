@@ -9,6 +9,7 @@ use crate::store::Store;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hopper::groupstatus::Status;
 use std::path::Path;
@@ -305,6 +306,7 @@ pub fn sync_env(store: &Entity<Store>, root: &Path) -> crate::sync_cards::Env {
     let (s4, r4) = (store.clone(), root.to_path_buf());
     let (s5, r5) = (store.clone(), root.to_path_buf());
     let (s6, r6) = (store.clone(), root.to_path_buf());
+    let s9 = store.clone();
     Env {
         // Cards name a mod by its file id ("link:...", "cf:123"): found in
         // this copy's list by id, then by jar name, then in History (a mod
@@ -348,6 +350,7 @@ pub fn sync_env(store: &Entity<Store>, root: &Path) -> crate::sync_cards::Env {
             let (root, key) = (r6.clone(), row.drift.key.clone());
             s6.update(cx, |s, cx| s.sync_use_mine_keys(&root, vec![key], cx));
         }),
+        face: Rc::new(move |mc: &str, name: &str, cx: &mut App| crate::friends::face(&s9, mc, name, rems(1.25), cx)),
     }
 }
 
@@ -359,7 +362,12 @@ fn sync_group_chip(store: &Entity<Store>, root: &Path, state: hopper::syncchip::
     use hopper::syncchip::SyncState;
     let s = store.read(cx);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let gl = hopper::syncchip::group_look(&state, now);
+    // With nothing else to say, the chip says who has what was sent from here.
+    let quiet = matches!(state, SyncState::InSync { .. } | SyncState::Sending { held: false, .. } | SyncState::WaitingForUpdate { .. });
+    let sent = if quiet { s.sync_sent(root, 3) } else { None };
+    let news = sent.as_ref().and_then(|(group, _, news)| hopper::syncchip::sent_look(&state, news, group, now));
+    let told = news.is_some();
+    let gl = news.unwrap_or_else(|| hopper::syncchip::group_look(&state, now));
     let pulling = s.group_pulling(root);
     let pushing = s.pushing_at(root);
     let notes = s.sync_away_notes(root);
@@ -433,7 +441,36 @@ fn sync_group_chip(store: &Entity<Store>, root: &Path, state: hopper::syncchip::
                 crate::sync_cards::drift_view(rows, sync_env(&st, &rt), narrow, window, cx)
             }))
         }
+        SyncState::Behind { .. } => {
+            let (st, rt) = (store.clone(), root.to_path_buf());
+            Some(Rc::new(move |window, cx| {
+                let steps = st.read(cx).sync_coming(&rt);
+                crate::sync_cards::coming_view(steps, sync_env(&st, &rt), window, cx)
+            }))
+        }
         _ => None,
+    };
+    let history = sent.map(|(_, rows, _)| rows).filter(|rows| !rows.is_empty());
+    let has_history = history.is_some();
+    let body = match history {
+        // Under its own heading when the section above is about something else.
+        Some(rows) => {
+            let (st, rt) = (store.clone(), root.to_path_buf());
+            actions.push(Action {
+                label: "See history".into(),
+                icon: Some(IconName::RotateCcwClock),
+                primary: false,
+                disabled: false,
+                run: Rc::new(move |window, cx| crate::backups_view::open(st.clone(), rt.clone(), window, cx)),
+            });
+            let (st, rt) = (store.clone(), root.to_path_buf());
+            let view: crate::sync_chip::Body = Rc::new(move |_, cx| {
+                let list = crate::sync_cards::sent_view(rows.clone(), sync_env(&st, &rt), cx);
+                v_flex().w_full().gap_1().when(!told, |d| d.child(crate::widgets::caption("Last sent", cx).text_xs())).child(list).into_any_element()
+            });
+            Some(view)
+        }
+        None => body,
     };
     let mut sections = vec![Section { title: gl.title.clone().into(), line: line.into(), progress: None, body, actions }];
     if !notes.is_empty() {
@@ -481,7 +518,7 @@ fn sync_group_chip(store: &Entity<Store>, root: &Path, state: hopper::syncchip::
             }],
         });
     }
-    let wide = matches!(state, SyncState::NeedsYou { .. } | SyncState::Differs { .. });
+    let wide = matches!(state, SyncState::NeedsYou { .. } | SyncState::Differs { .. } | SyncState::Behind { .. }) || has_history;
     Chip {
         id: "group".into(),
         look: gl.look,

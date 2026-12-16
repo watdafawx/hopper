@@ -48,7 +48,12 @@ impl What {
 
 /// What a record did, from what the author had and what they made it.
 pub fn what_of(c: &Change) -> What {
-    match (&c.was, &c.now) {
+    what_between(&c.was, &c.now)
+}
+
+/// What going from `was` to `now` did to a mod.
+pub fn what_between(was: &Value, now: &Value) -> What {
+    match (was, now) {
         (_, Value::Gone | Value::PackRemoved) => What::Removed,
         (_, Value::PackOff | Value::File { on: false, .. }) => What::TurnedOff,
         (Value::PackOff | Value::File { on: false, .. }, Value::PackDefault | Value::File { on: true, .. }) => What::TurnedOn,

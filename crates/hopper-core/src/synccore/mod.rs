@@ -21,6 +21,7 @@ pub mod local;
 pub mod model;
 pub mod plan;
 pub mod register;
+pub mod sent;
 #[doc(hidden)]
 pub mod sim;
 pub mod store;

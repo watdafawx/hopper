@@ -1182,6 +1182,50 @@ impl Store {
         slot.engine.outdated.iter().filter(|m| !slot.newer.contains(*m)).map(|m| self.sync_member_name(slot, m)).collect()
     }
 
+    /// This PC's last `limit` sends from the copy at `root` and who has each:
+    /// the group's name, the rows, and what the newest one comes to for the
+    /// chip. `None` when nothing was sent from here.
+    pub fn sync_sent(&self, root: &Path, limit: usize) -> Option<(String, Vec<crate::sync_cards::SentRow>, hopper::syncchip::SentNews)> {
+        use synccore::sent::Has;
+        let slot = self.sync.slots.values().find(|s| s.root == root)?;
+        let sends = slot.engine.sends(limit);
+        let group = self.mailbox_groups().iter().find(|g| g.id == slot.group)?;
+        let me = self.mailbox_id();
+        // A friend on a newer Hopper sends nothing this one can read, so it
+        // can't tell what they have.
+        let friends: Vec<_> = group.members.iter().filter(|m| m.joined && m.id != me && !slot.newer.contains(&m.id)).collect();
+        let mut news = None;
+        let rows: Vec<_> = sends
+            .into_iter()
+            .map(|sent| {
+                let (mut have, mut waiting, mut arriving) = (Vec::new(), Vec::new(), false);
+                for m in &friends {
+                    let name = self.sync_member_name(slot, &m.id);
+                    match slot.engine.has(&m.id, &sent) {
+                        Has::Yes => have.push((m.mc_id.clone(), name)),
+                        h => {
+                            arriving |= h != Has::NotYet;
+                            waiting.push(name);
+                        }
+                    }
+                }
+                news.get_or_insert_with(|| hopper::syncchip::SentNews {
+                    have: have.iter().map(|(_, n)| n.clone()).collect(),
+                    waiting: waiting.clone(),
+                    arriving,
+                    at: sent.at,
+                });
+                crate::sync_cards::SentRow { sent, have, waiting }
+            })
+            .collect();
+        Some((group.name.clone(), rows, news?))
+    }
+
+    /// What is still to come into the copy at `root`, for "Behind".
+    pub fn sync_coming(&self, root: &Path) -> Vec<synccore::Step> {
+        self.sync.slots.values().find(|s| s.root == root).map(|s| s.engine.lands()).unwrap_or_default()
+    }
+
     /// The "Needs you" cards of the copy, without the ones put aside.
     pub fn sync_cards(&self, root: &Path) -> Vec<synccore::cards::Card> {
         let Some(slot) = self.sync.slots.values().find(|s| s.root == root) else { return Vec::new() };
