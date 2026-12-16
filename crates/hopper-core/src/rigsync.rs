@@ -392,6 +392,16 @@ pub fn row_key(d: &DiffEntry) -> String {
         .unwrap_or_else(|| d.mod_name.clone())
 }
 
+/// Picks outlive a new comparison only while their row still has something to
+/// do: once any sync has dealt with a mod, it isn't picked any more.
+pub fn keep_picks(selected: &mut HashSet<String>, rows: &[DiffEntry]) {
+    if selected.is_empty() {
+        return;
+    }
+    let open: HashSet<String> = rows.iter().filter(|d| Group::of(d).pickable()).map(row_key).collect();
+    selected.retain(|k| open.contains(k));
+}
+
 pub fn status_label(s: DiffStatus) -> &'static str {
     match s {
         DiffStatus::OnlyClient => "Not on server",
@@ -1438,6 +1448,21 @@ mod tests {
         assert_eq!(again.iter().find(|m| m.file_name == "a-1.0.jar").unwrap().version, "9.9");
         assert_eq!(again.len(), got.len());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pick_goes_once_its_row_is_in_sync_or_gone() {
+        let row = |name: &str, status| DiffEntry {
+            mod_name: name.into(),
+            client: None,
+            server: None,
+            status,
+            action: DiffAction::Skip,
+            skip_reason: None,
+        };
+        let mut picks: HashSet<String> = ["synced", "waiting", "gone"].map(String::from).into();
+        keep_picks(&mut picks, &[row("synced", DiffStatus::Same), row("waiting", DiffStatus::ClientNewer)]);
+        assert_eq!(picks, HashSet::from(["waiting".to_string()]));
     }
 
     #[test]

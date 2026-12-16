@@ -1004,10 +1004,9 @@ impl SyncPanel {
                                 s.want_categories(&i.addons);
                             }
                         });
-                        // Nothing is picked for you; picks that still exist
+                        // Nothing is picked for you; picks with work left
                         // survive a rescan.
-                        let keys: HashSet<String> = d.iter().map(row_key).collect();
-                        this.selected.retain(|k| keys.contains(k));
+                        rigsync::keep_picks(&mut this.selected, &d);
                         this.note = Some(note);
                         this.diff = Some(Ok(d));
                     }
@@ -1510,8 +1509,7 @@ impl SyncPanel {
                 self.acted.clear();
                 if let Some((diff, note)) = self.diff_next.take() {
                     if let Ok(d) = &diff {
-                        let keys: HashSet<String> = d.iter().map(row_key).collect();
-                        self.selected.retain(|k| keys.contains(k));
+                        rigsync::keep_picks(&mut self.selected, d);
                     }
                     if note.is_some() {
                         self.note = note;
@@ -1526,6 +1524,9 @@ impl SyncPanel {
         } else if self.acted.is_empty() && self.acting.is_empty() && !self.comparing {
             // Nothing to wait for: a comparison that came in shows now.
             if let Some((diff, note)) = self.diff_next.take() {
+                if let Ok(d) = &diff {
+                    rigsync::keep_picks(&mut self.selected, d);
+                }
                 if note.is_some() {
                     self.note = note;
                 }
