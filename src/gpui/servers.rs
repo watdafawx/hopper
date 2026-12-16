@@ -2456,6 +2456,7 @@ impl ServersView {
         let render_hero = crate::hero::render; // one header on every tab, so it does not jump
         let header = render_hero(
             crate::hero::Hero {
+                title_el: None,
                 art,
                 blur,
                 no_art: letter_tile(&s.name, rems(2.25)).into_any_element(),

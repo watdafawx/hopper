@@ -30,6 +30,9 @@ pub struct Hero {
     /// before the plain pills (`hopper::syncchip::plan`).
     pub chips: Vec<crate::sync_chip::Chip>,
     pub title: SharedString,
+    /// Drawn in the title's place (a name that can be changed there);
+    /// `title` still sizes the row and picks the backdrop.
+    pub title_el: Option<AnyElement>,
     /// The facts line under the title (see [`fact`]).
     pub facts: Div,
     /// One more line under the facts (a pack's summary, a server's MOTD).
@@ -352,7 +355,7 @@ pub fn render(h: Hero, cx: &App) -> AnyElement {
         .font_weight(FontWeight::EXTRA_BOLD)
         .line_height(relative(1.15))
         .truncate()
-        .child(h.title);
+        .child(h.title_el.unwrap_or_else(|| h.title.into_any_element()));
     let fitted_actions = |actions: Div| match &fit {
         Some(f) => f.actions.wrap("hero-actions", actions, f.actions_max + 1, f.actions_key, f.view).into_any_element(),
         None => actions.into_any_element(),

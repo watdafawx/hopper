@@ -398,6 +398,8 @@ pub struct LibraryView {
     friends: Entity<crate::friends::FriendsPanel>,
     search: Entity<InputState>,
     query: String,
+    /// The instance whose name is being typed in the header, and its field.
+    renaming: Option<(PathBuf, Entity<InputState>, Subscription)>,
     /// The instance list and the instance's page (made on first draw, see
     /// `part.rs`): a redraw from the docked peek (a GIF in its
     /// description) or from the logo layer reuses them, mod table and all.
@@ -876,6 +878,7 @@ impl LibraryView {
             logs,
             friends,
             search,
+            renaming: None,
             query: String::new(),
             parts: None,
             addons_drawn: Default::default(),
@@ -2508,6 +2511,85 @@ impl LibraryView {
     /// The instance's header: its art large over a blurred copy of itself
     /// (made once, off the UI thread), state pills, name, actions and a
     /// few figures. The same on every tab.
+    /// The header's name: click it to type another, Enter or clicking away
+    /// keeps it, Escape leaves the old one.
+    fn title_name(&self, inst: &Instance, cx: &mut Context<Self>) -> AnyElement {
+        if let Some((root, input, _)) = &self.renaming
+            && *root == inst.root
+        {
+            return div()
+                .w(rems(22.))
+                .max_w_full()
+                .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| {
+                    this.renaming = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+                .child(Input::new(input).h(rems(2.)).text_size(rems(1.4)))
+                .into_any_element();
+        }
+        let (root, name) = (inst.root.clone(), inst.name.clone());
+        h_flex()
+            .id("hero-name")
+            .group("hero-name")
+            .min_w_0()
+            .gap_2()
+            .clickable(cx)
+            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Rename this instance").build(window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| this.start_rename(root.clone(), name.clone(), window, cx)))
+            .child(div().min_w_0().truncate().child(inst.name.clone()))
+            // Shows where the click leads, only while the pointer is there.
+            .child(
+                div()
+                    .flex_none()
+                    .opacity(0.)
+                    .group_hover("hero-name", |s| s.opacity(1.))
+                    .child(Icon::new(IconName::Pencil).text_color(cx.theme().muted_foreground)),
+            )
+            .into_any_element()
+    }
+
+    fn start_rename(&mut self, root: PathBuf, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(name.clone()));
+        let sub = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, window, cx| {
+            if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.commit_rename(window, cx);
+            }
+        });
+        input.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.set_selected_range(0..name.len(), cx);
+        });
+        self.renaming = Some((root, input, sub));
+        cx.notify();
+    }
+
+    fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // None: Escape already dropped it.
+        let Some((root, input, _)) = self.renaming.take() else {
+            return;
+        };
+        cx.notify();
+        let name = input.read(cx).value().trim().to_string();
+        let Some(mut inst) = self.store.read(cx).instance(&root).cloned() else {
+            return;
+        };
+        if name.is_empty() || name == inst.name {
+            return;
+        }
+        inst.name = name.clone();
+        match inst.save() {
+            Ok(()) => {
+                self.store.update(cx, |s, cx| s.reload_instance(&root, cx));
+                self.settings.update(cx, |s, cx| s.renamed(&root, &name, window, cx));
+            }
+            Err(e) => window.push_notification(
+                gpui_kit::component::notification::Notification::error(format!("Couldn't rename: {e:#}")),
+                cx,
+            ),
+        }
+    }
+
     fn hero(
         &self,
         inst: &Instance,
@@ -2538,6 +2620,7 @@ impl LibraryView {
             fact_fold(room, &inst.game_version, &store::loader_label(&inst.loader), ver.as_deref(), chip.as_deref(), &mem)
         };
         let chip = self.version_chip(inst, fold.chip, cx);
+        let title_el = self.title_name(inst, cx);
         let store = self.store.read(cx);
         let theme = cx.theme();
 
@@ -2723,6 +2806,7 @@ impl LibraryView {
         let blur = icon.as_ref().and_then(|p| self.blurs.get(p).cloned().flatten());
         crate::hero::render(
             crate::hero::Hero {
+                title_el: Some(title_el),
                 art: icon,
                 blur,
                 no_art: Icon::new(IconName::Package).large().text_color(theme.muted_foreground).into_any_element(),
