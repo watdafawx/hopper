@@ -4,7 +4,7 @@
   // start the server, on one page. The generator runs in the panel (the
   // same code as Hopper desktop's), so a pick here writes the same flags.
   // Nothing saves from here: changes wait in Settings' save bar.
-  import { FileCode, ChevronDown, ChevronRight, Info } from '@lucide/svelte';
+  import { FileCode } from '@lucide/svelte';
   import MemoryRange from './MemoryRange.svelte';
   import JvmArgsEditor from './JvmArgsEditor.svelte';
   import { api, here } from './lib/api.js';
@@ -15,8 +15,6 @@
 
   /** The generator's rows, warnings and command line for what's on the page. */
   let view = $state(null);
-  let showFlags = $state(false);
-  let explained = $state(null);
   /** The text the last preview's editor marks (`view.spans`) are for. */
   let spansText = $state('');
 
@@ -31,7 +29,6 @@
   const hasArgsFile = $derived((jvm?.files || []).includes('user_jvm_args.txt'));
   const extra = $derived(view?.extra || []);
   const rows = $derived(view?.rows || jvm?.rows || []);
-  const tokens = $derived(view?.flags || []);
   const advice = $derived(view?.advice || []);
   const sections = $derived(
     [{ title: 'Can slow the game', slows: true }, { title: 'Does nothing', slows: false }]
@@ -213,13 +210,8 @@
     <div class="under" bind:this={underEl}>
       {#if showEditor}
         <div class="row tools">
-          {#if tokens.length}<button class="btn sm ghost" onclick={() => { showFlags = !showFlags; explained = null; }}>{#if showFlags}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}Explain each</button>{/if}
           <span class="tiny muted">The memory slider sets -Xms and -Xmx.</span>
         </div>
-        {#if showFlags}
-          <div class="toks">{#each tokens as t, i (i)}<button class="tok mono" class:known={view?.explain?.[t]} class:on={explained === t} title={view?.explain?.[t] || "Hopper doesn't know this flag. It's kept as it is."} onclick={() => (explained = explained === t ? null : t)}>{t}</button>{/each}</div>
-          {#if explained}<div class="explain row"><Info size={14} /><div><div class="mono">{explained}</div><div class="small muted">{view?.explain?.[explained] || "Hopper doesn't know this flag. It's kept as it is."}</div></div></div>{/if}
-        {/if}
       {/if}
       {#if problems.length || advice.length}
         <div class="ltabs">
@@ -350,7 +342,7 @@
   .gen .fl:has(.seg) { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .gen .fl:has(.seg) .ctl { justify-content: flex-start; }
   .gen .seg { display: flex; width: 100%; }
-  .gen .seg button { flex: 1 1 auto; }
+  .gen .seg button { flex: 1 1 auto; padding-inline: 4px; }
   .sect { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); padding: 12px 4px 0; }
   .gen .sect { margin-top: 6px; border-top: 1px solid var(--line); }
   .seg { display: inline-flex; border: 1px solid var(--line2); border-radius: var(--radius); overflow: hidden; flex-wrap: wrap; }
@@ -367,12 +359,6 @@
   .arow:hover { background: var(--hover); }
   .what { flex: 1; min-width: 0; }
   .aflags { display: flex; flex-wrap: wrap; column-gap: 12px; font-size: 12px; word-break: break-all; }
-  .toks { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
-  .tok { overflow-wrap: anywhere; text-align: left; font-size: 11px; padding: 2px 7px; border-radius: var(--radius-sm); color: var(--muted); }
-  .tok.known { border: 1px solid var(--line2); color: var(--text); }
-  .tok.on { background: var(--acc-dim); }
-  .explain { gap: 8px; align-items: flex-start; margin-top: 8px; color: var(--muted); }
-  .explain .mono { color: var(--text); font-weight: 500; }
   .cmd { font-size: 11.5px; background: var(--term); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 10px 12px; color: var(--subtle); word-break: break-all; line-height: 1.5; }
   .start { border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 4px 12px 12px; }
   .start .cmd { margin-top: 4px; }

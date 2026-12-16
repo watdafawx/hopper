@@ -2542,9 +2542,13 @@ impl LibraryView {
             .child(
                 div()
                     .flex_none()
+                    // Level with the capitals, which sit low in the line.
+                    .relative()
+                    .top(rems(0.08))
                     .opacity(0.)
                     .group_hover("hero-name", |s| s.opacity(1.))
-                    .child(Icon::new(IconName::Pencil).text_color(cx.theme().muted_foreground)),
+                    // Its own size: left alone it grows to the title's.
+                    .child(Icon::new(IconName::Pencil).small().text_color(cx.theme().muted_foreground)),
             )
             .into_any_element()
     }
