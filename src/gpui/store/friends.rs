@@ -273,7 +273,11 @@ pub fn follow_pack(store: &Entity<Store>, req: FollowReq, target: FollowTarget, 
             return;
         }
     };
-    let pins = hopper::sharecode::pins(&share);
+    let declined = match &target {
+        FollowTarget::Existing(root) => store.read(cx).follow_at(root).map(|f| f.declined.clone()).unwrap_or_default(),
+        FollowTarget::New => Vec::new(),
+    };
+    let pins = hopper::sources::carry::to_ask(hopper::sharecode::pins(&share), &declined);
     let store = store.clone();
     // Called from a dialog's OK or a click: the question opens once that
     // has finished.
@@ -1816,7 +1820,8 @@ impl Store {
                     }
                 };
                 let skip = skip.unwrap_or_else(|| {
-                    hopper::sources::carry::auto_skip(&hopper::sharecode::pins(&share), self.settings.allow_sources)
+                    let pins = hopper::sources::carry::to_ask(hopper::sharecode::pins(&share), &[]);
+                    hopper::sources::carry::auto_skip(&pins, self.settings.allow_sources)
                 });
                 let (share, note) = hopper::sharecode::without(&share, &skip);
                 let base = PathBuf::from(&self.settings.instances_root);
@@ -1945,7 +1950,7 @@ impl Store {
                     }
                     None => {
                         let pins = hopper::sharecode::pins(&hopper::sharecode::decode(&code)?);
-                        let s = hopper::sources::carry::auto_skip(&pins, allow);
+                        let s = hopper::sources::carry::auto_skip(&hopper::sources::carry::to_ask(pins, &declined), allow);
                         // Left out without asking, unless the player said
                         // to skip it before: Update asks about these.
                         let held = s

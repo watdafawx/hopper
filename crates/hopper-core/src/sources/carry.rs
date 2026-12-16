@@ -420,6 +420,22 @@ pub fn auto_skip(pins: &[Pin], allow_sources: bool) -> Vec<Pin> {
         .collect()
 }
 
+/// A file of a GitHub repository's own releases.
+pub fn is_release(pin: &Pin) -> bool {
+    pin.source.kind == super::Kind::GitHub
+        && !pin.file.contains(['/', '\\'])
+        && !pin.file.starts_with('.')
+        && pin.source.url.split('/').count() == 2
+        && pin.source.url.split('/').all(crate::updmirror::plain_name)
+}
+
+/// What a followed pack still asks about (or leaves out when nobody can be
+/// asked): friends open Hopper and press Play, so GitHub releases just come
+/// in, unless the player said to skip that one before (`declined`).
+pub fn to_ask(pins: Vec<Pin>, declined: &[String]) -> Vec<Pin> {
+    pins.into_iter().filter(|p| !is_release(p) || declined.contains(&crate::recipe::pin_key(p))).collect()
+}
+
 /// A pinned mod's name for people: the repo's name for GitHub ("EZActions"),
 /// else the jar's name without its version and loader ("modmenu").
 pub fn display_name(p: &Pin) -> String {
@@ -502,5 +518,25 @@ mod auto_skip_tests {
         // On, but these sources were never confirmed: still left out.
         assert_eq!(auto_skip(&pins, true), pins);
         assert!(auto_skip(&[], false).is_empty());
+    }
+
+    #[test]
+    fn a_followed_pack_only_asks_about_what_is_not_a_github_release() {
+        let pin = |kind: crate::sources::Kind, url: &str, file: &str| Pin {
+            file: file.into(),
+            source: ModSource { kind, url: url.into(), publisher: url.into(), ..Default::default() },
+        };
+        let release = pin(crate::sources::Kind::GitHub, "owner/ez_mod.2", "ezmod-1.0+1.21.jar");
+        let others = vec![
+            pin(crate::sources::Kind::Url, "https://example.com/a.jar", "a.jar"),
+            pin(crate::sources::Kind::GitHub, "owner/repo/tree/main/mods", "b.jar"),
+            pin(crate::sources::Kind::GitHub, "../repo", "c.jar"),
+            pin(crate::sources::Kind::GitHub, "owner/repo", "../d.jar"),
+        ];
+        let mut all = others.clone();
+        all.push(release.clone());
+        assert_eq!(to_ask(all.clone(), &[]), others);
+        // Skipped before: still the player's say.
+        assert_eq!(to_ask(all.clone(), &[crate::recipe::pin_key(&release)]), all);
     }
 }
