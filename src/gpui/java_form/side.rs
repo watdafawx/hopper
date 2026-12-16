@@ -20,7 +20,7 @@ const PROBLEMS_SHOWN: usize = 3;
 
 impl JavaForm {
     /// The arguments field (as of the last frame) is wide enough for two columns.
-    pub(super) fn is_wide(&self, rem: Pixels) -> bool {
+    pub fn is_wide(&self, rem: Pixels) -> bool {
         self.region_w.get() >= f32::from(rems(WIDE_AT).to_pixels(rem))
     }
 
@@ -144,7 +144,8 @@ impl JavaForm {
                 .when(wide, |r| r.child(
                     div()
                         .flex_shrink_1()
-                        .max_w(rems(16.))
+                        // A share of the row, so the sentence keeps most of a narrow column.
+                        .max_w(relative(0.3))
                         .min_w_0()
                         .truncate()
                         .text_xs()

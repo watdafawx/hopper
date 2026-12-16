@@ -285,6 +285,20 @@ impl Default for WindowSetting {
     }
 }
 
+impl WindowSetting {
+    /// The sizes Minecraft can open, in pixels (width, then height).
+    pub const WIDTHS: (u32, u32) = (640, 7680);
+    pub const HEIGHTS: (u32, u32) = (480, 4320);
+
+    /// A size Minecraft can open: a missing one (0, as a hand-edited file
+    /// can have) is the stock size, any other is held to the range.
+    pub fn held(self) -> Self {
+        let stock = Self::default();
+        let fit = |v: u32, (lo, hi): (u32, u32), stock: u32| if v == 0 { stock } else { v.clamp(lo, hi) };
+        Self { mode: self.mode, width: fit(self.width, Self::WIDTHS, stock.width), height: fit(self.height, Self::HEIGHTS, stock.height) }
+    }
+}
+
 /// The window an instance starts with: its own if it has one, else the
 /// default from Settings, else the stock 1280 × 720 window.
 pub fn resolve_window(own: Option<WindowSetting>, global: Option<WindowSetting>) -> WindowSetting {
@@ -296,6 +310,14 @@ impl LaunchSettings {
     /// `pack_memory_mb` when its pack recommends some (0: none).
     pub fn new_instance(pack_memory_mb: u32) -> Self {
         Self { memory_auto: true, pack_memory_mb, ..Default::default() }
+    }
+
+    /// Holds the window size to one Minecraft can open ([`WindowSetting::held`]),
+    /// so the game, the Settings form and its "Unsaved changes" all see the
+    /// same size.
+    pub fn hold_window(&mut self) {
+        let w = WindowSetting { mode: self.window, width: self.width, height: self.height }.held();
+        (self.width, self.height) = (w.width, w.height);
     }
 
     /// This instance's own window setting, if it has one. Files from before
@@ -1031,6 +1053,7 @@ pub fn load(root: &Path) -> Option<Instance> {
         }
     };
     inst.root = root.to_path_buf();
+    inst.settings.hold_window();
     // Two entries for one file (the same pack installed from CurseForge and
     // from Modrinth): the newer one stays.
     let mut seen = std::collections::HashSet::new();
@@ -1580,6 +1603,22 @@ mod tests {
         let s: LaunchSettings = serde_json::from_str(r#"{"width":800,"height":600}"#).unwrap();
         assert_eq!(s.window_own, None);
         assert_eq!(s.effective_window(Some(global)).width, 800);
+    }
+
+    #[test]
+    fn a_missing_window_size_is_the_stock_one_and_others_are_held() {
+        // A hand-edited file with 0 × 0 follows the default like a stock one,
+        // so its Settings don't open as "Unsaved changes".
+        let mut zero = LaunchSettings { width: 0, height: 0, ..Default::default() };
+        zero.hold_window();
+        assert_eq!((zero.width, zero.height), (1280, 720));
+        assert_eq!(zero.own_window(), None);
+        let mut tiny = LaunchSettings { width: 100, height: 99_999, ..Default::default() };
+        tiny.hold_window();
+        assert_eq!((tiny.width, tiny.height), (640, 4320));
+        let mut fine = LaunchSettings { width: 1920, height: 1080, ..Default::default() };
+        fine.hold_window();
+        assert_eq!((fine.width, fine.height), (1920, 1080));
     }
 
     #[test]

@@ -457,7 +457,6 @@ impl Render for ServerSettings {
                 cx,
             ));
         }
-        jvm = jvm.child(Field::new().label("Java arguments").items_start().child(args));
 
         let schedule = hosted.then(|| {
             let next = hopper::hosting::schedule::describe_next_restart(
@@ -525,7 +524,24 @@ impl Render for ServerSettings {
                 v_flex()
                     .gap_3()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Java"))
-                    .child(jvm),
+                    .child(jvm)
+                    // Not a Field: its content box is the row's full width
+                    // beside the label, so the Generator ran off the page.
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_start()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(rems(9.))
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("Java arguments"),
+                            )
+                            .child(div().flex_1().min_w_0().child(args)),
+                    ),
             )
             .when_some(schedule, |c, form| {
                 c.child(

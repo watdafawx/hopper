@@ -1167,23 +1167,35 @@ impl SettingsTab {
         };
         let mut out = vec![Self::heading("Memory", cx).into_any_element()];
         let parts = self.java_form.as_ref().map(|f| f.update(cx, |f, cx| f.parts(rem, cx)));
+        // Narrow (the Generator a tab), the slider goes under its words: beside
+        // them it squeezed the words off the page.
+        let wide = self.java_form.as_ref().is_some_and(|f| f.read(cx).is_wide(rem));
         let (mem_dirty, args_dirty) = self.jvm_changed(cx);
         let [memory, _, args] = match parts {
             Some(p) => p,
             None => return out,
         };
         let host = if j.host_mb > 0 { format!(" This PC has {}.", gb(j.host_mb)) } else { String::new() };
-        out.push(
-            Self::row(
-                Self::label("Memory"),
-                Some(format!("The left end sets -Xms, the right end -Xmx. Modded servers want 6 to 10 GB.{host}")),
-                None,
-                memory,
-                mem_dirty,
-                cx,
-            )
-            .into_any_element(),
-        );
+        let mem_desc = format!("The left end sets -Xms, the right end -Xmx. Modded servers want 6 to 10 GB.{host}");
+        out.push(if wide {
+            Self::row(Self::label("Memory"), Some(mem_desc), None, memory, mem_dirty, cx).into_any_element()
+        } else {
+            v_flex()
+                .gap_2()
+                .px_2()
+                .py_2p5()
+                .border_b_1()
+                .border_color(theme.border)
+                .when(mem_dirty, |r| r.bg(theme.primary.opacity(0.08)).rounded(theme.radius))
+                .child(
+                    v_flex()
+                        .gap_0p5()
+                        .child(Self::label("Memory"))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(mem_desc)),
+                )
+                .child(memory)
+                .into_any_element()
+        });
         out.push(Self::heading("Java", cx).into_any_element());
         let java = j.java.clone().unwrap_or_else(|| "java on PATH".into());
         out.push(

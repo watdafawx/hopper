@@ -2744,6 +2744,8 @@ impl ServersView {
                         .min_h_0()
                         .child(
                             v_flex()
+                                // Clear of the scrollbar drawn over the page's right edge.
+                                .pr_4()
                                 .gap_6()
                                 .children(panel)
                                 .child(self.settings_view.clone()),

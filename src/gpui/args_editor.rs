@@ -289,6 +289,17 @@ impl ArgsEditor {
         self.line_height(cx) * rows + px(PAD)
     }
 
+    /// The player set the height (dragging now, or `saved_rows` from an
+    /// earlier drag): that height wins over any fitting to the page.
+    pub fn sized(&self, saved_rows: f32) -> bool {
+        self.drag.is_some() || saved_rows > 0.
+    }
+
+    /// The box's height for `rows` rows.
+    pub fn rows_height(&self, rows: f32, cx: &App) -> Pixels {
+        self.line_height(cx) * rows + px(PAD)
+    }
+
     /// The editor `h` tall with a handle on its bottom edge: drag it to set
     /// the height (saved in the settings), double-click it to fit the flags
     /// again. `lens` finds this editor in the view that draws it.

@@ -9,7 +9,9 @@
   // Drag the bottom edge to set the height (kept in this browser).
   import { tokens, parts, wordAt, complete, onePerLine } from './lib/jvmflags.js';
 
-  let { value = $bindable(''), spans = [], spansText = '', catalog = [], dirty = false, rows = 6, label = 'Java arguments' } = $props();
+  // `fit`: a height in pixels the page worked out from its layout (0: none),
+  // used until the bottom edge is dragged.
+  let { value = $bindable(''), spans = [], spansText = '', catalog = [], dirty = false, rows = 6, fit = 0, label = 'Java arguments' } = $props();
 
   let ta = $state(null);
   let hl = $state(null);
@@ -178,7 +180,7 @@
 <div class="ed" class:dirty bind:this={wrap} role="group" aria-label={label} style:--gut={`${gutterCh + 2}ch`} onmouseleave={() => (hover = null)}>
   <pre class="gut mono" aria-hidden="true" bind:this={gut}>{#each { length: lineCount } as _, i (i)}{i + 1}{'\n'}{/each}</pre>
   <pre class="hl mono" aria-hidden="true" bind:this={hl}>{#each pieces as p, k (k)}{#if p.plain !== undefined}{p.plain}{:else}<span class="tok {p.tk.level}" bind:this={tokEls[p.i]}><span class="pre">{p.tk.text.slice(0, p.tk.pe)}</span><span class="name">{p.tk.text.slice(p.tk.pe, p.tk.ne)}</span>{#if p.tk.vs >= 0}<span class="pre">{p.tk.text.slice(p.tk.ne, p.tk.vs)}</span><span class="val">{p.tk.text.slice(p.tk.vs)}</span>{:else}<span class="val">{p.tk.text.slice(p.tk.ne)}</span>{/if}</span>{/if}{/each}</pre>
-  <textarea class="mono" spellcheck="false" wrap="off" {rows} style:height={height ? `${height}px` : null} bind:value bind:this={ta} aria-label={label}
+  <textarea class="mono" spellcheck="false" wrap="off" {rows} style:height={height ? `${height}px` : fit ? `${fit}px` : null} bind:value bind:this={ta} aria-label={label}
     role="combobox" aria-multiline="true" aria-autocomplete="list" aria-expanded={!!menu} aria-controls="jvm-suggest"
     aria-activedescendant={menu ? `jvm-sug-${menu.sel}` : undefined}
     onscroll={syncScroll} oninput={onInput} onkeydown={onKey} onmousemove={onMove}
