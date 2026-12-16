@@ -12,7 +12,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use crate::args_editor::{self, ArgsEditor};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use crate::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hopper::java::{JavaInstall, Side, recommended_major};
@@ -145,12 +145,8 @@ pub struct JavaForm {
     page_scroll: Option<ScrollHandle>,
     /// Rems of the page to leave in view under the arguments.
     peek: f32,
-    /// The arguments shown one by one, each explained on hover or click.
-    show_flags: bool,
     /// Every problem listed, not just the first few.
     problems_open: bool,
-    /// The flag whose explanation shows (clicked).
-    explained: Option<String>,
     /// The saved presets show as a list to rename, update or delete.
     managing: bool,
     /// The Java the arguments are for when the form doesn't pick it (a
@@ -250,9 +246,7 @@ impl JavaForm {
             left_h: Rc::default(),
             page_scroll: None,
             peek: 0.,
-            show_flags: false,
             problems_open: false,
-            explained: None,
             managing: false,
             target: None,
             side: Side::Client,
@@ -1002,67 +996,7 @@ impl JavaForm {
                 )
         });
 
-        // Every flag in use, each explained on hover or click.
-        let tokens = jvm_args::split(&self.args_text);
-        let n_flags = tokens.len();
-        // The text box already shows them: one by one only on request.
-        let flags = (self.show_flags && !tokens.is_empty()).then(|| {
-            // Width 0 + min 100%: a long flag can't stretch the page past its column
-            // (and under an open side panel).
-            h_flex()
-                .w_0()
-                .min_w_full()
-                .flex_wrap()
-                .gap_1()
-                .children(tokens.iter().enumerate().map(|(i, t)| {
-                    let known = jvm_args::explain(t);
-                    let tip = known
-                        .clone()
-                        .unwrap_or_else(|| "Hopper doesn't know this flag. It's kept as it is.".into());
-                    let token = t.clone();
-                    Button::new(("flag", i))
-                        .xsmall()
-                        .map(|b| if known.is_some() { b.outline() } else { b.ghost() })
-                        .label(short_flag(t))
-                        .tooltip(if t.chars().count() > FLAG_CHIP_MAX { format!("{t}\n{tip}") } else { tip })
-                        .selected(self.explained.as_deref() == Some(t.as_str()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.explained = if this.explained.as_deref() == Some(token.as_str()) {
-                                None
-                            } else {
-                                Some(token.clone())
-                            };
-                            cx.notify();
-                        }))
-                }))
-        });
-        let explained = self
-            .explained
-            .as_ref()
-            .filter(|t| tokens.contains(t))
-            .map(|t| {
-                let text = jvm_args::explain(t)
-                    .unwrap_or_else(|| "Hopper doesn't know this flag. It's kept as it is.".into());
-                h_flex()
-                    .w_0()
-                    .min_w_full()
-                    .gap_2()
-                    .items_start()
-                    .text_sm()
-                    .child(Icon::new(IconName::Info).small().text_color(cx.theme().muted_foreground))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .truncate()
-                                    .child(t.clone()),
-                            )
-                            .child(div().text_color(cx.theme().muted_foreground).child(text)),
-                    )
-            });
+        let n_flags = jvm_args::split(&self.args_text).len();
 
         // Narrow, the Generator takes the editor's place (its tab picked).
         let gen_tab = !wide && self.gen_tab;
@@ -1136,22 +1070,7 @@ impl JavaForm {
                     .icon(IconName::Plus)
                     .map(|b| if wide { b.label("Save as preset") } else { b.tooltip("Save as preset") })
                     .on_click(cx.listener(|this, _, w, cx| this.start_naming(Naming::New, w, cx))),
-            )
-            .when(n_flags > 0, |r| {
-                r.child(
-                    Button::new("explain-flags")
-                        .small()
-                        .ghost()
-                        .icon(IconName::BookOpen)
-                        .selected(self.show_flags)
-                        .map(|b| if wide { b.label("Explain each") } else { b.tooltip("Explain each") })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_flags = !this.show_flags;
-                            this.explained = None;
-                            cx.notify();
-                        })),
-                )
-            });
+            );
 
         // Problems and Suggestions: tabs under the editor, in both widths.
         let below = self.below_tabs(&problems, target, rem, cx);
@@ -1166,7 +1085,6 @@ impl JavaForm {
                 .w_full()
                 .min_w_0()
                 .gap_3()
-                .when(!gen_tab, |c| c.children(flags).children(explained))
                 .children(below)
                 .child(probe)
         };
@@ -1427,18 +1345,6 @@ fn gen_row(label: &str, note: String, control: AnyElement, cx: &App) -> AnyEleme
         .into_any_element()
 }
 
-/// Longest flag a chip spells out; a longer one ends in "…" (its tooltip and
-/// the line above keep the whole flag).
-const FLAG_CHIP_MAX: usize = 40;
-
-fn short_flag(t: &str) -> String {
-    if t.chars().count() <= FLAG_CHIP_MAX {
-        return t.to_string();
-    }
-    let head: String = t.chars().take(FLAG_CHIP_MAX - 1).collect();
-    format!("{head}…")
-}
-
 fn segmented(
     id: impl Into<ElementId>,
     labels: Vec<String>,
@@ -1637,20 +1543,4 @@ pub fn java_get_field(major: u32, graal: bool, need: bool, primary: bool, cx: &A
     let e = java_get(major, graal, need, primary, cx)?;
     e.read(cx).small.set(false);
     Some(e)
-}
-
-#[cfg(test)]
-mod tests {
-    // Named imports: `super::*` would bring in gpui_kit's own `test` macro.
-    use super::{FLAG_CHIP_MAX, short_flag};
-
-    #[test]
-    fn a_long_flag_gets_a_short_chip_and_a_short_one_is_kept() {
-        assert_eq!(short_flag("-XX:+UseG1GC"), "-XX:+UseG1GC");
-        let long = format!("-Dvery.long={}", "x".repeat(200));
-        let chip = short_flag(&long);
-        assert_eq!(chip.chars().count(), FLAG_CHIP_MAX);
-        let cut = chip.trim_end_matches('\u{2026}');
-        assert!(long.starts_with(cut));
-    }
 }

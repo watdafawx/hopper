@@ -194,13 +194,11 @@ fn jvm_view(e: &Entry, a: &JvmArgs, target: Target) -> Value {
     // The script's own line and the args file apart, as the files hold
     // them, so the flags don't look written into both.
     let start = hosting::script::start_preview(&e.root, a).ok();
-    let explain: BTreeMap<String, String> =
-        a.flags.iter().filter_map(|f| Some((f.clone(), jvm_args::explain(f)?))).collect();
     json!({
         "rows": o.rows(target), "extra": o.extra,
         "problems": jvm_editor::problems(&a.flags.iter().map(|f| quote_arg(f)).collect::<Vec<_>>().join("\n"), target, jvm_editor::Memory::Dropped),
         "advice": jvm_advice::advice(&line, target, Side::Server),
-        "start": start, "explain": explain,
+        "start": start,
         "target": { "major": target.major, "graalvm": target.graalvm, "oracle": target.oracle },
     })
 }
