@@ -21,7 +21,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 toml = "0.8"
 # Config editing that keeps comments and layout.
 toml_edit = "0.22"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
 directories = "6"
 log = "0.4"
 env_logger = "0.11"
@@ -127,24 +127,24 @@ name = "hopper"
 path = "src/gpui/main.rs"
 
 # GPUI lays out and paints every frame; unoptimized it can't keep 60 fps.
-# Optimize dependencies in dev builds, keep Hopper's own code debuggable.
+# Optimize dependencies in dev builds without debug info (smaller PDBs and
+# CI caches, faster links); Hopper's own crates stay unoptimized and debuggable.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
 strip = true
 
-# Local test builds: release speed at runtime, but parallel codegen, no LTO
-# and incremental, so a small change rebuilds in seconds, not minutes.
-# CI and shipped builds keep using `release`.
 # The exe that replaces G:\Games\Minecraft\hopper.exe after a release: release
-# speed for players, but builds in a few minutes (parallel codegen,
-# incremental). GitHub's downloads still use `release`.
+# optimization for players, but no LTO and parallel incremental codegen so
+# rebuilds take seconds instead of minutes. GitHub's downloads still use `release`.
 [profile.local]
 inherits = "release"
-codegen-units = 16
+lto = false
+codegen-units = 256
 incremental = true
 
 # A profiling build for `HOPPER_MEMLOG=2` (see src/gpui/memprof.rs): symbols
@@ -154,9 +154,16 @@ inherits = "local"
 strip = false
 debug = "line-tables-only"
 
+# Local test and dev-loop builds: dependencies stay optimized (GPUI keeps
+# 60 fps) with no PDB overhead, while Hopper's own crates compile at
+# opt-level 0 so incremental edits and test builds stay fast.
 [profile.fast]
 inherits = "release"
+opt-level = 0
 lto = false
 codegen-units = 256
 incremental = true
 strip = false
+
+[profile.fast.package."*"]
+opt-level = 2

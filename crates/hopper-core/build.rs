@@ -105,7 +105,14 @@ fn write_cf_key(key: &[u8]) {
 fn embed_changelog() {
     let git = git_dir();
     watch(&format!("{git}/HEAD"));
-    watch(&format!("{git}/logs/HEAD"));
+    // Commits before the next "Hopper x.y.z" release don't appear in
+    // changelog.txt (and a release always bumps Cargo.toml, rerunning this
+    // script). Watching logs/HEAD in unoptimized dev/fast builds rebuilt
+    // hopper-core and the app on every git commit; keep it for optimized
+    // release/local builds in case a release commit's notes are amended.
+    if std::env::var("OPT_LEVEL").as_deref() != Ok("0") {
+        watch(&format!("{git}/logs/HEAD"));
+    }
     let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("changelog.txt");
     let log = std::process::Command::new("git")
         .args(["log", "-n", "600", "--format=%s%x1f%b%x1e"])
