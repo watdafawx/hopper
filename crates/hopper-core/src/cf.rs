@@ -1254,20 +1254,30 @@ pub fn open_loader_versions(mc: &str) -> Vec<LoaderVersion> {
     loader_lists(mc).0
 }
 
+/// How long one try for a loader's list may take. They are small and answer
+/// within a second, but every list is waited for: at the usual 60 s one site
+/// that stalls held up the whole version picker for a minute.
+const LIST_WAIT: Duration = Duration::from_secs(10);
+
+/// The JSON at the first of `urls` that answers within `wait`.
+fn list_json(urls: &[String], wait: Duration) -> Option<serde_json::Value> {
+    urls.iter().find_map(|url| agent().get(url).config().timeout_global(Some(wait)).build().call().ok()?.body_mut().read_json().ok())
+}
+
 /// The lists, and the loaders whose list didn't answer.
 fn loader_lists(mc: &str) -> (Vec<LoaderVersion>, Vec<&'static str>) {
-    fn json(url: &str) -> Option<serde_json::Value> {
-        agent().get(url).call().ok()?.body_mut().read_json().ok()
-    }
-    // The four lists at once.
+    // Each asked twice before giving up: a stalled connection rarely stalls
+    // again, and Fabric has a second server of its own.
+    let twice = |url: &str| vec![url.to_string(), url.to_string()];
     let urls = [
-        "https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge".to_string(),
-        "https://files.minecraftforge.net/net/minecraftforge/forge/maven-metadata.json".to_string(),
-        format!("https://meta.fabricmc.net/v2/versions/loader/{mc}"),
-        format!("https://meta.quiltmc.org/v3/versions/loader/{mc}"),
+        twice("https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge"),
+        twice("https://files.minecraftforge.net/net/minecraftforge/forge/maven-metadata.json"),
+        vec![format!("https://meta.fabricmc.net/v2/versions/loader/{mc}"), format!("https://meta2.fabricmc.net/v2/versions/loader/{mc}")],
+        twice(&format!("https://meta.quiltmc.org/v3/versions/loader/{mc}")),
     ];
+    // The four lists at once.
     let [neo, forge, fabric, quilt]: [Option<serde_json::Value>; 4] = std::thread::scope(|s| {
-        let hs: Vec<_> = urls.iter().map(|u| s.spawn(move || json(u))).collect();
+        let hs: Vec<_> = urls.iter().map(|u| s.spawn(move || list_json(u, LIST_WAIT))).collect();
         let mut out = hs.into_iter().map(|h| h.join().ok().flatten());
         [out.next().flatten(), out.next().flatten(), out.next().flatten(), out.next().flatten()]
     });
@@ -1571,6 +1581,33 @@ fn download_once(
         .with_context(|| format!("download {url}"))
 }
 
+/// The `.hopper-part` name a download of `dest` writes to. Two installs that
+/// need the same mod download it at once: the second gets its own name, or
+/// each would overwrite the other's bytes.
+struct PartFile(std::path::PathBuf);
+
+static PARTS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+impl PartFile {
+    fn of(dest: &std::path::Path) -> Self {
+        let mut busy = PARTS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut p = dest.with_extension("hopper-part");
+        let mut n = 1;
+        while busy.contains(&p) {
+            n += 1;
+            p = dest.with_extension(format!("{n}.hopper-part"));
+        }
+        busy.push(p.clone());
+        Self(p)
+    }
+}
+
+impl Drop for PartFile {
+    fn drop(&mut self) {
+        PARTS.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p != &self.0);
+    }
+}
+
 /// Writes `reader` to `dest` through `<dest>.hopper-part`, checking length
 /// and sha1 against `expect` before the rename. The temp file is removed
 /// on any error.
@@ -1585,7 +1622,8 @@ pub(crate) fn write_checked(
     if let Some(p) = dest.parent() {
         std::fs::create_dir_all(p)?;
     }
-    let tmp = dest.with_extension("hopper-part");
+    let part = PartFile::of(dest);
+    let tmp = part.0.clone();
     let r = (|| -> anyhow::Result<()> {
         let mut out = std::fs::File::create(&tmp)?;
         let mut sha = sha1_smol::Sha1::new();
@@ -1689,6 +1727,26 @@ pub fn fetch_range(url: &str, start: u64, end: u64) -> anyhow::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A site that takes the request and never answers: given up on, and the
+    /// next address asked.
+    #[test]
+    fn a_stalled_loader_list_is_given_up_on_for_the_next_address() {
+        let stalled = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let urls = [
+            format!("http://{}/list", stalled.local_addr().unwrap()),
+            format!("http://{}/list", server.server_addr().to_ip().unwrap()),
+        ];
+        std::thread::spawn(move || {
+            if let Ok(rq) = server.recv() {
+                let _ = rq.respond(tiny_http::Response::from_string("[1]"));
+            }
+        });
+        let at = std::time::Instant::now();
+        assert_eq!(list_json(&urls, Duration::from_millis(500)), Some(serde_json::json!([1])));
+        assert!(at.elapsed() < Duration::from_secs(20), "{:?}", at.elapsed());
+    }
 
     /// What CurseForge really sends for a deleted project (id 100889), next
     /// to a live one: the whole answer must still read.

@@ -25,6 +25,7 @@
   let v = $state(null);
   let versions = $state([]);
   let loaders = $state([]);
+  let listing = $state(false);
   let mc = $state('');
   let lv = $state('');
   let check = $state(null);
@@ -67,7 +68,9 @@
 
   async function loadLoaders(m) {
     loaders = [];
+    listing = false;
     if (!m || !kind || kind === 'vanilla') return;
+    listing = true;
     try {
       const r = await api(`/meta/loaders/${encodeURIComponent(m)}`);
       if (m !== mc) return;
@@ -81,6 +84,8 @@
       if (m === have.minecraft && !have.version && !autoLv) autoLv = lv;
     } catch {
       loaders = [];
+    } finally {
+      if (m === mc) listing = false;
     }
   }
 
@@ -184,6 +189,13 @@
     mc;
     lv;
     if (!have) return;
+    // Until the list answers, lv is still the other Minecraft's build.
+    if (listing) {
+      checkSeq++;
+      check = null;
+      checking = checkErr = '';
+      return;
+    }
     const t = setTimeout(runCheck, 400);
     return () => clearTimeout(t);
   });
@@ -212,7 +224,7 @@
       {:else if r.can_undo}
         <div class="tiny muted">Undo puts the start files from before the change back, so it starts {label(r.from.kind, r.from.version)} again.</div>
       {:else}
-        <div class="tiny muted">No backup was made before this change, so it can't be undone here. To go back, restore one of your own backups from Backups.</div>
+        <div class="tiny muted">No backup was made before this change, so there's no Undo here. History can put Minecraft {r.from.minecraft} back for the mods it changed; the world needs one of your own backups.</div>
       {/if}
     </div>
   {/if}
@@ -235,7 +247,7 @@
           <select class="sel" bind:value={lv} disabled={!!busy} class:dirty={lv !== have.version}>
             {#each loaders as o, i (o)}<option value={o}>{o}{o === have.version && mc === have.minecraft ? ' · installed' : i === 0 ? ' · newest' : ''}</option>{/each}
           </select>
-        {:else}<span class="small muted">{mc ? `No ${NAMES[kind]} list for Minecraft ${mc}` : ''}</span>{/if}
+        {:else}<span class="small muted">{listing ? `Looking up ${NAMES[kind]} builds…` : mc ? `No ${NAMES[kind]} list for Minecraft ${mc}` : ''}</span>{/if}
       </div>
     </div>
   {:else if !kind}
@@ -245,7 +257,8 @@
   {#if changed}
     <h4>Before you change</h4>
     <div class="box">
-      {#if checking}<div class="busy small"><span class="spinner"></span>{checking}…</div>
+      {#if listing}<div class="busy small"><span class="spinner"></span>Looking up {NAMES[kind]} builds…</div>
+      {:else if checking}<div class="busy small"><span class="spinner"></span>{checking}…</div>
       {:else if checkErr}<div class="err">{checkErr}</div>
       {:else if check}
         <div class="checks">
@@ -253,7 +266,7 @@
             {check.java.ok ? (check.java.bare ? `Plain java: Hopper picks a Java ${check.java.need} at the start` : `Java ${check.java.have} fits Minecraft ${mc}`)
               : `Minecraft ${mc} needs Java ${check.java.need}: ${check.java.installed ? `Hopper switches the start script to the installed Java ${check.java.installed}` : `Hopper downloads Java ${check.java.need} (Temurin)`}`}</div>
           {#if check.same_minecraft}
-            <div><Check size={13} />{check.mod_count} mod{check.mod_count === 1 ? '' : 's'} stay on Minecraft {mc}: nothing to check</div>
+            <div><Check size={13} />{check.mod_count} mod{check.mod_count === 1 ? ' stays' : 's stay'} on Minecraft {mc}: nothing to check</div>
           {:else}
             <div class:bad={count('none') > 0}>{#if count('none')}<CircleAlert size={13} />{:else}<Check size={13} />{/if}{fits.length ? `${count('fits') + count('update')} of ${fits.length} mod${fits.length === 1 ? '' : 's'} ${count('fits') + count('update') === 1 ? 'has' : 'have'} a file for ${mc}` : 'No mods to check'}</div>
           {/if}
@@ -275,14 +288,14 @@
         {/if}
         {#if !check.same_minecraft}
           <label class="row small"><input type="checkbox" bind:checked={backupFirst} /><Archive size={13} />Back up the server first ({bytes(check.backup_size)}, Backups tab)</label>
-          {#if !backupFirst}<div class="small muted">Without a backup this can't be undone: a world opened on {mc} can't go back to {have.minecraft}.</div>{/if}
+          {#if !backupFirst}<div class="small muted">Without a backup the world can't be undone: a world opened on {mc} can't go back to {have.minecraft}.</div>{/if}
         {/if}
 
         {#if !check.same_minecraft && fits.length}
           <div class="row wrap chips">
-            <button class="chip r" class:on={modFilter === 'none'} onclick={() => (modFilter = 'none')}>{count('none')} have none</button>
-            <button class="chip y" class:on={modFilter === 'update'} onclick={() => (modFilter = 'update')}>{count('update')} need another file</button>
-            <button class="chip g" class:on={modFilter === 'fits'} onclick={() => (modFilter = 'fits')}>{count('fits')} fit as they are</button>
+            <button class="chip r" class:on={modFilter === 'none'} onclick={() => (modFilter = 'none')}>{count('none')} {count('none') === 1 ? 'has' : 'have'} none</button>
+            <button class="chip y" class:on={modFilter === 'update'} onclick={() => (modFilter = 'update')}>{count('update')} {count('update') === 1 ? 'needs' : 'need'} another file</button>
+            <button class="chip g" class:on={modFilter === 'fits'} onclick={() => (modFilter = 'fits')}>{count('fits')} {count('fits') === 1 ? 'fits as it is' : 'fit as they are'}</button>
             <button class="chip" class:on={modFilter === 'unknown'} onclick={() => (modFilter = 'unknown')}>{count('unknown')} unknown</button>
             <button class="chip" class:on={modFilter === 'all'} onclick={() => (modFilter = 'all')}>All {fits.length}</button>
           </div>
@@ -295,11 +308,13 @@
               </div>
             {:else}<div class="small muted pad">Nothing here.</div>{/each}
           </div>
-          <div class="opts small">
-            <label><input type="checkbox" bind:checked={update} /> Update the {count('update')} mods that have a file for {mc}</label>
-            <label><input type="checkbox" bind:checked={offNone} /> Turn off the {count('none')} with none{backupFirst ? ' (Undo brings them back)' : ''}</label>
-            <label><input type="checkbox" bind:checked={offUnknown} /> Turn off the {count('unknown')} unknown</label>
-          </div>
+          {#if count('update') || count('none') || count('unknown')}
+            <div class="opts small">
+              {#if count('update')}<label><input type="checkbox" bind:checked={update} /> {count('update') === 1 ? 'Update the mod that has' : `Update the ${count('update')} mods that have`} a file for {mc}</label>{/if}
+              {#if count('none')}<label><input type="checkbox" bind:checked={offNone} /> Turn off the {count('none') === 1 ? 'mod' : count('none')} with none{backupFirst ? (count('none') === 1 ? ' (Undo brings it back)' : ' (Undo brings them back)') : ''}</label>{/if}
+              {#if count('unknown')}<label><input type="checkbox" bind:checked={offUnknown} /> Turn off the {count('unknown') === 1 ? 'unknown mod' : `${count('unknown')} unknown`}</label>{/if}
+            </div>
+          {/if}
         {/if}
       {/if}
     </div>
@@ -308,7 +323,7 @@
       {#if alive}<span class="small warn">Stop the server first.</span>{/if}
       <span class="sp"></span>
       <button class="btn sm ghost" disabled={!!busy} onclick={() => { mc = have.minecraft; lv = installedLv; }}>Cancel</button>
-      <button class="btn pri" disabled={!!busy || !!checking || !check || alive || (risky && !packAck)} onclick={change}><ArrowRightLeft size={14} />{#if risky && packAck}{v.risk?.button}{:else}{backupFirst && !check?.same_minecraft ? 'Back up and change' : 'Change'} to {kind === 'vanilla' ? `Minecraft ${mc}` : mc !== have.minecraft ? `${label(kind, lv)} on ${mc}` : label(kind, lv)}{/if}</button>
+      <button class="btn pri" disabled={!!busy || listing || !!checking || !check || alive || (risky && !packAck)} onclick={change}><ArrowRightLeft size={14} />{#if risky && packAck}{v.risk?.button}{:else}{backupFirst && !check?.same_minecraft ? 'Back up and change' : 'Change'} to {kind === 'vanilla' ? `Minecraft ${mc}` : mc !== have.minecraft ? `${label(kind, lv)} on ${mc}` : label(kind, lv)}{/if}</button>
     </div>
   {:else if busy}
     <div class="busy small"><span class="spinner"></span>{busy}</div>

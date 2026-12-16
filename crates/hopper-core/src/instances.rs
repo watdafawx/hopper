@@ -77,6 +77,39 @@ pub struct Instance {
     /// again. A pack update has another file id, so it is checked once more.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub shipped_checked: u64,
+    /// What this copy last read or saved, so [`Instance::save`] writes only
+    /// what it changed since.
+    #[serde(skip)]
+    pub base: Base,
+}
+
+/// An [`Instance::base`]: `hopper.json` as a copy was read, or that copy as it
+/// last saved. None for one built from nothing, which saves as it is.
+#[derive(Default)]
+pub struct Base(Mutex<Option<Arc<Instance>>>);
+
+impl Base {
+    fn get(&self) -> Option<Arc<Instance>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set(&self, state: &Instance) {
+        let mut copy = state.clone();
+        copy.base = Base::default();
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(copy));
+    }
+}
+
+impl Clone for Base {
+    fn clone(&self) -> Self {
+        Self(Mutex::new(self.get()))
+    }
+}
+
+impl std::fmt::Debug for Base {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.get().is_some() { "Base(read)" } else { "Base(new)" })
+    }
 }
 
 /// The CurseForge app's values when they disagree with Hopper's record (see
@@ -380,10 +413,12 @@ impl Instance {
             .find(|a| a.file_name.eq_ignore_ascii_case(f))
     }
 
-    /// Writes `hopper.json` atomically (a unique temp file, then a rename),
-    /// so concurrent saves never mix; the last one wins whole. To change an
-    /// instance without overwriting what others saved meanwhile, use
-    /// [`Instance::update_on_disk`] or [`Instance::save_merged`].
+    /// Writes `hopper.json` atomically (a unique temp file, then a rename).
+    ///
+    /// Only what this copy changed since it was read goes in: what others
+    /// saved meanwhile (another install, a switch in the window, a group's
+    /// changes) stays. Every writer of the mod list comes through here, so two
+    /// of them never drop each other's entries (see [`merge`]).
     ///
     /// Refuses for an [unreadable](Instance::unreadable) instance, which
     /// would otherwise replace the damaged file with an empty one.
@@ -397,27 +432,51 @@ impl Instance {
                 self.root.join(HOPPER_FILE).display()
             );
         }
-        // What's on disk now, to note in History what this save adds or
-        // switches (records only: nothing is copied).
-        let old = crate::actor::recording().then(|| read_own(&self.root).ok().flatten()).flatten();
+        let _saving = save_lock(&self.root);
+        // What's on disk now: others' changes to keep, and what History
+        // compares with (records only: nothing is copied).
+        let old = read_own(&self.root).ok().flatten();
+        let merged = match (self.base.get(), &old) {
+            (Some(base), Some(disk)) => Some(merge(self, &base, disk)),
+            _ => None,
+        };
+        let out = merged.as_ref().unwrap_or(self);
         write_atomic(
             &self.root.join(HOPPER_FILE),
-            &serde_json::to_vec_pretty(self)?,
+            &serde_json::to_vec_pretty(out)?,
         )?;
-        crate::actor::note_save(old.as_ref(), self);
+        if crate::actor::recording() {
+            crate::actor::note_save(old.as_ref(), out);
+        }
+        // Not `out`: this copy doesn't hold what others added, and must not
+        // take it for removed by itself next time.
+        self.base.set(self);
         Ok(())
     }
 
+    /// Takes in what others saved since this copy was read, keeping its own
+    /// unsaved changes. A job calls it before it works on the mod list after
+    /// a long download.
+    pub fn refresh(&mut self) {
+        let Some(base) = self.base.get() else { return };
+        let Ok(Some(disk)) = read_own(&self.root) else { return };
+        let merged = merge(self, &base, &disk);
+        *self = merged;
+        self.base.set(&disk);
+    }
+
+    /// Says this copy holds nothing to save over a file written meanwhile
+    /// (one just made for a folder that had none).
+    pub(crate) fn mark_unchanged(&self) {
+        self.base.set(self);
+    }
+
     /// Loads `root`'s instance fresh from disk, applies `f`, and saves it,
-    /// all under a per-folder lock shared with every other `update_on_disk`
-    /// and [`save_merged`](Instance::save_merged) in this process. The safe
-    /// way for UI actions (toggle, lock, rename, settings) to change one
-    /// thing without undoing a job's concurrent save. Returns the saved
-    /// instance. Don't call `save`, `update_on_disk` or `save_merged` for the
-    /// same folder inside `f` (the lock isn't reentrant).
+    /// with every other save of the folder waiting. The safe way for UI
+    /// actions (toggle, lock, rename, settings) to change one thing. Returns
+    /// the saved instance. `f` must not wait for an [`edit_lock`].
     pub fn update_on_disk(root: &Path, f: impl FnOnce(&mut Instance)) -> anyhow::Result<Instance> {
-        let lock = root_lock(root);
-        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _saving = save_lock(root);
         let mut inst =
             load(root).ok_or_else(|| anyhow::anyhow!("{} is not an instance", root.display()))?;
         if let Some(e) = &inst.unreadable {
@@ -426,34 +485,6 @@ impl Instance {
         f(&mut inst);
         inst.save()?;
         Ok(inst)
-    }
-
-    /// Saves this copy (typically a job's, loaded before a long download)
-    /// over what is on disk now, keeping what others changed meanwhile:
-    ///
-    /// - The addon list is this copy's, except that for addons whose file
-    ///   name is not in `touched`, `enabled` and `locked` come from disk
-    ///   (the user may have toggled or locked them while the job ran).
-    /// - Addons on disk that this copy doesn't have and that aren't in
-    ///   `touched` were added by someone else; they're kept if their file
-    ///   (or its `.disabled` twin) exists.
-    /// - Addons in `touched` are exactly as in this copy (removed if absent).
-    /// - `play_seconds` and `last_played` are the larger of the two.
-    /// - Everything else (name, settings, icon, profiles, pack) is this copy's.
-    ///
-    /// `touched` holds the file names (without `.disabled`) this writer
-    /// added, removed, replaced or toggled. Runs under the same per-folder
-    /// lock as [`update_on_disk`](Instance::update_on_disk). Returns what was
-    /// saved.
-    pub fn save_merged(&self, touched: &[String]) -> anyhow::Result<Instance> {
-        let lock = root_lock(&self.root);
-        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut out = self.clone();
-        if let Some(disk) = read_own(&self.root).map_err(anyhow::Error::msg)? {
-            merge_concurrent(&mut out, disk, touched);
-        }
-        out.save()?;
-        Ok(out)
     }
 
     /// Gives this instance an [`Instance::id`] when it has none (not
@@ -564,38 +595,23 @@ fn lock_key(root: &Path) -> PathBuf {
     )
 }
 
-/// The in-process lock for one instance folder.
-fn root_lock(root: &Path) -> Arc<Mutex<()>> {
-    static LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
-        LazyLock::new(Default::default);
-    LOCKS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(lock_key(root))
-        .or_default()
-        .clone()
+/// Locks by instance folder that the thread holding one may take again:
+/// which thread holds each, and how many times it took it.
+#[derive(Default)]
+struct Locks {
+    held: Mutex<HashMap<PathBuf, (std::thread::ThreadId, usize)>>,
+    freed: std::sync::Condvar,
 }
 
-/// Which thread is changing each instance's mods, and how many times it
-/// took the lock.
-type Editing = (Mutex<HashMap<PathBuf, (std::thread::ThreadId, usize)>>, std::sync::Condvar);
-static EDITING: LazyLock<Editing> = LazyLock::new(Default::default);
+/// Jobs changing a folder's mods ([`edit_lock`]).
+static EDITING: LazyLock<Locks> = LazyLock::new(Default::default);
+/// Writers of a folder's `hopper.json`, one save long.
+static SAVING: LazyLock<Locks> = LazyLock::new(Default::default);
 
-/// Held by a job while it changes an instance's mods (an update, a group's
-/// changes, a followed pack's): another such job waits, then reads the
-/// instance again and starts from what the first one left. Two at once each
-/// saved its own list over the other's: the jar one put in stayed in the
-/// folder unlisted beside the other's, and the file one replaced was already
-/// gone, so History had no row for it.
-///
-/// The thread holding it may take it again (a job's steps do). It's not
-/// the lock [`Instance::update_on_disk`] takes: a quick change from the
-/// window never waits for a long job.
-pub fn edit_lock(root: &Path) -> EditGuard {
+fn lock(locks: &'static Locks, root: &Path) -> EditGuard {
     let key = lock_key(root);
     let me = std::thread::current().id();
-    let (held, freed) = &*EDITING;
-    let mut map = held.lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = locks.held.lock().unwrap_or_else(|e| e.into_inner());
     loop {
         match map.get(&key).map(|(who, _)| *who == me) {
             None => {
@@ -608,28 +624,46 @@ pub fn edit_lock(root: &Path) -> EditGuard {
                 }
                 break;
             }
-            Some(false) => map = freed.wait(map).unwrap_or_else(|e| e.into_inner()),
+            Some(false) => map = locks.freed.wait(map).unwrap_or_else(|e| e.into_inner()),
         }
     }
-    EditGuard { key }
+    EditGuard { key, locks }
+}
+
+fn save_lock(root: &Path) -> EditGuard {
+    lock(&SAVING, root)
+}
+
+/// Held by a job while it changes an instance's mods (an update, a group's
+/// changes, a followed pack's): another such job waits, then reads the
+/// instance again and starts from what the first one left. Two at once each
+/// replaced files from its own list: the jar one put in stayed in the folder
+/// beside the other's, and the file one replaced was already gone, so History
+/// had no row for it.
+///
+/// The thread holding it may take it again (a job's steps do). It's not
+/// the lock a save takes: a quick change from the window never waits for a
+/// long job.
+pub fn edit_lock(root: &Path) -> EditGuard {
+    lock(&EDITING, root)
 }
 
 /// See [`edit_lock`]; let go when dropped.
 pub struct EditGuard {
     key: PathBuf,
+    locks: &'static Locks,
 }
 
 impl Drop for EditGuard {
     fn drop(&mut self) {
-        let (held, freed) = &*EDITING;
-        let mut map = held.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = self.locks.held.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, n)) = map.get_mut(&self.key) {
             *n -= 1;
             if *n == 0 {
                 map.remove(&self.key);
             }
         }
-        freed.notify_all();
+        self.locks.freed.notify_all();
     }
 }
 
@@ -647,7 +681,7 @@ pub fn reload(inst: &mut Instance) {
 /// player's change). For a change that just moved jars out and saves the
 /// file itself, as the player's.
 pub fn read_saved(root: &Path) -> Option<Instance> {
-    let mut inst = read_own(root).ok().flatten()?;
+    let mut inst = tracked(read_own(root)).ok().flatten()?;
     // The path isn't in the file.
     inst.root = root.to_path_buf();
     Some(inst)
@@ -664,6 +698,16 @@ fn read_own(root: &Path) -> Result<Option<Instance>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{HOPPER_FILE} {CANT_READ}: {e}")),
     }
+}
+
+/// [`read_own`] for a copy that will be changed and saved: remembers what it
+/// read ([`Instance::base`]).
+fn tracked(read: Result<Option<Instance>, String>) -> Result<Option<Instance>, String> {
+    read.inspect(|i| {
+        if let Some(i) = i {
+            i.mark_unchanged();
+        }
+    })
 }
 
 const CANT_READ: &str = "can't be read";
@@ -937,41 +981,117 @@ fn merged_lock(imported: &Addon, own: &Addon) -> bool {
     }
 }
 
-/// [`Instance::save_merged`]'s rule: `out` is the writer's copy, `disk` what
-/// is saved now.
-fn merge_concurrent(out: &mut Instance, disk: Instance, touched: &[String]) {
-    let is_touched = |f: &str| {
-        touched
-            .iter()
-            .any(|t| t.trim_end_matches(".disabled").eq_ignore_ascii_case(f))
+/// What [`Instance::save`] writes: `ours` (the copy saving) with what
+/// `theirs` (on disk now) changed since `base` (what `ours` last read or
+/// saved). Where both changed the same thing, `ours` wins.
+///
+/// A mod entry goes by its folder and file name. One added by either side is
+/// kept; one removed by either side stays removed, unless the other changed
+/// it and its file is still there. Entries, settings and the rest are merged
+/// field by field. Equal to `ours` when nothing else was saved meanwhile.
+fn merge(ours: &Instance, base: &Instance, theirs: &Instance) -> Instance {
+    let mut out = merge_header(ours, base, theirs);
+    fn key(a: &Addon) -> (&'static str, String) {
+        (a.folder(), a.file_name.to_lowercase().trim_end_matches(".disabled").to_string())
+    }
+    fn by_key(list: &[Addon]) -> HashMap<(&'static str, String), &Addon> {
+        let mut map = HashMap::new();
+        for a in list {
+            map.entry(key(a)).or_insert(a);
+        }
+        map
+    }
+    let (was, now) = (by_key(&base.addons), by_key(&theirs.addons));
+    let mut have = std::collections::HashSet::new();
+    out.addons = Vec::with_capacity(ours.addons.len());
+    for a in &ours.addons {
+        let k = key(a);
+        let kept = match (was.get(&k), now.get(&k)) {
+            (Some(&b), Some(&t)) if t != b => merge_addon(a, b, t),
+            // Removed by another writer.
+            (Some(&b), None) if a == b || file_state(&ours.root, a).is_none() => continue,
+            _ => a.clone(),
+        };
+        have.insert(k);
+        out.addons.push(kept);
+    }
+    for t in &theirs.addons {
+        let k = key(t);
+        if !was.contains_key(&k) && have.insert(k) {
+            out.addons.push(t.clone());
+        }
+    }
+    out
+}
+
+/// [`merge`] for everything but the mod list.
+fn merge_header(ours: &Instance, base: &Instance, theirs: &Instance) -> Instance {
+    let value = |i: &Instance| {
+        let mut v = serde_json::to_value(Instance { addons: Vec::new(), ..i.clone() }).unwrap_or_default();
+        if let Some(o) = v.as_object_mut() {
+            o.remove("addons");
+        }
+        v
     };
-    for a in &mut out.addons {
-        if is_touched(&a.file_name) {
-            continue;
+    let mut v = value(ours);
+    merge_fields(&mut v, &value(base), &value(theirs), &["settings", "applied_options", "only_here"]);
+    let mut out: Instance = match serde_json::from_value(v) {
+        Ok(out) => out,
+        Err(e) => {
+            log::warn!("{}: keeping this copy's details: {e}", ours.root.display());
+            Instance { addons: Vec::new(), ..ours.clone() }
         }
-        if let Some(d) = disk.addons.iter().find(|d| same_file(d, a)) {
-            a.enabled = d.enabled;
-            a.locked = d.locked;
+    };
+    out.root = ours.root.clone();
+    out.unreadable = ours.unreadable.clone();
+    out.base = ours.base.clone();
+    // Both counted play time: the larger.
+    if ours.play_seconds != base.play_seconds && theirs.play_seconds != base.play_seconds {
+        out.play_seconds = ours.play_seconds.max(theirs.play_seconds);
+    }
+    if ours.last_played != base.last_played && theirs.last_played != base.last_played {
+        out.last_played = ours.last_played.clone().max(theirs.last_played.clone());
+    }
+    // An id is given once: a copy read before that must not give another.
+    if base.id.is_empty() && !theirs.id.is_empty() {
+        out.id = theirs.id.clone();
+    }
+    out
+}
+
+/// Takes `theirs`' value into `ours` for each field `ours` left as it was in
+/// `base`. The fields in `maps` are merged key by key the same way.
+fn merge_fields(ours: &mut serde_json::Value, base: &serde_json::Value, theirs: &serde_json::Value, maps: &[&str]) {
+    use serde_json::{Map, Value};
+    let (Some(o), Some(b), Some(t)) = (ours.as_object_mut(), base.as_object(), theirs.as_object()) else { return };
+    let keys: std::collections::BTreeSet<String> = o.keys().chain(b.keys()).chain(t.keys()).cloned().collect();
+    let empty = || Value::Object(Map::new());
+    for k in keys {
+        if maps.contains(&k.as_str()) {
+            let mut inner = o.get(&k).cloned().unwrap_or_else(empty);
+            merge_fields(&mut inner, &b.get(&k).cloned().unwrap_or_else(empty), &t.get(&k).cloned().unwrap_or_else(empty), &[]);
+            if inner.as_object().is_some_and(Map::is_empty) {
+                o.remove(&k);
+            } else {
+                o.insert(k, inner);
+            }
+        } else if o.get(&k) == b.get(&k) {
+            match t.get(&k) {
+                Some(v) => o.insert(k, v.clone()),
+                None => o.remove(&k),
+            };
         }
     }
-    for d in disk.addons {
-        if is_touched(&d.file_name) || out.addons.iter().any(|a| same_file(a, &d)) {
-            continue;
-        }
-        if file_state(&out.root, &d).is_some() {
-            out.addons.push(d);
-        }
-    }
-    out.play_seconds = out.play_seconds.max(disk.play_seconds);
-    out.last_played = out.last_played.take().max(disk.last_played);
-    // A copy loaded before the id was given must not take it away again.
-    if out.id.is_empty() {
-        out.id = disk.id;
-    }
-    // A mod marked "Only on this PC" while the job ran stays marked.
-    for (k, v) in disk.only_here {
-        out.only_here.entry(k).or_insert(v);
-    }
+}
+
+/// [`merge_fields`] for one mod entry.
+fn merge_addon(ours: &Addon, base: &Addon, theirs: &Addon) -> Addon {
+    let value = |a: &Addon| serde_json::to_value(a).unwrap_or_default();
+    let mut v = value(ours);
+    merge_fields(&mut v, &value(base), &value(theirs), &[]);
+    let mut out: Addon = serde_json::from_value(v).unwrap_or_else(|_| ours.clone());
+    out.checking = ours.checking;
+    out
 }
 
 /// The instance in `root`, importing (or re-importing) CurseForge's files
@@ -981,7 +1101,7 @@ fn merge_concurrent(out: &mut Instance, disk: Instance, touched: &[String]) {
 pub fn load(root: &Path) -> Option<Instance> {
     let cf_file = root.join("minecraftinstance.json");
     let cf_time = mtime(&cf_file);
-    let own = match read_own(root) {
+    let own = match tracked(read_own(root)) {
         Ok(own) => own,
         Err(e) => {
             log::warn!("{}: {e}", root.display());
@@ -1016,6 +1136,12 @@ pub fn load(root: &Path) -> Option<Instance> {
             // keeping Hopper-only settings.
             let Imported { inst: mut imported, cf_manifest, disk_manifest } = import_curseforge(root)?;
             imported.imported_from_cf = cf_time;
+            // Saved as its difference from Hopper's file as read, so what
+            // another writer saves meanwhile stays.
+            match own.as_ref().and_then(|o| o.base.get()) {
+                Some(base) => imported.base.set(&base),
+                None => imported.base.set(&Instance::default()),
+            }
             if let Some(own) = own {
                 settle_cf_change(&mut imported, &own, cf_manifest.as_ref(), disk_manifest.as_ref(), root);
                 merge_reimport(&mut imported, own, root);
@@ -1148,7 +1274,7 @@ pub fn folder_may_hold_id(dir: &Path, id: &str) -> bool {
 pub fn load_foreign(f: &crate::launchers::Foreign) -> Option<Instance> {
     let root = &f.game_dir;
     let meta_time = mtime(&f.meta_file);
-    let own = match read_own(root) {
+    let own = match tracked(read_own(root)) {
         Ok(own) => own,
         Err(e) => {
             return Some(Instance {
@@ -1492,6 +1618,7 @@ fn import_curseforge(root: &Path) -> Option<Imported> {
         cf_change: None,
         only_here: Default::default(),
         shipped_checked: 0,
+        base: Base::default(),
     };
     Some(Imported { inst, cf_manifest, disk_manifest: manifest })
 }
@@ -1956,7 +2083,6 @@ mod tests {
         assert_eq!(inst.name, root.file_name().unwrap().to_string_lossy());
         assert!(inst.save().is_err());
         assert!(Instance::update_on_disk(&root, |i| i.play_seconds = 1).is_err());
-        assert!(inst.save_merged(&[]).is_err());
         assert_eq!(
             fs::read(root.join(HOPPER_FILE)).unwrap(),
             b"{\"name\": \"Broken"
@@ -2023,53 +2149,108 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// The data loss this guards: installs running at once each saved the
+    /// list it had loaded, so the last save dropped the others' mods.
     #[test]
-    fn save_merged_keeps_others_changes() {
-        let root = temp("merged");
-        for f in ["a.jar", "b.jar", "c.jar", "ui-added.jar"] {
+    fn saves_at_once_keep_every_mod() {
+        let root = temp("saves-at-once");
+        Instance { name: "M".into(), root: root.clone(), format: FORMAT, ..Default::default() }.save().unwrap();
+        // All read before any saves, as jobs do while their files download.
+        let loaded = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            for n in 0..8 {
+                let (root, loaded) = (&root, &loaded);
+                s.spawn(move || {
+                    let mut inst = load(root).unwrap();
+                    loaded.wait();
+                    for file in [format!("{n}-a.jar"), format!("{n}-b.jar")] {
+                        fs::write(root.join("mods").join(&file), "x").unwrap();
+                        inst.addons.push(addon(&file, |_| {}));
+                        inst.save().unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(load(&root).unwrap().addons.len(), 16);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_stale_copy_saves_only_what_it_changed() {
+        let root = temp("stale");
+        for f in ["a.jar", "b.jar", "c.jar", "gone.jar", "old.jar", "ui-added.jar"] {
             fs::write(root.join("mods").join(f), "x").unwrap();
         }
-        let base = Instance {
+        Instance {
             name: "M".into(),
             root: root.clone(),
             format: FORMAT,
             play_seconds: 10,
-            addons: vec![
-                addon("a.jar", |_| {}),
-                addon("b.jar", |_| {}),
-                addon("old.jar", |_| {}),
-            ],
+            addons: vec![addon("a.jar", |_| {}), addon("b.jar", |_| {}), addon("gone.jar", |_| {}), addon("old.jar", |_| {})],
             ..Default::default()
-        };
-        base.save().unwrap();
+        }
+        .save()
+        .unwrap();
 
-        // A job starts from `base`: it replaces old.jar with c.jar.
-        let mut job = base.clone();
-        job.addons.retain(|a| a.file_name != "old.jar");
-        job.addons.push(addon("c.jar", |_| {}));
+        // A job loads the instance: it will replace old.jar with c.jar.
+        let mut job = load(&root).unwrap();
 
-        // Meanwhile the user disables b, locks a, adds a mod, and plays.
+        // Meanwhile the user disables b, locks a, removes gone, adds a mod,
+        // gives it more memory and plays.
         Instance::update_on_disk(&root, |i| {
             i.addons[1].enabled = false;
             i.addons[0].locked = true;
+            i.addons.retain(|a| a.file_name != "gone.jar");
             i.addons.push(addon("ui-added.jar", |_| {}));
+            i.settings.memory_mb = 6144;
             i.play_seconds = 500;
         })
         .unwrap();
         fs::rename(root.join("mods/b.jar"), root.join("mods/b.jar.disabled")).unwrap();
+        fs::remove_file(root.join("mods/gone.jar")).unwrap();
 
-        let saved = job
-            .save_merged(&["old.jar".into(), "c.jar".into()])
-            .unwrap();
-        let disk = load(&root).unwrap();
-        for i in [&saved, &disk] {
+        let check = |expect_old: bool| {
+            let i = load(&root).unwrap();
             assert!(i.addon_by_file("a.jar").unwrap().locked);
             assert!(!i.addon_by_file("b.jar").unwrap().enabled);
-            assert!(i.addon_by_file("c.jar").is_some());
-            assert!(i.addon_by_file("old.jar").is_none());
+            assert!(i.addon_by_file("gone.jar").is_none());
+            assert_eq!(i.addon_by_file("old.jar").is_some(), expect_old);
             assert!(i.addon_by_file("ui-added.jar").is_some());
+            assert_eq!(i.settings.memory_mb, 6144);
+            assert_eq!(i.settings.java_args, "-Dx");
             assert_eq!(i.play_seconds, 500);
+            i
+        };
+        job.addons.retain(|a| a.file_name != "old.jar");
+        job.addons.push(addon("c.jar", |_| {}));
+        job.settings.java_args = "-Dx".into();
+        job.save().unwrap();
+        assert!(check(false).addon_by_file("c.jar").is_some());
+        // The job saving again (it never saw what the user did) still keeps it.
+        job.addons.retain(|a| a.file_name != "c.jar");
+        job.save().unwrap();
+        assert!(check(false).addon_by_file("c.jar").is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn refresh_takes_others_changes_and_keeps_its_own() {
+        let root = temp("refresh");
+        for f in ["mine.jar", "theirs.jar"] {
+            fs::write(root.join("mods").join(f), "x").unwrap();
         }
+        Instance { name: "M".into(), root: root.clone(), format: FORMAT, ..Default::default() }.save().unwrap();
+        let mut job = load(&root).unwrap();
+        job.addons.push(addon("mine.jar", |_| {}));
+        Instance::update_on_disk(&root, |i| i.addons.push(addon("theirs.jar", |_| {}))).unwrap();
+        job.refresh();
+        assert_eq!(job.addons.len(), 2);
+        job.save().unwrap();
+        assert_eq!(load(&root).unwrap().addons.len(), 2);
+        // What it took in and then removed is removed.
+        job.addons.retain(|a| a.file_name != "theirs.jar");
+        job.save().unwrap();
+        assert!(load(&root).unwrap().addon_by_file("theirs.jar").is_none());
         let _ = fs::remove_dir_all(&root);
     }
 

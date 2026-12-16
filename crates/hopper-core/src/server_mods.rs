@@ -119,6 +119,8 @@ pub fn load(root: &Path, name: &str, console_version: &str) -> anyhow::Result<(I
         format: instances::FORMAT,
         ..Default::default()
     };
+    // Made for a folder that had none: one written meanwhile stands.
+    i.mark_unchanged();
     i.save()?;
     Ok((i, false))
 }

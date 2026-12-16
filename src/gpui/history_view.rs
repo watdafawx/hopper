@@ -927,6 +927,9 @@ impl BackupsView {
         let root = self.root.clone();
         let downloads = files.iter().any(|f| f.download);
         let roll_back = all_updates(&files);
+        // To see whether "Back to" or Undo all moves the version.
+        let version = |s: &crate::store::Store| s.instance(&root).map(|i| (i.game_version.clone(), i.loader.clone()));
+        let was = version(self.store.read(cx));
         let Some(slot) = queue_undo(self.store.read(cx), &root, files, pack, mc) else {
             window.push_notification(Notification::error("That instance is gone."), cx);
             return;
@@ -943,6 +946,7 @@ impl BackupsView {
                     return;
                 };
                 this.after_undo(&done, roll_back, window, cx);
+                this.store.update(cx, |s, _| s.version_went_back(&this.root, was));
                 if let Some((name, r)) = pack_said {
                     this.say_pack(&name, &r, window, cx);
                 }

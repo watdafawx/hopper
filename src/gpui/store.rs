@@ -3569,6 +3569,18 @@ impl Store {
         });
     }
 
+    /// After History put an instance's Minecraft version or loader back
+    /// (`was`: what it had before): installs the loader now, as a change in
+    /// Settings does, and looks for pack updates for that version.
+    pub fn version_went_back(&mut self, root: &Path, was: Option<(String, String)>) {
+        let Some(inst) = self.instance(root) else { return };
+        if was.is_none_or(|was| was == (inst.game_version.clone(), inst.loader.clone())) {
+            return;
+        }
+        self.install_loader(inst.clone());
+        self.recheck_pack(root);
+    }
+
     /// The instance's pack offer was looked up for the Minecraft version it
     /// had: drops it and looks again, so an "Update to" the new version has
     /// no file for goes away.

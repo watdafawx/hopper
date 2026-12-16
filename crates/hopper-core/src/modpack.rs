@@ -171,6 +171,7 @@ pub struct Pending {
 /// `asked` wants them, unless an action already did: for a request made where
 /// no action was known (a group's download, which runs before its records).
 pub fn ask_for(root: &Path, project: u64, asked: &crate::actor::Asked) -> anyhow::Result<()> {
+    let _one = pending_lock();
     let mut list: Vec<Pending> = fs::read(root.join(PENDING_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let mut changed = false;
     for p in list.iter_mut().filter(|p| p.project_id == project && p.asked.is_none()) {
@@ -240,9 +241,7 @@ fn clear_pending_at(root: &Path) -> anyhow::Result<()> {
 /// Adds files to download by hand to an instance's list (a file already
 /// listed — or an older pending file of the same project — is replaced).
 pub fn add_pending(root: &Path, more: &[Pending]) -> anyhow::Result<()> {
-    // Several downloads find website-only files at once.
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = pending_lock();
     let mut list: Vec<Pending> = fs::read(root.join(PENDING_FILE))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -262,6 +261,7 @@ pub fn remove_pending_projects(root: &Path, projects: &[u64]) -> anyhow::Result<
     if projects.is_empty() || !root.join(PENDING_FILE).is_file() {
         return Ok(false);
     }
+    let _one = pending_lock();
     let mut list: Vec<Pending> = fs::read(root.join(PENDING_FILE))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -386,11 +386,13 @@ fn place_ready<'a>(inst: &mut Instance, ready: impl Iterator<Item = &'a (Pending
         placed.push(p.name.clone());
     }
     if !ready.is_empty() {
+        let one = pending_lock();
         let left: Vec<Pending> = pending_downloads(inst)
             .into_iter()
             .filter(|p| !ready.iter().any(|(r, _)| r.file_name == p.file_name))
             .collect();
         write_pending(&inst.root, &left)?;
+        drop(one);
         inst.save()?;
     }
     Ok(())
@@ -475,6 +477,13 @@ pub fn pages_to_fetch(pending: &[Pending], tried: &std::collections::HashSet<Str
     out
 }
 
+/// Held while the pending list is read and written back: installs running at
+/// once find website-only files together.
+fn pending_lock() -> std::sync::MutexGuard<'static, ()> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn write_pending(root: &Path, pending: &[Pending]) -> anyhow::Result<()> {
     if pending.is_empty() {
         return clear_pending_at(root);
@@ -488,6 +497,7 @@ fn write_pending(root: &Path, pending: &[Pending]) -> anyhow::Result<()> {
 /// Makes `pending` the instance's list after a pack install or update,
 /// each file noting the action that asks for it ([`stamp_asked`]).
 fn set_pending(root: &Path, mut pending: Vec<Pending>) -> anyhow::Result<()> {
+    let _one = pending_lock();
     let old = fs::read(root.join(PENDING_FILE)).ok().and_then(|b| serde_json::from_slice::<Vec<Pending>>(&b).ok()).unwrap_or_default();
     stamp_asked(root, &mut pending, &old);
     write_pending(root, &pending)
