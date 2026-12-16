@@ -133,6 +133,9 @@ pub struct Engine {
     /// group's records of it still come in (acked, hashed, passed on) but
     /// are never applied, held, compared or shown as differing.
     pub shared: BTreeSet<Key>,
+    /// The player answered "use a friend's Java settings?" or flipped a
+    /// switch themselves: never asked again for this copy.
+    pub java_asked: bool,
     /// [`Engine::registers`] as last worked out (not saved).
     pub(crate) folded: Folded,
 }
@@ -382,6 +385,24 @@ impl Engine {
                 self.log.changes.get(winner).map(|(c, _)| c).filter(|c| c.now != Value::Gone)
             })
             .collect()
+    }
+
+    /// The Java settings a friend shares that this copy could take, and who
+    /// last set them: what to ask about once. None once answered, or when
+    /// any switch is on already.
+    pub fn java_offer(&self) -> Option<(Vec<String>, Vec<Key>)> {
+        if self.java_asked || !self.shared.is_empty() {
+            return None;
+        }
+        let (mut who, mut keys) = (Vec::new(), Vec::new());
+        for (key, change) in Key::JAVA.iter().zip(self.group_values(&Key::JAVA)) {
+            let Some(c) = change.filter(|c| c.dot.author != self.me) else { continue };
+            keys.push(key.clone());
+            if !who.contains(&c.name) {
+                who.push(c.name.clone());
+            }
+        }
+        (!keys.is_empty()).then_some((who, keys))
     }
 
     /// Turns a Java switch of this copy on or off. Switching is no change of

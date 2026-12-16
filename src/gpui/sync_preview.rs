@@ -185,7 +185,7 @@ fn state_of(name: &str) -> (SyncState, usize) {
         "sy-game" => (SyncState::Behind { changes: 3, from: vec!["Mia".into()], step: BehindStep::Game }, 0),
         "sy-failed" => (SyncState::Behind { changes: 2, from: vec!["Mia".into()], step: BehindStep::Failed }, 0),
         "sy-sending" => (SyncState::Sending { changes: 2, held: false }, 0),
-        "sy-waiting-update" => (SyncState::WaitingForUpdate { who: vec!["Alice".into(), "Bob".into(), "Cara".into()] }, 0),
+        "sy-waiting-update" => (SyncState::WaitingForUpdate { who: vec!["Alice".into(), "Bob".into(), "Cara".into()], others: true }, 0),
         "sy-held" => (SyncState::Sending { changes: 2, held: true }, 0),
         "sy-not-sent" => (SyncState::NotSent { changes: 2 }, 0),
         "sy-offline" => (SyncState::Offline { to_send: 2 }, 0),

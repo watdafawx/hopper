@@ -20,6 +20,20 @@ fn pair() -> hopper_core::synccore::sim::Group {
 }
 
 #[test]
+fn a_friend_is_asked_once_about_what_another_shares() {
+    let mut g = pair();
+    assert_eq!(g.engine("B").java_offer(), None, "nobody shares anything yet");
+    g.java_switch("A", &Key::JvmArgs, true);
+    g.settle();
+    assert_eq!(g.engine("B").java_offer(), Some((vec!["A".to_string()], vec![Key::JvmArgs])));
+    // Never the one who shares it, and not once a switch is on.
+    assert_eq!(g.engine("A").java_offer(), None);
+    g.java_switch("B", &Key::JvmArgs, true);
+    g.settle();
+    assert_eq!(g.engine("B").java_offer(), None);
+}
+
+#[test]
 fn switched_off_nothing_leaves_or_lands() {
     let mut g = pair();
     g.edit("A", Key::JvmArgs, t("-XX:+UseShenandoahGC"));

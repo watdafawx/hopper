@@ -270,6 +270,19 @@ pub fn summary(on: &dyn Fn(&Key) -> bool) -> Option<String> {
     Some(s)
 }
 
+/// The question asked of a member whose switches are off when friends share
+/// Java settings: (the question's first line, what saying yes does).
+pub fn offer(who: &[String], keys: &[Key], pack: &str) -> (String, String) {
+    let names: Vec<String> = who.iter().map(|n| if n.is_empty() { "A friend".to_string() } else { n.clone() }).collect();
+    let what = and_list(&keys.iter().map(|k| lower(title(k))).collect::<Vec<_>>());
+    let title = format!("{} {} {what} for {pack}", and_list(&names), if names.len() > 1 { "share" } else { "shares" });
+    let mut body = "Use theirs on this PC? Yours are replaced, and History can undo it.".to_string();
+    if keys.contains(&Key::Java) {
+        body.push_str(" Nothing downloads until you say so.");
+    }
+    (title, body)
+}
+
 /// "a, b and c".
 fn and_list(items: &[String]) -> String {
     match items {
@@ -359,6 +372,16 @@ pub fn confirm(here: &Here, key: &Key, group: &str, theirs: Option<&Theirs>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_question_names_who_what_and_the_pack() {
+        let (title, body) = offer(&["Mia".into()], &[Key::JvmArgs, Key::Java], "ATM10");
+        assert_eq!(title, "Mia shares Java arguments and Java version for ATM10");
+        assert_eq!(body, "Use theirs on this PC? Yours are replaced, and History can undo it. Nothing downloads until you say so.");
+        let (title, body) = offer(&["".into(), "Noah".into()], &[Key::Memory], "ATM10");
+        assert_eq!(title, "A friend and Noah share memory for ATM10");
+        assert!(!body.contains("downloads"));
+    }
 
     fn java(major: u32, vendor: &str, graal: bool, exe: &str) -> JavaInstall {
         JavaInstall { exe: exe.into(), version: format!("{major}.0.1"), major, vendor: vendor.into(), is_64bit: true, graalvm: graal }

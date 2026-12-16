@@ -53,6 +53,8 @@ struct Saved {
     /// The Java switches turned on (`Engine::shared`).
     #[serde(default)]
     shared: Vec<Key>,
+    #[serde(default)]
+    java_asked: bool,
 }
 
 /// The engine as bytes.
@@ -76,6 +78,7 @@ pub fn encode(e: &Engine) -> Vec<u8> {
         pack_keeps: e.pack_keeps.iter().cloned().collect(),
         pack_keeps_at: e.pack_keeps_at.clone(),
         shared: e.shared.iter().cloned().collect(),
+        java_asked: e.java_asked,
     };
     serde_json::to_vec(&saved).expect("saved state is plain data")
 }
@@ -105,6 +108,7 @@ pub fn decode(bytes: &[u8], copy: &str) -> Option<Engine> {
         pack_keeps: s.pack_keeps.into_iter().collect(),
         pack_keeps_at: s.pack_keeps_at,
         shared: s.shared.into_iter().collect(),
+        java_asked: s.java_asked,
         // Set by the app on each start, so not saved.
         kept_here: BTreeSet::new(),
         game_running: false,
@@ -316,6 +320,7 @@ mod tests {
         e.allow_source(&Key::Mod("src:a.jar".into()));
         e.outdated.insert("noah".into());
         e.shared.insert(Key::Memory);
+        e.java_asked = true;
         e
     }
 

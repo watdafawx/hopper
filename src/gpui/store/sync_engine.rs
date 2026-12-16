@@ -180,6 +180,8 @@ pub struct SyncCore {
     /// Website-only download pages the download window already opened by
     /// itself for a group copy, this run (see [`Store::sync_fetch_by_hand`]).
     fetched: HashSet<String>,
+    /// Copies already asked about a friend's Java settings, this run.
+    java_offered: HashSet<String>,
 }
 
 impl SyncCore {
@@ -463,6 +465,43 @@ impl Store {
         }
         if self.sync.ticks % 4 == 0 {
             self.sync_java_follow();
+            self.sync_java_offers(cx);
+        }
+    }
+
+    /// The Java switches are off by default, so a friend who shares theirs
+    /// would reach nobody unless each member is asked.
+    fn sync_java_offers(&mut self, cx: &mut Context<Self>) {
+        let offers: Vec<_> = self
+            .sync
+            .slots
+            .iter()
+            .filter(|(local, _)| !self.sync.java_offered.contains(*local))
+            .filter_map(|(local, s)| s.engine.java_offer().map(|(who, keys)| (local.clone(), s.root.clone(), who, keys)))
+            .collect();
+        for (local, root, who, keys) in offers {
+            self.sync.java_offered.insert(local);
+            cx.emit(StoreEvent::JavaOffer { root, who, keys });
+        }
+    }
+
+    /// The answer to that question: take theirs, or keep this PC's and never
+    /// ask again.
+    pub fn sync_java_answer(&mut self, root: &Path, keys: &[Key], take: bool, cx: &mut Context<Self>) {
+        if take {
+            for key in keys {
+                self.sync_java_switch(root, key.clone(), true, cx);
+            }
+            // Its Java row offers the download, when there is one.
+            if keys.contains(&Key::Java) {
+                cx.emit(StoreEvent::ShowSettings(root.to_path_buf()));
+            }
+        } else {
+            for slot in self.sync.slots.values_mut().filter(|s| s.root == root) {
+                slot.engine.java_asked = true;
+                slot.dirty = true;
+                Self::sync_save(slot);
+            }
         }
     }
 
@@ -1094,13 +1133,14 @@ impl Store {
         // Who could still take this PC's changes in: friends of the group on an
         // older Hopper never will; a current one that hasn't acked yet may.
         let me = self.mailbox_id();
-        let (mut friends_old, mut current_unacked) = (Vec::new(), false);
+        let (mut friends_old, mut current_unacked, mut friends_current) = (Vec::new(), false, false);
         let others = self.mailbox_groups().iter().find(|g| g.id == slot.group).map(|g| g.members.as_slice()).unwrap_or_default();
         for m in others.iter().filter(|m| m.joined && m.id != me && !slot.newer.contains(&m.id)) {
             if slot.engine.outdated.contains(&m.id) {
                 friends_old.push(if m.name.is_empty() { self.sync_member_name(slot, &m.id) } else { m.name.clone() });
-            } else if !slot.engine.acked_by(&m.id) {
-                current_unacked = true;
+            } else {
+                friends_current = true;
+                current_unacked |= !slot.engine.acked_by(&m.id);
             }
         }
         Some(sync_state(&SyncIn {
@@ -1111,6 +1151,7 @@ impl Store {
             too_old,
             friends_old,
             current_unacked,
+            friends_current,
             connected,
             unsent: slot.unsent,
             applying: slot.applying || self.group_pulling(root),
@@ -1478,6 +1519,7 @@ impl Store {
                     slot.engine.switch(&key, false, Value::Gone);
                 }
             }
+            slot.engine.java_asked = true;
             slot.dirty = true;
             Self::sync_save(slot);
         }

@@ -293,6 +293,46 @@ impl AppView {
                     });
                     window.push_notification(n, cx);
                 }
+                StoreEvent::JavaOffer { root, who, keys } => {
+                    // One per pack, up until answered, like a pack offer.
+                    struct JavaOffer;
+                    let pack = this.store.read(cx).instance(root).map(|i| i.name.clone()).unwrap_or_default();
+                    let (title, body) = hopper::java_sync::offer(who, keys, &pack);
+                    let (store, root, keys) = (this.store.clone(), root.clone(), keys.clone());
+                    let key = SharedString::from(format!("java-offer:{}", root.display()));
+                    let n = gpui_kit::component::notification::Notification::new().id1::<JavaOffer>(key).autohide(false).content(move |_, _, cx| {
+                        let (s1, s2, r1, r2) = (store.clone(), store.clone(), root.clone(), root.clone());
+                        let (k1, k2) = (keys.clone(), keys.clone());
+                        v_flex()
+                            .gap_2()
+                            .child(div().text_sm().font_semibold().child(title.clone()))
+                            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(body.clone()))
+                            .child(
+                                h_flex()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("java-offer-no")
+                                            .label("Keep mine")
+                                            .tooltip("You can turn these on later in this pack's Settings, under Group sync")
+                                            .small()
+                                            .outline()
+                                            .on_click(cx.listener(move |note, _, window, cx| {
+                                                s1.update(cx, |s, cx| s.sync_java_answer(&r1, &k1, false, cx));
+                                                note.dismiss(window, cx);
+                                            })),
+                                    )
+                                    .child(Button::new("java-offer-yes").label("Use theirs").small().primary().on_click(cx.listener(
+                                        move |note, _, window, cx| {
+                                            s2.update(cx, |s, cx| s.sync_java_answer(&r2, &k2, true, cx));
+                                            note.dismiss(window, cx);
+                                        },
+                                    ))),
+                            )
+                            .into_any_element()
+                    });
+                    window.push_notification(n, cx);
+                }
                 StoreEvent::GroupNeeds(ask) => crate::group_needs::open(this.store.clone(), (**ask).clone(), window, cx),
                 StoreEvent::PackOffer { e, group, text } => {
                     // One toast per pack, up until answered: Get opens the
@@ -769,11 +809,12 @@ impl AppView {
                 "new" => crate::dialogs::open_create(this.store.clone(), window, cx),
                 // The toasts with a button, with sample words, to check
                 // their layout without a friend or GitHub to set them off.
-                "toast-shared" | "toast-arrived" | "toast-github" => {
+                "toast-shared" | "toast-arrived" | "toast-github" | "toast-java" => {
                     let root = this.store.read(cx).instances().first().map(|i| i.root.clone()).unwrap_or_default();
                     let (m, mod_name, who) = ("watermedia".to_string(), "WATERMeDIA: Multimedia API".to_string(), "McFawx".to_string());
                     let event = match d.as_str() {
                         "toast-shared" => StoreEvent::SettingsShared { root, m, mod_name, who },
+                        "toast-java" => StoreEvent::JavaOffer { root, who: vec!["Mia".into()], keys: vec![hopper::synccore::Key::JvmArgs, hopper::synccore::Key::Java] },
                         "toast-arrived" => StoreEvent::SettingsArrived {
                             root,
                             wrote: hopper::configsync::Wrote1 { m, mod_name, n: 3, who, keys: Vec::new() },

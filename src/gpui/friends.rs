@@ -3863,7 +3863,7 @@ mod tests {
         use hopper::syncchip::SyncState;
         let sent = SyncState::Sending { changes: 2, held: false };
         let held = SyncState::Sending { changes: 2, held: true };
-        let waiting = SyncState::WaitingForUpdate { who: vec!["Mia".into()] };
+        let waiting = SyncState::WaitingForUpdate { who: vec!["Mia".into()], others: false };
         let step = Status::InStep { checked: None };
         assert!(pull_is_idle(Some(&sent), &step));
         assert!(pull_is_idle(Some(&waiting), &step));
@@ -3877,7 +3877,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn waiting_for_update_names_old_friends_only_once() {
         use hopper::syncchip::SyncState;
-        assert!(names_old_friends(&SyncState::WaitingForUpdate { who: vec!["Mia".into()] }));
+        assert!(names_old_friends(&SyncState::WaitingForUpdate { who: vec!["Mia".into()], others: false }));
         assert!(!names_old_friends(&SyncState::InSync { checked: None }));
     }
 

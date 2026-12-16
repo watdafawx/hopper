@@ -140,7 +140,9 @@ pub enum SyncState {
     /// This PC's own changes are saved, but everyone who could still take them
     /// in is on an older Hopper (`who`: their names, blank when unknown). Nothing
     /// is in flight; it waits for them to update.
-    WaitingForUpdate { who: Vec<String> },
+    /// `others`: friends on a current Hopper are in the group too, and have
+    /// everything.
+    WaitingForUpdate { who: Vec<String>, others: bool },
     /// This PC's own changes are on their way (`held`: kept for Push).
     Sending { changes: usize, held: bool },
     /// This PC's own changes have not reached the friends service yet, and it
@@ -200,6 +202,8 @@ pub struct SyncIn {
     /// yet (or hasn't been heard from): the changes can still be acked, so
     /// "Sending" stays true.
     pub current_unacked: bool,
+    /// Some friend of the group is on a current Hopper.
+    pub friends_current: bool,
     pub connected: bool,
     /// How many of this PC's own changes the friends service has not taken
     /// yet (`Engine::unsent`), whether it is offline, mid-send or waiting for
@@ -251,7 +255,7 @@ pub fn sync_state(i: &SyncIn) -> SyncState {
         // when nobody who could still ack is on a current Hopper, nothing is
         // in flight: say what it waits for.
         S::Sending(_) if !i.push_by_hand && !i.friends_old.is_empty() && !i.current_unacked => {
-            SyncState::WaitingForUpdate { who: i.friends_old.clone() }
+            SyncState::WaitingForUpdate { who: i.friends_old.clone(), others: i.friends_current }
         }
         S::Sending(n) => SyncState::Sending { changes: *n, held: i.push_by_hand },
         _ if !i.connected => SyncState::Offline { to_send: 0 },
@@ -391,16 +395,26 @@ pub fn group_look(state: &SyncState, now: u64) -> GroupLook {
                 ),
             }
         }
-        SyncState::WaitingForUpdate { who } => {
+        SyncState::WaitingForUpdate { who, others } => {
             let (names, plural) = old_friends(who);
-            (
-                // Quiet and still: nothing is in flight, so no spinner.
-                mk(Tone::Quiet, Behind, "Waiting for friends to update".to_string(), "Waiting"),
-                "Friends need to update Hopper".to_string(),
+            let n = who.len().max(1);
+            let line = if *others {
+                // Say who has it, or this reads as if nothing is syncing.
+                format!(
+                    "Everyone else has your changes. {names} {} them once they update Hopper.",
+                    if plural { "get" } else { "gets" },
+                )
+            } else {
                 format!(
                     "{names} {} on an older Hopper. Your changes are saved and reach them once they update.",
                     if plural { "are" } else { "is" },
-                ),
+                )
+            };
+            (
+                // Quiet and still: nothing is in flight, so no spinner.
+                mk(Tone::Quiet, Behind, if n == 1 { "1 friend needs to update".to_string() } else { format!("{n} friends need to update") }, "Waiting"),
+                "Friends need to update Hopper".to_string(),
+                line,
                 None,
             )
         }
@@ -1197,6 +1211,7 @@ mod sync_state_tests {
             too_old: None,
             friends_old: vec![],
             current_unacked: false,
+            friends_current: false,
             connected: true,
             unsent: 0,
             applying: false,
@@ -1260,8 +1275,8 @@ mod sync_state_tests {
             SyncState::Behind { changes: 1, from: vec![], step: BehindStep::Waiting },
             SyncState::Behind { changes: 1, from: vec![], step: BehindStep::Game },
             SyncState::Behind { changes: 1, from: vec![], step: BehindStep::Failed },
-            SyncState::WaitingForUpdate { who: vec!["Mia".into()] },
-            SyncState::WaitingForUpdate { who: vec![] },
+            SyncState::WaitingForUpdate { who: vec!["Mia".into()], others: true },
+            SyncState::WaitingForUpdate { who: vec![], others: false },
             SyncState::Sending { changes: 3, held: false },
             SyncState::Sending { changes: 3, held: true },
             SyncState::NotSent { changes: 2 },
@@ -1301,12 +1316,12 @@ mod sync_state_tests {
     #[test]
     fn all_friends_on_an_older_hopper_wait_for_them() {
         let st = sync_state(&old(&["Alice", "Bob", "Cara"]));
-        assert_eq!(st, SyncState::WaitingForUpdate { who: vec!["Alice".into(), "Bob".into(), "Cara".into()] });
+        assert_eq!(st, SyncState::WaitingForUpdate { who: vec!["Alice".into(), "Bob".into(), "Cara".into()], others: false });
         // Between Behind and Sending in the table.
         assert!(st.rank() > SyncState::Behind { changes: 1, from: vec![], step: BehindStep::Waiting }.rank());
         assert!(st.rank() < SyncState::Sending { changes: 1, held: false }.rank());
         let l = group_look(&st, 0);
-        assert_eq!(l.look.label, "Waiting for friends to update");
+        assert_eq!(l.look.label, "3 friends need to update");
         assert_eq!(l.title, "Friends need to update Hopper");
         assert_eq!(l.line, "Alice, Bob and Cara are on an older Hopper. Your changes are saved and reach them once they update.");
         // Nothing is in flight: no spinner, a quiet tone, nothing the player must do.
@@ -1327,7 +1342,7 @@ mod sync_state_tests {
         assert_eq!(hopper_of("Sam"), "Sam's Hopper");
         assert_eq!(hopper_of(""), "A friend's Hopper");
         assert_eq!(hopper_of(&member_of("Drunk Gamblers")), "The Hopper of a member of Drunk Gamblers");
-        let line = |who: &str| group_look(&SyncState::WaitingForUpdate { who: vec![who.to_string()] }, 0).line;
+        let line = |who: &str| group_look(&SyncState::WaitingForUpdate { who: vec![who.to_string()], others: false }, 0).line;
         assert_eq!(line(&member_of("Drunk Gamblers")), "A member of Drunk Gamblers is on an older Hopper. Your changes are saved and reach them once they update.");
     }
 
@@ -1335,7 +1350,7 @@ mod sync_state_tests {
     fn waiting_for_update_words_count_the_friends() {
         let line = |who: &[&str]| {
             let who = who.iter().map(|n| n.to_string()).collect();
-            group_look(&SyncState::WaitingForUpdate { who }, 0).line
+            group_look(&SyncState::WaitingForUpdate { who, others: false }, 0).line
         };
         assert_eq!(line(&["Alice"]), "Alice is on an older Hopper. Your changes are saved and reach them once they update.");
         assert_eq!(line(&["Alice", "Bob"]), "Alice and Bob are on an older Hopper. Your changes are saved and reach them once they update.");
@@ -1343,6 +1358,15 @@ mod sync_state_tests {
         assert_eq!(line(&[""]), "A friend is on an older Hopper. Your changes are saved and reach them once they update.");
         assert_eq!(line(&["", ""]), "2 friends are on an older Hopper. Your changes are saved and reach them once they update.");
         assert_eq!(line(&["Alice", ""]), "Alice and 1 more are on an older Hopper. Your changes are saved and reach them once they update.");
+    }
+
+    #[test]
+    fn a_current_friend_who_has_everything_is_said_so() {
+        let mut i = old(&["Alice", "Bob"]);
+        i.friends_current = true;
+        let l = group_look(&sync_state(&i), 0);
+        assert_eq!(l.look.label, "2 friends need to update");
+        assert_eq!(l.line, "Everyone else has your changes. Alice and Bob get them once they update Hopper.");
     }
 
     #[test]
