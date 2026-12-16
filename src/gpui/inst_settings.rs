@@ -204,6 +204,9 @@ pub struct InstanceSettings {
     /// Fields that took a change from outside: what they show, and the
     /// "Updated by" line under them (the Java form keeps its own).
     took: Vec<(Took, String, String)>,
+    /// General, Java: a change from outside landed there while another
+    /// section was shown; a dot on its tab until it is opened.
+    news: [bool; 2],
     game_version: String,
     loader: String,
     channel: u32,
@@ -276,6 +279,7 @@ impl InstanceSettings {
             seen: Seen::default(),
             late: Vec::new(),
             took: Vec::new(),
+            news: [false; 2],
             game_version: String::new(),
             loader: String::new(),
             channel: 1,
@@ -318,6 +322,9 @@ impl InstanceSettings {
 
     fn show_section(&mut self, s: Section, cx: &mut Context<Self>) {
         self.section = s;
+        if let Some(seen) = self.news.get_mut(s as usize) {
+            *seen = false;
+        }
         self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
@@ -351,6 +358,7 @@ impl InstanceSettings {
         self.seen = Seen::of(&inst);
         self.late.clear();
         self.took.clear();
+        self.news = [false; 2];
         self.java.update(cx, |j, cx| {
             j.set_fallback(label, fallback, hint, cx);
             j.set(mem, &path, &args, Some(gv), window, cx)
@@ -462,10 +470,12 @@ impl InstanceSettings {
     /// "What changes" between the installed loader and the picked one.
     fn loader_changes_view(&self, cx: &App) -> Option<AnyElement> {
         let (picked, r) = self.loader_changes.as_ref()?;
-        if *picked != self.loader {
+        let installed = self.installed_loader(cx)?;
+        // Once it is the installed one (saved, or a group's sync brought it),
+        // there is nothing between the two.
+        if *picked != self.loader || *picked == installed {
             return None;
         }
-        let installed = self.installed_loader(cx)?;
         let theme = gpui_kit::component::ActiveTheme::theme(cx);
         let ver = |l: &str| l.split_once('-').map_or(String::new(), |(_, v)| v.to_string());
         let back = hopper::scan::compare_versions(&ver(picked), &ver(&installed)) == std::cmp::Ordering::Less;
@@ -906,7 +916,8 @@ impl InstanceSettings {
             };
             store.read(cx).sync_java(&root)?.theirs(&key)?.by
         };
-        self.java.update(cx, |j, cx| j.follow(java, &who, Some(gv), window, cx));
+        let java_took = self.java.update(cx, |j, cx| j.follow(java, &who, Some(gv), window, cx));
+        self.news[1] |= java_took && self.section != Section::Java;
         if seen == self.seen && self.late.is_empty() {
             return;
         }
@@ -944,6 +955,8 @@ impl InstanceSettings {
                 _ => Vec::new(),
             })
             .collect();
+        // A clash shows in the Save bar, which every section has.
+        self.news[0] |= !take.is_empty() && self.section != Section::General;
         for (t, note, shown) in notes {
             self.took.retain(|(x, ..)| *x != t);
             self.took.push((t, shown, note));
@@ -1064,6 +1077,7 @@ impl InstanceSettings {
                 self.seen = Seen::of(&saved);
                 self.late.clear();
                 self.took.clear();
+                self.news = [false; 2];
                 self.java.update(cx, |j, cx| j.saved(cx));
                 // The store reads it back now, not on a later message: until it
                 // does, it still holds the old copy, and the form would take
@@ -1622,30 +1636,30 @@ impl Render for InstanceSettings {
             );
         // The sections as the app's other in-page tabs (Logs & performance):
         // the same tabs, with the same room above and below.
-        let mut tabs: Vec<(SharedString, Option<usize>)> = vec![("General".into(), None), ("Java".into(), None)];
-        let mut order = vec![Section::General, Section::Java];
+        let mut order = vec![(Section::General, "General"), (Section::Java, "Java")];
         if group_sync.is_some() {
-            tabs.push(("Group sync".into(), None));
-            order.push(Section::Group);
+            order.push((Section::Group, "Group sync"));
         }
-        let picked = order.iter().position(|s| *s == section).unwrap_or(0);
-        let tabs = widgets::underline_tabs(
-            "inst-settings-sections",
-            tabs,
-            picked,
-            cx.listener(move |this, ix: &usize, _, cx| {
-                if let Some(s) = order.get(*ix) {
-                    this.show_section(*s, cx);
-                }
-            }),
-            cx,
-        );
+        // Something to see on a section that isn't shown: what landed there,
+        // or a Java choice still waiting (its buttons are under the fields).
+        let waiting = self.java.read(cx).has_late();
+        let news = [self.news[0], self.news[1] || waiting, false];
+        let tabs = h_flex().gap_1().children(order.into_iter().map(|(s, label)| {
+            // The dot sits in the tab's own padding, so the tabs don't move.
+            let dot = (news[s as usize] && s != section).then(|| widgets::status_dot(cx.theme().primary).absolute().top_1().right_0());
+            widgets::underline_tab(ElementId::Name(format!("inst-settings-sections:{label}").into()), s == section, cx)
+                .relative()
+                .child(label)
+                .children(dot)
+                .on_click(cx.listener(move |this, _, _, cx| this.show_section(s, cx)))
+        }));
         let parts: Vec<AnyElement> = match section {
             Section::General => vec![top.into_any_element(), bottom.into_any_element()],
             Section::Java => vec![self.java.clone().into_any_element()],
             Section::Group => vec![
                 settings_form(rem)
-                    .when_some(group_sync, |f, block| f.child(Field::new().label("Group sync").items_start().child(block)))
+                    // As wide as the other sections' fields.
+                    .when_some(group_sync, |f, block| f.child(Field::new().label("Group sync").items_start().child(div().w_full().min_w_0().max_w(rems(FIELD_W)).child(block))))
                     .into_any_element(),
             ],
         };

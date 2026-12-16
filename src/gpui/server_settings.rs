@@ -16,7 +16,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hopper::hosting::properties::{COMMON, PropKind};
-use crate::java_form::JavaForm;
+use crate::java_form::{JavaForm, field_help};
 use crate::panel_tabs::motd_editor::{MotdChanged, MotdEditor};
 use hopper::hosting::{JvmArgs, Properties};
 use std::collections::HashMap;
@@ -355,10 +355,13 @@ impl ServerSettings {
         if spec.key == "motd"
             && let Some(ed) = &self.motd
         {
-            return Field::new()
+            let field = Field::new()
                 .label(spec.label)
-                .description(format!("{} Use variables like {{pack_version}} to keep it up to date.", spec.description))
-                .child(div().w_full().min_w_0().child(ed.clone()));
+                .items_start()
+                // Width 0 + min 100%: the editor's one-line rows don't set the
+                // column's width, which pushed it off a narrow window.
+                .child(div().w_0().min_w_full().child(ed.clone()));
+            return field_help(field, format!("{} Use variables like {{pack_version}} to keep it up to date.", spec.description));
         }
         let control: AnyElement = match spec.kind {
             PropKind::Bool => Switch::new(spec.key)
@@ -402,10 +405,7 @@ impl ServerSettings {
                 None => div().into_any_element(),
             },
         };
-        Field::new()
-            .label(spec.label)
-            .description(spec.description)
-            .child(control)
+        field_help(Field::new().label(spec.label).child(control), spec.description)
     }
 }
 
@@ -423,12 +423,10 @@ impl Render for ServerSettings {
             .children(COMMON.iter().map(|spec| self.field(spec, rem, cx)));
 
         let [memory, _, args] = self.java_form.update(cx, |f, cx| f.parts(rem, cx));
-        let mut jvm = crate::java_form::settings_form(rem).child(
-            Field::new()
-                .label("Memory")
-                .description("The left end sets -Xms, the right end -Xmx. Modded servers want 6 to 10 GB.")
-                .child(memory),
-        );
+        let mut jvm = crate::java_form::settings_form(rem).child(field_help(
+            Field::new().label("Memory").child(memory),
+            "The left end sets -Xms, the right end -Xmx. Modded servers want 6 to 10 GB.",
+        ));
         if hosted {
             // The Java run.bat starts, unless another was just picked.
             let current = self.java.clone().or_else(|| {
@@ -464,21 +462,21 @@ impl Render for ServerSettings {
                 hopper::hosting::schedule::LocalTime::now(),
             );
             crate::java_form::settings_form(rem)
-                .child(
+                .child(field_help(
                     Field::new()
                         .label("Daily restart")
-                        .description(match next {
-                            Some(n) => format!("Next: {n}. Players get warnings in chat first."),
-                            None => "A time (HH:MM) to restart every day, or empty for none.".to_string(),
-                        })
                         .child(div().w_32().child(Input::new(&self.restart_at).small())),
-                )
-                .child(
+                    match next {
+                        Some(n) => format!("Next: {n}. Players get warnings in chat first."),
+                        None => "A time (HH:MM) to restart every day, or empty for none.".to_string(),
+                    },
+                ))
+                .child(field_help(
                     Field::new()
                         .label("Warn before")
-                        .description("Minutes before the restart to warn players.")
                         .child(div().w_48().child(Input::new(&self.warn_at).small())),
-                )
+                    "Minutes before the restart to warn players.",
+                ))
                 .child(
                     Field::new().label("After a crash").child(
                         h_flex()

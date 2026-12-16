@@ -35,8 +35,14 @@ const MIN_ROWS: f32 = 3.;
 const AUTO_ROWS: f32 = 12.;
 /// Dragged taller, it stops here.
 const MAX_ROWS: f32 = 40.;
-/// Padding above and below the rows, plus room for the sideways scrollbar.
-const PAD: f32 = 14.;
+/// Padding and border above and below the rows, in rems so it grows with the
+/// zoom. Any less and the rows overflow the box, which then keeps the wheel
+/// from scrolling the page.
+const PAD: f32 = 1.25;
+
+fn pad(cx: &App) -> Pixels {
+    cx.theme().font_size * PAD
+}
 
 /// Dragging the box's bottom edge.
 pub struct Resize;
@@ -112,6 +118,9 @@ impl ArgsEditor {
                 .smart_indent(false)
                 .searchable(false)
                 .soft_wrap(false)
+                // A small box: the default empty rows below let the wheel
+                // scroll every argument out of it.
+                .scroll_beyond_last_line(Some(0))
                 .placeholder(placeholder);
             let lsp = s.lsp_mut();
             // The suggestions are Hopper's own list ([`Menu`]): the editor's
@@ -286,7 +295,7 @@ impl ArgsEditor {
             Some(r) => r.clamp(MIN_ROWS, MAX_ROWS),
             None => (self.state.read(cx).display_map().wrap_row_count() as f32).clamp(MIN_ROWS, AUTO_ROWS),
         };
-        self.line_height(cx) * rows + px(PAD)
+        self.line_height(cx) * rows + pad(cx)
     }
 
     /// The player set the height (dragging now, or `saved_rows` from an
@@ -297,7 +306,7 @@ impl ArgsEditor {
 
     /// The box's height for `rows` rows.
     pub fn rows_height(&self, rows: f32, cx: &App) -> Pixels {
-        self.line_height(cx) * rows + px(PAD)
+        self.line_height(cx) * rows + pad(cx)
     }
 
     /// The editor `h` tall with a handle on its bottom edge: drag it to set
@@ -315,7 +324,7 @@ impl ArgsEditor {
         let grip = cx.theme().muted_foreground.opacity(0.45);
         let drag_move = cx.listener(move |this: &mut V, e: &DragMoveEvent<Resize>, _, cx| {
             let ed = lens(this);
-            let rows = (e.event.position.y - e.bounds.top() - px(PAD)) / ed.line_height(cx);
+            let rows = (e.event.position.y - e.bounds.top() - pad(cx)) / ed.line_height(cx);
             ed.drag = Some(rows.round().clamp(MIN_ROWS, MAX_ROWS));
             cx.notify();
         });

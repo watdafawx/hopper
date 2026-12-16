@@ -69,7 +69,8 @@ impl MotdEditor {
                     .auto_close(false)
                     .smart_indent(false)
                     .searchable(false)
-                    .soft_wrap(false);
+                    .soft_wrap(false)
+                    .scroll_beyond_last_line(Some(0));
                 st.lsp_mut().hover_provider = Some(Rc::new(VarCard(hover)));
                 st.set_value(v, window, cx);
                 st

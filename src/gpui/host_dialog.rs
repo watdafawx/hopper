@@ -77,9 +77,8 @@ pub fn java_field(
         .unwrap_or_else(|| req.reason.clone());
     let none_fit = best.is_none();
     let major = req.major;
-    Field::new()
+    let field = Field::new()
         .label("Java")
-        .description(reason)
         .child(
             h_flex()
                 .gap_2()
@@ -103,7 +102,8 @@ pub fn java_field(
                     .text_color(theme.warning)
                     .child(format!("No Java {major} on this PC yet: download it first.")),
             )
-        })
+        });
+    crate::java_form::field_help(field, reason)
 }
 
 /// The best Java on this PC for a server of `game_version`, if one fits.

@@ -229,6 +229,11 @@ fn java_row(here: &Here, r: &mut Row, theirs: Option<Theirs>) {
                 r.acts.push(Act::UseMine { exe, major });
             }
         }
+        // The unfit one is what this PC has: nothing "stays" to reassure
+        // with, so say where to fix it.
+        JavaPick::Unfit if mine_spec == Some(spec) => {
+            r.lines.push(warn(format!("{} can't run this pack. Minecraft {} needs Java {} or newer: pick one on the Java tab.", spec.label(), here.game_version, req.min)));
+        }
         JavaPick::Unfit => {
             let who = theirs.as_ref().map(|t| whose(&t.by)).unwrap_or_else(|| "The group's".into());
             let who = capital(&who);
@@ -444,6 +449,12 @@ mod tests {
         let r = row(&here(&s, &javas), &Key::Java, true, mia("temurin 8"));
         assert_eq!(r.lines[0].tone, Tone::Warn);
         assert_eq!(texts(&r), vec!["Mia's Eclipse Temurin 8 can't run this pack. Minecraft 1.21.1 needs Java 21 or newer, so your Java stays Automatic."]);
+        // The too-old one is this PC's own: where to fix it, not "stays".
+        let tem17 = java(17, "Eclipse Adoptium", false, "C:/j/tem17/bin/javaw.exe");
+        let s4 = LaunchSettings { java_path: "C:/j/tem17/bin/javaw.exe".into(), ..Default::default() };
+        let old_only = [tem17];
+        let r = row(&here(&s4, &old_only), &Key::Java, true, mia("temurin 17"));
+        assert_eq!(texts(&r), vec!["Eclipse Temurin 17 can't run this pack. Minecraft 1.21.1 needs Java 21 or newer: pick one on the Java tab."]);
     }
 
     #[test]

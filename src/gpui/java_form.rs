@@ -5,7 +5,7 @@ use crate::store::Store;
 use crate::widgets;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::form::Form;
+use gpui_kit::component::form::{Field, Form};
 use gpui_kit::component::input::{Editor, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use crate::args_editor::{self, ArgsEditor};
@@ -65,6 +65,14 @@ impl Part {
             Part::Args => into.2 = from.2.clone(),
         }
     }
+}
+
+/// The memory and the arguments can come from different sides (one taken,
+/// one kept): the arguments' `-Xmx` moves to the slider. `mine_mb` is the
+/// slider before.
+fn fit_args(next: &mut Values, theirs: &Values, mine_mb: u32) {
+    let from = if next.2 == theirs.2 { theirs.0 } else { mine_mb };
+    next.2 = hopper::jvm_args::move_memory(&next.2, from, next.0);
 }
 
 /// A change that came in while the player had edited the same value: it
@@ -360,7 +368,7 @@ impl JavaForm {
     /// shows the new one at once with a quiet "Updated by Mia"; one they
     /// edited keeps their text and offers the new one ("Mia changed these
     /// arguments": Use theirs / Keep mine). Never saves, never drops an edit.
-    /// `by` says who made each change.
+    /// `by` says who made each change. True when a field took one.
     pub fn follow(
         &mut self,
         saved: Values,
@@ -368,7 +376,7 @@ impl JavaForm {
         game_version: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         use hopper::form_follow::{Step, step, updated_note};
         // The Minecraft version ranks the Javas offered.
         if self.game_version != game_version {
@@ -376,22 +384,28 @@ impl JavaForm {
             cx.notify();
         }
         let form = self.values();
-        let Some(base) = self.base.replace(saved.clone()) else { return };
+        let Some(base) = self.base.replace(saved.clone()) else { return false };
         if base == saved && self.late.iter().all(Option::is_none) {
-            return;
+            return false;
         }
         self.theirs = saved.clone();
         let mut next = form.clone();
         let mut take = false;
         for p in Part::ALL {
             let (b, s, f) = (p.of(&base), p.of(&saved), p.of(&form));
+            // Arguments whose -Xmx alone moved: the memory changed, not them.
+            let from_memory = p == Part::Args && hopper::jvm_args::only_xmx_differs(&b, &s);
             match step(&b, &s, &f) {
                 Step::Take => {
                     p.put(&mut next, &saved);
                     take = true;
                     self.late[p.ix()] = None;
-                    self.took[p.ix()] = Some(Took { note: updated_note(by(p, cx).as_deref()), shown: s });
+                    let who = by(if from_memory { Part::Memory } else { p }, cx);
+                    self.took[p.ix()] = Some(Took { note: updated_note(who.as_deref()), shown: s });
                 }
+                // The player's own arguments stay; the slider's choice is
+                // the only one to make.
+                Step::Clash if from_memory => {}
                 Step::Clash => self.late[p.ix()] = Some(Late { by: by(p, cx) }),
                 // Already the same, or the player edited it back to theirs.
                 Step::Same if f == s => self.late[p.ix()] = None,
@@ -399,9 +413,20 @@ impl JavaForm {
             }
         }
         if take {
+            let args_taken = next.2 != form.2;
+            fit_args(&mut next, &saved, form.0);
+            if let Some(t) = self.took[Part::Args.ix()].as_mut().filter(|_| args_taken) {
+                t.shown = next.2.trim().to_string();
+            }
             self.put(next.0, &next.1, &next.2, game_version, window, cx);
         }
         cx.notify();
+        take
+    }
+
+    /// A change waits for "Use theirs" or "Keep mine".
+    pub fn has_late(&self) -> bool {
+        self.late.iter().any(Option::is_some)
     }
 
     /// The form was saved: what it shows is the saved copy now, so a change
@@ -416,7 +441,11 @@ impl JavaForm {
     /// "Use theirs": the saved copy's value in place of the player's edit.
     fn use_theirs(&mut self, p: Part, window: &mut Window, cx: &mut Context<Self>) {
         let mut next = self.values();
-        p.put(&mut next, &self.theirs.clone());
+        let mine_mb = next.0;
+        p.put(&mut next, &self.theirs);
+        if p != Part::Java {
+            fit_args(&mut next, &self.theirs, mine_mb);
+        }
         self.late[p.ix()] = None;
         self.put(next.0, &next.1, &next.2, self.game_version.clone(), window, cx);
     }
@@ -583,6 +612,7 @@ impl JavaForm {
             .gap_1()
             // As tall as the Java picker, so the slider sits level with its label.
             .child(h_flex().h(rems(2.25)).child(memory))
+            .children(self.note(Part::Memory, cx))
             .children(hint.map(|h| widgets::caption(h, cx).text_xs()));
         // The label is as tall as the field beside it, so their text lines up.
         let field_h = rems(2.25);
@@ -1274,7 +1304,9 @@ impl JavaForm {
         // What came in from outside while the form was open (a group's sync):
         // the quiet "Updated by" line, or the choice when an edit is in the way.
         [
-            self.with_note(Part::Memory, memory.into_any_element(), false, cx),
+            // The memory's goes under its row ([`Self::section`]), so the
+            // slider stays where it is.
+            memory.into_any_element(),
             self.with_note(Part::Java, java.into_any_element(), false, cx),
             self.with_note(Part::Args, args.into_any_element(), true, cx),
         ]
@@ -1398,6 +1430,13 @@ pub fn settings_form(rem: Pixels) -> Form {
     Form::horizontal()
         .large()
         .label_width(rems(9.).to_pixels(rem))
+}
+
+/// A field's help line, held to the width of the wider inputs so it wraps:
+/// gpui-component's own has no limit, and a long one ran off a narrow window.
+pub fn field_help(field: Field, text: impl Into<SharedString>) -> Field {
+    let text = text.into();
+    field.description_fn(move |_, _| div().max_w(rems(24.)).child(text.clone()))
 }
 
 /// One generator option: what it is and a sentence on the left, its

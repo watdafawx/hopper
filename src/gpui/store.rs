@@ -4891,7 +4891,9 @@ impl Store {
         let hosted_root = hosted_root.trim().to_string();
         let hosted: Vec<ServerInfo> = std::mem::take(&mut self.servers)
             .into_iter()
-            .filter(|s| !hosted_root.is_empty() && s.root.starts_with(&hosted_root))
+            // With the servers folder as the hosted one too, the folder's
+            // list already has them: taken from both, each showed twice.
+            .filter(|s| !hosted_root.is_empty() && s.root.starts_with(&hosted_root) && !self.folder_servers.iter().any(|f| f.root == s.root))
             .collect();
         let mut out: Vec<ServerInfo> = Vec::new();
         for p in self.settings.hopper_panels_on() {

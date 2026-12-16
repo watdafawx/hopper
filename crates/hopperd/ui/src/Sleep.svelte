@@ -48,7 +48,7 @@
     ['wait', 'Wait (experimental)'],
   ];
   const RETRY = [
-    [0, 'Wait for a start here'],
+    [0, "Don't retry"],
     [2, '2 min'],
     [10, '10 min'],
     [30, '30 min'],

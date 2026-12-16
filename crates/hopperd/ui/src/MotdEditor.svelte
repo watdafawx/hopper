@@ -283,7 +283,7 @@
 </div>
 
 <style>
-  .motd { display: flex; flex-direction: column; gap: 8px; padding: 2px 0 4px; }
+  .motd { display: flex; flex-direction: column; gap: 8px; padding: 2px 0 4px; container-type: inline-size; }
   .tools { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
   .sw { width: 18px; height: 18px; border-radius: var(--radius-sm); border: 1px solid #ffffff26; padding: 0; }
   .sw:hover { outline: 2px solid #ffffff66; }
@@ -332,5 +332,8 @@
   .top { display: flex; justify-content: space-between; color: #fff; text-shadow: 2px 2px 0 #3f3f3f; }
   .top .pl { color: #aaa; text-shadow: 2px 2px 0 #2a2a2a; }
   .mline { white-space: pre; height: 19px; }
+  /* A narrow column: the preview draws smaller rather than cut off. */
+  @container (max-width: 495px) { .mc { --s: 1.25; } }
+  @container (max-width: 428px) { .mc { --s: 1; } }
   @media (max-width: 560px) { .mc { --s: 1; } .mline { line-height: 14px; height: 14px; } }
 </style>

@@ -132,7 +132,9 @@ impl RenderOnce for Switch {
                 .gap_2()
                 .items_start()
                 .child(
-                    SwitchTrack::new((self.id.clone(), "track"))
+                    // A new id on each flip: a tooltip left open would go on
+                    // offering what was just done.
+                    SwitchTrack::new((self.id.clone(), if checked { "track-on" } else { "track" }))
                         .checked(checked)
                         .disabled(self.disabled)
                         .w(w)

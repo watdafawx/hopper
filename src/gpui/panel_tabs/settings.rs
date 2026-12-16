@@ -134,7 +134,13 @@ struct Wake {
 const WAKE_WHO: [(&str, &str); 3] = [("anyone", "Anyone"), ("whitelist", "Whitelist"), ("ops", "Ops")];
 const WAKE_STARTING: [(&str, &str); 2] = [("lobby", "Lobby island"), ("kick", "Kick with rejoin message")];
 const WAKE_MODDED: [(&str, &str); 2] = [("kick", "Join again message"), ("wait", "Wait (experimental)")];
-const WAKE_RETRY: [(u32, &str); 4] = [(0, "Wait for a start here"), (2, "2 min"), (10, "10 min"), (30, "30 min")];
+const WAKE_RETRY: [(u32, &str); 4] = [(0, "Don't retry"), (2, "2 min"), (10, "10 min"), (30, "30 min")];
+
+/// [`widgets::caption`] for a whole sentence: it wraps, where the one-line
+/// caption cut it off in a narrow window.
+fn sentence(text: impl Into<SharedString>, cx: &App) -> Div {
+    div().text_sm().text_color(cx.theme().muted_foreground).child(text.into())
+}
 
 /// "just now", "4 min ago", "2 h ago", "3 days ago".
 fn since(at: i64) -> String {
@@ -947,9 +953,10 @@ impl SettingsTab {
             .border_color(theme.border)
             .when(dirty, |r| r.bg(theme.primary.opacity(0.08)).rounded(theme.radius))
             .child(
+                // The words keep a readable width: a wide input gives way.
                 v_flex()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(rems(11.))
                     .gap_0p5()
                     .child(label)
                     .when(desc.is_some() || key.is_some(), |c| {
@@ -959,12 +966,14 @@ impl SettingsTab {
                                 .gap_x_1p5()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .when_some(desc, |r, d| r.child(d))
+                                // Its own box, free to narrow: a bare sentence in a wrapping row
+                                // keeps its one-line width and runs off the page.
+                                .when_some(desc, |r, d| r.child(div().min_w_0().child(d)))
                                 .when_some(key, |r, k| r.child(div().font_family(theme.mono_font_family.clone()).child(k.to_string()))),
                         )
                     }),
             )
-            .child(h_flex().flex_none().gap_2().justify_end().child(control))
+            .child(h_flex().min_w_0().gap_2().justify_end().child(control))
     }
 
     pub(super) fn label(text: impl Into<SharedString>) -> AnyElement {
@@ -1014,7 +1023,7 @@ impl SettingsTab {
         let dirty = d.orig.get(k).map(String::as_str).unwrap_or_default() != value;
         let theme = cx.theme().clone();
         let input = |w: Rems| match self.inputs.get(k) {
-            Some(i) => div().w(w).child(Input::new(i).small()).into_any_element(),
+            Some(i) => div().w(w).min_w_0().child(Input::new(i).small()).into_any_element(),
             None => div().into_any_element(),
         };
         if k == "motd"
@@ -1036,7 +1045,7 @@ impl SettingsTab {
                             .gap_x_1p5()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!("{desc} Use variables like {{pack_version}} to keep it up to date."))
+                            .child(div().min_w_0().child(format!("{desc} Use variables like {{pack_version}} to keep it up to date.")))
                             .child(div().font_family(theme.mono_font_family.clone()).child("motd")),
                     ),
                 )
@@ -1163,7 +1172,7 @@ impl SettingsTab {
     fn java_page(&self, d: &Data, rem: Pixels, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let Some(j) = d.jvm.clone() else {
-            return vec![widgets::caption("The panel didn't say how this server starts.", cx).into_any_element()];
+            return vec![sentence("The panel didn't say how this server starts.", cx).into_any_element()];
         };
         let mut out = vec![Self::heading("Memory", cx).into_any_element()];
         let parts = self.java_form.as_ref().map(|f| f.update(cx, |f, cx| f.parts(rem, cx)));
@@ -1236,7 +1245,7 @@ impl SettingsTab {
     fn files_page(&self, d: &Data, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let Some(j) = d.jvm.clone() else {
-            return vec![widgets::caption("The panel didn't say how this server starts.", cx).into_any_element()];
+            return vec![sentence("The panel didn't say how this server starts.", cx).into_any_element()];
         };
         let mut out = vec![Self::heading("How the server starts", cx).into_any_element()];
         let mut shown: Vec<&str> = Vec::new();
@@ -1249,7 +1258,7 @@ impl SettingsTab {
                     "{sc} has its flags in it and doesn't read user_jvm_args.txt. Saving changes only its -Xmx; edit {sc} for other flags."
                 ),
             };
-            out.push(div().px_2().pb_1().child(widgets::caption(note, cx)).into_any_element());
+            out.push(div().px_2().pb_1().child(sentence(note, cx)).into_any_element());
             // The script's line and the args file in boxes of their own, so
             // the flags don't look written into both.
             let mono_box = |lines: Vec<String>| {
@@ -1289,7 +1298,7 @@ impl SettingsTab {
             out.push(
                 div()
                     .px_2()
-                    .child(widgets::caption("No run.bat, start.bat or user_jvm_args.txt; the server starts from its jar.", cx))
+                    .child(sentence("No run.bat, start.bat or user_jvm_args.txt; the server starts from its jar.", cx))
                     .into_any_element(),
             );
         }
@@ -1402,11 +1411,11 @@ impl SettingsTab {
         let dis = !self.sleep_on;
         if a.wake.is_none() {
             if dis {
-                out.push(col.child(widgets::caption("Off: it runs until someone stops it.", cx)).into_any_element());
+                out.push(col.child(sentence("Off: it runs until someone stops it.", cx)).into_any_element());
                 return out;
             }
             // An older Hopper Server: it always wakes on join.
-            out.push(col.child(widgets::caption("Joining starts it again; the server list shows \"Sleeping\" meanwhile.", cx)).into_any_element());
+            out.push(col.child(sentence("Joining starts it again; the server list shows \"Sleeping\" meanwhile.", cx)).into_any_element());
             return out;
         }
         col = col.child(Switch::new("settings-wake").label("Wake when someone joins").checked(self.wake_on).disabled(dis).on_click(cx.listener(|this, v: &bool, _, cx| {
@@ -1414,11 +1423,11 @@ impl SettingsTab {
             cx.notify();
         })));
         if dis {
-            col = col.child(widgets::caption("Turn on sleep above to use these: a server that sleeps wakes when someone joins.", cx));
+            col = col.child(sentence("Turn on sleep above to use these: a server that sleeps wakes when someone joins.", cx));
         }
         if !self.wake_on {
             if !dis {
-                col = col.child(widgets::caption("Joining doesn't start it: players see \"Offline\" until someone starts it here.", cx));
+                col = col.child(sentence("Joining doesn't start it: players see \"Offline\" until someone starts it here.", cx));
             }
             out.push(col.into_any_element());
             return out;
@@ -1427,7 +1436,7 @@ impl SettingsTab {
         // have no address to wake it by.
         let reachable = d.router.as_ref().is_some_and(|r| r.enabled && r.error.is_none()) && !a.addresses.is_empty();
         if !dis {
-            col = col.child(widgets::caption(
+            col = col.child(sentence(
                 if reachable {
                     "Joining from Minecraft's server list starts it again. The first join takes about a minute."
                 } else {
@@ -1459,7 +1468,7 @@ impl SettingsTab {
                         })),
                 ),
             )
-            .child(div().pl(rems(9.5)).child(widgets::caption(
+            .child(div().pl(rems(9.5)).child(sentence(
                 format!("{who_note} Names aren't checked until the server is up, so this keeps strangers from waking it by accident, not on purpose."),
                 cx,
             )))
@@ -1475,7 +1484,7 @@ impl SettingsTab {
                         })),
                 ),
             )
-            .child(div().pl(rems(9.5)).child(widgets::caption(
+            .child(div().pl(rems(9.5)).child(sentence(
                 if self.wake_starting == "lobby" {
                     "Players wait on a small island with the start's progress, then move over by themselves. Works for Minecraft 1.21 and 1.21.1; other versions and modded clients get the rejoin message. Hopper turns on accepts-transfers in server.properties for this."
                 } else {
@@ -1495,7 +1504,7 @@ impl SettingsTab {
                         })),
                 ),
             )
-            .child(div().pl(rems(9.5)).child(widgets::caption(
+            .child(div().pl(rems(9.5)).child(sentence(
                 if self.wake_modded == "wait" {
                     "Modded players can wait on the connecting screen until the server is up. They see no progress bar."
                 } else {
@@ -1536,7 +1545,7 @@ impl SettingsTab {
                 .child(h_flex().child(div().text_color(rgb(0xffff55)).child(msg)).child(div().text_color(rgb(0xaaaaaa)).child(format!(" ({})", a.estimate)))),
         );
         if let Some((by, at)) = a.last_wake {
-            col = col.child(widgets::caption(format!("Last woken by {by}, {}. The console notes each wake.", since(at)), cx));
+            col = col.child(sentence(format!("Last woken by {by}, {}. The console notes each wake.", since(at)), cx));
         }
         out.push(col.into_any_element());
         out
@@ -1579,7 +1588,7 @@ impl SettingsTab {
         let theme = cx.theme().clone();
         let mut out = vec![Self::heading("Address players join by", cx).into_any_element()];
         let (Some(a), Some(router)) = (d.addr.clone(), d.router.clone()) else {
-            out.push(div().px_2().child(widgets::caption("This panel doesn't have server addresses.", cx)).into_any_element());
+            out.push(div().px_2().child(sentence("This panel doesn't have server addresses.", cx)).into_any_element());
             return out;
         };
         let alive = d.alive();
@@ -1682,11 +1691,11 @@ impl SettingsTab {
             )
             ;
         col = if !router.enabled {
-            col.child(widgets::caption("Server addresses are off. Turn them on in the panel's Access & devices.", cx))
+            col.child(sentence("Server addresses are off. Turn them on in the panel's Access & devices.", cx))
         } else if let Some(e) = router.error {
             col.child(div().text_sm().text_color(theme.danger).child(e))
         } else if let Some(p) = router.listening {
-            col.child(widgets::caption(
+            col.child(sentence(
                 format!(
                     "Players join on port {p}.{}",
                     if router.domain.is_empty() { " Set a domain in the panel's Access & devices to type only names." } else { "" }
@@ -1694,7 +1703,7 @@ impl SettingsTab {
                 cx,
             ))
         } else {
-            col.child(widgets::caption(format!("The router starts on port {} once a server has an address.", router.port), cx))
+            col.child(sentence(format!("The router starts on port {} once a server has an address.", router.port), cx))
         };
         out.push(col.into_any_element());
         out
@@ -1722,7 +1731,7 @@ impl SettingsTab {
                     .flex_1()
                     .min_w_0()
                     .child(div().text_sm().truncate().child(list))
-                    .when(alive, |c| c.child(widgets::caption("The server is running: restart it to apply.", cx))),
+                    .when(alive, |c| c.child(sentence("The server is running: restart it to apply.", cx))),
             )
             .child(
                 Button::new("settings-discard")
@@ -1778,7 +1787,7 @@ impl Render for SettingsTab {
                     .into_any_element(),
             );
             if hits.is_empty() {
-                body.push(div().px_2().child(widgets::caption("Nothing matches. Try the key name, like view-distance.", cx)).into_any_element());
+                body.push(div().px_2().child(sentence("Nothing matches. Try the key name, like view-distance.", cx)).into_any_element());
             }
             for k in hits {
                 body.push(self.field(&k, rem, cx));
@@ -1812,7 +1821,7 @@ impl Render for SettingsTab {
                         div()
                             .px_2()
                             .pt_2()
-                            .child(widgets::caption("Every key in server.properties. Keys without a description here are shown by name.", cx))
+                            .child(sentence("Every key in server.properties. Keys without a description here are shown by name.", cx))
                             .into_any_element(),
                     );
                     for k in self.all_keys() {

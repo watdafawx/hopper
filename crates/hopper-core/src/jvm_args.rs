@@ -433,6 +433,24 @@ pub fn set_memory(args: &str, xms: Option<u32>, xmx: Option<u32>) -> String {
     v.join(" ")
 }
 
+/// Whether `a` and `b` say the same but for `-Xmx`.
+pub fn only_xmx_differs(a: &str, b: &str) -> bool {
+    memory(a).0 == memory(b).0 && without_memory(a) == without_memory(b)
+}
+
+/// Arguments written for a memory slider at `from` MB, now beside one at
+/// `to` (the two came from different sides of a group's change): their
+/// `-Xmx` and a start above it move with the slider. A size the player typed
+/// that isn't the old slider's stays as written.
+pub fn move_memory(args: &str, from: u32, to: u32) -> String {
+    let (xms, xmx) = memory(args);
+    if from == to || from == 0 || xmx != Some(from) {
+        return args.to_string();
+    }
+    let top = (to > 0).then_some(to);
+    set_memory(args, xms.and_then(|s| top.map(|t| s.min(t))), top)
+}
+
 /// One plain sentence per flag, keyed by a template: the flag as the editor
 /// inserts it (on for a switch, a typical value for the rest). Looked up by
 /// name (`key`), so `-XX:-Name`, other values and the old `graal.` prefix
@@ -793,7 +811,7 @@ impl Options {
             Row {
                 id: "gc",
                 label: "Garbage collector",
-                note: self.gc.note().into(),
+                note: if gc_ix.is_some() { self.gc.note() } else { "Set in the arguments. Picking one here replaces it." }.into(),
                 section: None,
                 control: Control::Choice { labels: GC_CHOICES.iter().map(|(_, l)| l.to_string()).collect(), selected: gc_ix },
             },
@@ -1018,6 +1036,20 @@ mod tests {
     }
 
     #[test]
+    fn args_follow_the_slider_they_were_written_for() {
+        assert_eq!(move_memory("-Xmx14G -XX:+UseZGC", 14336, 7680), "-Xmx7680M -XX:+UseZGC");
+        assert_eq!(move_memory("-Xms12G -Xmx14G", 14336, 8192), "-Xms8G -Xmx8G");
+        assert_eq!(move_memory("-Xms4G -Xmx14G -XX:+UseZGC", 14336, 0), "-XX:+UseZGC");
+        // Typed by hand, no size at all, or nothing moved: as written.
+        assert_eq!(move_memory("-Xmx12G", 14336, 8192), "-Xmx12G");
+        assert_eq!(move_memory("-XX:+UseZGC", 14336, 8192), "-XX:+UseZGC");
+        assert_eq!(move_memory("-XX:+UseZGC -Xmx14G", 14336, 14336), "-XX:+UseZGC -Xmx14G");
+        assert!(only_xmx_differs("-Xmx8G -XX:+UseZGC", "-Xmx14G -XX:+UseZGC"));
+        assert!(!only_xmx_differs("-Xms4G -Xmx8G", "-Xms6G -Xmx8G"));
+        assert!(!only_xmx_differs("-Xmx8G", "-Xmx8G -XX:+UseZGC"));
+    }
+
+    #[test]
     fn zgc_generational_by_java() {
         let mut o = Options::default();
         o.gc = Gc::Zgc;
@@ -1167,6 +1199,7 @@ mod tests {
         // Two collectors: none picked.
         let two = Options::parse("-XX:+UseG1GC -XX:+UseZGC").rows(TEMURIN21);
         assert!(matches!(two[0].control, Control::Choice { selected: None, .. }));
+        assert_eq!(two[0].note, "Set in the arguments. Picking one here replaces it.");
         let par = Options::parse("-XX:+UseParallelGC").rows(TEMURIN21);
         assert!(matches!(par[0].control, Control::Choice { selected: None, .. }));
     }
