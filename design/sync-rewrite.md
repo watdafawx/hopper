@@ -94,13 +94,13 @@ The register is the group's agreement. What lands on *this PC's disk* is
 the register minus what the gate holds. A held record stays in the log and
 in the register; only the apply waits. Answers are records, so they travel.
 
-Held, each as one review card per author and batch:
+A friend's time away and the number of changes are never held: opening Hopper
+and pressing Play must be enough. Held, each as one review card per author and
+batch:
 
 | Risk | Test | Card |
 |---|---|---|
 | Clash | merge rule above | "Mia removed Sodium while she was away. You updated it yesterday. [Keep Sodium] [Remove it]" |
-| Long away | `arrival.at - online_at > 24 h`, or the record misses changes whose relay arrival is 24 h older than its own | "Mia was away for 3 days. She made 4 changes. [See changes] [Take them] [Keep ours]" |
-| Many removals | more than 5 removals or turn-offs in one batch from one author | "Noah removed 12 mods at once. [See them] [Remove them] [Keep them]" |
 | Pack back | `Pack` moves to an older version | "Mia moved the pack back to 8.4. [Move back too] [Stay on 8.6]" |
 | Other pack | `Pack` moves to another project | "Mia switched to another pack. [Get it as a new instance] [Stay here]" |
 | Moved back | a friend's follow-up puts a mod back exactly to what it was before someone else's update (`gate::moves_back`) | "Mia put 5 mods back to older versions. [Keep the updates] [Move back too]" |

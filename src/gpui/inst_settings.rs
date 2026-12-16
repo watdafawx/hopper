@@ -863,7 +863,7 @@ impl InstanceSettings {
         let sj = store.sync_java(root)?;
         let saved = store.instance(root)?;
         let edited = self.edited(cx)?;
-        hopper::java_sync::save_line(&sj.group, &|k| sj.on.contains(k), &saved.settings, &edited.settings)
+        hopper::java_sync::save_line(&sj.group, &|k| sj.shares.contains(k), &|k| sj.on.contains(k), &saved.settings, &edited.settings)
     }
 
     /// What the memory slider's left end stands for: Hopper picks this
@@ -1062,8 +1062,16 @@ impl InstanceSettings {
         let before = self.store.read(cx).instance(&root).map(|i| (i.loader.clone(), i.game_version.clone()));
         let new_loader = before != Some((inst.loader.clone(), inst.game_version.clone()));
         let saved = inst.clone();
-        let shared = self.share_line(cx).is_some();
-        let group = self.store.read(cx).sync_java(&root).map(|j| j.group).unwrap_or_default();
+        // Only what this PC shares goes to the group: a follower's own change
+        // stays here.
+        let store = self.store.read(cx);
+        let group = match (store.sync_java(&root), store.instance(&root)) {
+            (Some(j), Some(old)) => {
+                let sent = hopper::java_sync::changed(&old.settings, &saved.settings).iter().any(|k| j.shares.contains(k));
+                if sent { j.group } else { String::new() }
+            }
+            _ => String::new(),
+        };
         match inst.save() {
             Ok(()) => {
                 // What the form shows is the saved copy now: a change landing
@@ -1082,7 +1090,7 @@ impl InstanceSettings {
                     // Its changes are now the installed version's.
                     self.loader_changes = None;
                 }
-                let text = if shared && !group.is_empty() { format!("Settings saved. Shared with {group}.") } else { "Settings saved.".to_string() };
+                let text = if !group.is_empty() { format!("Settings saved. Shared with {group}.") } else { "Settings saved.".to_string() };
                 window.push_notification(Notification::success(text), cx);
             }
             Err(e) => window.push_notification(Notification::error(format!("{e:#}")), cx),

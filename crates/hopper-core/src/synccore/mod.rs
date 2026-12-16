@@ -27,7 +27,7 @@ pub mod store;
 pub mod wire;
 
 pub use engine::{Answer, Engine, Received, Review, Status};
-pub use gate::{Limits, Risk, Trust};
+pub use gate::{Risk, Trust};
 pub use local::{Drift, Snapshot};
 pub use model::{Arrival, Change, ConfigMode, Dot, Edit, Key, PackMode, Seen, Value, Why};
 pub use plan::{ApplyPlan, FriendPlan, PackPlan, Step, Wait};

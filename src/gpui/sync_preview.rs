@@ -56,24 +56,7 @@ fn card(id: u64, risk: Risk, who: &str, headline: &str, stays: &str, mods: Vec<C
     Card { id, risk, who: who.into(), who_id: who.to_lowercase(), headline: headline.into(), stays: stays.into(), mods, removes, tick: None, others: 0, buttons, latest: id }
 }
 
-fn many_removals(id: u64, who: &str, n: usize) -> Card {
-    let mut c = card(
-        id,
-        Risk::ManyRemovals { count: n },
-        who,
-        &format!("{who} removed {n} mods at once."),
-        "They stay on this PC until you answer.",
-        mods(n, What::Removed),
-        vec![
-            btn("Keep them", Some(Answer::Keep), true),
-            Btn { label: "Remove them".into(), answer: Some(Answer::Take), lead: false, needs_tick: n > 5, ticked: (n > 5).then(|| format!("Remove {n} mods")) },
-        ],
-    );
-    c.tick = (n > 5).then(|| format!("I looked at the list. Remove all {n} from this PC too."));
-    c
-}
-
-/// The six kinds of card, in the order the chip ranks them.
+/// The kinds of card, in the order the chip ranks them.
 pub fn cards(name: &str) -> Vec<Card> {
     let clash = card(
         1,
@@ -83,15 +66,6 @@ pub fn cards(name: &str) -> Vec<Card> {
         "Noah updated it too. It stays on for everyone until someone answers.",
         vec![CardMod { key: Key::Mod("jade".into()), file: "jade-1.2.jar".into(), what: What::Removed, note: String::new() }],
         vec![btn("Keep {mod}", Some(Answer::Keep), true), btn("Remove it", Some(Answer::Take), false)],
-    );
-    let away = card(
-        3,
-        Risk::LongAway { secs: 3 * 86_400 },
-        "Ava",
-        "Ava was away for 3 days. They made 3 changes then.",
-        "They hadn't seen the newest changes here, so they wait for your answer.",
-        mods(3, What::Updated),
-        vec![btn("Take them", Some(Answer::Take), true), btn("Keep ours", Some(Answer::Keep), false)],
     );
     let ask = card(
         4,
@@ -136,11 +110,27 @@ pub fn cards(name: &str) -> Vec<Card> {
             )]
         }
         "sy-needs-big" => {
-            let mut a = many_removals(2, "Mia", 12);
+            let many = |id: u64, who: &str, n: usize| {
+                let mut c = card(
+                    id,
+                    Risk::AskFirst,
+                    who,
+                    &format!("{who} changed {n} mods."),
+                    &format!("You asked to check {who}'s changes first."),
+                    mods(n, What::Removed),
+                    vec![
+                        Btn { label: "Take them".into(), answer: Some(Answer::Take), lead: true, needs_tick: n > 5, ticked: (n > 5).then(|| format!("Remove {n} mods")) },
+                        btn("Keep ours", Some(Answer::Keep), false),
+                    ],
+                );
+                c.tick = (n > 5).then(|| format!("I looked at the list. Remove all {n} from this PC too."));
+                c
+            };
+            let mut a = many(2, "Mia", 12);
             a.others = 1;
-            vec![a, many_removals(7, "Noah", 6)]
+            vec![a, many(7, "Noah", 6)]
         }
-        _ => vec![clash, many_removals(2, "Mia", 12), away, ask, back, source],
+        _ => vec![clash, ask, back, source],
     }
 }
 

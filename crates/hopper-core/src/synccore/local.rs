@@ -266,6 +266,20 @@ pub fn note(root: &Path, edit: Edit) {
     });
 }
 
+/// A save made while sharing was off can still be queued when the switch
+/// turns on (e.g. during a long apply). Only the switch decides what to
+/// share then, never the earlier private edits.
+pub fn discard_before_sharing(root: &Path, key: &Key) {
+    with_watched(|w| {
+        let Some(q) = w.get_mut(&norm(root)) else { return };
+        let before = q.len();
+        q.retain(|e| e.key != *key);
+        if q.len() != before {
+            save_queue(root, q);
+        }
+    });
+}
+
 /// Takes the queued edits for the app to hand to `Engine::record`.
 pub fn take(root: &Path) -> Vec<Edit> {
     with_watched(|w| {
@@ -1113,6 +1127,21 @@ mod tests {
         let mut moved = inst("1.21.4", "neoforge-21.4.90", true);
         moved.pack.as_mut().unwrap().file_id = 2;
         assert!(version_edits(&inst("1.21.1", "neoforge-21.1.200", true), &moved, Why::Player, "").is_empty());
+    }
+
+    #[test]
+    fn switching_on_java_drops_only_its_private_saves_even_across_restart() {
+        let root = std::env::temp_dir().join(format!("hopper-local-switch-{}", std::process::id()));
+        watch(&root);
+        let other = Edit { key: Key::JvmArgs, now: Value::Text("-XX:+UseG1GC".into()), why: Why::Player, batch: String::new() };
+        note(&root, other.clone());
+        note(&root, Edit { key: Key::Java, now: Value::Text("minecraft 25".into()), ..other.clone() });
+        discard_before_sharing(&root, &Key::Java);
+        forget_in_memory(&root);
+        watch(&root);
+        assert_eq!(take(&root), vec![other]);
+        unwatch(&root);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// A change saved just before Hopper closes still becomes a record on the

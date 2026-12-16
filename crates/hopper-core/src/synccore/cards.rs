@@ -147,33 +147,23 @@ fn who_name(r: &Review) -> String {
     if r.who.trim().is_empty() { "A friend".to_string() } else { r.who.clone() }
 }
 
+/// The player's own answer removing more mods than this needs a tick.
+pub const MANY_REMOVALS: usize = 5;
+
 fn count_mods(n: usize) -> String {
     if n == 1 { "1 mod".to_string() } else { format!("{n} mods") }
 }
 
-/// "3 days", or hours under a day.
-pub fn span(secs: u64) -> String {
-    let days = secs / 86_400;
-    if days >= 1 {
-        format!("{days} {}", if days == 1 { "day" } else { "days" })
-    } else {
-        let h = (secs / 3600).max(1);
-        format!("{h} {}", if h == 1 { "hour" } else { "hours" })
-    }
-}
-
-/// How a kind of card ranks: clashes, many removals, pack moves, "away",
-/// new sources, "Ask me first".
+/// How a kind of card ranks: clashes, pack moves, new sources, "Ask me
+/// first".
 fn rank(r: &Risk) -> u8 {
     match r {
         Risk::Clash => 0,
-        Risk::ManyRemovals { .. } => 1,
-        Risk::PackBack | Risk::OtherPack => 2,
-        Risk::MovedBack => 3,
-        Risk::LongAway { .. } => 4,
-        Risk::NewSource => 5,
-        Risk::AskFirst => 6,
-        Risk::Differs => 7,
+        Risk::PackBack | Risk::OtherPack => 1,
+        Risk::MovedBack => 2,
+        Risk::NewSource => 3,
+        Risk::AskFirst => 4,
+        Risk::Differs => 5,
     }
 }
 
@@ -184,12 +174,11 @@ fn version(v: &Value) -> Option<&str> {
     }
 }
 
-/// The cards of the copy, in the order they show: clashes, many removals,
-/// pack moves, "away", new sources, "Ask me first"; oldest first within
-/// each. Same friend and batch is one card (the engine groups them).
+/// The cards of the copy, in the order they show: clashes, pack moves, new
+/// sources, "Ask me first"; oldest first within each. Same friend and batch is one card (the engine groups them).
 pub fn cards(e: &Engine) -> Vec<Card> {
     let reviews = e.reviews();
-    let many = e.limits.many_removals;
+    let many = MANY_REMOVALS;
     let mut out: Vec<(u8, u64, Card)> = Vec::new();
     for r in &reviews {
         if let Some(d) = &r.differs {
@@ -263,23 +252,6 @@ pub fn cards(e: &Engine) -> Vec<Card> {
                     )
                 }
             }
-            Risk::ManyRemovals { count } => {
-                let n = (*count).max(removes);
-                // Turned off is not removed: the card says which it was.
-                let off = changes.iter().filter(|c| matches!(c.key, Key::Mod(_))).all(|c| matches!(c.now, Value::File { on: false, .. } | Value::PackOff));
-                let (did, stay, keep, take, short, tick) = if off {
-                    ("turned off", "They stay on here until you answer.", "Keep them on", "Turn them off", "Turn off", format!("I looked at the list. Turn off all {n} on this PC too."))
-                } else {
-                    ("removed", "They stay on this PC until you answer.", "Keep them", "Remove them", "Remove", tick_label(n))
-                };
-                let take = Btn { label: take.into(), answer: Some(Answer::Take), lead: false, needs_tick: big, ticked: big.then(|| format!("{short} {}", count_mods(n))) };
-                (
-                    format!("{who} {did} {} at once.", count_mods(n)),
-                    stay.to_string(),
-                    vec![btn(keep, Some(Answer::Keep), true), take],
-                    big.then_some(tick),
-                )
-            }
             Risk::PackBack => {
                 let to = changes.first().and_then(|c| version(&c.now)).map(str::to_string);
                 let here = changes.first().and_then(|c| version(&c.was)).map(str::to_string);
@@ -309,16 +281,6 @@ pub fn cards(e: &Engine) -> Vec<Card> {
                 vec![btn("Stay here", None, true), btn("Switch here too", Some(Answer::Take), false)],
                 None,
             ),
-            Risk::LongAway { secs } => {
-                let n = r.changes.len();
-                let take = Btn { label: "Take them".into(), answer: Some(Answer::Take), lead: true, needs_tick: big, ticked: big.then(|| format!("Remove {}", count_mods(removes))) };
-                (
-                    format!("{who} was away for {}. They made {} then.", span(*secs), if n == 1 { "1 change".to_string() } else { format!("{n} changes") }),
-                    "They hadn't seen the newest changes here, so they wait for your answer.".to_string(),
-                    vec![take, btn("Keep ours", Some(Answer::Keep), false)],
-                    big.then(|| tick_label(removes)),
-                )
-            }
             Risk::NewSource => {
                 // Named by where it comes from, never as a bare file: the
                 // player decides whether to trust that place. With one mod the
@@ -370,7 +332,7 @@ fn state_word(v: &Value) -> &'static str {
 /// that would take more than the usual five away needs the tick.
 fn differs_card(e: &Engine, r: &Review, d: &Differs, others: usize) -> Card {
     let who = who_name(r);
-    let many = e.limits.many_removals;
+    let many = MANY_REMOVALS;
     // Taking the friend's mods away from this PC, and keeping these away
     // from everyone.
     let theirs_removes = d.rows.iter().filter(|x| x.theirs.is_away() && !x.mine.is_away()).count();
@@ -730,69 +692,30 @@ mod tests {
         e
     }
 
-    #[test]
-    fn many_removals_need_a_tick_and_say_how_many() {
-        let ch: Vec<Change> = (1..=12).map(|i| change("noah", i, &format!("cf:{i}"), file("a.jar"), Value::Gone, "b", 100)).collect();
-        let e = engine_with(ch, 200);
-        let cards = cards(&e);
-        assert_eq!(cards.len(), 1);
-        let c = &cards[0];
-        assert_eq!(c.removes, 12);
-        assert_eq!(c.headline, "noah removed 12 mods at once.");
-        assert_eq!(c.tick.as_deref(), Some("I looked at the list. Remove all 12 from this PC too."));
-        let take = &c.buttons[1];
-        assert!(take.needs_tick && !button_ready(take, false) && button_ready(take, true));
-        assert_eq!(button_label(take, false), "Remove them");
-        assert_eq!(button_label(take, true), "Remove 12 mods");
-        // The safe answer is the filled one.
-        assert!(c.buttons[0].lead && !take.lead);
-        assert_eq!(c.buttons[0].label, "Keep them");
+    /// The same, on a PC that asked to check Noah's changes first.
+    fn asking(changes: Vec<Change>) -> Engine {
+        let mut e = engine_with(changes, 200);
+        e.trust.insert("noah".into(), crate::synccore::Trust::AskFirst);
+        e
     }
 
     #[test]
-    fn many_turned_off_are_not_called_removed() {
-        let off = Value::File { file: "a.jar".into(), on: false };
-        let ch: Vec<Change> = (1..=12).map(|i| change("noah", i, &format!("cf:{i}"), file("a.jar"), off.clone(), "b", 100)).collect();
-        let c = &cards(&engine_with(ch, 200))[0];
-        assert_eq!(c.headline, "noah turned off 12 mods at once.");
-        assert_eq!(c.tick.as_deref(), Some("I looked at the list. Turn off all 12 on this PC too."));
-        assert_eq!((c.buttons[0].label.as_str(), button_label(&c.buttons[1], false), button_label(&c.buttons[1], true)), ("Keep them on", "Turn them off".to_string(), "Turn off 12 mods".to_string()));
+    fn five_removals_need_no_tick() {
+        let ch = |n| (1..=n).map(|i| change("noah", i, &format!("cf:{i}"), file("a.jar"), Value::Gone, "b", 100)).collect::<Vec<_>>();
+        assert!(cards(&asking(ch(6)))[0].tick.is_some());
+        assert!(cards(&asking(ch(5)))[0].tick.is_none());
+        // Without "Ask me first" they land with no card at all.
+        assert!(cards(&engine_with(ch(12), 200)).is_empty());
     }
 
     #[test]
     fn a_pack_mod_turned_off_is_named_by_its_key() {
         // PackOff carries no file, so the card row falls back to the key id.
         let ch: Vec<Change> = (1..=7).map(|i| change("noah", i, &format!("cf:{i}"), Value::PackDefault, Value::PackOff, "b", 100)).collect();
-        let e = engine_with(ch, 200);
+        let e = asking(ch);
         let c = &cards(&e)[0];
         assert_eq!(c.mods.len(), 7);
         assert!(c.mods.iter().all(|m| m.file.starts_with("cf:")), "{:?}", c.mods);
-    }
-
-    #[test]
-    fn five_removals_need_no_tick() {
-        let ch: Vec<Change> = (1..=6).map(|i| change("noah", i, &format!("cf:{i}"), file("a.jar"), Value::Gone, "b", 100)).collect();
-        let e = engine_with(ch, 200);
-        // Six is more than five: a card with a tick; five is below it.
-        assert!(cards(&e)[0].tick.is_some());
-        let ch: Vec<Change> = (1..=5).map(|i| change("noah", i, &format!("cf:{i}"), file("a.jar"), Value::Gone, "b", 100)).collect();
-        let e = engine_with(ch, 200);
-        assert!(cards(&e).is_empty());
-    }
-
-    #[test]
-    fn a_friend_away_for_days_gets_a_card_with_the_changes() {
-        let ch = vec![
-            change("noah", 1, "cf:1", file("a-1.jar"), file("a-2.jar"), "b", 1_000),
-            change("noah", 2, "cf:2", file("b.jar"), Value::File { file: "b.jar".into(), on: false }, "b", 1_000),
-        ];
-        let e = engine_with(ch, 1_000 + 3 * 86_400 + 5);
-        let c = &cards(&e)[0];
-        assert_eq!(c.headline, "noah was away for 3 days. They made 2 changes then.");
-        assert_eq!(c.mods.iter().map(|m| m.what.clone()).collect::<Vec<_>>(), vec![What::Updated, What::TurnedOff]);
-        assert_eq!(c.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), vec!["Take them", "Keep ours"]);
-        assert!(c.buttons[0].lead);
-        assert_eq!(c.tick, None);
     }
 
     #[test]
@@ -813,11 +736,9 @@ mod tests {
 
     #[test]
     fn cards_come_clashes_first_then_by_kind() {
-        assert!(rank(&Risk::Clash) < rank(&Risk::ManyRemovals { count: 9 }));
-        assert!(rank(&Risk::ManyRemovals { count: 9 }) < rank(&Risk::PackBack));
+        assert!(rank(&Risk::Clash) < rank(&Risk::PackBack));
         assert_eq!(rank(&Risk::PackBack), rank(&Risk::OtherPack));
-        assert!(rank(&Risk::PackBack) < rank(&Risk::LongAway { secs: 1 }));
-        assert!(rank(&Risk::LongAway { secs: 1 }) < rank(&Risk::NewSource));
+        assert!(rank(&Risk::PackBack) < rank(&Risk::NewSource));
         assert!(rank(&Risk::NewSource) < rank(&Risk::AskFirst));
     }
 
@@ -826,26 +747,19 @@ mod tests {
     #[test]
     fn a_new_source_card_names_where_the_mod_comes_from() {
         use crate::sources::{Kind, ModSource};
-        let src = ModSource { kind: Kind::GitHub, url: "Owner/Tweaks".into(), seen: "v1.2".into(), sha256: "ab".repeat(32), ..Default::default() };
+        let src = ModSource { kind: Kind::Url, url: "https://files.example.org/x/tweaks.jar".into(), sha256: "ab".repeat(32), ..Default::default() };
         let link = super::super::link::LinkRef::of(&src, "tweaks-1.2.jar").id();
         let key = super::super::link::key_text(&src);
         let e = engine_with(vec![change("noah", 1, &key, Value::Gone, file(&link), "b", 100)], 200);
         let c = cards(&e).into_iter().find(|c| c.risk == Risk::NewSource).expect("a card for the new source");
         assert_eq!(c.headline, format!("noah added {MOD}."));
-        assert!(c.stays.starts_with("It comes from GitHub: Owner/Tweaks, "), "{}", c.stays);
+        assert!(c.stays.starts_with("It comes from a link on files.example.org, "), "{}", c.stays);
         assert!(c.stays.contains("hasn't checked"), "{}", c.stays);
         assert_eq!(c.buttons[0].label, "Allow and install");
         // Two places: no single name.
         let other = ModSource { kind: Kind::Url, url: "https://files.example.org/x/a.jar".into(), sha256: "cd".repeat(32), ..Default::default() };
         assert_eq!(place_of(&file(&super::super::link::LinkRef::of(&other, "a.jar").id())).as_deref(), Some("a link on files.example.org"));
         assert_eq!(place_of(&file("cf:11")), None);
-    }
-
-    #[test]
-    fn span_says_days_or_hours() {
-        assert_eq!(span(3 * 86_400 + 5), "3 days");
-        assert_eq!(span(86_400), "1 day");
-        assert_eq!(span(5 * 3600), "5 hours");
     }
 
     #[test]

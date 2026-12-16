@@ -23,7 +23,13 @@ pub fn block(store: &Entity<Store>, root: &Path, cx: &mut App) -> Option<AnyElem
     let s = store.read(cx);
     let sj = s.sync_java(root)?;
     let inst = s.instance(root)?.clone();
-    let javas = s.javas().map(<[_]>::to_vec).unwrap_or_default();
+    let mut javas = s.javas().map(<[_]>::to_vec).unwrap_or_default();
+    // A Java picked by hand isn't in the list, and the card would offer to
+    // download the one this instance already runs.
+    let path = inst.settings.java_path.trim();
+    if !path.is_empty() && !javas.iter().any(|j| j.exe.to_string_lossy().eq_ignore_ascii_case(path)) {
+        javas.extend(hopper::java::inspect(Path::new(path)));
+    }
     let here = Here { settings: &inst.settings, game_version: &inst.game_version, javas: &javas, pc_mb: hopper::memory::pc_mb() };
     let rows = hopper::java_sync::rows(&here, &|k| sj.on.contains(k), &|k| sj.theirs(k));
     let theme = cx.theme().clone();

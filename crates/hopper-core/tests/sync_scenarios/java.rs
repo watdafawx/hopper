@@ -1,6 +1,7 @@
 //! Java settings in group sync (design: Settings > Group sync, three
 //! switches per member and pack: Java arguments, Memory, Java version).
-//! Off by default: nothing of a switched-off setting leaves or lands.
+//! What one member switches on, the others follow by themselves; only a
+//! switched-on member's changes leave, and a switched-off one takes nothing.
 
 use super::*;
 use hopper_core::synccore::{Key, Status, Value};
@@ -20,22 +21,52 @@ fn pair() -> hopper_core::synccore::sim::Group {
 }
 
 #[test]
-fn a_friend_is_asked_once_about_what_another_shares() {
+fn a_friend_who_touched_nothing_gets_what_is_shared() {
     let mut g = pair();
-    assert_eq!(g.engine("B").java_offer(), None, "nobody shares anything yet");
     g.java_switch("A", &Key::JvmArgs, true);
     g.settle();
-    assert_eq!(g.engine("B").java_offer(), Some((vec!["A".to_string()], vec![Key::JvmArgs])));
-    // Never the one who shares it, and not once a switch is on.
-    assert_eq!(g.engine("A").java_offer(), None);
-    g.java_switch("B", &Key::JvmArgs, true);
+    assert_eq!(g.value("B", &Key::JvmArgs), t("-XX:+UseG1GC"));
+    // Only what was shared, and nothing of B's goes out.
+    assert_eq!(g.value("B", &Key::Memory), t("8192/10240"));
+    assert_eq!(g.records_by("A", "B"), 0);
+    assert_eq!(g.status("B"), Status::InSync);
+}
+
+/// The same when the group's value hasn't landed yet (the friend is playing).
+#[test]
+fn a_change_made_before_the_groups_lands_is_kept() {
+    let mut g = pair();
+    g.game("B", true);
+    g.java_switch("A", &Key::JvmArgs, true);
     g.settle();
-    assert_eq!(g.engine("B").java_offer(), None);
+    g.edit("B", Key::JvmArgs, t("-XX:+UseSerialGC"));
+    g.game("B", false);
+    g.settle();
+    assert_eq!(g.value("B", &Key::JvmArgs), t("-XX:+UseSerialGC"));
+    assert_eq!(g.value("A", &Key::JvmArgs), t("-XX:+UseG1GC"));
+}
+
+/// The friend's own change stays theirs: it neither reaches the group nor is
+/// replaced by the group's next one.
+#[test]
+fn a_follower_who_changes_theirs_keeps_it() {
+    let mut g = pair();
+    g.java_switch("A", &Key::JvmArgs, true);
+    g.settle();
+    g.edit("B", Key::JvmArgs, t("-XX:+UseSerialGC"));
+    g.settle();
+    g.edit("A", Key::JvmArgs, t("-XX:+UseShenandoahGC"));
+    g.settle();
+    assert_eq!(g.value("A", &Key::JvmArgs), t("-XX:+UseShenandoahGC"));
+    assert_eq!(g.value("B", &Key::JvmArgs), t("-XX:+UseSerialGC"));
+    assert_eq!(g.records_by("A", "B"), 0);
+    assert_eq!(g.status("B"), Status::InSync);
 }
 
 #[test]
 fn switched_off_nothing_leaves_or_lands() {
     let mut g = pair();
+    g.java_switch("B", &Key::JvmArgs, false);
     g.edit("A", Key::JvmArgs, t("-XX:+UseShenandoahGC"));
     g.settle();
     assert_eq!(g.value("B", &Key::JvmArgs), t("-XX:+UseZGC"));
@@ -48,6 +79,8 @@ fn switched_off_nothing_leaves_or_lands() {
 #[test]
 fn the_first_to_switch_on_gives_the_group_theirs_and_memory_stays_apart() {
     let mut g = pair();
+    // B keeps its own memory whatever is shared.
+    g.java_switch("B", &Key::Memory, false);
     // Nobody has shared yet: A's become the group's.
     g.java_switch("A", &Key::JvmArgs, true);
     g.java_switch("A", &Key::Memory, true);

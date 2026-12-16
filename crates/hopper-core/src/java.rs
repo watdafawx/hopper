@@ -381,7 +381,9 @@ fn homes_under(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         return;
     }
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        if e.file_type().is_ok_and(|t| t.is_dir()) {
+        // `path().is_dir()` follows junctions: an install linked in from
+        // another drive (or scoop's "current") is still an install.
+        if e.path().is_dir() {
             homes_under(&e.path(), depth - 1, out);
         }
     }
