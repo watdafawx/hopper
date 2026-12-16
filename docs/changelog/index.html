@@ -148,6 +148,13 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-115-2"><div class="relhead"><h2>Hopper 0.115.2 · Hopper Server 0.91.6</h2><span class="when">17 Dec 2026</span></div>
+<article class="cl">
+      <h3>No more &ldquo;Earlier versions&rdquo; rows full of repeats</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>A mod that pastes older releases into each file showed &ldquo;Earlier versions&rdquo; under versions, holding copies of the ones listed below.</dd><dt>After</dt><dd>The row shows only when it holds something not listed below.</dd></dl><ul class="files"><li>crates/hopper-core/src/changelog_trim.rs</li><li>crates/hopper-core/src/install.rs</li></ul>
+<div class="shots"><figure class="cshot"><a href="img/0.115.2-versions-after.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.115.2-versions-after.jpg" alt="A mod&rsquo;s versions list with a version&rsquo;s notes open and no Earlier versions row under it" loading="lazy"></a><figcaption>An older version&rsquo;s notes, opened.</figcaption></figure></div>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>The reported mod on a test PC, desktop.</li><li>Not looked at in Hopper Server.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-115-1"><div class="relhead"><h2>Hopper 0.115.1 · Hopper Server 0.91.5</h2><span class="when">16 Dec 2026</span></div>
 <article class="cl">
       <h3>History opens much faster</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>On a pack with 600 History entries the list took 2 to 3 seconds to appear.</dd><dt>After</dt><dd>About a quarter of a second.</dd></dl><ul class="files"><li>crates/hopper-core/src/backups.rs</li><li>crates/hopper-core/src/actor.rs</li><li>src/gpui/backups_view.rs</li></ul>
