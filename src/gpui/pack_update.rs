@@ -2796,6 +2796,11 @@ impl Render for UpdatePreview {
         let body = if self.tab == 0 { self.whats_new(cx) } else { body };
         let loaded = loaded || matches!(self.log, Some(Ok(_)));
         let peek = self.peek.clone().map(|p| {
+            // The page's saved width can be wider than this column, which
+            // pushed it out past the dialog's edge.
+            if p.read(cx).cap_dock(Some(30.)) {
+                p.update(cx, |_, cx| cx.notify());
+            }
             v_flex()
                 .w(rems(30.))
                 .flex_none()

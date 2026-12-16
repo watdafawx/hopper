@@ -916,6 +916,11 @@ impl Render for BackupsView {
         let inner = widgets::dialog_width(window, cx, PEEK_DIALOG_W) - px(32.);
         let alone = self.peek.is_some() && !widgets::fits_beside(inner, rem, LIST_MIN, 1., PEEK_W);
         let peek = self.peek.clone().map(|p| {
+            // The page's saved width can be wider than this column, which
+            // pushed it out past the dialog's edge.
+            if p.read(cx).cap_dock(Some(if alone { inner / rem } else { PEEK_W })) {
+                p.update(cx, |_, cx| cx.notify());
+            }
             let col = v_flex().h(room).child(div().flex_1().min_h_0().child(p));
             if alone { col.w_full() } else { col.w(rems(PEEK_W)).flex_none() }
         });
