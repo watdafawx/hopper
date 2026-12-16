@@ -148,6 +148,21 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-114-0"><div class="relhead"><h2>Hopper 0.114.0</h2><span class="when">16 Dec 2026</span></div>
+<article class="cl">
+      <h3>Friends&rsquo; changes land by themselves</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>After a while away, many removed mods or a GitHub mod, a friend had to answer a question before their copy caught up.</dd><dt>After</dt><dd>They open Hopper and press Play: mods, removals, loader version and GitHub releases arrive on their own.</dd></dl><ul class="files"><li>crates/hopper-core/src/synccore/gate.rs</li><li>src/gpui/store/friends.rs</li></ul>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Two test players: update from 0.113.5, removals and a loader change while offline, a fresh follow with a GitHub mod.</li><li>Not tried: pressing Play, or one player still on 0.113.5.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Shared Java settings are used without clicks</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>A group&rsquo;s Java arguments, memory and Java version needed a switch or a button before anyone used them.</dd><dt>After</dt><dd>They are used by everyone, and the Java is downloaded if it is missing. Change one yourself and yours stays on your PC.</dd></dl><ul class="files"><li>crates/hopper-core/src/synccore/engine.rs</li><li>crates/hopper-core/src/java_sync.rs</li><li>src/gpui/store/sync_engine.rs</li></ul>
+<div class="shots"><figure class="cshot"><a href="img/0.114.0-java-own-after.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.114.0-java-own-after.jpg" alt="A save bar saying that saving keeps your own Java arguments on this PC and stops following the group" loading="lazy"></a><figcaption>Changing a shared setting yourself.</figcaption></figure></div>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Two test players: arguments and Java version, including the download.</li><li>The memory switch was checked by tests only.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Java installs and removed mods are read correctly</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>A Java folder linked from another drive was not found, and mods a friend had removed could keep showing as different.</dd><dt>After</dt><dd>Both are recognised.</dd></dl><ul class="files"><li>crates/hopper-core/src/java.rs</li><li>crates/hopper-core/src/synccore/bridge.rs</li></ul>
+      <div><span class="tag ok">seen on screen</span><ul class="tested"><li>The linked Java on a test player.</li><li>Removed mods checked by tests and on screen.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-113-5"><div class="relhead"><h2>Hopper 0.113.5</h2><span class="when">16 Dec 2026</span></div>
 <article class="cl">
       <h3>Hopper asks before using a friend&rsquo;s Java settings</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>Sharing Java settings reached a friend only after they found the switch in the pack&rsquo;s Settings.</dd><dt>After</dt><dd>Hopper asks once for each pack: keep yours, or use theirs.</dd></dl><ul class="files"><li>src/gpui/store/sync_engine.rs</li><li>src/gpui/app.rs</li></ul>
