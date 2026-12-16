@@ -224,6 +224,34 @@ pub fn trim_to_own(text: &str, own_versions: &[String]) -> Trimmed {
     Trimmed { newer: join(&lines[..end]), earlier: join(&lines[end..]), earlier_count: secs.len() - pos - 1 }
 }
 
+/// A card's cut text without the sections a card below it already shows: a
+/// file that repeats the releases before it, listed above their own cards,
+/// had an "Earlier versions" row holding nothing but copies. `below` is the
+/// [`visible_text`] of each of those cards. By the text, not the version
+/// numbers: nothing is dropped that isn't there to read.
+pub fn drop_shown(cut: Trimmed, below: &[String]) -> Trimmed {
+    let lines: Vec<&str> = cut.earlier.lines().collect();
+    let heads = heads_of(&lines);
+    if heads.is_empty() {
+        return cut;
+    }
+    let mut starts: Vec<usize> = same_level(&heads, 0).iter().map(|h| h.line).collect();
+    if starts.first() != Some(&0) {
+        starts.insert(0, 0);
+    }
+    starts.push(lines.len());
+    let kept: Vec<String> = starts
+        .windows(2)
+        .map(|w| join(&lines[w[0]..w[1]]))
+        .filter(|section| {
+            let seen = visible_text(section);
+            !seen.is_empty() && !below.iter().any(|card| card.contains(&seen))
+        })
+        .collect();
+    let earlier_count = kept.len().min(cut.earlier_count);
+    Trimmed { earlier: kept.join("\n\n"), earlier_count, ..cut }
+}
+
 /// A file's changelog (markdown) for a card opened on its own, as in the
 /// "Other versions" list: only its own version's notes, the rest in `earlier`.
 pub fn trim_file(md: &str, file: &crate::cf::File) -> Trimmed {
@@ -626,6 +654,25 @@ mod tests {
         let t = trim_to_newer(txt.trim_end(), &v("5.3.5"), None);
         assert_eq!(t.earlier_count, 3);
         assert!(t.newer.contains("5.3.6") && !t.newer.contains("## 5.3.5"));
+    }
+
+    #[test]
+    fn sections_with_their_own_card_below_are_dropped() {
+        // Bumblezone: every heading ends in the Minecraft version.
+        let (a, b, c) = (
+            "### (V.7.20.2 Changes) (1.21.1 Minecraft)\n#### Loot:\nFixed the loot.",
+            "### (V.7.20.1 Changes) (1.21.1 Minecraft)\n#### Misc:\nFixed a crash.",
+            "### (V.7.20.0 Changes) (1.21.1 Minecraft)\n#### Dimension:\nFixed the bees.",
+        );
+        let own = v("1.21.1");
+        let cut = trim_card(&format!("{a}\n{b}\n{c}"), &own, None);
+        assert_eq!(cut.earlier_count, 2);
+        let t = drop_shown(cut.clone(), &[visible_text(b), visible_text(c)]);
+        assert_eq!((t.newer.as_str(), t.earlier.as_str(), t.earlier_count), (a, "", 0));
+        // A section no card shows stays behind the row.
+        let t = drop_shown(cut.clone(), &[visible_text(b)]);
+        assert_eq!((t.earlier.as_str(), t.earlier_count), (c, 1));
+        assert_eq!(drop_shown(cut.clone(), &[]).earlier_count, 2);
     }
 
     #[test]

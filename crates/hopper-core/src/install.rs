@@ -2439,7 +2439,7 @@ fn changelogs_in(
         .get(n_new)
         .map(|f| crate::changelog_trim::installed_versions([f.display_name.as_str(), f.file_name.as_str()]))
         .unwrap_or_default();
-    let entries = between
+    let mut entries: Vec<ChangelogEntry> = between
         .iter()
         .zip(fetched)
         .enumerate()
@@ -2472,6 +2472,14 @@ fn changelogs_in(
             }
         })
         .collect();
+    // A release repeated inside a newer one has its own card further down.
+    let mut below: Vec<String> = Vec::new();
+    for e in entries.iter_mut().rev() {
+        let cut = crate::changelog_trim::Trimmed { newer: String::new(), earlier: std::mem::take(&mut e.earlier), earlier_count: e.earlier_count };
+        let cut = crate::changelog_trim::drop_shown(cut, &below);
+        (e.earlier, e.earlier_count) = (cut.earlier, cut.earlier_count);
+        below.push(crate::changelog_trim::visible_text(&crate::richtext::to_markdown(&e.blocks)));
+    }
     Ok((entries, listed))
 }
 
