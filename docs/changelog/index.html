@@ -148,6 +148,12 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-115-1"><div class="relhead"><h2>Hopper 0.115.1 · Hopper Server 0.91.5</h2><span class="when">16 Dec 2026</span></div>
+<article class="cl">
+      <h3>History opens much faster</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>On a pack with 600 History entries the list took 2 to 3 seconds to appear.</dd><dt>After</dt><dd>About a quarter of a second.</dd></dl><ul class="files"><li>crates/hopper-core/src/backups.rs</li><li>crates/hopper-core/src/actor.rs</li><li>src/gpui/backups_view.rs</li></ul>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Timed on a copy of a large History; old and new lookups gave the same answers.</li><li>Not checked: the first open after a restart, or Hopper Server&rsquo;s History page.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-115-0"><div class="relhead"><h2>Hopper 0.115.0 · Hopper Server 0.91.4</h2><span class="when">16 Dec 2026</span></div>
 <article class="cl">
       <h3>The sync chip says who has what you sent</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>The chip said &ldquo;In sync&rdquo; or &ldquo;Sending&rdquo;, with no word on who got it.</dd><dt>After</dt><dd>It reads &ldquo;Mia has it&rdquo; or &ldquo;2 of 3 friends have it&rdquo;. Click it for your last three changes and who has each one.</dd></dl><ul class="files"><li>crates/hopper-core/src/synccore/sent.rs</li><li>crates/hopper-core/src/syncchip.rs</li><li>src/gpui/sync_cards.rs</li></ul>
