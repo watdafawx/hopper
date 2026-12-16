@@ -809,6 +809,14 @@ impl BackupsView {
                 (pid, icon, f.name.clone())
             }
         };
+        // Entries from before History noted which mod a set-aside jar was:
+        // named after the mod that's in the instance now.
+        let name = if name == f.name && pid != 0 {
+            let inst = self.store.read(cx).instance(&self.root);
+            inst.and_then(|i| i.addons.iter().find(|a| a.project_id == pid)).map(|a| a.name.clone()).filter(|n| !n.is_empty()).unwrap_or(name)
+        } else {
+            name
+        };
         // A friend's shared settings: named after the mod, with what changed.
         let note = self.notes.get(&f.path);
         let name = match note {

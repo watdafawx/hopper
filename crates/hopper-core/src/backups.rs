@@ -2705,6 +2705,58 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// Undoing an update sets the newer file aside: History still names it
+    /// after the mod, not the file.
+    #[test]
+    fn the_file_an_undo_sets_aside_keeps_the_mods_name() {
+        crate::actor::record_in_tests();
+        let root = instance("undo-name");
+        fs::write(root.join("mods/a.jar"), b"old").unwrap();
+        let mut inst = crate::instances::load(&root).expect("instance");
+        let old = inst.addons.remove(0);
+        let new = crate::instances::Addon { file_id: 10, file_name: "a-2.jar".into(), ..old.clone() };
+        let tmp = root.join("mods/a-2.tmp");
+        fs::write(&tmp, b"new").unwrap();
+        crate::install::replace_addon(&mut inst, Some(old), new, &tmp).unwrap();
+        inst.save().unwrap();
+        let entry = || list(&root).into_iter().flat_map(|s| s.files).next().unwrap();
+        let update = entry();
+        assert_eq!((update.change, update.title().as_str()), (Change::Updated, "A"));
+        let mut inst = crate::instances::load(&root).unwrap();
+        crate::undo::undo(&mut inst, &update).unwrap();
+        let rolled = entry();
+        assert_eq!((rolled.change, rolled.title().as_str()), (Change::RolledBack, "A"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A jar the game held leaves later, when the instance no longer lists
+    /// it: History still names the mod, as it does for a crash card's roll back.
+    #[test]
+    fn a_jar_set_aside_late_or_by_a_roll_back_keeps_the_mods_name() {
+        let entry = |root: &Path| list(root).into_iter().flat_map(|s| s.files).find(|f| f.name == "a.jar").unwrap();
+        let root = instance("held-name");
+        fs::write(root.join("mods/a.jar"), b"jar").unwrap();
+        let mut inst = crate::instances::load(&root).expect("instance");
+        crate::locked::queue(&root, &root.join("mods/a.jar"), false).unwrap();
+        inst.addons.clear();
+        inst.save().unwrap();
+        assert_eq!(crate::locked::flush(&root), 1);
+        assert_eq!(entry(&root).title(), "A");
+        let _ = fs::remove_dir_all(&root);
+
+        // The roll back: an older copy returns, the listed jar is set aside.
+        let root = instance("rolled-name");
+        let old = root.join(crate::sync::BACKUP_DIR).join("5000");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("a-1.jar"), b"old").unwrap();
+        record(&old, &old.join("a-1.jar"), "mods/a-1.jar");
+        fs::write(root.join("mods/a.jar"), b"jar").unwrap();
+        let c = crate::crashdetect::Changed { file_name: "a.jar".into(), name: "A".into(), from: String::new(), to: String::new(), when: 0, backup: old.join("a-1.jar") };
+        crate::crashdetect::put_back(&root, &c).unwrap();
+        assert_eq!(entry(&root).title(), "A");
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// A removal reads as one for good: the same mod added again later (a
     /// newer file) used to turn the old entry into "updated".
     #[test]

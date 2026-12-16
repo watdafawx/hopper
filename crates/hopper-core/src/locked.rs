@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 /// The list, in the instance folder.
 pub const FILE: &str = ".hopper-locked.json";
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Queued {
     /// Relative to the instance folder (`mods/x.jar`).
     pub path: String,
@@ -23,6 +23,10 @@ pub struct Queued {
     /// off or on (`x.jar` <-> `x.jar.disabled`) while the game has it open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    /// Which mod a queued jar was, noted while the instance still listed it:
+    /// History names it once it has moved out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ids: Option<crate::backups::Cand>,
 }
 
 fn rel(root: &Path, path: &Path) -> String {
@@ -101,10 +105,13 @@ pub fn switches(root: &Path) -> std::collections::HashMap<String, bool> {
 /// Puts `path` on the list (once).
 pub fn queue(root: &Path, path: &Path, delete: bool) -> anyhow::Result<()> {
     let rel = rel(root, path);
+    let ids = if delete { None } else { crate::backups::ids_for(root, path) };
     let _one = changing();
     let mut l = list(root);
+    // Queued again: the instance may not list it any more.
+    let ids = ids.or_else(|| l.iter().find(|q| q.path.eq_ignore_ascii_case(&rel)).and_then(|q| q.ids.clone()));
     l.retain(|q| !q.path.eq_ignore_ascii_case(&rel));
-    l.push(Queued { path: rel, delete, to: None });
+    l.push(Queued { path: rel, delete, to: None, ids });
     log::info!("{} is in use; it leaves when the game closes", path.display());
     write(root, &l)
 }
@@ -116,7 +123,7 @@ pub fn queue_rename(root: &Path, path: &Path, to: &Path) -> anyhow::Result<()> {
     let _one = changing();
     let mut l = list(root);
     l.retain(|q| !q.path.eq_ignore_ascii_case(&from));
-    l.push(Queued { path: from, delete: false, to: Some(to) });
+    l.push(Queued { path: from, delete: false, to: Some(to), ids: None });
     log::info!("{} is in use; it is renamed when the game closes", path.display());
     write(root, &l)
 }
@@ -165,7 +172,11 @@ pub fn flush(root: &Path) -> usize {
         } else if q.delete {
             crate::install::delete_path(root, &p)
         } else {
-            crate::sync::backup_into(root, &p).map(|_| ())
+            crate::sync::backup_into(root, &p).map(|saved| {
+                if let (Some(dest), Some(ids)) = (saved, &q.ids) {
+                    crate::backups::note_ids(&dest, ids, false);
+                }
+            })
         };
         match r {
             Ok(()) => done += 1,
@@ -305,7 +316,7 @@ mod tests {
         let jar = dir.join("mods").join("a.jar");
         queue_rename(&dir, &jar, &dir.join("mods").join("a.jar.disabled")).unwrap();
         queue(&dir, &jar, true).unwrap();
-        assert_eq!(list(&dir), vec![Queued { path: "mods/a.jar".into(), delete: true, to: None }]);
+        assert_eq!(list(&dir), vec![Queued { path: "mods/a.jar".into(), delete: true, to: None, ids: None }]);
         // A queued move isn't dropped by forgetting a switch.
         unqueue_rename(&dir, &jar);
         assert_eq!(list(&dir).len(), 1);
