@@ -267,29 +267,68 @@ fn read_pack(dir: &Path) -> Option<PackMark> {
     fs::read(dir.join(PACK)).ok().and_then(|b| serde_json::from_slice(&b).ok())
 }
 
-/// Beside a History folder's files: the Minecraft version a change of the
-/// game's version moved to ("1.21.4").
+/// Beside a History folder's files: the change of the game's Minecraft
+/// version it is part of ([`McMark`] as JSON; before Hopper kept what it
+/// was before, only the version it moved to: "1.21.4").
 const MINECRAFT: &str = ".minecraft.txt";
 
+/// A change of the game's Minecraft version, as History tells it and as
+/// Undo all puts it back.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McMark {
+    /// The version it moved the game to, and the loader with it (an
+    /// instance's loader id: "neoforge-21.4.90"; a server's kind and
+    /// version the same way: "vanilla-", "paper-123").
+    pub to: String,
+    pub to_loader: String,
+    /// What the game was on before: what Undo all puts back. Empty in marks
+    /// from before Hopper kept it.
+    pub from: String,
+    pub from_loader: String,
+    /// It is Undo all putting an earlier change back.
+    pub undone: bool,
+}
+
+impl McMark {
+    /// Undo all can put the version back too.
+    pub fn can_put_back(&self) -> bool {
+        !self.from.is_empty()
+    }
+
+    /// The mark of Undo all's putting `self` back, which can be undone in
+    /// turn.
+    pub fn flipped(&self) -> McMark {
+        McMark { to: self.from.clone(), to_loader: self.from_loader.clone(), from: self.to.clone(), from_loader: self.to_loader.clone(), undone: !self.undone }
+    }
+}
+
 /// Marks every History folder made since `since` (unix seconds) as part of
-/// moving the game to Minecraft `to`. Its mods got the files made for that
-/// version, which are often older than the ones they had: judged by their
-/// dates they read "rolled back". History says "switched" and names the
-/// version instead.
-pub fn mark_minecraft(root: &Path, since: u64, to: &str) {
-    if to.is_empty() {
+/// the Minecraft change `m`. Its mods got the files made for that version,
+/// which are often older than the ones they had: judged by their dates they
+/// read "rolled back". History says "switched" and names the version
+/// instead.
+pub fn mark_minecraft(root: &Path, since: u64, m: &McMark) {
+    if m.to.is_empty() {
         return;
     }
+    let Ok(body) = serde_json::to_vec(m) else { return };
     for d in fs::read_dir(root.join(crate::sync::BACKUP_DIR)).into_iter().flatten().flatten() {
         let Some(stamp) = d.file_name().to_str().and_then(|s| s.parse::<u64>().ok()) else { continue };
         if stamp >= since {
-            let _ = fs::write(d.path().join(MINECRAFT), to);
+            let _ = fs::write(d.path().join(MINECRAFT), &body);
         }
     }
 }
 
-fn read_minecraft(dir: &Path) -> String {
-    fs::read_to_string(dir.join(MINECRAFT)).map(|s| s.trim().to_string()).unwrap_or_default()
+fn read_minecraft(dir: &Path) -> Option<McMark> {
+    let text = fs::read_to_string(dir.join(MINECRAFT)).ok()?;
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    // The first marks held only the version it moved to.
+    Some(serde_json::from_str(text).unwrap_or_else(|_| McMark { to: text.to_string(), ..Default::default() }))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1033,6 +1072,28 @@ pub(crate) fn note_swap(root: &Path, old: &crate::instances::Addon, new: &crate:
     if base.eq_ignore_ascii_case(new.file_name.trim_end_matches(".disabled")) {
         return;
     }
+    let v = Verdict {
+        change: swap_change(old, new).label().to_string(),
+        now: new.file_name.clone(),
+        now_site: source_label(new.project_id, &new.mr_version, new.source.as_ref()).to_string(),
+    };
+    note_verdict(root, base, v, true);
+}
+
+/// Notes in History that `old` (its file just set aside) was removed, so
+/// the entry stays a removal whatever the instance gets later (the same mod
+/// added again read as an update or a switch). Called by
+/// [`Instance::save`](crate::instances::Instance::save) for an entry it
+/// dropped. A swap's note, made first, stays.
+pub(crate) fn note_removed(root: &Path, old: &crate::instances::Addon) {
+    let base = old.file_name.trim_end_matches(".disabled");
+    note_verdict(root, base, Verdict { change: Change::Removed.label().to_string(), ..Default::default() }, false);
+}
+
+/// Writes `v` for the file `base` (on or off) in the newest History folder
+/// of the last ten minutes that holds it; nothing when none does.
+/// `replace`: over a note already there.
+fn note_verdict(root: &Path, base: &str, v: Verdict, replace: bool) {
     let now = crate::time::now().max(0) as u64;
     let mut dirs: Vec<(u64, PathBuf)> = fs::read_dir(root.join(crate::sync::BACKUP_DIR))
         .into_iter()
@@ -1045,11 +1106,9 @@ pub(crate) fn note_swap(root: &Path, old: &crate::instances::Addon, new: &crate:
     let off = format!("{base}.disabled");
     let Some((_, dir)) = dirs.into_iter().find(|(_, d)| exists(&d.join(base)) || exists(&d.join(&off))) else { return };
     let mut all = read_verdicts(&dir);
-    let v = Verdict {
-        change: swap_change(old, new).label().to_string(),
-        now: new.file_name.clone(),
-        now_site: source_label(new.project_id, &new.mr_version, new.source.as_ref()).to_string(),
-    };
+    if !replace && (all.contains_key(base) || all.contains_key(&off)) {
+        return;
+    }
     // Whichever of the two names the entry has.
     all.insert(base.to_string(), v.clone());
     all.insert(off, v);
@@ -1109,7 +1168,8 @@ fn judge(root: &Path, inst: Option<&crate::instances::Instance>, verdicts: &std:
     // like now (the mod may be gone since).
     if let Some(v) = verdicts.get(&f.name) {
         f.change = Change::from_label(&v.change);
-        f.now = Some(v.now.clone());
+        // A removal has nothing in its place.
+        f.now = (!v.now.is_empty()).then(|| v.now.clone());
         f.now_site = known_site(&v.now_site);
     }
 }
@@ -1122,9 +1182,9 @@ pub struct Set {
     pub files: Vec<Saved>,
     /// The pack update it is, when it is one ([`mark_pack`]).
     pub pack: Option<PackMark>,
-    /// The Minecraft version it moved the game to, when it is such a change
-    /// ([`mark_minecraft`]); empty for anything else.
-    pub minecraft: String,
+    /// The change of the game's Minecraft version it is, when it is one
+    /// ([`mark_minecraft`]).
+    pub minecraft: Option<McMark>,
 }
 
 impl Set {
@@ -1222,9 +1282,10 @@ impl Set {
             return Some(format!("{} {} {name}", w.label(), c.verb()));
         }
         // "Mia changed Minecraft to 1.21.4": what the mods' changes were for.
-        if !self.minecraft.is_empty() {
+        if let Some(m) = &self.minecraft {
             let w = self.who().cloned().or_else(|| self.people().into_iter().next())?;
-            return Some(format!("{} changed Minecraft to {}", w.label(), self.minecraft));
+            let did = if m.undone { "put Minecraft back to" } else { "changed Minecraft to" };
+            return Some(format!("{} {did} {}", w.label(), m.to));
         }
         let n = self.files.len();
         let mods = self.files.iter().all(|f| f.src.is_some() || is_jar(&f.name));
@@ -1250,6 +1311,29 @@ impl Set {
         }
     }
 
+    /// The label of the button that undoes the whole set: "Back to 1.21.1"
+    /// for a Minecraft change it puts back with its mods, else "Undo all".
+    pub fn undo_all_label(&self) -> String {
+        match &self.minecraft {
+            Some(m) if m.can_put_back() => format!("Back to {}", m.from),
+            _ => "Undo all".into(),
+        }
+    }
+
+    /// What that button does, in a sentence, when its label doesn't say it
+    /// all: a Minecraft change's version, loader and mods.
+    pub fn undo_all_hint(&self) -> Option<String> {
+        let m = self.minecraft.as_ref()?;
+        Some(if m.can_put_back() {
+            // Vanilla has no loader to name.
+            let vanilla = m.from_loader.is_empty() || m.from_loader.starts_with("vanilla");
+            let with = if vanilla { String::new() } else { format!(" with {}", crate::groupkey::loader_label(&m.from_loader)) };
+            format!("Puts Minecraft {}{with} back, and the mods as they were", m.from)
+        } else {
+            format!("Puts the mods back as they were. Minecraft stays on {}", m.to)
+        })
+    }
+
     /// The server's name and what happened, when this set is a move or copy
     /// of the whole server between panels rather than files changing.
     fn whole_server(&self) -> Option<(&str, Change)> {
@@ -1262,7 +1346,11 @@ impl Set {
     /// as an instance's.
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
-            "when": self.when, "size": self.size(), "pack": self.pack, "minecraft": self.minecraft,
+            "when": self.when, "size": self.size(), "pack": self.pack,
+            // The version it moved to ("" for no Minecraft change), as panels
+            // from before "mc" sent it; "mc" is the whole change.
+            "minecraft": self.minecraft.as_ref().map(|m| m.to.clone()).unwrap_or_default(), "mc": self.minecraft,
+            "undo_all": self.undo_all_label(), "undo_hint": self.undo_all_hint(),
             "files": self.files.iter().map(|f| serde_json::json!({
                 "name": f.name, "size": f.size, "restore_to": f.restore_to, "download": f.download,
                 // Shown as is by the web UI.
@@ -1315,7 +1403,12 @@ impl Set {
             .collect();
         // Sets are told apart by their time; there is no folder here.
         let pack = serde_json::from_value(v["pack"].clone()).ok();
-        Some(Set { dir: PathBuf::from(when.to_string()), when, files, pack, minecraft: s(v, "minecraft") })
+        // A panel from before "mc" sent only the version it moved to.
+        let minecraft = serde_json::from_value::<McMark>(v["mc"].clone())
+            .ok()
+            .or_else(|| Some(McMark { to: s(v, "minecraft"), ..Default::default() }))
+            .filter(|m| !m.to.is_empty());
+        Some(Set { dir: PathBuf::from(when.to_string()), when, files, pack, minecraft })
     }
 }
 
@@ -1402,8 +1495,11 @@ pub fn list(root: &Path) -> Vec<Set> {
                     f.batch = t.batch.clone();
                     f.put_back = t.undo;
                 }
+                let fixed = verdicts.contains_key(&f.name);
                 judge(root, inst.as_ref(), &verdicts, f);
-                for_minecraft(&minecraft, f);
+                if let Some(m) = &minecraft {
+                    for_minecraft(m, fixed, f);
+                }
             }
             files.sort_by_key(|f| f.name.to_lowercase());
             let pack = read_pack(&dir);
@@ -1483,9 +1579,16 @@ fn group_packs(sets: Vec<Set>) -> Vec<Set> {
 }
 
 /// A mod's file swapped for the one made for the Minecraft version a set
-/// moved the game to (`minecraft`): "switched", whichever way its date went.
-fn for_minecraft(minecraft: &str, f: &mut Saved) {
-    if !minecraft.is_empty() && !f.put_back && matches!(f.change, Change::Updated | Change::RolledBack) {
+/// moved the game to (`m`): "switched", whichever way its date went. The
+/// change only swaps files or turns mods off (a record), so a mod file it
+/// set aside that reads "removed" with nothing noted when it happened (`fixed`:
+/// History noted it) was removed later, by something else: still the switch.
+fn for_minecraft(m: &McMark, fixed: bool, f: &mut Saved) {
+    if f.put_back || m.undone {
+        return;
+    }
+    let later_removed = f.change == Change::Removed && !fixed && f.record.is_none() && f.src.is_some();
+    if matches!(f.change, Change::Updated | Change::RolledBack) || later_removed {
         f.change = Change::Switched;
     }
 }
@@ -1587,7 +1690,7 @@ fn group_batches(sets: Vec<Set>) -> Vec<Set> {
                     if out[i].pack.is_none() {
                         out[i].pack = pack.clone();
                     }
-                    if out[i].minecraft.is_empty() {
+                    if out[i].minecraft.is_none() {
                         out[i].minecraft = minecraft.clone();
                     }
                     out[i].files.push(f);
@@ -2476,27 +2579,48 @@ mod tests {
         fs::write(before.join("other-2.0.jar"), b"jar").unwrap();
         note_swap(&root, &github_addon(old_name), &github_addon(new_name));
         assert_eq!(read_verdicts(&dir)[old_name].change, "Rolled back");
-        mark_minecraft(&root, stamp as u64, "1.21.4");
+        let mark = McMark { to: "1.21.4".into(), to_loader: "neoforge-21.4.90".into(), from: "1.21.1".into(), from_loader: "neoforge-21.1.200".into(), undone: false };
+        mark_minecraft(&root, stamp as u64, &mark);
         let sets = list(&root);
         let set = sets.iter().find(|s| s.dir == dir).unwrap();
-        assert_eq!(set.minecraft, "1.21.4");
+        assert_eq!(set.minecraft.as_ref(), Some(&mark));
         assert_eq!(set.files.len(), 1, "the mark isn't an entry");
         assert_eq!(set.files[0].change, Change::Switched);
         assert_eq!(set.summary(), "1 mod switched");
-        assert!(sets.iter().find(|s| s.dir == before).unwrap().minecraft.is_empty());
+        assert!(sets.iter().find(|s| s.dir == before).unwrap().minecraft.is_none());
         // Whose it was names the version; Hopper Server sends it along.
         let mut mine = set.clone();
         mine.files[0].who = Some(crate::actor::Who::you());
         assert_eq!(mine.headline().as_deref(), Some("You changed Minecraft to 1.21.4"));
         mine.files[0].who = Some(crate::actor::Who::friend("Mia", "mb1", "g", ""));
         assert_eq!(mine.headline().as_deref(), Some("Mia changed Minecraft to 1.21.4"));
-        assert_eq!(Set::from_json(&mine.to_json()).unwrap().minecraft, "1.21.4");
+        assert_eq!(Set::from_json(&mine.to_json()).unwrap().minecraft.as_ref(), Some(&mark));
+        // Its Undo all says where it goes back to, and what it does.
+        assert_eq!(mine.undo_all_label(), "Back to 1.21.1");
+        assert_eq!(mine.undo_all_hint().as_deref(), Some("Puts Minecraft 1.21.1 with NeoForge 21.1.200 back, and the mods as they were"));
+        // Undo all's own putting back says so, and its Undo all goes forward again.
+        let mut back = mine.clone();
+        back.minecraft = Some(mark.flipped());
+        assert_eq!(back.headline().as_deref(), Some("Mia put Minecraft back to 1.21.1"));
+        assert_eq!(back.undo_all_label(), "Back to 1.21.4");
         // Undo's own put-back still reads as it did.
         let mut f = mine.files[0].clone();
         f.change = Change::RolledBack;
         f.put_back = true;
-        for_minecraft("1.21.4", &mut f);
+        for_minecraft(&mark, false, &mut f);
         assert_eq!(f.change, Change::RolledBack);
+        // A mod file it switched that reads "removed" only because the mod
+        // went later, with nothing noted then (entries from before removals
+        // were noted): still the switch.
+        let mut f = mine.files[0].clone();
+        f.src = Some(Ref { project_id: 5, file_id: 9, file_name: "a.jar".into(), sha1: String::new(), size: 0, mr_version: String::new(), mr_project: String::new(), name: "A".into(), addon: None });
+        f.change = Change::Removed;
+        for_minecraft(&mark, false, &mut f);
+        assert_eq!(f.change, Change::Switched);
+        // A removal noted when it happened stays one.
+        f.change = Change::Removed;
+        for_minecraft(&mark, true, &mut f);
+        assert_eq!(f.change, Change::Removed);
         // A record of the same mod's new file put in by the same change (a
         // friend's apply records it) isn't a second entry, whatever the mod
         // has become since: the set-aside one says it.
@@ -2509,6 +2633,55 @@ mod tests {
         let set = sets.iter().find(|s| s.dir == dir).unwrap();
         assert_eq!(set.files.len(), 1, "{:?}", set.files.iter().map(|f| (&f.name, f.change)).collect::<Vec<_>>());
         assert_eq!(set.files[0].name, old_name);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A mark from before Hopper kept what the game was on reads as the
+    /// change it was; its Undo all can't put the version back and says so.
+    #[test]
+    fn an_old_minecraft_mark_still_reads() {
+        let root = std::env::temp_dir().join(format!("hopper-mc-old-mark-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join(crate::sync::BACKUP_DIR).join("5000");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a-1.jar"), b"jar").unwrap();
+        fs::write(dir.join(MINECRAFT), "1.21.4\n").unwrap();
+        let set = list(&root).remove(0);
+        let m = set.minecraft.clone().unwrap();
+        assert_eq!((m.to.as_str(), m.can_put_back()), ("1.21.4", false));
+        assert_eq!(set.undo_all_label(), "Undo all");
+        assert_eq!(set.undo_all_hint().as_deref(), Some("Puts the mods back as they were. Minecraft stays on 1.21.4"));
+        // A panel from before "mc" sent only the version.
+        let mut v = set.to_json();
+        v.as_object_mut().unwrap().remove("mc");
+        assert_eq!(Set::from_json(&v).unwrap().minecraft.map(|m| m.to), Some("1.21.4".into()));
+        v["minecraft"] = "".into();
+        assert!(Set::from_json(&v).unwrap().minecraft.is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A removal reads as one for good: the same mod added again later (a
+    /// newer file) used to turn the old entry into "updated".
+    #[test]
+    fn a_removal_stays_a_removal_when_the_mod_comes_back_later() {
+        crate::actor::record_in_tests();
+        let root = instance("removed-for-good");
+        fs::write(root.join("mods/a.jar"), b"jar").unwrap();
+        let mut inst = crate::instances::load(&root).expect("instance");
+        let a = inst.addons[0].clone();
+        let aside = crate::sync::backup_into(&root, &root.join("mods/a.jar")).unwrap().unwrap();
+        note_ids(&aside, &cand_of(&a), true);
+        let _ = fs::remove_file(root.join("mods/a.jar"));
+        inst.addons.clear();
+        inst.save().unwrap();
+        let entry = |root: &Path| list(root).into_iter().flat_map(|s| s.files).find(|f| f.name == "a.jar").unwrap();
+        assert_eq!(entry(&root).change, Change::Removed);
+        // Added again, a newer file of the same mod.
+        fs::write(root.join("mods/a-2.jar"), b"jar2").unwrap();
+        inst.addons.push(crate::instances::Addon { file_id: 10, file_name: "a-2.jar".into(), ..a.clone() });
+        inst.save().unwrap();
+        let f = entry(&root);
+        assert_eq!((f.change, f.now.as_deref()), (Change::Removed, None));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -2703,7 +2876,7 @@ mod tests {
                 record: None,
             }],
             pack: None,
-            minecraft: String::new(),
+            minecraft: None,
         };
         let back = Set::from_json(&set.to_json()).unwrap();
         assert_eq!(back.when, set.when);

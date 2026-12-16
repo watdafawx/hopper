@@ -214,18 +214,52 @@ pub fn plan_downloads(plan: &ApplyPlan) -> bool {
 }
 
 /// The finished card's line: "Updated 6 mods", or "Made 4 changes" when not
-/// every change was a mod's, or "Now on Minecraft 1.21.4 · 14 mods changed"
-/// for a friend's move to another version. `None` when nothing went in.
+/// every change was a mod's, or "Now on Minecraft 1.21.4 · 13 mods switched,
+/// 2 turned off" for a friend's move to another version, worded as the
+/// player who made it saw it ([`crate::mc_change::now_on`]). `None` when
+/// nothing went in.
 pub fn done_line(plan: &ApplyPlan, report: &ApplyReport) -> Option<String> {
     let n = report.results.iter().filter(|r| r.outcome == Outcome::Done).count();
     let mods = plan.steps.iter().all(|s| matches!(s.key, Key::Mod(_)));
     let s = if n == 1 { "" } else { "s" };
     if let Some(mc) = minecraft_done(plan, report) {
-        let m = report.results.iter().filter(|r| r.outcome == Outcome::Done && matches!(r.key, Key::Mod(_))).count();
-        let s = if m == 1 { "" } else { "s" };
-        return Some(if m == 0 { format!("Now on Minecraft {mc}") } else { format!("Now on Minecraft {mc} · {m} mod{s} changed") });
+        // The mods it changed: to another file (newer or older), turned off,
+        // or anything else that came with it.
+        let (mut switched, mut off, mut other) = (0, 0, 0);
+        for step in plan.steps.iter().filter(|s| matches!(s.key, Key::Mod(_))) {
+            if !report.results.iter().any(|r| r.key == step.key && r.by == step.by && r.outcome == Outcome::Done) {
+                continue;
+            }
+            match (&step.from, &step.to) {
+                (_, Value::File { on: false, .. } | Value::PackOff) => off += 1,
+                (Value::File { .. } | Value::PackDefault, Value::File { on: true, .. } | Value::PackDefault) => switched += 1,
+                _ => other += 1,
+            }
+        }
+        return Some(crate::mc_change::now_on(&mc, &[(switched, "switched"), (off, "turned off"), (other, "changed")]));
     }
     (n > 0).then(|| if mods { format!("Updated {n} mod{s}") } else { format!("Made {n} change{s}") })
+}
+
+/// The Minecraft change a plan made, for History ([`crate::backups::mark_minecraft`]):
+/// the version and loader it moved the game to and from. None when its
+/// version step didn't go in.
+pub fn minecraft_mark(plan: &ApplyPlan, report: &ApplyReport) -> Option<crate::backups::McMark> {
+    let to = minecraft_done(plan, report)?;
+    let text = |v: &Value| match v {
+        Value::Text(t) => t.clone(),
+        _ => String::new(),
+    };
+    let game = plan.steps.iter().find(|s| s.key == Key::Game);
+    let loader = plan.steps.iter().find(|s| s.key == Key::Loader);
+    Some(crate::backups::McMark {
+        to,
+        to_loader: loader.map(|s| text(&s.to)).unwrap_or_default(),
+        from: game.map(|s| text(&s.from)).unwrap_or_default(),
+        // No loader step: the loader stayed (vanilla, or the same build).
+        from_loader: loader.map(|s| text(&s.from)).unwrap_or_default(),
+        undone: false,
+    })
 }
 
 /// The Minecraft version a plan moved the game to, when its step went in.
@@ -922,13 +956,28 @@ mod tests {
     fn a_friends_move_to_another_minecraft_says_so_on_the_card() {
         let by = dot("ana", 1);
         let mc = Step { key: Key::Game, from: Value::Text("1.21.1".into()), to: Value::Text("1.21.4".into()), by: by.clone(), ..step(1, Value::Gone, on("a"), "ana") };
-        let plan = ApplyPlan { steps: vec![mc, step(2, Value::Gone, on("a"), "ana"), step(3, Value::Gone, on("b"), "ana")], waits: vec![] };
-        let res = |key: Key, outcome: Outcome| StepResult { key, by: by.clone(), outcome };
-        let all = ApplyReport { results: vec![res(Key::Game, Outcome::Done), res(Key::Mod("a".into()), Outcome::Done), res(Key::Mod("b".into()), Outcome::Done)] };
+        let loader = Step { key: Key::Loader, from: Value::Text("neoforge-21.1.200".into()), to: Value::Text("neoforge-21.4.90".into()), ..mc.clone() };
+        // Each mod to the file made for the new version.
+        let a = Step { by: by.clone(), ..step(2, on("a-1.21.1"), on("a-1.21.4"), "ana") };
+        let b = Step { by: by.clone(), ..step(3, on("b-1.21.1"), on("b-1.21.4"), "ana") };
+        let plan = ApplyPlan { steps: vec![mc, loader, a.clone(), b.clone()], waits: vec![] };
+        let res = |key: &Key, outcome: Outcome| StepResult { key: key.clone(), by: by.clone(), outcome };
+        let all = ApplyReport { results: vec![res(&Key::Game, Outcome::Done), res(&Key::Loader, Outcome::Done), res(&a.key, Outcome::Done), res(&b.key, Outcome::Done)] };
         assert_eq!(minecraft_done(&plan, &all), Some("1.21.4".into()));
-        assert_eq!(done_line(&plan, &all), Some("Now on Minecraft 1.21.4 · 2 mods changed".into()));
+        // The same words as the card of the player who made it.
+        assert_eq!(done_line(&plan, &all), Some("Now on Minecraft 1.21.4 · 2 mods switched".into()));
+        let m = minecraft_mark(&plan, &all).unwrap();
+        assert_eq!(
+            (m.to.as_str(), m.to_loader.as_str(), m.from.as_str(), m.from_loader.as_str(), m.undone),
+            ("1.21.4", "neoforge-21.4.90", "1.21.1", "neoforge-21.1.200", false)
+        );
+        // Going down reads the same, and a mod turned off says so.
+        let down = Step { from: Value::Text("1.21.4".into()), to: Value::Text("1.21.1".into()), ..plan.steps[0].clone() };
+        let off = Step { to: Value::File { file: "b-1.21.1".into(), on: false }, ..b.clone() };
+        let plan = ApplyPlan { steps: vec![down, a.clone(), off], waits: vec![] };
+        assert_eq!(done_line(&plan, &all), Some("Now on Minecraft 1.21.1 · 1 mod switched, 1 turned off".into()));
         // The version didn't go in (a modpack sets its own): the plain line.
-        let failed = ApplyReport { results: vec![res(Key::Game, Outcome::Failed("pack".into())), res(Key::Mod("a".into()), Outcome::Done)] };
+        let failed = ApplyReport { results: vec![res(&Key::Game, Outcome::Failed("pack".into())), res(&a.key, Outcome::Done)] };
         assert_eq!(minecraft_done(&plan, &failed), None);
         assert_eq!(done_line(&plan, &failed), Some("Made 1 change".into()));
     }

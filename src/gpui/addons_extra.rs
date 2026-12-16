@@ -1698,7 +1698,7 @@ impl AddonsView {
 
     /// Undoes the update that put `file` in, as History's Undo does.
     fn roll_back(&mut self, root: &std::path::Path, file: &str, saved: hopper::backups::Saved, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(slot) = crate::history_view::queue_undo(self.store.read(cx), root, vec![saved], None) else { return };
+        let Some(slot) = crate::history_view::queue_undo(self.store.read(cx), root, vec![saved], None, None) else { return };
         self.missing.rolling.insert(file.to_string());
         cx.notify();
         let (root, file) = (root.to_path_buf(), file.to_string());

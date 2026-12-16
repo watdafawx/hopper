@@ -90,8 +90,8 @@ pub struct Outcome {
     pub to_loader: String,
     /// The snapshot taken first (its id), when one was.
     pub snapshot: Option<String>,
-    /// "23 mods updated", "9 mods turned off", what failed.
-    pub notes: Vec<String>,
+    /// What it did to the mods.
+    pub mods: crate::hosting::version_change::ModsDone,
 }
 
 impl Outcome {
@@ -131,7 +131,14 @@ pub fn change(root: &Path, p: &Plan, job: &Job) -> anyhow::Result<Outcome> {
         }
     })?;
     if !p.fits.is_empty() {
-        out.notes = apply_mods(root, &p.minecraft, &p.fits, p.update, p.off_none, p.off_unknown, p.who.clone(), job);
+        let mark = crate::backups::McMark {
+            to: p.minecraft.clone(),
+            to_loader: if p.loader.is_empty() { inst.loader.clone() } else { p.loader.clone() },
+            from: inst.game_version.clone(),
+            from_loader: inst.loader.clone(),
+            undone: false,
+        };
+        out.mods = apply_mods(root, &mark, &p.fits, p.update, p.off_none, p.off_unknown, p.who.clone(), job);
     }
     // The finished card says what came of it, not the last file it fetched.
     job.detail(result_line(&out));
@@ -152,17 +159,25 @@ pub fn check_line(fits: &[ModFit], mc: &str) -> String {
     Counts::of(fits).line(mc)
 }
 
-/// The result as one sentence: "Now on Minecraft 1.21.4 · 23 mods updated, 9 turned off."
+/// The result as one line: "Now on Minecraft 1.21.4 · 23 mods switched, 9
+/// turned off", then what failed.
 pub fn result_line(o: &Outcome) -> String {
-    let mut s = format!("Now on Minecraft {}.", o.to_minecraft);
-    for n in &o.notes {
-        s.push(' ');
-        s.push_str(n);
-        if !n.ends_with('.') {
-            s.push('.');
-        }
-    }
-    s
+    let m = &o.mods;
+    let line = now_on(&o.to_minecraft, &[(m.switched, "switched"), (m.off, "turned off")]);
+    if m.failed.is_empty() { line } else { format!("{line}. Couldn't change: {}", m.failed.join(", ")) }
+}
+
+/// "Now on Minecraft 1.21.4 · 13 mods switched, 2 turned off": the line of a
+/// finished Minecraft change, the player's own and a friend's alike. Each
+/// count with what happened to that many mods; none left out at 0.
+pub fn now_on(minecraft: &str, counts: &[(usize, &str)]) -> String {
+    let parts: Vec<String> = counts
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .enumerate()
+        .map(|(i, (n, did))| if i == 0 { format!("{} {did}", crate::words::count(*n, "mod")) } else { format!("{n} {did}") })
+        .collect();
+    if parts.is_empty() { format!("Now on Minecraft {minecraft}") } else { format!("Now on Minecraft {minecraft} · {}", parts.join(", ")) }
 }
 
 #[cfg(test)]
@@ -234,7 +249,8 @@ mod tests {
         assert_eq!((now.game_version.as_str(), now.loader.as_str()), ("1.21.4", "neoforge-21.4.90"));
         assert!(root.join("mods/a.jar.disabled").is_file() && root.join("mods/c.jar.disabled").is_file());
         assert!(root.join("mods/b.jar").is_file());
-        assert_eq!(out.notes, vec!["2 mods turned off".to_string()]);
+        assert_eq!(out.mods.notes(), vec!["2 mods turned off".to_string()]);
+        assert_eq!(result_line(&out), "Now on Minecraft 1.21.4 · 2 mods turned off");
         // History has a row per mod turned off, the one Hopper didn't list too,
         // and they are one batch.
         let files: Vec<_> = crate::backups::history(&root).into_iter().flat_map(|s| s.files).collect();
@@ -245,7 +261,9 @@ mod tests {
         assert_eq!(sets.iter().filter(|s| s.files.iter().any(|f| f.change == Change::TurnedOff)).count(), 1);
         // The row says which Minecraft it was for.
         let row = sets.iter().find(|s| s.files.iter().any(|f| f.change == Change::TurnedOff)).unwrap();
-        assert_eq!(row.minecraft, "1.21.4");
+        let m = row.minecraft.clone().unwrap();
+        assert_eq!((m.to.as_str(), m.to_loader.as_str(), m.from.as_str(), m.from_loader.as_str()), ("1.21.4", "neoforge-21.4.90", "1.21.1", "neoforge-21.1.200"));
+        assert_eq!(row.undo_all_label(), "Back to 1.21.1");
         assert_eq!(row.headline().as_deref(), Some("You changed Minecraft to 1.21.4"));
         // The snapshot was taken before any of it, and puts all of it back.
         assert!(out.can_undo());
@@ -292,6 +310,11 @@ mod tests {
         assert_eq!(check_line(&f, "1.21.4"), "2 of 4 mods have a file for 1.21.4");
         assert_eq!(check_line(&f[..1], "1.21.4"), "1 of 1 mod has a file for 1.21.4");
         assert_eq!(check_line(&f[2..], "1.21.4"), "0 of 2 mods have a file for 1.21.4");
-        assert_eq!(result_line(&Outcome { to_minecraft: "1.21.4".into(), notes: vec!["2 mods updated".into(), "1 mod turned off".into()], ..Default::default() }), "Now on Minecraft 1.21.4. 2 mods updated. 1 mod turned off.");
+        let mods = |switched, off, failed: &[&str]| crate::hosting::version_change::ModsDone { switched, off, failed: failed.iter().map(|s| s.to_string()).collect() };
+        let o = |m| Outcome { to_minecraft: "1.21.4".into(), mods: m, ..Default::default() };
+        assert_eq!(result_line(&o(mods(2, 1, &[]))), "Now on Minecraft 1.21.4 · 2 mods switched, 1 turned off");
+        assert_eq!(result_line(&o(mods(0, 1, &[]))), "Now on Minecraft 1.21.4 · 1 mod turned off");
+        assert_eq!(result_line(&o(mods(0, 0, &[]))), "Now on Minecraft 1.21.4");
+        assert_eq!(result_line(&o(mods(1, 0, &["Sodium"]))), "Now on Minecraft 1.21.4 · 1 mod switched. Couldn't change: Sodium");
     }
 }

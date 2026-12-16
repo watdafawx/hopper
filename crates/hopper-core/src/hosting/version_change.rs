@@ -685,20 +685,48 @@ pub fn mod_check_with(inst: &Instance, mc: &str, loader: &str, progress: &(dyn F
 /// the `None` ones (and `Unknown`, when `off_unknown`). Notes for the
 /// record. Every file it changes goes to the instance's History under one
 /// row of `who`: an updated jar is set aside there, a switched-off mod is
-/// noted. `minecraft` is the version the game moved to, which History names.
+/// noted. `change` is the Minecraft change it is part of, which History
+/// names and its Undo all puts back.
 #[allow(clippy::too_many_arguments)]
-pub fn apply_mods(root: &Path, minecraft: &str, fits: &[ModFit], update: bool, off_none: bool, off_unknown: bool, who: crate::actor::Who, job: &Job) -> Vec<String> {
+pub fn apply_mods(root: &Path, change: &crate::backups::McMark, fits: &[ModFit], update: bool, off_none: bool, off_unknown: bool, who: crate::actor::Who, job: &Job) -> ModsDone {
     let since = crate::time::now().max(0) as u64;
-    let notes = apply_mods_in(root, fits, update, off_none, off_unknown, who, job);
+    let done = apply_mods_in(root, fits, update, off_none, off_unknown, who, job);
     // History tells the change by the version it was for, not by the
     // files' dates.
-    crate::backups::mark_minecraft(root, since, minecraft);
-    notes
+    crate::backups::mark_minecraft(root, since, change);
+    done
 }
 
-fn apply_mods_in(root: &Path, fits: &[ModFit], update: bool, off_none: bool, off_unknown: bool, who: crate::actor::Who, job: &Job) -> Vec<String> {
+/// What [`apply_mods`] did. The mods got the files made for the new
+/// version, newer or older: "switched", as History and a friend's card say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModsDone {
+    pub switched: usize,
+    pub off: usize,
+    /// The mods it couldn't change, by name.
+    pub failed: Vec<String>,
+}
+
+impl ModsDone {
+    /// "13 mods switched", "2 mods turned off", what failed: one note each.
+    pub fn notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if self.switched > 0 {
+            notes.push(crate::words::count(self.switched, "mod") + " switched");
+        }
+        if self.off > 0 {
+            notes.push(crate::words::count(self.off, "mod") + " turned off");
+        }
+        if !self.failed.is_empty() {
+            notes.push(format!("Couldn't change: {}", self.failed.join(", ")));
+        }
+        notes
+    }
+}
+
+fn apply_mods_in(root: &Path, fits: &[ModFit], update: bool, off_none: bool, off_unknown: bool, who: crate::actor::Who, job: &Job) -> ModsDone {
     let _row = crate::actor::batch(root, who);
-    let Some(mut inst) = instances::load(root) else { return Vec::new() };
+    let Some(mut inst) = instances::load(root) else { return ModsDone::default() };
     let (mut updated, mut off, mut failed) = (0, 0, Vec::new());
     for (i, m) in fits.iter().enumerate() {
         job.counted(i, fits.len(), crate::jobs::Unit::Mods);
@@ -716,17 +744,7 @@ fn apply_mods_in(root: &Path, fits: &[ModFit], update: bool, off_none: bool, off
             failed.push(m.name.clone());
         }
     }
-    let mut notes = Vec::new();
-    if updated > 0 {
-        notes.push(format!("{updated} mod{} updated", if updated == 1 { "" } else { "s" }));
-    }
-    if off > 0 {
-        notes.push(format!("{off} mod{} turned off", if off == 1 { "" } else { "s" }));
-    }
-    if !failed.is_empty() {
-        notes.push(format!("Couldn't change: {}", failed.join(", ")));
-    }
-    notes
+    ModsDone { switched: updated, off, failed }
 }
 
 fn turn_off(inst: &mut Instance, file: &str) -> anyhow::Result<()> {

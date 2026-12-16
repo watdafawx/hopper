@@ -515,6 +515,33 @@ pub fn restore_pack(inst: &mut Instance, m: &crate::backups::PackMark, since: u6
     Ok(PackRestore::Restored { version })
 }
 
+/// After Undo all put back the mods a Minecraft change switched: puts the
+/// instance's Minecraft version and loader back as they were before it
+/// (`m.from`), which the mods are for. Saved as History's Undo, so a group
+/// copy's friends follow it like any change of the player's. Nothing
+/// changes when the version was changed again since (`Moved`), or when
+/// History doesn't know the old one (`Unknown`, marks from before it
+/// kept it). What the undo set aside from `since` (unix seconds) is marked
+/// as the change put back, which can itself be undone.
+pub fn restore_minecraft(inst: &mut Instance, m: &crate::backups::McMark, since: u64) -> anyhow::Result<PackRestore> {
+    if !m.can_put_back() {
+        return Ok(PackRestore::Unknown);
+    }
+    if inst.game_version != m.to {
+        return Ok(PackRestore::Moved { version: inst.game_version.clone() });
+    }
+    {
+        let _undo = crate::actor::undoing(&inst.root);
+        inst.game_version = m.from.clone();
+        if !m.from_loader.is_empty() {
+            inst.loader = m.from_loader.clone();
+        }
+        inst.save()?;
+    }
+    crate::backups::mark_minecraft(&inst.root, since, &m.flipped());
+    Ok(PackRestore::Restored { version: m.from.clone() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -540,7 +567,7 @@ mod tests {
     }
 
     fn set(when: i64, files: Vec<Saved>) -> crate::backups::Set {
-        crate::backups::Set { dir: PathBuf::from(format!("C:/b/{when}")), when, files, pack: None, minecraft: String::new() }
+        crate::backups::Set { dir: PathBuf::from(format!("C:/b/{when}")), when, files, pack: None, minecraft: None }
     }
 
     /// "Roll back" on the load-problem notice: the newest update that put the
@@ -644,6 +671,59 @@ mod tests {
         inst.save().unwrap();
         let mark = PackMark { before: Some(before), file_id: 200, ..PackMark::new("TNP Limitless 8".into(), "1.81.0".into()) };
         (inst, mark, dir)
+    }
+
+    /// Undo all on a Minecraft change puts the version and loader back
+    /// with the mods, as History's Undo (a group copy's friends follow it);
+    /// its own row then reads as the change put back, and its Undo all goes
+    /// forward again.
+    #[test]
+    fn undo_all_of_a_minecraft_change_puts_the_version_back() {
+        use crate::backups::McMark;
+        use crate::synccore::{Key, Value, Why, local};
+        crate::actor::record_in_tests();
+        let dir = std::env::temp_dir().join(format!("hopper-undo-mc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let aside = dir.join(crate::sync::BACKUP_DIR).join("5000");
+        fs::create_dir_all(&aside).unwrap();
+        fs::write(aside.join("a-1.jar"), "a").unwrap();
+        let mut inst = Instance { name: "T".into(), root: dir.clone(), game_version: "1.21.4".into(), loader: "neoforge-21.4.90".into(), ..Default::default() };
+        inst.save().unwrap();
+        local::watch(&dir);
+        let mark = McMark { to: "1.21.4".into(), to_loader: "neoforge-21.4.90".into(), from: "1.21.1".into(), from_loader: "neoforge-21.1.200".into(), undone: false };
+        assert_eq!(restore_minecraft(&mut inst, &mark, 5000).unwrap(), PackRestore::Restored { version: "1.21.1".into() });
+        let now = crate::instances::load(&dir).unwrap();
+        assert_eq!((now.game_version.as_str(), now.loader.as_str()), ("1.21.1", "neoforge-21.1.200"));
+        // The friends get it as the player's undo.
+        let edits = local::take(&dir);
+        let mut got: Vec<(Key, Value, Why)> = edits.into_iter().map(|e| (e.key, e.now, e.why)).collect();
+        got.sort_by_key(|(k, ..)| format!("{k:?}"));
+        assert_eq!(
+            got,
+            vec![
+                (Key::Game, Value::Text("1.21.1".into()), Why::undo_of_last()),
+                (Key::Loader, Value::Text("neoforge-21.1.200".into()), Why::undo_of_last()),
+            ]
+        );
+        // The row reads as the change put back; its Undo all moves on again.
+        let put = crate::backups::list(&dir)[0].minecraft.clone().unwrap();
+        assert_eq!(put, mark.flipped());
+        assert!(put.undone);
+        let mut inst = crate::instances::load(&dir).unwrap();
+        assert_eq!(restore_minecraft(&mut inst, &put, 5000).unwrap(), PackRestore::Restored { version: "1.21.4".into() });
+        let now = crate::instances::load(&dir).unwrap();
+        assert_eq!((now.game_version.as_str(), now.loader.as_str()), ("1.21.4", "neoforge-21.4.90"));
+        assert!(!crate::backups::list(&dir)[0].minecraft.clone().unwrap().undone);
+        // Changed again since: the version stays.
+        let later = McMark { to: "1.21.5".into(), ..mark.clone() };
+        let mut inst = crate::instances::load(&dir).unwrap();
+        assert_eq!(restore_minecraft(&mut inst, &later, 5000).unwrap(), PackRestore::Moved { version: "1.21.4".into() });
+        // A mark from before Hopper kept the old version: nothing to put back.
+        let old = McMark { to: "1.21.4".into(), ..Default::default() };
+        assert_eq!(restore_minecraft(&mut inst, &old, 5000).unwrap(), PackRestore::Unknown);
+        assert_eq!(crate::instances::load(&dir).unwrap().game_version, "1.21.4");
+        local::unwatch(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

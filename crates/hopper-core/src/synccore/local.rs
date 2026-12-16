@@ -326,6 +326,72 @@ pub fn note_settings(root: &Path, old: &LaunchSettings, new: &LaunchSettings, ta
     }
 }
 
+/// What the last save of each watched root wrote of the versions the tick
+/// reads from the app's loaded copy ([`VERSION_KEYS`]), and when.
+static ON_DISK: Mutex<BTreeMap<String, Written>> = Mutex::new(BTreeMap::new());
+
+/// A save's versions, and when it was.
+type Written = (BTreeMap<Key, Value>, std::time::Instant);
+
+/// The keys the app's tick takes from what it has loaded rather than from a
+/// save's edits: the pack version, the loader, the Minecraft version.
+pub const VERSION_KEYS: [Key; 3] = [Key::Pack, Key::Loader, Key::Game];
+
+/// How long the tick waits for the app to read a save in before it trusts
+/// what it has loaded again.
+const CATCH_UP: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// [`VERSION_KEYS`] of `inst`, valued as [`snapshot`] values them.
+fn versions(inst: &crate::instances::Instance) -> BTreeMap<Key, Value> {
+    let mut v = BTreeMap::new();
+    if !inst.loader.is_empty() {
+        v.insert(Key::Loader, Value::Text(inst.loader.clone()));
+    }
+    match &inst.pack {
+        Some(p) => {
+            if let Some(t) = pack_text(p) {
+                v.insert(Key::Pack, Value::Text(t));
+            }
+        }
+        None if !inst.game_version.is_empty() => {
+            v.insert(Key::Game, Value::Text(inst.game_version.clone()));
+        }
+        None => {}
+    }
+    v
+}
+
+/// Called for every save of an instance (`actor::note_save`): keeps what
+/// it wrote of the versions, for a watched root.
+pub fn note_disk(inst: &crate::instances::Instance) {
+    let key = norm(&inst.root);
+    if inst.unreadable.is_some() || !with_watched(|w| w.contains_key(&key)) {
+        return;
+    }
+    let mut g = ON_DISK.lock().unwrap_or_else(|e| e.into_inner());
+    g.insert(key, (versions(inst), std::time::Instant::now()));
+}
+
+/// Whether the app's loaded copy of `root` (its snapshot `snap`) hasn't
+/// caught up with a save yet: a task ended (a pack update) and its last
+/// save wrote another pack version or loader than the app has read in so
+/// far. The tick then records and posts nothing of the versions: the mods'
+/// edits would go out a tick before the pack version (two cards, two
+/// History rows for the friends), and the old version read back would be
+/// recorded as a change of the player's. Clears once they match, or after
+/// [`CATCH_UP`].
+pub fn disk_ahead(root: &Path, snap: &Snapshot) -> bool {
+    let key = norm(root);
+    let mut g = ON_DISK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((wrote, at)) = g.get(&key) else { return false };
+    let loaded: BTreeMap<Key, Value> = VERSION_KEYS.iter().filter_map(|k| Some((k.clone(), snap.values.get(k)?.clone()))).collect();
+    if snap.unreadable || loaded == *wrote || at.elapsed() >= CATCH_UP {
+        g.remove(&key);
+        return false;
+    }
+    true
+}
+
 /// The loader and Minecraft side of [`note_save`]: a change of them the
 /// player saved, as edits for the group copy at `root`, queued with the
 /// mods the same task changes. The app's tick also finds them by comparing
@@ -531,20 +597,7 @@ pub fn snapshot(inst: &crate::instances::Instance) -> Snapshot {
         }
         values.entry(key).or_insert_with(|| value_of(a));
     }
-    if !inst.loader.is_empty() {
-        values.insert(Key::Loader, Value::Text(inst.loader.clone()));
-    }
-    match &inst.pack {
-        Some(p) => {
-            if let Some(v) = pack_text(p) {
-                values.insert(Key::Pack, Value::Text(v));
-            }
-        }
-        None if !inst.game_version.is_empty() => {
-            values.insert(Key::Game, Value::Text(inst.game_version.clone()));
-        }
-        None => {}
-    }
+    values.extend(versions(inst));
     Snapshot { values, unreadable: false, legacy }
 }
 
@@ -998,6 +1051,40 @@ mod tests {
     }
 
     /// A Minecraft change or a loader build picked here travels with the
+    /// A pack update's last save moves the pack version and the loader on
+    /// disk before the app reads the instance in again: until it has, the
+    /// tick knows its loaded copy is behind (it posts the mods with the pack
+    /// version, not a tick before), and once it has, it isn't any more.
+    #[test]
+    fn the_tick_knows_its_copy_is_behind_a_save() {
+        let root = std::env::temp_dir().join(format!("hopper-sync-ahead-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let inst = |file_id: u64, loader: &str| crate::instances::Instance {
+            root: root.clone(),
+            loader: loader.into(),
+            game_version: "1.21.1".into(),
+            pack: Some(crate::instances::PackRef { project_id: 7, file_id, ..Default::default() }),
+            ..Default::default()
+        };
+        let loaded = snapshot(&inst(1, "neoforge-21.1.200"));
+        // Not a group copy: nothing is kept.
+        note_disk(&inst(2, "neoforge-21.1.210"));
+        assert!(!disk_ahead(&root, &loaded));
+        watch(&root);
+        note_disk(&inst(2, "neoforge-21.1.210"));
+        assert!(disk_ahead(&root, &loaded));
+        assert!(disk_ahead(&root, &loaded), "until the app reads it in");
+        assert!(!disk_ahead(&root, &snapshot(&inst(2, "neoforge-21.1.210"))));
+        // Caught up once: a later stale copy isn't held for it.
+        assert!(!disk_ahead(&root, &loaded));
+        // A save that wrote what is loaded already holds nothing.
+        note_disk(&inst(1, "neoforge-21.1.200"));
+        assert!(!disk_ahead(&root, &loaded));
+        unwatch(&root);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// mods the same task changes, queued when it is saved; a pack update's
     /// loader stays with the pack version (the tick records those).
     #[test]

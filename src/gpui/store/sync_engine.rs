@@ -345,6 +345,10 @@ impl Store {
             let Some(seen) = &slot.seen else { continue };
             let (kept, twins) = (seen.kept.clone(), seen.twins.clone());
             let snap = &slot.snap;
+            // A save the app hasn't read in yet (a pack update that just
+            // ended): its versions aren't recorded from the stale copy, and
+            // nothing goes out until they are, with the mods.
+            let ahead = local::disk_ahead(&root, snap);
             if healthy {
                 slot.engine.touch(now);
             }
@@ -382,8 +386,8 @@ impl Store {
             // The pack's version, the loader and the Minecraft version have no
             // hook of their own: a change of them here, not made by an apply,
             // is the player's.
-            if !slot.applying {
-                for key in [Key::Pack, Key::Loader, Key::Game] {
+            if !slot.applying && !ahead {
+                for key in local::VERSION_KEYS {
                     let Some(now_v) = snap.values.get(&key).cloned() else { continue };
                     match slot.engine.applied.get(&key) {
                         None => {
@@ -429,7 +433,7 @@ impl Store {
             let to: Vec<String> = members.iter().map(|(id, _)| id.clone()).collect();
             let post = (healthy || force)
                 && !push_wait
-                && !(working && !slot.applying && slot.engine.unsent(&to) > 0)
+                && !((working || ahead) && !slot.applying && slot.engine.unsent(&to) > 0)
                 && !slot.posting
                 && !to.is_empty()
                 && self.sync.post_failed_at.is_none_or(|t| t.elapsed() >= POST_RETRY);
@@ -790,7 +794,7 @@ impl Store {
                 }
                 // A friend's move to another Minecraft: its mods' files are
                 // the ones for that version, which History says.
-                if let Some(mc) = apply::minecraft_done(&plan, &report) {
+                if let Some(mc) = apply::minecraft_mark(&plan, &report) {
                     hopper::backups::mark_minecraft(&root, since, &mc);
                 }
                 if let Some(line) = apply::done_line(&plan, &report) {

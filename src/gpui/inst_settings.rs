@@ -1843,6 +1843,7 @@ mod tests {
             window: None,
             channel: 1,
             options: false,
+            pack: String::new(),
         }
     }
 

@@ -514,8 +514,13 @@ pub(crate) fn note_save(old: Option<&Instance>, new: &Instance) {
     if !recording() {
         return;
     }
+    // A group copy's tick waits for the app to read this save in.
+    crate::synccore::local::note_disk(new);
     let Some(old) = old else { return };
     note_swaps(&old.addons, &new.addons, &new.root);
+    for o in removed(&old.addons, &new.addons) {
+        crate::backups::note_removed(&new.root, o);
+    }
     let pack_still = old.pack == new.pack;
     // A mod kept "Only on this PC" (marked before or by this save, as
     // "Install for me only" does) is never a change for friends. Checked
@@ -598,6 +603,18 @@ fn swapped<'a>(old: &'a [Addon], new: &'a [Addon]) -> Vec<(&'a Addon, &'a Addon)
         .filter(|o| !news.contains(&base(&o.file_name)))
         .filter_map(|o| Some((o, *fresh.get(&crate::groupkey::addon_key(o))?)))
         .collect()
+}
+
+/// The entries of `old` that `new` no longer has, by key or by file.
+fn removed<'a>(old: &'a [Addon], new: &[Addon]) -> Vec<&'a Addon> {
+    // Every save runs this: keys are worked out only when a file went.
+    let files: HashSet<String> = new.iter().map(|a| base(&a.file_name)).collect();
+    let gone: Vec<&Addon> = old.iter().filter(|o| !files.contains(&base(&o.file_name))).collect();
+    if gone.is_empty() {
+        return gone;
+    }
+    let keys: HashSet<String> = new.iter().map(crate::groupkey::addon_key).collect();
+    gone.into_iter().filter(|o| !keys.contains(&crate::groupkey::addon_key(o))).collect()
 }
 
 /// A History folder's record-only entries.

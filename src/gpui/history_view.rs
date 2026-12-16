@@ -619,7 +619,7 @@ impl BackupsView {
                             .outline()
                             .label("Undo all")
                             .disabled(busy)
-                            .on_click(cx.listener(move |this, _, window, cx| this.undo_set(all.clone(), Some(mark.clone()), window, cx))),
+                            .on_click(cx.listener(move |this, _, window, cx| this.undo_set(all.clone(), Some(mark.clone()), None, window, cx))),
                     )
                 }),
             )
@@ -691,7 +691,11 @@ impl BackupsView {
         if let Some(pack) = &set.pack {
             return self.pack_rows(i, set, pack, faces, cx);
         }
-        if let [f] = set.files.as_slice() {
+        // One mod a Minecraft change switched is still that change, with
+        // the version put back by its Undo.
+        if let [f] = set.files.as_slice()
+            && set.minecraft.is_none()
+        {
             return self.entry_row(i * 10_000, f, set.when, None, faces, cx).into_any_element();
         }
         let open = self.open.contains(&set.dir);
@@ -762,7 +766,7 @@ impl BackupsView {
         };
         // The counts, unless the headline already says them ("You turned
         // off 2 mods"; "You changed Minecraft to 1.21.4" doesn't).
-        let counts = headline.is_some() && (!same || !set.minecraft.is_empty() || set.who().is_some_and(|w| !w.pack.is_empty()));
+        let counts = headline.is_some() && (!same || set.minecraft.is_some() || set.who().is_some_and(|w| !w.pack.is_empty()));
         let caption = if counts { format!("{} · {names}", set.summary()) } else { names };
         // Its files, when open, are rows of their own in the list.
         let caption = if beside { caption } else { format!("{} · {caption}", hm(set.when)) };
@@ -771,13 +775,17 @@ impl BackupsView {
             .when(beside, |r| r.child(Self::time_cell(set.when, cx)))
             .child(
                 widgets::row_actions(("hist-set-actions", i)).when(undoable, |r| {
+                    // A Minecraft change's says where it goes back to.
+                    let mc = set.minecraft.clone();
+                    let hint = set.undo_all_hint();
                     r.child(
                         Button::new(("hist-undo-all", i))
                             .xsmall()
                             .outline()
-                            .label("Undo all")
+                            .label(set.undo_all_label())
                             .disabled(busy)
-                            .on_click(cx.listener(move |this, _, window, cx| this.undo(all.clone(), window, cx))),
+                            .when_some(hint, |b, h| b.tooltip(h))
+                            .on_click(cx.listener(move |this, _, window, cx| this.undo_set(all.clone(), None, mc.clone(), window, cx))),
                     )
                 }),
             )
@@ -897,21 +905,29 @@ impl BackupsView {
     /// Undoes entries, newest set first. A mod whose version its site no
     /// longer has opens the version picker.
     pub(crate) fn undo(&mut self, files: Vec<Saved>, window: &mut Window, cx: &mut Context<Self>) {
-        self.undo_set(files, None, window, cx)
+        self.undo_set(files, None, None, window, cx)
     }
 
     /// [`Self::undo`]; with `pack`, the whole pack update is being undone
     /// (Undo all on its row): when everything in it came back, the pack's own
     /// record goes back too (pack version, loader, Minecraft version), so
-    /// the update is offered again.
-    fn undo_set(&mut self, files: Vec<Saved>, pack: Option<hopper::backups::PackMark>, window: &mut Window, cx: &mut Context<Self>) {
+    /// the update is offered again. With `mc`, a Minecraft change is: the
+    /// version and loader go back too.
+    fn undo_set(
+        &mut self,
+        files: Vec<Saved>,
+        pack: Option<hopper::backups::PackMark>,
+        mc: Option<hopper::backups::McMark>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(t) = self.panel.clone() {
-            return self.undo_panel(t, files, pack, window, cx);
+            return self.undo_panel(t, files, pack, mc, window, cx);
         }
         let root = self.root.clone();
         let downloads = files.iter().any(|f| f.download);
         let roll_back = all_updates(&files);
-        let Some(slot) = queue_undo(self.store.read(cx), &root, files, pack) else {
+        let Some(slot) = queue_undo(self.store.read(cx), &root, files, pack, mc) else {
             window.push_notification(Notification::error("That instance is gone."), cx);
             return;
         };
@@ -922,13 +938,16 @@ impl BackupsView {
             this.update_in(cx, |this, window, cx| {
                 this.busy = None;
                 // Cancelled while it waited: nothing changed.
-                let Some(UndoDone { done, gone, website, errors, pack_said }) = got else {
+                let Some(UndoDone { done, gone, website, errors, pack_said, mc_said }) = got else {
                     cx.notify();
                     return;
                 };
                 this.after_undo(&done, roll_back, window, cx);
                 if let Some((name, r)) = pack_said {
                     this.say_pack(&name, &r, window, cx);
+                }
+                if let Some(r) = mc_said {
+                    say_minecraft(&r, window, cx);
                 }
                 for e in errors {
                     window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
@@ -956,6 +975,7 @@ impl BackupsView {
         t: crate::panel_tabs::Target,
         files: Vec<Saved>,
         pack: Option<hopper::backups::PackMark>,
+        mc: Option<hopper::backups::McMark>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -965,18 +985,20 @@ impl BackupsView {
         self.busy = Some(undo_busy(downloads, roll_back));
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let (done, gone, errors, restart, pack_said) = cx
+            let (done, gone, errors, restart, pack_said, mc_said) = cx
                 .background_spawn(async move {
                     let mut done: Vec<String> = Vec::new();
                     let mut gone: Option<(Saved, Gone)> = None;
                     let mut errors = Vec::new();
                     let mut restart = false;
                     let mut pack_said = None;
-                    // A whole pack update is one request without a name: the
-                    // panel undoes the entry and, when all of it came back,
-                    // puts the pack's record back too.
-                    let requests: Vec<(Saved, serde_json::Value)> = match (&pack, picked.first()) {
-                        (Some(_), Some((when, f))) => vec![(f.clone(), serde_json::json!({ "when": when }))],
+                    let mut mc_said = None;
+                    // A whole pack update or Minecraft change is one request
+                    // without a name: the panel undoes the entry and puts the
+                    // pack's record, or the server's version, back too.
+                    let whole = pack.is_some() || mc.is_some();
+                    let requests: Vec<(Saved, serde_json::Value)> = match picked.first() {
+                        Some((when, f)) if whole => vec![(f.clone(), serde_json::json!({ "when": when }))],
                         _ => picked.iter().map(|(when, f)| (f.clone(), serde_json::json!({ "when": when, "name": f.name }))).collect(),
                     };
                     for (f, body) in &requests {
@@ -984,6 +1006,9 @@ impl BackupsView {
                             Ok(v) => {
                                 if let Some(m) = &pack {
                                     pack_said = hopper::undo::PackRestore::from_json(&v["pack"]).map(|r| (m.name.clone(), r));
+                                }
+                                if mc.is_some() {
+                                    mc_said = hopper::undo::PackRestore::from_json(&v["minecraft"]);
                                 }
                                 restart |= v["restart_needed"].as_bool().unwrap_or(false);
                                 done.extend(v["restored"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)));
@@ -997,7 +1022,7 @@ impl BackupsView {
                             Err(e) => errors.push(format!("{}: {e:#}", f.name)),
                         }
                     }
-                    (done, gone, errors, restart, pack_said)
+                    (done, gone, errors, restart, pack_said, mc_said)
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
@@ -1006,6 +1031,9 @@ impl BackupsView {
                 this.say_put_back(&paths, restart, roll_back, window, cx);
                 if let Some((name, r)) = pack_said {
                     this.say_pack(&name, &r, window, cx);
+                }
+                if let Some(r) = mc_said {
+                    say_minecraft(&r, window, cx);
                 }
                 this.changed(cx);
                 for e in errors {
@@ -1341,6 +1369,21 @@ pub(crate) struct UndoDone {
     /// Undo all on a pack update: the pack's name and what became of its
     /// own record (version, loader).
     pub pack_said: Option<(String, hopper::undo::PackRestore)>,
+    /// Undo all on a Minecraft change: what became of the version.
+    pub mc_said: Option<hopper::undo::PackRestore>,
+}
+
+/// What became of the Minecraft version after Undo all on its change.
+fn say_minecraft(r: &hopper::undo::PackRestore, window: &mut Window, cx: &mut App) {
+    use hopper::undo::PackRestore;
+    match r {
+        PackRestore::Restored { version } => window.push_notification(Notification::success(format!("Back on Minecraft {version}.")), cx),
+        PackRestore::Moved { version } => window.push_notification(
+            Notification::warning(format!("Minecraft was changed again after this, so it stays on {version}.")),
+            cx,
+        ),
+        PackRestore::Unknown => {}
+    }
 }
 
 /// The entry's file only the CurseForge website hands out, and History
@@ -1406,11 +1449,15 @@ fn undo_busy(downloads: bool, roll_back: bool) -> String {
 /// Pick the result up with [`crate::store::work_done`], then call
 /// [`undone`]. `None` when the instance is gone. `pack`: Undo all on a pack
 /// update; when all of it came back, the pack's own record goes back too.
+/// `mc`: Undo all on a Minecraft change; the version and loader go back
+/// with the mods, whatever didn't come back of them (the mods that did are
+/// made for the old version).
 pub(crate) fn queue_undo(
     s: &crate::store::Store,
     root: &std::path::Path,
     files: Vec<Saved>,
     pack: Option<hopper::backups::PackMark>,
+    mc: Option<hopper::backups::McMark>,
 ) -> Option<std::sync::Arc<std::sync::Mutex<Option<UndoDone>>>> {
     let mut inst = s.instance(root).cloned()?;
     let verb = if all_updates(&files) { "Rolling back" } else { "Putting back" };
@@ -1452,7 +1499,16 @@ pub(crate) fn queue_undo(
                 Err(e) => errors.push(format!("{}'s pack version wasn't rolled back: {e:#}", m.name)),
             }
         }
-        UndoDone { done, gone, website, errors, pack_said }
+        // Nothing came back (offline): the mods are still the new version's.
+        let mc = mc.filter(|_| !done.is_empty());
+        let mc_said = mc.and_then(|m| match hopper::undo::restore_minecraft(&mut inst, &m, since) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                errors.push(format!("Minecraft wasn't put back to {}: {e:#}", m.from));
+                None
+            }
+        });
+        UndoDone { done, gone, website, errors, pack_said, mc_said }
     }))
 }
 

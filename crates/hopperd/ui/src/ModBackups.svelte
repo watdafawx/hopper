@@ -50,7 +50,7 @@
     busy = true;
     try {
       const undone = file ? [file] : set.files.filter((f) => f.undo !== false);
-      const r = await post(`${base}/mod-backups/undo`, { when: set.when, name: file?.name ?? (set.files.length === 1 && !set.pack ? set.files[0].name : null) });
+      const r = await post(`${base}/mod-backups/undo`, { when: set.when, name: file?.name ?? (single(set) ? set.files[0].name : null) });
       // A whole pack update is hundreds of files: counted, not listed.
       const what = r.restored.length > 3 ? `${r.restored.length} files` : r.restored.join(', ');
       if (r.restored.length) say(`${rollsBack(undone) ? 'Rolled back' : 'Put back'} ${what}.${r.restart_needed ? ' Restart the server to load it.' : ''}`);
@@ -58,6 +58,9 @@
       // A whole pack update put back also puts back the pack's own record.
       if (r.pack?.state === 'restored') say(`${set.pack.name} is back at ${r.pack.version || 'its old version'}.`);
       else if (r.pack?.state === 'moved') say(`${set.pack.name} was updated again after this; its version stays ${r.pack.version || 'as it is'}.`);
+      // A whole Minecraft change put back also puts the server's version back.
+      if (r.minecraft?.state === 'restored') say(`Back on Minecraft ${r.minecraft.version}.`);
+      else if (r.minecraft?.state === 'moved') say(`Minecraft was changed again after this, so it stays on ${r.minecraft.version}.`);
       if (r.gone) {
         if (!r.gone.choices.length) say(`${r.gone.title}: ${r.gone.message}. It has no other version for this Minecraft and loader, so it can't be rolled back.`, true);
         else {
@@ -126,6 +129,9 @@
   const cfgKey = (s) => `${setKey(s)}#configs`;
   const modsOf = (s) => (s.parts?.mods ?? []).map((j) => s.files[j]);
   const restOf = (s) => (s.parts?.rest ?? []).map((j) => s.files[j]);
+  // A set shown as its one file's row. One mod a Minecraft change switched
+  // is still that change: its Undo puts the version back too.
+  const single = (s) => s.files.length === 1 && !s.pack && !s.minecraft;
   // The rows shown, in order (a fold's files count once it is open).
   const order = $derived.by(() => {
     const out = [];
@@ -135,7 +141,7 @@
         if (!open.has(setKey(s))) continue;
         for (const f of modsOf(s)) out.push(keyOf(s, f));
         if (open.has(cfgKey(s))) for (const f of restOf(s)) out.push(keyOf(s, f));
-      } else if (s.files.length === 1) out.push(keyOf(s, s.files[0]));
+      } else if (single(s)) out.push(keyOf(s, s.files[0]));
       else if (open.has(setKey(s))) for (const f of s.files) out.push(keyOf(s, f));
     }
     return out;
@@ -408,7 +414,7 @@
                 </span>
               </button>
               <span class="tiny muted nw" title={`${dateOf(iso(s.when))} · ${ago(iso(s.when))}`}>{hm(s.when)}</span>
-              {#if s.files.some((f) => f.undo !== false)}<button class="btn sm" disabled={busy} onclick={() => undo(s)}>Undo all</button>{/if}
+              {#if s.files.some((f) => f.undo !== false)}<button class="btn sm" disabled={busy} title={s.undo_hint ?? undefined} onclick={() => undo(s)}>{s.undo_all ?? 'Undo all'}</button>{/if}
             </div>
             {#if open.has(setKey(s))}
               {#each modsOf(s) as f, j (j)}{@render entry(s, f, true)}{/each}
@@ -427,7 +433,7 @@
                 {/if}
               {/if}
             {/if}
-          {:else if s.files.length === 1}
+          {:else if single(s)}
             {@render entry(s, s.files[0], false)}
           {:else}
             {@const ps = setPeople(s)}
@@ -449,7 +455,7 @@
                 </span>
               </button>
               <span class="tiny muted nw">{hm(s.when)}</span>
-              {#if s.files.some((f) => f.undo !== false)}<button class="btn sm" disabled={busy} onclick={() => undo(s)}>Undo all</button>{/if}
+              {#if s.files.some((f) => f.undo !== false)}<button class="btn sm" disabled={busy} title={s.undo_hint ?? undefined} onclick={() => undo(s)}>{s.undo_all ?? 'Undo all'}</button>{/if}
             </div>
             {#if open.has(setKey(s))}
               {#each s.files as f, j (j)}{@render entry(s, f, true)}{/each}

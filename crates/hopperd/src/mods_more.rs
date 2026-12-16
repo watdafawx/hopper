@@ -443,13 +443,36 @@ async fn history_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: M
     let e = entry(&app, &headers, &method, &id)?;
     let running = e.server.state().is_alive();
     let root = e.root.clone();
-    let (done, gone, errors, pack) = blocking(move || {
+    let whole = b.name.is_none() && b.names.is_empty();
+    // Undo all on a Minecraft change installs the old version first: the
+    // server has to be stopped for that.
+    if whole && running && backups::history(&e.root).iter().any(|s| s.when == b.when && s.minecraft.as_ref().is_some_and(|m| m.can_put_back())) {
+        return Err(bad(format!("Stop {} first: this also puts its Minecraft version back.", e.name)));
+    }
+    let a = app.clone();
+    let (done, gone, errors, pack, minecraft) = blocking(move || {
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let sets: Vec<_> = backups::history(&e.root).into_iter().filter(|s| s.when == b.when).collect();
         anyhow::ensure!(!sets.is_empty(), "That History entry is gone.");
         // The whole entry of a pack update (no names): its pack record goes
         // back with it, once all of it came back.
-        let whole_pack = if b.name.is_none() && b.names.is_empty() { sets[0].pack.clone() } else { None };
+        let whole_pack = if whole { sets[0].pack.clone() } else { None };
+        // The whole entry of a Minecraft change: the server goes back to
+        // the version and loader it was on first, which the mods are for.
+        // When that fails, the mods stay as they are, made for the version
+        // the server still runs.
+        let mut minecraft = None;
+        if let Some(m) = sets[0].minecraft.clone().filter(|_| whole) {
+            let job = a.jobs.start(format!("Putting {} back on Minecraft {}", e.name, m.from));
+            let r = crate::server_ops::put_minecraft_back(&e.root, &m, &job);
+            job.finish(&r);
+            let r = r?;
+            if matches!(r, hopper_core::undo::PackRestore::Restored { .. }) {
+                a.servers.reload_info(&e.id);
+                a.refresh.notify_one();
+            }
+            minecraft = Some((m, r));
+        }
         // A name picks that entry out of whichever set has it; no name is
         // the whole (first) set.
         let files: Vec<_> = match &b.name {
@@ -458,6 +481,7 @@ async fn history_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: M
             None => sets[0].files.clone(),
         };
         anyhow::ensure!(!files.is_empty(), "Nothing to undo.");
+        // Read after the version went back: it changes hopper.json too.
         let mut inst = crate::mods_api::instance_of(&e)?;
         let (mut done, mut gone, mut errors) = (Vec::new(), None, Vec::new());
         for f in &files {
@@ -490,13 +514,21 @@ async fn history_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: M
                 Err(err) => errors.push(format!("{}'s pack version wasn't rolled back: {err:#}", m.name)),
             }
         }
-        Ok((done, gone, errors, pack))
+        // What the undo set aside reads as the change put back, which can be
+        // undone in turn.
+        let minecraft = minecraft.map(|(m, r)| {
+            if matches!(r, hopper_core::undo::PackRestore::Restored { .. }) {
+                backups::mark_minecraft(&e.root, since, &m.flipped());
+            }
+            r.to_json()
+        });
+        Ok((done, gone, errors, pack, minecraft))
     })
     .await?;
     crate::mods_api::forget_updates(&id);
     crate::pack_api::forget(&id);
     Sizes::forget(&root);
-    Ok(Json(json!({ "restored": done, "gone": gone, "errors": errors, "restart_needed": running, "pack": pack })))
+    Ok(Json(json!({ "restored": done, "gone": gone, "errors": errors, "restart_needed": running, "pack": pack, "minecraft": minecraft })))
 }
 
 #[derive(Deserialize)]

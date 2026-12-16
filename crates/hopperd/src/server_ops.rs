@@ -393,8 +393,17 @@ async fn version_change(State(app): State<Arc<App>>, headers: HeaderMap, method:
         let change = vc::Change { minecraft: b.minecraft.clone(), loader, version: b.loader_version.trim().to_string(), java, backup: b.backup_first };
         let mut r = vc::change(&root, &change, job)?;
         if !same_mc && !b.mods.is_empty() {
-            let notes = vc::apply_mods(&root, &b.minecraft, &b.mods, b.update_mods, b.off_none, b.off_unknown, by, job);
-            r.notes.extend(notes);
+            // History's Undo all puts this back: the server's loader as a
+            // kind and version ("neoforge-21.1.200", "vanilla-").
+            let mark = hopper_core::backups::McMark {
+                to: r.to.minecraft.clone(),
+                to_loader: format!("{}-{}", r.to.kind, r.to.version),
+                from: r.from.minecraft.clone(),
+                from_loader: format!("{}-{}", r.from.kind, r.from.version),
+                undone: false,
+            };
+            let done = vc::apply_mods(&root, &mark, &b.mods, b.update_mods, b.off_none, b.off_unknown, by, job);
+            r.notes.extend(done.notes());
             r.save(&root)?;
         }
         crate::mods_api::forget_updates(&sid);
@@ -404,6 +413,28 @@ async fn version_change(State(app): State<Arc<App>>, headers: HeaderMap, method:
         Ok(r)
     });
     Ok(Json(json!({ "job": job })))
+}
+
+/// History's Undo all on a Minecraft change of the stopped server in
+/// `root`: installs the version and loader it was on before (`m.from`),
+/// as the Version page changes it, without a backup. `Moved` when the
+/// server was changed again since, `Unknown` when History doesn't know what
+/// it was on.
+pub(crate) fn put_minecraft_back(root: &FsPath, m: &hopper_core::backups::McMark, job: &hopper_core::jobs::Job) -> anyhow::Result<hopper_core::undo::PackRestore> {
+    use hopper_core::undo::PackRestore;
+    if !m.can_put_back() {
+        return Ok(PackRestore::Unknown);
+    }
+    let have = vc::installed(root);
+    if have.minecraft != m.to {
+        return Ok(PackRestore::Moved { version: have.minecraft });
+    }
+    let (kind, version) = m.from_loader.split_once('-').unwrap_or((m.from_loader.as_str(), ""));
+    let loader = vc::loader_for(kind, version)?;
+    let java = crate::manage_api::java_for(&m.from, job)?;
+    let change = vc::Change { minecraft: m.from.clone(), loader, version: version.to_string(), java, backup: false };
+    vc::change(root, &change, job)?;
+    Ok(PackRestore::Restored { version: m.from.clone() })
 }
 
 async fn version_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>) -> ApiResult<Json<Value>> {
