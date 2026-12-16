@@ -697,8 +697,9 @@ fn file_lock(root: &Path) -> Option<fs::File> {
                     file = Some(f);
                     continue;
                 }
-                // Windows: the last holder's file is still on its way out.
-                Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => e.to_string(),
+                // Windows: the last holder's file is still on its way out, or
+                // a scanner has it open for a moment (sharing violation, 32).
+                Err(e) if cfg!(windows) && (e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32)) => e.to_string(),
                 // No folder yet, or nothing that can be locked.
                 Err(_) => return None,
             },
