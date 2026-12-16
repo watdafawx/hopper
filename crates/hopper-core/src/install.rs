@@ -339,7 +339,13 @@ fn put_file_outcome(
 ) -> anyhow::Result<FileInstall> {
     match fetch_file(&inst.root, m, f, from_pack, job, true, &|_| {})? {
         Fetched::File(dest) => {
+            // Another change may have saved while this downloaded: take it
+            // in, so a file it put in is replaced rather than doubled, and
+            // save before anyone else places theirs.
+            let _edit = crate::instances::edit_lock(&inst.root);
+            inst.refresh();
             place_file(inst, m, f, from_pack, &dest)?;
+            inst.save()?;
             Ok(FileInstall::Installed(f.file_name.clone()))
         }
         Fetched::Pending(mut p) => {

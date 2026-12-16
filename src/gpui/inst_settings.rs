@@ -1127,7 +1127,8 @@ impl InstanceSettings {
         if self.mc_pending(cx) {
             return None;
         }
-        let out = self.mc.done.get(root)?;
+        // Not once History put the old version back: "Now on" would be untrue.
+        let out = self.mc.done.get(root).filter(|o| self.saved_minecraft(cx).as_ref() == Some(&o.to_minecraft))?;
         let success = cx.theme().success;
         let hold = self.store.read(cx).hold_reason(root);
         let busy = self.mc.working.is_some();
@@ -1156,7 +1157,13 @@ impl InstanceSettings {
                 .max_w(rems(40.))
                 .child(row)
                 .when(!out.can_undo(), |c| {
-                    c.child(Self::note("No snapshot was taken, so there's no Undo here. History lists every mod it changed.", cx))
+                    // History keeps the mods it changed, and the version with them.
+                    let back = if out.mods.switched + out.mods.off > 0 {
+                        format!("History can still put Minecraft {} and the mods back.", out.from_minecraft)
+                    } else {
+                        format!("To go back, pick Minecraft {} again.", out.from_minecraft)
+                    };
+                    c.child(Self::note(format!("No snapshot was taken, so there's no Undo here. {back}"), cx))
                 })
                 .when_some(self.mc.error.clone().filter(|_| busy || out.can_undo()), |c, e| {
                     c.child(div().text_xs().text_color(cx.theme().danger).child(e))
@@ -1199,13 +1206,13 @@ impl InstanceSettings {
                 let c = Counts::of(fits);
                 let mut parts = Vec::new();
                 if c.update > 0 {
-                    parts.push(format!("{} need another file", c.update));
+                    parts.push(format!("{} {} another file", c.update, if c.update == 1 { "needs" } else { "need" }));
                 }
                 if c.none > 0 {
-                    parts.push(format!("{} have none", c.none));
+                    parts.push(format!("{} {} none", c.none, if c.none == 1 { "has" } else { "have" }));
                 }
                 if c.unknown > 0 {
-                    parts.push(format!("{} unknown (not on CurseForge or Modrinth)", c.unknown));
+                    parts.push(format!("{} unknown (not on CurseForge or Modrinth, or not looked up yet)", c.unknown));
                 }
                 let line = if c.total() == 0 { "No mods to check.".to_string() } else { mc_change::check_line(fits, &gv) };
                 (
@@ -1226,13 +1233,16 @@ impl InstanceSettings {
         let options = v_flex()
             .gap_1()
             .when(c.update > 0, |v| {
-                v.child(self.tick("mc-update", format!("Update the {} mods that have a file for {gv}", c.update), self.mc.update, |m, on| m.update = on, cx))
+                let label = if c.update == 1 { format!("Update the mod that has a file for {gv}") } else { format!("Update the {} mods that have a file for {gv}", c.update) };
+                v.child(self.tick("mc-update", label, self.mc.update, |m, on| m.update = on, cx))
             })
             .when(c.none > 0, |v| {
-                v.child(self.tick("mc-off-none", format!("Turn off the {} with none", c.none), self.mc.off_none, |m, on| m.off_none = on, cx))
+                let label = if c.none == 1 { "Turn off the mod with none".into() } else { format!("Turn off the {} with none", c.none) };
+                v.child(self.tick("mc-off-none", label, self.mc.off_none, |m, on| m.off_none = on, cx))
             })
             .when(c.unknown > 0, |v| {
-                v.child(self.tick("mc-off-unknown", format!("Turn off the {} unknown", c.unknown), self.mc.off_unknown, |m, on| m.off_unknown = on, cx))
+                let label = if c.unknown == 1 { "Turn off the unknown mod".into() } else { format!("Turn off the {} unknown", c.unknown) };
+                v.child(self.tick("mc-off-unknown", label, self.mc.off_unknown, |m, on| m.off_unknown = on, cx))
             });
 
         // A modpack made for its own version: warn, and make the person say so.
@@ -1293,7 +1303,7 @@ impl InstanceSettings {
                 .child(
                     self.tick("mc-snapshot", "Take a snapshot first", self.mc.snapshot, |m, on| m.snapshot = on, cx),
                 )
-                .child(Self::note("Saves the mods and settings, not the worlds. It's what lets you undo this.", cx))
+                .child(Self::note("Saves the mods, configs and settings, not the worlds, so Undo can put them all back.", cx))
                 .child(buttons)
                 .when_some(self.mc.error.clone().filter(|_| !busy), |v, e| v.child(div().text_sm().text_color(theme.danger).child(e)))
                 .into_any_element(),

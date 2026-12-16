@@ -49,6 +49,13 @@ pub fn list(root: &Path) -> Vec<Queued> {
         .unwrap_or_default()
 }
 
+/// Held while the list is read and written back: two switches at once must
+/// both stay on it.
+fn changing() -> std::sync::MutexGuard<'static, ()> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn write(root: &Path, list: &[Queued]) -> anyhow::Result<()> {
     let p = root.join(FILE);
     if list.is_empty() {
@@ -94,6 +101,7 @@ pub fn switches(root: &Path) -> std::collections::HashMap<String, bool> {
 /// Puts `path` on the list (once).
 pub fn queue(root: &Path, path: &Path, delete: bool) -> anyhow::Result<()> {
     let rel = rel(root, path);
+    let _one = changing();
     let mut l = list(root);
     l.retain(|q| !q.path.eq_ignore_ascii_case(&rel));
     l.push(Queued { path: rel, delete, to: None });
@@ -105,6 +113,7 @@ pub fn queue(root: &Path, path: &Path, delete: bool) -> anyhow::Result<()> {
 /// for `path` (a newer switch wins over an older one).
 pub fn queue_rename(root: &Path, path: &Path, to: &Path) -> anyhow::Result<()> {
     let (from, to) = (rel(root, path), rel(root, to));
+    let _one = changing();
     let mut l = list(root);
     l.retain(|q| !q.path.eq_ignore_ascii_case(&from));
     l.push(Queued { path: from, delete: false, to: Some(to) });
@@ -116,6 +125,7 @@ pub fn queue_rename(root: &Path, path: &Path, to: &Path) -> anyhow::Result<()> {
 /// switch went through). A queued move out stays.
 pub fn unqueue_rename(root: &Path, path: &Path) {
     let rel = rel(root, path);
+    let _one = changing();
     let mut l = list(root);
     let n = l.len();
     l.retain(|q| q.to.is_none() || !q.path.eq_ignore_ascii_case(&rel));
@@ -127,6 +137,7 @@ pub fn unqueue_rename(root: &Path, path: &Path) {
 /// Forgets `path` (it came back, e.g. reinstalled under the same name).
 pub fn unqueue(root: &Path, path: &Path) {
     let rel = rel(root, path);
+    let _one = changing();
     let mut l = list(root);
     let n = l.len();
     l.retain(|q| !q.path.eq_ignore_ascii_case(&rel));
@@ -140,6 +151,7 @@ pub fn unqueue(root: &Path, path: &Path) {
 pub fn flush(root: &Path) -> usize {
     // Packs that were renamed under a running game, for the game's lists.
     crate::pack_follow::flush(root);
+    let _one = changing();
     let l = list(root);
     if l.is_empty() {
         return 0;

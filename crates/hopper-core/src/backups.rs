@@ -503,6 +503,9 @@ where
         }
     });
     if let Some(f) = f {
+        // Installs running at once set files aside in the same folder.
+        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let mut v = read::<T>(p);
         f(&mut v);
         let _ = fs::write(p, serde_json::to_vec_pretty(&v).unwrap_or_default());
@@ -1864,12 +1867,30 @@ fn jar_copies(root: &Path) -> Vec<(PathBuf, u64)> {
     .collect()
 }
 
-/// Bytes of mod jars History keeps as full copies (from before 0.40, or
-/// with no known source). [`free_space`] turns the ones CurseForge or
-/// Modrinth still hands out into notes.
+/// Bytes of old full copies worth offering to [`free_space`] (from before
+/// 0.40, or a jar Hopper didn't know then). Not the copies with noted ids:
+/// [`slim`] turns those into notes by itself, or their site doesn't hand
+/// them out. Not fresh ones either: an update or a version change just made
+/// them, and they aren't "older History".
 pub fn copies_size(root: &Path) -> u64 {
-    jar_copies(root).iter().map(|(_, n)| n).sum()
+    let old = crate::time::now() - OFFER_AFTER_SECS;
+    let mut noted: std::collections::HashMap<PathBuf, std::collections::BTreeMap<String, Cand>> = Default::default();
+    jar_copies(root)
+        .iter()
+        .filter(|(p, _)| {
+            let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else { return false };
+            // The History folder is named by when it was made; a jar may
+            // sit a folder deeper.
+            let stamp = p.strip_prefix(root.join(crate::sync::BACKUP_DIR)).ok().and_then(|r| r.components().next()?.as_os_str().to_str()?.parse::<i64>().ok());
+            let ids = noted.entry(dir.to_path_buf()).or_insert_with(|| fs::read(dir.join(IDS)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default());
+            stamp.is_some_and(|t| t < old) && !ids.contains_key(name.to_string_lossy().as_ref())
+        })
+        .map(|(_, n)| n)
+        .sum()
 }
+
+/// How old a full copy is before the offer counts it.
+const OFFER_AFTER_SECS: i64 = 24 * 60 * 60;
 
 /// Identified online by hash: which CurseForge / Modrinth file a copy is.
 type Identify = fn(&[(PathBuf, String, u32)]) -> std::collections::HashMap<PathBuf, Ref>;
@@ -2366,6 +2387,26 @@ mod tests {
                 (p.clone(), Ref { project_id: 7, file_id: 3, file_name: "c.jar".into(), sha1: sha1.clone(), size: 6, mr_version: String::new(), mr_project: String::new(), name: String::new(), addon: None })
             })
             .collect()
+    }
+
+    /// The offer showed right after a version change: it counted the copies
+    /// that change had just set aside, which Hopper slims by itself.
+    #[test]
+    fn copies_hopper_slims_itself_are_not_offered() {
+        let root = instance("offer");
+        let base = root.join(crate::sync::BACKUP_DIR);
+        let fresh = base.join(crate::time::now().to_string());
+        let old = base.join("1000");
+        for d in [&fresh, &old] {
+            fs::create_dir_all(d).unwrap();
+            fs::write(d.join("new.jar"), "abc").unwrap();
+        }
+        fs::write(old.join("noted.jar"), "12345").unwrap();
+        let noted: std::collections::BTreeMap<String, Cand> =
+            [("noted.jar".to_string(), Cand { project_id: 7, file_id: 1, file_name: "noted.jar".into(), mr_version: String::new(), keep: false, mr_project: String::new(), name: String::new(), addon: None })].into();
+        fs::write(old.join(IDS), serde_json::to_vec(&noted).unwrap()).unwrap();
+        assert_eq!(copies_size(&root), 3);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
