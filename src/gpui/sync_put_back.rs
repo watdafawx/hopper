@@ -128,7 +128,7 @@ pub fn open_with(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let many = hopper::synccore::Limits::default().many_removals;
+    let many = hopper::synccore::cards::MANY_REMOVALS;
     window.open_dialog(cx, move |dialog, window, cx| {
         let span_state = window.use_keyed_state(ElementId::Name(format!("put-back-span:{member}").into()), cx, |_, _| 1usize);
         let tick_state = window.use_keyed_state(ElementId::Name(format!("put-back-tick:{member}").into()), cx, |_, _| false);

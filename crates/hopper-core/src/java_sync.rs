@@ -255,10 +255,10 @@ fn capital(s: &str) -> String {
 }
 
 /// The line under the rows: how the switches work.
-pub const HOW: &str = "What you switch on goes both ways: the group's lands here, and your changes reach the group. Switch off to keep yours.";
+pub const HOW: &str = "What the group shares is used here by itself. Change one yourself and yours stays on this PC. A switch you turn on goes both ways.";
 
-/// The group popover's summary of what the copy shares: "Shares the Java
-/// arguments and Java version. Memory stays yours." None when nothing is
+/// The group popover's summary of what the copy syncs: "Synced with the group:
+/// Java arguments and Java version. Memory stays yours." None when nothing is
 /// switched on.
 pub fn summary(on: &dyn Fn(&Key) -> bool) -> Option<String> {
     let (shared, kept): (Vec<&Key>, Vec<&Key>) = Key::JAVA.iter().partition(|k| on(k));
@@ -266,25 +266,12 @@ pub fn summary(on: &dyn Fn(&Key) -> bool) -> Option<String> {
         return None;
     }
     let names = |keys: &[&Key]| and_list(&keys.iter().map(|k| lower(title(k))).collect::<Vec<_>>());
-    let mut s = format!("Shares the {}.", names(&shared));
+    let mut s = format!("Synced with the group: {}.", names(&shared));
     if !kept.is_empty() {
         let n = names(&kept);
         s.push_str(&format!(" {} {} yours.", capital(&n), if kept.len() == 1 && kept[0] != &Key::JvmArgs { "stays" } else { "stay" }));
     }
     Some(s)
-}
-
-/// The question asked of a member whose switches are off when friends share
-/// Java settings: (the question's first line, what saying yes does).
-pub fn offer(who: &[String], keys: &[Key], pack: &str) -> (String, String) {
-    let names: Vec<String> = who.iter().map(|n| if n.is_empty() { "A friend".to_string() } else { n.clone() }).collect();
-    let what = and_list(&keys.iter().map(|k| lower(title(k))).collect::<Vec<_>>());
-    let title = format!("{} {} {what} for {pack}", and_list(&names), if names.len() > 1 { "share" } else { "shares" });
-    let mut body = "Use theirs on this PC? Yours are replaced, and History can undo it.".to_string();
-    if keys.contains(&Key::Java) {
-        body.push_str(" Nothing downloads until you say so.");
-    }
-    (title, body)
 }
 
 /// "a, b and c".
@@ -319,13 +306,14 @@ pub fn changed(old: &LaunchSettings, new: &LaunchSettings) -> Vec<Key> {
 /// The Save bar's line for unsaved Java changes of a group copy: "Saving
 /// also changes the Java arguments for everyone in Crew. Memory stays
 /// yours." None when no shared setting changed.
-pub fn save_line(group: &str, on: &dyn Fn(&Key) -> bool, old: &LaunchSettings, new: &LaunchSettings) -> Option<String> {
+pub fn save_line(group: &str, on: &dyn Fn(&Key) -> bool, follows: &dyn Fn(&Key) -> bool, old: &LaunchSettings, new: &LaunchSettings) -> Option<String> {
     let keys = changed(old, new);
     let (shared, kept): (Vec<&Key>, Vec<&Key>) = keys.iter().partition(|k| on(k));
-    if shared.is_empty() {
-        return None;
-    }
     let g = if group.is_empty() { "the group".to_string() } else { group.to_string() };
+    if shared.is_empty() {
+        let own: Vec<String> = keys.iter().filter(|k| follows(k)).map(|k| lower(title(k))).collect();
+        return (!own.is_empty()).then(|| format!("Saving keeps your own {} on this PC, and stops following {g}.", and_list(&own)));
+    }
     let names = and_list(&shared.iter().map(|k| lower(title(k))).collect::<Vec<_>>());
     let mut s = format!("Saving also changes the {names} for everyone in {g}.");
     if shared.contains(&&Key::JvmArgs) {
@@ -376,16 +364,6 @@ pub fn confirm(here: &Here, key: &Key, group: &str, theirs: Option<&Theirs>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_question_names_who_what_and_the_pack() {
-        let (title, body) = offer(&["Mia".into()], &[Key::JvmArgs, Key::Java], "ATM10");
-        assert_eq!(title, "Mia shares Java arguments and Java version for ATM10");
-        assert_eq!(body, "Use theirs on this PC? Yours are replaced, and History can undo it. Nothing downloads until you say so.");
-        let (title, body) = offer(&["".into(), "Noah".into()], &[Key::Memory], "ATM10");
-        assert_eq!(title, "A friend and Noah share memory for ATM10");
-        assert!(!body.contains("downloads"));
-    }
 
     fn java(major: u32, vendor: &str, graal: bool, exe: &str) -> JavaInstall {
         JavaInstall { exe: exe.into(), version: format!("{major}.0.1"), major, vendor: vendor.into(), is_64bit: true, graalvm: graal }
@@ -491,9 +469,9 @@ mod tests {
     fn the_summary_names_what_is_shared_and_what_stays() {
         let on = |set: &'static [Key]| move |k: &Key| set.contains(k);
         assert_eq!(summary(&on(&[])), None);
-        assert_eq!(summary(&on(&[Key::JvmArgs, Key::Java])).as_deref(), Some("Shares the Java arguments and Java version. Memory stays yours."));
-        assert_eq!(summary(&on(&[Key::JvmArgs, Key::Memory, Key::Java])).as_deref(), Some("Shares the Java arguments, memory and Java version."));
-        assert_eq!(summary(&on(&[Key::Memory])).as_deref(), Some("Shares the memory. Java arguments and Java version stay yours."));
+        assert_eq!(summary(&on(&[Key::JvmArgs, Key::Java])).as_deref(), Some("Synced with the group: Java arguments and Java version. Memory stays yours."));
+        assert_eq!(summary(&on(&[Key::JvmArgs, Key::Memory, Key::Java])).as_deref(), Some("Synced with the group: Java arguments, memory and Java version."));
+        assert_eq!(summary(&on(&[Key::Memory])).as_deref(), Some("Synced with the group: memory. Java arguments and Java version stay yours."));
     }
 
     #[test]
@@ -502,13 +480,17 @@ mod tests {
         let new = LaunchSettings { memory_mb: 10240, java_args: "-Xmx10G -XX:+UseZGC -Dmy.token=abc".into(), ..Default::default() };
         let args_only = |k: &Key| *k == Key::JvmArgs;
         assert_eq!(
-            save_line("Crew", &args_only, &old, &new).as_deref(),
+            save_line("Crew", &args_only, &args_only, &old, &new).as_deref(),
             Some("Saving also changes the Java arguments for everyone in Crew. 1 argument stays on this PC. Memory stays yours.")
         );
-        assert_eq!(save_line("Crew", &|_| false, &old, &new), None);
+        assert_eq!(save_line("Crew", &|_| false, &|_| false, &old, &new), None);
+        assert_eq!(
+            save_line("Crew", &|_| false, &args_only, &old, &new).as_deref(),
+            Some("Saving keeps your own Java arguments on this PC, and stops following Crew.")
+        );
         // Only the memory moved, and it isn't shared: nothing to say.
         let mem = LaunchSettings { memory_mb: 10240, java_args: "-Xmx10G -XX:+UseG1GC".into(), ..Default::default() };
-        assert_eq!(save_line("Crew", &args_only, &old, &mem), None);
+        assert_eq!(save_line("Crew", &args_only, &args_only, &old, &mem), None);
     }
 
     #[test]

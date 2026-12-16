@@ -19,7 +19,7 @@
 
 use super::apply::{self, Fetch, FetchError, Fs, Outcome, RealFs};
 use super::engine::{Answer, Engine, Review, Status};
-use super::gate::{Limits, Trust};
+use super::gate::Trust;
 use super::local::{self, Drift, Snapshot};
 use super::model::{Arrival, Change, ConfigMode, Dot, Edit, Key, PackMode, Value, Why};
 use super::plan::{PackPlan, Step, Wait};
@@ -304,7 +304,6 @@ pub struct Group {
     /// What a new PC starts on.
     base: Vec<(Key, Value)>,
     batches: u64,
-    limits: Limits,
     shared: BTreeSet<String>,
     /// Shared settings changes: (who, mod, setting, value).
     setting_log: Vec<(String, String, String, String)>,
@@ -334,7 +333,6 @@ impl Group {
             members: BTreeSet::new(),
             base: mods.to_vec(),
             batches: 0,
-            limits: Limits::default(),
             shared: BTreeSet::new(),
             setting_log: Vec::new(),
             ships: BTreeMap::new(),
@@ -619,7 +617,8 @@ impl Group {
         }
     }
     pub fn online(&mut self, who: &str) {
-        let (now, away) = (self.now, self.limits.away_secs);
+        // A day away gets a "while you were away" note.
+        let (now, away) = (self.now, 24 * 3600);
         let pc = self.pc_mut(who);
         if !pc.online {
             if pc.ever_contacted && now.saturating_sub(pc.offline_since) > away {
@@ -801,7 +800,6 @@ impl Group {
 
     fn add_pc(&mut self, name: &str, ever_contacted: bool) {
         let mut engine = Engine::new("pack", name, name);
-        engine.limits = self.limits;
         let mut disk = BTreeMap::new();
         for (k, v) in &self.base {
             disk.insert(k.clone(), v.clone());

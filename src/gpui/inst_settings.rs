@@ -863,7 +863,7 @@ impl InstanceSettings {
         let sj = store.sync_java(root)?;
         let saved = store.instance(root)?;
         let edited = self.edited(cx)?;
-        hopper::java_sync::save_line(&sj.group, &|k| sj.on.contains(k), &saved.settings, &edited.settings)
+        hopper::java_sync::save_line(&sj.group, &|k| sj.shares.contains(k), &|k| sj.on.contains(k), &saved.settings, &edited.settings)
     }
 
     /// What the memory slider's left end stands for: Hopper picks this

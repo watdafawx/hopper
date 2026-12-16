@@ -8,7 +8,7 @@
 
 use super::apply::{ApplyReport, Outcome};
 use super::digest::{self, StateEntry};
-use super::gate::{self, GateCtx, Limits, Risk, Trust};
+use super::gate::{self, GateCtx, Risk, Trust};
 use super::local::{self, Drift, Snapshot};
 use super::model::{Arrival, Change, Dot, Edit, Key, MemberId, PackMode, Seen, Value, Why};
 use super::plan::{self, ApplyPlan, PackPlan, Step, Wait};
@@ -86,7 +86,6 @@ pub struct Engine {
     pub log: Log,
     pub applied: BTreeMap<Key, Value>,
     pub trust: BTreeMap<MemberId, Trust>,
-    pub limits: Limits,
     pub members: BTreeMap<MemberId, MemberStatus>,
     /// Held records the player let land ("Take them").
     pub taken: BTreeSet<Dot>,
@@ -133,9 +132,10 @@ pub struct Engine {
     /// group's records of it still come in (acked, hashed, passed on) but
     /// are never applied, held, compared or shown as differing.
     pub shared: BTreeSet<Key>,
-    /// The player answered "use a friend's Java settings?" or flipped a
-    /// switch themselves: never asked again for this copy.
-    pub java_asked: bool,
+    /// Java keys the player switched off, or changed for themselves while
+    /// following. A key in neither set follows what a friend shares, and
+    /// nothing of this PC's leaves.
+    pub opted_out: BTreeSet<Key>,
     /// [`Engine::registers`] as last worked out (not saved).
     pub(crate) folded: Folded,
 }
@@ -261,6 +261,14 @@ impl Engine {
         if pack_keeps_out(&self.pack_keeps, &edit.key, &edit.now) || !self.counts_here(&edit.key) {
             return Dot { author: self.me.clone(), n: 0 };
         }
+        // Only a switch the player turned on sends their Java. A follower who
+        // changes it keeps their own from then on, and the group's stays.
+        if edit.key.is_java() && !self.shared.contains(&edit.key) {
+            if matches!(edit.why, Why::Player | Why::Undo { .. }) && self.applied.remove(&edit.key).is_some() {
+                self.opted_out.insert(edit.key.clone());
+            }
+            return Dot { author: self.me.clone(), n: 0 };
+        }
         let n = self.next_n();
         let lamport = self.log.changes.values().map(|(c, _)| c.lamport).max().unwrap_or(0) + 1;
         // What this PC had, not what the group agrees: a held change must
@@ -355,18 +363,26 @@ impl Engine {
         let mut d = local::drift(&self.applied, disk);
         // Nor copies the pack ships twice: no button may share their removal.
         // Nor a Java setting switched off: it is this PC's own.
-        d.retain(|d| !self.kept_here.contains(&d.key) && !self.pack_keeps.contains(&d.key) && self.counts_here(&d.key));
+        d.retain(|d| !self.kept_here.contains(&d.key) && !self.pack_keeps.contains(&d.key) && self.counts_here(&d.key) && (!d.key.is_java() || self.shared.contains(&d.key)));
         d
     }
 
     /// Whether `key`'s records apply on this PC: not one this Hopper doesn't
-    /// know, and for a Java key, only while its switch is on.
+    /// know, and for a Java key, unless it was switched off here. Friends
+    /// open Hopper and press Play, so what's shared needs no yes from them.
     pub fn counts_here(&self, key: &Key) -> bool {
         match key {
             Key::Unknown(_) => false,
-            k if k.is_java() => self.shared.contains(k),
+            k if k.is_java() => !self.opted_out.contains(k),
             _ => true,
         }
+    }
+
+    /// The Java keys this copy shares or takes from the group: its switches
+    /// that are on.
+    pub fn java_on(&self) -> BTreeSet<Key> {
+        let group = self.group_values(&Key::JAVA);
+        Key::JAVA.iter().zip(group).filter(|(k, v)| self.shared.contains(k) || (v.is_some() && self.counts_here(k))).map(|(k, _)| k.clone()).collect()
     }
 
     /// The group's value of `key` when anyone has shared one (the register's
@@ -387,24 +403,6 @@ impl Engine {
             .collect()
     }
 
-    /// The Java settings a friend shares that this copy could take, and who
-    /// last set them: what to ask about once. None once answered, or when
-    /// any switch is on already.
-    pub fn java_offer(&self) -> Option<(Vec<String>, Vec<Key>)> {
-        if self.java_asked || !self.shared.is_empty() {
-            return None;
-        }
-        let (mut who, mut keys) = (Vec::new(), Vec::new());
-        for (key, change) in Key::JAVA.iter().zip(self.group_values(&Key::JAVA)) {
-            let Some(c) = change.filter(|c| c.dot.author != self.me) else { continue };
-            keys.push(key.clone());
-            if !who.contains(&c.name) {
-                who.push(c.name.clone());
-            }
-        }
-        (!keys.is_empty()).then_some((who, keys))
-    }
-
     /// Turns a Java switch of this copy on or off. Switching is no change of
     /// its own. On, with a value in the group: this PC takes the group's
     /// (`here` is what it has now, so the plan moves it). On with none yet:
@@ -419,8 +417,10 @@ impl Engine {
         if !on {
             self.shared.remove(key);
             self.applied.remove(key);
+            self.opted_out.insert(key.clone());
             return None;
         }
+        self.opted_out.remove(key);
         self.shared.insert(key.clone());
         if self.group_value(key).is_some() {
             self.applied.insert(key.clone(), here);
@@ -1322,10 +1322,10 @@ impl Engine {
             if c.dot.author == self.me || self.taken.contains(&c.dot) || !self.counts_here(&c.key) {
                 continue;
             }
-            let Some((_, Some(arrival))) = self.log.changes.get(&c.dot) else { continue };
-            let mut seen_by_gate = c.clone();
-            seen_by_gate.online_at = self.gate_online_at(c, arrival);
-            items.push((seen_by_gate, *arrival));
+            if !matches!(self.log.changes.get(&c.dot), Some((_, Some(_)))) {
+                continue;
+            }
+            items.push(c.clone());
         }
         // A link mod this PC already has a file of comes from a source that is
         // on this PC already (the key names the source): a friend's update or
@@ -1339,10 +1339,8 @@ impl Engine {
             }
         }
         let ctx = GateCtx {
-            limits: self.limits,
             trust: &self.trust,
             registers: &regs,
-            batch: &[],
             allowed_sources: &allowed,
         };
         let mut held: BTreeMap<Dot, Vec<Risk>> = BTreeMap::new();
@@ -1355,46 +1353,19 @@ impl Engine {
         // A friend's plain change that puts back someone's update it had
         // taken in waits too: it is a follow-up, so it would land by itself
         // and roll the update back on every PC.
-        let mut by_key: BTreeMap<&Key, Vec<&Change>> = items.iter().map(|(c, _)| (&c.key, Vec::new())).collect();
+        let mut by_key: BTreeMap<&Key, Vec<&Change>> = items.iter().map(|c| (&c.key, Vec::new())).collect();
         for (c, _) in self.log.changes.values() {
             if let Some(rs) = by_key.get_mut(&c.key) {
                 rs.push(c);
             }
         }
-        for (c, _) in &items {
+        for c in &items {
             let back = by_key.get(&c.key).is_some_and(|rs| rs.iter().any(|r| gate::moves_back(c, r)));
             if back {
                 held.entry(c.dot.clone()).or_default().push(Risk::MovedBack);
             }
         }
         Judged { regs, held }
-    }
-
-    /// The "online at" the gate judges a record by, in relay time.
-    ///
-    /// - 0 means its author had never had contact (a new friend's first
-    ///   sync, made before their first packet): not away, it is first contact
-    ///   now, so it is judged as arriving the moment they last were in touch.
-    /// - The record also counts as made after a long absence when it misses a
-    ///   change that reached this PC 24 h (`away_secs`) before it did: the
-    ///   gate only reads `online_at`, so the older arrival stands in for it.
-    ///   A record that missed nothing, or that never had contact, keeps its
-    ///   own value.
-    fn gate_online_at(&self, c: &Change, arrival: &Arrival) -> u64 {
-        if c.online_at == 0 {
-            return arrival.at;
-        }
-        let mut at = c.online_at;
-        for (r, ra) in self.log.changes.values() {
-            let Some(ra) = ra else { continue };
-            if r.dot.author == c.dot.author || c.seen.covers(&r.dot) || r.seen.covers(&c.dot) {
-                continue;
-            }
-            if ra.at.saturating_add(self.limits.away_secs) < arrival.at {
-                at = at.min(ra.at);
-            }
-        }
-        at
     }
 
     /// Tells this PC's player once about each of their updates that lost to
@@ -1454,12 +1425,6 @@ fn clash_says(reg: &Register, other: &Change) -> String {
 
 fn card_says(risk: &Risk, who: &str, n: usize) -> String {
     match risk {
-        Risk::LongAway { secs } => format!(
-            "{who} was away for {}. {who} made {}.",
-            span(*secs),
-            plural(n, "change", "changes")
-        ),
-        Risk::ManyRemovals { count } => format!("{who} removed {count} mods at once."),
         Risk::PackBack => format!("{who} moved the pack back to an older version."),
         Risk::OtherPack => format!("{who} switched to another pack."),
         Risk::NewSource => format!("{who} added a mod from a link. Allow it before it installs."),
@@ -1477,27 +1442,15 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// "3 days", or hours under a day.
-fn span(secs: u64) -> String {
-    let days = secs / 86_400;
-    if days >= 1 {
-        plural(days as usize, "day", "days")
-    } else {
-        plural((secs / 3600) as usize, "hour", "hours")
-    }
-}
-
 /// Orders the reasons, and tells cards of the same reason apart from others.
 fn risk_rank(r: &Risk) -> u8 {
     match r {
         Risk::Clash => 0,
-        Risk::LongAway { .. } => 1,
-        Risk::ManyRemovals { .. } => 2,
-        Risk::PackBack => 3,
-        Risk::OtherPack => 4,
-        Risk::NewSource => 5,
-        Risk::AskFirst => 6,
-        Risk::Differs => 7,
+        Risk::PackBack => 1,
+        Risk::OtherPack => 2,
+        Risk::NewSource => 3,
+        Risk::AskFirst => 4,
+        Risk::Differs => 5,
         Risk::MovedBack => 8,
     }
 }
@@ -1707,27 +1660,20 @@ mod tests {
     }
 
     #[test]
-    fn a_long_away_friends_changes_wait_until_taken() {
+    fn a_long_away_friends_changes_land_without_a_question() {
         let (mut a, mut b) = (pc("a"), pc("b"));
-        // b's last contact was 3 days before its changes arrive.
         let one = |key, now| Edit { batch: "go".into(), ..edit(key, now) };
         act(&mut b, one(mk(2), off(21)), T0);
         act(&mut b, one(mk(3), file(32)), T0);
         send(&b, &mut a, T0 + 72 * H);
-        let r = a.reviews();
-        assert_eq!(r.len(), 1);
-        assert!(matches!(r[0].risk, Risk::LongAway { secs } if secs == 72 * H));
-        assert_eq!(r[0].says, "b was away for 3 days. b made 2 changes.");
-        assert!(a.lands().is_empty());
-        assert_eq!(a.value(&mk(2)), off(21), "the group agrees; only the apply waits");
-        assert!(a.answer(r[0].id, Answer::Take, false).is_empty());
-        assert_eq!(a.lands().len(), 2);
         assert!(a.reviews().is_empty());
+        assert_eq!(a.lands().len(), 2);
     }
 
     #[test]
     fn keep_writes_follow_ups_that_put_it_back_for_everyone() {
         let (mut a, mut b) = (pc("a"), pc("b"));
+        a.trust.insert("b".into(), Trust::AskFirst);
         act(&mut b, edit(mk(2), off(21)), T0);
         send(&b, &mut a, T0 + 72 * H);
         let id = a.reviews()[0].id;
@@ -1740,70 +1686,6 @@ mod tests {
         send(&a, &mut b, T0 + 72 * H);
         assert_eq!(b.lands()[0].to, file(21));
         assert!(a.reviews().is_empty());
-    }
-
-    #[test]
-    fn a_first_ever_record_is_not_held_as_away() {
-        let (mut a, mut d) = (pc("a"), pc("d"));
-        // online_at 0: d never had contact.
-        d.record(edit(mk(1), file(12)), 0);
-        send(&d, &mut a, T0);
-        assert!(a.reviews().is_empty());
-        assert_eq!(a.lands().len(), 1);
-    }
-
-    #[test]
-    fn missing_a_change_that_arrived_a_day_before_is_away_too() {
-        let (mut a, mut b, mut c) = (pc("a"), pc("b"), pc("c"));
-        a.record(edit(mk(1), file(12)), T0);
-        send(&a, &mut c, T0);
-        // b was in touch the whole time (online_at fresh) yet never took
-        // a's change in; its own change reaches c 2 days later.
-        b.record(edit(mk(2), file(22)), T0 + 48 * H);
-        send(&b, &mut c, T0 + 48 * H);
-        let r = c.reviews();
-        assert_eq!(r.len(), 1);
-        assert!(matches!(r[0].risk, Risk::LongAway { secs } if secs == 48 * H));
-        // Had b taken a's change in, nothing would be held.
-        let mut b2 = pc("b");
-        send(&a, &mut b2, T0);
-        b2.record(edit(mk(2), file(22)), T0 + 48 * H);
-        let mut c2 = pc("c");
-        send(&a, &mut c2, T0);
-        send(&b2, &mut c2, T0 + 48 * H);
-        assert!(c2.reviews().is_empty());
-    }
-
-    #[test]
-    fn more_than_five_removals_in_a_batch_ask_once() {
-        let (mut a, mut b) = (pc("a"), pc("b"));
-        for n in 1..=8 {
-            a.applied.insert(mk(n), file(n * 10 + 1));
-            b.applied.insert(mk(n), file(n * 10 + 1));
-        }
-        for n in 1..=6 {
-            let e = Edit { batch: "go".into(), ..edit(mk(n), Value::Gone) };
-            a.record(e, T0);
-        }
-        send(&a, &mut b, T0);
-        let r = b.reviews();
-        assert_eq!(r.len(), 1);
-        assert_eq!(r[0].risk, Risk::ManyRemovals { count: 6 });
-        assert_eq!(r[0].changes.len(), 6);
-        assert!(b.lands().is_empty());
-        // "Do the same for the other N": a second batch, one tick.
-        for n in 1..=6 {
-            let e = Edit { batch: "go2".into(), ..edit(mk(n + 10), Value::Gone) };
-            a.applied.insert(mk(n + 10), file(1));
-            b.applied.insert(mk(n + 10), file(1));
-            a.record(e, T0);
-        }
-        send(&a, &mut b, T0);
-        assert_eq!(b.reviews().len(), 2);
-        let id = b.reviews()[0].id;
-        b.answer(id, Answer::Take, true);
-        assert!(b.reviews().is_empty());
-        assert_eq!(b.lands().len(), 12);
     }
 
     #[test]
@@ -2042,7 +1924,9 @@ mod tests {
         let dot = a.switch(&Key::JvmArgs, true, args("-XX:+UseG1GC")).expect("a record");
         assert_eq!(dot.n, 1);
         send(&a, &mut b, T0);
-        assert!(b.lands().is_empty(), "b's switch is off");
+        assert_eq!(b.lands().len(), 1, "b touched no switch: it follows");
+        b.switch(&Key::JvmArgs, false, args("-XX:+UseZGC"));
+        assert!(b.lands().is_empty(), "switched off, nothing lands");
         assert_eq!(b.group_value(&Key::JvmArgs).map(|c| c.now.clone()), Some(args("-XX:+UseG1GC")));
         // b switches on with its own text: the group's lands, no record.
         assert_eq!(b.switch(&Key::JvmArgs, true, args("-XX:+UseZGC")), None);
@@ -2123,10 +2007,12 @@ mod tests {
         assert_eq!(a.status(&disk_of(&a)), Status::Behind(1));
         settle(&mut a);
         assert_eq!(a.status(&disk_of(&a)), Status::InSync);
-        // A removal while away waits for the player.
+        // A removal from a friend this PC checks first waits for the player.
+        a.trust.insert("b".into(), Trust::AskFirst);
         b.record(edit(mk(2), Value::Gone), T0);
         send(&b, &mut a, T0 + 72 * H);
-        assert_eq!(a.status(&disk_of(&a)), Status::NeedsYou(1));
+        // "Ask me first" holds both of b's records.
+        assert_eq!(a.status(&disk_of(&a)), Status::NeedsYou(2));
     }
 
     #[test]
@@ -2161,6 +2047,7 @@ mod tests {
     #[test]
     fn reviews_have_stable_ids() {
         let (mut a, mut b) = (pc("a"), pc("b"));
+        a.trust.insert("b".into(), Trust::AskFirst);
         b.record(edit(mk(2), off(21)), T0);
         send(&b, &mut a, T0 + 72 * H);
         let first = a.reviews()[0].id;

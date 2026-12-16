@@ -9,7 +9,7 @@
 
 use super::digest::StateEntry;
 use super::engine::Engine;
-use super::gate::{Limits, Trust};
+use super::gate::Trust;
 use super::model::{Arrival, Change, Dot, Key, MemberId, Value};
 use super::register::Log;
 use super::wire::MemberStatus;
@@ -32,7 +32,6 @@ struct Saved {
     /// Pairs, for the same reason.
     applied: Vec<(Key, Value)>,
     trust: Vec<(MemberId, Trust)>,
-    limits: Limits,
     members: Vec<MemberStatus>,
     taken: Vec<Dot>,
     allowed_sources: Vec<String>,
@@ -53,8 +52,12 @@ struct Saved {
     /// The Java switches turned on (`Engine::shared`).
     #[serde(default)]
     shared: Vec<Key>,
-    #[serde(default)]
+    /// Written by 0.113.5: the player answered its Java question.
+    #[serde(default, skip_serializing)]
     java_asked: bool,
+    /// None in a file from before Java settings were followed.
+    #[serde(default)]
+    opted_out: Option<Vec<Key>>,
 }
 
 /// The engine as bytes.
@@ -67,7 +70,6 @@ pub fn encode(e: &Engine) -> Vec<u8> {
         log: e.log.changes.values().cloned().collect(),
         applied: e.applied.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         trust: e.trust.iter().map(|(m, t)| (m.clone(), *t)).collect(),
-        limits: e.limits,
         members: e.members.values().cloned().collect(),
         taken: e.taken.iter().cloned().collect(),
         allowed_sources: e.allowed_sources.iter().cloned().collect(),
@@ -78,7 +80,8 @@ pub fn encode(e: &Engine) -> Vec<u8> {
         pack_keeps: e.pack_keeps.iter().cloned().collect(),
         pack_keeps_at: e.pack_keeps_at.clone(),
         shared: e.shared.iter().cloned().collect(),
-        java_asked: e.java_asked,
+        java_asked: false,
+        opted_out: Some(e.opted_out.iter().cloned().collect()),
     };
     serde_json::to_vec(&saved).expect("saved state is plain data")
 }
@@ -90,14 +93,19 @@ pub fn decode(bytes: &[u8], copy: &str) -> Option<Engine> {
     if s.version != VERSION || s.copy != copy {
         return None;
     }
+    let opted_out = match s.opted_out {
+        Some(k) => k.into_iter().collect(),
+        None if s.java_asked || !s.shared.is_empty() => Key::JAVA.into_iter().filter(|k| !s.shared.contains(k)).collect(),
+        None => BTreeSet::new(),
+    };
     Some(Engine {
+        opted_out,
         copy: s.copy,
         me: s.me,
         name: s.name,
         log: Log { changes: s.log.into_iter().map(|(c, a)| (c.dot.clone(), (c, a))).collect() },
         applied: s.applied.into_iter().collect::<BTreeMap<_, _>>(),
         trust: s.trust.into_iter().collect(),
-        limits: s.limits,
         members: s.members.into_iter().map(|m| (m.member.clone(), m)).collect(),
         taken: s.taken.into_iter().collect::<BTreeSet<_>>(),
         allowed_sources: s.allowed_sources.into_iter().collect(),
@@ -108,7 +116,6 @@ pub fn decode(bytes: &[u8], copy: &str) -> Option<Engine> {
         pack_keeps: s.pack_keeps.into_iter().collect(),
         pack_keeps_at: s.pack_keeps_at,
         shared: s.shared.into_iter().collect(),
-        java_asked: s.java_asked,
         // Set by the app on each start, so not saved.
         kept_here: BTreeSet::new(),
         game_running: false,
@@ -320,7 +327,7 @@ mod tests {
         e.allow_source(&Key::Mod("src:a.jar".into()));
         e.outdated.insert("noah".into());
         e.shared.insert(Key::Memory);
-        e.java_asked = true;
+        e.opted_out.insert(Key::Java);
         e
     }
 

@@ -33,8 +33,10 @@ const EARLY_MAX: usize = 64;
 pub struct SyncJava {
     /// The group's name.
     pub group: String,
-    /// The keys switched on.
+    /// The keys switched on: shared from here, or followed.
     pub on: BTreeSet<Key>,
+    /// The ones this PC's changes go out for.
+    pub shares: BTreeSet<Key>,
     /// Each Java key's group value, when someone shared one.
     pub theirs: Vec<(Key, Option<hopper::java_sync::Theirs>)>,
     /// Friends whose Hopper is too old to get these changes.
@@ -180,8 +182,9 @@ pub struct SyncCore {
     /// Website-only download pages the download window already opened by
     /// itself for a group copy, this run (see [`Store::sync_fetch_by_hand`]).
     fetched: HashSet<String>,
-    /// Copies already asked about a friend's Java settings, this run.
-    java_offered: HashSet<String>,
+    /// Javas already fetched for a group this run: a download that failed
+    /// isn't started again every few seconds.
+    java_fetched: HashSet<hopper::jvm_share::Get>,
 }
 
 impl SyncCore {
@@ -465,43 +468,6 @@ impl Store {
         }
         if self.sync.ticks % 4 == 0 {
             self.sync_java_follow();
-            self.sync_java_offers(cx);
-        }
-    }
-
-    /// The Java switches are off by default, so a friend who shares theirs
-    /// would reach nobody unless each member is asked.
-    fn sync_java_offers(&mut self, cx: &mut Context<Self>) {
-        let offers: Vec<_> = self
-            .sync
-            .slots
-            .iter()
-            .filter(|(local, _)| !self.sync.java_offered.contains(*local))
-            .filter_map(|(local, s)| s.engine.java_offer().map(|(who, keys)| (local.clone(), s.root.clone(), who, keys)))
-            .collect();
-        for (local, root, who, keys) in offers {
-            self.sync.java_offered.insert(local);
-            cx.emit(StoreEvent::JavaOffer { root, who, keys });
-        }
-    }
-
-    /// The answer to that question: take theirs, or keep this PC's and never
-    /// ask again.
-    pub fn sync_java_answer(&mut self, root: &Path, keys: &[Key], take: bool, cx: &mut Context<Self>) {
-        if take {
-            for key in keys {
-                self.sync_java_switch(root, key.clone(), true, cx);
-            }
-            // Its Java row offers the download, when there is one.
-            if keys.contains(&Key::Java) {
-                cx.emit(StoreEvent::ShowSettings(root.to_path_buf()));
-            }
-        } else {
-            for slot in self.sync.slots.values_mut().filter(|s| s.root == root) {
-                slot.engine.java_asked = true;
-                slot.dirty = true;
-                Self::sync_save(slot);
-            }
         }
     }
 
@@ -1458,10 +1424,10 @@ impl Store {
 
     // ---- Java settings --------------------------------------------------------
 
-    /// Whether this copy shares one of its Java settings (a switch of the
-    /// Group sync block in Settings).
+    /// Whether one of this copy's Java settings is the group's: shared from
+    /// here, or followed.
     pub fn sync_shares(&self, root: &Path, key: &Key) -> bool {
-        self.sync.slots.values().any(|s| s.root == root && s.engine.shared.contains(key))
+        self.sync.slots.values().any(|s| s.root == root && (s.engine.shared.contains(key) || s.engine.applied.contains_key(key) && s.engine.counts_here(key)))
     }
 
     /// The group side of a copy's Java settings, for the Group sync block:
@@ -1478,7 +1444,7 @@ impl Store {
                 (k.clone(), t)
             })
             .collect();
-        Some(SyncJava { group, on: slot.engine.shared.clone(), theirs, old: self.sync_old_friends(root) })
+        Some(SyncJava { group, on: slot.engine.java_on(), shares: slot.engine.shared.clone(), theirs, old: self.sync_old_friends(root) })
     }
 
     /// The friend whose change `key` of the group copy at `root` holds now,
@@ -1516,13 +1482,13 @@ impl Store {
                 // This PC's Java can't be read: nothing of it is shared, the
                 // group's still lands.
                 None if on => {
+                    slot.engine.opted_out.remove(&key);
                     slot.engine.shared.insert(key.clone());
                 }
                 None => {
                     slot.engine.switch(&key, false, Value::Gone);
                 }
             }
-            slot.engine.java_asked = true;
             slot.dirty = true;
             Self::sync_save(slot);
         }
@@ -1533,16 +1499,24 @@ impl Store {
         cx.notify();
     }
 
-    /// Group copies sharing their Java move to the group's Java once it is
-    /// on this PC (a download finished, the Minecraft version changed), and
+    /// Group copies that share or follow their Java move to the group's Java,
+    /// downloading it first when this PC lacks it (the player plays with
+    /// their own meanwhile), and
     /// back to Hopper's own pick for "Automatic". Never while the game runs
     /// or to a Java that can't run it; a Java the player picked instead of a
     /// download ("Use my Java") stays. Saved quietly: no History row, no
     /// change of the player's.
     pub(super) fn sync_java_follow(&mut self) {
-        let Some(javas) = self.javas() else { return };
+        let Some(javas) = self.javas() else {
+            // A follower never opened the switches, so nobody looked yet.
+            if self.sync.slots.values().any(|s| s.engine.applied.contains_key(&Key::Java) && s.engine.counts_here(&Key::Java)) {
+                self.want_javas();
+            }
+            return;
+        };
         let mut moves: Vec<(PathBuf, String)> = Vec::new();
-        for slot in self.sync.slots.values().filter(|s| s.engine.shared.contains(&Key::Java) && !s.applying) {
+        let mut gets = Vec::new();
+        for slot in self.sync.slots.values().filter(|s| s.engine.counts_here(&Key::Java) && !s.applying) {
             let Some(spec) = slot.engine.applied.get(&Key::Java).and_then(|v| hopper::jvm_share::JavaSpec::parse(v.text())) else { continue };
             let Some(inst) = self.instance(&slot.root) else { continue };
             if self.running(&slot.root).is_some() || moves.iter().any(|(r, _)| *r == slot.root) {
@@ -1560,6 +1534,10 @@ impl Store {
             let to = match hopper::jvm_share::pick_java(spec, javas, &req) {
                 hopper::jvm_share::JavaPick::Auto => String::new(),
                 hopper::jvm_share::JavaPick::Use { exe, same_kind: true } => exe.to_string_lossy().into_owned(),
+                hopper::jvm_share::JavaPick::Download { get, .. } => {
+                    gets.push(get);
+                    continue;
+                }
                 _ => continue,
             };
             if to != path {
@@ -1575,11 +1553,19 @@ impl Store {
                 Err(e) => log::warn!("moving {} to the group's Java: {e:#}", root.display()),
             }
         }
+        for get in gets {
+            if self.sync.java_fetched.insert(get) {
+                match get {
+                    hopper::jvm_share::Get::Temurin(major) => self.download_java(major),
+                    hopper::jvm_share::Get::OracleGraal(major) => self.download_graalvm(major),
+                }
+            }
+        }
     }
 
     /// "Use my Java 25": the copy starts with this PC's own Java of the
-    /// group's version instead of downloading theirs. Saved quietly: the
-    /// group's Java stays what it is, and the download is still offered.
+    /// group's version until theirs is downloaded. Saved quietly: the group's
+    /// Java stays what it is.
     pub fn sync_use_my_java(&mut self, root: &Path, exe: &Path, cx: &mut Context<Self>) {
         let Some(mut inst) = self.instance(root).cloned() else { return };
         inst.settings.java_path = exe.to_string_lossy().into_owned();
@@ -1598,8 +1584,15 @@ impl Store {
         if !self.sync_shares(&inst.root, &Key::JvmArgs) {
             return None;
         }
-        let java = self.java_listed(&inst.settings.java_path)?;
-        let fit = hopper::jvm_share::for_java(&inst.settings.java_args, hopper::jvm_args::Target::of(&java));
+        // "Automatic" is Mojang's own Java, never a GraalVM: a friend who
+        // only follows the group must still be able to press Play.
+        let target = if inst.settings.java_path.trim().is_empty() {
+            let major = hopper::java::requirement(&inst.game_version, hopper::java::Side::Client).major;
+            hopper::jvm_args::Target { major: Some(major), graalvm: false, oracle: false }
+        } else {
+            hopper::jvm_args::Target::of(&self.java_listed(&inst.settings.java_path)?)
+        };
+        let fit = hopper::jvm_share::for_java(&inst.settings.java_args, target);
         (!fit.skipped.is_empty()).then(|| fit.kept.join(" "))
     }
 

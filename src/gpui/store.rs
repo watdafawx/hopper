@@ -280,8 +280,6 @@ pub enum StoreEvent {
     /// A friend started sharing a mod's settings: the notice offers Keep
     /// mine.
     SettingsShared { root: PathBuf, m: String, mod_name: String, who: String },
-    /// Friends share Java settings this copy has switched off: ask once.
-    JavaOffer { root: PathBuf, who: Vec<String>, keys: Vec<hopper::synccore::Key> },
     /// A group kept in step has a pack this PC never followed: the notice
     /// asks Get (the Follow dialog) or Not now (`group`: the group's id).
     PackOffer { e: Box<hopper::mailbox::Event>, group: String, text: String },
