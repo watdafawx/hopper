@@ -56,8 +56,8 @@ impl WindowForm {
         };
         WindowSetting {
             mode: self.mode,
-            width: num(&self.width, 640, 7680, self.last.width),
-            height: num(&self.height, 480, 4320, self.last.height),
+            width: num(&self.width, WindowSetting::WIDTHS.0, WindowSetting::WIDTHS.1, self.last.width),
+            height: num(&self.height, WindowSetting::HEIGHTS.0, WindowSetting::HEIGHTS.1, self.last.height),
         }
     }
 }

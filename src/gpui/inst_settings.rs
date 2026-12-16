@@ -241,9 +241,11 @@ impl InstanceSettings {
         let name = cx.new(|cx| InputState::new(window, cx));
         let window_form = cx.new(|cx| WindowForm::new(window, cx));
         let default_mem = store.read(cx).settings().default_memory_mb;
+        let scroll = ScrollHandle::new();
         let java = cx.new(|cx| {
             let mut f = JavaForm::new(store.clone(), Some(default_mem), window, cx);
             f.set_titled(true);
+            f.set_page_scroll(scroll.clone());
             f
         });
         let mut subs = Vec::new();
@@ -287,7 +289,7 @@ impl InstanceSettings {
             cf_loader: None,
             cf_writing: false,
             section: Section::General,
-            scroll: ScrollHandle::new(),
+            scroll,
             _subscriptions: subs,
         };
         cx.spawn(async move |this, cx| {

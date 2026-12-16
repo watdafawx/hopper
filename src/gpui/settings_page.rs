@@ -632,7 +632,12 @@ impl SettingsPage {
         let panel_key_saved = false;
         let panel_token = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Paste the panel's API key"));
         let new_panel = cx.new(|cx| InputState::new(window, cx).placeholder("rig, 192.168.50.3 or https://panel.example.com"));
-        let java = cx.new(|cx| JavaForm::new(store.clone(), None, window, cx));
+        let scroll = ScrollHandle::new();
+        let java = cx.new(|cx| {
+            let mut f = JavaForm::new(store.clone(), None, window, cx);
+            f.set_page_scroll(scroll.clone());
+            f
+        });
         java.update(cx, |j, cx| {
             j.set(
                 s.default_memory_mb,
@@ -757,7 +762,7 @@ impl SettingsPage {
             category: Category::General,
             search,
             query: String::new(),
-            scroll: ScrollHandle::new(),
+            scroll,
             reveal: None,
             flash: None,
             flashes: 0,
