@@ -634,7 +634,10 @@ mod tests {
         assert!(v.starts_with("likely Large Meals"), "{v}");
         assert!(v.ends_with("failed to load"), "{v}");
         assert_eq!(plain_headline(&c, Some("Large Meals")), "Large Meals failed to load.");
-        assert_eq!(plain_explain(&c).as_deref(), Some("It was updated today and no longer works with your Farmer's Delight."));
+        // In the first 20 minutes after midnight the update was yesterday.
+        let explain = |day: &str| format!("It was updated {day} and no longer works with your Farmer's Delight.");
+        let got_explain = plain_explain(&c).unwrap_or_default();
+        assert!(got_explain == explain("today") || got_explain == explain("yesterday"), "{got_explain}");
         // Rolling back is the fix: turning off offers the lead at most.
         let offer: Vec<&str> = turn_off_offer(&c).iter().map(|s| s.mod_id.as_str()).collect();
         assert!(offer.len() <= 1 && offer.iter().all(|i| *i == "largemeals"), "{offer:?}");
@@ -647,7 +650,7 @@ mod tests {
         }
         let st = story(&root, &c, &|f| jar_name(&dir, f));
         assert_eq!(st.timeline[0].text, "Large Meals was updated, 1.21.1-1.0.1 → 1.21.1-1.1.0.");
-        assert_eq!(st.timeline[0].when, "Today");
+        assert!(["Today", "Yesterday"].contains(&st.timeline[0].when.as_str()), "{}", st.timeline[0].when);
         assert!(st.error.contains("farmersdelight:shepherds_pie_block"), "{}", st.error);
         for f in ["glitchcore-neoforge-1.21.1-2.1.0.0.jar", "minecolonies-1.1.1000-1.21.1.jar", "FarmersDelight-1.21.1-1.2.9.jar"] {
             assert!(st.others.iter().any(|o| o == f), "{f}: {:?}", st.others);
