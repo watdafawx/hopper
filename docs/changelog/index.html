@@ -148,6 +148,23 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-115-0"><div class="relhead"><h2>Hopper 0.115.0 · Hopper Server 0.91.4</h2><span class="when">16 Dec 2026</span></div>
+<article class="cl">
+      <h3>The sync chip says who has what you sent</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>The chip said &ldquo;In sync&rdquo; or &ldquo;Sending&rdquo;, with no word on who got it.</dd><dt>After</dt><dd>It reads &ldquo;Mia has it&rdquo; or &ldquo;2 of 3 friends have it&rdquo;. Click it for your last three changes and who has each one.</dd></dl><ul class="files"><li>crates/hopper-core/src/synccore/sent.rs</li><li>crates/hopper-core/src/syncchip.rs</li><li>src/gpui/sync_cards.rs</li></ul>
+<div class="shots"><figure class="cshot"><a href="img/0.115.0-sent-after.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.115.0-sent-after.jpg" alt="A list of three changes sent to a group, each with the friends who have it" loading="lazy"></a><figcaption>What you sent, and who has it (preview data).</figcaption></figure></div>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Two real test players: the chip before and after the friend got a change.</li><li>Three friends seen with preview data only.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Behind lists what will change</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>&ldquo;Behind&rdquo; did not say what was about to change.</dd><dt>After</dt><dd>The changes are listed with who made each one. A long list is grouped by kind.</dd></dl><ul class="files"><li>src/gpui/sync_cards.rs</li><li>src/gpui/group_pack.rs</li></ul>
+<div class="shots"><figure class="cshot"><a href="img/0.115.0-behind-after.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.115.0-behind-after.jpg" alt="Sixteen changes waiting, grouped into updated, added and removed mods" loading="lazy"></a><figcaption>A long list (preview data).</figcaption></figure></div>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Seen with preview data, not with a real friend&rsquo;s changes.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>&ldquo;Changes since&rdquo; notes are no longer folded away</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>A changelog headed &ldquo;Changes since&rdquo; the version you have was hidden as old news.</dd><dt>After</dt><dd>The notes show in full.</dd></dl><ul class="files"><li>crates/hopper-core/src/changelog_trim.rs</li></ul>
+<div class="shots"><figure class="cshot"><a href="img/0.115.0-notes-after.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.115.0-notes-after.jpg" alt="The update view of a mod showing its full notes" loading="lazy"></a><figcaption>Updating from 1.2.2.</figcaption></figure></div>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>The reported mod on a test PC, desktop.</li><li>Not looked at in Hopper Server.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-114-0"><div class="relhead"><h2>Hopper 0.114.0</h2><span class="when">16 Dec 2026</span></div>
 <article class="cl">
       <h3>Friends&rsquo; changes land by themselves</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>After a while away, many removed mods or a GitHub mod, a friend had to answer a question before their copy caught up.</dd><dt>After</dt><dd>They open Hopper and press Play: mods, removals, loader version and GitHub releases arrive on their own.</dd></dl><ul class="files"><li>crates/hopper-core/src/synccore/gate.rs</li><li>src/gpui/store/friends.rs</li></ul>
