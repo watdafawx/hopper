@@ -968,6 +968,19 @@ impl InstanceSettings {
         }
     }
 
+    /// The name was changed from the header: show it, without calling it a
+    /// change from elsewhere.
+    pub fn renamed(&mut self, root: &std::path::Path, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.root.as_deref() != Some(root) {
+            return;
+        }
+        self.seen.name = name.to_string();
+        self.name.update(cx, |i, cx| i.set_value(name.to_string(), window, cx));
+        self.late.retain(|o| *o != Other::Name);
+        self.took.retain(|(t, ..)| *t != Took::Name);
+        cx.notify();
+    }
+
     /// Shows the saved instance's value of one setting in the form.
     fn take(&mut self, o: Other, window: &mut Window, cx: &mut Context<Self>) {
         let Some(inst) = self.root.as_ref().and_then(|r| self.store.read(cx).instance(r)).cloned() else { return };
