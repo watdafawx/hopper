@@ -313,7 +313,6 @@ pub fn who_has(have: &[String], waiting: &[String]) -> String {
 /// What a quiet copy's chip says in place of "In sync" or "N changes sent":
 /// whether friends have what this PC sent. `None` leaves the state's own words.
 pub fn sent_look(state: &SyncState, news: &SentNews, group: &str, now: u64) -> Option<GroupLook> {
-    use Glyph::Check;
     if !matches!(state, SyncState::InSync { .. } | SyncState::Sending { held: false, .. }) {
         return None;
     }
@@ -350,7 +349,9 @@ pub fn sent_look(state: &SyncState, news: &SentNews, group: &str, now: u64) -> O
         _ => None,
     };
     let title = format!("Sent to {}", if group.trim().is_empty() { "your friends" } else { group });
-    Some(GroupLook { look: Look::new(Source::Group, tone, Check, label, &short), title, line, button })
+    // A tick beside "doesn't have it yet" reads as done.
+    let glyph = if have > 0 { Glyph::Check } else { Glyph::Behind };
+    Some(GroupLook { look: Look::new(Source::Group, tone, glyph, label, short), title, line, button })
 }
 
 /// The friends on an older Hopper, in a sentence's subject, and whether it

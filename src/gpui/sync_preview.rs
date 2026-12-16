@@ -213,7 +213,7 @@ fn state_of(name: &str) -> (SyncState, usize) {
         "sy-differs" | "sy-differs-narrow" => (SyncState::Differs { mods: rows(false).len() }, 0),
         "sy-differs-big" => (SyncState::Differs { mods: rows(true).len() }, 0),
         "sy-ood" => (SyncState::OutOfDate { who: "Mia".into() }, 0),
-        "sy-behind" => (SyncState::Behind { changes: 3, from: vec!["Mia".into()], step: BehindStep::Waiting }, 0),
+        "sy-behind" => (SyncState::Behind { changes: 4, from: vec!["Mia".into(), "Noah".into()], step: BehindStep::Waiting }, 0),
         "sy-getting" => (SyncState::Behind { changes: 3, from: vec!["Mia".into()], step: BehindStep::Getting }, 0),
         "sy-game" => (SyncState::Behind { changes: 3, from: vec!["Mia".into()], step: BehindStep::Game }, 0),
         "sy-failed" => (SyncState::Behind { changes: 2, from: vec!["Mia".into()], step: BehindStep::Failed }, 0),

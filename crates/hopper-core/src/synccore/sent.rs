@@ -5,6 +5,7 @@ use super::cards::{What, what_between};
 use super::engine::Engine;
 use super::model::{Change, Dot, Key, Value};
 use crate::groupkey::loader_label;
+use std::collections::BTreeSet;
 
 /// Changes made this close together are one send. A save in the app is
 /// recorded one change at a time, so the records alone don't say.
@@ -34,16 +35,19 @@ pub enum Has {
 
 impl Engine {
     /// This PC's last `limit` sends, newest first. A send that was taken back
-    /// within itself (a mod added and removed again) is not one.
+    /// within itself (a mod added and removed again) is not one. A send also
+    /// ends where a friend's copy of this PC's changes does, so no row mixes
+    /// what they have with what they don't.
     pub fn sends(&self, limit: usize) -> Vec<Sent> {
         // Ordered by record number: the log is keyed by (author, n).
         let mine: Vec<&Change> =
             self.log.changes.values().map(|(c, _)| c).filter(|c| c.dot.author == self.me && !matches!(c.key, Key::Unknown(_))).collect();
+        let marks: BTreeSet<u64> = self.members.values().filter_map(|m| m.seen.0.get(&self.me).copied()).collect();
         let mut out = Vec::new();
         let mut end = mine.len();
         while end > 0 && out.len() < limit {
             let mut start = end - 1;
-            while start > 0 && mine[start].online_at.saturating_sub(mine[start - 1].online_at) <= ONE_SEND_SECS {
+            while start > 0 && !marks.contains(&mine[start - 1].dot.n) && mine[start].online_at.saturating_sub(mine[start - 1].online_at) <= ONE_SEND_SECS {
                 start -= 1;
             }
             let changes = net(&mine[start..end]);
@@ -233,6 +237,21 @@ mod tests {
         assert_eq!((sends[0].at, say_sent(&sends[0].changes, &name)), (5_000, "NeoForge 21.1.268 → 21.1.250".into()));
         assert_eq!(say_sent(&sends[1].changes, &name), "Added jade and 1 more");
         assert_eq!(e.sends(1).len(), 1);
+    }
+
+    #[test]
+    fn a_send_ends_where_a_friends_copy_does() {
+        let mut e = me();
+        make(&mut e, mk("jade"), file("jade-1.jar"), 1_000);
+        make(&mut e, mk("jei"), file("jei-1.jar"), 1_001);
+        let mut mia = MemberStatus { member: "mia".into(), settled: true, ..MemberStatus::default() };
+        mia.seen.0.insert("me".into(), 2);
+        e.members.insert("mia".into(), mia);
+        make(&mut e, mk("jei"), Value::Gone, 1_002);
+        let sends = e.sends(3);
+        assert_eq!(sends.len(), 2);
+        assert_eq!((say_sent(&sends[0].changes, &name), e.has("mia", &sends[0])), ("Removed jei".into(), Has::NotYet));
+        assert_eq!((say_sent(&sends[1].changes, &name), e.has("mia", &sends[1])), ("Added jade and 1 more".into(), Has::Yes));
     }
 
     #[test]

@@ -12,6 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hopper::syncchip::who_has;
 use hopper::synccore::cards::{Btn, Card, CardMod, DriftRow, MOD, What, what_between};
@@ -91,6 +92,8 @@ fn kind_icon(key: &Key, from: &Value, to: &Value, cx: &App) -> AnyElement {
     let (icon, color) = match (key, what_between(from, to)) {
         (Key::Mod(_), What::Added) => (IconName::Plus, theme.success),
         (Key::Mod(_), What::Removed) => (IconName::Minus, theme.danger),
+        (Key::Mod(_), What::TurnedOff) => (IconName::CircleOff, theme.muted_foreground),
+        (Key::Mod(_), What::TurnedOn) => (IconName::CircleCheck, theme.success),
         (Key::Mod(_) | Key::Loader | Key::Pack | Key::Game, _) => (IconName::ArrowUp, theme.info),
         _ => (IconName::Settings, theme.info),
     };
@@ -99,13 +102,20 @@ fn kind_icon(key: &Key, from: &Value, to: &Value, cx: &App) -> AnyElement {
 
 /// `text` with the mod's icon and link where [`MOD`] stands.
 fn with_mod(env: &Env, id: SharedString, text: &str, info: Option<&ModInfo>, cx: &App) -> Div {
-    let line = h_flex().min_w_0().flex_wrap().gap_x_1().items_center().text_sm();
+    // One line: a long mod name is cut with "…" before the words around it.
+    let line = h_flex().min_w_0().items_center().text_sm();
     match (text.split_once(MOD), info) {
-        (Some((before, after)), Some(info)) => line
-            .children((!before.trim().is_empty()).then(|| div().child(before.trim().to_string())))
-            .child(link(env, id, info, cx))
-            .children((!after.trim().is_empty()).then(|| div().min_w_0().child(after.trim_start().to_string()))),
-        _ => line.child(text.to_string()),
+        (Some((before, after)), Some(info)) => {
+            let (before, after) = (before.trim(), after.trim());
+            line.children((!before.is_empty()).then(|| div().flex_none().mr_1().child(before.to_string())))
+                .child(h_flex().min_w_0().child(link(env, id, info, cx)))
+                .children((!after.is_empty()).then(|| {
+                    // "and 2 more" stays whole; a longer tail gives way too.
+                    let tail = div().when(!after.starts_with(','), |d| d.ml_1()).child(after.to_string());
+                    if after.len() <= 24 { tail.flex_none() } else { tail.min_w_0().truncate() }
+                }))
+        }
+        _ => line.child(div().min_w_0().truncate().child(text.to_string())),
     }
 }
 
@@ -119,9 +129,12 @@ pub fn sent_view(rows: Vec<SentRow>, env: Env, cx: &mut App) -> AnyElement {
         let first = changes.iter().find(|c| matches!(c.key, Key::Mod(_))).or_else(|| changes.iter().find(|c| matches!(c.key, Key::Lock(_))));
         let info = first.map(|c| mod_of(&env, change_file(&c.key, &c.was, &c.now), &c.key, cx));
         let text = say_sent(changes, &|_| MOD.to_string());
-        let lead = changes.first().map(|c| kind_icon(&c.key, &c.was, &c.now, cx));
+        // Mods that didn't all go the same way read "Changed", with its icon.
+        let mixed = changes.iter().filter(|c| matches!(c.key, Key::Mod(_))).map(|c| what_between(&c.was, &c.now)).collect::<Vec<_>>().windows(2).any(|w| w[0] != w[1]);
+        let lead = changes.first().map(|c| if mixed { kind_icon(&Key::Pack, &c.was, &c.now, cx) } else { kind_icon(&c.key, &c.was, &c.now, cx) });
         let has = who_has(&row.have.iter().map(|(_, n)| n.clone()).collect::<Vec<_>>(), &row.waiting);
-        let when = if row.sent.at > 0 && now >= row.sent.at { hopper::groupstatus::ago(now, row.sent.at) } else { String::new() };
+        // Relay time: it may run a little ahead of this PC, which reads "just now".
+        let when = if row.sent.at > 0 { hopper::groupstatus::ago(now, row.sent.at) } else { String::new() };
         let sub = [when, has].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         let faces: Vec<AnyElement> = row.have.iter().take(3).map(|(mc, name)| (env.face)(mc, name, cx)).collect();
         let theme = cx.theme();
