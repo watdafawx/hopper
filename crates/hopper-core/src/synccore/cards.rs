@@ -747,13 +747,13 @@ mod tests {
     #[test]
     fn a_new_source_card_names_where_the_mod_comes_from() {
         use crate::sources::{Kind, ModSource};
-        let src = ModSource { kind: Kind::GitHub, url: "Owner/Tweaks".into(), seen: "v1.2".into(), sha256: "ab".repeat(32), ..Default::default() };
+        let src = ModSource { kind: Kind::Url, url: "https://files.example.org/x/tweaks.jar".into(), sha256: "ab".repeat(32), ..Default::default() };
         let link = super::super::link::LinkRef::of(&src, "tweaks-1.2.jar").id();
         let key = super::super::link::key_text(&src);
         let e = engine_with(vec![change("noah", 1, &key, Value::Gone, file(&link), "b", 100)], 200);
         let c = cards(&e).into_iter().find(|c| c.risk == Risk::NewSource).expect("a card for the new source");
         assert_eq!(c.headline, format!("noah added {MOD}."));
-        assert!(c.stays.starts_with("It comes from GitHub: Owner/Tweaks, "), "{}", c.stays);
+        assert!(c.stays.starts_with("It comes from a link on files.example.org, "), "{}", c.stays);
         assert!(c.stays.contains("hasn't checked"), "{}", c.stays);
         assert_eq!(c.buttons[0].label, "Allow and install");
         // Two places: no single name.

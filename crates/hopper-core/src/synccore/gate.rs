@@ -25,7 +25,8 @@ pub enum Risk {
     PackBack,
     /// The pack moved to another project.
     OtherPack,
-    /// A file from GitHub or a link this PC hasn't allowed.
+    /// A file from a link this PC hasn't allowed (a GitHub release is not
+    /// asked about, [`is_github_release`]).
     NewSource,
     /// The member is set to "Ask me first".
     AskFirst,
@@ -73,8 +74,8 @@ pub fn risks(change: &Change, ctx: &GateCtx) -> Vec<Risk> {
             None => {}
         }
     }
-    if let (Key::Mod(k), Value::File { .. }) = (&change.key, &change.now) {
-        if is_link_source(k) && !ctx.allowed_sources.contains(k) {
+    if let (Key::Mod(k), Value::File { file, .. }) = (&change.key, &change.now) {
+        if is_link_source(k) && !ctx.allowed_sources.contains(k) && !is_github_release(file) {
             out.push(Risk::NewSource);
         }
     }
@@ -106,6 +107,20 @@ fn is_clash(change: &Change, ctx: &GateCtx) -> bool {
 /// "shader:" or "rp:".
 pub(crate) fn is_link_source(key: &str) -> bool {
     key.starts_with("src:") || key.split(':').skip(1).any(|p| p == "src")
+}
+
+/// A file of a GitHub repository's own releases. It lands like any mod:
+/// friends open Hopper and press Play. The address is checked, so a file
+/// that only calls itself GitHub's still asks.
+fn is_github_release(file: &str) -> bool {
+    super::link::LinkRef::parse(file).is_some_and(|l| {
+        let download = l.download.to_ascii_lowercase();
+        let releases = format!("https://github.com/{}/releases/download/", l.url.to_ascii_lowercase());
+        l.kind == crate::sources::Kind::GitHub
+            && l.url.split('/').count() == 2
+            && !l.url.contains("..")
+            && (download.is_empty() || download.starts_with(&releases) && !download.contains("..") && !download.contains('%'))
+    })
 }
 
 /// Whether `x` puts a mod back to what it had before `update`, another
@@ -277,6 +292,24 @@ mod tests {
         let rm = change("mia", 2, key, file("thing.jar"), Value::Gone);
         env.allowed.clear();
         assert!(env.run(&rm).is_empty());
+    }
+
+    #[test]
+    fn a_github_release_lands_and_a_lookalike_asks() {
+        use crate::sources::{Kind, ModSource};
+        let env = Env::new();
+        let add = |kind, download: &str| {
+            let src = ModSource { kind, url: "o/r".into(), seen: "v1".into(), ..Default::default() };
+            let mut link = crate::synccore::link::LinkRef::of(&src, "tweaks.jar");
+            link.download = download.into();
+            change("mia", 1, Key::Mod("src:github:o/r".into()), Value::Gone, file(&link.id()))
+        };
+        assert!(env.run(&add(Kind::GitHub, "https://github.com/O/R/releases/download/v1/tweaks.jar")).is_empty());
+        assert!(env.run(&add(Kind::GitHub, "")).is_empty());
+        for bad in ["https://example.org/tweaks.jar", "https://github.com/other/r/releases/download/v1/tweaks.jar", "https://github.com/o/r/releases/download/../../../x/y/releases/download/v1/t.jar"] {
+            assert_eq!(env.run(&add(Kind::GitHub, bad)), vec![Risk::NewSource], "{bad}");
+        }
+        assert_eq!(env.run(&add(Kind::Url, "https://example.org/tweaks.jar")), vec![Risk::NewSource]);
     }
 
     #[test]
