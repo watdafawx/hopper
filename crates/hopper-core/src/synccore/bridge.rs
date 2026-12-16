@@ -282,7 +282,7 @@ impl<'a> InstFetch<'a> {
         }
         for step in &plan.steps {
             let Some(r) = report.results.iter().find(|r| r.key == step.key && r.by == step.by) else { continue };
-            if r.outcome != Outcome::Done || !matches!(step.key, Key::Mod(_)) || !is_jar_step(step) {
+            if r.outcome != Outcome::Done || step.from == step.to || !matches!(step.key, Key::Mod(_)) || !is_jar_step(step) {
                 continue;
             }
             let who = friend(step);
@@ -648,6 +648,23 @@ impl InstFetch<'_> {
             Ok(())
         } else {
             anyhow::bail!("Updating the pack needs you: pick what to keep in the update dialog")
+        }
+    }
+}
+
+/// Checks the plan against a fresh read of the instance.
+pub fn prepare_plan(inst: &Instance, known: &std::collections::BTreeSet<Key>, plan: &mut ApplyPlan) {
+    keep_pack_twins(inst, known, plan);
+    // A previous swap can reach History before the engine saves its result.
+    // A removal with no jar left is done. Never try a made-up file name.
+    if inst.unreadable.is_some() {
+        return;
+    }
+    for step in &mut plan.steps {
+        if matches!(step.key, Key::Mod(_)) && step.to == Value::Gone && matches!(step.from, Value::File { .. })
+            && addon_of(inst, &step.key).is_none()
+        {
+            step.from = Value::Gone;
         }
     }
 }
@@ -1151,16 +1168,73 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Mia's removal of both CC: Tweaked copies, as an older Hopper (or one
-    /// whose copy has only one of them) records and posts it to `to`.
-    fn mias_removal(copy: &str, snap: &super::super::Snapshot, keys: &[(Key, Value)], to: &str) -> super::super::wire::Packet {
+    #[test]
+    fn replaying_a_removal_after_the_jar_left_for_history_clears_drift() {
+        use super::super::{Arrival, Engine, local};
+        let root = dh_instance("replay-removal", &[]);
+        let snap = local::snapshot(&instances::load(&root).unwrap());
+        let key = Key::Mod("mr:DHSEED01".into());
+        let mut e = Engine::new("copy", "noah", "Noah");
+        e.applied = snap.values.clone();
+        e.receive(mias_changes("copy", &snap, &[(key.clone(), Value::Gone)], "noah"), Arrival { seq: 1, at: 100 });
+        // The swap and History finished, but the engine hasn't saved the result.
+        let plan = e.plan();
+        apply_like_the_app(&root, &mut e.clone(), &plan);
+        let disk = local::snapshot(&instances::load(&root).unwrap());
+        assert_eq!(e.drift(&disk).len(), 1);
+        let report = apply_like_the_app(&root, &mut e, &plan);
+        assert_eq!(report.results[0].outcome, Outcome::Done);
+        assert_eq!(e.applied[&key], Value::Gone);
+        assert!(e.drift(&disk).is_empty());
+        assert!(e.plan().steps.is_empty());
+        assert!(e.unacked_by("mia").is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn opting_in_takes_args_without_publishing_the_java_kept_until_download() {
+        use super::super::{Arrival, Engine, local};
+        let root = dh_instance("java-switch", &[]);
+        let mut inst = instances::load(&root).unwrap();
+        inst.game_version = "1.21.1".into();
+        inst.settings.java_args = "-Xmx6G -XX:+UseG1GC".into();
+        inst.settings.memory_mb = 6144;
+        inst.settings.java_path = "minecraft25".into();
+        inst.save().unwrap();
+        local::watch(&root);
+        let snap = local::snapshot(&inst);
+        let args = "-XX:+UnlockExperimentalVMOptions -XX:+UseJVMCICompiler";
+        let settings = [(Key::JvmArgs, Value::Text(args.into())), (Key::Java, Value::Text("graalvm-community 25".into()))];
+        let mut e = Engine::new("copy", "noah", "Noah");
+        e.applied = snap.values.clone();
+        e.receive(mias_changes("copy", &snap, &settings, "noah"), Arrival { seq: 1, at: 100 });
+        assert_eq!(e.switch(&Key::JvmArgs, true, Value::Text("-XX:+UseG1GC".into())), None);
+        assert_eq!(e.switch(&Key::Java, true, Value::Text("minecraft 25".into())), None);
+        let plan = e.plan();
+        apply_like_the_app(&root, &mut e, &plan);
+        let s = instances::load(&root).unwrap().settings;
+        assert_eq!(s.java_args, format!("-Xmx6G {args}"));
+        assert_eq!(s.memory_mb, 6144);
+        assert_eq!(s.java_path, "minecraft25");
+        assert_eq!(e.applied[&Key::Java], settings[1].1);
+        assert!(local::take(&root).is_empty());
+        assert!(e.unacked_by("mia").is_empty());
+        local::unwatch(&root);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The changes Mia records and posts to `to`.
+    fn mias_changes(copy: &str, snap: &super::super::Snapshot, keys: &[(Key, Value)], to: &str) -> super::super::wire::Packet {
         use super::super::wire::{Packet, WIRE_VERSION};
         let mut mia = super::super::Engine::new(copy, "mia", "Mia");
         mia.applied = snap.values.clone();
         mia.new_member(to);
         for (key, now) in keys {
+            if key.is_java() {
+                mia.shared.insert(key.clone());
+            }
             let dot = mia.record(super::super::Edit { key: key.clone(), now: now.clone(), why: Why::Player, batch: String::new() }, 0);
-            assert!(dot.n > 0, "Mia's Hopper records the removal");
+            assert!(dot.n > 0, "Mia's Hopper records the change");
         }
         let out = mia.outbox(&[to.to_string()], snap, 0).into_iter().next().expect("Mia posts");
         let mut copies = std::collections::BTreeMap::new();
@@ -1173,7 +1247,7 @@ mod tests {
     fn apply_like_the_app(root: &Path, e: &mut super::super::Engine, plan: &ApplyPlan) -> ApplyReport {
         let inst = instances::load(root).unwrap();
         let mut plan = plan.clone();
-        keep_pack_twins(&inst, &e.pack_keeps, &mut plan);
+        prepare_plan(&inst, &e.pack_keeps, &mut plan);
         let jobs = crate::jobs::Jobs::default();
         let job = jobs.start("t");
         let fetch = InstFetch::prepare(&inst, &plan, true, "g", &job);
@@ -1216,7 +1290,7 @@ mod tests {
         // A state file from before they were saved has none: the window.
         e.pack_keeps.clear();
         e.pack_keeps_at = None;
-        let packet = mias_removal("copy", &snap, &[(manifest.clone(), Value::PackRemoved), (over.clone(), Value::PackRemoved)], "lead");
+        let packet = mias_changes("copy", &snap, &[(manifest.clone(), Value::PackRemoved), (over.clone(), Value::PackRemoved)], "lead");
         e.receive(packet, super::super::Arrival { seq: 1, at: 100 });
         let raw = e.plan();
         let removals: Vec<&Key> = raw.steps.iter().filter(|s| matches!(s.to, Value::Gone | Value::PackRemoved)).map(|s| &s.key).collect();
@@ -1327,7 +1401,7 @@ mod tests {
             run1.applied = snap.values.clone();
             run1.new_member("mia");
             run1.keep_pack_jars(super::super::local::pack_twins(&inst), &snap);
-            let packet = mias_removal("copy", &snap, &[(manifest.clone(), Value::PackRemoved), (over.clone(), Value::PackRemoved)], "lead");
+            let packet = mias_changes("copy", &snap, &[(manifest.clone(), Value::PackRemoved), (over.clone(), Value::PackRemoved)], "lead");
             run1.receive(packet, super::super::Arrival { seq: 1, at: 100 });
             assert!(run1.plan().steps.is_empty(), "run 1 applies nothing");
             super::super::store::save(&data, &run1).unwrap();

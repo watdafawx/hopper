@@ -205,11 +205,15 @@ fn java_row(here: &Here, r: &mut Row, theirs: Option<Theirs>) {
     let mine_spec = JavaSpec::of(&here.settings.java_path, install_at(here));
     match jvm_share::pick_java(spec, here.javas, &req) {
         JavaPick::Auto => r.lines.push(plain("Automatic, the same as the group: Hopper picks the Java.")),
-        JavaPick::Use { same_kind: true, .. } => r.lines.push(plain(format!("{}, the same as the group. Installed on this PC.", spec.label()))),
-        JavaPick::Use { exe, same_kind: false } => {
-            let JavaSpec::Of { major, .. } = spec else { return };
-            let have = here.javas.iter().find(|j| j.exe == exe).map(|j| JavaSpec::of("x", Some(j)).map(JavaSpec::label).unwrap_or_default()).unwrap_or_else(|| format!("Java {major}"));
-            r.lines.push(plain(format!("The group uses {}. Hopper can't download it, so this PC uses its own {have}.", spec.label())));
+        JavaPick::Use { exe, same_kind } => {
+            let have = crate::synccore::bridge::java_label(&exe.to_string_lossy(), here.javas);
+            if !same_kind {
+                r.lines.push(plain(format!("The group uses {}. Hopper can't download it, so this PC uses its own {have}.", spec.label())));
+            } else if have == spec.label() {
+                r.lines.push(plain(format!("{have}, the same as the group. Installed on this PC.")));
+            } else {
+                r.lines.push(plain(format!("The group uses {}. This PC uses Oracle {have}.", spec.label())));
+            }
         }
         JavaPick::Download { get, mine } => {
             let JavaSpec::Of { kind, major } = spec else { return };
@@ -467,6 +471,9 @@ mod tests {
         let all = [graal];
         let r = row(&here(&s3, &all), &Key::Java, true, mia("graalvm 25"));
         assert_eq!(texts(&r), vec!["GraalVM 25, the same as the group. Installed on this PC."]);
+        assert!(r.acts.is_empty());
+        let r = row(&here(&s3, &all), &Key::Java, true, mia("graalvm-community 25"));
+        assert_eq!(texts(&r), vec!["The group uses GraalVM Community 25. This PC uses Oracle GraalVM 25."]);
         assert!(r.acts.is_empty());
         // Too old for Minecraft 1.21.1.
         let r = row(&here(&s, &javas), &Key::Java, true, mia("temurin 8"));

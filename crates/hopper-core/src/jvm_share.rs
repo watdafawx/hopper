@@ -453,7 +453,8 @@ pub fn download_size(get: Get) -> Option<u64> {
 pub enum JavaPick {
     /// Hopper's own pick: the instance's Java setting is cleared.
     Auto,
-    /// This installed Java. `same_kind` is false for the nearest one: the
+    /// This installed Java. Oracle GraalVM also satisfies a Community request.
+    /// `same_kind` is false for the nearest one: the
     /// same version of another build, said in a plain note.
     Use { exe: PathBuf, same_kind: bool },
     /// Not on this PC: a download to offer (never started by itself), and
@@ -478,6 +479,10 @@ pub fn pick_java(spec: JavaSpec, installs: &[JavaInstall], req: &JavaRequirement
     let mut same: Vec<&JavaInstall> = installs.iter().filter(|j| j.major == major).collect();
     same.sort_by_key(|j| !j.is_64bit);
     if let Some(j) = same.iter().find(|j| JavaKind::of(j) == kind) {
+        return JavaPick::Use { exe: j.exe.clone(), same_kind: true };
+    }
+    // Accept the download we offered for Community once it is installed.
+    if kind == JavaKind::CommunityGraal && let Some(j) = same.iter().find(|j| JavaKind::of(j) == JavaKind::OracleGraal) {
         return JavaPick::Use { exe: j.exe.clone(), same_kind: true };
     }
     let mine = same.first().map(|j| j.exe.clone());
@@ -783,6 +788,9 @@ mod tests {
         assert_eq!(p("temurin 25", &[tem21.clone()]), JavaPick::Download { get: Get::Temurin(25), mine: None });
         // GraalVM Community: Oracle GraalVM is the download on offer.
         assert_eq!(p("graalvm-community 25", &[tem25.clone()]), JavaPick::Download { get: Get::OracleGraal(25), mine: exe("tem25") });
+        assert_eq!(p("graalvm-community 25", &[tem25.clone(), graal25.clone()]), JavaPick::Use { exe: "graal25".into(), same_kind: true });
+        let community = java(25, "GraalVM Community", true, "community25");
+        assert_eq!(p("graalvm-community 25", &[graal25, community]), JavaPick::Use { exe: "community25".into(), same_kind: true });
         // GraalVM of a version Hopper can't download: the nearest of that version.
         assert_eq!(p("graalvm 23", &[java(23, "Eclipse Adoptium", false, "tem23")]), JavaPick::Use { exe: "tem23".into(), same_kind: false });
         // Another build: the same version of what is here, else Temurin.

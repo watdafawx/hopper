@@ -824,7 +824,7 @@ impl Store {
                 // A copy the pack ships twice is never removed, even when the
                 // engine's list of them is a tick old.
                 let mut plan = plan.clone();
-                bridge::keep_pack_twins(&inst, &pack_keeps, &mut plan);
+                bridge::prepare_plan(&inst, &pack_keeps, &mut plan);
                 let fetch = bridge::InstFetch::prepare(&inst, &plan, allow, &group, job).with_javas(javas);
                 let since = unix_now();
                 let report = apply::run(&root, &plan, &fetch, job);
@@ -1506,6 +1506,9 @@ impl Store {
         let install = if key == Key::Java && !path.is_empty() { self.java_listed(path).or_else(|| hopper::java::inspect(Path::new(path))) } else { None };
         let here = local::java_value(&key, &inst.settings, install.as_ref());
         for slot in self.sync.slots.values_mut().filter(|s| s.root == root) {
+            if on && !slot.engine.shared.contains(&key) {
+                local::discard_before_sharing(root, &key);
+            }
             match &here {
                 Some(v) => {
                     slot.engine.switch(&key, on, v.clone());
