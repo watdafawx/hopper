@@ -148,6 +148,18 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-113-4"><div class="relhead"><h2>Hopper 0.113.4 &middot; Hopper Server 0.91.3</h2><span class="when">16 Dec 2026</span></div>
+<article class="cl">
+      <h3>History names the mod</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>After a crash card&rsquo;s Roll back, or a change made while the game was running, History showed the mod&rsquo;s file name.</dd><dt>After</dt><dd>History shows the mod&rsquo;s name. In Hopper desktop, older entries do too.</dd></dl><ul class="files"><li>crates/hopper-core/src/crashapp.rs</li><li>crates/hopper-core/src/locked.rs</li><li>src/gpui/history_view.rs</li></ul>
+<div class="shots"><figure class="cshot"><a href="img/0.113.4-history-name-after.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.113.4-history-name-after.jpg" alt="A History entry reading You rolled back ME Soul Card" loading="lazy"></a><figcaption>An older entry, now with the name.</figcaption></figure></div>
+      <div><span class="tag ok">seen on screen</span><ul class="tested"><li>Test PC, throwaway instance.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>A mod&rsquo;s page fits inside History</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>Opening a mod from History cut its page off on the right.</dd><dt>After</dt><dd>The page fits, also in the pack update window.</dd></dl><ul class="files"><li>src/gpui/backups_view.rs</li><li>src/gpui/pack_update.rs</li></ul>
+<div class="shots"><figure class="cshot"><a href="img/0.113.4-history-peek-before.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.113.4-history-peek-before.jpg" alt="The mod page running past the edge of History" loading="lazy"></a><figcaption>Before.</figcaption></figure><figure class="cshot"><a href="img/0.113.4-history-peek-after.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.113.4-history-peek-after.jpg" alt="The mod page inside History with even margins" loading="lazy"></a><figcaption>After.</figcaption></figure></div>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Test PC, throwaway instance: large and smallest window.</li><li>The pack update window was not opened.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-113-3"><div class="relhead"><h2>Hopper 0.113.3 &middot; Hopper Server 0.91.2</h2><span class="when">16 Dec 2026</span></div>
 <article class="cl">
       <h3>No more &ldquo;Explain each&rdquo;</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>Java arguments had an &ldquo;Explain each&rdquo; button that repeated what pointing at an argument already says.</dd><dt>After</dt><dd>The button is gone. Point at an argument to see what it does. In Hopper Server, the garbage collector choices also stay on one row.</dd></dl><ul class="files"><li>src/gpui/java_form.rs</li><li>crates/hopperd/ui/src/JavaPage.svelte</li><li>crates/hopperd/src/manage_api.rs</li></ul>
