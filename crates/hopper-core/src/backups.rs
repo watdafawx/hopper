@@ -657,29 +657,55 @@ pub fn materialize(jar: &Path) -> anyhow::Result<()> {
 /// in a `.hopper-backups/<time>/` folder (repeats are numbered `2-name`):
 /// the jar's path there, which may be only its note ([`exists`]).
 pub fn find(root: &Path, original: &Path, since: u64) -> Option<PathBuf> {
-    let name = original.file_name()?.to_string_lossy().into_owned();
-    let mut best: Option<((u64, u32), PathBuf)> = None;
-    for d in fs::read_dir(root.join(crate::sync::BACKUP_DIR)).ok()?.flatten() {
-        let Some(stamp) = d.file_name().to_str().and_then(|s| s.parse::<u64>().ok()) else { continue };
-        if stamp < since {
-            continue;
-        }
-        for e in fs::read_dir(d.path()).into_iter().flatten().flatten() {
-            let n = e.file_name().to_string_lossy().into_owned();
-            let n = n.strip_suffix(REF_EXT).unwrap_or(&n).to_string();
-            let rank = if n == name {
-                Some(1)
-            } else {
-                n.strip_suffix(&name).and_then(|p| p.strip_suffix('-')).and_then(|p| p.parse::<u32>().ok())
-            };
-            if let Some(r) = rank
-                && best.as_ref().is_none_or(|(k, _)| *k < (stamp, r))
-            {
-                best = Some(((stamp, r), d.path().join(&n)));
+    SetAside::read(root, since).newest(original, since)
+}
+
+/// What the History folders from `since` on hold, by the name each file had.
+/// Read once for many lookups: walking every folder per lookup made a long
+/// History take seconds to open.
+pub(crate) struct SetAside(std::collections::HashMap<String, Vec<(u64, u32, PathBuf)>>);
+
+impl SetAside {
+    pub(crate) fn read(root: &Path, since: u64) -> SetAside {
+        let folders: Vec<(u64, PathBuf)> = fs::read_dir(root.join(crate::sync::BACKUP_DIR))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|d| Some((d.file_name().to_str()?.parse::<u64>().ok()?, d.path())))
+            .filter(|(stamp, _)| *stamp >= since)
+            .collect();
+        let listed = crate::configindex::par_map(&folders, |(stamp, dir)| {
+            let names: Vec<String> = fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    n.strip_suffix(REF_EXT).map(str::to_string).unwrap_or(n)
+                })
+                .collect();
+            (*stamp, dir.clone(), names)
+        });
+        let mut by: std::collections::HashMap<String, Vec<(u64, u32, PathBuf)>> = Default::default();
+        for (stamp, dir, names) in listed {
+            for n in names {
+                let path = dir.join(&n);
+                if let Some((rank, name)) = n.split_once('-')
+                    && let Ok(rank) = rank.parse::<u32>()
+                {
+                    by.entry(name.to_string()).or_default().push((stamp, rank, path.clone()));
+                }
+                by.entry(n).or_default().push((stamp, 1, path));
             }
         }
+        SetAside(by)
     }
-    best.map(|(_, p)| p)
+
+    pub(crate) fn newest(&self, original: &Path, since: u64) -> Option<PathBuf> {
+        let name = original.file_name()?.to_string_lossy();
+        let held = self.0.get(name.as_ref())?;
+        held.iter().filter(|h| h.0 >= since).max_by_key(|h| (h.0, h.1)).map(|h| h.2.clone())
+    }
 }
 
 /// Beside a backup's files: their name → where they came from (relative to
@@ -1527,12 +1553,14 @@ pub fn history(root: &Path) -> Vec<Set> {
         .flatten()
         .filter_map(|e| Some((e.file_name().to_string_lossy().parse::<i64>().ok()?, e.path())))
         .collect();
+    // Read once, and only if a record's jar has moved.
+    let moved = std::sync::OnceLock::new();
     // Each folder's records are read side by side (see [`list`]).
     let with_records: Vec<(i64, PathBuf, Vec<Saved>)> = crate::configindex::par_map(&folders, |(when, dir)| {
         let mut recs = crate::actor::read_records(dir);
         // A pack update's and a version change's adds are theirs.
         if read_pack(dir).is_none() && read_minecraft(dir).is_none() {
-            recs.retain(|r| !crate::actor::only_named(root, r, *when));
+            recs.retain(|r| !crate::actor::only_named(root, r, *when, &|p, since| moved.get_or_init(|| SetAside::read(root, 0)).newest(p, since)));
         }
         (*when, dir.clone(), recs.iter().map(|r| record_entry(dir, r)).collect::<Vec<_>>())
     })
@@ -2007,6 +2035,25 @@ pub fn free_space(root: &Path) -> (u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_jar_set_aside_is_found_by_its_newest_copy() {
+        let dir = std::env::temp_dir().join(format!("hopper-set-aside-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for f in ["100/a.jar", "200/a.jar", "200/2-a.jar", "300/b.jar.hopper-ref", "snapshots/a.jar"] {
+            let p = dir.join(crate::sync::BACKUP_DIR).join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, b"x").unwrap();
+        }
+        let at = |f: &str| Some(dir.join(crate::sync::BACKUP_DIR).join(f));
+        let got = |name: &str, since| find(&dir, &dir.join("mods").join(name), since);
+        assert_eq!(got("a.jar", 0), at("200").map(|d| d.join("2-a.jar")));
+        assert_eq!(got("a.jar", 201), None);
+        assert_eq!(got("2-a.jar", 0), at("200").map(|d| d.join("2-a.jar")));
+        // Only its note is there: still the jar's path.
+        assert_eq!(got("b.jar", 0), at("300").map(|d| d.join("b.jar")));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// A Modrinth pack can list a version's second file (a "-slim" or
     /// loader-specific jar): Undo downloads that very file, not the

@@ -141,7 +141,7 @@ pub(crate) fn written_since(path: &Path, since: i64) -> bool {
 /// there: identifying a jar, linking it or reading CurseForge's record of it
 /// used to be noted as adding it, with an Undo that took the player's own
 /// file out. A jar Hopper added was written during that action.
-pub(crate) fn only_named(root: &Path, r: &Record, noted: i64) -> bool {
+pub(crate) fn only_named(root: &Path, r: &Record, noted: i64, set_aside: &dyn Fn(&Path, u64) -> Option<PathBuf>) -> bool {
     // A friend's adds are downloads of theirs.
     if r.did != Did::Added || r.put || !(r.who.is_you() || r.who.id.starts_with("panel:")) {
         return false;
@@ -156,7 +156,7 @@ pub(crate) fn only_named(root: &Path, r: &Record, noted: i64) -> bool {
         .find(|p| p.is_file())
         .cloned()
         // Moved out since: the copy History set aside keeps its times.
-        .or_else(|| [&on, &off].into_iter().find_map(|p| crate::backups::find(root, p, noted.max(0) as u64)));
+        .or_else(|| [&on, &off].into_iter().find_map(|p| set_aside(p, noted.max(0) as u64)));
     path.is_some_and(|p| !written_since(&p, since))
 }
 

@@ -110,7 +110,8 @@ impl BackupsView {
         let root = self.root.clone();
         let me = self.store.read(cx).mailbox_id();
         cx.spawn(async move |this, cx| {
-            let (sets, projects, copies, stems, notes) = cx
+            let at = root.clone();
+            let (sets, projects, stems, notes) = cx
                 .background_spawn(async move {
                     let mut sets = hopper::backups::history(&root);
                     // A change applied for this PC's own answer is filed under
@@ -125,12 +126,7 @@ impl BackupsView {
                     let projects = hopper::snapshots::projects_seen(&root);
                     let stems = crate::history_view::stems_of(&projects);
                     let notes = crate::history_view::notes_of(&sets);
-                    // Looked at, from wherever it opened: the header button's
-                    // badge clears. After the list is read, not beside it: two
-                    // scans of a long History at once slowed the dialog's
-                    // first frame.
-                    crate::history_button::mark_seen_now(&root);
-                    (sets, projects, hopper::backups::copies_size(&root), stems, notes)
+                    (sets, projects, stems, notes)
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -139,11 +135,25 @@ impl BackupsView {
                 this.notes = notes;
                 // Row keys are positions: they mean other rows now.
                 this.sel.clear();
-                this.copies = Some(copies);
                 this.projects = projects;
                 this.sets_loaded = true;
                 this.sync_items();
                 this.reload_usage(cx);
+                cx.notify();
+            })
+            .ok();
+            // After the list is up, and after it was read, not beside it: two
+            // scans of a long History at once slowed the dialog's first frame.
+            let copies = cx
+                .background_spawn(async move {
+                    // Looked at, from wherever it opened: the header button's
+                    // badge clears.
+                    crate::history_button::mark_seen_now(&at);
+                    hopper::backups::copies_size(&at)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.copies = Some(copies);
                 cx.notify();
             })
             .ok();
