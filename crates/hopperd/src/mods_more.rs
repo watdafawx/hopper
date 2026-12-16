@@ -450,6 +450,7 @@ async fn history_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: M
         return Err(bad(format!("Stop {} first: this also puts its Minecraft version back.", e.name)));
     }
     let a = app.clone();
+    let by = crate::mods_api::changer(&app, &headers, &method);
     let (done, gone, errors, pack, minecraft) = blocking(move || {
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let sets: Vec<_> = backups::history(&e.root).into_iter().filter(|s| s.when == b.when).collect();
@@ -484,9 +485,17 @@ async fn history_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: M
         // Read after the version went back: it changes hopper.json too.
         let mut inst = crate::mods_api::instance_of(&e)?;
         let (mut done, mut gone, mut errors) = (Vec::new(), None, Vec::new());
+        // A Minecraft change put back is one History row, however long it
+        // takes, so its own Undo all takes all of it forward again.
+        let _row = minecraft.as_ref().map(|_| hopper_core::actor::batch(&e.root, by));
         for f in &files {
             match hopper_core::undo::undo(&mut inst, f) {
-                Ok(p) => done.push(p.file_name().unwrap_or_default().to_string_lossy().into_owned()),
+                Ok(p) => {
+                    if minecraft.is_some() {
+                        hopper_core::actor::note_switched_back(&inst, f);
+                    }
+                    done.push(p.file_name().unwrap_or_default().to_string_lossy().into_owned())
+                }
                 Err(err) => match err.downcast::<hopper_core::undo::Gone>() {
                     Ok(g) if gone.is_none() => {
                         gone = Some(json!({

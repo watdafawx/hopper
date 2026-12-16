@@ -212,13 +212,19 @@ impl Servers {
         let Some(i) = entries.iter().position(|e| e.id == id) else { return };
         let e = &entries[i];
         let info = server::load(&e.root);
+        let minecraft = hopper_core::hosting::script::start_info(&e.root).minecraft;
+        // The console named the last run's version, which would stand for
+        // the server until its next start.
+        if minecraft.is_some() {
+            e.server.forget_version();
+        }
         let fresh = Entry {
             id: e.id.clone(),
             panel_id: e.panel_id.clone(),
             root: e.root.clone(),
             name: e.name.clone(),
             loader: info.loader.clone(),
-            minecraft: hopper_core::hosting::script::start_info(&e.root).minecraft,
+            minecraft,
             max_memory: info.max_memory.clone(),
             managed_by: e.managed_by,
             server: e.server.clone(),
@@ -351,6 +357,28 @@ mod tests {
         s.scan(Some(&base), &[]);
         assert_eq!(s.list().len(), 3);
         assert!(s.get("my-pack-2").is_some());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// After a version change (History's "Back to" among them) the version
+    /// is the files', not what the last run's console said.
+    #[test]
+    fn a_version_change_forgets_what_the_last_run_said() {
+        let base = std::env::temp_dir().join(format!("hopperd-servers-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let d = base.join("Neo");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("server.properties"), "server-port=25597\n").unwrap();
+        let run = |v: &str| std::fs::write(d.join("run.bat"), format!("java @libraries/net/neoforged/neoforge/{v}/win_args.txt nogui %*\r\n")).unwrap();
+        run("21.4.161");
+        let s = Servers::new();
+        s.scan(Some(&base), &[]);
+        let e = s.get("neo").unwrap();
+        e.server.note("[10:00:01] [Server thread/INFO]: Starting minecraft server version 1.21.4");
+        assert_eq!(s.summary(&e).version, "1.21.4");
+        run("21.1.268");
+        s.reload_info("neo");
+        assert_eq!(s.summary(&s.get("neo").unwrap()).version, "1.21.1");
         let _ = std::fs::remove_dir_all(&base);
     }
 

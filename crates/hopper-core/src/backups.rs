@@ -1583,11 +1583,10 @@ fn group_packs(sets: Vec<Set>) -> Vec<Set> {
 /// change only swaps files or turns mods off (a record), so a mod file it
 /// set aside that reads "removed" with nothing noted when it happened (`fixed`:
 /// History noted it) was removed later, by something else: still the switch.
+/// Undo all's putting the version back swaps them the same way ("rolled
+/// back" under "changed Minecraft to 1.21.4" was its redo, by the dates).
 fn for_minecraft(m: &McMark, fixed: bool, f: &mut Saved) {
-    if f.put_back || m.undone {
-        return;
-    }
-    let later_removed = f.change == Change::Removed && !fixed && f.record.is_none() && f.src.is_some();
+    let later_removed = !f.put_back && !m.undone && f.change == Change::Removed && !fixed && f.record.is_none() && f.src.is_some();
     if matches!(f.change, Change::Updated | Change::RolledBack) || later_removed {
         f.change = Change::Switched;
     }
@@ -2603,12 +2602,13 @@ mod tests {
         back.minecraft = Some(mark.flipped());
         assert_eq!(back.headline().as_deref(), Some("Mia put Minecraft back to 1.21.1"));
         assert_eq!(back.undo_all_label(), "Back to 1.21.4");
-        // Undo's own put-back still reads as it did.
+        // Undo all's putting the version back (and redo) swaps files the
+        // same way, so it doesn't read by the files' dates either.
         let mut f = mine.files[0].clone();
         f.change = Change::RolledBack;
         f.put_back = true;
-        for_minecraft(&mark, false, &mut f);
-        assert_eq!(f.change, Change::RolledBack);
+        for_minecraft(&mark.flipped(), false, &mut f);
+        assert_eq!(f.change, Change::Switched);
         // A mod file it switched that reads "removed" only because the mod
         // went later, with nothing noted then (entries from before removals
         // were noted): still the switch.

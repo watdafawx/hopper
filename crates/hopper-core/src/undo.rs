@@ -726,6 +726,42 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// A Minecraft change's turned-off mod is noted when Undo all turns it
+    /// on again, in one row with the rest: redo turns it off again, or it
+    /// stayed on for a version it wasn't made for.
+    #[test]
+    fn a_put_back_notes_the_mods_it_switched_on_again() {
+        use crate::actor::{Who, batch, note_switched_back};
+        use crate::backups::Change;
+        crate::actor::record_in_tests();
+        let dir = std::env::temp_dir().join(format!("hopper-undo-mc-on-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("mods")).unwrap();
+        fs::write(dir.join("mods/create.jar"), "jar").unwrap();
+        let addon = crate::instances::Addon { project_id: 7, file_id: 9, file_name: "create.jar".into(), name: "Create".into(), enabled: true, ..Default::default() };
+        let mut inst = Instance { name: "T".into(), root: dir.clone(), game_version: "1.21.4".into(), addons: vec![addon], ..Default::default() };
+        inst.save().unwrap();
+        {
+            let _row = batch(&dir, Who::you());
+            crate::install::set_enabled(&mut inst, 0, false).unwrap();
+        }
+        let off = |root: &Path| crate::backups::history(root).into_iter().flat_map(|s| s.files).collect::<Vec<_>>();
+        // Undo all of it, then of the row that leaves (redo), then again.
+        for (on, label) in [(true, Change::TurnedOn), (false, Change::TurnedOff), (true, Change::TurnedOn)] {
+            let was = off(&dir);
+            let _row = batch(&dir, Who::you());
+            for f in &was {
+                undo(&mut inst, f).unwrap();
+                note_switched_back(&inst, f);
+            }
+            assert_eq!(crate::instances::load(&dir).unwrap().addons[0].enabled, on);
+            let now = off(&dir);
+            assert_eq!(now.iter().map(|f| f.change).collect::<Vec<_>>(), vec![label]);
+            assert!(!now[0].batch.is_empty());
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn undo_all_puts_the_pack_record_back() {
         let (mut inst, mark, dir) = updated_instance("back");

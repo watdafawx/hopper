@@ -561,10 +561,15 @@ pub(crate) fn note_save(old: Option<&Instance>, new: &Instance) {
             Some(Record { did, key: crate::groupkey::addon_key(&a), addon: a, who: t.who, batch: t.batch, via, note: String::new() })
         })
         .collect();
+    write_records(&new.root, recs);
+}
+
+/// Adds `recs` to this second's History folder of `root`.
+fn write_records(root: &Path, recs: Vec<Record>) {
     if recs.is_empty() {
         return;
     }
-    let dir = new.root.join(crate::sync::BACKUP_DIR).join(crate::time::now().to_string());
+    let dir = root.join(crate::sync::BACKUP_DIR).join(crate::time::now().to_string());
     if fs::create_dir_all(&dir).is_err() {
         return;
     }
@@ -572,7 +577,24 @@ pub(crate) fn note_save(old: Option<&Instance>, new: &Instance) {
     let mut all = read_records(&dir);
     all.extend(recs);
     let _ = fs::write(&p, serde_json::to_vec_pretty(&all).unwrap_or_default());
-    crate::retention::schedule(&new.root);
+    crate::retention::schedule(root);
+}
+
+/// Notes that Undo all of a Minecraft change switched the mod of `f` (its
+/// History entry, just undone) on or off again. A plain Undo notes nothing,
+/// so the row of the version put back would leave the mod out and its own
+/// Undo all couldn't switch it back: a mod for the old version stayed on.
+/// Joins the row of the [`batch`] around the whole put back.
+pub fn note_switched_back(inst: &Instance, f: &crate::backups::Saved) {
+    let Some((did, key)) = &f.record else { return };
+    let did = match did {
+        Did::Off => Did::On,
+        Did::On => Did::Off,
+        _ => return,
+    };
+    let Some(a) = inst.addons.iter().find(|a| crate::groupkey::addon_key(a) == *key) else { return };
+    let Some(t) = tag_for_addon(&inst.root, a) else { return };
+    write_records(&inst.root, vec![Record { did, key: key.clone(), addon: a.clone(), who: t.who, batch: t.batch, via: String::new(), note: String::new() }]);
 }
 
 /// The mods whose file changed from `old` to `new` (an update, a roll back,

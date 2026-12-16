@@ -688,6 +688,12 @@ impl LocalServer {
         self.lock().tracker.clone()
     }
 
+    /// Forgets the Minecraft version the console named: the server's files
+    /// say which one it is now.
+    pub fn forget_version(&self) {
+        self.lock().tracker.version.clear();
+    }
+
     pub fn pid(&self) -> Option<u32> {
         let mut g = self.lock();
         reap(&mut g);

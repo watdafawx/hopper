@@ -1472,9 +1472,17 @@ pub(crate) fn queue_undo(
         let mut gone: Option<(Saved, Gone)> = None;
         let mut website = Vec::new();
         let mut errors = Vec::new();
+        // A Minecraft change put back is one History row, however long it
+        // takes, so its own Undo all takes all of it forward again.
+        let _row = mc.as_ref().map(|_| hopper::actor::batch(&inst.root, hopper::actor::Who::you()));
         for f in &files {
             match hopper::undo::undo(&mut inst, f) {
-                Ok(p) => done.push(p),
+                Ok(p) => {
+                    if mc.is_some() {
+                        hopper::actor::note_switched_back(&inst, f);
+                    }
+                    done.push(p)
+                }
                 Err(e) => match e.downcast::<Gone>() {
                     Ok(g) if gone.is_none() => gone = Some((f.clone(), g)),
                     Ok(g) => errors.push(format!("{}: {g}", f.name)),
