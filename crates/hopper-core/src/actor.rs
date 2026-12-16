@@ -117,6 +117,47 @@ pub struct Record {
     /// What a move or copy did ("To vm-a. This copy is stopped and kept.").
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// An added mod's jar is one Hopper put there. Records from before
+    /// Hopper noted it lack this and are judged by the jar ([`only_named`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub put: bool,
+}
+
+/// How long before an action a file it wrote may seem to be from.
+const WRITE_SLACK: i64 = 300;
+
+/// Whether the file at `path` was made or changed at `since` (unix seconds)
+/// or later, give or take: what an action puts there was. The later of the
+/// two times, as a copy can keep either.
+pub(crate) fn written_since(path: &Path, since: i64) -> bool {
+    let at = fs::metadata(path).ok().and_then(|m| {
+        let t = [m.modified().ok(), m.created().ok()].into_iter().flatten().max()?;
+        Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
+    });
+    at.is_none_or(|t| t >= since - WRITE_SLACK)
+}
+
+/// An old "added" record (noted at `noted`) of a jar Hopper didn't put
+/// there: identifying a jar, linking it or reading CurseForge's record of it
+/// used to be noted as adding it, with an Undo that took the player's own
+/// file out. A jar Hopper added was written during that action.
+pub(crate) fn only_named(root: &Path, r: &Record, noted: i64) -> bool {
+    // A friend's adds are downloads of theirs.
+    if r.did != Did::Added || r.put || !(r.who.is_you() || r.who.id.starts_with("panel:")) {
+        return false;
+    }
+    // A batch is named after when its action started (milliseconds).
+    let since = r.batch.split('-').next().and_then(|ms| ms.parse::<i64>().ok()).map_or(noted, |ms| noted.min(ms / 1000));
+    let file = r.addon.file_name.trim_end_matches(".disabled");
+    let on = root.join(r.addon.folder()).join(file);
+    let off = root.join(r.addon.folder()).join(format!("{file}.disabled"));
+    let path = [&on, &off]
+        .into_iter()
+        .find(|p| p.is_file())
+        .cloned()
+        // Moved out since: the copy History set aside keeps its times.
+        .or_else(|| [&on, &off].into_iter().find_map(|p| crate::backups::find(root, p, noted.max(0) as u64)));
+    path.is_some_and(|p| !written_since(&p, since))
 }
 
 /// Notes in History that the server at `root` was moved or copied
@@ -127,7 +168,7 @@ pub fn note_move(root: &Path, did: Did, name: &str, note: &str, who: &Who) -> st
     fs::create_dir_all(&dir)?;
     let mut all = read_records(&dir);
     let addon = Addon { name: name.to_string(), ..Default::default() };
-    all.push(Record { did, key: format!("move:{}", crate::time::now()), addon, who: who.clone(), batch: String::new(), via: String::new(), note: note.to_string() });
+    all.push(Record { did, key: format!("move:{}", crate::time::now()), addon, who: who.clone(), batch: String::new(), via: String::new(), note: note.to_string(), put: false });
     fs::write(dir.join(RECORDS_FILE), serde_json::to_vec_pretty(&all).unwrap_or_default())
 }
 
@@ -138,7 +179,7 @@ pub fn note_backup(root: &Path, did: Did, name: &str, note: &str, who: &Who) -> 
     fs::create_dir_all(&dir)?;
     let mut all = read_records(&dir);
     let addon = Addon { name: name.to_string(), ..Default::default() };
-    all.push(Record { did, key: format!("backup:{}:{name}", crate::time::now()), addon, who: who.clone(), batch: String::new(), via: String::new(), note: note.to_string() });
+    all.push(Record { did, key: format!("backup:{}:{name}", crate::time::now()), addon, who: who.clone(), batch: String::new(), via: String::new(), note: note.to_string(), put: false });
     fs::write(dir.join(RECORDS_FILE), serde_json::to_vec_pretty(&all).unwrap_or_default())
 }
 
@@ -304,7 +345,7 @@ pub fn note_java(root: &Path, what: &str, name: &str, before: &str, says: &str, 
     fs::create_dir_all(&dir)?;
     let mut all = read_records(&dir);
     let addon = Addon { name: name.to_string(), file_name: before.to_string(), ..Default::default() };
-    all.push(Record { did: Did::Java, key: format!("java:{what}"), addon, who: who.clone(), batch: String::new(), via: String::new(), note: says.to_string() });
+    all.push(Record { did: Did::Java, key: format!("java:{what}"), addon, who: who.clone(), batch: String::new(), via: String::new(), note: says.to_string(), put: false });
     fs::write(dir.join(RECORDS_FILE), serde_json::to_vec_pretty(&all).unwrap_or_default())
 }
 
@@ -491,7 +532,8 @@ pub(crate) fn recording() -> bool {
 
 /// The record-only changes from `old` to `new`: mods added, turned on or
 /// turned off. A mod is the same one by key or by file name, so an entry
-/// that only got identified (bare to CurseForge) isn't "added".
+/// that only got identified (bare to CurseForge) isn't "added", nor is one
+/// for a jar that was already there ([`Addon::found`]).
 pub fn diff(old: &[Addon], new: &[Addon]) -> Vec<(Did, Addon)> {
     let by_key: HashMap<String, &Addon> = old.iter().map(|a| (crate::groupkey::addon_key(a), a)).collect();
     let by_file: HashMap<String, &Addon> = old.iter().map(|a| (base(&a.file_name), a)).collect();
@@ -499,6 +541,8 @@ pub fn diff(old: &[Addon], new: &[Addon]) -> Vec<(Did, Addon)> {
     for n in new {
         let o = by_key.get(&crate::groupkey::addon_key(n)).or_else(|| by_file.get(&base(&n.file_name)));
         match o {
+            // Only a name put to a jar already there.
+            None if n.found => {}
             None => out.push((Did::Added, n.clone())),
             Some(o) if o.enabled != n.enabled => out.push((if n.enabled { Did::On } else { Did::Off }, n.clone())),
             Some(_) => {}
@@ -558,7 +602,7 @@ pub(crate) fn note_save(old: Option<&Instance>, new: &Instance) {
         .filter_map(|(did, a)| {
             let t = tag_for_addon(&new.root, &a)?;
             let via = if did == Did::Added { via_of(&new.root, &a.file_name) } else { String::new() };
-            Some(Record { did, key: crate::groupkey::addon_key(&a), addon: a, who: t.who, batch: t.batch, via, note: String::new() })
+            Some(Record { did, key: crate::groupkey::addon_key(&a), addon: a, who: t.who, batch: t.batch, via, note: String::new(), put: true })
         })
         .collect();
     write_records(&new.root, recs);
@@ -594,7 +638,7 @@ pub fn note_switched_back(inst: &Instance, f: &crate::backups::Saved) {
     };
     let Some(a) = inst.addons.iter().find(|a| crate::groupkey::addon_key(a) == *key) else { return };
     let Some(t) = tag_for_addon(&inst.root, a) else { return };
-    write_records(&inst.root, vec![Record { did, key: key.clone(), addon: a.clone(), who: t.who, batch: t.batch, via: String::new(), note: String::new() }]);
+    write_records(&inst.root, vec![Record { did, key: key.clone(), addon: a.clone(), who: t.who, batch: t.batch, via: String::new(), note: String::new(), put: false }]);
 }
 
 /// The mods whose file changed from `old` to `new` (an update, a roll back,
@@ -1245,6 +1289,143 @@ mod tests {
         crate::backups::history(root).into_iter().flat_map(|s| s.files).collect()
     }
 
+    /// What the "Undo all" buttons of every History row do.
+    fn undo_all(root: &Path) {
+        let mut inst = crate::instances::load(root).unwrap();
+        for f in entries(root).iter().filter(|f| f.change.undoable()) {
+            crate::undo::undo(&mut inst, f).unwrap();
+        }
+    }
+
+    fn added(root: &Path) -> Vec<String> {
+        entries(root).iter().filter(|f| f.change == crate::backups::Change::Added).map(|f| f.name.clone()).collect()
+    }
+
+    /// Identifying is not adding: "You added 3 mods" with Undo all took the
+    /// player's own jars out of the folder.
+    #[test]
+    fn identifying_a_jar_is_not_adding_it() {
+        record_in_tests();
+        let root = instance("identify");
+        fs::write(root.join("mods/mine.jar"), "m").unwrap();
+        let mut inst = crate::instances::load(&root).unwrap();
+        // As identify puts a match in.
+        let a = Addon { project_id: 7, file_name: "mine.jar".into(), name: "Mine".into(), enabled: true, found: true, ..Default::default() };
+        crate::install::put_identified(&mut inst, a);
+        inst.save().unwrap();
+        assert!(entries(&root).is_empty(), "{:?}", added(&root));
+        undo_all(&root);
+        assert!(root.join("mods/mine.jar").is_file());
+        // Switching it off later is still a change of yours.
+        let mut inst = crate::instances::load(&root).unwrap();
+        crate::install::set_enabled(&mut inst, 2, false).unwrap();
+        undo_all(&root);
+        assert!(root.join("mods/mine.jar").is_file());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn curseforges_record_of_a_jar_is_not_adding_it() {
+        record_in_tests();
+        let root = std::env::temp_dir().join(format!("hopper-actor-cf-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("mods")).unwrap();
+        let cf = |mods: &[(u64, &str)]| {
+            let list: Vec<_> = mods
+                .iter()
+                .map(|(id, f)| serde_json::json!({"addonID": id, "name": f, "fileNameOnDisk": f, "isEnabled": true, "categoryClassID": 6, "installedFile": {"id": id, "fileName": f}}))
+                .collect();
+            serde_json::json!({"name": "CF", "gameVersion": "1.21.1", "installedAddons": list}).to_string()
+        };
+        fs::write(root.join("mods/a.jar"), "a").unwrap();
+        fs::write(root.join("minecraftinstance.json"), cf(&[(1, "a.jar")])).unwrap();
+        crate::instances::load(&root).unwrap();
+        // The CurseForge app adds one; Hopper reads its record again.
+        fs::write(root.join("mods/b.jar"), "b").unwrap();
+        fs::write(root.join("minecraftinstance.json"), cf(&[(1, "a.jar"), (2, "b.jar")])).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(30);
+        fs::File::options().write(true).open(root.join("minecraftinstance.json")).unwrap().set_modified(later).unwrap();
+        assert_eq!(crate::instances::load(&root).unwrap().addons.len(), 2);
+        assert!(added(&root).is_empty(), "{:?}", added(&root));
+        undo_all(&root);
+        assert!(root.join("mods/b.jar").is_file());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Records older Hoppers wrote when identifying: the jar is much older
+    /// than the row, so there is no row and nothing to undo.
+    #[test]
+    fn an_old_added_row_for_a_jar_already_there_is_gone() {
+        record_in_tests();
+        // `noted`: how long after the jar was written the old row was made.
+        let old_row = |tag: &str, noted: i64| {
+            let root = instance(tag);
+            fs::write(root.join("mods/mine.jar"), "m").unwrap();
+            let addon = Addon { project_id: 7, file_name: "mine.jar".into(), name: "Mine".into(), enabled: true, class_id: crate::cf::CLASS_MODS, ..Default::default() };
+            let mut inst = crate::instances::load(&root).unwrap();
+            inst.addons.push(addon.clone());
+            inst.save().unwrap();
+            let base = root.join(crate::sync::BACKUP_DIR);
+            for d in fs::read_dir(&base).unwrap().flatten().filter(|d| d.path().is_dir()) {
+                fs::remove_dir_all(d.path()).unwrap();
+            }
+            let dir = base.join((crate::time::now() + noted).to_string());
+            fs::create_dir_all(&dir).unwrap();
+            // As written before `put` was kept.
+            let old = serde_json::json!([{"did": "Added", "key": crate::groupkey::addon_key(&addon), "addon": addon}]);
+            fs::write(dir.join(RECORDS_FILE), old.to_string()).unwrap();
+            assert_eq!(read_records(&dir).len(), 1);
+            root
+        };
+
+        let root = old_row("old-identified", 3600);
+        assert!(added(&root).is_empty(), "{:?}", added(&root));
+        undo_all(&root);
+        assert!(root.join("mods/mine.jar").is_file());
+
+        // Updated since: the jar it was about went to History, and the row
+        // still isn't an add.
+        let kept = root.join(crate::sync::BACKUP_DIR).join((crate::time::now() + 3700).to_string());
+        fs::create_dir_all(&kept).unwrap();
+        fs::rename(root.join("mods/mine.jar"), kept.join("mine.jar")).unwrap();
+        assert!(added(&root).is_empty(), "{:?}", added(&root));
+        fs::remove_dir_all(&root).unwrap();
+
+        // Written as the row was made: Hopper's own add, which undoes.
+        let root = old_row("old-added", 0);
+        assert_eq!(added(&root), vec!["mine.jar".to_string()]);
+        undo_all(&root);
+        assert!(!root.join("mods/mine.jar").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Jars Hopper copies in and then identifies are adds; the ones that
+    /// were lying there are not (needs the internet).
+    #[test]
+    #[ignore]
+    fn real_identify_adds_only_what_hopper_put_in() {
+        record_in_tests();
+        let root = std::env::temp_dir().join(format!("hopper-actor-real-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let jobs = crate::jobs::Jobs::default();
+        let inst = crate::modpack::create(&root, "R", "1.21.1", "neoforge-21.1.256").unwrap();
+        let files = |id: &str| {
+            let v = crate::modrinth::versions(id, "1.21.1", crate::cf::Loader::NeoForge).unwrap();
+            let f = crate::modrinth::version_to_file(&v[0]);
+            let dest = inst.mods_dir().join(&f.file_name);
+            crate::cf::download_checked(&crate::cf::download_url(&f).unwrap(), &dest, &f.expect(), None, |_| {}).unwrap();
+            f.file_name
+        };
+        let (lying, dropped) = (files("jade"), files("appleskin"));
+        let mut inst = crate::instances::load(&inst.root).unwrap();
+        let n = crate::install::identify_dropped(&mut inst, std::slice::from_ref(&dropped), &jobs.start("identify")).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(added(&inst.root), vec![dropped.clone()]);
+        undo_all(&inst.root);
+        assert!(inst.mods_dir().join(&lying).is_file() && !inst.mods_dir().join(&dropped).exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn your_add_and_switch_show_and_undo_reverts_them() {
         record_in_tests();
@@ -1322,6 +1503,7 @@ mod tests {
             batch: "b1".into(),
             via: String::new(),
             note: String::new(),
+            put: true,
         };
         for (when, r) in [(1000, rec("x.jar", Did::Added)), (1004, rec("y.jar", Did::Off)), (1009, rec("z.jar", Did::Off))] {
             let d = root.join(crate::sync::BACKUP_DIR).join(when.to_string());

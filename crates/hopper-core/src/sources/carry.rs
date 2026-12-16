@@ -120,6 +120,8 @@ pub fn attach(inst: &mut Instance, pins: &[Pin]) -> usize {
                     enabled: on,
                     class_id: crate::cf::CLASS_MODS,
                     date_added: crate::time::now_iso(),
+                    // Sent over just now, it's an add; else it was here.
+                    found: !crate::actor::written_since(&path, crate::time::now()),
                     ..Default::default()
                 });
                 inst.addons.len() - 1
@@ -334,6 +336,7 @@ pub fn attach_ids(inst: &mut Instance, pins: &[IdPin]) -> usize {
         a.enabled = on;
         a.source = None;
         a.class_id = crate::cf::CLASS_MODS;
+        a.found = !crate::actor::written_since(&path, crate::time::now());
         if a.date_added.is_empty() {
             a.date_added = crate::time::now_iso();
         }

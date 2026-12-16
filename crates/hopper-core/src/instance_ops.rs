@@ -38,6 +38,8 @@ fn copy_to(inst: &Instance, parent: &Path, name: &str, job: &Job) -> anyhow::Res
         if rel.starts_with(crate::sync::BACKUP_DIR)
             || rel.starts_with("cache")
             || rel.starts_with("logs")
+            // Another save's, gone in a moment and not readable.
+            || rel == Path::new(crate::instances::SAVE_LOCK)
         {
             continue;
         }

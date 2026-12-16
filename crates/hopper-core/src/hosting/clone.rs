@@ -34,6 +34,7 @@ pub const NOT_COPIED: &[&str] = &[
     ".hopper-crash.json",
     super::version_change::RECORD,
     super::version_change::KEPT_DIR,
+    crate::instances::SAVE_LOCK,
 ];
 
 /// Also left out of templates: who plays there, and the EULA (the person

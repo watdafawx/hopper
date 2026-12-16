@@ -880,7 +880,8 @@ pub(crate) fn undo_remove(store: &Entity<Store>, root: PathBuf, items: Vec<Remov
             if let Some(a) = &it.addon
                 && !inst.addons.iter().any(|x| x.file_name.eq_ignore_ascii_case(&a.file_name))
             {
-                inst.addons.push(a.clone());
+                // Put back, not added.
+                inst.addons.push(Addon { found: true, ..a.clone() });
             }
         }
         inst.save()?;

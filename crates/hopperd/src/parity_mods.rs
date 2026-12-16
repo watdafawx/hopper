@@ -305,7 +305,8 @@ async fn undo_remove(
             if let Some(a) = &it.addon
                 && !inst.addons.iter().any(|x| same_file(&x.file_name, &a.file_name))
             {
-                inst.addons.push(a.clone());
+                // Put back, not added.
+                inst.addons.push(Addon { found: true, ..a.clone() });
             }
         }
         inst.save()?;

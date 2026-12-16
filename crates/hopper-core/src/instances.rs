@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 pub const HOPPER_FILE: &str = "hopper.json";
 /// Current `Instance::format`. 5: CurseForge's locks (`isLocked`) are read,
@@ -225,6 +226,11 @@ pub struct Addon {
     /// and Modrinth right now, so its row doesn't pass for an unknown file.
     #[serde(skip)]
     pub checking: bool,
+    /// The jar was there already and Hopper only put this entry to it
+    /// (identified, linked by hand, CurseForge's record): History doesn't
+    /// call it added, or its Undo would take the player's own file out.
+    #[serde(skip)]
+    pub found: bool,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -630,8 +636,87 @@ fn lock(locks: &'static Locks, root: &Path) -> EditGuard {
     EditGuard { key, locks }
 }
 
-fn save_lock(root: &Path) -> EditGuard {
-    lock(&SAVING, root)
+/// Held around one save: against this process's other threads, and against
+/// another process (Hopper Server and the desktop app, or two of either)
+/// saving the same folder, which would read before this write and drop it.
+fn save_lock(root: &Path) -> SaveGuard {
+    let threads = lock(&SAVING, root);
+    let processes = threads.outermost().then(|| file_lock(root)).flatten();
+    SaveGuard { _processes: processes, _threads: threads }
+}
+
+/// Fields drop in this order: the file first.
+struct SaveGuard {
+    _processes: Option<fs::File>,
+    _threads: EditGuard,
+}
+
+/// A save takes milliseconds: one that holds the lock this long is stuck.
+const SAVE_LOCK_WAIT: Duration = Duration::from_secs(5);
+
+/// Windows can't lock a folder, so this file in it is locked: hidden, there
+/// only while a save runs, and the system removes it when it closes.
+pub(crate) const SAVE_LOCK: &str = ".hopper-save-lock";
+
+/// What [`file_lock`] locks for `root`.
+fn open_lock(root: &Path) -> std::io::Result<fs::File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const GENERIC_READ_WRITE: u32 = 0xC000_0000;
+        const DELETE: u32 = 0x0001_0000;
+        const HIDDEN: u32 = 0x2;
+        const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .access_mode(GENERIC_READ_WRITE | DELETE)
+            .attributes(HIDDEN)
+            .custom_flags(DELETE_ON_CLOSE)
+            .open(root.join(SAVE_LOCK))
+    }
+    #[cfg(not(windows))]
+    {
+        fs::File::open(root)
+    }
+}
+
+/// The system's lock on `root`, let go when the file closes, so none is left
+/// behind by a crash. None when it can't be had (a folder that can't be
+/// written, a drive without locks, a stuck holder): the save then goes ahead
+/// without it.
+fn file_lock(root: &Path) -> Option<fs::File> {
+    let until = Instant::now() + SAVE_LOCK_WAIT;
+    let mut file = None;
+    loop {
+        let why = match &file {
+            None => match open_lock(root) {
+                Ok(f) => {
+                    file = Some(f);
+                    continue;
+                }
+                // Windows: the last holder's file is still on its way out.
+                Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => e.to_string(),
+                // No folder yet, or nothing that can be locked.
+                Err(_) => return None,
+            },
+            Some(f) => match f.try_lock() {
+                Ok(()) => return file,
+                Err(fs::TryLockError::WouldBlock) => "another save holds it".into(),
+                Err(e) => {
+                    log::warn!("{}: saving without the lock: {e}", root.display());
+                    return None;
+                }
+            },
+        };
+        if Instant::now() >= until {
+            log::warn!("{}: saving without the lock: {why}", root.display());
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Held by a job while it changes an instance's mods (an update, a group's
@@ -652,6 +737,13 @@ pub fn edit_lock(root: &Path) -> EditGuard {
 pub struct EditGuard {
     key: PathBuf,
     locks: &'static Locks,
+}
+
+impl EditGuard {
+    /// Whether this thread didn't hold the folder already.
+    fn outermost(&self) -> bool {
+        self.locks.held.lock().unwrap_or_else(|e| e.into_inner()).get(&self.key).is_some_and(|(_, n)| *n == 1)
+    }
 }
 
 impl Drop for EditGuard {
@@ -1562,6 +1654,8 @@ fn import_curseforge(root: &Path) -> Option<Imported> {
                 mr_sha1: String::new(),
                 source: None,
                 checking: false,
+                // CurseForge's record of files that are there.
+                found: true,
                 requires: f
                     .map(|f| {
                         f.dependencies
@@ -2172,6 +2266,76 @@ mod tests {
             }
         });
         assert_eq!(load(&root).unwrap().addons.len(), 16);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Hopper Server and the desktop app saving one folder at the same
+    /// instant: neither's read and write may fall between the other's. This
+    /// test starts itself twice as the two processes.
+    #[test]
+    fn two_processes_saving_keep_every_mod() {
+        const ENV: &str = "HOPPER_TEST_SAVER";
+        const SAVES: usize = 60;
+        if let Ok(spec) = std::env::var(ENV) {
+            let (root, who) = spec.split_once('|').unwrap();
+            let root = Path::new(root);
+            let mut inst = load(root).unwrap();
+            fs::write(root.join(format!("ready-{who}")), "").unwrap();
+            let until = Instant::now() + Duration::from_secs(60);
+            while !root.join("go").exists() {
+                assert!(Instant::now() < until, "never told to go");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            for n in 0..SAVES {
+                let file = format!("{who}-{n}.jar");
+                fs::write(root.join("mods").join(&file), "x").unwrap();
+                inst.addons.push(addon(&file, |_| {}));
+                inst.save().unwrap();
+            }
+            return;
+        }
+        let root = temp("two-processes");
+        Instance { name: "M".into(), root: root.clone(), format: FORMAT, ..Default::default() }.save().unwrap();
+        let savers: Vec<_> = ["a", "b"]
+            .iter()
+            .map(|who| {
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "instances::tests::two_processes_saving_keep_every_mod"])
+                    .env(ENV, format!("{}|{who}", root.display()))
+                    .stdout(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        let until = Instant::now() + Duration::from_secs(60);
+        while !["a", "b"].iter().all(|w| root.join(format!("ready-{w}")).exists()) {
+            assert!(Instant::now() < until, "the savers never started");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        fs::write(root.join("go"), "").unwrap();
+        for mut s in savers {
+            assert!(s.wait().unwrap().success());
+        }
+        assert_eq!(load(&root).unwrap().addons.len(), 2 * SAVES);
+        // Nothing of the lock stays in the folder.
+        assert!(!root.join(SAVE_LOCK).exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A process stuck with the lock delays a save, never stops it.
+    #[test]
+    fn a_held_lock_never_hangs_a_save() {
+        let root = temp("held-lock");
+        let mut inst = Instance { name: "M".into(), root: root.clone(), format: FORMAT, ..Default::default() };
+        inst.save().unwrap();
+        let held = open_lock(&root).unwrap();
+        held.lock().unwrap();
+        inst.name = "N".into();
+        let at = Instant::now();
+        inst.save().unwrap();
+        assert!(at.elapsed() >= SAVE_LOCK_WAIT && at.elapsed() < SAVE_LOCK_WAIT * 4);
+        assert_eq!(load(&root).unwrap().name, "N");
+        drop(held);
         let _ = fs::remove_dir_all(&root);
     }
 

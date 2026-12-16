@@ -5551,7 +5551,7 @@ impl Store {
                     }
                 }
             }
-            let mut jars = 0;
+            let mut jars: Vec<String> = Vec::new();
             let mut last = None;
             let mut failed = 0;
             for p in &paths {
@@ -5599,7 +5599,9 @@ impl Store {
                         job.note(format!("{name} replaced; undo it from History"));
                     }
                     std::fs::copy(p, &dest)?;
-                    jars += usize::from(dir == "mods");
+                    if dir == "mods" {
+                        jars.push(name.clone());
+                    }
                     Ok(())
                 })();
                 if let Err(e) = r {
@@ -5612,8 +5614,9 @@ impl Store {
             }
             match target {
                 Some(mut inst) => {
-                    if jars > 0 {
-                        let n = hopper::install::identify_loose(&mut inst, job)?;
+                    if !jars.is_empty() {
+                        let n = hopper::install::identify_dropped(&mut inst, &jars, job)?;
+                        let jars = jars.len();
                         job.detail(format!(
                             "Added {jars} jars; identified {n} untracked jars on CurseForge"
                         ));

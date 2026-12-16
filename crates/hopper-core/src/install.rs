@@ -65,6 +65,7 @@ pub fn addon_from(m: &cf::Mod, f: &cf::File, from_pack: bool) -> Addon {
             .unwrap_or_default(),
         source: f.source.as_ref().map(|s| s.source.clone()),
         checking: false,
+        found: false,
     }
 }
 
@@ -2106,14 +2107,24 @@ pub fn unnamed_jars(inst: &Instance) -> Vec<String> {
 /// Identifies untracked jars by fingerprint (what CurseForge calls a scan)
 /// and adds the matches. Returns how many were identified.
 pub fn identify_loose(inst: &mut Instance, job: &Job) -> anyhow::Result<usize> {
+    identify_dropped(inst, &[], job)
+}
+
+/// [`identify_loose`] after Hopper copied the jars `put` into the mods
+/// folder: History notes those it names as added. The rest were there.
+pub fn identify_dropped(inst: &mut Instance, put: &[String], job: &Job) -> anyhow::Result<usize> {
     let loose = unnamed_jars(inst);
-    identify_jars(inst, &loose, job)
+    identify(inst, &loose, put, job)
 }
 
 /// Identifies the jars `names` (file names in the mods folder) the same
 /// way: after an older copy is put back, its record moves to that jar
 /// (the newer one's jar is gone). Returns how many were identified.
 pub fn identify_jars(inst: &mut Instance, names: &[String], job: &Job) -> anyhow::Result<usize> {
+    identify(inst, names, &[], job)
+}
+
+fn identify(inst: &mut Instance, names: &[String], put: &[String], job: &Job) -> anyhow::Result<usize> {
     // Only jars with no record naming them yet (a named one would get a
     // second; a bare one is replaced).
     let untracked = unnamed_jars(inst);
@@ -2128,7 +2139,7 @@ pub fn identify_jars(inst: &mut Instance, names: &[String], job: &Job) -> anyhow
     // failing (a rejected key, a timeout) still lets the other name jars.
     let mut n = 0;
     let cf_failed = if cf::api_key().is_some() {
-        match identify_on_curseforge(inst, &loose, job) {
+        match identify_on_curseforge(inst, &loose, put, job) {
             Ok(k) => {
                 n += k;
                 None
@@ -2138,7 +2149,7 @@ pub fn identify_jars(inst: &mut Instance, names: &[String], job: &Job) -> anyhow
     } else {
         None
     };
-    match identify_on_modrinth(inst, &loose, job) {
+    match identify_on_modrinth(inst, &loose, put, job) {
         Ok(k) => n += k,
         Err(e) => match &cf_failed {
             // Neither site answered: say both, nothing was identified.
@@ -2497,10 +2508,11 @@ fn curseforge_matches(inst: &Instance, names: &[String], job: &Job) -> anyhow::R
 }
 
 /// Identifies untracked jars on CurseForge by fingerprint.
-fn identify_on_curseforge(inst: &mut Instance, names: &[String], job: &Job) -> anyhow::Result<usize> {
+fn identify_on_curseforge(inst: &mut Instance, names: &[String], put: &[String], job: &Job) -> anyhow::Result<usize> {
     let found = curseforge_matches(inst, names, job)?;
     let n = found.len();
-    for (_, a) in found {
+    for (name, mut a) in found {
+        a.found = !put.iter().any(|p| p.eq_ignore_ascii_case(&name));
         put_identified(inst, a);
     }
     Ok(n)
@@ -2573,7 +2585,7 @@ pub fn prefer_curseforge(inst: &mut Instance, job: &Job) -> anyhow::Result<usize
 }
 
 /// Identifies still-untracked jars on Modrinth by sha1.
-fn identify_on_modrinth(inst: &mut Instance, names: &[String], job: &Job) -> anyhow::Result<usize> {
+fn identify_on_modrinth(inst: &mut Instance, names: &[String], put: &[String], job: &Job) -> anyhow::Result<usize> {
     use crate::modrinth;
     let left: Vec<&String> = names
         .iter()
@@ -2618,6 +2630,7 @@ fn identify_on_modrinth(inst: &mut Instance, names: &[String], job: &Job) -> any
         a.env = modrinth::env(&p.client_side, &p.server_side).to_string();
         a.enabled = !name.ends_with(".disabled");
         a.file_name = name.trim_end_matches(".disabled").to_string();
+        a.found = !put.iter().any(|p| p.eq_ignore_ascii_case(name));
         put_identified(inst, a);
         n += 1;
     }

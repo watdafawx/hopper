@@ -208,6 +208,7 @@ fn skipped(rel: &str) -> bool {
     matches!(first, DIR | ".hopper-trash" | crate::recently_deleted::DIR | ".hopper-uploads" | ".hopper-backups" | "logs" | "crash-reports" | "debug")
         || rel.ends_with("session.lock")
         || rel == super::process::CONSOLE_FILE
+        || rel == crate::instances::SAVE_LOCK
 }
 
 /// Files whose contents are already compressed: stored as they are.

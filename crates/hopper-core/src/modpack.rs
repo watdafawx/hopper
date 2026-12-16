@@ -893,6 +893,7 @@ pub fn claim_override_jars(inst: &mut Instance, shipped: &HashSet<String>, add: 
                     from_pack: true,
                     class_id: cf::CLASS_MODS,
                     date_added: crate::time::now_iso(),
+                    found: !crate::actor::written_since(&dir.join(&disk), crate::time::now()),
                     ..Default::default()
                 });
                 changed = true;

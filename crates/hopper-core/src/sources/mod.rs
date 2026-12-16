@@ -1069,6 +1069,8 @@ pub fn adopt_with(inst: &mut Instance, file_name: &str, plan: &Adoption, only_he
                 enabled: !path.to_string_lossy().ends_with(".disabled"),
                 class_id: cf::CLASS_MODS,
                 date_added: crate::time::now_iso(),
+                // A link to a jar that's there, not an add.
+                found: true,
                 ..Default::default()
             });
             inst.addons.len() - 1
@@ -1321,6 +1323,9 @@ fn follow_inner(inst: &mut Instance, file_name: &str, r: &Resolved, idx: usize, 
                 enabled: on,
                 class_id: cf::CLASS_MODS,
                 date_added: crate::time::now_iso(),
+                // Linking it isn't adding it; a download that replaces the
+                // jar makes an entry of its own.
+                found: true,
                 ..Default::default()
             });
             inst.addons.len() - 1

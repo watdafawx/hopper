@@ -1529,7 +1529,11 @@ pub fn history(root: &Path) -> Vec<Set> {
         .collect();
     // Each folder's records are read side by side (see [`list`]).
     let with_records: Vec<(i64, PathBuf, Vec<Saved>)> = crate::configindex::par_map(&folders, |(when, dir)| {
-        let recs = crate::actor::read_records(dir);
+        let mut recs = crate::actor::read_records(dir);
+        // A pack update's and a version change's adds are theirs.
+        if read_pack(dir).is_none() && read_minecraft(dir).is_none() {
+            recs.retain(|r| !crate::actor::only_named(root, r, *when));
+        }
         (*when, dir.clone(), recs.iter().map(|r| record_entry(dir, r)).collect::<Vec<_>>())
     })
     .into_iter()
@@ -2067,7 +2071,7 @@ mod tests {
             fs::write(d.join("mods").join(format!("m{k}.jar")), format!("jar {k}")).unwrap();
             if k % 4 == 0 {
                 let a = crate::instances::Addon { project_id: 7, file_name: format!("r{k}.jar"), enabled: true, ..Default::default() };
-                let r = crate::actor::Record { did: crate::actor::Did::Added, key: format!("k{k}"), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new() };
+                let r = crate::actor::Record { did: crate::actor::Did::Added, key: format!("k{k}"), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false };
                 fs::write(d.join(crate::actor::RECORDS_FILE), serde_json::to_vec(&vec![r]).unwrap()).unwrap();
             }
         }
@@ -2075,7 +2079,7 @@ mod tests {
         let only = base.join("5000");
         fs::create_dir_all(&only).unwrap();
         let a = crate::instances::Addon { project_id: 8, file_name: "only.jar".into(), enabled: true, ..Default::default() };
-        let r = crate::actor::Record { did: crate::actor::Did::Off, key: "only".into(), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new() };
+        let r = crate::actor::Record { did: crate::actor::Did::Off, key: "only".into(), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false };
         fs::write(only.join(crate::actor::RECORDS_FILE), serde_json::to_vec(&vec![r]).unwrap()).unwrap();
         fs::create_dir_all(base.join("6000")).unwrap();
 
@@ -2668,7 +2672,7 @@ mod tests {
         let old = github_addon(old_name);
         note_ids(&dir.join(old_name), &cand_of(&old), true);
         let a = crate::instances::Addon { file_name: new_name.into(), ..old.clone() };
-        let r = crate::actor::Record { did: crate::actor::Did::Added, key: "p".into(), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new() };
+        let r = crate::actor::Record { did: crate::actor::Did::Added, key: "p".into(), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false };
         fs::write(dir.join(crate::actor::RECORDS_FILE), serde_json::to_vec(&vec![r]).unwrap()).unwrap();
         let sets = history(&root);
         let set = sets.iter().find(|s| s.dir == dir).unwrap();

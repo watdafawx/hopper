@@ -658,6 +658,7 @@ pub(crate) fn index_of(inst: &mut Instance, file: &str) -> anyhow::Result<usize>
         name: file.to_string(),
         enabled: on,
         class_id: cf::CLASS_MODS,
+        found: true,
         ..Default::default()
     });
     Ok(inst.addons.len() - 1)
@@ -1200,6 +1201,25 @@ async fn set_cf_key(State(app): State<Arc<App>>, headers: HeaderMap, method: Met
 mod tests {
     use hopper_core::server_mods::mc_for_neoforge;
     use super::is_mod_id;
+
+    /// Switching off a jar Hopper didn't know lists it first: that isn't
+    /// adding it, or History's Undo would take the file off the server.
+    #[test]
+    fn switching_an_unknown_jar_is_not_adding_it() {
+        use hopper_core::instances::Instance;
+        let root = std::env::temp_dir().join(format!("hopperd-loose-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        std::fs::write(root.join("mods/mine.jar"), "x").unwrap();
+        Instance { name: "S".into(), root: root.clone(), format: hopper_core::instances::FORMAT, ..Default::default() }.save().unwrap();
+        let mut inst = hopper_core::instances::load(&root).unwrap();
+        let i = super::index_of(&mut inst, "mine.jar").unwrap();
+        hopper_core::install::set_enabled_later(&mut inst, i, false).unwrap();
+        let rows = hopper_core::backups::history(&root);
+        assert!(!rows.iter().flat_map(|s| &s.files).any(|f| f.change == hopper_core::backups::Change::Added));
+        assert!(root.join("mods/mine.jar.disabled").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// A kept offer's "breaks" follows the folder: Flora asks for Cookery
     /// below 1.7 until Flora is updated to ask for 1.7 or newer.
