@@ -204,9 +204,6 @@ pub struct InstanceSettings {
     /// Fields that took a change from outside: what they show, and the
     /// "Updated by" line under them (the Java form keeps its own).
     took: Vec<(Took, String, String)>,
-    /// General, Java: a change from outside landed there while another
-    /// section was shown; a dot on its tab until it is opened.
-    news: [bool; 2],
     game_version: String,
     loader: String,
     channel: u32,
@@ -225,19 +222,14 @@ pub struct InstanceSettings {
     cf_loader: Option<String>,
     /// Writing the loader and pack into CurseForge's file.
     cf_writing: bool,
-    /// The section shown (General, Java, Group sync); edits in the others stay.
-    section: Section,
-    /// The form's scroll, back to the top on a section change.
+    /// The page's scroll: Java at the top, then General and Group sync.
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Section {
-    General,
-    Java,
-    Group,
-}
+/// Room, in rems, left under the arguments box for the start of General, so
+/// it shows that the page goes on.
+const GENERAL_PEEK: f32 = 4.5;
 
 impl InstanceSettings {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -249,6 +241,7 @@ impl InstanceSettings {
             let mut f = JavaForm::new(store.clone(), Some(default_mem), window, cx);
             f.set_titled(true);
             f.set_page_scroll(scroll.clone());
+            f.set_peek(GENERAL_PEEK);
             f
         });
         let mut subs = Vec::new();
@@ -279,7 +272,6 @@ impl InstanceSettings {
             seen: Seen::default(),
             late: Vec::new(),
             took: Vec::new(),
-            news: [false; 2],
             game_version: String::new(),
             loader: String::new(),
             channel: 1,
@@ -292,7 +284,6 @@ impl InstanceSettings {
             loader_changes: None,
             cf_loader: None,
             cf_writing: false,
-            section: Section::General,
             scroll,
             _subscriptions: subs,
         };
@@ -310,22 +301,16 @@ impl InstanceSettings {
         view
     }
 
-    /// Opens the Java section, Memory on top (the header's memory fact).
+    /// Shows the top of the page, Memory first (the header's memory fact).
     pub fn jump_to_memory(&mut self, cx: &mut Context<Self>) {
-        self.show_section(Section::Java, cx);
-    }
-
-    /// Opens General, the Minecraft version on top (the header's Minecraft fact).
-    pub fn jump_to_minecraft(&mut self, cx: &mut Context<Self>) {
-        self.show_section(Section::General, cx);
-    }
-
-    fn show_section(&mut self, s: Section, cx: &mut Context<Self>) {
-        self.section = s;
-        if let Some(seen) = self.news.get_mut(s as usize) {
-            *seen = false;
-        }
         self.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    /// Scrolls to General, the Minecraft version near its top (the header's
+    /// Minecraft fact).
+    pub fn jump_to_minecraft(&mut self, cx: &mut Context<Self>) {
+        self.scroll.scroll_to_top_of_item(1);
         cx.notify();
     }
 
@@ -358,7 +343,6 @@ impl InstanceSettings {
         self.seen = Seen::of(&inst);
         self.late.clear();
         self.took.clear();
-        self.news = [false; 2];
         self.java.update(cx, |j, cx| {
             j.set_fallback(label, fallback, hint, cx);
             j.set(mem, &path, &args, Some(gv), window, cx)
@@ -916,8 +900,7 @@ impl InstanceSettings {
             };
             store.read(cx).sync_java(&root)?.theirs(&key)?.by
         };
-        let java_took = self.java.update(cx, |j, cx| j.follow(java, &who, Some(gv), window, cx));
-        self.news[1] |= java_took && self.section != Section::Java;
+        self.java.update(cx, |j, cx| j.follow(java, &who, Some(gv), window, cx));
         if seen == self.seen && self.late.is_empty() {
             return;
         }
@@ -955,8 +938,6 @@ impl InstanceSettings {
                 _ => Vec::new(),
             })
             .collect();
-        // A clash shows in the Save bar, which every section has.
-        self.news[0] |= !take.is_empty() && self.section != Section::General;
         for (t, note, shown) in notes {
             self.took.retain(|(x, ..)| *x != t);
             self.took.push((t, shown, note));
@@ -1077,7 +1058,6 @@ impl InstanceSettings {
                 self.seen = Seen::of(&saved);
                 self.late.clear();
                 self.took.clear();
-                self.news = [false; 2];
                 self.java.update(cx, |j, cx| j.saved(cx));
                 // The store reads it back now, not on a later message: until it
                 // does, it still holds the old copy, and the form would take
@@ -1495,9 +1475,6 @@ impl Render for InstanceSettings {
         self.java.update(cx, |j, cx| j.set_shared_args(shares_args, cx));
         let name_now = self.name.read(cx).value().trim().to_string();
         let name_note = self.took_note(Took::Name, &name_now, cx);
-        // No Group sync section for an instance outside a group (as the
-        // field it was before).
-        let section = if self.section == Section::Group && group_sync.is_none() { Section::General } else { self.section };
         let top = settings_form(rem)
             .child(
                 Field::new().label("Name").when(name_note.is_some(), |f| f.items_start()).child(
@@ -1634,38 +1611,33 @@ impl Render for InstanceSettings {
                         widgets::caption("All saved", cx).into_any_element()
                     }),
             );
-        // The sections as the app's other in-page tabs (Logs & performance):
-        // the same tabs, with the same room above and below.
-        let mut order = vec![(Section::General, "General"), (Section::Java, "Java")];
-        if group_sync.is_some() {
-            order.push((Section::Group, "Group sync"));
-        }
-        // Something to see on a section that isn't shown: what landed there,
-        // or a Java choice still waiting (its buttons are under the fields).
-        let waiting = self.java.read(cx).has_late();
-        let news = [self.news[0], self.news[1] || waiting, false];
-        let tabs = h_flex().gap_1().children(order.into_iter().map(|(s, label)| {
-            // The dot sits in the tab's own padding, so the tabs don't move.
-            let dot = (news[s as usize] && s != section).then(|| widgets::status_dot(cx.theme().primary).absolute().top_1().right_0());
-            widgets::underline_tab(ElementId::Name(format!("inst-settings-sections:{label}").into()), s == section, cx)
-                .relative()
-                .child(label)
-                .children(dot)
-                .on_click(cx.listener(move |this, _, _, cx| this.show_section(s, cx)))
-        }));
-        let parts: Vec<AnyElement> = match section {
-            Section::General => vec![top.into_any_element(), bottom.into_any_element()],
-            Section::Java => vec![self.java.clone().into_any_element()],
-            Section::Group => vec![
-                settings_form(rem)
-                    // As wide as the other sections' fields.
-                    .when_some(group_sync, |f, block| f.child(Field::new().label("Group sync").items_start().child(div().w_full().min_w_0().max_w(rems(FIELD_W)).child(block))))
-                    .into_any_element(),
-            ],
+        // One page: Java first, as it's what people are sent here for, then
+        // the rest under their own headings.
+        let (rule, muted) = (cx.theme().border, cx.theme().muted_foreground);
+        let heading = move |text: &'static str| {
+            div()
+                .w_full()
+                .pt_4()
+                .border_t_1()
+                .border_color(rule)
+                .text_xs()
+                .font_semibold()
+                .text_color(muted)
+                .child(text.to_uppercase())
         };
+        let general = v_flex().w_full().gap_3().child(heading("General")).child(top).child(bottom).into_any_element();
+        let group = group_sync.map(|block| {
+            v_flex()
+                .w_full()
+                .gap_3()
+                .child(heading("Group sync"))
+                // As wide as the other sections' fields.
+                .child(div().w_full().min_w_0().max_w(rems(FIELD_W)).child(block))
+                .into_any_element()
+        });
+        let parts = [Some(self.java.clone().into_any_element()), Some(general), group];
         v_flex()
             .size_full()
-            .child(h_flex().flex_none().justify_center().px_6().pt_3().child(div().w_full().max_w(rems(FORM_W)).child(tabs)))
             .child(
                 // Centred in a column like the Settings page, rather than
                 // left-aligned with the room to its right empty.
@@ -1677,8 +1649,8 @@ impl Render for InstanceSettings {
                     .pt_3()
                     .pb_6()
                     .items_center()
-                    .gap_3()
-                    .children(parts.into_iter().map(|part| div().w_full().max_w(rems(FORM_W)).child(part)))
+                    .gap_4()
+                    .children(parts.into_iter().flatten().map(|part| div().flex_none().w_full().max_w(rems(FORM_W)).child(part)))
                     .track_scroll(&self.scroll)
                     .overflow_y_scroll(),
                 )

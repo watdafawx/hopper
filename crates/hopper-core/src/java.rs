@@ -39,7 +39,9 @@ impl JavaInstall {
             format!(" · {}", self.vendor)
         };
         let bits = if self.is_64bit { "" } else { " · 32-bit" };
-        format!("Java {} ({}){vendor}{bits}", self.major, self.version)
+        // Some call the first release of a line just "25": not twice.
+        let full = if self.version == self.major.to_string() { String::new() } else { format!(" ({})", self.version) };
+        format!("Java {}{full}{vendor}{bits}", self.major)
     }
 
     /// The install's home folder (the one holding `bin`).

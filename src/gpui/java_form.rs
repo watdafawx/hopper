@@ -8,6 +8,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::form::{Field, Form};
 use gpui_kit::component::input::{Editor, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use crate::args_editor::{self, ArgsEditor};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use crate::switch::Switch;
@@ -135,24 +136,15 @@ pub struct JavaForm {
     /// The editor height that keeps Problems in view under it (0: not
     /// measured yet), worked out from the last frame.
     room: Rc<std::cell::Cell<f32>>,
-    /// Wide, on the last frame: the height of the editor's column content
-    /// and of the Generator's, and the columns' top in the page (scroll
-    /// independent), so the shorter editor column can stay in view while
-    /// the page scrolls down the Generator.
+    /// Wide, the height of the editor's column on the last frame: the
+    /// Generator's column beside it is that tall.
     left_h: Rc<std::cell::Cell<f32>>,
-    gen_h: Rc<std::cell::Cell<f32>>,
-    col_top: Rc<std::cell::Cell<f32>>,
-    /// Without the page's scroll: the columns' top in the view on the last
-    /// frame (moves as the page scrolls).
-    in_view: Rc<std::cell::Cell<f32>>,
-    /// How far the editor's column is moved down this frame to stay in view.
-    shift: Rc<std::cell::Cell<f32>>,
-    /// The height of the page's view (its scroll's viewport) on the last frame.
-    view_h: Rc<std::cell::Cell<f32>>,
     /// The page's scroll, so the room is measured from the page's top
     /// rather than from wherever it is scrolled to (None: from the
     /// arguments' own title).
     page_scroll: Option<ScrollHandle>,
+    /// Rems of the page to leave in view under the arguments.
+    peek: f32,
     /// The arguments shown one by one, each explained on hover or click.
     show_flags: bool,
     /// Every problem listed, not just the first few.
@@ -256,12 +248,8 @@ impl JavaForm {
             under_bottom: Rc::default(),
             room: Rc::default(),
             left_h: Rc::default(),
-            gen_h: Rc::default(),
-            col_top: Rc::default(),
-            in_view: Rc::default(),
-            shift: Rc::default(),
-            view_h: Rc::default(),
             page_scroll: None,
+            peek: 0.,
             show_flags: false,
             problems_open: false,
             explained: None,
@@ -422,11 +410,6 @@ impl JavaForm {
         }
         cx.notify();
         take
-    }
-
-    /// A change waits for "Use theirs" or "Keep mine".
-    pub fn has_late(&self) -> bool {
-        self.late.iter().any(Option::is_some)
     }
 
     /// The form was saved: what it shows is the saved copy now, so a change
@@ -598,6 +581,12 @@ impl JavaForm {
         self.page_scroll = Some(scroll);
     }
 
+    /// Leaves this much (rems) under the arguments in view, for what the page
+    /// puts after the form.
+    pub fn set_peek(&mut self, rems: f32) {
+        self.peek = rems;
+    }
+
     /// An instance's Java section: Java and Memory on one line over the
     /// arguments, Memory above the Generator's column; stacked when narrow.
     fn section(&self, rem: Pixels, cx: &mut Context<Self>) -> AnyElement {
@@ -616,11 +605,12 @@ impl JavaForm {
             .children(hint.map(|h| widgets::caption(h, cx).text_xs()));
         // The label is as tall as the field beside it, so their text lines up.
         let field_h = rems(2.25);
-        let label = |text: &'static str| {
-            h_flex().flex_none().w(rems(5.)).h(field_h).text_sm().font_weight(FontWeight::MEDIUM).child(text)
+        let label = |text: &'static str, w: f32| {
+            h_flex().flex_none().w(rems(w)).h(field_h).text_sm().font_weight(FontWeight::MEDIUM).child(text)
         };
-        let java_row = h_flex().flex_1().min_w_0().items_start().child(label("Java")).child(div().flex_1().min_w_0().child(java));
-        let memory_row = h_flex().items_start().child(label("Memory")).child(memory);
+        let java_row = h_flex().flex_1().min_w_0().items_start().child(label("Java", ROW_LABEL)).child(div().flex_1().min_w_0().child(java));
+        // Over the Generator's column the slider needs the room.
+        let memory_row = h_flex().items_start().child(label("Memory", if wide { 5. } else { ROW_LABEL })).child(memory);
         let top = if wide {
             h_flex()
                 .w_full()
@@ -763,7 +753,14 @@ impl JavaForm {
         // narrower than the full row needs (a side panel open in a small
         // window), the buttons shrink to their icons and the picker keeps
         // the room.
-        let compact = self.region_w.get() > 0. && self.region_w.get() < f32::from(rems(JAVA_ROW_FULL).to_pixels(rem));
+        // On an instance's page the field shares its line with the label and,
+        // wide, with Memory over the Generator's column.
+        let beside = match self.titled {
+            true if self.is_wide(rem) => f32::from(rems(ROW_LABEL + 3.).to_pixels(rem) + self.side_w(rem)),
+            true => f32::from(rems(ROW_LABEL).to_pixels(rem)),
+            false => 0.,
+        };
+        let compact = self.region_w.get() > 0. && self.region_w.get() - beside < f32::from(rems(JAVA_ROW_FULL).to_pixels(rem));
         // Fills the field column but never more, so a side panel that narrows the
         // form shrinks the picker instead of pushing Browse past the edge.
         let java = v_flex()
@@ -1070,27 +1067,19 @@ impl JavaForm {
         // Narrow, the Generator takes the editor's place (its tab picked).
         let gen_tab = !wide && self.gen_tab;
 
-        // The box: the height dragged on its bottom edge, else fitted to the
-        // flags (up to 12 rows) when narrow, or grown to end with the
-        // Generator's column when wide; either way never taller than the room
-        // that keeps Problems in view under it (`room`, measured last frame),
-        // and never shorter than a few rows.
+        // The box. Wide, it fills the room that keeps Problems in view under
+        // it (`room`, measured last frame), with the Generator beside it in a
+        // column of the same height. Narrow, it takes the height dragged on
+        // its bottom edge, else fits the flags (up to 12 rows) within that
+        // room. Never shorter than a few rows.
         let saved_rows = self.store.read(cx).settings().java_args_rows;
         let fit = self.args.height(saved_rows, cx);
-        let sized = self.args.sized(saved_rows);
         let least = self.args.rows_height(EDITOR_MIN_ROWS, cx);
         let room = px(self.room.get());
         let cap = if room > px(0.) { room.max(least) } else { fit.max(least) };
-        // Wide, the box also ends its column with the Generator when there
-        // is room for that: the Generator less what else the column holds
-        // (both as of the last frame).
-        let (ed_top, ed_bottom) = self.editor_y.get();
-        let others = self.left_h.get() - (ed_bottom - ed_top);
-        let to_gen = px(self.gen_h.get() - others);
         let h = match () {
-            _ if sized => fit,
-            _ if wide && self.gen_h.get() > 0. && ed_bottom > ed_top => to_gen.min(cap).max(least),
             _ if wide => cap,
+            _ if self.args.sized(saved_rows) => fit,
             _ => fit.min(cap),
         };
         self.editor_y.set((0., 0.));
@@ -1098,7 +1087,12 @@ impl JavaForm {
             let editor = Editor::new(&self.args.state).h_full();
             let at = self.editor_y.clone();
             let probe = canvas(move |b, _, _| at.set((f32::from(b.top()), f32::from(b.bottom()))), |_, _, _, _| {}).absolute().inset_0();
-            let boxed = self.args.with_handle(editor, h, |this: &mut Self| &mut this.args, &self.store, cx).child(self.args.menu()).child(probe);
+            let boxed = if wide {
+                self.args.filled(editor, h)
+            } else {
+                self.args.with_handle(editor, h, |this: &mut Self| &mut this.args, &self.store, cx)
+            };
+            let boxed = boxed.child(self.args.menu()).child(probe);
             self.args.keys(boxed.flex_none())
         };
 
@@ -1185,48 +1179,33 @@ impl JavaForm {
             .children(manage)
             .child(if gen_tab { self.generator_panel(target, rem, cx) } else { editor.into_any_element() })
             .child(under);
-        self.shift.set(0.);
         let area = if wide {
-            // The editor's column is shorter than the Generator when the box
-            // stops at the room that keeps Problems in view: as the page
-            // scrolls down the Generator it stays where it was in the view
-            // (its end held at the view's end), until it ends with the
-            // Generator.
-            let shift = match &self.page_scroll {
-                Some(s) => {
-                    let view_end = -f32::from(s.offset().y) + self.view_h.get() - f32::from(rems(1.5).to_pixels(rem));
-                    (view_end - self.col_top.get() - self.left_h.get()).clamp(0., (self.gen_h.get() - self.left_h.get()).max(0.))
-                }
-                // A frame behind the scroll: where the columns were last drawn.
-                None => {
-                    let view_end = self.view_h.get() - f32::from(rems(1.5).to_pixels(rem));
-                    (view_end - self.in_view.get() - self.left_h.get()).clamp(0., (self.gen_h.get() - self.left_h.get()).max(0.))
-                }
-            };
-            self.shift.set(shift);
+            // Both columns are as tall as the editor's: the box stays put and
+            // the Generator scrolls in its own.
             let left_h = self.left_h.clone();
-            let left = left
-                .relative()
-                .top(px(shift))
-                .child(canvas(move |b, _, _| left_h.set(f32::from(b.size.height)), |_, _, _, _| {}).absolute().inset_0());
-            let gen_h = self.gen_h.clone();
-            // The Generator: a column of its own the height of its rows,
-            // never cut off and never scrolling inside.
+            let left = left.relative().child(canvas(move |b, _, _| left_h.set(f32::from(b.size.height)), |_, _, _, _| {}).absolute().inset_0());
             h_flex()
                 .w_full()
                 .items_start()
                 .child(left)
                 .child(
-                    div()
-                        .relative()
+                    v_flex()
                         .flex_none()
                         .w(self.side_w(rem))
+                        // Not measured yet on the first frame.
+                        .h(px(self.left_h.get()))
                         .ml_6()
                         .pl_6()
                         .border_l_1()
                         .border_color(theme.border)
-                        .child(self.generator_panel(target, rem, cx))
-                        .child(canvas(move |b, _, _| gen_h.set(f32::from(b.size.height)), |_, _, _, _| {}).absolute().inset_0()),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scrollbar()
+                                // Clear of the scrollbar.
+                                .child(div().pr_3().child(self.generator_panel(target, rem, cx))),
+                        ),
                 )
                 .into_any_element()
         } else {
@@ -1238,13 +1217,12 @@ impl JavaForm {
             let at = f32::from(rems(side::WIDE_AT).to_pixels(rem));
             let two = f32::from(rems(side::TWO_COLS_AT).to_pixels(rem));
             let (ed, under, room, scroll) = (self.editor_y.clone(), self.under_bottom.clone(), self.room.clone(), self.page_scroll.clone());
-            let (col_top, left_h, gen_h, shift, view_h) = (self.col_top.clone(), self.left_h.clone(), self.gen_h.clone(), self.shift.clone(), self.view_h.clone());
-            let in_view = self.in_view.clone();
-            // What this frame was laid out with: a change means the next
-            // frame lays out differently (the box ends with the Generator).
-            let drawn = (left_h.get(), gen_h.get());
+            // The column height this frame was laid out with: a change means
+            // the Generator's column is laid out again.
+            let left_h = self.left_h.clone();
+            let drawn = left_h.get();
             let least = f32::from(least);
-            let pad = f32::from(rems(1.5).to_pixels(rem));
+            let pad = f32::from(rems(1.5 + self.peek).to_pixels(rem));
             canvas(
                 move |bounds, window, cx| {
                     let was = (w.get() >= at, w.get() >= two);
@@ -1256,29 +1234,13 @@ impl JavaForm {
                     // box fits there; else from the arguments' title, as the
                     // page scrolled down to them. Never from the scroll
                     // position now, or the box would grow as the page scrolls.
-                    // Where the box would be unmoved: the room never depends on the scroll.
                     let (top, bottom) = ed.get();
-                    let (top, bottom) = (top - shift.get(), bottom - shift.get());
                     let view = window.content_mask().bounds;
-                    if (f32::from(view.size.height) - view_h.get()).abs() >= 1. {
-                        view_h.set(f32::from(view.size.height));
-                        redo = true;
-                    }
-                    if let Some(s) = &scroll {
-                        col_top.set(f32::from(bounds.top()) - f32::from(view.top()) - f32::from(s.offset().y));
-                    } else {
-                        let now = f32::from(bounds.top()) - f32::from(view.top());
-                        let was = in_view.replace(now);
-                        // Only while the editor's column is the shorter one does it move.
-                        if (now - was).abs() >= 1. && gen_h.get() > left_h.get() + 1. {
-                            redo = true;
-                        }
-                    }
-                    if (left_h.get() - drawn.0).abs() >= 1. || (gen_h.get() - drawn.1).abs() >= 1. {
+                    if (left_h.get() - drawn).abs() >= 1. {
                         redo = true;
                     }
                     if bottom > top {
-                        let tail = (under.get() - shift.get() - bottom).max(0.);
+                        let tail = (under.get() - bottom).max(0.);
                         let from_title = f32::from(view.size.height) - (top - f32::from(bounds.top())) - tail - pad;
                         let from_page_top = scroll.as_ref().map(|s| {
                             let y = top - f32::from(view.top()) - f32::from(s.offset().y);
@@ -1408,6 +1370,11 @@ impl Render for JavaForm {
 /// The arguments box is never shorter than this many rows when it is
 /// sized to keep Problems in view (unless the flags need fewer).
 const EDITOR_MIN_ROWS: f32 = 8.;
+
+/// The label beside the Java picker: as wide as [`settings_form`]'s labels
+/// with the gap after them, so the picker starts where the fields under it
+/// on the page do.
+const ROW_LABEL: f32 = 9.5;
 
 /// The field column width, in rems, that fits the Java row whole: picker,
 /// "Download Java 21" with its menu, and "Browse…". Narrower, the two

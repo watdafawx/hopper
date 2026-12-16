@@ -240,7 +240,11 @@ impl Render for HistoryButton {
                     .ghost()
                     .small()
                     .icon(IconName::RotateCcwClock)
-                    .when(self.labeled, |b| b.label("History"))
+                    // Beside the word, the count follows it rather than
+                    // covering its last letter.
+                    .when(self.labeled, |b| {
+                        b.label("History").when(count > 0, |b| b.child(badge(count, theme, cx)))
+                    })
                     .tooltip(tip)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         // The dialog notes it seen as it reads the list.
@@ -249,13 +253,12 @@ impl Render for HistoryButton {
                         on_open(window, cx);
                     }))
             })
-            .when(count > 0, |d| {
-                let label = if count > 99 { "99+".to_string() } else { count.to_string() };
+            .when(count > 0 && !self.labeled, |d| {
                 let rem: f32 = theme.font_size.into();
                 // The same badge as the Updates icon in the Mods rail, tucked
                 // into the button's top-right corner.
                 d.child(
-                    crate::widgets::count_badge(label, primary, theme.primary_foreground, cx)
+                    badge(count, theme, cx)
                         .absolute()
                         .top(px((rem * 0.0667).round()))
                         .right(px((rem * -0.1333).round())),
@@ -278,6 +281,12 @@ impl Render for HistoryButton {
                 )
             })
     }
+}
+
+/// The number on the button.
+fn badge(count: usize, theme: &gpui_kit::component::Theme, cx: &App) -> Div {
+    let label = if count > 99 { "99+".to_string() } else { count.to_string() };
+    crate::widgets::count_badge(label, theme.primary, theme.primary_foreground, cx)
 }
 
 /// What hovering the button says: what History is, and what its number

@@ -6,12 +6,13 @@
   // A see-through textarea sits over a coloured copy of the text, so typing,
   // selection, undo and paste stay the browser's own. One flag per line with
   // its number beside it; a long flag scrolls sideways instead of breaking.
-  // Drag the bottom edge to set the height (kept in this browser).
+  // Drag the bottom edge to set the height (kept in this browser), unless the
+  // page sizes the box to fill its column (`fill`).
   import { tokens, parts, wordAt, complete, onePerLine } from './lib/jvmflags.js';
 
   // `fit`: a height in pixels the page worked out from its layout (0: none),
   // used until the bottom edge is dragged.
-  let { value = $bindable(''), spans = [], spansText = '', catalog = [], dirty = false, rows = 6, fit = 0, label = 'Java arguments' } = $props();
+  let { value = $bindable(''), spans = [], spansText = '', catalog = [], dirty = false, rows = 6, fit = 0, fill = false, label = 'Java arguments' } = $props();
 
   let ta = $state(null);
   let hl = $state(null);
@@ -180,7 +181,7 @@
 <div class="ed" class:dirty bind:this={wrap} role="group" aria-label={label} style:--gut={`${gutterCh + 2}ch`} onmouseleave={() => (hover = null)}>
   <pre class="gut mono" aria-hidden="true" bind:this={gut}>{#each { length: lineCount } as _, i (i)}{i + 1}{'\n'}{/each}</pre>
   <pre class="hl mono" aria-hidden="true" bind:this={hl}>{#each pieces as p, k (k)}{#if p.plain !== undefined}{p.plain}{:else}<span class="tok {p.tk.level}" bind:this={tokEls[p.i]}><span class="pre">{p.tk.text.slice(0, p.tk.pe)}</span><span class="name">{p.tk.text.slice(p.tk.pe, p.tk.ne)}</span>{#if p.tk.vs >= 0}<span class="pre">{p.tk.text.slice(p.tk.ne, p.tk.vs)}</span><span class="val">{p.tk.text.slice(p.tk.vs)}</span>{:else}<span class="val">{p.tk.text.slice(p.tk.ne)}</span>{/if}</span>{/if}{/each}</pre>
-  <textarea class="mono" spellcheck="false" wrap="off" {rows} style:height={height ? `${height}px` : fit ? `${fit}px` : null} bind:value bind:this={ta} aria-label={label}
+  <textarea class="mono" spellcheck="false" wrap="off" {rows} style:height={height && !fill ? `${height}px` : fit ? `${fit}px` : null} bind:value bind:this={ta} aria-label={label}
     role="combobox" aria-multiline="true" aria-autocomplete="list" aria-expanded={!!menu} aria-controls="jvm-suggest"
     aria-activedescendant={menu ? `jvm-sug-${menu.sel}` : undefined}
     onscroll={syncScroll} oninput={onInput} onkeydown={onKey} onmousemove={onMove}
@@ -190,9 +191,9 @@
       const tidy = onePerLine(value);
       if (tidy !== value && document.activeElement !== ta) value = tidy;
     }, 120)} onclick={() => (menu = null)}></textarea>
-  <button class="grip" class:on={!!drag} type="button" aria-label="Resize the Java arguments box" title="Drag to resize, double-click to fit"
+  {#if !fill}<button class="grip" class:on={!!drag} type="button" aria-label="Resize the Java arguments box" title="Drag to resize, double-click to fit"
     onpointerdown={gripDown} onpointermove={gripMove} onpointerup={gripUp} onpointercancel={gripUp}
-    ondblclick={() => saveHeight(null)} onkeydown={gripKey}><span></span></button>
+    ondblclick={() => saveHeight(null)} onkeydown={gripKey}><span></span></button>{/if}
 
   {#if hovered && !menu}
     <div class="popover tip" style:left={`${hover.x}px`} style:top={`${hover.y}px`} role="tooltip">

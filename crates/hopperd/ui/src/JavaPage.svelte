@@ -110,23 +110,19 @@
   let listPick = $state(null);
   const listTab = $derived(listPick && problems.length && advice.length ? listPick : problems.length ? 'problems' : 'advice');
 
-  // The box's height, from the page's real layout: never taller than the
-  // room that keeps Problems in view under it (with the page at its top when
-  // the box fits there, else as scrolled to the "Java arguments" title), and
-  // wide, no taller than ends the column with the Generator. Never shorter
-  // than a few rows. A height dragged on its bottom edge wins over this.
+  // The box's height, from the page's real layout: the room that keeps
+  // Problems in view under it (with the page at its top when the box fits
+  // there, else as scrolled to the "Java arguments" title). Wide, it fills
+  // that room; narrow, no more than the flags need, and a height dragged on
+  // its bottom edge wins. Never shorter than a few rows.
   const LINE = 11.5 * 1.5, PAD = 20;
   const LEAST = PAD + 8 * LINE;
   // Room kept under the lists for the save bar that floats at the bottom.
   const BOTTOM = 80;
   const natural = $derived(PAD + LINE * Math.min(24, Math.max(6, lines.length + 1)));
   const edRows = $derived(Math.min(24, Math.max(6, lines.length + 1)));
-  let titleEl = $state(null), slotEl = $state(null), underEl = $state(null), genEl = $state(null);
+  let titleEl = $state(null), slotEl = $state(null), underEl = $state(null);
   let fitH = $state(0);
-  // Wide: the editor's column, when shorter than the Generator, stays where
-  // it is in the view as the page scrolls (its end held at the view's end)
-  // until it ends with the Generator.
-  let stickTop = $state(0);
   function scroller(el) {
     for (let p = el?.parentElement; p; p = p.parentElement) {
       const o = getComputedStyle(p).overflowY;
@@ -140,32 +136,25 @@
     const page = sc === document.scrollingElement;
     const viewTop = page ? 0 : sc.getBoundingClientRect().top;
     const viewH = page ? innerHeight : sc.clientHeight;
-    const left = slotEl.parentElement;
-    // Wide, the column sits pushed down by its sticky top: measure from where
-    // it would be unpushed (the Generator column's top), else the push feeds back.
-    const push = wide && genEl ? Math.max(0, left.getBoundingClientRect().top - genEl.parentElement.getBoundingClientRect().top) : 0;
-    const box = slotEl.getBoundingClientRect();
-    const slot = { top: box.top - push, bottom: box.bottom - push, height: box.height };
+    const slot = slotEl.getBoundingClientRect();
     const ta = slotEl.querySelector('textarea');
     // The box's border and padding around the text area.
     const chrome = slot.height - (ta?.offsetHeight || 0);
-    const tail = Math.max(0, underEl.getBoundingClientRect().bottom - box.bottom);
+    const tail = Math.max(0, underEl.getBoundingClientRect().bottom - slot.bottom);
     const fromTop = viewH - (slot.top - viewTop + sc.scrollTop) - tail - BOTTOM;
     const fromTitle = viewH - (slot.top - titleEl.getBoundingClientRect().top) - tail - BOTTOM;
     const room = fromTop >= LEAST ? fromTop : fromTitle;
-    const col = wide && genEl ? genEl.getBoundingClientRect().bottom - slot.top - tail : Infinity;
-    const want = wide ? Math.max(LEAST, Math.min(room, col)) : Math.max(Math.min(LEAST, natural), Math.min(room, natural));
+    const want = wide ? Math.max(LEAST, room) : Math.max(Math.min(LEAST, natural), Math.min(room, natural));
     fitH = Math.max(0, Math.round(want - chrome));
-    stickTop = Math.max(0, Math.round(viewH - BOTTOM - (left.offsetHeight - slot.height + want)));
   }
   let frame = 0;
   const remeasure = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(measure); };
-  // loop-safe: measure() sets only the box's height; what it reads (the Generator, the lists, the box's top) doesn't move with it
+  // loop-safe: measure() sets only the box's height; what it reads (the lists, the box's top) doesn't move with it
   $effect(() => {
-    wide; natural; showEditor; slotEl; underEl; genEl;
+    wide; natural; showEditor; slotEl; underEl;
     remeasure();
     const ro = new ResizeObserver(remeasure);
-    for (const el of [slotEl?.parentElement, underEl, genEl]) if (el) ro.observe(el);
+    for (const el of [slotEl?.parentElement, underEl]) if (el) ro.observe(el);
     addEventListener('resize', remeasure);
     return () => { ro.disconnect(); removeEventListener('resize', remeasure); cancelAnimationFrame(frame); };
   });
@@ -186,7 +175,7 @@
 <h4 bind:this={titleEl}>Java arguments ({lines.length}){#if extra.length}<span class="chip warn">Custom: {extra.length} flag{extra.length === 1 ? '' : 's'} the generator doesn't cover</span>{/if}</h4>
 <div class="tiny muted hint">One per line, saved to user_jvm_args.txt. Edit them by hand or with the Generator; type -XX:, -X or -D for suggestions and hover a flag to see what it does.{hasArgsFile ? '' : ' This server has no user_jvm_args.txt yet; its start script may not read one.'}</div>
 {#snippet generator()}
-  <div class="gen" role="region" aria-label="Generator" bind:this={genEl}>
+  <div class="gen" role="region" aria-label="Generator">
     <div class="phead"><b>Generator</b><span class="tiny muted">{major ? `Java ${major}${view?.target?.graalvm ? ' · GraalVM' : ''}` : 'Java version unknown'}</span></div>
     {#each rows as row, i (row.id)}
       {#if row.section && row.section !== rows[i - 1]?.section}<div class="sect">{row.section}</div>{/if}
@@ -213,10 +202,10 @@
   </div>
 {/if}
 <div class="argsgrid">
-  <div class="left" style:top={wide ? `${stickTop}px` : null}>
+  <div class="left">
     {#if showEditor}
       <div class="ed-slot" bind:this={slotEl}>
-        <JvmArgsEditor bind:value={flagsText} spans={view?.spans || []} {spansText} catalog={jvm?.catalog || []} dirty={dirty.flags} rows={edRows} fit={fitH} />
+        <JvmArgsEditor bind:value={flagsText} spans={view?.spans || []} {spansText} catalog={jvm?.catalog || []} dirty={dirty.flags} rows={edRows} fit={fitH} fill={wide} />
       </div>
     {:else}
       {@render generator()}
@@ -323,8 +312,8 @@
   @container (max-width: 640px) { .mem { grid-template-columns: 1fr; gap: 8px; } .mem .ctl { justify-content: flex-start; } }
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 380px; display: block; }
   /* Narrow: Editor | Generator tabs over one column. Wide: the editor, its
-     tools and lists on the left; the generator a full-height column on the
-     right that grows with its rows (no scroll inside). */
+     tools and lists on the left; the generator on the right, as tall as they
+     are and scrolling inside. */
   .argsbox { container-type: inline-size; }
   .panes { display: flex; margin-bottom: 8px; border-bottom: 1px solid var(--line); }
   .argsgrid { display: flex; flex-direction: column; gap: 12px 20px; }
@@ -332,8 +321,10 @@
   .ed-slot { min-width: 0; }
   @container (min-width: 760px) {
     .argsgrid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; align-items: stretch; }
-    .gencol { min-width: 0; border-left: 1px solid var(--line); padding-left: 20px; }
-    .left { position: sticky; align-self: start; }
+    /* Out of flow, so the row's height is the editor column's alone. */
+    .gencol { position: relative; min-width: 0; border-left: 1px solid var(--line); }
+    .gencol .gen { position: absolute; inset: 0 0 0 20px; overflow-y: auto; padding-right: 8px; }
+    .left { align-self: start; }
   }
   .gen { min-width: 0; }
   .phead { display: flex; align-items: center; gap: 8px; padding: 2px 0 4px; }

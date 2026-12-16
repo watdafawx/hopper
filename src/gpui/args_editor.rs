@@ -309,6 +309,11 @@ impl ArgsEditor {
         self.line_height(cx) * rows + pad(cx)
     }
 
+    /// The editor `h` tall, for a page that sizes it itself (no handle).
+    pub fn filled(&self, editor: impl IntoElement, h: Pixels) -> Stateful<Div> {
+        div().id("java-args").relative().w_full().h(h).child(div().size_full().child(editor))
+    }
+
     /// The editor `h` tall with a handle on its bottom edge: drag it to set
     /// the height (saved in the settings), double-click it to fit the flags
     /// again. `lens` finds this editor in the view that draws it.
