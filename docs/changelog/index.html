@@ -148,6 +148,13 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-115-3"><div class="relhead"><h2>Hopper 0.115.3</h2><span class="when">17 Dec 2026</span></div>
+<article class="cl">
+      <h3>A picked mod is unpicked once it is synced</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>Pick a mod on a server&rsquo;s sync tab, press &ldquo;Sync to server&rdquo;, and the bar at the bottom still pointed at it.</dd><dt>After</dt><dd>The pick goes once the mod has nothing left to sync, and the bar goes with it.</dd></dl><ul class="files"><li>crates/hopper-core/src/rigsync.rs</li><li>src/gpui/rigsync.rs</li></ul>
+<div class="shots"><figure class="cshot"><a href="img/0.115.3-sync-after.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.115.3-sync-after.jpg" alt="A server&rsquo;s sync tab after syncing: everything in sync and no selection bar" loading="lazy"></a><figcaption>After syncing with a mod picked (test server).</figcaption></figure></div>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>A test pack and a server folder on a test PC.</li><li>Not tried with a remote Hopper Server.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-115-2"><div class="relhead"><h2>Hopper 0.115.2 · Hopper Server 0.91.6</h2><span class="when">17 Dec 2026</span></div>
 <article class="cl">
       <h3>No more &ldquo;Earlier versions&rdquo; rows full of repeats</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>A mod that pastes older releases into each file showed &ldquo;Earlier versions&rdquo; under versions, holding copies of the ones listed below.</dd><dt>After</dt><dd>The row shows only when it holds something not listed below.</dd></dl><ul class="files"><li>crates/hopper-core/src/changelog_trim.rs</li><li>crates/hopper-core/src/install.rs</li></ul>
