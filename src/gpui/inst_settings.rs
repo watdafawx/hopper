@@ -222,9 +222,18 @@ pub struct InstanceSettings {
     cf_loader: Option<String>,
     /// Writing the loader and pack into CurseForge's file.
     cf_writing: bool,
-    /// The form's scroll, to bring Memory up (the header's memory fact).
+    /// The section shown (General, Java, Group sync); edits in the others stay.
+    section: Section,
+    /// The form's scroll, back to the top on a section change.
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    General,
+    Java,
+    Group,
 }
 
 impl InstanceSettings {
@@ -232,7 +241,11 @@ impl InstanceSettings {
         let name = cx.new(|cx| InputState::new(window, cx));
         let window_form = cx.new(|cx| WindowForm::new(window, cx));
         let default_mem = store.read(cx).settings().default_memory_mb;
-        let java = cx.new(|cx| JavaForm::new(store.clone(), Some(default_mem), window, cx));
+        let java = cx.new(|cx| {
+            let mut f = JavaForm::new(store.clone(), Some(default_mem), window, cx);
+            f.set_titled(true);
+            f
+        });
         let mut subs = Vec::new();
         for input in [&name] {
             subs.push(cx.subscribe(input, |_, _, e: &InputEvent, cx| {
@@ -273,6 +286,7 @@ impl InstanceSettings {
             loader_changes: None,
             cf_loader: None,
             cf_writing: false,
+            section: Section::General,
             scroll: ScrollHandle::new(),
             _subscriptions: subs,
         };
@@ -290,15 +304,18 @@ impl InstanceSettings {
         view
     }
 
-    /// Scrolls Memory and Java to the top (once the form is laid out).
+    /// Opens the Java section, Memory on top (the header's memory fact).
     pub fn jump_to_memory(&mut self, cx: &mut Context<Self>) {
-        // The form's second part (see `render`): Memory, Java, arguments.
-        self.scroll.scroll_to_top_of_item(1);
-        cx.notify();
+        self.show_section(Section::Java, cx);
     }
 
-    /// Scrolls the Minecraft version into view (the header's Minecraft fact).
+    /// Opens General, the Minecraft version on top (the header's Minecraft fact).
     pub fn jump_to_minecraft(&mut self, cx: &mut Context<Self>) {
+        self.show_section(Section::General, cx);
+    }
+
+    fn show_section(&mut self, s: Section, cx: &mut Context<Self>) {
+        self.section = s;
         self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
@@ -1452,8 +1469,10 @@ impl Render for InstanceSettings {
         self.java.update(cx, |j, cx| j.set_shared_args(shares_args, cx));
         let name_now = self.name.read(cx).value().trim().to_string();
         let name_note = self.took_note(Took::Name, &name_now, cx);
+        // No Group sync section for an instance outside a group (as the
+        // field it was before).
+        let section = if self.section == Section::Group && group_sync.is_none() { Section::General } else { self.section };
         let top = settings_form(rem)
-            .when_some(group_sync, |f, block| f.child(Field::new().label("Group sync").items_start().child(block)))
             .child(
                 Field::new().label("Name").when(name_note.is_some(), |f| f.items_start()).child(
                     v_flex()
@@ -1589,24 +1608,51 @@ impl Render for InstanceSettings {
                         widgets::caption("All saved", cx).into_any_element()
                     }),
             );
+        // The sections as the app's other in-page tabs (Logs & performance):
+        // the same tabs, with the same room above and below.
+        let mut tabs: Vec<(SharedString, Option<usize>)> = vec![("General".into(), None), ("Java".into(), None)];
+        let mut order = vec![Section::General, Section::Java];
+        if group_sync.is_some() {
+            tabs.push(("Group sync".into(), None));
+            order.push(Section::Group);
+        }
+        let picked = order.iter().position(|s| *s == section).unwrap_or(0);
+        let tabs = widgets::underline_tabs(
+            "inst-settings-sections",
+            tabs,
+            picked,
+            cx.listener(move |this, ix: &usize, _, cx| {
+                if let Some(s) = order.get(*ix) {
+                    this.show_section(*s, cx);
+                }
+            }),
+            cx,
+        );
+        let parts: Vec<AnyElement> = match section {
+            Section::General => vec![top.into_any_element(), bottom.into_any_element()],
+            Section::Java => vec![self.java.clone().into_any_element()],
+            Section::Group => vec![
+                settings_form(rem)
+                    .when_some(group_sync, |f, block| f.child(Field::new().label("Group sync").items_start().child(block)))
+                    .into_any_element(),
+            ],
+        };
         v_flex()
             .size_full()
+            .child(h_flex().flex_none().justify_center().px_6().pt_3().child(div().w_full().max_w(rems(FORM_W)).child(tabs)))
             .child(
                 // Centred in a column like the Settings page, rather than
                 // left-aligned with the room to its right empty.
-                // Its parts are the scroll's own children, so Memory can be
-                // scrolled to (`jump_to_memory`).
                 div().relative().flex_1().min_h_0().child(
                 v_flex()
                     .id("instance-settings")
                     .size_full()
                     .px_6()
+                    .pt_3()
                     .pb_6()
                     .items_center()
                     .gap_3()
-                    .children([top.into_any_element(), self.java.clone().into_any_element(), bottom.into_any_element()].map(|part| {
-                        div().w_full().max_w(rems(FORM_W)).child(part)
-                    }))
+                    .children(parts.into_iter().map(|part| div().w_full().max_w(rems(FORM_W)).child(part)))
                     .track_scroll(&self.scroll)
                     .overflow_y_scroll(),
                 )

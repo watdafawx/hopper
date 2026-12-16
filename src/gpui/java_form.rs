@@ -5,9 +5,9 @@ use crate::store::Store;
 use crate::widgets;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::form::{Field, Form};
+use gpui_kit::component::form::Form;
 use gpui_kit::component::input::{Editor, Input, InputEvent, InputState};
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use crate::args_editor::{self, ArgsEditor};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use crate::switch::Switch;
@@ -109,9 +109,15 @@ pub struct JavaForm {
     /// Under the slider while it's at the left end: why Hopper picked that
     /// amount (an instance whose memory Hopper picks).
     memory_hint: Option<String>,
-    /// The generator panel: open or closed as the player left it; None
-    /// until then, when it's open while it fits beside the editor.
-    generator: Option<bool>,
+    /// Narrow (no room for the Generator's column): the Generator shows in
+    /// the editor's place.
+    gen_tab: bool,
+    /// Under the arguments: Suggestions (true) or Problems as the player
+    /// picked; None until then (Problems while there are any).
+    below: Option<bool>,
+    /// The arguments carry their own "Java arguments" title (a page with no
+    /// label beside them: an instance's Java section).
+    titled: bool,
     /// The width of the arguments field on the last frame, in pixels.
     region_w: Rc<std::cell::Cell<f32>>,
     /// The arguments shown one by one, each explained on hover or click.
@@ -209,7 +215,9 @@ impl JavaForm {
             fallback_memory,
             fallback_label: "Default",
             memory_hint: None,
-            generator: None,
+            gen_tab: false,
+            below: None,
+            titled: false,
             region_w: Rc::default(),
             show_flags: false,
             problems_open: false,
@@ -514,22 +522,53 @@ impl JavaForm {
             .or_else(|| hopper::java::inspect(std::path::Path::new(&self.java_path)))
     }
 
-    /// The Memory, Java and Java arguments fields.
-    fn fields(&self, rem: Pixels, cx: &mut Context<Self>) -> Vec<Field> {
+    /// Says the arguments carry their own "Java arguments" title (a page
+    /// with no label beside them).
+    pub fn set_titled(&mut self, on: bool) {
+        self.titled = on;
+    }
+
+    /// An instance's Java section: Java and Memory on one line over the
+    /// arguments, Memory above the Generator's column; stacked when narrow.
+    fn section(&self, rem: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let [memory, java, args] = self.parts(rem, cx);
-        let mut memory_field = Field::new().label("Memory").child(memory);
+        let wide = self.is_wide(rem);
+        let theme = cx.theme().clone();
         // Only while Hopper picks: a dragged slider is the player's own amount.
-        if let Some(hint) = self.memory_hint.clone().filter(|_| self.memory_mb == 0) {
-            memory_field = memory_field.description(hint);
-        }
-        vec![
-            memory_field,
-            Field::new().label("Java").items_start().child(java),
-            Field::new()
-                .label("Java arguments")
+        let hint = self.memory_hint.clone().filter(|_| self.memory_mb == 0);
+        let memory = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            // As tall as the Java picker, so the slider sits level with its label.
+            .child(h_flex().h(rems(2.25)).child(memory))
+            .children(hint.map(|h| widgets::caption(h, cx).text_xs()));
+        // The label is as tall as the field beside it, so their text lines up.
+        let field_h = rems(2.25);
+        let label = |text: &'static str| {
+            h_flex().flex_none().w(rems(5.)).h(field_h).text_sm().font_weight(FontWeight::MEDIUM).child(text)
+        };
+        let java_row = h_flex().flex_1().min_w_0().items_start().child(label("Java")).child(div().flex_1().min_w_0().child(java));
+        let memory_row = h_flex().items_start().child(label("Memory")).child(memory);
+        let top = if wide {
+            h_flex()
+                .w_full()
                 .items_start()
-                .child(args),
-        ]
+                .child(java_row)
+                // Over the Generator's column, edge to edge.
+                .child(memory_row.flex_none().w(self.side_w(rem)).ml_6().pl_6().border_l_1().border_color(transparent_black()))
+                .into_any_element()
+        } else {
+            v_flex().w_full().gap_3().child(java_row.w_full()).child(memory_row.w_full()).into_any_element()
+        };
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_4()
+            .child(top)
+            .child(div().w_full().h_px().bg(theme.border))
+            .child(args)
+            .into_any_element()
     }
 
     /// The memory slider, the Java picker and the arguments box, for a
@@ -578,10 +617,14 @@ impl JavaForm {
             .child(div().flex_1().min_w_0().child(Slider::new(&self.memory)))
             .child(
                 div()
+                    .id("memory-note")
                     .flex_none()
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(memory_note),
+                    .child(memory_note)
+                    .tooltip(|w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("The left thumb sets -Xms, the right one -Xmx.").build(w, cx)
+                    }),
             );
 
         let current = match &picked {
@@ -735,66 +778,56 @@ impl JavaForm {
         let problems = jvm_editor::problems(self.args.state.read(cx).value().as_ref(), target, slider);
 
         let saved = self.presets(cx);
-        let presets = h_flex()
-            .gap_1()
-            .flex_wrap()
-            .child(widgets::caption("Presets", cx).text_xs().pr_1())
-            .children(hopper::java::presets(self.side).into_iter().map(|(name, args)| {
-                Button::new(SharedString::from(format!("preset:{name}")))
-                    .xsmall()
-                    .ghost()
-                    .label(name)
-                    .tooltip(args)
-                    .on_click(cx.listener(move |this, _, w, cx| this.set_args(args, w, cx)))
-            }))
-            .children(saved.iter().enumerate().map(|(i, p)| {
-                let args = p.args.clone();
-                Button::new(("saved-preset", i))
-                    .xsmall()
-                    .outline()
-                    .label(p.name.clone())
-                    .tooltip(if p.args.is_empty() { "No arguments".to_string() } else { p.args.clone() })
-                    .on_click(cx.listener(move |this, _, w, cx| this.set_args(&args, w, cx)))
-            }))
-            .child(
-                Button::new("preset-save")
-                    .xsmall()
-                    .ghost()
-                    .icon(IconName::Plus)
-                    .label("Save as preset")
-                    .tooltip("Saves the arguments above under a name")
-                    .on_click(cx.listener(|this, _, w, cx| this.start_naming(Naming::New, w, cx))),
-            )
-            .when(!saved.is_empty(), |r| {
-                r.child(
-                    Button::new("preset-manage")
-                        .xsmall()
-                        .ghost()
-                        .icon(IconName::Pencil)
-                        .label("Edit presets")
-                        .selected(self.managing)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.managing = !this.managing;
-                            cx.notify();
-                        })),
-                )
-            })
-            .child(
-                Button::new("preset-clear")
-                    .xsmall()
-                    .ghost()
-                    .label("Clear")
-                    .on_click(cx.listener(|this, _, w, cx| this.set_args("", w, cx))),
-            );
+        let wide = self.is_wide(rem);
+        let view = cx.entity();
+
+        // Hopper's presets, the saved ones and what manages them in one menu,
+        // so the header stays one line.
+        let presets = {
+            let built_in = hopper::java::presets(self.side);
+            let saved: Vec<(String, String)> = saved.iter().map(|p| (p.name.clone(), p.args.clone())).collect();
+            let view = view.clone();
+            Button::new("java-presets")
+                .small()
+                .outline()
+                .icon(IconName::Bookmark)
+                .map(|b| if wide { b.label("Presets").dropdown_caret(true) } else { b.tooltip("Presets") })
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (name, args) in built_in {
+                        let view = view.clone();
+                        menu = menu.item(PopupMenuItem::new(name).on_click(move |_, w, cx| view.update(cx, |this, cx| this.set_args(args, w, cx))));
+                    }
+                    if !saved.is_empty() {
+                        menu = menu.separator();
+                    }
+                    for (name, args) in &saved {
+                        let (view, args) = (view.clone(), args.clone());
+                        menu = menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, w, cx| view.update(cx, |this, cx| this.set_args(&args, w, cx))));
+                    }
+                    menu = menu.separator();
+                    if !saved.is_empty() {
+                        let view = view.clone();
+                        menu = menu.item(PopupMenuItem::new("Edit presets").icon(IconName::Pencil).on_click(move |_, _, cx| {
+                            view.update(cx, |this, cx| {
+                                this.managing = !this.managing;
+                                cx.notify();
+                            })
+                        }));
+                    }
+                    let view = view.clone();
+                    menu.item(PopupMenuItem::new("Clear").on_click(move |_, w, cx| view.update(cx, |this, cx| this.set_args("", w, cx))))
+                })
+        };
 
         let naming = self.naming.map(|n| {
             h_flex()
                 .gap_2()
+                .flex_wrap()
                 .child(div().w(rems(16.)).child(Input::new(&self.name).small()))
                 .child(
                     Button::new("name-save")
                         .small()
-                        .primary()
+                        .outline()
                         .label(match n {
                             Naming::New => "Save",
                             Naming::Rename(_) => "Rename",
@@ -818,7 +851,8 @@ impl JavaForm {
 
         let manage = (self.managing && !saved.is_empty()).then(|| {
             v_flex()
-                .max_w(rems(40.))
+                .w_full()
+                .min_w_0()
                 .gap_1()
                 .children(saved.iter().enumerate().map(|(i, p)| {
                     h_flex()
@@ -836,7 +870,7 @@ impl JavaForm {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(widgets::caption(p.args.clone(), cx).text_xs()),
+                                .child(widgets::caption(p.args.clone(), cx).text_xs().truncate()),
                         )
                         .child(
                             Button::new(("preset-rename", i))
@@ -886,6 +920,18 @@ impl JavaForm {
                                 })),
                         )
                 }))
+                .child(
+                    h_flex().child(
+                        Button::new("preset-manage-done")
+                            .xsmall()
+                            .ghost()
+                            .label("Done")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.managing = false;
+                                cx.notify();
+                            })),
+                    ),
+                )
         });
 
         // Every flag in use, each explained on hover or click.
@@ -898,7 +944,6 @@ impl JavaForm {
             h_flex()
                 .w_0()
                 .min_w_full()
-                .max_w(rems(40.))
                 .flex_wrap()
                 .gap_1()
                 .children(tokens.iter().enumerate().map(|(i, t)| {
@@ -933,7 +978,6 @@ impl JavaForm {
                 h_flex()
                     .w_0()
                     .min_w_full()
-                    .max_w(rems(40.))
                     .gap_2()
                     .items_start()
                     .text_sm()
@@ -952,11 +996,12 @@ impl JavaForm {
                     )
             });
 
-        let wide = self.is_wide(rem);
-        let open = self.generator_open(rem);
+        // Narrow, the Generator takes the editor's place (its tab picked).
+        let gen_tab = !wide && self.gen_tab;
 
         // The box: fits the flags up to 12 rows, then scrolls; or the height
-        // dragged on its bottom edge. Beside the Generator it's never short.
+        // dragged on its bottom edge. Beside the Generator it grows to the
+        // column's height, so no room is left empty under it.
         let h = {
             let h = self.args.height(self.store.read(cx).settings().java_args_rows, cx);
             if wide { h.max(rems(19.).to_pixels(rem)) } else { h }
@@ -964,112 +1009,122 @@ impl JavaForm {
         let editor = {
             let editor = Editor::new(&self.args.state).h_full();
             let boxed = self.args.with_handle(editor, h, |this: &mut Self| &mut this.args, &self.store, cx).child(self.args.menu());
-            self.args.keys(if wide { boxed } else { boxed.max_w(rems(FIELD_W)) })
+            let boxed = if wide { boxed.h_auto().flex_1().min_h(h) } else { boxed };
+            self.args.keys(boxed)
         };
-        let advice = self.advice_list(target, cx).map(|l| div().w_0().min_w_full().child(l));
-        let tools = h_flex()
+
+        // One line: what it is and how many, then the tools; narrow, the
+        // Editor / Generator tabs lead and the tools are icons.
+        let theme = cx.theme().clone();
+        let count = (n_flags > 0).then(|| {
+            widgets::caption(format!("{n_flags} flag{}", if n_flags == 1 { "" } else { "s" }), cx)
+                .text_xs()
+                .flex_none()
+        });
+        let header = h_flex()
+            .w_full()
+            .min_w_0()
             .gap_2()
-            .flex_wrap()
+            .map(|r| {
+                if wide {
+                    r.when(self.titled, |r| {
+                        r.child(div().flex_none().text_base().font_weight(FontWeight::SEMIBOLD).child("Java arguments"))
+                    })
+                } else {
+                    r.child(widgets::underline_tabs(
+                        "java-args-view",
+                        vec![("Editor".into(), None), ("Generator".into(), None)],
+                        usize::from(gen_tab),
+                        cx.listener(|this, ix: &usize, _, cx| {
+                            this.gen_tab = *ix == 1;
+                            cx.notify();
+                        }),
+                        cx,
+                    ))
+                }
+            })
+            .children(count)
+            .child(div().flex_1())
+            .child(presets)
             .child(
-                Button::new("generator")
+                Button::new("preset-save")
                     .small()
-                    .map(|b| if open { b.primary() } else { b.outline() })
-                    .icon(IconName::SlidersHorizontal)
-                    .label("Generator")
-                    .tooltip("Pick options and Hopper writes the arguments")
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        this.generator = Some(!this.generator_open(w.rem_size()));
-                        cx.notify();
-                    })),
+                    .ghost()
+                    .icon(IconName::Plus)
+                    .map(|b| if wide { b.label("Save as preset") } else { b.tooltip("Save as preset") })
+                    .on_click(cx.listener(|this, _, w, cx| this.start_naming(Naming::New, w, cx))),
             )
             .when(n_flags > 0, |r| {
                 r.child(
                     Button::new("explain-flags")
                         .small()
                         .ghost()
-                        .icon(if self.show_flags { IconName::ChevronDown } else { IconName::ChevronRight })
-                        .label("Explain each")
+                        .icon(IconName::BookOpen)
+                        .selected(self.show_flags)
+                        .map(|b| if wide { b.label("Explain each") } else { b.tooltip("Explain each") })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.show_flags = !this.show_flags;
                             this.explained = None;
                             cx.notify();
                         })),
                 )
-            })
-            .child(widgets::caption("The memory slider sets -Xms (left) and -Xmx (right).", cx).text_xs());
-        let presets_row = h_flex()
-            .w_full()
-            .when(!wide, |r| r.max_w(rems(FIELD_W)))
-            .items_start()
-            .gap_2()
-            .child(presets.flex_1().min_w_0())
-            .when(n_flags > 0, |r| {
-                r.child(
-                    widgets::caption(format!("{n_flags} flag{}", if n_flags == 1 { "" } else { "s" }), cx)
-                        .text_xs()
-                        .flex_none()
-                        .pt_0p5(),
-                )
             });
-        let problems_el = self.problems_card(&problems, cx);
 
-        let body = if wide {
-            // Editor, presets and count on the left; what's wrong and the
-            // Generator on the right, at least the editor's height; the
-            // Generator scrolls inside what is left.
-            let side_w = (f32::from(self.region_w.get()) * 0.36).clamp(
-                f32::from(rems(side::SIDE_MIN).to_pixels(rem)),
-                f32::from(rems(side::SIDE_MAX).to_pixels(rem)),
-            );
-            let left = v_flex()
-                .flex_1()
-                .min_w(rems(26.))
-                .gap_2()
-                .child(editor)
-                .child(presets_row)
-                .children(naming)
-                .children(manage)
-                .children(advice)
-                .child(tools)
-                .children(flags)
-                .children(explained);
-            let right = v_flex()
-                .flex_none()
-                .w(px(side_w))
-                .min_h(h + px(36.))
-                .gap_3()
-                .children(problems_el)
-                .children(open.then(|| self.generator_panel(target, true, cx)));
-            h_flex().w_full().items_start().gap_5().child(left).child(right).into_any_element()
+        // Problems and Suggestions: tabs under the editor, in both widths.
+        let below = self.below_tabs(&problems, target, rem, cx);
+        let body: AnyElement = if gen_tab {
+            self.generator_panel(target, rem, cx)
         } else {
-            // Takes its column's width and asks for none of its own: a narrow
-            // page wraps the generator's rows rather than cutting them off.
-            let generator = open.then(|| div().w_0().min_w_full().child(self.generator_panel(target, false, cx)));
             v_flex()
                 .w_full()
                 .min_w_0()
+                .when(wide, |c| c.flex_1())
                 .gap_2()
                 .child(editor)
-                .children(problems_el.map(|p| div().w_0().min_w_full().max_w(rems(FIELD_W)).child(p)))
-                .children(advice)
-                .child(presets_row)
-                .children(naming)
-                .children(manage)
-                .child(tools)
-                .children(generator)
                 .children(flags)
                 .children(explained)
                 .into_any_element()
+        };
+        let left = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_3()
+            .child(header)
+            .children(naming)
+            .children(manage)
+            .child(body)
+            .children(below);
+        let area = if wide {
+            // The Generator: a column of its own the height of its rows,
+            // never cut off and never scrolling inside.
+            h_flex()
+                .w_full()
+                .items_stretch()
+                .child(left)
+                .child(
+                    div()
+                        .flex_none()
+                        .w(self.side_w(rem))
+                        .ml_6()
+                        .pl_6()
+                        .border_l_1()
+                        .border_color(theme.border)
+                        .child(self.generator_panel(target, rem, cx)),
+                )
+                .into_any_element()
+        } else {
+            left.into_any_element()
         };
         // Measured on every frame (its width decides the layout of the next).
         let measure = {
             let (w, entity) = (self.region_w.clone(), cx.entity_id());
             let at = f32::from(rems(side::WIDE_AT).to_pixels(rem));
+            let two = f32::from(rems(side::TWO_COLS_AT).to_pixels(rem));
             canvas(
                 move |bounds, _, cx| {
-                    let was = w.get() >= at;
+                    let was = (w.get() >= at, w.get() >= two);
                     w.set(f32::from(bounds.size.width));
-                    if was != (w.get() >= at) {
+                    if was != (w.get() >= at, w.get() >= two) {
                         cx.defer(move |cx| cx.notify(entity));
                     }
                 },
@@ -1078,7 +1133,7 @@ impl JavaForm {
             .absolute()
             .inset_0()
         };
-        let args = div().relative().w_full().min_w_0().child(body).child(measure);
+        let args = div().relative().w_full().min_w_0().child(area).child(measure);
 
         // What came in from outside while the form was open (a group's sync):
         // the quiet "Updated by" line, or the choice when an edit is in the way.
@@ -1155,23 +1210,13 @@ impl JavaForm {
             v_flex()
                 .w_full()
                 .min_w_0()
-                .max_w(rems(FIELD_W))
                 .gap_1()
-                .p_2()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(theme.border)
                 .child(
                     h_flex()
                         .px_2()
                         .gap_3()
                         .justify_between()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(format!("{n} thing{} to improve", if n == 1 { "" } else { "s" })),
-                        )
+                        .child(widgets::caption(format!("{n} thing{} to improve", if n == 1 { "" } else { "s" }), cx).text_xs())
                         .child(
                             Button::new("advice-all")
                                 .xsmall()
@@ -1188,9 +1233,7 @@ impl JavaForm {
 
 impl Render for JavaForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rem = window.rem_size();
-        let fields = self.fields(rem, cx);
-        settings_form(rem).children(fields)
+        self.section(window.rem_size(), cx)
     }
 }
 
@@ -1229,7 +1272,7 @@ fn gen_row(label: &str, note: String, control: AnyElement, cx: &App) -> AnyEleme
             // Narrower than this, the control goes under the sentence.
             v_flex()
                 .flex_1()
-                .min_w(rems(14.))
+                .min_w(rems(10.))
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label.to_string()))
                 .child(div().text_xs().text_color(cx.theme().muted_foreground).child(note)),
         )
