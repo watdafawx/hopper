@@ -246,6 +246,22 @@ fn jar_with(files: &[(&str, &str)]) -> std::io::Cursor<Vec<u8>> {
 }
 
 #[test]
+fn jar_for_every_loader_without_mods_toml() {
+    let both = jar_with(&[
+        ("fabric.mod.json", r#"{"id":"lazyyyyy","name":"lazyyyyy"}"#),
+        ("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nFMLModType: GAMELIBRARY\n"),
+    ]);
+    let info = jar::read_from(both).unwrap();
+    assert_eq!(jar::misfit(&info, "1.21.1", "neoforge"), None);
+    assert_eq!(jar::misfit(&info, "1.21.1", "forge"), None);
+    assert_eq!(jar::misfit(&info, "1.21.1", "fabric"), None);
+    // A Fabric-only jar is still refused on NeoForge.
+    let fabric = jar_with(&[("fabric.mod.json", r#"{"id":"x"}"#), ("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")]);
+    let info = jar::read_from(fabric).unwrap();
+    assert!(jar::misfit(&info, "1.21.1", "neoforge").unwrap().contains("Fabric mod"));
+}
+
+#[test]
 fn jar_metadata() {
     let fabric = jar_with(&[(
         "fabric.mod.json",
