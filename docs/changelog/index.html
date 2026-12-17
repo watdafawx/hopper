@@ -148,6 +148,12 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-115-4"><div class="relhead"><h2>Hopper 0.115.4 &middot; Hopper Server 0.91.7</h2><span class="when">17 Dec 2026</span></div>
+<article class="cl">
+      <h3>A mod file for every loader installs on NeoForge and Forge</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>A mod whose one file runs on Fabric, Forge and NeoForge, but only carries Fabric info (lazyyyyy), was refused on NeoForge: &ldquo;This file is a Fabric mod; the instance uses NeoForge&rdquo;.</dd><dt>After</dt><dd>Forge and NeoForge count when the file marks itself as loadable by them. A Fabric-only mod is still refused there.</dd></dl><ul class="files"><li>crates/hopper-core/src/sources/jar.rs</li><li>crates/hopper-core/src/sources/tests.rs</li></ul>
+      <div><span class="tag warn">no card</span><ul class="tested"><li>No screenshots saved. lazyyyyy 0.16.2 and its two dependencies installed into a test NeoForge 1.21.1 pack on a test PC.</li><li>Not tried on a Hopper Server, or with Forge.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-115-3"><div class="relhead"><h2>Hopper 0.115.3</h2><span class="when">17 Dec 2026</span></div>
 <article class="cl">
       <h3>A picked mod is unpicked once it is synced</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>Pick a mod on a server&rsquo;s sync tab, press &ldquo;Sync to server&rdquo;, and the bar at the bottom still pointed at it.</dd><dt>After</dt><dd>The pick goes once the mod has nothing left to sync, and the bar goes with it.</dd></dl><ul class="files"><li>crates/hopper-core/src/rigsync.rs</li><li>src/gpui/rigsync.rs</li></ul>
