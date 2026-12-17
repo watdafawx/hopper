@@ -173,21 +173,45 @@ pub fn is_jar_logo(icon: &str) -> bool {
     logo_dir().is_some_and(|d| Path::new(icon).starts_with(d))
 }
 
-/// Saves a logo to the image cache as a PNG no bigger than [`LOGO_MAX`],
-/// named after its contents (two jars with one logo share the file).
+/// The file extension of a logo with several frames (GIF or WebP), else
+/// `None`. Re-saving one as a PNG keeps only its first frame.
+fn animated_ext(bytes: &[u8]) -> Option<&'static str> {
+    use image::AnimationDecoder as _;
+    let at = || std::io::Cursor::new(bytes);
+    let (ext, frames) = match image::guess_format(bytes).ok()? {
+        image::ImageFormat::Gif => ("gif", image::codecs::gif::GifDecoder::new(at()).ok()?.into_frames().take(2).count()),
+        image::ImageFormat::WebP => ("webp", image::codecs::webp::WebPDecoder::new(at()).ok()?.into_frames().take(2).count()),
+        _ => return None,
+    };
+    (frames == 2).then_some(ext)
+}
+
+/// Saves a logo to the image cache named after its contents (two jars with
+/// one logo share the file). A still one is a PNG no bigger than
+/// [`LOGO_MAX`]; an animated one is kept as it is (GIF or WebP, the cache
+/// plays it by its name), since a PNG would show only its first frame.
 pub fn save_logo(bytes: &[u8]) -> anyhow::Result<PathBuf> {
     let dir = logo_dir().ok_or_else(|| anyhow::anyhow!("no cache folder"))?;
-    let out = dir.join(format!("{}.png", sha1_smol::Sha1::from(bytes).digest()));
+    let name = sha1_smol::Sha1::from(bytes).digest();
+    let animated = animated_ext(bytes);
+    let out = dir.join(format!("{name}.{}", animated.unwrap_or("png")));
     if out.is_file() {
         return Ok(out);
     }
-    let img = image::load_from_memory(bytes)?;
-    let img = if img.width() > LOGO_MAX || img.height() > LOGO_MAX { img.thumbnail(LOGO_MAX, LOGO_MAX) } else { img };
-    let mut png = Vec::new();
-    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+    let png;
+    let saved: &[u8] = if animated.is_some() {
+        bytes
+    } else {
+        let img = image::load_from_memory(bytes)?;
+        let img = if img.width() > LOGO_MAX || img.height() > LOGO_MAX { img.thumbnail(LOGO_MAX, LOGO_MAX) } else { img };
+        let mut buf = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)?;
+        png = buf;
+        &png
+    };
     std::fs::create_dir_all(&dir)?;
     let tmp = out.with_extension("tmp");
-    std::fs::write(&tmp, &png)?;
+    std::fs::write(&tmp, saved)?;
     std::fs::rename(&tmp, &out)?;
     Ok(out)
 }
@@ -203,7 +227,7 @@ static CACHE: LazyLock<Mutex<StampCache<Looks>>> =
 /// or the authors), so old answers are worked out again; not for a new
 /// Hopper version, or every update would open every jar again before the
 /// window shows.
-pub const LOOKS_FORMAT: u32 = 1;
+pub const LOOKS_FORMAT: u32 = 2;
 
 fn cache() -> MutexGuard<'static, StampCache<Looks>> {
     CACHE.lock().unwrap_or_else(|e| e.into_inner())

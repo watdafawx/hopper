@@ -883,6 +883,45 @@ fn logo_is_saved_small() {
     assert_eq!(image::image_dimensions(&tiny).unwrap(), (16, 16));
 }
 
+/// A GIF of `frames` solid-colour frames, each 20 ms.
+fn gif(frames: u8) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut enc = image::codecs::gif::GifEncoder::new(&mut out);
+        for n in 0..frames {
+            let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([40 * n, 80, 200, 255]));
+            let delay = image::Delay::from_numer_denom_ms(20, 1);
+            enc.encode_frame(image::Frame::from_parts(img, 0, 0, delay)).unwrap();
+        }
+    }
+    out
+}
+
+#[test]
+fn an_animated_logo_is_saved_as_it_is_so_it_plays() {
+    let bytes = gif(2);
+    let saved = looks::save_logo(&bytes).unwrap();
+    assert_eq!(saved.extension().unwrap(), "gif");
+    assert_eq!(std::fs::read(&saved).unwrap(), bytes);
+    assert!(looks::is_jar_logo(&saved.to_string_lossy()));
+    // The UI plays a file by its name.
+    assert!(crate::imgcache::maybe_animated(&saved));
+}
+
+#[test]
+fn a_one_frame_gif_logo_is_saved_as_a_png() {
+    let saved = looks::save_logo(&gif(1)).unwrap();
+    assert_eq!(saved.extension().unwrap(), "png");
+    assert_eq!(image::image_dimensions(&saved).unwrap(), (8, 8));
+    assert!(!crate::imgcache::maybe_animated(&saved));
+}
+
+#[test]
+fn a_still_png_logo_is_still_saved_as_a_png() {
+    let saved = looks::save_logo(&png(16, 16)).unwrap();
+    assert_eq!(saved.extension().unwrap(), "png");
+}
+
 // ---- the peek: README links, and never CurseForge for a source mod ----
 
 #[test]
