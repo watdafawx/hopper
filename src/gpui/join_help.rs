@@ -322,7 +322,6 @@ fn mod_chip(store: &Entity<Store>, root: &Path, id: &str, jar: &str, key: usize,
         },
         cx,
     )
-    .flex_none()
     .text_sm()
     .into_any_element()
 }
