@@ -413,6 +413,9 @@ fn fixture(dir: &std::path::Path, k: &Key) -> Result<Page, Error> {
 
 type Cache = Mutex<HashMap<Key, Arc<Page>>>;
 
+/// How many issue pages are kept for the session.
+const CACHE_KEEP: usize = 40;
+
 fn cache() -> &'static Cache {
     static CACHE: OnceLock<Cache> = OnceLock::new();
     CACHE.get_or_init(Default::default)
@@ -428,7 +431,13 @@ pub fn page(repo: &str, filter: Filter, query: &str, page: u32) -> Result<Arc<Pa
         return Ok(p.clone());
     }
     let p = Arc::new(fetch(&k)?);
-    cache().lock().unwrap().insert(k, p.clone());
+    let mut c = cache().lock().unwrap();
+    // Pages in use are held by their panel as well: this only saves asking
+    // again, so past a count it starts over.
+    if c.len() >= CACHE_KEEP {
+        c.clear();
+    }
+    c.insert(k, p.clone());
     Ok(p)
 }
 

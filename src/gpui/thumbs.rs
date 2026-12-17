@@ -23,6 +23,11 @@ use std::time::{Duration, Instant};
 /// about 1,500 of them).
 pub const BUDGET: usize = 96 << 20;
 
+/// What the pictures of Browse's cards and mod pages ([`Cat::Browse`],
+/// [`Cat::Gallery`]) may hold apart from the rest: they come in hundreds
+/// per search and are not looked at again once the page is left.
+pub const WEB_BUDGET: usize = 40 << 20;
+
 /// Icons used within this long are never dropped: they are on screen, or were
 /// a moment ago (a view GPUI reuses without drawing it again isn't asking).
 const GRACE: Duration = Duration::from_secs(10);
@@ -180,12 +185,17 @@ enum State {
 pub struct Thumbs {
     shown: HashMap<(PathBuf, u32), State>,
     lru: Lru,
+    /// The Browse and Gallery pictures, held to [`WEB_BUDGET`].
+    web: Lru,
     me: WeakEntity<Thumbs>,
     /// Views to draw again for pictures that came in, and whether that
     /// redraw is on its way (see [`Thumbs::redraw_soon`]).
     redraw: HashSet<EntityId>,
     redraw_due: bool,
 }
+
+/// How often the budgets are checked with nothing drawing.
+const SWEEP_EVERY: Duration = Duration::from_secs(15);
 
 /// Pictures decoded this close together share one redraw.
 const REDRAW_AFTER: Duration = Duration::from_millis(50);
@@ -196,8 +206,21 @@ impl gpui_kit::Global for Holder {}
 
 /// Makes the app's icon cache.
 pub fn init(cx: &mut App) {
-    let e = cx.new(|cx| Thumbs { shown: HashMap::new(), lru: Lru::default(), me: cx.entity().downgrade(), redraw: HashSet::new(), redraw_due: false });
+    let e = cx.new(|cx| Thumbs { shown: HashMap::new(), lru: Lru::default(), web: Lru::default(), me: cx.entity().downgrade(), redraw: HashSet::new(), redraw_due: false });
+    let weak = e.downgrade();
     cx.set_global(Holder(e));
+    // The budget is otherwise held only when a picture is drawn or lands:
+    // after leaving Browse nothing is, and its pictures would sit over it.
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(SWEEP_EVERY).await;
+            let alive = weak.update(cx, |this, cx| this.trim(Instant::now(), None, cx));
+            if alive.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 /// `path` decoded no wider than `width` (never scaled up), as the BGRA
@@ -224,10 +247,10 @@ impl Thumbs {
         let key = (path.to_path_buf(), width);
         let now = Instant::now();
         match self.shown.get(&key) {
-            Some(State::Ready(img, _)) => {
-                let img = img.clone();
-                self.lru.touch(&key, bytes_of(&img), now);
-                self.trim(now, window, cx);
+            Some(State::Ready(img, c)) => {
+                let (img, c) = (img.clone(), *c);
+                self.lru_of(c).touch(&key, bytes_of(&img), now);
+                self.trim(now, Some(window), cx);
                 Some(Ok(img))
             }
             Some(State::Loading) => None,
@@ -252,7 +275,14 @@ impl Thumbs {
                         .await;
                     me.update(cx, |this, cx| {
                         match decoded {
-                            Ok(img) => this.keep(key, img, cat, Instant::now()),
+                            Ok(img) => {
+                                let now = Instant::now();
+                                this.keep(key, img, cat, now);
+                                // Pictures landing faster than they are
+                                // looked at (a fast flip) never hit the
+                                // cache, so the budget is held here too.
+                                this.trim(now, None, cx);
+                            }
                             Err(e) => {
                                 log::debug!("icon {}: {e:#}", key.0.display());
                                 this.shown.insert(key, State::Failed);
@@ -294,16 +324,16 @@ impl Thumbs {
     /// The widest copy of `path` already decoded, shown while the size asked
     /// for decodes: a resized panel keeps its pictures instead of blanking.
     fn stand_in(&mut self, path: &Path, now: Instant) -> Option<Arc<RenderImage>> {
-        let (key, img) = self
+        let (key, img, cat) = self
             .shown
             .iter()
             .filter_map(|(k, s)| match s {
-                State::Ready(img, _) if k.0 == path => Some((k, img)),
+                State::Ready(img, cat) if k.0 == path => Some((k, img, *cat)),
                 _ => None,
             })
-            .max_by_key(|(k, _)| k.1)
-            .map(|(k, img)| (k.clone(), img.clone()))?;
-        self.lru.touch(&key, bytes_of(&img), now);
+            .max_by_key(|(k, _, _)| k.1)
+            .map(|(k, img, cat)| (k.clone(), img.clone(), cat))?;
+        self.lru_of(cat).touch(&key, bytes_of(&img), now);
         Some(img)
     }
 
@@ -311,16 +341,28 @@ impl Thumbs {
     /// before it decoded is never asked for again, and uncounted it would
     /// never be dropped.
     fn keep(&mut self, key: (PathBuf, u32), img: Arc<RenderImage>, cat: Cat, now: Instant) {
-        self.lru.touch(&key, bytes_of(&img), now);
+        self.lru_of(cat).touch(&key, bytes_of(&img), now);
         self.shown.insert(key, State::Ready(img, cat));
     }
 
-    fn trim(&mut self, now: Instant, window: &mut Window, cx: &mut App) {
-        for key in self.lru.evict(BUDGET, now, GRACE) {
+    /// Which budget a picture of `cat` counts against.
+    fn lru_of(&mut self, cat: Cat) -> &mut Lru {
+        if matches!(cat, Cat::Browse | Cat::Gallery) { &mut self.web } else { &mut self.lru }
+    }
+
+    fn trim(&mut self, now: Instant, mut window: Option<&mut Window>, cx: &mut App) {
+        let mut gone = self.lru.evict(BUDGET, now, GRACE);
+        gone.extend(self.web.evict(WEB_BUDGET, now, GRACE));
+        if gone.is_empty() {
+            return;
+        }
+        for key in gone {
             if let Some(State::Ready(img, _)) = self.shown.remove(&key) {
-                cx.drop_image(img, Some(window));
+                cx.drop_image(img, window.as_deref_mut());
             }
         }
+        // Their pixels are free heap now: give it back to Windows.
+        hopper::heap::trim_soon();
     }
 }
 
@@ -392,6 +434,7 @@ pub fn release(cat: Cat, cx: &mut App) {
         keys.into_iter()
             .filter_map(|k| {
                 c.lru.remove(&k);
+                c.web.remove(&k);
                 match c.shown.remove(&k) {
                     Some(State::Ready(img, _)) => Some(img),
                     _ => None,
@@ -433,12 +476,12 @@ mod tests {
 
     #[test]
     fn a_picture_nobody_drew_is_counted_and_can_go() {
-        let mut t = Thumbs { shown: Default::default(), lru: Lru::default(), me: gpui_kit::WeakEntity::new_invalid(), redraw: Default::default(), redraw_due: false };
+        let mut t = Thumbs { shown: Default::default(), lru: Lru::default(), web: Lru::default(), me: gpui_kit::WeakEntity::new_invalid(), redraw: Default::default(), redraw_due: false };
         let frame = image::Frame::new(image::RgbaImage::new(8, 8));
         let at = Instant::now();
         t.keep(key(1), Arc::new(gpui_kit::RenderImage::new(vec![frame])), Cat::Gallery, at);
-        assert_eq!(t.lru.bytes(), 8 * 8 * 4);
-        assert_eq!(t.lru.evict(0, at + Duration::from_secs(60), GRACE), vec![key(1)]);
+        assert_eq!(t.web.bytes(), 8 * 8 * 4);
+        assert_eq!(t.web.evict(0, at + Duration::from_secs(60), GRACE), vec![key(1)]);
     }
 
     #[test]
@@ -469,7 +512,7 @@ mod tests {
 
     #[test]
     fn another_size_stands_in_while_one_decodes() {
-        let mut t = Thumbs { shown: Default::default(), lru: Lru::default(), me: gpui_kit::WeakEntity::new_invalid(), redraw: Default::default(), redraw_due: false };
+        let mut t = Thumbs { shown: Default::default(), lru: Lru::default(), web: Lru::default(), me: gpui_kit::WeakEntity::new_invalid(), redraw: Default::default(), redraw_due: false };
         let at = Instant::now();
         let img = |w| Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(w, 1))]));
         let path = PathBuf::from("a.png");

@@ -237,6 +237,9 @@ fn fetch(project: u64, page: u32) -> anyhow::Result<Page> {
 
 type Cache = Mutex<HashMap<(u64, u32), Arc<Page>>>;
 
+/// How many comment pages are kept for the session.
+const CACHE_KEEP: usize = 40;
+
 fn cache() -> &'static Cache {
     static CACHE: OnceLock<Cache> = OnceLock::new();
     CACHE.get_or_init(Default::default)
@@ -252,7 +255,14 @@ pub fn page(project: u64, page: u32) -> anyhow::Result<Arc<Page>> {
     match fetch(project, page) {
         Ok(p) => {
             let p = Arc::new(p);
-            cache().lock().unwrap().insert((project, page), p.clone());
+            let mut c = cache().lock().unwrap();
+            // Pages in use are held by their panel as well: this only saves
+            // asking again, so past a count it starts over.
+            if c.len() >= CACHE_KEEP {
+                c.clear();
+            }
+            c.insert((project, page), p.clone());
+            drop(c);
             Ok(p)
         }
         Err(e) => {

@@ -29,7 +29,7 @@ use hopper::cf::{self, Loader, SortField};
 use hopper::install::Plan;
 use hopper::instances::Instance;
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -246,6 +246,19 @@ impl PartialEq for Place {
 /// How many places Browse's history keeps.
 const HISTORY_KEEP: usize = 100;
 
+/// How many history places keep the list they showed (the rest are searched
+/// again when stepped back to): each holds every loaded result.
+const SNAP_KEEP: usize = 8;
+
+/// How many projects Browse keeps what it loaded for (page, files,
+/// dependencies, install plan, comments). Past that the one touched longest
+/// ago is let go; opening it again asks again.
+const RECENT_KEEP: usize = 30;
+
+/// What Browse's caches held at the last trim, for the memory log
+/// (`HOPPER_MEMLOG`), which has no handle on the view.
+pub(crate) static CACHE_REPORT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
 /// What Browse knows of an instance's global pack folders (Paxi…).
 #[derive(Default)]
 struct GlobalPacks {
@@ -379,6 +392,9 @@ pub struct BrowseView {
     /// were already listed (a page of repeats must still move on) and
     /// gains the "new" ones put on top.
     fetched: usize,
+    /// Projects whose loaded pages are kept, the one touched last at the back
+    /// (see [`Self::touch_project`]).
+    recent: VecDeque<u64>,
     detail: HashMap<u64, Load<Detail>>,
     /// Each project's files, asked apart from its page (there can be a
     /// thousand, 50 a request), so the description doesn't wait for them.
@@ -645,6 +661,7 @@ impl BrowseView {
             list_focus: cx.focus_handle(),
             key_want: None,
             fetched: 0,
+            recent: VecDeque::new(),
             detail: HashMap::new(),
             file_lists: HashMap::new(),
             pages: HashMap::new(),
@@ -1766,6 +1783,67 @@ impl BrowseView {
         if let Some(p) = self.hist.get_mut(self.hist_at) {
             p.snap = Some(snap);
         }
+        self.trim_snaps();
+    }
+
+    /// Lets go of the lists of the places farthest from this one, past
+    /// [`SNAP_KEEP`]; stepping to one searches again.
+    fn trim_snaps(&mut self) {
+        while self.hist.iter().filter(|p| p.snap.is_some()).count() > SNAP_KEEP {
+            let at = self.hist_at;
+            let far = self.hist.iter().enumerate().filter(|(_, p)| p.snap.is_some()).max_by_key(|(i, _)| i.abs_diff(at)).map(|(i, _)| i);
+            match far {
+                Some(i) => self.hist[i].snap = None,
+                None => break,
+            }
+        }
+    }
+
+    /// Notes that project `id` was looked at (opened, hovered ahead, planned),
+    /// and lets go of what was loaded for the one looked at longest ago when
+    /// more than [`RECENT_KEEP`] are held. The open project is never let go.
+    fn touch_project(&mut self, id: u64) {
+        if let Some(i) = self.recent.iter().position(|r| *r == id) {
+            self.recent.remove(i);
+        }
+        self.recent.push_back(id);
+        let open = self.selected_id();
+        let mut dropped = false;
+        while self.recent.len() > RECENT_KEEP {
+            let Some(i) = self.recent.iter().position(|r| Some(*r) != open) else { break };
+            let old = self.recent.remove(i).unwrap_or_default();
+            self.detail.remove(&old);
+            self.file_lists.remove(&old);
+            self.pages.remove(&old);
+            self.deps.remove(&old);
+            self.comments.remove(&old);
+            self.server_files.remove(&old);
+            self.plans.retain(|k, _| k.0 != old);
+            self.checks.retain(|k, _| k.0 != old);
+            dropped = true;
+        }
+        if dropped {
+            // The history keeps the projects it can step back to, no more.
+            let kept: HashSet<u64> = self.hist.iter().filter_map(|p| p.project).chain(open).collect();
+            self.hist_projects.retain(|id, _| kept.contains(id));
+            hopper::heap::trim_soon();
+        }
+        if let Ok(mut r) = CACHE_REPORT.lock() {
+            *r = format!(
+                "browse caches: recent {}, pages {}, detail {}, files {}, deps {}, plans {}, checks {}, comments {}, history {} ({} lists), results {}",
+                self.recent.len(),
+                self.pages.len(),
+                self.detail.len(),
+                self.file_lists.len(),
+                self.deps.len(),
+                self.plans.len(),
+                self.checks.len(),
+                self.comments.len(),
+                self.hist.len(),
+                self.hist.iter().filter(|p| p.snap.is_some()).count(),
+                self.results.len(),
+            );
+        }
     }
 
     /// Keeps how far the open project's panel is scrolled (and its tab),
@@ -1838,6 +1916,9 @@ impl BrowseView {
         self.stash_peek();
         self.stepping = true;
         self.opening = None;
+        // The list moves out of the history (it is stashed again on leaving)
+        // instead of being held twice.
+        let snap = self.hist[at].snap.take();
         let p = self.hist[at].clone();
         self.hist_at = at;
         self.source_quiet(p.modrinth, cx);
@@ -1859,7 +1940,7 @@ impl BrowseView {
         if !self.results.is_empty() && self.results_key == key && !self.bookmarked {
             // Same query as the list on screen (only the open project
             // differs): leave the list, and its scroll spot, alone.
-        } else if let Some(snap) = p.snap.filter(|n| n.key == key && !self.bookmarked) {
+        } else if let Some(snap) = snap.filter(|n| n.key == key && !self.bookmarked) {
             self.query_gen += 1;
             self.generation += 1;
             self.loading = false;
@@ -1904,6 +1985,7 @@ impl BrowseView {
 
     fn open_detail(&mut self, m: cf::Mod, cx: &mut Context<Self>) {
         let id = m.id;
+        self.touch_project(id);
         crate::img_log::want("peek", &format!("peek:{id}"));
         self.opening = None;
         let back = self.restore_spot.take().filter(|r| *r == id).and_then(|r| self.peek_spots.get(&r).copied());
@@ -2120,6 +2202,7 @@ impl BrowseView {
             self.pages
                 .retain(|_, (at, p)| matches!(p, PageLoad::Pending) || at.elapsed() < PAGE_FRESH);
         }
+        self.touch_project(id);
         self.pages.insert(id, (std::time::Instant::now(), PageLoad::Pending));
         cx.spawn(async move |this, cx| {
             let r = cx
@@ -2412,6 +2495,11 @@ impl BrowseView {
         if self.plans.contains_key(&key) {
             return;
         }
+        self.touch_project(m.id);
+        // Installing changes the mod count in the key: the plans and checks
+        // of the older counts are no use any more.
+        self.plans.retain(|k, _| !(k.0 == key.0 && k.1 == key.1));
+        self.checks.retain(|k, _| !(k.0 == key.0 && k.1 == key.1));
         self.plans.insert(key.clone(), Load::Loading);
         let (m, class) = (m.clone(), Some(m.class_id.unwrap_or(self.class)));
         cx.spawn(async move |this, cx| {
@@ -4940,6 +5028,7 @@ impl BrowseView {
     fn tab_picked(&mut self, wants: &TabWants, ix: usize, cx: &mut Context<Self>) {
         if wants.comments && ix == COMMENTS_TAB {
             self.want_comments(wants.id, false, cx);
+            self.want_comment_avatars(wants.id, crate::store::Lane::Soon, cx);
         }
         if let Some((at, repo)) = &wants.issues
             && *at == ix
@@ -5215,6 +5304,23 @@ impl BrowseView {
             .into_any_element()
     }
 
+    /// Asks for the pictures of the people in project `id`'s loaded comments.
+    fn want_comment_avatars(&mut self, id: u64, lane: crate::store::Lane, cx: &mut Context<Self>) {
+        let Some(c) = self.comments.get(&id) else { return };
+        let urls: Vec<String> = c
+            .pages
+            .iter()
+            .flat_map(|p| p.comments.iter())
+            .flat_map(|c| std::iter::once(c).chain(&c.replies))
+            .filter_map(|c| c.avatar.clone())
+            .collect();
+        self.store.update(cx, |s, _| {
+            urls.iter().for_each(|u| {
+                s.want_image_in(u, lane);
+            })
+        });
+    }
+
     /// Asks for project `id`'s first page of comments (again, after a
     /// failure), or with `more` its next page. One request at a time.
     fn want_comments(&mut self, id: u64, more: bool, cx: &mut Context<Self>) {
@@ -5239,20 +5345,14 @@ impl BrowseView {
                 c.busy = false;
                 match r {
                     Ok(p) => {
-                        let urls: Vec<String> = p
-                            .comments
-                            .iter()
-                            .flat_map(|c| std::iter::once(c).chain(&c.replies))
-                            .filter_map(|c| c.avatar.clone())
-                            .collect();
                         if c.pages.len() as u32 == page {
                             c.pages.push(p);
                         }
-                        this.store.update(cx, |s, _| {
-                            urls.iter().for_each(|u| {
-                                s.want_image_in(u, lane);
-                            })
-                        });
+                        // Asked ahead, only the text is kept: the avatars
+                        // come when the tab is picked (see `tab_picked`).
+                        if this.detail_tab == COMMENTS_TAB && this.selected_id() == Some(id) {
+                            this.want_comment_avatars(id, lane, cx);
+                        }
                     }
                     Err(_) => c.failed = true,
                 }
