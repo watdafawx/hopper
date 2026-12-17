@@ -647,6 +647,13 @@ impl LibraryView {
         self.addons.update(cx, |a, cx| a.focus_search(window, cx));
     }
 
+    /// Ctrl+S on the Settings tab: saves the picked instance's settings.
+    pub fn save_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == InstTab::Settings {
+            self.settings.update(cx, |s, cx| s.save_if_dirty(window, cx));
+        }
+    }
+
     /// Where dropped files go: the picked instance, and the folder for the
     /// open tab (jars always go to mods).
     pub fn drop_target(&self, cx: &App) -> (Option<PathBuf>, String) {

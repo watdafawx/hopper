@@ -1055,6 +1055,13 @@ impl InstanceSettings {
             || a.java_args.trim() != b.java_args.trim()
     }
 
+    /// Ctrl+S: what the Save button does, when there is something to save.
+    pub fn save_if_dirty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dirty(cx) {
+            self.save(window, cx);
+        }
+    }
+
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(root), Some(inst)) = (self.root.clone(), self.edited(cx)) else {
             return;

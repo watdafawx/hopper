@@ -217,6 +217,13 @@ impl ServerSettings {
             .unwrap_or(hopper::jvm_args::Target { major: Some(21), ..Default::default() })
     }
 
+    /// Ctrl+S: what the Save button does, when there is something to save.
+    pub fn save_if_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.changed(cx) {
+            self.save(window, cx);
+        }
+    }
+
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
         // Check every value first; save nothing if one is wrong.
