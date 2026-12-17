@@ -552,6 +552,8 @@ pub struct SettingsPage {
     /// The image cache's files and bytes, and when they were counted.
     img_usage: Option<(usize, u64, std::time::Instant)>,
     img_counting: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Clear is deleting the cached pictures (thousands of files: it can take a minute).
+    img_clearing: bool,
     /// What waits in Recently deleted (with sizes), and when it was read.
     rd_list: Option<(Vec<(hopper::recently_deleted::Entry, u64)>, std::time::Instant)>,
     rd_counting: std::rc::Rc<std::cell::Cell<bool>>,
@@ -807,6 +809,7 @@ impl SettingsPage {
             mc: minecraft::Mc::new(&s, cx),
             img_usage: None,
             img_counting: Default::default(),
+            img_clearing: false,
             rd_list: None,
             rd_counting: Default::default(),
             _subscriptions: subs,
@@ -3336,6 +3339,7 @@ impl SettingsPage {
             .detach();
         }
         let used = match self.img_usage {
+            _ if self.img_clearing => "Clearing…".to_string(),
             None => "Counting…".to_string(),
             Some((0, ..)) => "Empty now.".to_string(),
             Some((_, bytes, _)) => format!("Using {} now.", hopper::instance_ops::human_bytes(bytes)),
@@ -3370,10 +3374,15 @@ impl SettingsPage {
                         Button::new("image-cache-clear")
                             .small()
                             .outline()
-                            .label("Clear")
-                            .disabled(matches!(self.img_usage, Some((0, ..))))
+                            .label(if self.img_clearing { "Clearing…" } else { "Clear" })
+                            .loading(self.img_clearing)
+                            .disabled(self.img_clearing || matches!(self.img_usage, Some((0, ..))))
                             .tooltip("Removes every cached icon and picture now. They download again when shown.")
-                            .on_click(cx.listener(move |_, _, window, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if std::mem::replace(&mut this.img_clearing, true) {
+                                    return;
+                                }
+                                cx.notify();
                                 let store = store.clone();
                                 cx.spawn_in(window, async move |this, cx| {
                                     let freed = cx.background_spawn(async { hopper::imgcache::clear() }).await;
@@ -3384,6 +3393,7 @@ impl SettingsPage {
                                     });
                                     this.update_in(cx, |this, window, cx| {
                                         this.img_usage = None;
+                                        this.img_clearing = false;
                                         let freed = hopper::instance_ops::human_bytes(freed);
                                         window.push_notification(Notification::success(format!("Freed {freed}")), cx);
                                         cx.notify();
