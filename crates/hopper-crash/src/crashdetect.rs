@@ -647,6 +647,11 @@ fn blame_the_mixin(raws: &mut [Raw], text: &str) {
                 "The loader names it, but it didn't fail itself: the game was loading a part it needs when {owner}'s change to that part (a mixin) found nothing to attach to."
             );
         }
+        // Mods after it said they came after it failing: it was the owner's change.
+        let (from, to) = (format!(" {victim} had already failed"), format!(" {owner}'s change to the game's code had already failed"));
+        for r in raws.iter_mut() {
+            r.why = r.why.replace(&from, &to);
+        }
     }
     let Some(culprit) = mixin_culprit(&lines) else { return };
     let victims = mixin_victims(&lines);
@@ -1899,6 +1904,11 @@ fn analyze(
         let n = mods.iter().filter(|f| f.ends_with(".jar") && ids(f).iter().any(|i| i.eq_ignore_ascii_case(ns))).count();
         (n > 0).then_some(n == 1)
     };
+    // A long log is read from its tail, so what failed while loading is only
+    // in the kept loading lines: a mixin that failed there is a cause too.
+    for r in signals(loading).into_iter().filter(|r| r.certainty == Certainty::Certain && [MIXIN_ERROR_WHY, MIXIN_ATTACH_WHY, MIXIN_CLASH_WHY].contains(&r.why.as_str())) {
+        add(&mut raws, r);
+    }
     knock_on_by(&mut raws, loading, &owns);
     // The log's loader list names the mod again as certain: the report's
     // failed mixin still explains it.
@@ -2717,9 +2727,14 @@ fn loading_failures_by(text: &str, owns: Owns) -> (bool, Vec<(Raw, String)>, Vec
             undo.push((Raw { mod_id: id, jar: String::new(), certainty: Certainty::Possible, why: String::new(), class: String::new(), needs: Vec::new() }, msg));
             continue;
         }
+        // Another mod's own failure came first in this step: its registrations
+        // stopped the rest, so a value that is missing now isn't its owner's
+        // doing (it follows from that failure, below).
+        let broken_before = out.iter().any(|(r, _)| r.certainty == Certainty::Certain && !r.why.starts_with(UNBOUND_OWNER_WHY));
         if let Some((ns, full)) = crate::crashengine::unbound_id(&msg)
             && !ns.eq_ignore_ascii_case(&id)
             && !NOT_MODS.contains(&ns.as_str())
+            && !broken_before
             && let Some(single) = owns(&ns)
         {
             if !out.iter().any(|(r, _)| r.mod_id.eq_ignore_ascii_case(&ns)) {
@@ -4169,7 +4184,6 @@ java.lang.IllegalStateException: Forbidden & Arcanus machine content requires 2.
         blame_cancellers(&mut none, "[x/WARN] [asyncparticles-member-canceller/]: Cancelled mixin method a.B;c\n", &owns);
         assert!(none.is_empty(), "no failed injection, no blame");
     }
-
     /// The same crash read end to end: the card names the mods whose
     /// changes failed and the mod that rewrote the code, and the mods that
     /// were only loading are not turned off.
@@ -4211,6 +4225,76 @@ java.lang.IllegalStateException: Forbidden & Arcanus machine content requires 2.
             assert!(!off.contains(&bystander.to_string()), "{bystander} is only the mod that was loading: {off:?}");
         }
         assert!(c.stopped.is_none(), "no 'Subtle Effects failed to load' story: {:?}", c.stopped);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    const TNP_CASCADE_REPORT: &str = include_str!("crashdetect_fixtures/tnp-registry-cascade-crash.txt");
+    const TNP_CASCADE_LOG: &str = include_str!("crashdetect_fixtures/tnp-registry-cascade-latest.log");
+
+    /// TNP Limitless 8, 2026-12-17 19:28, cut down: Polymorph+'s change to
+    /// Hephaestus found nothing to attach to, so Hephaestus failed to add its
+    /// content, and a dozen mods failed in the same step right after it
+    /// (their own content "unbound"). Only Polymorph+ is the cause: Create
+    /// and CC: Tweaked, whose values the later mods read, are not broken.
+    fn cascade_card(tag: &str, log: &str) -> (PathBuf, Crash) {
+        let root = std::env::temp_dir().join(format!("hopper-crash-cascade-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["crash-reports", "logs", "mods"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let dir = root.join("mods");
+        for (file, id, name) in [
+            ("polymorph_plus-neoforge-1.6.0-1.21.1.jar", "polymorph_plus", "Polymorph+"),
+            ("hephaestus-neoforge-1.21.1-1.0.21.jar", "hephaestus", "Hephaestus Forge"),
+            ("create-1.21.1-6.0.10.jar", "create", "Create"),
+            ("cc-tweaked-1.21.1-forge-1.120.2.jar", "computercraft", "CC: Tweaked"),
+            ("snowyspirit-1.21.1-3.2.2-neoforge.jar", "snowyspirit", "Snowy Spirit"),
+            ("AdvancedPeripherals-1.21.1-0.7.62b.jar", "advancedperipherals", "Advanced Peripherals"),
+            ("rechiseledcreate-1.1.1-neoforge-mc1.21.jar", "rechiseledcreate", "Rechiseled: Create"),
+            ("wormhole-1.1.18-neoforge-mc1.21.jar", "wormhole", "Wormhole (Portals)"),
+            ("oritech-neoforge-1.21.1-1.2.14.jar", "oritech", "Oritech"),
+        ] {
+            fake_jar(&dir.join(file), id, name, "1.0");
+        }
+        let report = root.join("crash-reports/crash-2026-12-17_19.28.56-client.txt");
+        fs::write(&report, TNP_CASCADE_REPORT).unwrap();
+        fs::write(root.join("logs/latest.log"), log).unwrap();
+        let start = crate::runlog::first_time(log).unwrap();
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs((start + 100) as u64);
+        set_mtime(&report, at);
+        set_mtime(&root.join("logs/latest.log"), at);
+        let mods: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let c = from_report(&root, &report, &mods, |f| crate::modjar::own_ids(&dir.join(f)).0).unwrap();
+        (root, c)
+    }
+
+    fn assert_only_polymorph_is_the_cause(c: &Crash) {
+        let by = |id: &str| c.suspects.iter().find(|s| s.mod_id == id).map(|s| s.certainty);
+        assert_eq!(by("polymorph_plus"), Some(Certainty::Certain), "{:?}", c.suspects);
+        for later in ["create", "computercraft", "snowyspirit", "advancedperipherals", "oritech"] {
+            assert_ne!(by(later), Some(Certainty::Certain), "{later} only followed: {:?}", c.suspects);
+        }
+        let off: Vec<String> = to_turn_off(c).iter().map(|s| s.mod_id.clone()).collect();
+        assert_eq!(off, vec!["polymorph_plus".to_string()], "{:?}", c.suspects);
+    }
+
+    #[test]
+    fn mods_that_failed_after_a_broken_change_are_not_blamed_for_their_values() {
+        let (root, c) = cascade_card("short", TNP_CASCADE_LOG);
+        assert_only_polymorph_is_the_cause(&c);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A long log is read from its tail: the failure (early in the game's
+    /// start) is only in the kept loading lines, and still names its owner.
+    #[test]
+    fn a_failed_change_early_in_a_long_log_still_names_its_owner() {
+        let (first, rest) = TNP_CASCADE_LOG.split_once('\n').unwrap();
+        let filler = "[17Dec2026 19:27:30.000] [main/INFO] [x/]: a line of the game's start that says nothing at all\n".repeat(30_000);
+        let log = format!("{first}\n{filler}{rest}");
+        assert!(log.len() > 2 << 20);
+        let (root, c) = cascade_card("long", &log);
+        assert_only_polymorph_is_the_cause(&c);
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -4388,7 +4472,10 @@ java.lang.IllegalStateException: Forbidden & Arcanus machine content requires 2.
             stamp(&gz, written - 600);
         }
         fs::write(&latest, again).unwrap();
-        stamp(&latest, written + 1);
+        // That start began after the first one's crash and ended in this
+        // report (a start's log is never from after its own report).
+        stamp(&report, written + 100);
+        stamp(&latest, written + 101);
         let c = from_report(&root, &report, &mods, ids).unwrap();
         assert!(c.advice.starts_with("The game crashed while drawing blocks, as the last start did right after you turned on the resource pack \"Matcha"), "{}", c.advice);
         assert!(c.suspects.iter().all(|s| s.certainty == Certainty::Possible), "{:#?}", c.suspects);

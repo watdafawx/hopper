@@ -1,0 +1,26 @@
+---- Minecraft Crash Report ----
+
+// I am capable of so much more than being a crash log. There has to be more to this world.
+Please make sure this issue is not caused by Sable before reporting it to other mod authors.
+If you cannot reproduce it without Sable, file a report on the issue tracker
+https://github.com/ryanhcode/sable/issues
+
+// Uh... Did I do that?
+
+Time: 2026-12-17 19:28:56
+Description: Initializing game
+
+java.lang.IllegalStateException: Cannot get config value before config is loaded.
+	at MC-BOOTSTRAP/com.google.common@32.1.2-jre/com.google.common.base.Preconditions.checkState(Preconditions.java:512) ~[guava-32.1.2-jre.jar%23130!/:?] {re:mixin}
+	at TRANSFORMER/neoforge@21.1.268/net.neoforged.neoforge.common.ModConfigSpec$ConfigValue.getRaw(ModConfigSpec.java:1235) ~[neoforge-21.1.268-universal.jar%231349!/:?] {re:mixin,re:mixin,re:classloadi
+	at TRANSFORMER/neoforge@21.1.268/net.neoforged.neoforge.common.ModConfigSpec$ConfigValue.get(ModConfigSpec.java:1222) ~[neoforge-21.1.268-universal.jar%231349!/:?] {re:mixin,re:mixin,re:classloading,
+	at TRANSFORMER/screenshot_viewer@1.3.4/io.github.lgatodu47.screenshot_viewer.ScreenshotViewer.onScreenPostInit(ScreenshotViewer.java:102) ~[screenshot_viewer-1.3.4-neoforge-mc1.21.1.jar%232295!/:1.3.
+	at MC-BOOTSTRAP/net.neoforged.bus/net.neoforged.bus.EventBus.post(EventBus.java:360) ~[bus-8.0.5.jar%23110!/:?] {}
+	at MC-BOOTSTRAP/net.neoforged.bus/net.neoforged.bus.EventBus.post(EventBus.java:328) ~[bus-8.0.5.jar%23110!/:?] {}
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.gui.screens.Screen.mixinextras$bridge$post$230(Screen.java) ~[client-1.21.1-20240808.144430-srg.jar%231348!/:?] {re:mixin,pl:accesstransformer:B,p
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.gui.screens.Screen.wrapOperation$imn000$rrls$fixTWForest(Screen.java:9763) ~[client-1.21.1-20240808.144430-srg.jar%231348!/:?] {re:mixin,pl:access
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.gui.screens.Screen.wrapOperation$imn000$rrls$fixTWForest$mixinextras$bridge$187(Screen.java) ~[client-1.21.1-20240808.144430-srg.jar%231348!/:?] {
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.gui.screens.Screen.init(Screen.java:320) ~[client-1.21.1-20240808.144430-srg.jar%231348!/:?] {re:mixin,pl:accesstransformer:B,pl:runtimedistcleane
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.Minecraft.setScreen(Minecraft.java:1057) ~[client-1.21.1-20240808.144430-srg.jar%231348!/:?] {re:mixin,pl:accesstransformer:B,pl:runtimedistcleane
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.client.Minecraft.<init>(Minecraft.java:615) [client-1.21.1-20240808.144430-srg.jar%231348!/:?] {re:mixin,pl:accesstransformer:B,pl:runtimedistcleaner:A,r
+	at java.base/java.lang.Thread.run(Thread.java:1474) [?:?] {re:mixin,re:mixin,re:mixin,re:mixin,re:mixin,re:mixin,re:mixin,re:mixin,re:mixin,re:mixin}

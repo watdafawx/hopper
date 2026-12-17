@@ -102,8 +102,9 @@ pub fn for_report(root: &Path, written: i64) -> Option<RunLog> {
     let (t, name) = logs.into_iter().next()?;
     let text = read_text(&dir.join(&name))?;
     match first_time(&text) {
-        // A start that began after the report isn't the report's.
-        Some(start) if start > written + 120 => return None,
+        // A start that began after the report isn't the report's, not even
+        // one a minute after it (a crash a minute before the next start).
+        Some(start) if start > written + 10 => return None,
         Some(_) => {}
         // No date to check: only a log that ended near the report.
         None if t - written > 6 * 3600 => return None,
@@ -195,6 +196,8 @@ mod tests {
         // The first start's log is gone: the second start's isn't it.
         std::fs::remove_file(dir.join("2026-11-05-1.log.gz")).unwrap();
         assert!(for_report(&root, base + 1200).is_none());
+        // Nor is the log of a start that began a minute after the report.
+        assert!(for_report(&root, base + 1940).is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
