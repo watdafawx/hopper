@@ -1096,7 +1096,7 @@ impl AddonsView {
             if i > 0 {
                 piece.push(words(", "));
             }
-            piece.extend([dep.flex_none().into_any_element(), words(" (for "), by.flex_none().into_any_element(), words(")")]);
+            piece.extend([dep.into_any_element(), words(" (for "), by.into_any_element(), words(")")]);
             pieces.push(piece);
         }
         if more > 0 {
@@ -1481,7 +1481,6 @@ impl AddonsView {
                     move |p, _, cx| v.update(cx, |this, cx| this.open_peek(p, cx)),
                     cx,
                 )
-                .flex_none()
                 .font_semibold();
                 // Not a tracked project: its page is found by its mod id.
                 match mod_id.filter(|_| pid == 0) {
@@ -1864,7 +1863,6 @@ impl AddonsView {
                 move |p, _, cx| v.update(cx, |this, cx| this.open_peek(p, cx)),
                 cx,
             )
-            .flex_none()
             .font_semibold()
         };
         let stopped_name = find(&st.file_name)

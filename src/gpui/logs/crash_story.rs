@@ -15,7 +15,7 @@ use std::path::Path;
 
 /// A mod by its jar: icon and name, opening the mod peek on click.
 pub(crate) fn mod_ref(store: &Entity<Store>, root: &Path, file: &str, key: &str, cx: &App) -> AnyElement {
-    mod_link_of(store, root, file, key, cx).flex_none().font_semibold().into_any_element()
+    mod_link_of(store, root, file, key, cx).font_semibold().into_any_element()
 }
 
 /// [`mod_ref`] that may shrink (name ends in an ellipsis) when the line is narrow.

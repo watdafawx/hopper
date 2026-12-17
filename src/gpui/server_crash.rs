@@ -275,7 +275,6 @@ impl CrashStrip {
                                 },
                                 cx,
                             )
-                            .flex_none()
                             .font_semibold(),
                         )
                         .child(div().child("stopped it from starting"))

@@ -728,7 +728,6 @@ impl LogsView {
                             },
                             cx,
                         )
-                        .flex_none()
                         .into_any_element();
                 let mut below: Vec<AnyElement> = s.needs.iter().enumerate().map(|(k, (id, ver))| {
                                 let loader = ["minecraft", "neoforge", "forge", "fabricloader", "quilt_loader", "java"]

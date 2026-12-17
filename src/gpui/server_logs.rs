@@ -588,7 +588,6 @@ impl ServerLogsView {
                     },
                     cx,
                 )
-                .flex_none()
                 .font_semibold()
                 .into_any_element()
             }
