@@ -260,9 +260,46 @@ fn frames(
     })))
 }
 
+/// Page-sized clips decoded at once. Each decodes up to its `keep_budget`
+/// of frames before it knows whether to keep them or stream: a fast flip
+/// through project pages started a dozen and the heap peaked 230 MB above
+/// what the clips kept.
+const BIG_DECODERS: usize = 2;
+
+/// Holds one of the [`BIG_DECODERS`] places while a big clip decodes.
+struct BigDecode;
+
+fn big_gate() -> &'static (Mutex<usize>, std::sync::Condvar) {
+    static GATE: std::sync::OnceLock<(Mutex<usize>, std::sync::Condvar)> = std::sync::OnceLock::new();
+    GATE.get_or_init(Default::default)
+}
+
+impl BigDecode {
+    /// Waits for a place (the caller is a decoder thread, never the UI's).
+    fn wait() -> BigDecode {
+        let (busy, free) = big_gate();
+        let mut n = busy.lock().unwrap_or_else(|e| e.into_inner());
+        while *n >= BIG_DECODERS {
+            n = free.wait(n).unwrap_or_else(|e| e.into_inner());
+        }
+        *n += 1;
+        BigDecode
+    }
+}
+
+impl Drop for BigDecode {
+    fn drop(&mut self) {
+        let (busy, free) = big_gate();
+        *busy.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        free.notify_one();
+    }
+}
+
 /// The GIF or WebP at `path` to play, no wider than `width` (or
 /// `limits.max_width`). `None` when it has a single frame.
 pub fn decode(path: &Path, width: Option<u32>, limits: Limits) -> anyhow::Result<Option<Clip>> {
+    // Logos are small and quick: they never wait behind a page's GIFs.
+    let _place = (limits.keep_budget >= PAGE.keep_budget).then(BigDecode::wait);
     let max = width.unwrap_or(limits.max_width).clamp(1, limits.max_width);
     let Some(all) = frames(path, max)? else { return Ok(None) };
     let (mut out, mut ends, mut bytes, mut at) = (Vec::new(), Vec::new(), 0usize, 0u64);
@@ -505,5 +542,26 @@ mod tests {
         assert!(shown.len() >= 4, "it loops: {} shown", shown.len());
         assert!(clip.take_shown().is_empty());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn big_clips_decode_a_couple_at_a_time() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let (now, most) = (now.clone(), most.clone());
+                std::thread::spawn(move || {
+                    let _place = BigDecode::wait();
+                    let n = now.fetch_add(1, Ordering::SeqCst) + 1;
+                    most.fetch_max(n, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(30));
+                    now.fetch_sub(1, Ordering::SeqCst);
+                })
+            })
+            .collect();
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        let most = most.load(Ordering::SeqCst);
+        assert!((1..=BIG_DECODERS).contains(&most), "{most} at once");
     }
 }
