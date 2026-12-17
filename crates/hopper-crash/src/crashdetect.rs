@@ -94,6 +94,16 @@ static LOADING_ERROR: LazyLock<Regex> =
 
 /// Mixin's own message.
 static MIXIN_FAILED: LazyLock<Regex> = LazyLock::new(|| re(r"Mixin apply for mod ([\w.-]+) failed"));
+/// A change that found nothing to attach to (an `InjectionError`, in the
+/// cause chain under the loader's line for whichever mod was loading):
+/// `Critical injection failure: Callback method x in a.mixins.json:AMixin from mod a failed injection check, (0/1) succeeded. Scanned 0 target(s).`
+static MIXIN_INJECT: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"Critical injection failure: .*? in [\w.-]+\.json:[\w$.]+ from mod ([\w.-]+) .*?(?:Scanned 0 target|could not find any targets)")
+});
+/// A mod that cancels or rewrites other mods' mixins says so under its own
+/// log name: `[asyncparticles-member-canceller/]: Cancelled mixin method a.B;c by …`.
+static MIXIN_CANCELLER: LazyLock<Regex> =
+    LazyLock::new(|| re(r"\[([a-z][\w.]*)-(?:member-canceller|class-adjuster)/\]: (Cancelled mixin(?: method)? \S+)"));
 /// The error a failed mixin throws, in the crash's cause chain:
 /// `MixinApplyError: Mixin [x.mixins.json:AMixin from mod x] from phase [DEFAULT] in config [x.mixins.json] FAILED during APPLY`
 static MIXIN_ERROR: LazyLock<Regex> =
@@ -585,11 +595,59 @@ fn mixin_victims(lines: &[&str]) -> Vec<String> {
     out
 }
 
+/// (mod the loader names, mod whose change found nothing to attach to):
+/// `Failed to create mod instance. ModID: x` with a `MixinTransformerError`
+/// right under it and the failed injection in its "Caused by" chain.
+fn injection_victims(lines: &[&str]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let Some(c) = LOAD_FAILED.captures(l) else { continue };
+        let Some(id) = (1..=4).find_map(|g| c.get(g)).map(|g| g.as_str().to_string()) else { continue };
+        if !lines.get(i + 1).is_some_and(|n| n.contains("MixinTransformerError")) {
+            continue;
+        }
+        // Up to the next log entry (they start with a time in brackets).
+        let owner = lines[i + 1..].iter().take(400).take_while(|n| !n.starts_with('[')).find_map(|n| MIXIN_INJECT.captures(n)).map(|m| m[1].to_string());
+        if let Some(owner) = owner {
+            out.push((id, owner));
+        }
+    }
+    out
+}
+
+/// A mod that cancels other mods' mixins, when a mixin of another mod found
+/// nothing to attach to: what it rewrote isn't there for the others.
+fn blame_cancellers(raws: &mut Vec<Raw>, text: &str, owns: Owns) {
+    let Some(owner) = text.lines().find_map(|l| MIXIN_INJECT.captures(l)).map(|m| m[1].to_string()) else { return };
+    for l in text.lines() {
+        let Some(c) = MIXIN_CANCELLER.captures(l) else { continue };
+        let id = c[1].to_string();
+        if id.eq_ignore_ascii_case(&owner) || owns(&id).is_none() || raws.iter().any(|r| r.mod_id.eq_ignore_ascii_case(&id)) {
+            continue;
+        }
+        let what = cut(c[2].split(';').next().unwrap_or(&c[2]), 120);
+        let why = format!(
+            "It cancels or rewrites other mods' changes to the game's code (\"{what}\") and {owner}'s change to the same code found nothing to attach to. That is what a rewrite leaves behind, and it can happen after either mod updates."
+        );
+        add(raws, Raw { mod_id: id, jar: String::new(), certainty: Certainty::Likely, why, class: String::new(), needs: Vec::new() });
+    }
+}
+
 /// A mixin that failed is the crash, even when the loader names another
 /// mod: that mod only asked for the class the mixin changes. It drops to
 /// possible so it isn't turned off for nothing.
 fn blame_the_mixin(raws: &mut [Raw], text: &str) {
     let lines: Vec<&str> = text.lines().collect();
+    // A mod whose load the loader names, with another mod's injection
+    // failing under it: that mod only had the class loaded for it.
+    for (victim, owner) in injection_victims(&lines) {
+        for r in raws.iter_mut().filter(|r| r.certainty < Certainty::Possible && r.mod_id.eq_ignore_ascii_case(&victim) && !r.mod_id.eq_ignore_ascii_case(&owner)) {
+            r.certainty = Certainty::Possible;
+            r.why = format!(
+                "The loader names it, but it didn't fail itself: the game was loading a part it needs when {owner}'s change to that part (a mixin) found nothing to attach to."
+            );
+        }
+    }
     let Some(culprit) = mixin_culprit(&lines) else { return };
     let victims = mixin_victims(&lines);
     for r in raws.iter_mut() {
@@ -1846,6 +1904,9 @@ fn analyze(
     // failed mixin still explains it.
     blame_the_mixin(&mut raws, text);
     blame_the_mixin(&mut raws, log);
+    // A long log's early part is only in the kept loading lines.
+    blame_the_mixin(&mut raws, loading);
+    blame_cancellers(&mut raws, log, &owns);
     // Frames that name no jar (Fabric): the jar that has the class's package.
     if raws.iter().any(|r| !r.class.is_empty()) {
         let idx = PackageIndex::build(&root.join("mods"), mods);
@@ -4073,6 +4134,83 @@ java.lang.IllegalStateException: Forbidden & Arcanus machine content requires 2.
         assert!(st.error.contains("sussysniffers:sniffer_variant"), "{}", st.error);
         let sv = c.suspects.iter().find(|s| s.mod_id == "screenshot_viewer").expect("the report's own error");
         assert!(sv.knock_on, "{sv:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    const TNP_REWRITE_LOG: &str = include_str!("crashdetect_fixtures/tnp-injection-rewrite-latest.log");
+
+    /// TNP Limitless 8's client, 2026-12-17, cut down: the loader named
+    /// Subtle Effects, Sophisticated Backpacks and FindMe (whichever mod was
+    /// loading), but each error under it is another mod's change that found
+    /// nothing to attach to (Re:Animal's, Soph Upgrade Addons'). Async
+    /// Particles had cancelled other mods' changes to the same code.
+    #[test]
+    fn a_change_that_found_nothing_blames_its_owner_and_the_rewriter_not_the_loading_mods() {
+        let installed = ["subtle_effects", "sophisticatedbackpacks", "findme", "reanimal", "soph_upgrade_addons", "asyncparticles"];
+        let owns = |ns: &str| installed.contains(&ns).then_some(true);
+        let (_, failed, _) = loading_failures_by(TNP_REWRITE_LOG, &owns);
+        let mut raws: Vec<Raw> = failed.into_iter().map(|(r, _)| r).collect();
+        assert_eq!(raws.iter().map(|r| r.mod_id.as_str()).collect::<Vec<_>>(), ["subtle_effects", "sophisticatedbackpacks", "findme"]);
+        assert!(raws.iter().all(|r| r.certainty == Certainty::Certain), "the loader's word, before the mixin errors are read");
+        blame_the_mixin(&mut raws, TNP_REWRITE_LOG);
+        assert!(raws.iter().all(|r| r.certainty == Certainty::Possible), "{raws:?}");
+        let why = |id: &str| raws.iter().find(|r| r.mod_id == id).map(|r| r.why.clone()).unwrap_or_default();
+        assert!(why("subtle_effects").contains("reanimal's change"), "{}", why("subtle_effects"));
+        assert!(why("findme").contains("reanimal's change"), "{}", why("findme"));
+        assert!(why("sophisticatedbackpacks").contains("soph_upgrade_addons's change"), "{}", why("sophisticatedbackpacks"));
+        blame_cancellers(&mut raws, TNP_REWRITE_LOG, &owns);
+        let rewriter = raws.iter().find(|r| r.mod_id == "asyncparticles").expect("the mod that cancelled the others' changes");
+        assert_eq!(rewriter.certainty, Certainty::Likely);
+        assert!(rewriter.why.contains("einstein.subtle_effects.mixin.client.particle.ParticleEngineMixin"), "{}", rewriter.why);
+        // Not installed (or nothing failed): nothing is added.
+        let mut none: Vec<Raw> = Vec::new();
+        blame_cancellers(&mut none, TNP_REWRITE_LOG, &|_| None);
+        assert!(none.is_empty());
+        blame_cancellers(&mut none, "[x/WARN] [asyncparticles-member-canceller/]: Cancelled mixin method a.B;c\n", &owns);
+        assert!(none.is_empty(), "no failed injection, no blame");
+    }
+
+    /// The same crash read end to end: the card names the mods whose
+    /// changes failed and the mod that rewrote the code, and the mods that
+    /// were only loading are not turned off.
+    #[test]
+    fn the_card_for_a_rewritten_class_does_not_blame_the_loading_mods() {
+        let root = std::env::temp_dir().join(format!("hopper-crash-rewrite-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["crash-reports", "logs", "mods"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let dir = root.join("mods");
+        for (file, id, name) in [
+            ("reanimal-neoforge-0.7.2-1.21.1.jar", "reanimal", "Re:Animal"),
+            ("SophUpgradeAddons-1.21.1-0.9.2.1.jar", "soph_upgrade_addons", "Soph Upgrade Addons"),
+            ("SubtleEffects-neoforge-1.21.1-1.15.3.jar", "subtle_effects", "Subtle Effects"),
+            ("sophisticatedbackpacks-1.21.1-3.26.27.2292.jar", "sophisticatedbackpacks", "Sophisticated Backpacks"),
+            ("findme-3.3.5-neoforge.jar", "findme", "FindMe"),
+            ("AsyncParticles-21.1.4.14-1.21.1.jar", "asyncparticles", "Async Particles"),
+        ] {
+            fake_jar(&dir.join(file), id, name, "1.0");
+        }
+        let report = root.join("crash-reports/crash-2026-12-17_19.21.42-client.txt");
+        fs::write(&report, include_str!("crashdetect_fixtures/tnp-injection-rewrite-crash.txt")).unwrap();
+        fs::write(root.join("logs/latest.log"), TNP_REWRITE_LOG).unwrap();
+        let start = crate::runlog::first_time(TNP_REWRITE_LOG).unwrap();
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs((start + 300) as u64);
+        set_mtime(&report, at);
+        set_mtime(&root.join("logs/latest.log"), at);
+        let mods: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let c = from_report(&root, &report, &mods, |f| crate::modjar::own_ids(&dir.join(f)).0).unwrap();
+        let by = |id: &str| c.suspects.iter().find(|s| s.mod_id == id).map(|s| s.certainty);
+        assert_eq!(by("subtle_effects"), Some(Certainty::Possible), "{:?}", c.suspects);
+        assert_eq!(by("findme"), Some(Certainty::Possible));
+        assert_eq!(by("sophisticatedbackpacks"), Some(Certainty::Possible));
+        assert_eq!(by("asyncparticles"), Some(Certainty::Likely));
+        assert_eq!(by("reanimal"), Some(Certainty::Certain));
+        let off: Vec<String> = to_turn_off(&c).iter().map(|s| s.mod_id.clone()).collect();
+        for bystander in ["subtle_effects", "findme", "sophisticatedbackpacks"] {
+            assert!(!off.contains(&bystander.to_string()), "{bystander} is only the mod that was loading: {off:?}");
+        }
+        assert!(c.stopped.is_none(), "no 'Subtle Effects failed to load' story: {:?}", c.stopped);
         let _ = fs::remove_dir_all(&root);
     }
 
