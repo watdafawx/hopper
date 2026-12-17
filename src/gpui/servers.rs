@@ -1532,6 +1532,14 @@ impl ServersView {
 
     /// Esc: closes the project page docked beside the Mods tab. False when
     /// none is open.
+    /// Ctrl+S on a local server's Settings tab: saves its settings.
+    pub(crate) fn save_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let remote = self.picked.as_ref().and_then(|r| self.store.read(cx).server(r)).is_some_and(|s| s.remote.is_some());
+        if self.tab == TAB_SETTINGS && !remote {
+            self.settings_view.update(cx, |v, cx| v.save_if_changed(window, cx));
+        }
+    }
+
     pub(crate) fn close_peek(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(p) = self.mods_peek(cx) else { return false };
         p.update(cx, |p, cx| p.dismiss_peek(cx));

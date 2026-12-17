@@ -116,7 +116,7 @@ impl ArgsEditor {
                 .folding(false)
                 .auto_close(false)
                 .smart_indent(false)
-                .searchable(false)
+                .searchable(true)
                 .soft_wrap(false)
                 // A small box: the default empty rows below let the wheel
                 // scroll every argument out of it.

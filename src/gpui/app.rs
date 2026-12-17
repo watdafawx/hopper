@@ -22,6 +22,7 @@ gpui_kit::actions!(
     hopper,
     [
         Find,
+        SaveSettings,
         Refresh,
         ZoomIn,
         ZoomOut,
@@ -75,7 +76,10 @@ pub fn start_bounds(saved: Option<hopper::settings::SavedWindow>, cx: &App) -> W
 /// App-wide keys.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("ctrl-f", Find, None),
+        // Not inside a code editor (Java arguments, configs): it has its own
+        // find panel, and a context-less binding would outrank it.
+        KeyBinding::new("ctrl-f", Find, Some("!(Input && mode == editor)")),
+        KeyBinding::new("ctrl-s", SaveSettings, None),
         KeyBinding::new("f5", Refresh, None),
         KeyBinding::new("ctrl-=", ZoomIn, None),
         KeyBinding::new("ctrl-+", ZoomIn, None),
@@ -924,6 +928,16 @@ impl AppView {
                 self.go(Page::Library, cx);
                 self.library.update(cx, |l, cx| l.focus_search(window, cx));
             }
+        }
+    }
+
+    /// Ctrl+S: saves the settings of the instance or server on screen, like
+    /// its Save button (nothing happens when nothing changed).
+    fn save_settings(&mut self, _: &SaveSettings, window: &mut Window, cx: &mut Context<Self>) {
+        match self.page {
+            Page::Library => self.library.update(cx, |l, cx| l.save_settings(window, cx)),
+            Page::Servers => self.servers.update(cx, |s, cx| s.save_settings(window, cx)),
+            _ => {}
         }
     }
 
@@ -1894,6 +1908,7 @@ impl Render for AppView {
                 }
             }))
             .on_action(cx.listener(Self::find))
+            .on_action(cx.listener(Self::save_settings))
             .on_action(cx.listener(Self::refresh))
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
