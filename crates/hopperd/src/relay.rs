@@ -158,7 +158,7 @@ pub fn allowed(method: &Method, route: &str) -> bool {
             if !SERVER_PARTS.contains(part) {
                 return false;
             }
-            !matches!((*part, rest), ("backups", ["remote", ..]) | ("backups", ["copies"]) | ("logs", ["share"]))
+            !matches!((*part, rest), ("backups", ["remote", ..]) | ("backups", ["copies"]) | ("logs", ["share"]) | ("crash", ["ai"]))
         }
         ("fs", [_, part, rest @ ..]) => FS_PARTS.contains(part) && match *part {
             "uploads" => rest.len() <= 1,
@@ -1276,6 +1276,7 @@ mod tests {
             (&p, "/api/v1/servers/tnp/backups/remote/bring"),
             (&put, "/api/v1/servers/tnp/backups/copies"),
             (&p, "/api/v1/servers/tnp/logs/share"),
+            (&p, "/api/v1/servers/tnp/crash/ai"),
             (&p, "/api/v1/fs/tnp/link"),
             (&p, "/api/v1/fs/tnp/fetch"),
             (&g, "/api/v1/fs/tnp/../../users"),

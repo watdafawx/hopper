@@ -24,6 +24,8 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/v1/servers/{id}/logs/text", get(text))
         .route("/api/v1/servers/{id}/crashes", get(crashes))
         .route("/api/v1/servers/{id}/crashes/read", get(crash_read))
+        .route("/api/v1/servers/{id}/crash/card", get(crash_card))
+        .route("/api/v1/servers/{id}/crash/ai", post(crash_ai))
         .route("/api/v1/servers/{id}/logs/delete", post(delete))
         .route("/api/v1/servers/{id}/logs/clear", post(clear))
 }
@@ -105,8 +107,9 @@ pub(crate) fn card(root: &std::path::Path, c: &hopper_core::crashdetect::Crash) 
 
 /// Verdicts already worked out, by report and its size and time: a crash
 /// report doesn't change once written. With each, the row's few words
-/// beside its time ("after updating Large Meals").
-type Verdicts = std::collections::HashMap<(std::path::PathBuf, u64, u64), (String, Option<String>)>;
+/// beside its time ("after updating Large Meals"), and whether the crash card
+/// is sure ("sure", "narrowed", "unsure"): a row says "Sure" only when it is.
+type Verdicts = std::collections::HashMap<(std::path::PathBuf, u64, u64), (String, Option<String>, &'static str)>;
 static VERDICTS: std::sync::LazyLock<std::sync::Mutex<Verdicts>> = std::sync::LazyLock::new(Default::default);
 
 /// How many of the newest reports get a verdict in the list.
@@ -137,28 +140,33 @@ async fn crashes(State(app): State<Arc<App>>, headers: HeaderMap, method: Method
                 let p = e.root.join(&f.path);
                 let key = (p.clone(), f.size, f.modified);
                 let cached = VERDICTS.lock().unwrap_or_else(|x| x.into_inner()).get(&key).cloned();
-                let (verdict, context) = match cached {
-                    Some((v, ctx)) => (Some(v), ctx),
+                let (verdict, context, case) = match cached {
+                    Some((v, ctx, case)) => (Some(v), ctx, case),
                     None if i < WITH_VERDICT && budget == 0 => {
                         pending = true;
-                        (None, None)
+                        (None, None, "")
                     }
                     None if i < WITH_VERDICT => {
                         budget -= 1;
                         let v = hopper_core::crashdetect::server_report(&e.root, &p)
                             .map(|c| {
                                 let v = hopper_core::crashdetect::verdict(&c, &|s| hopper_core::crashdetect::jar_name(&mods, &s.file_name));
-                                (v, hopper_core::crashdetect::row_context(&c))
+                                let case = match hopper_core::crashdetect::card(&e.root, &c).verdict.sureness() {
+                                    hopper_core::crashdetect::Sureness::Sure => "sure",
+                                    hopper_core::crashdetect::Sureness::Narrowed => "narrowed",
+                                    hopper_core::crashdetect::Sureness::Unsure => "unsure",
+                                };
+                                (v, hopper_core::crashdetect::row_context(&c), case)
                             })
                             .unwrap_or_default();
                         VERDICTS.lock().unwrap_or_else(|x| x.into_inner()).insert(key, v.clone());
-                        (Some(v.0), v.1)
+                        (Some(v.0), v.1, v.2)
                     }
-                    None => (None, None),
+                    None => (None, None, ""),
                 };
                 // Read from the report's own text (the verdict can't tell).
                 let follow = i < WITH_VERDICT && f.path.ends_with(".txt") && hopper_core::crashgroup::is_follow_up_text(&hopper_core::logs::tail(&p, 2 << 20));
-                json!({ "path": f.path, "size": f.size, "modified": f.modified, "verdict": verdict, "context": context, "follow": follow })
+                json!({ "path": f.path, "size": f.size, "modified": f.modified, "verdict": verdict, "context": context, "case": case, "follow": follow })
             })
             .collect::<Vec<_>>();
         // Follow-up reports (their error only came while the loader undid
@@ -212,11 +220,11 @@ async fn crashes(State(app): State<Arc<App>>, headers: HeaderMap, method: Method
         // desktop's list does (crashgroup::row_verdict).
         for v in list.iter_mut() {
             let row = v["verdict"].as_str().map(hopper_core::crashgroup::row_verdict);
+            // The card says "Sure" only for one mod it is sure of; a row never says more.
+            let sure = v["case"] == "sure";
             if let (Some(o), Some(r)) = (v.as_object_mut(), row) {
-                o.insert(
-                    "row".into(),
-                    json!({ "title": r.title, "certainty": r.certainty, "word": r.certainty.map(|c| c.word()), "dots": r.certainty.map(|c| c.dots()) }),
-                );
+                let c = r.certainty.filter(|_| sure);
+                o.insert("row".into(), json!({ "title": r.title, "certainty": c, "word": c.map(|c| c.word()), "dots": c.map(|c| c.dots()) }));
             }
         }
         (list, pending)
@@ -261,6 +269,124 @@ async fn crash_read(State(app): State<Arc<App>>, headers: HeaderMap, method: Met
     .map_err(bad)?
     .map_err(|e| bad(format!("{e:#}")))?;
     Ok(Json(v))
+}
+
+/// The crash a card is for: the one picked by its report's path under the
+/// server folder (only a crash report the logs list knows), else the
+/// server's last one.
+fn crash_for(root: &std::path::Path, path: &str) -> anyhow::Result<Option<hopper_core::crashdetect::Crash>> {
+    if path.is_empty() {
+        return Ok(hopper_core::crashdetect::server(root));
+    }
+    let rel = path.replace('\\', "/");
+    if !logshare::list(root).iter().any(|f| f.crash && f.path == rel) {
+        anyhow::bail!("That isn't one of this server's crash reports.");
+    }
+    Ok(hopper_core::crashdetect::server_report(root, &root.join(&rel)))
+}
+
+/// A card as the browser gets it: the engine's JSON, with the report as a
+/// path under the server folder and History's kept copies (absolute paths
+/// on the machine) left out.
+fn card_json(root: &std::path::Path, card: &hopper_core::crashdetect::Card) -> Value {
+    let mut v = serde_json::to_value(card).unwrap_or(Value::Null);
+    if let Some(abs) = v["report"].as_str() {
+        let p = std::path::Path::new(abs);
+        let rel = p.strip_prefix(root).unwrap_or_else(|_| std::path::Path::new(p.file_name().unwrap_or_default()));
+        v["report"] = json!(rel.to_string_lossy().replace('\\', "/"));
+    }
+    if let Some(Value::Array(entries)) = v.pointer_mut("/changes/entries") {
+        for e in entries {
+            if let Some(o) = e.as_object_mut() {
+                o.remove("backup");
+            }
+        }
+    }
+    v
+}
+
+#[derive(Deserialize)]
+struct CardQ {
+    /// The crash report under the server folder; none = the last crash.
+    #[serde(default)]
+    path: String,
+}
+
+/// The crash card (design/crash-card.md): how sure Hopper is, how far the
+/// start got, what changed, the error from the log, why, and what it took
+/// down. `card` is null when the report can't be read.
+async fn crash_card(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>, Query(q): Query<CardQ>) -> ApiResult<Json<Value>> {
+    require(&app, &headers, &method)?;
+    let e = app.servers.get(&id).ok_or_else(|| not_found("server"))?;
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let Some(c) = crash_for(&e.root, &q.path)? else {
+            return Ok(json!({ "card": null }));
+        };
+        let card = hopper_core::crashdetect::card(&e.root, &c);
+        Ok(json!({ "when": c.when, "kind": c.kind, "advice": c.advice, "card": card_json(&e.root, &card) }))
+    })
+    .await
+    .map_err(bad)?
+    .map_err(|e| bad(format!("{e:#}")))?;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct AiBody {
+    #[serde(default)]
+    path: String,
+    /// As Share: leave user folders and names in (IPs and secrets always go).
+    #[serde(default)]
+    keep_names: bool,
+}
+
+/// Prompts already made, by crash report and the names setting: a second
+/// "Copy for AI" gives the same links instead of uploading the files again.
+type Prompts = std::collections::HashMap<(std::path::PathBuf, bool), String>;
+static PROMPTS: std::sync::LazyLock<std::sync::Mutex<Prompts>> = std::sync::LazyLock::new(Default::default);
+
+/// "Copy for AI": the crash report and the log of its start go to mclo.gs
+/// (made safe like Share), and the text to copy comes back: a short
+/// neutral prompt with the two raw links. Public once uploaded, so the card
+/// says so before the first use.
+async fn crash_ai(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>, Json(b): Json<AiBody>) -> ApiResult<Json<Value>> {
+    require(&app, &headers, &method)?;
+    let e = app.servers.get(&id).ok_or_else(|| not_found("server"))?;
+    let name = e.name.clone();
+    let prompt = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+        use hopper_core::crashdetect as cd;
+        let c = crash_for(&e.root, &b.path)?.ok_or_else(|| anyhow::anyhow!("There is no crash to share."))?;
+        let key = (c.source.clone(), b.keep_names);
+        if let Some(p) = PROMPTS.lock().ok().and_then(|m| m.get(&key).cloned()) {
+            return Ok(p);
+        }
+        let files = cd::ai_files(&e.root, &c, b.keep_names, None);
+        // One file that didn't go leaves its line out; none is an error.
+        let mut failed = None;
+        let mut sent = |r: Option<anyhow::Result<String>>| match r {
+            Some(Ok(u)) => Some(u),
+            Some(Err(e)) => {
+                failed = Some(e);
+                None
+            }
+            None => None,
+        };
+        let report_url = sent(files.report.as_deref().map(hopper_core::mclogs::upload));
+        let log_url = sent(files.log.as_deref().map(hopper_core::mclogs::upload));
+        if report_url.is_none() && log_url.is_none() {
+            anyhow::bail!("{}", failed.map_or_else(|| "There is nothing to share.".to_string(), |e| e.to_string()));
+        }
+        let prompt = cd::ai_prompt(true, report_url.as_deref(), log_url.as_deref());
+        if let Ok(mut m) = PROMPTS.lock() {
+            m.insert(key, prompt.clone());
+        }
+        Ok(prompt)
+    })
+    .await
+    .map_err(bad)?
+    .map_err(|e| bad(format!("{e:#}")))?;
+    log::info!("{name}: shared a crash report and its log on mclo.gs for an AI to read");
+    Ok(Json(json!({ "prompt": prompt })))
 }
 
 async fn list(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>) -> ApiResult<Json<Value>> {
@@ -356,4 +482,37 @@ async fn clear(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, 
         .map_err(bad)?
         .map_err(|e| bad(format!("{e:#}")))?;
     Ok(Json(json!({ "deleted": n })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The browser gets the report under the server folder, and no path of
+    /// History's kept copies.
+    #[test]
+    fn the_card_has_no_machine_paths() {
+        let root = std::env::temp_dir().join("hopperd-card-paths");
+        let report = root.join("crash-reports").join("crash-1-server.txt");
+        let card: hopper_core::crashdetect::Card = serde_json::from_value(json!({
+            "verdict": { "case": "unsure" },
+            "stage": "mods",
+            "server": true,
+            "changes": { "since": null, "entries": [{
+                "kind": "updated", "file_name": "a.jar", "name": "A", "from": "1", "to": "2", "when": 5,
+                "backup": root.join(".hopper-backups").join("1").join("a.jar"), "involved": false
+            }] },
+            "excerpt": null,
+            "evidence": [],
+            "knock_ons": { "because_of": null, "failed": [], "nearby": [] },
+            "report": report,
+            "log_file": "logs/latest.log"
+        }))
+        .unwrap();
+        let v = card_json(&root, &card);
+        assert_eq!(v["report"], "crash-reports/crash-1-server.txt");
+        assert!(v["changes"]["entries"][0].get("backup").is_none());
+        assert_eq!(v["changes"]["entries"][0]["name"], "A");
+        assert_eq!(v["verdict"]["case"], "unsure");
+    }
 }
