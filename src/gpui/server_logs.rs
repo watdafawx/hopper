@@ -649,7 +649,6 @@ impl ServerLogsView {
             times,
             head_buttons: Vec::new(),
             extras,
-            turned_off: Vec::new(),
             updates_root: None,
             history,
             peek: Rc::new(move |project, _, cx| {

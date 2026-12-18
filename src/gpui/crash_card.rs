@@ -102,8 +102,6 @@ pub struct Shown<'a> {
     /// The host's own parts under the answer (config settings, mods to
     /// install, "Play without it").
     pub extras: Vec<AnyElement>,
-    /// The mods this card turned off already (instance's last crash).
-    pub turned_off: Vec<String>,
     /// Where "Check for an update" looks (an instance's root).
     pub updates_root: Option<PathBuf>,
     /// Opens History (See what changed).
@@ -622,7 +620,16 @@ fn notes<V: CardHost>(this: &V, card: &Card, s: &Shown, cx: &App) -> Option<AnyE
         });
         let steps = hopper::crashdetect::steps_shown(sus, &s.root.join("mods"), newer);
         // Turning it off is the card's own button: not a step again.
-        let steps: Vec<String> = steps.into_iter().filter(|t| !t.to_lowercase().starts_with("turn off") && !t.to_lowercase().starts_with("remove ")).collect();
+        // The answer's own buttons already turn it off ("Or turn off X and
+        // start again" too).
+        let steps: Vec<String> = steps
+            .into_iter()
+            .filter(|t| {
+                let t = t.to_lowercase();
+                let t = t.strip_prefix("or ").unwrap_or(&t);
+                !t.starts_with("turn off") && !t.starts_with("remove ")
+            })
+            .collect();
         if !steps.is_empty() {
             parts.push(
                 v_flex()
@@ -765,17 +772,23 @@ fn put_back_done(ch: &Changed) -> Option<()> {
 }
 
 /// A turn-off button that acts at once, with one undo toast.
-fn turn_off_button<V: CardHost>(id: impl Into<ElementId>, label: String, files: Vec<String>, name: String, main: bool, blocked: bool, cx: &mut Context<V>) -> Button {
+/// "Turn off X"; once X is off, a quiet "X is off" in its place.
+fn turn_off_button<V: CardHost>(id: impl Into<ElementId>, label: String, files: Vec<String>, name: String, main: bool, blocked: bool, cx: &mut Context<V>) -> AnyElement {
+    let id = id.into();
+    if files.is_empty() {
+        return widgets::done_mark(id, format!("{name} is off"), false, cx).into_any_element();
+    }
     Button::new(id)
         .when(main, |b| b.primary())
         .when(!main, |b| b.outline())
         .icon(IconName::PowerOff)
         .label(label)
-        .disabled(blocked || files.is_empty())
+        .disabled(blocked)
         .on_click(cx.listener(move |this, _, window, cx| {
             let text = if files.len() == 1 { format!("Turned off {name}.") } else { format!("Turned off {name} and {} more.", files.len() - 1) };
             this.card_switch(files.clone(), false, Some(text), window, cx);
         }))
+        .into_any_element()
 }
 
 fn rollback_button<V: CardHost>(id: impl Into<ElementId>, ch: Changed, main: bool, blocked: bool, cx: &mut Context<V>) -> AnyElement {
@@ -801,7 +814,8 @@ fn sure_buttons<V: CardHost>(this: &mut V, card: &Card, s: &Shown, c: &Candidate
     let name = name_of(s, c, cx);
     let files = off_files(s, c, cx);
     let theme = cx.theme().clone();
-    if !s.turned_off.is_empty() && files.is_empty() {
+    // Off already (here or by hand): say so instead of a dead button.
+    if files.is_empty() {
         return h_flex()
             .gap_3()
             .child(widgets::done_mark("crash-card-off-done", format!("{name} is off"), false, cx))
@@ -899,7 +913,7 @@ fn narrowed_buttons<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, 
                     let name = name_of(s, c, cx);
                     let files = off_files(s, c, cx);
                     let add_ons = c.add_ons.iter().filter(|a| files.contains(&a.file_name)).count();
-                    turn_off_button("crash-card-act", turn_off_label(&name, add_ons), files, name, true, s.blocked, cx).into_any_element()
+                    turn_off_button("crash-card-act", turn_off_label(&name, add_ons), files, name, true, s.blocked, cx)
                 }
             };
             row = row.child(main).child(ai_button(this, s, k, false, cx));

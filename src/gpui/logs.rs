@@ -861,7 +861,6 @@ impl LogsView {
             times,
             head_buttons,
             extras,
-            turned_off: turned,
             updates_root: Some(root.to_path_buf()),
             history: Some(Rc::new(move |w, cx| crate::backups_view::open(store_h.clone(), root_h.clone(), w, cx))),
             peek: Rc::new(move |project, _, cx| {
