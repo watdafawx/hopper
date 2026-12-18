@@ -260,13 +260,17 @@ const CARRY_MAX: usize = 4 << 20;
 /// Whether a player's copy of `rel` matters for joining a server or for
 /// how the server plays: server and common configs, default configs,
 /// server and startup scripts, global data packs. Client settings
-/// (`*-client.toml`, options.txt, client scripts) never go.
+/// (`*-client.toml`, options.txt, client scripts) never go, nor does
+/// `fml.toml`: the loader's own settings for each machine.
 pub fn join_relevant(rel: &str) -> bool {
     if !crate::configdiff::safe_rel(rel) || crate::configdiff::is_noise(rel) {
         return false;
     }
     let l = rel.replace('\\', "/").to_ascii_lowercase();
     let Some((top, rest)) = l.split_once('/') else { return false };
+    if l == "config/fml.toml" {
+        return false;
+    }
     match top {
         "kubejs" => ["server_scripts/", "startup_scripts/", "data/"].iter().any(|p| rest.starts_with(p)),
         "config" | "defaultconfigs" | "global_packs" | "openloader" | "scripts" => {
@@ -341,7 +345,9 @@ fn carry_verdict(plan: &UpdatePlan, take: &HashSet<String>, rel: &str, server: O
     }
     let servers_own = match plan.files.iter().find(|f| f.rel == rel) {
         Some(f) => match f.action {
-            FileAction::KeepYours | FileAction::KeepDropped | FileAction::Merge => true,
+            // One a mod only wrote out again holds nobody's edit.
+            FileAction::KeepYours => plan.your_edits.iter().any(|e| e == rel),
+            FileAction::KeepDropped | FileAction::Merge => true,
             FileAction::Conflict => !take.contains(rel),
             FileAction::Add | FileAction::Update | FileAction::Remove => false,
         },
@@ -496,6 +502,24 @@ pub fn plan(
             packdiff::edited(rel, None, &yours, &theirs)
         })
     };
+    // The server's own edits among the files the pack left alone. A quest
+    // file can't be told from one FTB Quests saved again: it counts as one.
+    let your_edits: Vec<String> = {
+        let mut z = zip::ZipArchive::new(fs::File::open(&new_zip)?)?;
+        files
+            .iter()
+            .filter(|f| f.action == FileAction::KeepYours)
+            .filter(|f| {
+                packdiff::quest_file(&f.rel)
+                    || match (fs::read(server.root.join(&f.rel)), read(&mut z, &packdiff::entry_name(&prefix, &f.rel))) {
+                        (Ok(have), Some(pack)) => packdiff::really_edited(&f.rel, &have, &pack),
+                        // Can't tell: the server's copy stays.
+                        _ => true,
+                    }
+            })
+            .map(|f| f.rel.clone())
+            .collect()
+    };
     let mut merged = HashMap::new();
     if let Some(b) = file_base {
         let conflicts: Vec<_> = files
@@ -640,7 +664,7 @@ pub fn plan(
             settings: Default::default(),
             settings_merged: Default::default(),
             quiet,
-            your_edits: Vec::new(),
+            your_edits,
             owners,
         },
         pack: pack.clone(),
@@ -928,7 +952,11 @@ impl Report {
     /// none were sent.
     pub fn picks_note(&self) -> Option<String> {
         let name = |rel: &String| rel.rsplit('/').next().unwrap_or(rel).to_string();
-        let list = |v: &[String]| crate::groupdeps::and_list(&v.iter().map(name).collect::<Vec<_>>());
+        let list = |v: &[String]| {
+            let names: Vec<String> = v.iter().map(name).collect();
+            // Four names still read as a sentence; a long list says how many.
+            if names.len() > 4 { crate::words::names(&names, 3) } else { crate::groupdeps::and_list(&names) }
+        };
         let mut out = Vec::new();
         if !self.carried.is_empty() {
             out.push(format!("Your picks for {} went to the server too.", list(&self.carried)));
@@ -1015,10 +1043,11 @@ pub fn apply(
         let dest = backups.join(rel);
         fs::create_dir_all(dest.parent().unwrap_or(&backups))?;
         if keep {
-            fs::copy(&src, &dest)?;
+            fs::copy(&src, &dest).with_context(|| format!("setting aside {rel}"))?;
         } else {
             fs::rename(&src, &dest)
-                .or_else(|_| fs::copy(&src, &dest).and_then(|_| fs::remove_file(&src)))?;
+                .or_else(|_| fs::copy(&src, &dest).and_then(|_| fs::remove_file(&src)))
+                .with_context(|| format!("setting aside {rel}"))?;
         }
         Ok(())
     };
@@ -1088,7 +1117,7 @@ pub fn apply(
     for (rel, bytes) in &o.write {
         let out = root.join(rel);
         fs::create_dir_all(out.parent().unwrap_or(root))?;
-        fs::write(out, bytes)?;
+        fs::write(out, bytes).with_context(|| format!("writing {rel}"))?;
         report.files += 1;
     }
     // The paired instance's picks, where the server hasn't its own edit.
@@ -1106,7 +1135,7 @@ pub fn apply(
             Carry::Write => {
                 stash(&c.rel, true)?;
                 fs::create_dir_all(path.parent().unwrap_or(root))?;
-                fs::write(&path, &c.text)?;
+                fs::write(&path, &c.text).with_context(|| format!("writing {}", c.rel))?;
                 report.carried.push(c.rel.clone());
             }
         }
@@ -1497,6 +1526,7 @@ mod picks_tests {
         for rel in [
             "options.txt",
             "config/jei-client.toml",
+            "config/fml.toml",
             "config/ae2-client.toml",
             "kubejs/client_scripts/tooltips.js",
             "kubejs/assets/x/lang/en_us.json",
@@ -1515,9 +1545,10 @@ mod picks_tests {
     /// itself never replaces the server's: it stays and is reported.
     #[test]
     fn a_pick_writes_over_the_pack_copy_but_never_over_the_servers_edit() {
-        let p = plan(
+        let mut p = plan(
             &[
                 ("config/kept-by-server.toml", FileAction::KeepYours),
+                ("config/rewritten.toml", FileAction::KeepYours),
                 ("config/merged.toml", FileAction::Merge),
                 ("config/conflict-kept.toml", FileAction::Conflict),
                 ("config/conflict-taken.toml", FileAction::Conflict),
@@ -1525,9 +1556,12 @@ mod picks_tests {
             ],
             &["config/same.toml"],
         );
+        p.your_edits = vec!["config/kept-by-server.toml".into()];
         let take: HashSet<String> = ["config/conflict-taken.toml".to_string()].into();
         let v = |rel: &str, have: Option<&[u8]>| carry_verdict(&p, &take, rel, have, b"mine");
         assert_eq!(v("config/kept-by-server.toml", Some(b"admin")), Carry::KeepServer);
+        // A mod on the server wrote its settings out again: no admin edit.
+        assert_eq!(v("config/rewritten.toml", Some(b"pack, reordered")), Carry::Write);
         assert_eq!(v("config/merged.toml", Some(b"merged")), Carry::KeepServer);
         assert_eq!(v("config/conflict-kept.toml", Some(b"admin")), Carry::KeepServer);
         assert_eq!(v("config/conflict-taken.toml", Some(b"pack")), Carry::Write);
@@ -1590,6 +1624,8 @@ mod picks_tests {
             r.picks_note().unwrap(),
             "Your picks for ae2-common.toml and a.js went to the server too. Kept the server's own ftbultimine-server.snbt: it was changed on the server too."
         );
+        let many = Report { carried: (1..=8).map(|i| format!("config/m{i}.toml")).collect(), ..Default::default() };
+        assert_eq!(many.picks_note().unwrap(), "Your picks for m1.toml, m2.toml, m3.toml and 5 more went to the server too.");
         assert_eq!(Report::default().picks_note(), None);
         assert_eq!(behind_note(0), None);
         assert_eq!(behind_note(3).unwrap(), "The server pack has older versions of 3 mods than the pack you play. Server sync updates them.");

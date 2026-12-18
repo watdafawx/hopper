@@ -222,8 +222,9 @@ pub struct UpdatePlan {
     /// undo the update exactly.
     #[serde(default)]
     pub(crate) quiet: Vec<String>,
-    /// `KeepYours` files you really edited (see [`really_edited`]), not
-    /// ones a mod only wrote out again: a paired server gets them too.
+    /// `KeepYours` files someone really edited (see [`really_edited`]), not
+    /// ones a mod only wrote out again. Yours go to a paired server too; on
+    /// a server's plan they are the ones a player's copy never replaces.
     #[serde(default)]
     pub(crate) your_edits: Vec<String>,
     /// The mod each conflicting file belongs to (by path), for its icon and
@@ -349,11 +350,9 @@ pub fn edited(rel: &str, base: Option<&[u8]>, yours: &[u8], theirs: &[u8]) -> Ed
 
 /// Whether `yours` is an edit someone made, next to the pack's copy: for a
 /// settings file a value differs (mods write their settings out again with
-/// new comments, order and keys), for anything else the content does. Never
-/// for quest files: FTB Quests saves them all again with new ids and fields
-/// (115 of them in an untouched ATM10), so a difference proves nothing.
+/// new comments, order and keys), for anything else the content does.
 pub fn really_edited(rel: &str, yours: &[u8], pack: &[u8]) -> bool {
-    if rel.starts_with("config/ftbquests/") || same_content(rel, yours, pack) {
+    if same_content(rel, yours, pack) {
         return false;
     }
     if crate::configedit::Format::of(rel).is_none() {
@@ -361,6 +360,13 @@ pub fn really_edited(rel: &str, yours: &[u8], pack: &[u8]) -> bool {
     }
     let (Ok(y), Ok(p)) = (std::str::from_utf8(yours), std::str::from_utf8(pack)) else { return false };
     setting_diffs(rel, None, y, p).is_some()
+}
+
+/// Whether `rel` is a quest file. FTB Quests saves them all again with new
+/// ids and fields (115 of them in an untouched ATM10), so one that differs
+/// from the pack's doesn't tell whether anyone edited it.
+pub fn quest_file(rel: &str) -> bool {
+    rel.starts_with("config/ftbquests/")
 }
 
 /// Conflicts in `files` that aren't edits of yours (by `kind`) become plain
@@ -1053,7 +1059,7 @@ pub fn plan(inst: &Instance, file: &cf::File, compare: bool, job: &Job) -> anyho
     });
     let your_edits: Vec<String> = files
         .iter()
-        .filter(|f| f.action == FileAction::KeepYours)
+        .filter(|f| f.action == FileAction::KeepYours && !quest_file(&f.rel))
         .filter(|f| match (fs::read(inst.root.join(&f.rel)), read_entry(&new_zip, &prefixes, &f.rel)) {
             (Ok(yours), Some(pack)) => really_edited(&f.rel, &yours, &pack),
             _ => false,
@@ -2733,7 +2739,6 @@ mod carry_tests {
         assert!(!really_edited("config/a.toml", b"# made by a mod\n[a]\ny = true\nx = 1\nz = 3\n", pack));
         assert!(really_edited("kubejs/server_scripts/a.js", b"a()\nmine()\n", b"a()\n"));
         assert!(!really_edited("kubejs/server_scripts/a.js", b"a()\r\n", b"a()\n"));
-        let quest = "config/ftbquests/quests/chapters/aether.snbt";
-        assert!(!really_edited(quest, b"{ id: \"1\" corner: 1b }", b"{ corner: true }"));
+        assert!(quest_file("config/ftbquests/quests/chapters/aether.snbt") && !quest_file("config/a.toml"));
     }
 }

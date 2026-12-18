@@ -2963,6 +2963,11 @@ impl SyncPanel {
                     if d.client.is_none() {
                         (t.new, t.added) = (false, false);
                     }
+                    // Proxy mods stay on the server whatever their jar says:
+                    // no "Client only" badge next to "Server only".
+                    if hopper::diff::known_server_only(m) {
+                        t.side = Some(hopper::modsides::Side { side: "server".into(), from: hopper::modsides::From::CurseForge });
+                    }
                     Some(t)
                 })
                 .collect()

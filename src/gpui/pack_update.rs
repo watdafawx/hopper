@@ -1074,17 +1074,18 @@ impl UpdatePreview {
         let theme = cx.theme();
         let warn = |text: String| {
             h_flex()
+                .items_start()
                 .gap_2()
                 .text_sm()
                 .text_color(theme.warning)
-                .child(Icon::new(IconName::TriangleAlert).small())
-                .child(text)
+                .child(Icon::new(IconName::TriangleAlert).small().flex_none().mt_1())
+                .child(div().flex_1().min_w_0().child(text))
         };
         let inst_file = t.inst.pack.as_ref().map_or(0, |p| p.file_id);
         let mut c = v_flex().gap_2();
         if let Some(r) = &t.retry {
             c = c.child(warn(format!(
-                "The last try didn't finish: {}. Your picks are as you left them; Update server tries the same update again.",
+                "The last try didn't finish. Your picks are as you left them; Update server tries the same update again. What went wrong: {}.",
                 r.error.trim_end_matches('.')
             )));
         }
