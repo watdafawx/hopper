@@ -24,6 +24,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use hopper_core::cf;
 use hopper_core::instances::{self, Instance, PackRef};
+use hopper_core::packdiff::FileAction;
 use hopper_core::server_pack_update::{self as spu, ServerPlan};
 use hopper_core::{modrinth, source};
 use serde::Deserialize;
@@ -42,6 +43,7 @@ pub fn routes() -> Router<Arc<App>> {
         // A desktop older than plans kept by id sends the whole plan: a big
         // pack's is megabytes, past axum's 2 MB default.
         .route("/api/v1/servers/{id}/pack/apply", post(apply).layer(DefaultBodyLimit::max(APPLY_MAX_BODY)))
+        .route("/api/v1/servers/{id}/pack/put-back", post(put_back))
         .route("/api/v1/settings/pack-switch", get(switch_setting).put(set_switch_setting))
         .route("/api/v1/pack-updates", get(all_updates))
         .route("/api/v1/jobs/{job}", get(job))
@@ -700,6 +702,14 @@ async fn apply(
     let keep_days = b.keep_days.unwrap_or(KEEP_DAYS);
     let job = spawn(&app, title, move |job| {
         let server = hopper_core::server::load(&e.root);
+        // The server's own edits this update replaces, for the web panel's "Put back".
+        let replaced: Vec<String> = plan
+            .plan
+            .files
+            .iter()
+            .filter(|f| f.action == FileAction::Conflict && picks.take.contains(&f.rel))
+            .map(|f| f.rel.clone())
+            .collect();
         // NeoForge's installer runs with the server's own Java.
         let java = server.java.clone().map(std::path::PathBuf::from).unwrap_or_else(|| "java".into());
         let r = spu::apply(&server, &plan, &picks, "127.0.0.1", &java, None, job);
@@ -714,14 +724,139 @@ async fn apply(
             return Ok(serde_json::to_value(&r)?);
         }
         let backups = r.backups.as_ref().map(|b| b.strip_prefix(&e.root).unwrap_or(b).to_string_lossy().replace('\\', "/"));
+        let (stamp, replaced) = replaced_files(&e.root, r.backups.as_deref(), &replaced);
         Ok(json!({
             "summary": r.summary(), "mods": r.mods, "files": r.files, "removed": r.removed,
             "loader": r.loader.as_ref().map(|(from, to)| json!({ "from": from, "to": to })),
+            "stamp": stamp, "replaced": replaced,
             "backups": backups, "version": plan.pack.display_name,
             "headline": hopper_core::jobs::pack_done_title(&e.name, &plan.pack.display_name, plan.from_file_id, plan.plan.file.id),
         }))
     });
     Ok(Json(json!({ "job": job })))
+}
+
+// ---- putting the server's edits back --------------------------------------------------------
+
+/// What the update set aside of the server's own edits (`wanted`), as the
+/// web panel puts it back: the History folder's name, and each file with
+/// the hash of what the update wrote in its place (so a later edit shows).
+fn replaced_files(root: &FsPath, backups: Option<&FsPath>, wanted: &[String]) -> (String, Vec<Value>) {
+    let Some(dir) = backups else { return (String::new(), Vec::new()) };
+    let stamp = dir.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let files = wanted
+        .iter()
+        .filter(|rel| dir.join(rel).is_file())
+        .filter_map(|rel| Some(json!({ "rel": rel, "hash": hopper_core::javadl::sha256_file(&root.join(rel)).ok()? })))
+        .collect();
+    (stamp, files)
+}
+
+#[derive(Deserialize)]
+struct PutBackBody {
+    /// The update's folder in History (`.hopper-backups/<stamp>`).
+    stamp: String,
+    files: Vec<PutBackFile>,
+}
+
+#[derive(Deserialize)]
+struct PutBackFile {
+    rel: String,
+    /// What the update wrote there: a file that has changed since stays.
+    #[serde(default)]
+    hash: String,
+}
+
+/// What [`put_back_files`] did, file by file.
+#[derive(Debug, Default, PartialEq, serde::Serialize)]
+struct PutBack {
+    restored: Vec<String>,
+    /// Edited again after the update: left as it is.
+    changed: Vec<String>,
+    /// History doesn't have the copy any more.
+    missing: Vec<String>,
+    failed: Vec<Value>,
+}
+
+/// Puts the server's own copies of `files` back from what update `stamp`
+/// set aside. History's own undo does each one: what is there now goes to
+/// History first, so this can be undone too. Every path is checked to stay
+/// inside the server folder before anything is touched.
+fn put_back_files(inst: &mut Instance, stamp: &str, files: &[PutBackFile]) -> anyhow::Result<PutBack> {
+    use hopper_core::hosting::files::{is_internal, resolve};
+    let root = inst.root.clone();
+    anyhow::ensure!(stamp.parse::<u64>().is_ok_and(|n| n.to_string() == stamp), "That update isn't in History.");
+    let stash = root.join(hopper_core::sync::BACKUP_DIR).join(stamp).join("server-pack-update");
+    anyhow::ensure!(stash.is_dir(), "That update's copies aren't in History any more.");
+    let mut work = Vec::new();
+    for f in files {
+        let rel = f.rel.replace('\\', "/");
+        let first = rel.trim_start_matches('/').split('/').next().unwrap_or_default();
+        anyhow::ensure!(!is_internal(first) && first != hopper_core::sync::BACKUP_DIR, "{rel} isn't a file the update replaced.");
+        work.push((resolve(&stash, &rel)?, resolve(&root, &rel)?, rel, f.hash.as_str()));
+    }
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let mut out = PutBack::default();
+    for (src, dest, rel, was) in work {
+        if !src.is_file() {
+            out.missing.push(rel);
+            continue;
+        }
+        if dest.is_file() && !was.is_empty() && hopper_core::javadl::sha256_file(&dest).is_ok_and(|now| now != was) {
+            out.changed.push(rel);
+            continue;
+        }
+        let saved = hopper_core::backups::Saved {
+            name: src.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            size: src.metadata().map_or(0, |m| m.len()),
+            path: src,
+            restore_to: rel.clone(),
+            download: false,
+            src: None,
+            change: hopper_core::backups::Change::Removed,
+            now: None,
+            now_site: "",
+            reason: String::new(),
+            who: None,
+            batch: String::new(),
+            via: String::new(),
+            put_back: false,
+            record: None,
+        };
+        match hopper_core::undo::undo(inst, &saved) {
+            Ok(_) => out.restored.push(rel),
+            Err(err) => out.failed.push(json!({ "rel": rel, "error": format!("{err:#}") })),
+        }
+    }
+    // What the put back set aside reads as such in History.
+    if !out.restored.is_empty() {
+        hopper_core::backups::mark_reason(&root, since, "Put back after the update");
+    }
+    Ok(out)
+}
+
+/// "Put back ticked" after a clean update: the server's own copies of the
+/// ticked files come back from History.
+async fn put_back(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+    Json(b): Json<PutBackBody>,
+) -> ApiResult<Json<Value>> {
+    let e = entry(&app, &headers, &method, &id)?;
+    if b.files.is_empty() {
+        return Err(bad("Tick the files to put back."));
+    }
+    let running = e.server.state().is_alive();
+    let done = blocking(move || {
+        let mut inst = crate::mods_api::instance_of(&e)?;
+        put_back_files(&mut inst, &b.stamp, &b.files)
+    })
+    .await?;
+    let mut v = serde_json::to_value(done).map_err(bad)?;
+    v["restart_needed"] = json!(running);
+    Ok(Json(v))
 }
 
 /// After an update: the server's hopper.json and pack link name the new
@@ -837,6 +972,202 @@ mod tests {
         // The web panel's body, as before.
         let w: ApplyBody = serde_json::from_value(json!({ "plan_id": "12", "take": [], "keep": [] })).unwrap();
         assert!(!w.report && w.plan.is_none());
+    }
+
+    // ---- the web panel's clean update, and putting the server's edits back ----
+
+    use crate::cross_origin_tests::{OWN, T, body, call, cookie_login, panel_with, user_cookie};
+    use axum::http::StatusCode;
+
+    const OLD: [(&str, &str); 4] = [("config/a.toml", "server's a\n"), ("config/b.toml", "server's b\n"), ("config/c.toml", "server's c\n"), ("config/sub/d.toml", "server's d\n")];
+
+    /// Every test panel's server has the same id, and kept plans are one per
+    /// server: these tests take turns.
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    fn panel() -> T {
+        panel_with(crate::TlsInfo { fingerprint: "AA:BB".into(), ca_pem: String::new() })
+    }
+
+    fn sha(path: &FsPath) -> String {
+        hopper_core::javadl::sha256_file(path).unwrap()
+    }
+
+    /// A server with four edited config files, and a kept plan (made as the
+    /// web panel's compare would) that takes the pack's copy of all four
+    /// and adds one file. The pack is a real zip, so `apply` really runs.
+    fn updating(t: &T, plan_job: u64) -> std::path::PathBuf {
+        let root = t.app.servers.get(&t.server).unwrap().root.clone();
+        std::fs::write(root.join("server.properties"), "server-port=1\nlevel-name=world\n").unwrap();
+        for (rel, text) in OLD {
+            std::fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(root.join(rel), text).unwrap();
+        }
+        let zip = t.dir.join(format!("pack-{plan_job}.zip"));
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+        for (rel, _) in OLD {
+            w.start_file(rel, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut w, format!("pack's {rel}\n").as_bytes()).unwrap();
+        }
+        w.start_file("config/new.toml", zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut w, b"new\n").unwrap();
+        w.finish().unwrap();
+        let mut up = hopper_core::packdiff::UpdatePlan::sample(0, 0);
+        up.mods.clear();
+        up.files = OLD
+            .iter()
+            .map(|(rel, _)| hopper_core::packdiff::FileChange { rel: rel.to_string(), action: FileAction::Conflict })
+            .chain([hopper_core::packdiff::FileChange { rel: "config/new.toml".into(), action: FileAction::Add }])
+            .collect();
+        let pack = up.file.clone();
+        let p = ServerPlan { pack, plan: up, loader: None, base: None, base_assumed: false, mods_note: None, kept: Default::default(), kept_versions: Vec::new(), from_file_id: 0, plan_id: None };
+        // The zip's place is private to hopper-core: set it through the plan's JSON.
+        let mut v = serde_json::to_value(&p).unwrap();
+        v["plan"]["new_zip"] = json!(zip);
+        v["plan"]["prefixes"] = json!([""]);
+        keep_plan(plan_job, &t.server, serde_json::from_value(v).unwrap());
+        root
+    }
+
+    async fn send(t: &T, cookie: &str, method: &'static str, path: String, json: Value) -> (StatusCode, Value) {
+        let (s, _, b) = call(method, path).origin(OWN).h("cookie", format!("hopperd_session={cookie}")).h("x-hopperd", "1").json(json).send(t).await;
+        (s, body(&b))
+    }
+
+    async fn finished(t: &T, cookie: &str, job: u64) -> Value {
+        for _ in 0..500 {
+            let (_, _, b) = call("GET", format!("/api/v1/jobs/{job}")).origin(OWN).h("cookie", format!("hopperd_session={cookie}")).send(t).await;
+            let v = body(&b);
+            if v["done"] == true {
+                return v;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("the update didn't finish");
+    }
+
+    /// The whole clean update through the router, then "Put back ticked":
+    /// exactly the ticked files come back, a file edited again since stays,
+    /// a copy History lost is named, and the put back is in History.
+    #[tokio::test]
+    async fn a_clean_update_then_put_back_restores_exactly_the_ticked_files() {
+        let _turn = TURN.lock().await;
+        let t = panel();
+        let root = updating(&t, 9_100_001);
+        let cookie = cookie_login(&t).await;
+        let was: Vec<String> = OLD.iter().map(|(rel, _)| sha(&root.join(rel))).collect();
+        let take: Vec<&str> = OLD.iter().map(|(rel, _)| *rel).collect();
+        let (s, b) = send(&t, &cookie, "POST", format!("/api/v1/servers/{}/pack/apply", t.server), json!({ "plan_id": "9100001", "take": take })).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        let done = finished(&t, &cookie, b["job"].as_u64().unwrap()).await;
+        assert!(done["error"].is_null(), "{done}");
+        let r = &done["result"];
+        // The pack's copies are in place, with the hashes the panel reports.
+        let packs: Vec<String> = OLD.iter().map(|(rel, _)| sha(&root.join(rel))).collect();
+        assert!(packs.iter().zip(&was).all(|(a, b)| a != b));
+        assert_eq!(std::fs::read_to_string(root.join("config/a.toml")).unwrap(), "pack's config/a.toml\n");
+        assert_eq!(std::fs::read_to_string(root.join("config/new.toml")).unwrap(), "new\n");
+        let replaced = r["replaced"].as_array().unwrap();
+        assert_eq!(replaced.len(), 4, "{r}");
+        for (f, pack) in replaced.iter().zip(&packs) {
+            assert_eq!(f["hash"], pack.as_str());
+        }
+        assert!(r["stamp"].as_str().is_some_and(|s| s.parse::<u64>().is_ok()), "{r}");
+        let stamp = r["stamp"].as_str().unwrap().to_string();
+
+        // b was edited again after the update; c isn't ticked.
+        std::fs::write(root.join("config/b.toml"), "edited again\n").unwrap();
+        let ticked = json!({ "stamp": stamp, "files": [
+            { "rel": "config/a.toml", "hash": packs[0] },
+            { "rel": "config/b.toml", "hash": packs[1] },
+            { "rel": "config/gone.toml", "hash": "" },
+        ] });
+        let (s, b) = send(&t, &cookie, "POST", format!("/api/v1/servers/{}/pack/put-back", t.server), ticked).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert_eq!((b["restored"].clone(), b["changed"].clone(), b["missing"].clone()), (json!(["config/a.toml"]), json!(["config/b.toml"]), json!(["config/gone.toml"])));
+        assert_eq!(sha(&root.join("config/a.toml")), was[0], "the server's own copy, byte for byte");
+        assert_eq!(std::fs::read_to_string(root.join("config/b.toml")).unwrap(), "edited again\n", "left alone");
+        assert_eq!(sha(&root.join("config/c.toml")), packs[2], "not ticked: still the pack's");
+        // The pack's copy it replaced is in History, to put back in turn.
+        let set = hopper_core::backups::history(&root);
+        let put = set.iter().flat_map(|s| &s.files).filter(|f| f.restore_to == "config/a.toml" && std::fs::read(&f.path).ok().as_deref() == Some(b"pack's config/a.toml\n".as_slice())).count();
+        assert_eq!(put, 1, "the replaced pack copy is in History");
+    }
+
+    /// A partial failure is reported file by file: what couldn't be put
+    /// back says why, and the rest still comes back.
+    #[tokio::test]
+    async fn a_put_back_that_fails_for_one_file_still_puts_back_the_rest() {
+        let _turn = TURN.lock().await;
+        let t = panel();
+        let root = updating(&t, 9_100_002);
+        let cookie = cookie_login(&t).await;
+        let take: Vec<&str> = OLD.iter().map(|(rel, _)| rel.to_owned()).collect();
+        let (_, b) = send(&t, &cookie, "POST", format!("/api/v1/servers/{}/pack/apply", t.server), json!({ "plan_id": "9100002", "take": take })).await;
+        let r = finished(&t, &cookie, b["job"].as_u64().unwrap()).await["result"].clone();
+        let stamp = r["stamp"].as_str().unwrap();
+        // A file where d's folder belongs: that one can't be written.
+        std::fs::remove_dir_all(root.join("config/sub")).unwrap();
+        std::fs::write(root.join("config/sub"), "in the way").unwrap();
+        let (s, b) = send(&t, &cookie, "POST", format!("/api/v1/servers/{}/pack/put-back", t.server), json!({ "stamp": stamp, "files": r["replaced"] })).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert_eq!(b["restored"].as_array().unwrap().len(), 3, "{b}");
+        let failed = b["failed"].as_array().unwrap();
+        assert_eq!(failed.len(), 1, "{b}");
+        assert_eq!(failed[0]["rel"], "config/sub/d.toml");
+        assert!(failed[0]["error"].as_str().is_some_and(|e| !e.is_empty()));
+        assert_eq!(std::fs::read_to_string(root.join("config/c.toml")).unwrap(), "server's c\n");
+        assert_eq!(std::fs::read_to_string(root.join("config/sub")).unwrap(), "in the way");
+    }
+
+    /// Put back is only for someone signed in who may change the server,
+    /// and only inside the server's folder.
+    #[tokio::test]
+    async fn put_back_checks_the_sign_in_the_role_and_every_path() {
+        let _turn = TURN.lock().await;
+        let t = panel();
+        let root = updating(&t, 9_100_003);
+        let stash = root.join(hopper_core::sync::BACKUP_DIR).join("1700000000").join("server-pack-update").join("config");
+        std::fs::create_dir_all(&stash).unwrap();
+        std::fs::write(stash.join("a.toml"), "kept copy").unwrap();
+        let path = format!("/api/v1/servers/{}/pack/put-back", t.server);
+        let good = json!({ "stamp": "1700000000", "files": [{ "rel": "config/a.toml" }] });
+        // No sign-in.
+        let (s, _, b) = call("POST", &path).json(good.clone()).send(&t).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        assert_eq!(body(&b)["error"], "Sign in first.");
+        // A viewer and an operator may not change files.
+        t.app.auth.user_create("vi", "vipass123", crate::auth::Role::Viewer, vec![]).unwrap();
+        t.app.auth.user_create("op", "oppass123", crate::auth::Role::Operator, vec![]).unwrap();
+        for (name, pass) in [("vi", "vipass123"), ("op", "oppass123")] {
+            let c = user_cookie(&t, name, pass).await;
+            let (s, _) = send(&t, &c, "POST", path.clone(), good.clone()).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{name}");
+        }
+        assert_eq!(std::fs::read_to_string(root.join("config/a.toml")).unwrap(), OLD[0].1, "nothing moved");
+        // Paths outside the server folder, and what isn't a file the update replaced.
+        let cookie = cookie_login(&t).await;
+        std::fs::write(t.dir.join("outside.txt"), "not yours").unwrap();
+        std::fs::write(stash.parent().unwrap().parent().unwrap().join("outside.txt"), "x").unwrap();
+        for rel in ["../outside.txt", "config/../../outside.txt", "..\\..\\outside.txt", "C:/Windows/win.ini", ".hopper-backups/1700000000/server-pack-update/config/a.toml", ".hopper-trash/x"] {
+            let (s, b) = send(&t, &cookie, "POST", path.clone(), json!({ "stamp": "1700000000", "files": [{ "rel": rel }] })).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{rel}: {b}");
+        }
+        // A leading slash is read as inside the server folder, never as the system's.
+        let (s, b) = send(&t, &cookie, "POST", path.clone(), json!({ "stamp": "1700000000", "files": [{ "rel": "/etc/passwd" }] })).await;
+        assert_eq!((s, b["missing"].clone()), (StatusCode::OK, json!(["/etc/passwd"])));
+        for stamp in ["../1700000000", "17000000x0", "01700000000", ""] {
+            let (s, _) = send(&t, &cookie, "POST", path.clone(), json!({ "stamp": stamp, "files": [{ "rel": "config/a.toml" }] })).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{stamp}");
+        }
+        assert_eq!(std::fs::read_to_string(t.dir.join("outside.txt")).unwrap(), "not yours");
+        assert_eq!(std::fs::read_to_string(root.join("config/a.toml")).unwrap(), OLD[0].1);
+        // And the same body from the owner works.
+        let (s, b) = send(&t, &cookie, "POST", path.clone(), good).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert_eq!(std::fs::read_to_string(root.join("config/a.toml")).unwrap(), "kept copy");
+        let (s, _) = send(&t, &cookie, "POST", path, json!({ "stamp": "1700000000", "files": [] })).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "no files ticked");
     }
 
     #[test]
