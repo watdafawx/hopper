@@ -169,9 +169,9 @@ fn counts(s: &Suspect) -> bool {
 ///   another version of the mod it extends) is family, not a second mod.
 /// - **Narrowed** when a Certain suspect has a partner (a mod made for
 ///   another version of the mod it changes; a loader refusal over the
-///   other mod's version), or 2-3 families of Certain/Likely suspects.
-/// - **Unsure** otherwise (no Certain/Likely suspect, a single Likely
-///   one, or more than three).
+///   other mod's version), 2-3 families of Certain/Likely suspects, or a
+///   single Likely family (shown as "most likely", never as sure).
+/// - **Unsure** otherwise (no Certain/Likely suspect, or more than three).
 pub fn pick(c: &Crash, kin: &dyn Kin) -> (Sureness, Vec<Picked>) {
     if c.kind != CrashKind::Mods {
         return (Sureness::Unsure, Vec::new());
@@ -230,7 +230,9 @@ pub fn pick(c: &Crash, kin: &dyn Kin) -> (Sureness, Vec<Picked>) {
     if units.len() == 1 && certain(&units[0]) && partners.is_empty() {
         return (Sureness::Sure, picked);
     }
-    if !units.is_empty() && (2..=3).contains(&picked.len()) {
+    // One Likely family alone still names a mod worth showing, just not
+    // as sure: the card says "most likely" instead of pointing.
+    if !units.is_empty() && (1..=3).contains(&picked.len()) {
         return (Sureness::Narrowed, picked);
     }
     (Sureness::Unsure, Vec::new())
@@ -997,8 +999,8 @@ mod tests {
     #[test]
     fn nothing_sure_enough_is_unsure() {
         let kin = Jars(vec![("a.jar", "a", vec![]), ("b.jar", "b", vec![]), ("c.jar", "c", vec![]), ("d.jar", "d", vec![])]);
-        // One Likely mod alone is a guess.
-        assert_eq!(pick(&crash(vec![s("a.jar", "a", Certainty::Likely)]), &kin).0, Sureness::Unsure);
+        // One Likely mod alone is "most likely", never sure.
+        assert_eq!(pick(&crash(vec![s("a.jar", "a", Certainty::Likely)]), &kin).0, Sureness::Narrowed);
         assert_eq!(pick(&crash(vec![s("a.jar", "a", Certainty::Possible)]), &kin).0, Sureness::Unsure);
         // Four at once: too many.
         let four = ["a", "b", "c", "d"].iter().map(|i| s(&format!("{i}.jar"), i, Certainty::Likely)).collect();

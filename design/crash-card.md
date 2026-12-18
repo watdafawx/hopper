@@ -61,9 +61,11 @@ count and are Certain or Likely.
      `lead_rollback` (the current "Roll back" button) reads it.
 3. **Sure** only when there is exactly one unit, it has a Certain suspect,
    and it has no pair.
-4. **Narrowed** when there are 2-3 candidates (units plus pairs).
-5. **Unsure** otherwise: nothing Certain or Likely, a single Likely mod (a
-   guess), more than three, or a crash that isn't about mods (memory, Java).
+4. **Narrowed** when there are 1-3 candidates (units plus pairs) and not
+   Sure. One candidate is a single Likely mod: the card says "most likely
+   <mod>, but Hopper isn't sure" (amber, no red ring), never "We're sure".
+5. **Unsure** otherwise: nothing Certain or Likely, more than three, or a
+   crash that isn't about mods (memory, Java).
 
 `act_on` (Narrowed): the one candidate that changed since the last good
 start, when exactly one did. The card's main fix follows it (undo that
