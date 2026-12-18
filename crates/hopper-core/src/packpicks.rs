@@ -9,7 +9,10 @@
 //! - nothing, when the updater ended with the pack's copy: every friend takes
 //!   the pack's copy too;
 //! - the updater's resulting text otherwise (Mine, Both, a merge), so every
-//!   friend writes that same text.
+//!   friend writes that same text;
+//! - only a short hash of that text when it doesn't fit (too big, not text,
+//!   over the total): a friend whose file already reads the same keeps it,
+//!   which is the usual case, as group members start from the same files.
 //!
 //! The player's own preference files (keybinds, video, minimap, JEI layout:
 //! [`player_own`]) never travel: each PC keeps its own defaults for them.
@@ -22,7 +25,8 @@ use std::collections::BTreeMap;
 /// far smaller; a bigger one keeps each PC's own default.
 pub const MAX_FILE: usize = 48 * 1024;
 
-/// The most all of an update's texts may be together. A packet is deflated
+/// The most all of an update's texts may be together. Smaller files go
+/// first, so a few big ones don't crowd out many settings. A packet is deflated
 /// and split into parts under the relay's cap (`synccore::wire`), and the
 /// record is sent again in checkpoints, so this stays a small share of a
 /// sender's room at the relay.
@@ -42,10 +46,19 @@ pub struct PackPicks {
     /// Path -> the updater's resulting text, where that isn't the pack's copy.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub files: BTreeMap<String, String>,
-    /// Decided files whose result couldn't travel (too big, not text): each
-    /// PC keeps its own default for them.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub left: Vec<String>,
+    /// Decided files whose text didn't travel (too big, not text, over the
+    /// total) -> a hash of the updater's result ([`hash`]; empty when it
+    /// couldn't be read). A PC whose file has that hash keeps it; any other
+    /// keeps its own default.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub left: BTreeMap<String, String>,
+}
+
+/// The short hash a file's result travels as when its text doesn't.
+pub fn hash(bytes: &[u8]) -> String {
+    let mut h = sha1_smol::Sha1::from(bytes).hexdigest();
+    h.truncate(16);
+    h
 }
 
 impl PackPicks {
@@ -58,19 +71,23 @@ impl PackPicks {
         self.files.values().map(String::len).sum()
     }
 
-    /// Adds the updater's resulting `bytes` of `rel`. A file that isn't
-    /// text, is too big, or would go over [`MAX_TOTAL`] is left to each PC.
-    pub fn add(&mut self, rel: &str, bytes: &[u8]) {
-        if !travels(rel) {
-            return;
-        }
-        match std::str::from_utf8(bytes) {
-            Ok(t) if t.len() <= MAX_FILE && self.total() + t.len() <= MAX_TOTAL => {
-                self.files.insert(rel.to_string(), t.to_string());
-            }
-            _ => {
-                if !self.left.iter().any(|l| l == rel) {
-                    self.left.push(rel.to_string());
+    /// Adds the updater's resulting files (path, bytes), smallest first. A
+    /// file that isn't text, is too big, or would go over [`MAX_TOTAL`]
+    /// travels as its hash only. `None` bytes: it couldn't be read.
+    pub fn add_all(&mut self, mut results: Vec<(String, Option<Vec<u8>>)>) {
+        results.retain(|(rel, _)| travels(rel));
+        results.sort_by_key(|(rel, b)| (b.as_ref().map_or(usize::MAX, Vec::len), rel.clone()));
+        for (rel, bytes) in results {
+            let Some(bytes) = bytes else {
+                self.left.insert(rel, String::new());
+                continue;
+            };
+            match std::str::from_utf8(&bytes) {
+                Ok(t) if t.len() <= MAX_FILE && self.total() + t.len() <= MAX_TOTAL => {
+                    self.files.insert(rel, t.to_string());
+                }
+                _ => {
+                    self.left.insert(rel, hash(&bytes));
                 }
             }
         }
@@ -78,10 +95,13 @@ impl PackPicks {
 
     /// What a friend's PC does with `rel`, a file this update changes there
     /// in a way their own defaults would decide (both changed it, or a
-    /// merge).
-    pub fn follow(&self, rel: &str) -> Follow {
-        if player_own(rel) || !self.sent || self.left.iter().any(|l| l == rel) {
+    /// merge). `mine`: this PC's file as it is now.
+    pub fn follow(&self, rel: &str, mine: Option<&[u8]>) -> Follow {
+        if player_own(rel) || !self.sent {
             return Follow::Own;
+        }
+        if let Some(h) = self.left.get(rel) {
+            return if !h.is_empty() && mine.is_some_and(|b| hash(b) == *h) { Follow::Keep } else { Follow::Own };
         }
         match self.files.get(rel) {
             Some(t) if travels(rel) => Follow::Write(t.clone()),
@@ -98,6 +118,8 @@ pub enum Follow {
     Pack,
     /// The updater's text.
     Write(String),
+    /// This PC's file as it is: it already reads like the updater's.
+    Keep,
     /// This PC's own default (its preference file, or nothing travelled).
     Own,
 }
@@ -175,43 +197,61 @@ mod tests {
         }
     }
 
-    #[test]
-    fn big_or_binary_files_are_left_to_each_pc() {
+    fn of(files: &[(&str, &[u8])]) -> PackPicks {
         let mut p = PackPicks { sent: true, ..Default::default() };
-        p.add("config/a.toml", b"a = 1\n");
-        p.add("config/big.toml", &vec![b'x'; MAX_FILE + 1]);
-        p.add("config/bin.dat", &[0xff, 0xfe, 0x00]);
-        p.add("options.txt", b"fov:90");
-        assert_eq!(p.files.len(), 1);
-        assert_eq!(p.left, vec!["config/big.toml".to_string(), "config/bin.dat".to_string()]);
-        assert_eq!(p.follow("config/a.toml"), Follow::Write("a = 1\n".into()));
-        assert_eq!(p.follow("config/big.toml"), Follow::Own);
-        assert_eq!(p.follow("config/other.toml"), Follow::Pack);
-        assert_eq!(p.follow("options.txt"), Follow::Own);
+        p.add_all(files.iter().map(|(r, b)| (r.to_string(), Some(b.to_vec()))).collect());
+        p
     }
 
     #[test]
-    fn the_total_is_capped() {
+    fn big_or_binary_files_travel_as_a_hash() {
+        let big = vec![b'x'; MAX_FILE + 1];
+        let bin: &[u8] = &[0xff, 0xfe, 0x00];
+        let p = of(&[("config/a.toml", b"a = 1\n"), ("config/big.toml", &big), ("config/bin.dat", bin), ("options.txt", b"fov:90")]);
+        assert_eq!(p.files.len(), 1);
+        assert_eq!(p.left.keys().collect::<Vec<_>>(), ["config/big.toml", "config/bin.dat"]);
+        assert_eq!(p.follow("config/a.toml", None), Follow::Write("a = 1\n".into()));
+        // A friend whose big file already reads like the updater's keeps it;
+        // one whose file differs keeps their own default.
+        assert_eq!(p.follow("config/big.toml", Some(&big)), Follow::Keep);
+        assert_eq!(p.follow("config/big.toml", Some(b"other")), Follow::Own);
+        assert_eq!(p.follow("config/big.toml", None), Follow::Own);
+        assert_eq!(p.follow("config/bin.dat", Some(bin)), Follow::Keep);
+        assert_eq!(p.follow("config/other.toml", None), Follow::Pack);
+        assert_eq!(p.follow("options.txt", Some(b"fov:90")), Follow::Own);
+    }
+
+    #[test]
+    fn small_files_go_first_and_the_total_is_capped() {
+        let big = vec![b'x'; MAX_FILE];
+        let mut files: Vec<(String, Vec<u8>)> = (0..(MAX_TOTAL / MAX_FILE + 2)).map(|i| (format!("config/a{i}.toml"), big.clone())).collect();
+        // Named last, but small: it still travels.
+        files.push(("kubejs/server_scripts/z.js".into(), b"// mine".to_vec()));
         let mut p = PackPicks { sent: true, ..Default::default() };
-        let text = vec![b'x'; MAX_FILE];
-        for i in 0..(MAX_TOTAL / MAX_FILE + 2) {
-            p.add(&format!("config/f{i}.toml"), &text);
-        }
+        p.add_all(files.into_iter().map(|(r, b)| (r, Some(b))).collect());
         assert!(p.files.values().map(String::len).sum::<usize>() <= MAX_TOTAL);
+        assert!(p.files.contains_key("kubejs/server_scripts/z.js"));
         assert!(!p.left.is_empty());
+        assert!(p.left.values().all(|h| h.len() == 16));
+    }
+
+    #[test]
+    fn an_unreadable_result_keeps_each_pcs_default() {
+        let mut p = PackPicks { sent: true, ..Default::default() };
+        p.add_all(vec![("config/gone.toml".into(), None)]);
+        assert_eq!(p.follow("config/gone.toml", Some(b"")), Follow::Own);
     }
 
     #[test]
     fn a_record_from_an_older_hopper_keeps_each_pcs_defaults() {
         let p = PackPicks::default();
         assert!(p.is_empty());
-        assert_eq!(p.follow("config/reliquary-common.toml"), Follow::Own);
+        assert_eq!(p.follow("config/reliquary-common.toml", None), Follow::Own);
     }
 
     #[test]
     fn picks_read_back_and_unknown_fields_are_ignored() {
-        let mut p = PackPicks { sent: true, ..Default::default() };
-        p.add("config/a.toml", b"a = 1\n");
+        let p = of(&[("config/a.toml", b"a = 1\n")]);
         let json = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<PackPicks>(&json).unwrap(), p);
         let newer = r#"{"sent":true,"files":{"config/a.toml":"a = 1\n"},"later":[1,2]}"#;

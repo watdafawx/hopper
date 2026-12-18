@@ -308,7 +308,7 @@ impl Pc {
     fn pack_landed(&mut self, old: &SimPack, new: &SimPack, mode: &PackMode, picks: &super::model::PackPicks) -> Vec<Key> {
         let plan = file_plan(&self.root, old, new);
         let mut o = plan.keep_decisions(mode.keep_off);
-        plan.follow_picks(&mut o, picks);
+        plan.follow_picks(&self.root, &mut o, picks);
         write_files(&self.root, new, &o);
         self.pack_mods(old, new)
     }

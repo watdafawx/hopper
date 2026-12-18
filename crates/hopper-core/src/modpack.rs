@@ -3391,12 +3391,12 @@ pub fn update_group_pack(
         ConfigMode::Clean => plan.clean_decisions_with(mode.keep_off),
         ConfigMode::Keep => {
             let mut o = plan.keep_decisions(mode.keep_off);
-            plan.follow_picks(&mut o, picks);
+            plan.follow_picks(&inst.root, &mut o, picks);
             o
         }
     };
     let notes = match mode.friends {
-        ConfigMode::Keep => plan.follow_notes(picks),
+        ConfigMode::Keep => plan.follow_notes(&inst.root, picks),
         ConfigMode::Clean => plan.needed.iter().map(|n| format!("Kept {}: {} needs it.", n.name, n.by)).collect(),
     };
     // The safe side of "a mod of yours needs one the pack drops": kept, so

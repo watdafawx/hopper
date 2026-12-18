@@ -170,8 +170,11 @@ every PC. `Why::PackUpdate { mode, picks }` carries, for each file the
 update decided (both changed it, or a merge), the updater's resulting text
 when it isn't the pack's copy (Mine, Both, a merge); a decided file not
 listed ends as the pack's copy everywhere. Each text is at most 48 KiB, all
-of them 192 KiB (deflated in the packet); a bigger or binary file is listed
-in `left` and keeps each PC's default. Never carried, never overwritten:
+of them 192 KiB (deflated in the packet), smallest first; any other file
+travels as a 16-hex hash of the result in `left`: a PC whose copy has that
+hash keeps it (members usually start from the same files, as the live
+ATM10 check showed: 140 mod-rewritten configs, the same on both PCs), any
+other keeps its own default. Never carried, never overwritten:
 the player's own preference files (`packpicks::player_own`: `KEEP_LOCAL`,
 `-client` files, keybinds, minimaps, waypoints, Sodium/Iris video, JEI).
 A friend's apply (`modpack::update_group_pack`) never stops: picks, else

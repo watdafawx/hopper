@@ -647,19 +647,18 @@ impl UpdatePlan {
     /// files never travel ([`crate::packpicks::player_own`]).
     pub fn picks(&self, root: &Path, o: &Overrides) -> crate::packpicks::PackPicks {
         let mut p = crate::packpicks::PackPicks { sent: true, ..Default::default() };
+        let mut results = Vec::new();
         for f in self.files.iter().filter(|f| decided(f.action)) {
             if crate::packpicks::player_own(&f.rel) {
                 continue;
             }
             if let Some((_, b)) = o.write.iter().find(|(r, _)| *r == f.rel) {
-                p.add(&f.rel, b);
+                results.push((f.rel.clone(), Some(b.clone())));
             } else if o.skip.contains(&f.rel) {
-                match fs::read(root.join(&f.rel)) {
-                    Ok(b) => p.add(&f.rel, &b),
-                    Err(_) => p.left.push(f.rel.clone()),
-                }
+                results.push((f.rel.clone(), fs::read(root.join(&f.rel)).ok()));
             }
         }
+        p.add_all(results);
         p
     }
 
@@ -667,24 +666,34 @@ impl UpdatePlan {
     /// update decides here ends as it did for the updater (their text, or
     /// the pack's copy), and a file they kept is written here even when this
     /// PC never changed it. This player's own preference files, and files
-    /// whose result didn't travel, keep `o`'s defaults. Everything replaced
-    /// is backed up first, so History can undo it.
-    pub fn follow_picks(&self, o: &mut Overrides, picks: &crate::packpicks::PackPicks) {
+    /// whose result didn't travel and reads differently here, keep `o`'s
+    /// defaults. Everything replaced is backed up first, so History can undo
+    /// it. `root`: this PC's instance, before the update.
+    pub fn follow_picks(&self, root: &Path, o: &mut Overrides, picks: &crate::packpicks::PackPicks) {
         use crate::packpicks::Follow;
         if !picks.sent {
             return;
         }
         for f in self.files.iter().filter(|f| decided(f.action)) {
-            if picks.follow(&f.rel) == Follow::Pack {
-                o.skip.remove(&f.rel);
-                o.write.retain(|(r, _)| *r != f.rel);
-                if !o.backup.contains(&f.rel) {
-                    o.backup.push(f.rel.clone());
+            let mine = picks.left.contains_key(&f.rel).then(|| fs::read(root.join(&f.rel)).ok()).flatten();
+            match picks.follow(&f.rel, mine.as_deref()) {
+                Follow::Pack => {
+                    o.skip.remove(&f.rel);
+                    o.write.retain(|(r, _)| *r != f.rel);
+                    if !o.backup.contains(&f.rel) {
+                        o.backup.push(f.rel.clone());
+                    }
                 }
+                Follow::Keep => {
+                    o.skip.insert(f.rel.clone());
+                    o.write.retain(|(r, _)| *r != f.rel);
+                    o.remove.retain(|r| *r != f.rel);
+                }
+                Follow::Write(_) | Follow::Own => {}
             }
         }
         for rel in picks.files.keys() {
-            let Follow::Write(text) = picks.follow(rel) else { continue };
+            let Follow::Write(text) = picks.follow(rel, None) else { continue };
             o.skip.insert(rel.clone());
             o.remove.retain(|r| r != rel);
             o.write.retain(|(r, _)| r != rel);
@@ -697,9 +706,17 @@ impl UpdatePlan {
 
     /// What a friend's update kept as this player's own, in plain words, for
     /// the task's notes (nothing is asked).
-    pub fn follow_notes(&self, picks: &crate::packpicks::PackPicks) -> Vec<String> {
+    pub fn follow_notes(&self, root: &Path, picks: &crate::packpicks::PackPicks) -> Vec<String> {
         let mut notes = Vec::new();
-        let own = self.files.iter().filter(|f| decided(f.action) && picks.follow(&f.rel) == crate::packpicks::Follow::Own).count();
+        let own = self
+            .files
+            .iter()
+            .filter(|f| decided(f.action))
+            .filter(|f| {
+                let mine = picks.left.contains_key(&f.rel).then(|| fs::read(root.join(&f.rel)).ok()).flatten();
+                picks.follow(&f.rel, mine.as_deref()) == crate::packpicks::Follow::Own
+            })
+            .count();
         if own > 0 {
             notes.push(if own == 1 {
                 "1 of your own settings files stayed as you had it.".to_string()
@@ -1953,8 +1970,7 @@ mod tests {
     fn a_friend_follows_the_picks_and_keeps_only_their_own_preferences() {
         use crate::packpicks::PackPicks;
         let mut picks = PackPicks { sent: true, ..Default::default() };
-        picks.add(TAGS, b"// mine\n");
-        picks.add(RELIQ, b"entityBlockList = []\n");
+        picks.add_all(vec![(TAGS.into(), Some(b"// mine\n".to_vec())), (RELIQ.into(), Some(b"entityBlockList = []\n".to_vec()))]);
         let p = plan_of(&[
             (TAGS, FileAction::Conflict),
             ("config/edited-by-friend.toml", FileAction::Conflict),
@@ -1964,7 +1980,8 @@ mod tests {
         ]);
         let mut o = p.keep_decisions(true);
         assert!(o.skip.contains(TAGS) || o.backup.iter().any(|r| r == TAGS));
-        p.follow_picks(&mut o, &picks);
+        let root = std::env::temp_dir().join("hopper-packdiff-follow-none");
+        p.follow_picks(&root, &mut o, &picks);
         let wrote = |rel: &str| o.write.iter().find(|(r, _)| r == rel).map(|(_, b)| String::from_utf8(b.clone()).unwrap());
         assert_eq!(wrote(TAGS).as_deref(), Some("// mine\n"));
         assert_eq!(wrote(RELIQ).as_deref(), Some("entityBlockList = []\n"), "written though this PC never changed it");
@@ -1978,7 +1995,34 @@ mod tests {
         }
         // Their JEI layout stays as their defaults have it.
         assert!(o.skip.contains(JEI) && !o.backup.iter().any(|r| r == JEI));
-        assert_eq!(p.follow_notes(&picks), ["1 of your own settings files stayed as you had it."]);
+        assert_eq!(p.follow_notes(&root, &picks), ["1 of your own settings files stayed as you had it."]);
+    }
+
+    /// Big files travel as a hash: the friend whose copy already reads like
+    /// the updater's keeps it (the usual case, as members start from the same
+    /// files), and one whose copy differs keeps their own default.
+    #[test]
+    fn a_big_kept_file_stays_where_it_already_matches() {
+        use crate::packpicks::{MAX_FILE, PackPicks};
+        let big = vec![b'#'; MAX_FILE + 10];
+        let mut picks = PackPicks { sent: true, ..Default::default() };
+        picks.add_all(vec![("config/quests.snbt".into(), Some(big.clone())), ("config/other.snbt".into(), Some(big.clone()))]);
+        assert!(picks.files.is_empty() && picks.left.len() == 2);
+        let root = std::env::temp_dir().join(format!("hopper-packdiff-keep-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::write(root.join("config/quests.snbt"), &big).unwrap();
+        fs::write(root.join("config/other.snbt"), b"the friend's own").unwrap();
+        let p = plan_of(&[("config/quests.snbt", FileAction::Conflict), ("config/other.snbt", FileAction::Conflict)]);
+        // Their defaults would take the pack's copy of both.
+        let take: HashSet<String> = ["config/quests.snbt".to_string(), "config/other.snbt".to_string()].into();
+        let mut o = p.decisions_with(&take, &HashSet::new());
+        assert!(!o.skip.contains("config/quests.snbt"));
+        p.follow_picks(&root, &mut o, &picks);
+        assert!(o.skip.contains("config/quests.snbt"), "the same as the updater's: kept as it is");
+        assert!(!o.skip.contains("config/other.snbt"), "different here: their own default");
+        assert_eq!(p.follow_notes(&root, &picks), ["1 of your own settings files stayed as you had it."]);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A record from an older Hopper carries no picks: the friend keeps its
@@ -1988,7 +2032,7 @@ mod tests {
         let p = plan_of(&[(TAGS, FileAction::Conflict), ("config/x.toml", FileAction::Conflict)]);
         let before = p.keep_decisions(true);
         let mut o = before.clone();
-        p.follow_picks(&mut o, &Default::default());
+        p.follow_picks(&std::env::temp_dir(), &mut o, &Default::default());
         assert_eq!(o.skip, before.skip);
         assert_eq!(o.backup, before.backup);
         assert!(o.write.is_empty());

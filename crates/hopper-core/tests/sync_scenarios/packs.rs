@@ -270,6 +270,43 @@ fn picks_travel_and_every_pc_ends_with_the_same_files() {
     assert_eq!(g.file("C", JEI).as_deref(), Some("[layout]\ncols = 12\n"));
 }
 
+/// Live check 2026-12-18 (two ATM10 copies): mods had rewritten 180 of the
+/// pack's config files on both PCs the same way, and A kept them all. Their
+/// texts are far over the picks' room, so most travel as a hash: B's copies
+/// read the same and stay, and A's small script edit still travels. Before,
+/// B took the pack's copy of every file that didn't fit, including A's edit.
+#[test]
+fn kept_files_over_the_room_still_end_the_same() {
+    let mut g = atm(&["A", "B"]);
+    let big: Vec<String> = (0..12).map(|i| format!("config/quests/chapter{i:02}.snbt")).collect();
+    let (pack85, pack87) = (format!("{}\n", "a".repeat(30 * 1024)), format!("{}\n", "b".repeat(30 * 1024)));
+    let mut v85: Vec<(&str, &str)> = big.iter().map(|r| (r.as_str(), pack85.as_str())).collect();
+    v85.push((TAGS, "// 8.5 tags\n"));
+    let mut v87: Vec<(&str, &str)> = big.iter().map(|r| (r.as_str(), pack87.as_str())).collect();
+    v87.push((TAGS, "// 8.7 tags\n"));
+    g.pack_version(V85, &[m(7), m(8)], &v85);
+    g.pack_version(V87, &[m(7), m(9)], &v87);
+    // What the mods wrote on both PCs, the same.
+    let rewritten = format!("{}\n", "c".repeat(30 * 1024));
+    for who in ["A", "B"] {
+        for r in &big {
+            g.write_file(who, r, &rewritten);
+        }
+    }
+    g.write_file("A", TAGS, "// A's tags\n");
+    g.settle();
+    let mut mine: Vec<&str> = big.iter().map(String::as_str).collect();
+    mine.push(TAGS);
+    g.update_pack_picking("A", V87, KEEP, &mine);
+    g.settle();
+    assert_eq!(g.value("B", &Key::Pack), Value::Text(V87.into()));
+    assert!(g.reviews("B").is_empty());
+    for r in &big {
+        assert_eq!(g.file("B", r), g.file("A", r), "{r}");
+    }
+    assert_eq!(g.file("B", TAGS).as_deref(), Some("// A's tags\n"));
+}
+
 /// B changed a setting the pack changes too: B's own update dialog would
 /// ask about it, but a friend's update never stops to ask. B ends on 8.7
 /// with A's file and nothing waiting.

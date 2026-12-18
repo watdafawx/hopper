@@ -349,7 +349,7 @@ mod tests {
         assert_eq!(why, Why::PackUpdate { mode: PackMode::default(), picks: PackPicks::default() });
         assert_eq!(serde_json::to_string(&why).unwrap(), old);
         let mut picks = PackPicks { sent: true, ..Default::default() };
-        picks.add("config/reliquary-common.toml", b"entityBlockList = []\n");
+        picks.add_all(vec![("config/reliquary-common.toml".into(), Some(b"entityBlockList = []\n".to_vec()))]);
         let new = serde_json::to_string(&Why::PackUpdate { mode: PackMode::default(), picks: picks.clone() }).unwrap();
         assert_eq!(serde_json::from_str::<Why>(&new).unwrap(), Why::PackUpdate { mode: PackMode::default(), picks });
         // The shape 0.116 and older read.
