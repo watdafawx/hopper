@@ -100,9 +100,15 @@ pub fn file_ok(rel: &str) -> bool {
     if crate::packdiff::keep_local(name) {
         return false;
     }
-    let low = r.to_ascii_lowercase();
     // Known mods' personal files: map waypoints, key setups, per-world data.
-    !PERSONAL_FILES.iter().any(|p| low.contains(p))
+    !personal_file(&r)
+}
+
+/// A known mod's personal file (map waypoints, key setups, per-world data):
+/// it stays on each PC.
+pub fn personal_file(rel: &str) -> bool {
+    let low = rel.replace('\\', "/").to_ascii_lowercase();
+    PERSONAL_FILES.iter().any(|p| low.contains(p))
 }
 
 /// Parts of a path that mark a mod's personal files.
@@ -533,6 +539,18 @@ pub struct Local {
     pub wrote: BTreeMap<String, Wrote>,
     /// "<file>\n<setting>" -> the group value's number the game refused.
     pub refused: BTreeMap<String, u64>,
+    /// The settings files of the mods whose settings the group shares here
+    /// (Keep mine left out), as the last [`tick`] read them: a pack update
+    /// counts their settings as the group's, not this player's
+    /// ([`shared_files`]).
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub shared: BTreeSet<String>,
+}
+
+/// The settings files whose settings the group shares in the instance at
+/// `root` (see [`Local::shared`]).
+pub fn shared_files(root: &Path) -> BTreeSet<String> {
+    Local::load(root).shared
 }
 
 /// The [`Local`] map key for a setting in a file.
@@ -847,6 +865,11 @@ fn read_mods(root: &Path, state: &Configs, files: &BTreeMap<String, (String, Vec
     out
 }
 
+/// The files of the shared mods read by [`read_mods`], Keep mine left out.
+fn shared_rels(mods: &BTreeMap<String, Vec<FileNow>>, keep: &BTreeSet<String>) -> BTreeSet<String> {
+    mods.iter().filter(|(m, _)| !keep.contains(*m)).flat_map(|(_, files)| files.iter().map(|f| f.rel.clone())).collect()
+}
+
 /// One mod's settings written from the group by a [`tick`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wrote1 {
@@ -889,6 +912,7 @@ pub fn tick(
     let mut local = Local::load(root);
     let before = local.clone();
     let mods = read_mods(root, state, files);
+    local.shared = shared_rels(&mods, &local.keep);
     let mut out = Ticked::default();
     let s = scan(state, &mut local, &mods);
     out.own = s.own;
@@ -1469,6 +1493,38 @@ mod tests {
         assert!(b.0.is_empty());
         after_pack_update(&plain, &b);
         assert!(!plain.join(LOCAL_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A pack update writes over a setting the group shares (its new copy, or
+    /// the updater's pick): the next tick puts the group's value back, on the
+    /// updater's PC and a friend's alike, and the files are listed as shared
+    /// so the update doesn't count their settings as this player's.
+    #[test]
+    fn the_groups_value_goes_back_in_after_a_pack_update() {
+        let dir = std::env::temp_dir().join(format!("hopper-configsync-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        let rel = "config/overlapless-common.toml";
+        std::fs::write(dir.join(rel), TOML).unwrap();
+        let m = BTreeMap::from([("p:1".to_string(), ("Overlapless".to_string(), vec![rel.to_string()]))]);
+        // The group set maxColumns to 12 (Mia), and it's in the file here.
+        let state = st(&[("p:1", &[(rel, "general/maxColumns", "12", 10, "mia")])]);
+        let t = tick(&dir, &state, &m, "me", "g").unwrap();
+        assert_eq!(t.wrote.len(), 1);
+        assert!(shared_files(&dir).contains(rel));
+        // The pack's new version puts its own value there.
+        let before = before_pack_update(&dir);
+        std::fs::write(dir.join(rel), TOML.replace("maxColumns = 9", "maxColumns = 7")).unwrap();
+        after_pack_update(&dir, &before);
+        let t = tick(&dir, &state, &m, "me", "g").unwrap();
+        assert!(t.own.is_empty(), "the pack's value isn't this player's change: {:?}", t.own);
+        assert_eq!(t.wrote.iter().map(|w| w.n).sum::<usize>(), 1);
+        assert!(std::fs::read_to_string(dir.join(rel)).unwrap().contains("maxColumns = 12"));
+        // Keep mine: the file is this player's own again.
+        keep(&dir, "p:1", true).unwrap();
+        tick(&dir, &state, &m, "me", "g").unwrap();
+        assert!(!shared_files(&dir).contains(rel));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

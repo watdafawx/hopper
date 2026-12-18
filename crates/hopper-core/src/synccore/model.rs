@@ -1,5 +1,6 @@
 //! The change record and the values it talks about (design §2).
 
+pub use crate::packpicks::PackPicks;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -260,7 +261,15 @@ pub enum Why {
     Undo { of: Dot },
     /// An answer to a review card.
     Answer { review: u64 },
-    PackUpdate { mode: PackMode },
+    PackUpdate {
+        mode: PackMode,
+        /// The updater's result of each file the update decided, so every
+        /// member ends with the same files ([`crate::packpicks`]). Missing
+        /// in a record from an older Hopper (each PC keeps its defaults);
+        /// older Hoppers skip the field.
+        #[serde(default, skip_serializing_if = "PackPicks::is_empty")]
+        picks: PackPicks,
+    },
     /// "Remove for everyone" on a disk difference.
     SharedDrift,
 }
@@ -328,6 +337,27 @@ mod tests {
         s.0.insert("mia".into(), 9);
         assert!(s.covers(&d));
         assert!(!s.covers(&Dot { author: "noah".into(), n: 1 }));
+    }
+
+    /// Picks ride in the pack update's record without a new wire version: a
+    /// record from an older Hopper (no picks) still reads, writes the same
+    /// bytes back, and an older Hopper reading a record with picks skips them.
+    #[test]
+    fn pack_picks_travel_without_breaking_older_hoppers() {
+        let old = r#"{"PackUpdate":{"mode":{"here":"Keep","friends":"Keep","keep_off":true}}}"#;
+        let why: Why = serde_json::from_str(old).unwrap();
+        assert_eq!(why, Why::PackUpdate { mode: PackMode::default(), picks: PackPicks::default() });
+        assert_eq!(serde_json::to_string(&why).unwrap(), old);
+        let mut picks = PackPicks { sent: true, ..Default::default() };
+        picks.add_all(vec![crate::packpicks::Picked { rel: "config/reliquary-common.toml".into(), bytes: Some(b"entityBlockList = []\n".to_vec()), pack: Vec::new() }]);
+        let new = serde_json::to_string(&Why::PackUpdate { mode: PackMode::default(), picks: picks.clone() }).unwrap();
+        assert_eq!(serde_json::from_str::<Why>(&new).unwrap(), Why::PackUpdate { mode: PackMode::default(), picks });
+        // The shape 0.116 and older read.
+        #[derive(Deserialize, Debug, PartialEq)]
+        enum OldWhy {
+            PackUpdate { mode: PackMode },
+        }
+        assert_eq!(serde_json::from_str::<OldWhy>(&new).unwrap(), OldWhy::PackUpdate { mode: PackMode::default() });
     }
 
     #[test]

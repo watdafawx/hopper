@@ -26,6 +26,8 @@ pub enum Wait {
     ByHand,
     /// Tried and failed; again after this many seconds.
     Retry { after_secs: u64 },
+    /// Comes with a new pack version that lands first.
+    PackFirst,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

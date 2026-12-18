@@ -317,6 +317,12 @@ pub fn undoing(root: &Path) -> Guard {
     push(Scope { root: norm(root), batch: new_batch(), default: None, keys: HashMap::new(), files: HashMap::new(), via: HashMap::new(), all: false, quiet: true, undo: true })
 }
 
+/// What a save of `root` on this thread is made as now: the player's own
+/// (with its batch), or None for a friend's sync or a quiet save.
+pub(crate) fn own_batch(root: &Path) -> Option<String> {
+    settings_tag(root).filter(|t| t.who.is_you()).map(|t| t.batch)
+}
+
 /// Who changed an instance's settings in the save running on `root` on this
 /// thread, as a group copy shares them: you (also History's Undo, marked so),
 /// a friend's sync, or nobody's (a quiet scope: None).
@@ -565,7 +571,7 @@ pub(crate) fn note_save(old: Option<&Instance>, new: &Instance) {
     for o in removed(&old.addons, &new.addons) {
         crate::backups::note_removed(&new.root, o);
     }
-    let pack_still = old.pack == new.pack;
+    let pack_still = old.pack == new.pack && !crate::synccore::local::is_pack_moving(&new.root);
     // A mod kept "Only on this PC" (marked before or by this save, as
     // "Install for me only" does) is never a change for friends. Checked
     // here and not when the edits are taken: the app's copy of the

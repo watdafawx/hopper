@@ -1,7 +1,7 @@
 //! Group modpack updates: one stated plan, shown before Update (design §6).
 
 use super::*;
-use hopper_core::synccore::{ConfigMode, Key, PackMode, Risk, Value};
+use hopper_core::synccore::{ConfigMode, Key, PackMode, Risk, Status, Value};
 
 fn packed() -> Group {
     let mut mods = base();
@@ -202,4 +202,178 @@ fn a_pack_update_keeps_both_copies_of_a_mod_the_pack_ships_twice() {
         assert_eq!(g.value(who, &m(4)), Value::PackDefault, "{who}");
         assert_eq!(g.value(who, &twins()[1]), Value::PackDefault, "{who}");
     }
+}
+
+// ── A friend's pack update lands the same on every PC (2026-12-18) ─────
+
+const V85: &str = "cf:925200/8500";
+const V87: &str = "cf:925200/8700";
+const TAGS: &str = "kubejs/server_scripts/mods/Oritech/tags.js";
+const RELIQ: &str = "config/reliquary-common.toml";
+const OTHER: &str = "config/other-common.toml";
+const JEI: &str = "config/jei/jei-client.ini";
+const PLAIN: &str = "config/plain-common.toml";
+
+/// A, B and C on ATM10 8.5 (pack mods 7 and 8), with 8.7 known: it drops
+/// mod 8, adds mod 9 and changes every file.
+fn atm(names: &[&str]) -> Group {
+    let mut g = Group::with(names, &base());
+    g.pack_version(
+        V85,
+        &[m(7), m(8)],
+        &[(TAGS, "// 8.5 tags\n"), (RELIQ, "entityBlockList = [\"a\"]\n"), (OTHER, "x = 1\n"), (JEI, "[layout]\ncols = 9\n"), (PLAIN, "y = 1\n")],
+    );
+    g.pack_version(
+        V87,
+        &[m(7), m(9)],
+        &[(TAGS, "// 8.7 tags\n"), (RELIQ, "entityBlockList = [\"a\", \"b\", \"c\"]\n"), (OTHER, "x = 2\n"), (JEI, "[layout]\ncols = 12\n"), (PLAIN, "y = 2\n")],
+    );
+    g
+}
+
+/// The files that decide whether friends can join one server.
+const SERVER_FILES: [&str; 4] = [TAGS, RELIQ, OTHER, PLAIN];
+
+/// User report 2026-12-18: A updated 8.5 -> 8.7 with Mine on a kubejs
+/// script and a common config; B followed with its own defaults, so their
+/// files differed and B couldn't join. Now the picks travel: every PC ends
+/// with A's files, and only each player's JEI layout stays their own.
+#[test]
+fn picks_travel_and_every_pc_ends_with_the_same_files() {
+    let mut g = atm(&["A", "B", "C"]);
+    g.write_file("A", TAGS, "// A's tags\n");
+    g.write_file("B", TAGS, "// B's tags\n");
+    g.write_file("A", RELIQ, "entityBlockList = []\n");
+    g.write_file("A", OTHER, "x = 5\n");
+    g.write_file("B", OTHER, "x = 6\n");
+    g.write_file("A", JEI, "[layout]\ncols = 3\n");
+    g.write_file("B", JEI, "[layout]\ncols = 4\n");
+    g.settle();
+    g.update_pack_picking("A", V87, KEEP, &[TAGS, RELIQ, JEI]);
+    g.settle();
+    for who in ["A", "B", "C"] {
+        assert_eq!(g.value(who, &Key::Pack), Value::Text(V87.into()), "{who}");
+        assert!(g.reviews(who).is_empty(), "{who} is never asked");
+        assert_eq!(g.status(who), Status::InSync, "{who}");
+    }
+    for rel in SERVER_FILES {
+        let a = g.file("A", rel);
+        assert_eq!(g.file("B", rel), a, "{rel} on B");
+        assert_eq!(g.file("C", rel), a, "{rel} on C");
+    }
+    assert_eq!(g.file("B", TAGS).as_deref(), Some("// A's tags\n"));
+    assert_eq!(g.file("C", RELIQ).as_deref(), Some("entityBlockList = []\n"), "written though C never changed it");
+    assert_eq!(g.file("B", OTHER).as_deref(), Some("x = 2\n"), "A took the pack's copy, so B does too");
+    // Each player's own layout stays theirs.
+    assert_eq!(g.file("A", JEI).as_deref(), Some("[layout]\ncols = 3\n"));
+    assert_eq!(g.file("B", JEI).as_deref(), Some("[layout]\ncols = 4\n"));
+    assert_eq!(g.file("C", JEI).as_deref(), Some("[layout]\ncols = 12\n"));
+}
+
+/// Live check 2026-12-18 (two ATM10 copies): mods had rewritten 180 of the
+/// pack's config files on both PCs the same way, and A kept them all. Their
+/// texts are far over the picks' room, so most travel as a hash: B's copies
+/// read the same and stay, and A's small script edit still travels. Before,
+/// B took the pack's copy of every file that didn't fit, including A's edit.
+#[test]
+fn kept_files_over_the_room_still_end_the_same() {
+    let mut g = atm(&["A", "B"]);
+    let big: Vec<String> = (0..12).map(|i| format!("config/quests/chapter{i:02}.snbt")).collect();
+    let (pack85, pack87) = (format!("{}\n", "a".repeat(30 * 1024)), format!("{}\n", "b".repeat(30 * 1024)));
+    let mut v85: Vec<(&str, &str)> = big.iter().map(|r| (r.as_str(), pack85.as_str())).collect();
+    v85.push((TAGS, "// 8.5 tags\n"));
+    let mut v87: Vec<(&str, &str)> = big.iter().map(|r| (r.as_str(), pack87.as_str())).collect();
+    v87.push((TAGS, "// 8.7 tags\n"));
+    g.pack_version(V85, &[m(7), m(8)], &v85);
+    g.pack_version(V87, &[m(7), m(9)], &v87);
+    // What the mods wrote on both PCs, the same.
+    let rewritten = format!("{}\n", "c".repeat(30 * 1024));
+    for who in ["A", "B"] {
+        for r in &big {
+            g.write_file(who, r, &rewritten);
+        }
+    }
+    g.write_file("A", TAGS, "// A's tags\n");
+    g.settle();
+    let mut mine: Vec<&str> = big.iter().map(String::as_str).collect();
+    mine.push(TAGS);
+    g.update_pack_picking("A", V87, KEEP, &mine);
+    g.settle();
+    assert_eq!(g.value("B", &Key::Pack), Value::Text(V87.into()));
+    assert!(g.reviews("B").is_empty());
+    for r in &big {
+        assert_eq!(g.file("B", r), g.file("A", r), "{r}");
+    }
+    assert_eq!(g.file("B", TAGS).as_deref(), Some("// A's tags\n"));
+}
+
+/// B changed a setting the pack changes too: B's own update dialog would
+/// ask about it, but a friend's update never stops to ask. B ends on 8.7
+/// with A's file and nothing waiting.
+#[test]
+fn no_stall_when_the_friend_also_edited_the_file() {
+    let mut g = atm(&["A", "B"]);
+    let both = "config/both-common.toml";
+    g.pack_version(V85, &[m(7), m(8)], &[(both, "[general]\n\tmaxColumns = 9\n\tspeed = 1\n")]);
+    g.pack_version(V87, &[m(7), m(9)], &[(both, "[general]\n\tmaxColumns = 7\n\tspeed = 2\n")]);
+    g.write_file("A", both, "[general]\n\tmaxColumns = 9\n\tspeed = 5\n");
+    g.write_file("B", both, "[general]\n\tmaxColumns = 11\n\tspeed = 1\n");
+    g.settle();
+    assert!(g.update_would_ask("B", V87), "the fixture must be one B's own dialog would ask about");
+    g.update_pack_picking("A", V87, KEEP, &[both]);
+    g.settle();
+    assert_eq!(g.value("B", &Key::Pack), Value::Text(V87.into()));
+    assert!(g.reviews("B").is_empty());
+    assert_eq!(g.status("B"), Status::InSync);
+    assert_eq!(g.file("B", both), g.file("A", both));
+}
+
+/// A setting B has only because the group shares it (configsync) is the
+/// group's, not B's own change: it never makes the update ask.
+#[test]
+fn a_shared_setting_is_not_yours() {
+    let mut g = atm(&["A", "B"]);
+    let shared = "config/overlapless-common.toml";
+    g.pack_version(V85, &[m(7), m(8)], &[(shared, "[general]\n\tmaxColumns = 9\n")]);
+    g.pack_version(V87, &[m(7), m(9)], &[(shared, "[general]\n\tmaxColumns = 7\n")]);
+    // The group's value, written on B by shared settings.
+    g.write_file("B", shared, "[general]\n\tmaxColumns = 12\n");
+    assert!(g.update_would_ask("B", V87), "unshared, it reads as B's own");
+    g.share_settings_files(&[shared]);
+    assert!(!g.update_would_ask("B", V87));
+}
+
+/// No Chat Reports and Polymorphic Energistics left the pack in 8.7: on
+/// no PC are they "missing from the mods folder".
+#[test]
+fn mods_the_pack_dropped_are_not_drift() {
+    let mut g = atm(&["A", "B"]);
+    g.update_pack_picking("A", V87, KEEP, &[]);
+    g.settle();
+    for who in ["A", "B"] {
+        assert!(g.drift(who).is_empty(), "{who}: {:?}", g.drift(who));
+        assert!(g.value(who, &m(8)).is_away(), "{who}");
+        assert_eq!(g.value(who, &m(9)), Value::PackDefault, "{who}");
+        assert_eq!(g.status(who), Status::InSync, "{who}");
+    }
+}
+
+/// The pack version goes in first, on its own; the mods that came with it
+/// land on top of it. Before, B took them one by one on 8.5, and 8.7's new
+/// mods failed ("isn't known here").
+#[test]
+fn the_pack_lands_before_its_mods() {
+    let mut g = atm(&["A", "B"]);
+    g.update_pack_picking("A", V87, KEEP, &[]);
+    g.settle();
+    let runs: Vec<Vec<Key>> = g.apply_runs("B").into_iter().filter(|r| !r.is_empty()).collect();
+    let pack = runs.iter().position(|r| r.contains(&Key::Pack)).expect("the pack landed");
+    assert_eq!(runs[pack], vec![Key::Pack], "the pack goes in alone: {runs:?}");
+    assert!(runs[..pack].iter().all(|r| r.iter().all(|k| !matches!(k, Key::Mod(_)))), "no mod lands before it: {runs:?}");
+    // Live check 2026-12-18: B downloaded the new version's mods a second
+    // time after the pack had brought them, and read "This PC differs".
+    assert!(runs[pack + 1..].iter().all(|r| r.is_empty()), "the pack brought its mods, nothing follows: {runs:?}");
+    assert_eq!(g.value("B", &m(9)), Value::PackDefault);
+    assert_eq!(g.status("B"), Status::InSync);
+    assert!(g.engine("B").retry.is_empty(), "nothing failed: {:?}", g.engine("B").retry);
 }

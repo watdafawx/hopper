@@ -14,7 +14,7 @@
 use super::apply::{ApplyReport, Fetch, FetchError, Outcome};
 use super::link::LinkRef;
 use super::local::key_of;
-use super::model::{Key, PackMode, Value, Why};
+use super::model::{Key, PackMode, PackPicks, Value, Why};
 use super::plan::{ApplyPlan, Step};
 use crate::instances::{self, Addon, Instance};
 use crate::jobs::Job;
@@ -612,12 +612,16 @@ impl InstFetch<'_> {
                 Some(i) => install::set_enabled_later(inst, i, true),
                 None => Ok(()),
             },
+            // A mod the new pack version brought: it came in with the pack.
+            (Value::Gone | Value::PackRemoved, Value::PackDefault) if at.is_some_and(|i| inst.addons[i].from_pack && inst.addons[i].enabled) => Ok(()),
             (_, Value::PackDefault) => {
                 let project = project_of(&step.key).ok_or_else(|| anyhow::anyhow!("not a mod Hopper can look up"))?;
                 if crate::groupkey::put_back_pack_default(inst, project, self.job)? {
                     Ok(())
                 } else {
-                    anyhow::bail!("the modpack's own file of {} isn't known here", step.name)
+                    // The mod's name, never the friend's: the step's name is who made it.
+                    let name = at.map(|i| inst.addons[i].name.clone()).filter(|n| !n.is_empty()).or_else(|| source::get_mod(project).ok().map(|m| m.name)).unwrap_or_else(|| "this mod".into());
+                    anyhow::bail!("{name} isn't in this pack version here yet")
                 }
             }
             (_, Value::File { file, on }) => {
@@ -632,23 +636,25 @@ impl InstFetch<'_> {
         }
     }
 
-    /// The group's pack version, the way the update dialog's "Keep my
-    /// changes" does it. A choice the player has to make waits for them.
+    /// The group's pack version, with the updater's picks for the files it
+    /// decided. Nothing waits for the player: what stayed theirs is noted on
+    /// the task.
     fn pack(&self, inst: &mut Instance, step: &Step) -> anyhow::Result<()> {
         let Value::Text(v) = &step.to else { return Ok(()) };
         let (project, file) = parse_pack(v).ok_or_else(|| anyhow::anyhow!("{} moved the pack to a version Hopper can't read", step.name))?;
         let f = source::file(project, file)?;
         // What the record stated, as it applies to a friend's PC: a clean
         // update here never cleans theirs unless it said "for everyone".
-        let mode = match &step.why {
-            Why::PackUpdate { mode } => *mode,
-            _ => PackMode::default(),
+        let none = PackPicks::default();
+        let (mode, picks) = match &step.why {
+            Why::PackUpdate { mode, picks } => (*mode, picks),
+            _ => (PackMode::default(), &none),
         };
-        if crate::modpack::update_group_pack(inst, project, &f, &mode, self.job)? {
-            Ok(())
-        } else {
-            anyhow::bail!("Updating the pack needs you: pick what to keep in the update dialog")
+        self.job.detail("Updating the pack");
+        for note in crate::modpack::update_group_pack(inst, project, &f, &mode, picks, self.job)? {
+            self.job.note(note);
         }
+        Ok(())
     }
 }
 

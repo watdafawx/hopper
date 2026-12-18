@@ -280,6 +280,41 @@ pub fn discard_before_sharing(root: &Path, key: &Key) {
     });
 }
 
+/// Roots whose pack is being updated right now, with how many updates.
+static PACK_MOVING: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+
+/// See [`pack_moving`].
+#[must_use = "the update ends when this is dropped"]
+pub struct PackMoving(String);
+
+impl Drop for PackMoving {
+    fn drop(&mut self) {
+        let mut g = PACK_MOVING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = g.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                g.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// A pack update of `root` runs until the guard drops. It saves the new mods
+/// before it can name the new pack version, and each of them read as a mod
+/// the player had updated by hand: friends got the pack and then downloaded
+/// the same jars again one by one. Until it is done, those saves are the
+/// pack's, and the app's tick records nothing of this copy.
+pub fn pack_moving(root: &Path) -> PackMoving {
+    let key = norm(root);
+    *PACK_MOVING.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default() += 1;
+    PackMoving(key)
+}
+
+/// Whether a pack update of `root` is running ([`pack_moving`]).
+pub fn is_pack_moving(root: &Path) -> bool {
+    PACK_MOVING.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&norm(root))
+}
+
 /// Takes the queued edits for the app to hand to `Engine::record`.
 pub fn take(root: &Path) -> Vec<Edit> {
     with_watched(|w| {
@@ -290,6 +325,57 @@ pub fn take(root: &Path) -> Vec<Edit> {
         }
         out
     })
+}
+
+/// Mods a friend's pack update dropped here, per watched root, for the
+/// app's tick ([`take_dropped`]).
+static DROPPED: Mutex<BTreeMap<String, Vec<Key>>> = Mutex::new(BTreeMap::new());
+
+/// A pack update of the watched `root` just dropped these mods (pack mods
+/// before, gone after). The pack took them, not the player, so no PC may
+/// read them as missing from its mods folder:
+///
+/// - the player's own update (`own`: its batch) queues them as removals,
+///   so the group's records agree with the new version on every PC;
+/// - a friend's update taken in here only marks them, and the tick moves
+///   what this PC applied once the group agrees ([`super::Engine::pack_landed`]).
+pub fn note_pack_dropped(root: &Path, keys: Vec<Key>, own: Option<&str>) {
+    if !with_watched(|w| w.contains_key(&norm(root))) {
+        return;
+    }
+    match own {
+        Some(batch) => {
+            for key in keys {
+                let why = Why::PackUpdate { mode: Default::default(), picks: Default::default() };
+                note(root, Edit { key, now: Value::PackRemoved, why, batch: batch.to_string() });
+            }
+        }
+        None => {
+            let mut g = DROPPED.lock().unwrap_or_else(|e| e.into_inner());
+            let list = g.entry(norm(root)).or_default();
+            for key in keys {
+                if !list.contains(&key) {
+                    list.push(key);
+                }
+            }
+        }
+    }
+}
+
+/// Takes the mods [`note_pack_dropped`] marked for a friend's update; None
+/// when no update landed here since.
+pub fn take_dropped(root: &Path) -> Option<Vec<Key>> {
+    DROPPED.lock().unwrap_or_else(|e| e.into_inner()).remove(&norm(root))
+}
+
+/// The pack mods of `old` that `new` no longer has: what a pack update
+/// dropped (a mod the player kept stays in `new`).
+pub fn dropped_by_pack(old: &[Addon], new: &[Addon]) -> Vec<Key> {
+    let after: BTreeSet<Key> = new.iter().map(key_of).collect();
+    let mut out: Vec<Key> = old.iter().filter(|a| a.from_pack).map(key_of).filter(|k| !after.contains(k)).collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Hopper closed: the in-memory queue is gone, the file stays (tests).
@@ -349,7 +435,9 @@ type Written = (BTreeMap<Key, Value>, std::time::Instant);
 
 /// The keys the app's tick takes from what it has loaded rather than from a
 /// save's edits: the pack version, the loader, the Minecraft version.
-pub const VERSION_KEYS: [Key; 3] = [Key::Pack, Key::Loader, Key::Game];
+/// The pack last: its loader moves with it, and the newest record is what
+/// friends read ("changed the loader" for a pack update said nothing).
+pub const VERSION_KEYS: [Key; 3] = [Key::Loader, Key::Game, Key::Pack];
 
 /// How long the tick waits for the app to read a save in before it trusts
 /// what it has loaded again.
@@ -428,7 +516,7 @@ pub fn note_versions(root: &Path, old: &crate::instances::Instance, new: &crate:
 fn version_edits(old: &crate::instances::Instance, new: &crate::instances::Instance, why: Why, batch: &str) -> Vec<Edit> {
     // A pack update's loader goes with its pack version, which the tick
     // records from what it has loaded, as before.
-    if old.unreadable.is_some() || new.unreadable.is_some() || old.pack != new.pack {
+    if old.unreadable.is_some() || new.unreadable.is_some() || old.pack != new.pack || is_pack_moving(&new.root) {
         return Vec::new();
     }
     let loader = |i: &crate::instances::Instance| (!i.loader.is_empty()).then(|| Value::Text(i.loader.clone()));
@@ -723,6 +811,36 @@ mod tests {
 
     fn k(n: u64) -> Key {
         Key::Mod(format!("cf:{n}"))
+    }
+
+    /// A pack update saves its mods and loader before the pack version.
+    /// Through the real save: its jars are the pack's, not files the player
+    /// picked, and its loader goes with the version.
+    #[test]
+    fn a_running_pack_updates_saves_are_the_packs() {
+        let root = std::env::temp_dir().join(format!("hopper-local-moving-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let pack_mod = |file| Addon { from_pack: true, ..addon(1, file, true) };
+        let inst = |file, loader: &str| crate::instances::Instance { root: root.clone(), loader: loader.into(), addons: vec![pack_mod(file)], ..Default::default() };
+        crate::actor::record_in_tests();
+        watch(&root);
+        let (old, new) = (inst(11, "neoforge-1"), inst(12, "neoforge-2"));
+        {
+            let _moving = pack_moving(&root);
+            assert!(is_pack_moving(&root));
+            crate::actor::note_save(Some(&old), &new);
+        }
+        assert!(!is_pack_moving(&root));
+        let edits = take(&root);
+        assert!(edits.iter().all(|e| e.now == Value::PackDefault), "{edits:?}");
+        // The same save by the player is a file and a loader of theirs.
+        crate::actor::note_save(Some(&old), &new);
+        let edits = take(&root);
+        assert!(edits.iter().any(|e| e.key == Key::Loader));
+        assert!(edits.iter().any(|e| e.key == k(1) && matches!(e.now, Value::File { .. })));
+        unwatch(&root);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn on(n: u64) -> Value {

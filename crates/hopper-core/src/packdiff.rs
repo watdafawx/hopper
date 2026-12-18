@@ -243,8 +243,11 @@ pub struct SettingDiff {
 
 /// The settings where `yours` and `theirs` differ, and `theirs` with the
 /// settings you changed (from `base`) put back in, when `base` is known
-/// and that works.
-pub fn setting_diffs(rel: &str, base: Option<&str>, yours: &str, theirs: &str) -> Option<(Vec<SettingDiff>, Option<String>)> {
+/// and that works. In a file whose settings the group shares (`shared`,
+/// `configsync`), no setting is "changed by you": its values are the
+/// group's, which go back in after the update anyway, so they never stop a
+/// friend's update or ask the updater as if they were their own.
+pub fn setting_diffs(rel: &str, base: Option<&str>, yours: &str, theirs: &str, shared: bool) -> Option<(Vec<SettingDiff>, Option<String>)> {
     use crate::configedit::{self, Edit};
     let f = configedit::Format::of(rel)?;
     let pairs = crate::configcompare::pairs(f, yours, theirs).ok()?;
@@ -263,7 +266,7 @@ pub fn setting_diffs(rel: &str, base: Option<&str>, yours: &str, theirs: &str) -
             label: p.entry.label(),
             yours: p.client.text(),
             pack: p.server.text(),
-            changed_by_you: mine(&p.entry.path, &p.entry.key, &p.client),
+            changed_by_you: !shared && mine(&p.entry.path, &p.entry.key, &p.client),
         })
         .collect();
     if diffs.is_empty() {
@@ -341,6 +344,22 @@ pub fn edited(rel: &str, base: Option<&[u8]>, yours: &[u8], theirs: &[u8]) -> Ed
     } else {
         Edited::Yours
     }
+}
+
+/// A file the update decides between yours and the pack's: both changed
+/// it, or the two changes were merged.
+fn decided(action: FileAction) -> bool {
+    matches!(action, FileAction::Conflict | FileAction::Merge)
+}
+
+/// A file whose end result a group's picks settle: one the update decides,
+/// or a settings or pack content file kept because only this PC changed it.
+fn picked(f: &FileChange) -> bool {
+    decided(f.action) || matches!(f.action, FileAction::KeepYours | FileAction::KeepDropped) && !in_mods(&f.rel)
+}
+
+fn in_mods(rel: &str) -> bool {
+    rel.starts_with("mods/")
 }
 
 /// Conflicts in `files` that aren't edits of yours (by `kind`) become plain
@@ -634,6 +653,141 @@ impl UpdatePlan {
         o
     }
 
+    /// What this update leaves on this PC, for the group's record: every
+    /// pack file that doesn't end as the pack's copy (yours kept, "Both", a
+    /// merge), from the player's decisions `o`. Read before the update runs,
+    /// while a kept file is still the player's copy. A quick update and a
+    /// compared one sort the same files differently, so the results are sent
+    /// and not the choices. The player's own preference files never travel
+    /// ([`crate::packpicks::player_own`]).
+    pub fn picks(&self, root: &Path, o: &Overrides) -> crate::packpicks::PackPicks {
+        let mut p = crate::packpicks::PackPicks { sent: true, dropped_stay: !self.base_known, ..Default::default() };
+        let mut results = Vec::new();
+        for f in self.files.iter().filter(|f| picked(f) && !crate::packpicks::player_own(&f.rel)) {
+            if let Some((_, b)) = o.write.iter().find(|(r, _)| *r == f.rel) {
+                results.push((f.rel.clone(), Some(b.clone())));
+            } else if o.skip.contains(&f.rel) {
+                results.push((f.rel.clone(), fs::read(root.join(&f.rel)).ok()));
+            }
+        }
+        let mut pack = self.pack_copies(results.iter().map(|(r, _)| r.as_str()));
+        p.add_all(
+            results
+                .into_iter()
+                .map(|(rel, bytes)| crate::packpicks::Picked { pack: pack.remove(&rel).unwrap_or_default(), rel, bytes })
+                .collect(),
+        );
+        p
+    }
+
+    /// The pack's new copies of `rels`, those it has.
+    fn pack_copies<'a>(&self, rels: impl Iterator<Item = &'a str>) -> HashMap<String, Vec<u8>> {
+        let zip = fs::File::open(&self.new_zip).ok().and_then(|f| zip::ZipArchive::new(std::io::BufReader::new(f)).ok());
+        let Some(mut z) = zip else { return HashMap::new() };
+        let mut out = HashMap::new();
+        for rel in rels {
+            for p in self.prefixes.iter().rev() {
+                let Ok(mut e) = z.by_name(&entry_name(p, rel)) else { continue };
+                let mut b = Vec::new();
+                if e.read_to_end(&mut b).is_ok() {
+                    out.insert(rel.to_string(), b);
+                }
+                break;
+            }
+        }
+        out
+    }
+
+    /// A friend's update that follows the updater's `picks`: every pack file
+    /// that differs here ends as it did for the updater (their text, or the
+    /// pack's copy), and a file they kept is written here even when this PC
+    /// never changed it. This player's own preference files, and files whose
+    /// result didn't travel and reads differently here, keep `o`'s defaults.
+    /// Everything replaced is backed up first, so History can undo it.
+    /// `root`: this PC's instance, before the update.
+    pub fn follow_picks(&self, root: &Path, o: &mut Overrides, picks: &crate::packpicks::PackPicks) {
+        use crate::packpicks::Follow;
+        if !picks.sent {
+            return;
+        }
+        for f in &self.files {
+            if picks.dropped_stay && f.action == FileAction::Remove && !in_mods(&f.rel) {
+                o.remove.retain(|r| *r != f.rel);
+            }
+            if !picked(f) {
+                continue;
+            }
+            let mine = picks.left.contains_key(&f.rel).then(|| fs::read(root.join(&f.rel)).ok()).flatten();
+            match picks.follow(&f.rel, mine.as_deref()) {
+                Follow::Pack if f.action == FileAction::KeepDropped => {
+                    if !picks.dropped_stay {
+                        o.skip.remove(&f.rel);
+                        o.remove.push(f.rel.clone());
+                    }
+                }
+                Follow::Pack => {
+                    o.skip.remove(&f.rel);
+                    o.write.retain(|(r, _)| *r != f.rel);
+                    if !o.backup.contains(&f.rel) {
+                        o.backup.push(f.rel.clone());
+                    }
+                }
+                Follow::Keep => {
+                    o.skip.insert(f.rel.clone());
+                    o.write.retain(|(r, _)| *r != f.rel);
+                    o.remove.retain(|r| *r != f.rel);
+                }
+                Follow::Write | Follow::Own => {}
+            }
+        }
+        let pack = self.pack_copies(picks.files.keys().map(String::as_str));
+        for (rel, patch) in &picks.files {
+            if picks.follow(rel, None) != Follow::Write {
+                continue;
+            }
+            let Some(bytes) = patch.apply(pack.get(rel).map_or(&[], Vec::as_slice)) else {
+                log::warn!("{rel}: the updater's changes don't fit the pack's copy here");
+                continue;
+            };
+            o.skip.insert(rel.clone());
+            o.remove.retain(|r| r != rel);
+            o.write.retain(|(r, _)| r != rel);
+            o.backup.retain(|r| r != rel);
+            // Already the same here: nothing to write or back up.
+            if fs::read(root.join(rel)).is_ok_and(|b| b == bytes) {
+                continue;
+            }
+            o.write.push((rel.clone(), bytes));
+            o.backup.push(rel.clone());
+        }
+    }
+
+    /// What a friend's update kept as this player's own, in plain words, for
+    /// the task's notes (nothing is asked).
+    pub fn follow_notes(&self, root: &Path, picks: &crate::packpicks::PackPicks) -> Vec<String> {
+        let mut notes = Vec::new();
+        let own = self
+            .files
+            .iter()
+            .filter(|f| decided(f.action) || picked(f) && !crate::packpicks::player_own(&f.rel))
+            .filter(|f| {
+                let mine = picks.left.contains_key(&f.rel).then(|| fs::read(root.join(&f.rel)).ok()).flatten();
+                picks.follow(&f.rel, mine.as_deref()) == crate::packpicks::Follow::Own
+            })
+            .count();
+        if own > 0 {
+            notes.push(if own == 1 {
+                "1 of your own settings files stayed as you had it.".to_string()
+            } else {
+                format!("{own} of your own settings files stayed as you had them.")
+            });
+        }
+        for n in &self.needed {
+            notes.push(format!("Kept {}: {} needs it.", n.name, n.by));
+        }
+        notes
+    }
+
     /// The pack's copy of an override file.
     pub fn pack_file(&self, rel: &str) -> anyhow::Result<Vec<u8>> {
         let mut z = zip::ZipArchive::new(fs::File::open(&self.new_zip)?)?;
@@ -687,15 +841,20 @@ mode = \"FAST\"
 fast = true
 newKey = 1
 ";
-        let (d, m) = super::setting_diffs("config/x.toml", Some(base), yours, theirs).unwrap();
+        let (d, m) = super::setting_diffs("config/x.toml", Some(base), yours, theirs, false).unwrap();
         assert_eq!(d.len(), 3);
         assert!(d.iter().find(|x| x.key == "reach").unwrap().changed_by_you);
         assert!(!d.iter().find(|x| x.key == "mode").unwrap().changed_by_you);
         let m = m.unwrap();
         assert!(m.contains("reach = 20") && m.contains("mode = \"FAST\"") && m.contains("newKey = 1") && m.contains("#New comment"));
         // Without the installed version: only the list, no merge.
-        let (d, m) = super::setting_diffs("config/x.toml", None, yours, theirs).unwrap();
+        let (d, m) = super::setting_diffs("config/x.toml", None, yours, theirs, false).unwrap();
         assert!(m.is_none() && d.iter().all(|x| !x.changed_by_you));
+        // A file the group shares: its values are the group's, never "yours".
+        let (d, m) = super::setting_diffs("config/x.toml", Some(base), yours, theirs, true).unwrap();
+        assert_eq!(d.len(), 3);
+        assert!(d.iter().all(|x| !x.changed_by_you));
+        assert!(m.is_some_and(|m| m.contains("reach = 20")), "Both still keeps the group's value");
     }
 }
 
@@ -1043,11 +1202,13 @@ pub fn plan(inst: &Instance, file: &cf::File, compare: bool, job: &Job) -> anyho
     let (mut settings, mut settings_merged) = (HashMap::new(), HashMap::new());
     {
         let old_prefixes = old_prefixes.clone().unwrap_or_else(|| prefixes.clone());
+        // Files whose settings the group shares: their values aren't yours.
+        let shared = crate::configsync::shared_files(&inst.root);
         for f in files.iter().filter(|f| f.action == FileAction::Conflict && crate::configedit::Format::of(&f.rel).is_some()) {
             let Some(theirs) = read_entry(&new_zip, &prefixes, &f.rel).and_then(|b| String::from_utf8(b).ok()) else { continue };
             let Ok(yours) = fs::read_to_string(inst.root.join(&f.rel)) else { continue };
             let base = old_zip.as_ref().and_then(|z| read_entry(z, &old_prefixes, &f.rel)).and_then(|b| String::from_utf8(b).ok());
-            if let Some((d, m)) = setting_diffs(&f.rel, base.as_deref(), &yours, &theirs) {
+            if let Some((d, m)) = setting_diffs(&f.rel, base.as_deref(), &yours, &theirs, shared.contains(&f.rel)) {
                 settings.insert(f.rel.clone(), d);
                 if let Some(m) = m {
                     settings_merged.insert(f.rel.clone(), m.into_bytes());
@@ -1812,6 +1973,155 @@ mod tests {
 
     fn h(s: &str) -> String {
         sha1_of(s.as_bytes())
+    }
+
+    fn plan_of(files: &[(&str, FileAction)]) -> UpdatePlan {
+        let mut p = UpdatePlan::sample(0, 0);
+        p.mods.clear();
+        p.base_known = true;
+        p.compared = true;
+        p.files = files.iter().map(|(rel, action)| FileChange { rel: rel.to_string(), action: *action }).collect();
+        p
+    }
+
+    const TAGS: &str = "kubejs/server_scripts/mods/Oritech/tags.js";
+    const RELIQ: &str = "config/reliquary-common.toml";
+    const JEI: &str = "config/jei/jei-client.ini";
+
+    fn result(rel: &str, bytes: &[u8]) -> crate::packpicks::Picked {
+        crate::packpicks::Picked { rel: rel.into(), bytes: Some(bytes.to_vec()), pack: Vec::new() }
+    }
+
+    /// Live check 2026-12-18: A's quick update took the pack's copy of files
+    /// only a mod had rewritten, while B's compared one kept them as B's own
+    /// ("the pack didn't change it"), and A's edit of a file the pack didn't
+    /// change never reached B. The results settle both.
+    #[test]
+    fn files_only_one_pc_changed_end_the_same_too() {
+        let root = std::env::temp_dir().join(format!("hopper-packdiff-kept-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::write(root.join("config/edited.toml"), b"x = 5\n").unwrap();
+        let mut a = plan_of(&[("config/edited.toml", FileAction::KeepYours)]);
+        a.base_known = false;
+        let picks = a.picks(&root, &a.keep_decisions(true));
+        assert!(picks.files.contains_key("config/edited.toml"));
+        let b = plan_of(&[("config/rewritten.toml", FileAction::KeepYours), (JEI, FileAction::KeepYours), ("kubejs/old.js", FileAction::Remove)]);
+        let mut o = b.keep_decisions(true);
+        b.follow_picks(&std::env::temp_dir().join("hopper-packdiff-follow-none"), &mut o, &picks);
+        assert!(!o.skip.contains("config/rewritten.toml") && o.backup.iter().any(|r| r == "config/rewritten.toml"));
+        assert!(o.skip.contains(JEI), "their own layout");
+        assert!(o.write.iter().any(|(r, t)| r == "config/edited.toml" && t == b"x = 5\n"));
+        assert!(picks.dropped_stay && o.remove.is_empty(), "A's quick update left it, so B does too");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The updater kept their tags.js (Mine), took "Both" on a common config,
+    /// took the pack's copy of another, and kept their own JEI layout: the
+    /// record carries the two texts that aren't the pack's, never the JEI
+    /// file.
+    #[test]
+    fn the_updaters_picks_carry_what_isnt_the_packs() {
+        let root = std::env::temp_dir().join(format!("hopper-packdiff-picks-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (rel, text) in [(TAGS, "// mine\n"), (RELIQ, "entityBlockList = []\n"), ("config/taken.toml", "x = 1\n"), (JEI, "[layout]\n")] {
+            fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+            fs::write(root.join(rel), text).unwrap();
+        }
+        let mut p = plan_of(&[
+            (TAGS, FileAction::Conflict),
+            (RELIQ, FileAction::Conflict),
+            ("config/taken.toml", FileAction::Conflict),
+            (JEI, FileAction::Conflict),
+            ("config/new.toml", FileAction::Add),
+        ]);
+        p.settings_merged.insert(RELIQ.into(), b"entityBlockList = [] # both\n".to_vec());
+        let take: HashSet<String> = ["config/taken.toml".to_string()].into();
+        let mut o = p.decisions_with(&take, &HashSet::new());
+        p.apply_both(&mut o, &[RELIQ.to_string()].into());
+        let picks = p.picks(&root, &o);
+        assert!(picks.sent);
+        assert_eq!(picks.files[TAGS].apply(b"").as_deref(), Some(&b"// mine\n"[..]));
+        assert_eq!(picks.files[RELIQ].apply(b"").as_deref(), Some(&b"entityBlockList = [] # both\n"[..]));
+        assert!(!picks.files.contains_key("config/taken.toml"), "the pack's copy is known on every PC");
+        assert!(!picks.files.contains_key(JEI), "the player's JEI layout stays theirs");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The friend's own defaults would keep their tags.js (they edited it too),
+    /// keep a common config they edited, and take the pack's copy of
+    /// reliquary's file they never touched. Following the picks, every
+    /// decided file ends as the updater's, except their own JEI layout.
+    #[test]
+    fn a_friend_follows_the_picks_and_keeps_only_their_own_preferences() {
+        use crate::packpicks::PackPicks;
+        let mut picks = PackPicks { sent: true, ..Default::default() };
+        picks.add_all(vec![result(TAGS, b"// mine\n"), result(RELIQ, b"entityBlockList = []\n")]);
+        let p = plan_of(&[
+            (TAGS, FileAction::Conflict),
+            ("config/edited-by-friend.toml", FileAction::Conflict),
+            ("config/merged.toml", FileAction::Merge),
+            (JEI, FileAction::Conflict),
+            (RELIQ, FileAction::Update),
+        ]);
+        let mut o = p.keep_decisions(true);
+        assert!(o.skip.contains(TAGS) || o.backup.iter().any(|r| r == TAGS));
+        let root = std::env::temp_dir().join("hopper-packdiff-follow-none");
+        p.follow_picks(&root, &mut o, &picks);
+        let wrote = |rel: &str| o.write.iter().find(|(r, _)| r == rel).map(|(_, b)| String::from_utf8(b.clone()).unwrap());
+        assert_eq!(wrote(TAGS).as_deref(), Some("// mine\n"));
+        assert_eq!(wrote(RELIQ).as_deref(), Some("entityBlockList = []\n"), "written though this PC never changed it");
+        assert!(o.skip.contains(TAGS) && o.skip.contains(RELIQ));
+        for rel in [TAGS, RELIQ, "config/edited-by-friend.toml", "config/merged.toml"] {
+            assert!(o.backup.iter().any(|r| r == rel), "{rel} is backed up first");
+        }
+        // The updater ended with the pack's copy of these: so does the friend.
+        for rel in ["config/edited-by-friend.toml", "config/merged.toml"] {
+            assert!(!o.skip.contains(rel) && wrote(rel).is_none(), "{rel} takes the pack's copy");
+        }
+        // Their JEI layout stays as their defaults have it.
+        assert!(o.skip.contains(JEI) && !o.backup.iter().any(|r| r == JEI));
+        assert_eq!(p.follow_notes(&root, &picks), ["1 of your own settings files stayed as you had it."]);
+    }
+
+    /// Big files travel as a hash: the friend whose copy already reads like
+    /// the updater's keeps it (the usual case, as members start from the same
+    /// files), and one whose copy differs keeps their own default.
+    #[test]
+    fn a_big_kept_file_stays_where_it_already_matches() {
+        use crate::packpicks::{MAX_FILE, PackPicks};
+        let big = vec![b'#'; MAX_FILE + 10];
+        let mut picks = PackPicks { sent: true, ..Default::default() };
+        picks.add_all(vec![result("config/quests.snbt", &big), result("config/other.snbt", &big)]);
+        assert!(picks.files.is_empty() && picks.left.len() == 2);
+        let root = std::env::temp_dir().join(format!("hopper-packdiff-keep-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::write(root.join("config/quests.snbt"), &big).unwrap();
+        fs::write(root.join("config/other.snbt"), b"the friend's own").unwrap();
+        let p = plan_of(&[("config/quests.snbt", FileAction::Conflict), ("config/other.snbt", FileAction::Conflict)]);
+        // Their defaults would take the pack's copy of both.
+        let take: HashSet<String> = ["config/quests.snbt".to_string(), "config/other.snbt".to_string()].into();
+        let mut o = p.decisions_with(&take, &HashSet::new());
+        assert!(!o.skip.contains("config/quests.snbt"));
+        p.follow_picks(&root, &mut o, &picks);
+        assert!(o.skip.contains("config/quests.snbt"), "the same as the updater's: kept as it is");
+        assert!(!o.skip.contains("config/other.snbt"), "different here: their own default");
+        assert_eq!(p.follow_notes(&root, &picks), ["1 of your own settings files stayed as you had it."]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A record from an older Hopper carries no picks: the friend keeps its
+    /// own defaults, as before.
+    #[test]
+    fn no_picks_keeps_the_friends_defaults() {
+        let p = plan_of(&[(TAGS, FileAction::Conflict), ("config/x.toml", FileAction::Conflict)]);
+        let before = p.keep_decisions(true);
+        let mut o = before.clone();
+        p.follow_picks(&std::env::temp_dir(), &mut o, &Default::default());
+        assert_eq!(o.skip, before.skip);
+        assert_eq!(o.backup, before.backup);
+        assert!(o.write.is_empty());
     }
 
     #[test]
