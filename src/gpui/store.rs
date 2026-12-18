@@ -2637,40 +2637,40 @@ impl Store {
         self.warnings.get(root).map_or(&[], Vec::as_slice)
     }
 
-    /// Turns off the crash's offered mods (Certain and Likely, else the best guess) that are on, and
-    /// remembers them on the crash to turn back on. The files turned off.
+    /// Turns off those of `only` that are on, and remembers them on the last
+    /// crash to turn back on. The files turned off.
     pub fn crash_turn_off(&mut self, root: &Path, only: &[String]) -> Result<Vec<String>, String> {
-        let Some(mut c) = self.crash(root).cloned() else { return Ok(Vec::new()) };
         let inst = self.instance(root).ok_or("That instance is gone.")?;
-        // Only the mods the player ticked in the card's list.
-        let files: Vec<String> = hopper::crashdetect::turn_off_offer(&c)
-            .into_iter()
-            .filter(|s| only.iter().any(|f| f.eq_ignore_ascii_case(&s.file_name)))
-            .filter_map(|s| {
-                inst.addons
-                    .iter()
-                    .find(|a| a.enabled && a.file_name.eq_ignore_ascii_case(s.file_name.trim_end_matches(".disabled")))
-                    .map(|a| a.file_name.clone())
+        // The mods the card names (and their add-ons) that are on.
+        let files: Vec<String> = only
+            .iter()
+            .filter_map(|f| {
+                inst.addons.iter().find(|a| a.enabled && a.file_name.eq_ignore_ascii_case(f.trim_end_matches(".disabled"))).map(|a| a.file_name.clone())
             })
             .collect();
         self.set_enabled(root, &files, false)?;
-        for f in &files {
-            if !c.turned_off.contains(f) {
-                c.turned_off.push(f.clone());
+        // Remembered on the last crash, so its card says they are off.
+        if let Some(mut c) = self.crash(root).cloned() {
+            for f in &files {
+                if !c.turned_off.contains(f) {
+                    c.turned_off.push(f.clone());
+                }
             }
+            hopper::crashdetect::save(root, &c);
+            self.crashes.insert(root.to_path_buf(), Some(c));
         }
-        hopper::crashdetect::save(root, &c);
-        self.crashes.insert(root.to_path_buf(), Some(c));
         Ok(files)
     }
 
-    /// Turns back on what [`crash_turn_off`] turned off.
-    pub fn crash_turn_back_on(&mut self, root: &Path) -> Result<(), String> {
-        let Some(mut c) = self.crash(root).cloned() else { return Ok(()) };
-        let files = std::mem::take(&mut c.turned_off);
-        self.set_enabled(root, &files, true)?;
-        hopper::crashdetect::save(root, &c);
-        self.crashes.insert(root.to_path_buf(), Some(c));
+    /// Turns `files` back on (the crash card's Undo) and forgets them on
+    /// the last crash.
+    pub fn crash_turn_on(&mut self, root: &Path, files: &[String]) -> Result<(), String> {
+        self.set_enabled(root, files, true)?;
+        if let Some(mut c) = self.crash(root).cloned() {
+            c.turned_off.retain(|f| !files.iter().any(|x| x.eq_ignore_ascii_case(f)));
+            hopper::crashdetect::save(root, &c);
+            self.crashes.insert(root.to_path_buf(), Some(c));
+        }
         Ok(())
     }
 

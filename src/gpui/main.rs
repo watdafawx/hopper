@@ -39,6 +39,7 @@ mod fetch_window;
 mod friends;
 mod shared_settings;
 mod crash_help;
+mod crash_card;
 mod crash_view;
 mod hero;
 mod hero_drift;

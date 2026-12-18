@@ -41,55 +41,6 @@ pub fn put_back_changed(
     }
 }
 
-/// Undoes the History entry of a mod change a crash names ("Undo the
-/// Vista update"), as History's own Undo does: a mod from a site downloads
-/// again with its old entry, and what's there now goes to History. Runs in
-/// the background; says why in a notification when it can't.
-pub fn undo_changed(store: &Entity<Store>, root: &Path, ch: &hopper::crashdetect::Changed, window: &mut Window, cx: &mut App) {
-    use gpui_kit::component::WindowExt as _;
-    use gpui_kit::component::notification::Notification;
-    let s = store.read(cx);
-    let Some(mut inst) = s.instance(root).cloned() else { return };
-    let saved = hopper::backups::list(root).into_iter().flat_map(|s| s.files).find(|f| f.path == ch.backup);
-    let Some(saved) = saved else {
-        window.push_notification(Notification::warning(format!("The older copy of {} isn't in History any more.", ch.name)), cx);
-        return;
-    };
-    // Another task on the instance: this waits its turn behind it.
-    let (r2, ch2) = (root.to_path_buf(), ch.clone());
-    let slot = s.queue_work(root, format!("Rolling back {}", ch.name), move |_| {
-        crate::store::fresh(&mut inst);
-        // A kept copy with no site file behind it: History's own undo would
-        // put it beside the newer jar, so swap the two instead.
-        if saved.src.is_none() {
-            hopper::crashdetect::put_back(&r2, &ch2)
-        } else {
-            hopper::undo::undo(&mut inst, &saved)
-        }
-        .map_err(|e| format!("{e:#}"))
-    });
-    let (store, root, name) = (store.clone(), root.to_path_buf(), ch.name.clone());
-    let from = ch.from.clone();
-    window
-        .spawn(cx, async move |cx| {
-            let Some(done) = crate::store::work_done(cx.background_executor().clone(), slot).await else { return };
-            cx.update(|window, cx| match done {
-                Ok(p) => {
-                    let jars: Vec<String> = p.file_name().map(|n| n.to_string_lossy().into_owned()).into_iter().collect();
-                    store.update(cx, |s, cx| {
-                        s.reload_instance(&root, cx);
-                        s.identify_jars(&root, jars);
-                    });
-                    let to = if from.is_empty() { String::new() } else { format!(" to {from}") };
-                    window.push_notification(Notification::success(format!("Rolled back {name}{to}.")), cx);
-                }
-                Err(e) => window.push_notification(Notification::error(format!("{name}: {e}")), cx),
-            })
-            .ok();
-        })
-        .detach();
-}
-
 /// A bordered, tinted box that calls attention to one thing.
 pub fn callout(color: Hsla, cx: &App) -> Div {
     v_flex()

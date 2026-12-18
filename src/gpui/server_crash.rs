@@ -49,6 +49,22 @@ pub fn turn_off(root: &Path, files: Vec<String>) -> anyhow::Result<String> {
     Ok(if n == 1 { "Turned off 1 mod.".into() } else { format!("Turned off {n} mods.") })
 }
 
+/// Turns the jars `files` on again on the server (the crash card's Undo).
+pub fn turn_on(root: &Path, files: Vec<String>) -> anyhow::Result<String> {
+    let n = files.len();
+    match hopper::hopperd::locate(root) {
+        Some(r) => {
+            let (c, id, _) = r?;
+            c.post(
+                &format!("/servers/{}/mods/toggle-many", hopper::hopperd::enc(&id)),
+                serde_json::json!({ "files": files, "enabled": true }),
+            )?;
+        }
+        None => hopper::crashdetect::turn_on_in(root, &files)?,
+    }
+    Ok(if n == 1 { "Turned 1 mod back on.".into() } else { format!("Turned {n} mods back on.") })
+}
+
 /// Changes the config setting the crash points at (through Hopper Server
 /// when it manages the folder; it only does the last start's crash). Says
 /// what happened in a sentence.
@@ -116,6 +132,9 @@ pub struct CrashStrip {
     root: Option<PathBuf>,
     /// Read for `root`; `None` until the first read lands.
     crash: Option<Option<Crash>>,
+    /// The crash's card (a local server only): what the strip says follows
+    /// how sure it is, like the card under Logs & crashes.
+    card: Option<hopper::crashdetect::Card>,
     /// Whether the server was up at the last draw: it going up or down is
     /// when a crash shows or goes (a clean start, or a new crash).
     up: Option<bool>,
@@ -143,7 +162,7 @@ impl CrashStrip {
                 this.refresh(root.clone(), cx);
             }
         });
-        Self { store, root: None, crash: None, up: None, busy: false, _task: None, _sub: sub }
+        Self { store, root: None, crash: None, card: None, up: None, busy: false, _task: None, _sub: sub }
     }
 
     /// Reads the last start's crash again for `root`, off the UI thread.
@@ -156,18 +175,22 @@ impl CrashStrip {
     fn read(&mut self, root: PathBuf, fresh: bool, cx: &mut Context<Self>) {
         if self.root.as_ref() != Some(&root) {
             self.crash = None;
+            self.card = None;
         }
         self.root = Some(root.clone());
         self._task = Some(cx.spawn(async move |this, cx| {
             let r = root.clone();
-            let crash = cx
+            let (crash, card) = cx
                 .background_spawn(async move {
-                    if fresh { hopper::crashscan::last_crash_fresh(&r) } else { hopper::crashscan::last_crash(&r) }
+                    let crash = if fresh { hopper::crashscan::last_crash_fresh(&r) } else { hopper::crashscan::last_crash(&r) };
+                    let card = crash.as_ref().filter(|_| !hopper::hopperd::is_remote_root(&r)).map(|c| hopper::crashdetect::card(&r, c));
+                    (crash, card)
                 })
                 .await;
             this.update(cx, |this, cx| {
                 if this.root.as_ref() == Some(&root) {
                     this.crash = Some(crash);
+                    this.card = card;
                     cx.notify();
                 }
             })
@@ -245,7 +268,10 @@ impl CrashStrip {
         };
         let local = (!hopper::hopperd::is_remote_root(&root)).then(|| root.join("mods"));
         let name_of = |f: &str| crate::rigsync::crash_addon(&addons, f, local.as_deref());
-        let stopped = stopped_change(&c);
+        // A mod is named only when Hopper is sure (a remote server's crash
+        // names one only when its engine was certain).
+        let sure = self.card.as_ref().is_none_or(|k| matches!(k.verdict, hopper::crashdetect::Verdict::Sure { .. }));
+        let stopped = stopped_change(&c).filter(|_| sure);
         let mut name = String::new();
         // (the strip's text, the mod named with its icon for the strip and
         // for Details).
@@ -282,7 +308,14 @@ impl CrashStrip {
                 };
                 (format!("{n} stopped it from starting"), Some((el("srv-strip-mod-line", cx), el("srv-strip-mod", cx))))
             }
-            None => (crate::rigsync::crash_reason(&c), None),
+            None => match &self.card {
+                // Unsure keeps the plain reason (out of memory, a broken
+                // config, ...).
+                Some(k) if !matches!(k.verdict, hopper::crashdetect::Verdict::Unsure) => {
+                    (crate::crash_card::verdict_line(k, &|f| name_of(f).0), None)
+                }
+                _ => (crate::rigsync::crash_reason(&c), None),
+            },
         };
         let rel = report_rel(&c);
         let changed = stopped.and_then(|(_, ch)| ch);

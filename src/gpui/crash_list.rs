@@ -69,7 +69,12 @@ pub struct Report {
     pub follow_up: bool,
     /// A few words beside its time: "after updating Large Meals".
     pub context: Option<String>,
+    /// How sure the crash card is, and of how many mods (this PC's reports).
+    pub sure: Option<(hopper::crashdetect::Sureness, usize)>,
 }
+
+/// A report's row line, context and card sureness, worked out once.
+type Verdicts = (String, Option<String>, Option<(hopper::crashdetect::Sureness, usize)>);
 
 /// What a game's or server's crash list holds; each view keeps one.
 pub struct CrashList {
@@ -79,7 +84,7 @@ pub struct CrashList {
     pub reports: Option<Result<Vec<Report>, String>>,
     /// Verdicts on this PC's reports already worked out, by report and
     /// time (a report doesn't change once written).
-    verdicts: HashMap<(String, i64), (String, Option<String>)>,
+    verdicts: HashMap<(String, i64), Verdicts>,
     /// The report shown beside the list.
     pub picked: Option<String>,
     /// The reports picked with Ctrl / Shift (the shown one alone else).
@@ -96,7 +101,7 @@ pub struct CrashList {
     /// mclo.gs links by file; `None` while uploading.
     shared: HashMap<String, Option<Result<String, String>>>,
     /// Share with the user and player name left in.
-    keep_names: bool,
+    pub keep_names: bool,
     /// The log pane's toolbar fitted to its room (see [`log_toolbar`]).
     pub log_fit: widgets::Fit,
     /// How many times each list row's failure came, and the first time
@@ -345,11 +350,11 @@ fn roles(list: &[Report]) -> Vec<Role> {
 /// ones already done, returned with the new ones); Hopper Server sends its
 /// own.
 #[allow(clippy::type_complexity)]
-fn list_reports(root: &Path, mut known: HashMap<(String, i64), (String, Option<String>)>, server: bool) -> Result<(Vec<Report>, HashMap<(String, i64), (String, Option<String>)>), String> {
+fn list_reports(root: &Path, mut known: HashMap<(String, i64), Verdicts>, server: bool) -> Result<(Vec<Report>, HashMap<(String, i64), Verdicts>), String> {
     if let Some(l) = hopper::hopperd::locate(root) {
         let (c, id, _) = l.map_err(|e| format!("{e:#}"))?;
         let list = c.crashes(&id).map_err(|e| format!("{e:#}"))?;
-        let reports = list.into_iter().map(|(rel, modified, verdict, follow_up, context)| Report { rel, modified: modified as i64, verdict, follow_up, context }).collect();
+        let reports = list.into_iter().map(|(rel, modified, verdict, follow_up, context)| Report { rel, modified: modified as i64, verdict, follow_up, context, sure: None }).collect();
         return Ok((reports, known));
     }
     // Over SFTP / FTP: fetch what changed into Hopper's copy first.
@@ -369,7 +374,7 @@ fn list_reports(root: &Path, mut known: HashMap<(String, i64), (String, Option<S
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_secs() as i64);
-            Report { rel: format!("crash-reports/{}", p.file_name().unwrap_or_default().to_string_lossy()), modified, verdict: None, follow_up: false, context: None }
+            Report { rel: format!("crash-reports/{}", p.file_name().unwrap_or_default().to_string_lossy()), modified, verdict: None, follow_up: false, context: None, sure: None }
         })
         .collect();
     reports.sort_by(|a, b| b.modified.cmp(&a.modified).then(b.rel.cmp(&a.rel)));
@@ -387,7 +392,12 @@ fn list_reports(root: &Path, mut known: HashMap<(String, i64), (String, Option<S
                 let path = root.join(&r.rel);
                 let c = if server { hopper::crashdetect::server_report(root, &path) } else { hopper::crashdetect::game_report(root, &path) };
                 let v = c
-                    .map(|c| (hopper::crashdetect::verdict(&c, &|s| hopper::crashdetect::jar_name(&mods, &s.file_name)), hopper::crashdetect::row_context(&c)))
+                    .map(|c| {
+                        // The card's sureness, for the row's chip (the card's words).
+                        let card = hopper::crashdetect::card(root, &c).verdict;
+                        let sure = (card.sureness(), card.candidates().len());
+                        (hopper::crashdetect::verdict(&c, &|s| hopper::crashdetect::jar_name(&mods, &s.file_name)), hopper::crashdetect::row_context(&c), Some(sure))
+                    })
                     .unwrap_or_default();
                 known.insert(key, v.clone());
                 v
@@ -395,6 +405,7 @@ fn list_reports(root: &Path, mut known: HashMap<(String, i64), (String, Option<S
         };
         r.verdict = Some(v.0).filter(|v| !v.is_empty());
         r.context = v.1;
+        r.sure = v.2;
     }
     // Marks the first pass done (no report has an empty path).
     known.entry((String::new(), 0)).or_default();
@@ -620,7 +631,10 @@ pub fn list_column<V: Host>(this: &mut V, stacked: bool, cx: &mut Context<V>) ->
                                 })
                                 .text_xs(),
                         )
-                        .children(sure.map(|c| div().flex_none().child(certainty_chip(c, cx)))),
+                        .children(match r.sure {
+                            Some((s, n)) if r.verdict.is_some() && !matches!(roles[i], Role::FollowUp(_)) => Some(div().flex_none().child(sure_chip(s, n, cx))),
+                            _ => sure.map(|c| div().flex_none().child(certainty_chip(c, cx))),
+                        }),
                 )
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     window.focus(&this.list().focus, cx);
@@ -1001,7 +1015,7 @@ pub fn older_pane<V: Host>(this: &mut V, none: &'static str, cx: &mut Context<V>
 /// Uploads file `rel` to mclo.gs, cleaned first (IPs and secrets always;
 /// user folders and the player's name unless `keep`). Hopper Server does
 /// it on its side.
-fn share_file(root: &Path, rel: &str, keep: bool, player: Option<&str>) -> anyhow::Result<String> {
+pub(crate) fn share_file(root: &Path, rel: &str, keep: bool, player: Option<&str>) -> anyhow::Result<String> {
     if let Some(l) = hopper::hopperd::locate(root) {
         let (c, id, _) = l?;
         // A main doesn't share a node's logs for it (the main would post
@@ -1192,6 +1206,17 @@ pub fn log_toolbar<V: Host>(this: &V, bar: LogBar, on: impl Fn(&mut V, LogAct, &
 /// attached: the form asks for the mclo.gs link). Once shared, the link
 /// and a copy button sit beside it. `icon_only` for a narrow toolbar.
 pub fn share_menu<V: Host>(this: &V, rel: &str, report: Option<&str>, icon_only: bool, cx: &mut Context<V>) -> AnyElement {
+    share_button(this, rel, report, (!icon_only).then_some("Share"), true, cx)
+}
+
+/// [`share_menu`] with its own words, as a quiet button (the crash card's
+/// "Share with someone who can help").
+pub fn share_menu_labeled<V: Host>(this: &V, rel: &str, report: Option<&str>, label: &'static str, cx: &mut Context<V>) -> AnyElement {
+    share_button(this, rel, report, Some(label), false, cx)
+}
+
+fn share_button<V: Host>(this: &V, rel: &str, report: Option<&str>, label: Option<&'static str>, outline: bool, cx: &mut Context<V>) -> AnyElement {
+    let icon_only = label.is_none();
     let theme = cx.theme();
     let status: Option<AnyElement> = match this.list().shared.get(rel) {
         Some(None) => Some(h_flex().gap_2().child(Spinner::new().small()).child(widgets::caption("Uploading", cx)).into_any_element()),
@@ -1223,10 +1248,10 @@ pub fn share_menu<V: Host>(this: &V, rel: &str, report: Option<&str>, icon_only:
         format!("Crash: {}", if h.is_empty() { "the game or server crashed" } else { h })
     });
     let button = Button::new(SharedString::from(format!("share-menu:{rel}")))
-        .small()
-        .outline()
+        .when(outline, |b| b.small().outline())
+        .when(!outline, |b| b.ghost())
         .icon(IconName::Share2)
-        .when(!icon_only, |b| b.label("Share"))
+        .when_some(label, |b, l| b.label(l))
         .tooltip("Share this file on mclo.gs, or report a crash Hopper read wrong")
         // The kit squares an icon-only button, which cut the caret in half.
         .dropdown_caret(!icon_only)
@@ -1303,7 +1328,21 @@ pub fn card_head(title: impl Into<SharedString>, when: i64, times: Option<(usize
         .children(buttons)
 }
 
-/// How sure Hopper is of a list row's cause, in the card's words.
+/// A row's chip in the crash card's words: "Sure", "Most likely", "One of
+/// 3", "Not sure" (as Hopper Server's list).
+fn sure_chip(s: hopper::crashdetect::Sureness, n: usize, cx: &App) -> AnyElement {
+    use hopper::crashdetect::Sureness;
+    let theme = cx.theme();
+    let (word, color) = match s {
+        Sureness::Sure => ("Sure".to_string(), theme.success),
+        Sureness::Narrowed if n <= 1 => ("Most likely".to_string(), theme.warning),
+        Sureness::Narrowed => (format!("One of {n}"), theme.warning),
+        Sureness::Unsure => ("Not sure".to_string(), theme.muted_foreground),
+    };
+    widgets::chip(color).child(word).into_any_element()
+}
+
+/// How sure Hopper is of a list row's cause (a Hopper Server's list).
 fn certainty_chip(c: hopper::crashdetect::Certainty, cx: &App) -> AnyElement {
     use hopper::crashdetect::Certainty;
     let theme = cx.theme();
@@ -1313,31 +1352,6 @@ fn certainty_chip(c: hopper::crashdetect::Certainty, cx: &App) -> AnyElement {
         Certainty::Possible => theme.muted_foreground,
     };
     widgets::chip(color).child(c.word()).into_any_element()
-}
-
-/// "Details" under a card: a full-width row with a chevron, so the
-/// engine's own reading is easy to find but out of the way.
-pub fn details_row<V: 'static>(open: bool, on: impl Fn(&mut V, &mut Context<V>) + 'static, cx: &mut Context<V>) -> AnyElement {
-    let theme = cx.theme();
-    h_flex()
-        .id("crash-details")
-        .w_full()
-        .gap_2()
-        .px_3()
-        .py_2()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
-        .clickable(cx)
-        .hover(|s| widgets::row_hover(s, cx))
-        .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).small().text_color(theme.muted_foreground))
-        .child(div().text_sm().font_medium().child("Details"))
-        .child(widgets::caption("Every mod in the crash and how Hopper read it", cx).text_xs().flex_1().min_w_0())
-        .on_click(cx.listener(move |this, _, _, cx| {
-            on(this, cx);
-            cx.notify();
-        }))
-        .into_any_element()
 }
 
 /// "Open report" for a crash report file.
@@ -1373,7 +1387,7 @@ mod tests {
     use super::{Report, pick_after_poll};
 
     fn rep(rel: &str, modified: i64) -> Report {
-        Report { rel: rel.into(), modified, verdict: None, follow_up: false, context: None }
+        Report { rel: rel.into(), modified, verdict: None, follow_up: false, context: None, sure: None }
     }
 
     #[test]

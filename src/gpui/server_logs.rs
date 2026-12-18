@@ -7,22 +7,22 @@
 //! The tabs, the list and the card's frame are shared with an instance's
 //! tab (crash_list.rs).
 
-use crate::crash_help::callout;
 use crate::crash_list::{self, CrashList, Pane};
 use crate::line_select::{LineSelect, Lines};
 use crate::store::{Store, StoreEvent};
 use crate::widgets;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+
 use gpui_kit::*;
 use hopper::crashdetect::Crash;
 use hopper::instances::Addon;
 use hopper::logs::{Level, is_problem, level};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -91,14 +91,8 @@ pub struct ServerLogsView {
     crashes: CrashList,
     /// Reports read so far; `None` while reading.
     cards: HashMap<String, Option<Result<Card, String>>>,
-    /// The card's mods (jars) whose "Why?" list is open.
-    why_open: HashSet<String>,
-    /// Reports whose whole list of mods shows (else the first two).
-    more_open: HashSet<String>,
-    /// Reports whose older mod was put back from the card.
-    fixed: HashSet<String>,
-    /// The jars ticked in the open "Turn off these mods?" list.
-    turn_off_pick: Option<HashSet<String>>,
+    /// The crash card's own state (details open, Copy for AI, cards read).
+    card: crate::crash_card::CardState,
     /// A fix is running on the server.
     fix_busy: bool,
     log: Option<LogFile>,
@@ -161,6 +155,61 @@ impl crash_list::Host for ServerLogsView {
     }
 }
 
+impl crate::crash_card::CardHost for ServerLogsView {
+    fn card_state(&self) -> &crate::crash_card::CardState {
+        &self.card
+    }
+
+    fn card_state_mut(&mut self) -> &mut crate::crash_card::CardState {
+        &mut self.card
+    }
+
+    fn card_store(&self) -> Entity<Store> {
+        self.store.clone()
+    }
+
+    fn card_switch(&mut self, files: Vec<String>, on: bool, toast: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rel) = self.crashes.picked.clone() else { return };
+        let undo = toast.is_some().then(|| files.clone());
+        self.run_fix_then(
+            rel,
+            false,
+            move |root| {
+                let said = if on { crate::server_crash::turn_on(root, files)? } else { crate::server_crash::turn_off(root, files)? };
+                Ok(toast.unwrap_or(said))
+            },
+            undo,
+            window,
+            cx,
+        );
+    }
+
+    fn card_files_changed(&mut self, cx: &mut Context<Self>) {
+        // The pack's own page and the server's mod list read again.
+        if let Some(root) = self.root.clone() {
+            self.store.update(cx, |_, cx| cx.emit(StoreEvent::CrashesChanged(root)));
+        }
+    }
+
+    fn card_put_back(&mut self, changes: Vec<hopper::crashdetect::Changed>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rel) = self.crashes.picked.clone() else { return };
+        self.run_fix_then(
+            rel,
+            false,
+            move |root| {
+                let mut said = Vec::new();
+                for ch in &changes {
+                    said.push(crate::server_crash::put_back(root, ch)?);
+                }
+                Ok(if said.len() == 1 { said.remove(0) } else { format!("Put back {} mods. Start the server to try again.", said.len()) })
+            },
+            None,
+            window,
+            cx,
+        );
+    }
+}
+
 impl ServerLogsView {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search this log"));
@@ -177,10 +226,7 @@ impl ServerLogsView {
             active: false,
             crashes: CrashList::new(true, cx),
             cards: HashMap::new(),
-            why_open: HashSet::new(),
-            more_open: HashSet::new(),
-            fixed: HashSet::new(),
-            turn_off_pick: None,
+            card: Default::default(),
             fix_busy: false,
             log: None,
             show: Default::default(),
@@ -205,10 +251,7 @@ impl ServerLogsView {
             self.root = Some(root);
             self.crashes.reset();
             self.cards.clear();
-            self.why_open.clear();
-            self.more_open.clear();
-            self.fixed.clear();
-            self.turn_off_pick = None;
+            self.card.reset();
         }
         self.active = true;
         crash_list::watch(self, cx);
@@ -232,26 +275,15 @@ impl ServerLogsView {
 
 
     /// Runs a fix on the server off the UI thread and says how it went.
-    /// `rel` is the report it was run from.
-    fn run_fix(
-        &mut self,
-        rel: String,
-        mark_fixed: bool,
-        f: impl FnOnce(&Path) -> anyhow::Result<String> + Send + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.run_fix_then(rel, mark_fixed, false, f, window, cx)
-    }
-
-    /// [`Self::run_fix`]; `reread`: the card is read again after it (a
-    /// config setting changed, which the card shows).
+    /// `rel` is the report it was run from; `reread`: the card is read again
+    /// after it (a config setting changed, which the card shows). `undo`:
+    /// the success toast offers Undo, turning these jars back on.
     fn run_fix_then(
         &mut self,
         rel: String,
-        mark_fixed: bool,
         reread: bool,
         f: impl FnOnce(&Path) -> anyhow::Result<String> + Send + 'static,
+        undo: Option<Vec<String>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -262,22 +294,20 @@ impl ServerLogsView {
         cx.spawn(async move |this, cx| {
             let r = root.clone();
             let done = cx.background_spawn(async move { f(&r) }).await;
+            let view = this.clone();
             this.update(cx, |this, cx| {
                 use gpui_kit::component::WindowExt as _;
                 use gpui_kit::component::notification::Notification;
                 this.fix_busy = false;
-                let note = match &done {
-                    Ok(m) => Notification::success(m.clone()),
-                    Err(e) => Notification::warning(format!("{e:#}")),
-                };
                 if done.is_ok() && reread {
                     this.cards.remove(&rel);
                     this.pick_report(rel.clone(), cx);
                 }
-                if done.is_ok() && mark_fixed {
-                    this.fixed.insert(rel);
-                }
-                let _ = handle.update(cx, |_, window, cx| window.push_notification(note, cx));
+                let _ = handle.update(cx, |_, window, cx| match (done, undo) {
+                    (Ok(m), Some(files)) => crate::crash_card::undo_toast(view, m, files, window, cx),
+                    (Ok(m), None) => window.push_notification(Notification::success(m), cx),
+                    (Err(e), _) => window.push_notification(Notification::warning(format!("{e:#}")), cx),
+                });
                 cx.notify();
             })
             .ok();
@@ -518,11 +548,10 @@ impl Render for ServerLogsView {
 }
 
 impl ServerLogsView {
-    /// Report `r` as Hopper read it: the mods with how sure, why and what
-    /// to do, the story when a mod stopped the server loading, and advice.
+    /// Report `r` as Hopper read it: the shared crash card (crash_card.rs)
+    /// with the names and icons of the pack the server runs, and the
+    /// server's own fixes (put an older mod back, turn mods off, a setting).
     fn report_card(&mut self, root: &Path, r: &crash_list::Report, cx: &mut Context<Self>) -> AnyElement {
-        use crate::crash_view;
-        let theme = cx.theme().clone();
         let running_now = crate::rigsync::server_online(self.store.read(cx), None, root);
         let path = root.join(&r.rel);
         let times = self.crashes.times(&r.rel);
@@ -554,28 +583,21 @@ impl ServerLogsView {
                 .child(widgets::caption("The report below has the details. Share it if you want help with it.", cx).whitespace_normal())
                 .into_any_element();
         };
-        let share = crash_list::share_menu(self, &r.rel, Some(&c.headline), false, cx);
 
         // Names and icons from the pack the server runs, else the jar's own.
-        let addons: Vec<Addon> = {
+        let (addons, pack_root): (Vec<Addon>, Option<PathBuf>) = {
             let store = self.store.read(cx);
-            store.server(root).and_then(|sv| store.paired(sv)).map(|i| i.addons.clone()).unwrap_or_default()
+            let pack = store.server(root).and_then(|sv| store.paired(sv));
+            (pack.map(|i| i.addons.clone()).unwrap_or_default(), pack.map(|i| i.root.clone()))
         };
-        let pack_root = {
-            let store = self.store.read(cx);
-            store.server(root).and_then(|sv| store.paired(sv)).map(|i| i.root.clone())
-        };
-        let pack_updates = pack_root.clone();
         let names = card.names.clone();
-        let display = |f: &str| named(&addons, &names, f).0;
+        let remote = hopper::hopperd::is_remote_root(root);
         let link = {
-            let (store, addons, names) = (self.store.clone(), addons.clone(), names.clone());
+            let (store, addons, names, pack) = (self.store.clone(), addons.clone(), names.clone(), pack_root.clone());
             move |file: &str, key: &str, cx: &App| -> AnyElement {
                 let (name, a) = named(&addons, &names, file);
                 let icon = a.and_then(|a| store.read(cx).image(&a.icon)).map(Path::to_path_buf);
-                // The mod's page opens in the pack's mod list (the Servers
-                // page has no peek of its own).
-                let (store2, pack) = (store.clone(), pack_root.clone());
+                let (store2, pack) = (store.clone(), pack.clone());
                 widgets::mod_link(
                     ElementId::Name(format!("srv-log-crash:{key}").into()),
                     name,
@@ -592,324 +614,111 @@ impl ServerLogsView {
                 .into_any_element()
             }
         };
-        // Mod ids in a reason read as names.
-        let ids: Vec<(String, String)> =
-            c.suspects.iter().filter(|s| !s.mod_id.is_empty()).map(|s| (s.mod_id.clone(), display(&s.file_name))).collect();
-        let readable = |t: &str| {
-            ids.iter().fold(t.to_string(), |w, (id, n)| w.replace(&format!(" {id},"), &format!(" {n},")).replace(&format!(" {id} "), &format!(" {n} ")))
+        let mut extras: Vec<AnyElement> = Vec::new();
+        extras.extend(self.switch_box(root, &r.rel, &c, running_now, &link, cx));
+        if let Some(n) = c.lingered_note() {
+            extras.push(crate::crash_view::note_text(n, cx).into_any_element());
+        }
+        extras.extend(crash_list::follow_up_note(&c, cx));
+        let info = {
+            let (store, addons, names, pack, mods) = (self.store.clone(), addons.clone(), names.clone(), pack_root.clone(), root.join("mods"));
+            move |file: &str, cx: &App| -> crate::crash_card::ModInfo {
+                let (name, a) = named(&addons, &names, file);
+                let bare = file.trim_end_matches(".disabled");
+                crate::crash_card::ModInfo {
+                    name: Some(name),
+                    icon: a.and_then(|a| store.read(cx).image(&a.icon)).map(Path::to_path_buf),
+                    project: if pack.is_some() { a.map_or(0, |a| a.project_id) } else { 0 },
+                    // A Hopper Server's files aren't here to look at; it skips
+                    // a jar that is off already.
+                    on: remote || mods.join(bare).is_file(),
+                }
+            }
         };
+        let (store_p, pack_p) = (self.store.clone(), pack_root.clone());
+        let history: Option<Rc<dyn Fn(&mut Window, &mut App)>> = (!remote).then(|| {
+            let (store, root) = (self.store.clone(), root.to_path_buf());
+            Rc::new(move |w: &mut Window, cx: &mut App| crate::backups_view::open(store.clone(), root.clone(), w, cx)) as Rc<dyn Fn(&mut Window, &mut App)>
+        });
+        let shown = crate::crash_card::Shown {
+            root,
+            crash: &c,
+            rel: Some(r.rel.clone()),
+            blocked: running_now || self.fix_busy,
+            mod_count: None,
+            times,
+            head_buttons: Vec::new(),
+            extras,
+            turned_off: Vec::new(),
+            updates_root: None,
+            history,
+            peek: Rc::new(move |project, _, cx| {
+                if let Some(root) = pack_p.clone() {
+                    store_p.update(cx, |_, cx| cx.emit(StoreEvent::Peek { root, project }));
+                }
+            }),
+            info: &info,
+        };
+        crate::crash_card::render(self, shown, cx)
+    }
 
-        let mut body: Vec<AnyElement> = Vec::new();
-        let st = c.stopped.clone().filter(|st| c.suspects.iter().any(|s| s.file_name == st.file_name));
-        // The mod every view names first, as on an instance's card: the
-        // headline, why, and the cause with how sure Hopper is. The rest
-        // goes under Details.
-        let lead = hopper::crashdetect::lead(&c).cloned();
-        match (&lead, &st) {
-            (Some(l), _) => {
-                let n = display(&l.file_name);
-                body.push(div().text_xl().font_semibold().child(hopper::crashdetect::plain_headline(&c, Some(&n))).into_any_element());
-                let why = if c.stuck { hopper::crashdetect::stuck_line(&c.headline, "server") } else { hopper::crashdetect::plain_explain(&c).unwrap_or_else(|| readable(&l.why)) };
-                body.push(div().text_base().text_color(theme.muted_foreground).whitespace_normal().child(why).into_any_element());
-                body.push(
-                    h_flex()
-                        .gap_3()
-                        .flex_wrap()
-                        .items_center()
-                        .px_3p5()
-                        .py_3()
-                        .rounded(theme.radius)
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.background)
-                        .child(widgets::caption(if l.certainty == hopper::crashdetect::Certainty::Possible { "Best guess" } else { "Most likely cause" }, cx))
-                        .child(link(&l.file_name, "lead", cx))
-                        .child(crash_view::tag(l.certainty, cx))
-                        .into_any_element(),
-                );
-            }
-            // A mod failed while loading and the crash followed: that story.
-            (None, Some(st)) => {
-                body.push(crash_view::story_title(&c, st, &link, cx).into_any_element());
-                let changed = c.suspects.iter().find(|s| s.file_name == st.file_name).and_then(|s| s.changed.clone());
-                body.push(crash_view::what_happened(&c, st, changed.as_ref().map(|ch| (ch, ch.file_name.as_str())), &link, cx));
-            }
-            (None, None) => {
-                if !c.headline.is_empty() {
-                    body.push(div().text_sm().font_medium().line_clamp(2).child(c.headline.clone()).into_any_element());
-                }
-            }
+    /// A setting in the crash's mods' configs that works around it: the
+    /// same box as an instance's crash card.
+    fn switch_box(&mut self, root: &Path, rel: &str, c: &Crash, running: bool, link: &dyn Fn(&str, &str, &App) -> AnyElement, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if c.switches.is_empty() && c.switched_off.is_empty() {
+            return None;
         }
-        // The fixes: put the older mod back, turn the ones at fault off.
-        let blocked = running_now || self.fix_busy;
-        // Where the fix goes: under the lead's cause, else under the title.
-        let top = if lead.is_some() { 3 } else { 1 };
-        let changed = match &lead {
-            Some(_) => hopper::crashdetect::lead_rollback(&c).cloned(),
-            None => st.as_ref().and_then(|st| c.suspects.iter().find(|s| s.file_name == st.file_name)).and_then(|s| s.changed.clone()),
-        };
-        let mods_dir = (!hopper::hopperd::is_remote_root(root)).then(|| root.join("mods"));
-        let offer = if lead.is_some() { hopper::crashdetect::turn_off_offer(&c) } else { hopper::crashdetect::to_turn_off(&c) };
-        let off_mods: Vec<&hopper::crashdetect::Suspect> = offer
-            .into_iter()
-            .filter(|s| mods_dir.as_ref().is_none_or(|d| d.join(s.file_name.trim_end_matches(".disabled")).exists()))
-            .collect();
-        let is_back = self.fixed.contains(&r.rel);
-        if changed.is_some() || !off_mods.is_empty() {
-            // With a lead the fixes sit loose under the cause, as on an
-            // instance's card; the "stopped loading" story keeps its box.
-            let small = lead.is_none();
-            let mut fix = if small { crash_view::fix_box(cx) } else { v_flex().gap_3() };
-            if let (Some(ch), true) = (&changed, is_back) {
-                let done = widgets::done_mark(
-                    "srv-log-put-back-done",
-                    format!("{} is back", if ch.from.is_empty() { "The older version".to_string() } else { ch.from.clone() }),
-                    true,
-                    cx,
-                );
-                let note = widgets::caption("Start the server to try again. Backups has the newer one.", cx).text_xs();
-                fix = if small { fix.child(done).child(note) } else { fix.child(h_flex().gap_2().child(done).child(note)) };
-            } else {
-                let mut buttons = h_flex().when(small, |b| b.gap_2()).when(!small, |b| b.gap_2p5()).flex_wrap();
-                if let Some(ch) = changed.clone() {
-                    let rel = r.rel.clone();
-                    buttons = buttons.child(
-                        Button::new("srv-log-put-back")
-                            .when(small, |b| b.small())
-                            .primary()
-                            .icon(IconName::Undo2)
-                            .label(if ch.from.is_empty() { "Roll back to the older version".to_string() } else { format!("Roll back to {}", ch.from) })
-                            .tooltip("Swaps in the older copy. The newer one goes to backups.")
-                            .disabled(blocked)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let ch = ch.clone();
-                                this.run_fix(rel.clone(), true, move |root| crate::server_crash::put_back(root, &ch), window, cx);
-                            })),
-                    );
-                }
-                if !off_mods.is_empty() {
-                    let label = match off_mods.len() {
-                        1 => format!("Turn off {}…", display(&off_mods[0].file_name)),
-                        n => format!("Turn off {n} mods…"),
-                    };
-                    let files: Vec<String> = off_mods.iter().map(|s| s.file_name.clone()).collect();
-                    // One filled button: the rollback when there is one.
-                    let main = changed.is_none() && lead.is_some();
-                    buttons = buttons.child(
-                        Button::new("srv-log-turn-off")
-                            .when(small, |b| b.small())
-                            .when(main, |b| b.primary())
-                            .when(!main, |b| b.outline())
-                            .icon(IconName::PowerOff)
-                            .label(label)
-                            .tooltip("Shows the mods first. Turn them back on in the server's Mods.")
-                            .disabled(blocked || self.turn_off_pick.is_some())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.turn_off_pick = Some(files.iter().cloned().collect());
-                                cx.notify();
-                            })),
-                    );
-                }
-                fix = fix.child(buttons);
-            }
-            body.insert(top.min(body.len()), fix.into_any_element());
-            if let Some(picked) = self.turn_off_pick.clone().filter(|_| !off_mods.is_empty()) {
-                let view = cx.entity().downgrade();
-                let toggle: std::rc::Rc<dyn Fn(String, bool, &mut Window, &mut App)> = std::rc::Rc::new(move |file, on, _, cx| {
-                    view.update(cx, |this, cx| {
-                        if let Some(p) = this.turn_off_pick.as_mut() {
-                            if on {
-                                p.insert(file);
-                            } else {
-                                p.remove(&file);
-                            }
-                        }
-                        cx.notify();
-                    })
-                    .ok();
-                });
-                let rel = r.rel.clone();
-                let confirm = cx.listener(move |this, _, window, cx| {
-                    let Some(picked) = this.turn_off_pick.take() else { return };
-                    let files: Vec<String> = picked.into_iter().collect();
-                    this.run_fix(rel.clone(), false, move |root| crate::server_crash::turn_off(root, files), window, cx);
-                });
-                let cancel = cx.listener(|this, _, _, cx| {
-                    this.turn_off_pick = None;
-                    cx.notify();
-                });
-                body.insert(
-                    (top + 1).min(body.len()),
-                    crash_view::turn_off_picker("srv-log", &off_mods, &picked, &link, &readable, toggle, confirm, cancel, blocked, "server", cx),
-                );
-            }
-        }
-        // A setting in the crash's mods' configs that works around it: the
-        // same box as an instance's crash card.
-        if !c.switches.is_empty() || !c.switched_off.is_empty() {
-            let who: Vec<AnyElement> = c
-                .switches
-                .iter()
-                .enumerate()
-                .map(|(i, sw)| match c.suspects.iter().find(|s| s.mod_id == sw.mod_id) {
-                    Some(s) => link(&s.file_name, &format!("switch{i}"), cx),
-                    None => div().font_semibold().child(sw.mod_id.clone()).into_any_element(),
-                })
-                .collect();
-            // A Hopper Server's files aren't here to compare: the card says
-            // the new value instead.
-            let remote = hopper::hopperd::is_remote_root(root);
-            let diffs: Vec<Vec<(bool, String)>> =
-                c.switched_off.iter().map(|sw| if remote { Vec::new() } else { hopper::configswitch::applied_diff(root, sw) }).collect();
-            let view = cx.entity().downgrade();
-            let run = move |rel: String, on: bool| -> std::rc::Rc<dyn Fn(hopper::configswitch::Switch, &mut Window, &mut App)> {
-                let view = view.clone();
-                std::rc::Rc::new(move |sw, window, cx| {
-                    let rel = rel.clone();
-                    view.update(cx, |this, cx| {
-                        this.run_fix_then(
-                            rel,
-                            false,
-                            true,
-                            move |root| if on { crate::server_crash::switch_on(root, &sw) } else { crate::server_crash::switch_off(root, &sw) },
-                            window,
-                            cx,
-                        )
-                    })
-                    .ok();
-                })
-            };
-            // The config editor reads files on this PC; a Hopper Server's are
-            // edited in its Configs tab.
-            let open: Option<std::rc::Rc<dyn Fn(hopper::configswitch::Switch, &mut Window, &mut App)>> = (!remote).then(|| {
-                let (store, root) = (self.store.clone(), root.to_path_buf());
-                std::rc::Rc::new(move |sw: hopper::configswitch::Switch, window: &mut Window, cx: &mut App| {
-                    let focus = crate::config_editor::Focus { line: sw.line, note: Some(sw.why.clone()).filter(|w| !w.is_empty()) };
-                    crate::config_editor::open(store.clone(), root.clone(), vec![sw.file.clone()], sw.file.clone(), Some(focus), window, cx)
-                }) as std::rc::Rc<dyn Fn(hopper::configswitch::Switch, &mut Window, &mut App)>
-            });
-            let host = crate::logs::crash_switch::SwitchHost {
-                running: blocked,
-                running_tip: "Stop the server first: it may write its config back when it stops.",
-                check: "Start the server to check the crash is gone.",
-                off: run(r.rel.clone(), false),
-                on: run(r.rel.clone(), true),
-                open,
-                play: None,
-            };
-            let or = changed.is_some() || !off_mods.is_empty();
-            let at = if crate::logs::crash_switch::settings_first(&c) { top } else { top + 1 };
-            if let Some(b) = crate::logs::crash_switch::switch_list(&c, who, diffs, or, None, host, cx) {
-                body.insert(at.min(body.len()), b);
-            }
-        }
-        // The mods: the first two, the rest a click away, so a long list
-        // doesn't push the story off the screen.
-        let fold = 2;
-        let all_open = self.more_open.contains(&r.rel);
-        let total = c.suspects.len();
-        let rows: Vec<AnyElement> = c
-            .suspects
+        let who: Vec<AnyElement> = c
+            .switches
             .iter()
             .enumerate()
-            .filter(|(i, _)| all_open || *i < fold)
-            .map(|(i, s)| {
-                let mut below: Vec<AnyElement> = Vec::new();
-                below.extend(crash_view::partner_line(s, &link, cx));
-                // The pack's last update check says whether "Update it" can help.
-                let newer = pack_updates.as_ref().and_then(|p| {
-                    let pid = named(&addons, &names, &s.file_name).1.map_or(0, |a| a.project_id);
-                    crash_view::newer_out(self.store.read(cx).updates(p), pid)
-                });
-                below.extend(crash_view::steps_list(s, &root.join("mods"), newer, &readable, cx));
-                let key = s.file_name.clone();
-                let open = self.why_open.contains(&key);
-                let toggle = cx.listener(move |this, _, _, cx| {
-                    if !this.why_open.remove(&key) {
-                        this.why_open.insert(key.clone());
-                    }
-                    cx.notify();
-                });
-                below.extend(crash_view::why_fold(ElementId::Name(format!("srv-log-why:{i}").into()), s, open, &readable, toggle, cx));
-                crash_view::suspect_row(link(&s.file_name, &format!("row{i}"), cx), s, readable(&s.why), below, cx).into_any_element()
+            .map(|(i, sw)| match c.suspects.iter().find(|s| s.mod_id == sw.mod_id) {
+                Some(s) => link(&s.file_name, &format!("switch{i}"), cx),
+                None => div().font_semibold().child(sw.mod_id.clone()).into_any_element(),
             })
             .collect();
-        let mut mods_part: Vec<AnyElement> = Vec::new();
-        if !rows.is_empty() {
-            mods_part.push(widgets::caption("Mods in this crash, most likely first:", cx).text_xs().pt_1().into_any_element());
-            mods_part.push(v_flex().children(rows).into_any_element());
-            if total > fold {
-                let rel = r.rel.clone();
-                mods_part.push(
-                    h_flex()
-                        .child(
-                            Button::new("srv-log-more")
-                                .ghost()
-                                .small()
-                                .icon(if all_open { IconName::ChevronUp } else { IconName::ChevronDown })
-                                .label(if all_open { "Show fewer".to_string() } else { format!("Show {} more", total - fold) })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.more_open.remove(&rel) {
-                                        this.more_open.insert(rel.clone());
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .into_any_element(),
-                );
-            }
-        }
-        let mods_at = body.len();
-        if let Some(n) = crash_view::note(&c) {
-            body.push(
-                callout(theme.warning, cx)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_start()
-                            .child(Icon::new(IconName::Info).small().text_color(theme.warning))
-                            .child(div().flex_1().min_w_0().text_sm().whitespace_normal().child(readable(&n))),
+        // A Hopper Server's files aren't here to compare: the card says
+        // the new value instead.
+        let remote = hopper::hopperd::is_remote_root(root);
+        let diffs: Vec<Vec<(bool, String)>> =
+            c.switched_off.iter().map(|sw| if remote { Vec::new() } else { hopper::configswitch::applied_diff(root, sw) }).collect();
+        let view = cx.entity().downgrade();
+        let run = move |rel: String, on: bool| -> std::rc::Rc<dyn Fn(hopper::configswitch::Switch, &mut Window, &mut App)> {
+            let view = view.clone();
+            std::rc::Rc::new(move |sw, window, cx| {
+                let rel = rel.clone();
+                view.update(cx, |this, cx| {
+                    this.run_fix_then(
+                        rel,
+                        true,
+                        move |root| if on { crate::server_crash::switch_on(root, &sw) } else { crate::server_crash::switch_off(root, &sw) },
+                        None,
+                        window,
+                        cx,
                     )
-                    .into_any_element(),
-            );
-        }
-        if let Some(n) = c.lingered_note() {
-            body.push(crate::crash_view::note_text(n, cx).into_any_element());
-        }
-        body.extend(crash_list::follow_up_note(&c, cx));
-        // With a lead, the story and the engine's list are Details, with
-        // Open report beside it (as on an instance's card).
-        let details_key = format!("details:{}", r.rel);
-        let details_open = self.more_open.contains(&details_key);
-        if lead.is_some() {
-            if changed.is_some() && !is_back {
-                body.insert(
-                    (top + 1).min(body.len()),
-                    widgets::caption("Rolling back is safe. The newer version goes to backups, so you can undo it there.", cx).into_any_element(),
-                );
-            }
-            let k = details_key.clone();
-            let toggle = crash_list::details_row(details_open, move |this: &mut Self, _| {
-                if !this.more_open.remove(&k) {
-                    this.more_open.insert(k.clone());
-                }
-            }, cx);
-            body.push(h_flex().w_full().gap_2().child(div().flex_1().min_w_0().child(toggle)).child(crash_list::open_button(path.clone())).into_any_element());
-            if details_open {
-                let story = hopper::crashdetect::story(root, &c, &|f| display(f));
-                body.push(crash_view::story_details(&story, &link, cx));
-                body.extend(mods_part);
-            }
-        } else {
-            body.splice(mods_at..mods_at, mods_part);
-        }
-        let head_buttons = if lead.is_some() { vec![share] } else { vec![share, crash_list::open_button(path.clone())] };
-        crash_list::frame(cx)
-            .child(
-                crash_list::card_head(if c.stuck { "The server got stuck starting" } else { "The server crashed" }, r.modified, times, head_buttons, cx),
-            )
-            .children(body)
-            .into_any_element()
+                })
+                .ok();
+            })
+        };
+        // The config editor reads files on this PC; a Hopper Server's are
+        // edited in its Configs tab.
+        let open: Option<std::rc::Rc<dyn Fn(hopper::configswitch::Switch, &mut Window, &mut App)>> = (!remote).then(|| {
+            let (store, root) = (self.store.clone(), root.to_path_buf());
+            std::rc::Rc::new(move |sw: hopper::configswitch::Switch, window: &mut Window, cx: &mut App| {
+                let focus = crate::config_editor::Focus { line: sw.line, note: Some(sw.why.clone()).filter(|w| !w.is_empty()) };
+                crate::config_editor::open(store.clone(), root.clone(), vec![sw.file.clone()], sw.file.clone(), Some(focus), window, cx)
+            }) as std::rc::Rc<dyn Fn(hopper::configswitch::Switch, &mut Window, &mut App)>
+        });
+        let host = crate::logs::crash_switch::SwitchHost {
+            running: running || self.fix_busy,
+            running_tip: "Stop the server first: it may write its config back when it stops.",
+            check: "Start the server to check the crash is gone.",
+            off: run(rel.to_string(), false),
+            on: run(rel.to_string(), true),
+            open,
+            play: None,
+        };
+        crate::logs::crash_switch::switch_list(c, who, diffs, false, None, host, cx)
     }
 
     /// A log pane: one toolbar, then the log filling the rest.

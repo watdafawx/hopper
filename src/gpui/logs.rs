@@ -8,7 +8,7 @@
 use crate::crash_help::{CrashHelp, callout};
 use crate::crash_list::{self, CrashList, Pane};
 use crate::line_select::{LineSelect, Lines};
-use crate::store::{Store, open_path};
+use crate::store::Store;
 use crate::widgets;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -18,12 +18,15 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hopper::logs::{Level, is_problem, level};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-mod crash_lead;
+
 mod crash_story;
 pub(crate) use crash_story::mod_ref;
 pub(crate) mod crash_switch;
@@ -138,14 +141,6 @@ fn read_new(path: &Path, from: u64) -> Chunk {
     }
 }
 
-/// What the Logs & crashes tab asks of the page around it.
-pub enum LogsEvent {
-    /// The crash card's "Open Mods".
-    OpenMods,
-}
-
-impl EventEmitter<LogsEvent> for LogsView {}
-
 pub struct LogsView {
     store: Entity<Store>,
     root: Option<PathBuf>,
@@ -165,15 +160,11 @@ pub struct LogsView {
     /// The newest report as last told to the store (it rereads the saved
     /// crash when a newer report came).
     newest_told: Option<String>,
-    /// The crash card's mods (jars) whose "Why?" list is open.
-    why_open: std::collections::HashSet<String>,
-    /// "Turn off…" asked: the jars ticked in its list (nothing is turned
-    /// off until its confirm).
-    turn_off_pick: Option<std::collections::HashSet<String>>,
-    /// The crash card's 'Show details' is open.
-    details_open: bool,
-    /// 'Check for update' was clicked on the card: its answer shows under the buttons.
-    update_asked: bool,
+    /// The crash card's own state (details open, Copy for AI, cards read).
+    card: crate::crash_card::CardState,
+    /// The line to show once the log has loaded (the card's "Open
+    /// latest.log at this line").
+    goto_line: Option<usize>,
     pane: Pane,
     /// The user picked a tab for this instance; it stays.
     tab_picked: bool,
@@ -228,6 +219,73 @@ impl crash_list::Host for LogsView {
     }
 }
 
+impl crate::crash_card::CardHost for LogsView {
+    fn card_state(&self) -> &crate::crash_card::CardState {
+        &self.card
+    }
+
+    fn card_state_mut(&mut self) -> &mut crate::crash_card::CardState {
+        &mut self.card
+    }
+
+    fn card_store(&self) -> Entity<Store> {
+        self.store.clone()
+    }
+
+    fn card_switch(&mut self, files: Vec<String>, on: bool, toast: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        let r = self.store.update(cx, |s, cx| {
+            let r = if on { s.crash_turn_on(&root, &files).map(|_| files.clone()) } else { s.crash_turn_off(&root, &files) };
+            cx.notify();
+            r
+        });
+        log::info!("crash card: turn {} {files:?}: {r:?}", if on { "on" } else { "off" });
+        match r {
+            Err(e) => window.push_notification(Notification::warning(e), cx),
+            // Never a silent no-op: say so when the mods aren't switched on any more.
+            Ok(done) if done.is_empty() => window.push_notification(Notification::warning("Those mods are already off or no longer in Mods."), cx),
+            Ok(done) => {
+                if let Some(t) = toast {
+                    crate::crash_card::undo_toast(cx.entity().downgrade(), t, done, window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn card_put_back(&mut self, changes: Vec<hopper::crashdetect::Changed>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        let store = self.store.clone();
+        for ch in &changes {
+            crate::crash_help::put_back_changed(&store, &root, ch, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn card_files_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(root) = self.root.clone() {
+            self.store.update(cx, |s, cx| s.reload_instance(&root, cx));
+        }
+    }
+
+    fn card_can_open_log(&self, rel: &str) -> bool {
+        matches!(rel, "logs/latest.log" | "logs/debug.log")
+    }
+
+    fn card_open_log(&mut self, rel: &str, line: usize, cx: &mut Context<Self>) {
+        let pane = match rel {
+            "logs/latest.log" => Pane::Latest,
+            "logs/debug.log" => Pane::Debug,
+            _ => return,
+        };
+        let Some(root) = self.root.clone() else { return };
+        self.tab_picked = true;
+        self.pane = pane;
+        self.goto_line = Some(line);
+        self.open_log(root.join(rel), true, cx);
+    }
+}
+
 impl LogsView {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let help = cx.new(|cx| CrashHelp::new(store.clone(), cx));
@@ -252,10 +310,8 @@ impl LogsView {
             crashes: CrashList::new(false, cx),
             cards: HashMap::new(),
             newest_told: None,
-            why_open: Default::default(),
-            turn_off_pick: None,
-            details_open: false,
-            update_asked: false,
+            card: Default::default(),
+            goto_line: None,
             pane: Pane::Latest,
             tab_picked: false,
             query,
@@ -278,10 +334,7 @@ impl LogsView {
             self.crashes.reset();
             self.cards.clear();
             self.newest_told = None;
-            self.why_open.clear();
-            self.turn_off_pick = None;
-            self.details_open = false;
-            self.update_asked = false;
+            self.card.reset();
             self.tab_picked = false;
         }
         self.root = Some(root.clone());
@@ -316,10 +369,12 @@ impl LogsView {
             loading: true,
             error: None,
         });
+        // Going to a line reads the whole log, so rows are its lines.
+        let max = if self.goto_line.is_some() { u64::MAX } else { OPEN_BYTES };
         self._follow = Some(cx.spawn(async move |this, cx| {
             let p = path.clone();
             let first = cx
-                .background_spawn(async move { read_tail(&p, OPEN_BYTES, follow) })
+                .background_spawn(async move { read_tail(&p, max, follow) })
                 .await;
             let alive = this.update(cx, |this, cx| {
                 let Some(log) = this.log.as_mut().filter(|l| l.path == path) else {
@@ -334,8 +389,15 @@ impl LogsView {
                     Err(e) => log.error = Some(e),
                 }
                 // A followed log opens at its end; a crash report at its top,
-                // where the cause is.
-                if follow {
+                // where the cause is; the crash card's line where it is.
+                if let Some(line) = this.goto_line.take() {
+                    this.paused = true;
+                    let row = match this.filter(cx) {
+                        Some(v) => v.iter().position(|&i| i + 1 >= line).unwrap_or(0),
+                        None => line.saturating_sub(1),
+                    };
+                    this.lines.scroll_to_row(row);
+                } else if follow {
                     this.scroll_to_end();
                 } else {
                     this.lines.scroll_to_start();
@@ -535,9 +597,7 @@ impl LogsView {
             self.crashes.sel.set_one(rel.clone());
         }
         self.crashes.picked = Some(rel.clone());
-        self.turn_off_pick = None;
-        self.details_open = false;
-        self.update_asked = false;
+        self.card.picked();
         cx.notify();
         let Some(root) = self.root.clone() else { return };
         if self.pane == Pane::Crashes && self.log.as_ref().map(|l| &l.path) != Some(&root.join(&rel)) {
@@ -681,169 +741,24 @@ impl LogsView {
             .into_any_element()
     }
 
-    /// A game crash, as Hopper read it: what happened, and which mods it
-    /// names, each with how sure Hopper is and why. `latest`: the crash
-    /// Hopper saw the game end with (it can be dismissed, and the game can
-    /// still be on its error screen).
+    /// A game crash: the shared crash card (crash_card.rs) with this
+    /// instance's names, icons and fixes. `latest`: the crash Hopper saw the
+    /// game end with (it can be dismissed, and the game can still be on its
+    /// error screen).
     fn crash_card(&mut self, root: &Path, c: &hopper::crashdetect::Crash, latest: bool, cx: &mut Context<Self>) -> AnyElement {
-        use hopper::crashdetect::Certainty;
-        let theme = cx.theme().clone();
         let store = self.store.read(cx);
         let inst = store.instance(root);
-        // The mod's own name and icon for each suspect.
-        let addon = |file: &str| inst.and_then(|i| i.addons.iter().find(|a| a.file_name.eq_ignore_ascii_case(file)));
-        let named: Vec<(String, String)> = c
-            .suspects
-            .iter()
-            .filter(|s| !s.mod_id.is_empty())
-            .filter_map(|s| Some((s.mod_id.clone(), addon(&s.file_name)?.name.clone())))
-            .collect();
-        let rows: Vec<AnyElement> = c
-            .suspects
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                let a = addon(&s.file_name);
-                let name = a
-                    .map(|a| a.name.clone())
-                    .filter(|n| !n.is_empty())
-                    .or_else(|| hopper::crashdetect::jar_known_name(&root.join("mods"), &s.file_name))
-                    .unwrap_or_else(|| format!("Unknown mod · file {}", s.file_name.trim_end_matches(".disabled")));
-                let icon = a.and_then(|a| store.image(&a.icon)).map(Path::to_path_buf);
-                let pid = a.map_or(0, |a| a.project_id);
-                // Mod ids in the reason read as names.
-                let mut why = s.why.clone();
-                for (id, n) in &named {
-                    why = why.replace(&format!(" {id},"), &format!(" {n},")).replace(&format!(" {id} "), &format!(" {n} "));
-                }
-                let (store2, root2) = (self.store.clone(), root.to_path_buf());
-                let link = widgets::mod_link(
-                            ElementId::Name(format!("crash-suspect:{i}").into()),
-                            name,
-                            icon.as_deref(),
-                            pid,
-                            move |project, _, cx| {
-                                let root = root2.clone();
-                                store2.update(cx, |_, cx| cx.emit(crate::store::StoreEvent::Peek { root, project }));
-                            },
-                            cx,
-                        )
-                        .into_any_element();
-                let mut below: Vec<AnyElement> = s.needs.iter().enumerate().map(|(k, (id, ver))| {
-                                let loader = ["minecraft", "neoforge", "forge", "fabricloader", "quilt_loader", "java"]
-                                    .contains(&id.as_str());
-                                // Installed since the crash: a jar named like it that provides it.
-                                let have = inst.is_some_and(|i| {
-                                    let loose = id.replace(['_', '-'], "");
-                                    i.addons.iter().filter(|a| a.enabled).any(|a| {
-                                        a.file_name.to_lowercase().replace(['_', '-'], "").contains(&loose)
-                                            && hopper::deps::provides(&i.addon_path(a)).iter().any(|p| p == id)
-                                    })
-                                });
-                                let label = if ver.is_empty() { format!("Needs {id}") } else { format!("Needs {id} {ver}") };
-                                let (root3, id3) = (root.to_path_buf(), id.clone());
-                                h_flex()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_family(theme.mono_font_family.clone())
-                                            .text_color(theme.warning)
-                                            .child(label),
-                                    )
-                                    .map(|r| {
-                                        if have {
-                                            r.child(widgets::done_mark(
-                                                ElementId::Name(format!("crash-have:{i}:{k}").into()),
-                                                "Installed",
-                                                true,
-                                                cx,
-                                            ))
-                                        } else if loader {
-                                            r.child(widgets::caption("Change it in Settings › Loader", cx).text_xs())
-                                        } else {
-                                            r.child(
-                                                Button::new(ElementId::Name(format!("crash-need:{i}:{k}").into()))
-                                                    .xsmall()
-                                                    .primary()
-                                                    .icon(IconName::Download)
-                                                    .label("Install")
-                                                    .tooltip("From Modrinth or CurseForge, with what it needs")
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.install_needed(&root3, id3.clone(), cx)
-                                                    })),
-                                            )
-                                        }
-                                    })
-                                    .into_any_element()
-                            }).collect();
-                // What Hopper weighed for it, folded under the reason.
-                let readable = |t: &str| {
-                    let mut t = t.to_string();
-                    for (id, n) in &named {
-                        t = t.replace(&format!(" {id},"), &format!(" {n},")).replace(&format!(" {id} "), &format!(" {n} "));
-                    }
-                    t
-                };
-                let key = s.file_name.clone();
-                let open = self.why_open.contains(&key);
-                let toggle = cx.listener(move |this, _, _, cx| {
-                    if !this.why_open.remove(&key) {
-                        this.why_open.insert(key.clone());
-                    }
-                    cx.notify();
-                });
-                let store3 = self.store.clone();
-                let link_of = |file: &str, key: &str, cx: &App| crash_story::mod_ref(&store3, root, file, key, cx);
-                below.extend(crate::crash_view::partner_line(s, &link_of, cx));
-                let newer = crate::crash_view::newer_out(store.updates(root), pid);
-                below.extend(crate::crash_view::steps_list(s, &root.join("mods"), newer, &readable, cx));
-                below.extend(crate::crash_view::why_fold(ElementId::Name(format!("crash-why:{i}").into()), s, open, &readable, toggle, cx));
-                crate::crash_view::suspect_row(link, s, why, below, cx).into_any_element()
-            })
-            .collect();
-        let note = crate::crash_view::note(c);
-        // The lead: what broke, and the mods most likely behind it.
-        let likely: Vec<String> = c
-            .suspects
-            .iter()
-            .filter(|s| s.certainty <= Certainty::Likely)
-            .take(3)
-            .map(|s| {
-                addon(&s.file_name)
-                    .map(|a| a.name.clone())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| hopper::crashdetect::jar_name(&root.join("mods"), &s.file_name))
-            })
-            .collect();
-        let has_report = c.source.extension().is_some_and(|e| e == "txt") && c.source.starts_with(root.join("crash-reports"));
+        let playing = store.running(root).is_some();
+        let mod_count = inst.map(|i| i.addons.iter().filter(|a| a.enabled && a.folder() == "mods").count());
         // Caught while this game runs: it's sitting on its error screen.
-        let still_open = latest && self.store.read(cx).running(root).is_some_and(|r| c.when >= r.started as i64);
+        let still_open = latest && store.running(root).is_some_and(|r| c.when >= r.started as i64);
         let source = c.source.clone();
-        let root_d = root.to_path_buf();
-        // A mod failed while loading and the crash followed: tell that story
-        // (with its own fix) instead of the list.
-        let story = c
-            .stopped
-            .as_ref()
-            .filter(|st| c.suspects.iter().any(|s| s.file_name == st.file_name))
-            .map(|st| self.crash_story(root, c, st, cx));
-        let listed = story.is_none();
-        // The plain lead, when the crash names a mod to act on: the rest is
-        // behind "Show details".
-        let lead = self.crash_lead(root, c, latest, cx);
-        let has_lead = lead.is_some();
-        let (story_fix, story_body) = match story {
-            Some((fix, body)) => (fix, Some(body)),
-            None => (None, None),
-        };
-        let first = crash_switch::settings_first(c);
-        let rel = source.strip_prefix(root).ok().map(|r| r.to_string_lossy().replace('\\', "/"));
+        let rel = source.strip_prefix(root).ok().map(|r| r.to_string_lossy().replace('\\', "/")).filter(|_| source.is_file());
         let times = rel.as_deref().and_then(|r| self.crashes.times(r));
-        let mut buttons: Vec<AnyElement> = Vec::new();
+        let mut head_buttons: Vec<AnyElement> = Vec::new();
         if still_open {
             let root_s = root.to_path_buf();
-            buttons.push(
+            head_buttons.push(
                 Button::new("crash-close-game")
                     .small()
                     .danger()
@@ -854,17 +769,9 @@ impl LogsView {
                     .into_any_element(),
             );
         }
-        // With a lead, Open report sits beside Details instead.
-        if has_report {
-            if !has_lead {
-                buttons.push(crash_list::open_button(source.clone()));
-            }
-        } else if source.is_file() {
-            let p = source.clone();
-            buttons.push(Button::new("crash-open-file").small().outline().label("Open file").on_click(move |_, _, _| open_path(&p)).into_any_element());
-        }
         if latest {
-            buttons.push(
+            let root_d = root.to_path_buf();
+            head_buttons.push(
                 Button::new("crash-dismiss")
                     .small()
                     .ghost()
@@ -879,74 +786,136 @@ impl LogsView {
                     .into_any_element(),
             );
         }
-        let title = if c.stuck {
-            "The game got stuck starting"
-        } else if still_open {
-            "The game crashed and is showing its error screen"
+        // The instance's own parts under the answer: mods it needs, a
+        // version that works, a config setting, and playing once mods are off.
+        let mut extras: Vec<AnyElement> = Vec::new();
+        extras.extend(self.needs_rows(root, c, cx));
+        let first = crash_switch::settings_first(c);
+        if first {
+            extras.extend(self.config_switches(root, c, None, cx));
+            extras.extend(self.or_actions(root, c, cx));
         } else {
-            "The game crashed"
-        };
-        // Share sits with Open report in the head, out of the actions' way.
-        if let Some(r) = rel.as_deref().filter(|_| source.is_file()) {
-            buttons.insert(0, crash_list::share_menu(self, r, Some(&c.headline), false, cx));
+            extras.extend(self.crash_actions(root, c, cx));
+            extras.extend(self.config_switches(root, c, None, cx));
         }
-        let follow = crash_list::follow_up_note(c, cx);
-        let details_open = self.details_open;
-        let details_button = crash_list::details_row(details_open, |this: &mut Self, _| this.details_open = !this.details_open, cx);
-        // Without a lead (a crash that names no mod) the card keeps its
-        // plain layout; with one, the engine's own list and story are details.
-        let raw_headline = (!c.headline.is_empty()).then(|| div().text_sm().font_medium().line_clamp(2).child(c.headline.clone()));
-        let likely_line = (!likely.is_empty()).then(|| {
-            h_flex()
-                .gap_1p5()
-                .text_sm()
-                .child(widgets::caption(if likely.len() == 1 { "Likely cause:" } else { "Likely causes:" }, cx))
-                .child(div().font_semibold().child(likely.join(", ")))
-        });
-        let list = (!rows.is_empty()).then(|| {
-            v_flex()
-                .child(widgets::caption("Mods in this crash, most likely first:", cx).text_xs())
-                .child(v_flex().children(rows))
-        });
-        // With a lead, Details tells the story the same way in both apps;
-        // the engine's own list follows it.
-        let told = has_lead.then(|| {
-            let mods = root.join("mods");
-            let story = hopper::crashdetect::story(root, c, &|f| hopper::crashdetect::jar_name(&mods, f));
-            let store3 = self.store.clone();
-            let link_of = |file: &str, key: &str, cx: &App| crash_story::mod_ref(&store3, root, file, key, cx);
-            crate::crash_view::story_details(&story, &link_of, cx)
-        });
-        let detail_body = v_flex()
-            .gap_2()
-            .children(told)
-            .children(raw_headline.filter(|_| listed && !has_lead))
-            .children(likely_line.filter(|_| listed && !has_lead))
-            .children(list.filter(|_| listed || has_lead))
-            .children(story_body.filter(|_| !has_lead))
-            .when_some(note.clone().filter(|_| has_lead), |d, n| d.child(div().text_sm().child(n)));
-        let (inline_body, folded_body) = if has_lead { (None, Some(detail_body)) } else { (Some(detail_body), None) };
-        // The lead's own rollback is its main button: no second fix box.
-        let story_fix = story_fix.filter(|_| !(has_lead && hopper::crashdetect::lead_rollback(c).is_some()));
-        let details_button = if has_lead && has_report {
-            h_flex().w_full().gap_2().child(div().flex_1().min_w_0().child(details_button)).child(crash_list::open_button(source.clone())).into_any_element()
-        } else {
-            details_button
+        let turned = if latest { c.turned_off.clone() } else { Vec::new() };
+        if !turned.is_empty() {
+            let r2 = root.to_path_buf();
+            extras.push(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        Button::new("crash-play")
+                            .success()
+                            .icon(IconName::Play)
+                            .label(if turned.len() == 1 { "Play without it" } else { "Play without them" })
+                            .disabled(playing)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let native = this.store.read(cx).settings().launch_native;
+                                if native && !hopper::msauth::has_saved_login() {
+                                    crate::dialogs::open_sign_in(this.store.clone(), window, cx);
+                                    return;
+                                }
+                                if let Err(e) = this.store.update(cx, |s, _| s.play(&r2)) {
+                                    window.push_notification(Notification::warning(e), cx);
+                                }
+                            })),
+                    )
+                    .child({
+                        let files = turned.clone();
+                        Button::new("crash-turn-on")
+                            .outline()
+                            .icon(IconName::Undo2)
+                            .label(if turned.len() == 1 { "Turn it back on".to_string() } else { format!("Turn {} back on", turned.len()) })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                crate::crash_card::CardHost::card_switch(this, files.clone(), true, None, window, cx)
+                            }))
+                    })
+                    .child(widgets::caption("Play to see if it fixed the crash.", cx))
+                    .into_any_element(),
+            );
+        }
+        extras.extend(crash_list::follow_up_note(c, cx));
+        let (store_i, root_i) = (self.store.clone(), root.to_path_buf());
+        let info = move |file: &str, cx: &App| -> crate::crash_card::ModInfo {
+            let s = store_i.read(cx);
+            let bare = file.trim_end_matches(".disabled");
+            let a = s.instance(&root_i).and_then(|i| i.addons.iter().find(|a| a.file_name.eq_ignore_ascii_case(bare)));
+            crate::crash_card::ModInfo {
+                name: a.map(|a| a.name.clone()).filter(|n| !n.is_empty()),
+                icon: a.and_then(|a| s.image(&a.icon)).map(Path::to_path_buf),
+                project: a.map_or(0, |a| a.project_id),
+                on: a.is_some_and(|a| a.enabled),
+            }
         };
-        crash_list::frame(cx)
-            .child(crash_list::card_head(title, c.when, times, buttons, cx))
-            .children(lead)
-            .children(story_fix)
-            .children(inline_body)
-            .when_some(note.filter(|_| !has_lead), |d, n| d.child(div().text_sm().child(n)))
-            // A setting that keeps the mod comes first when there is one.
-            .when(listed && first, |d| d.children(self.config_switches(root, c, None, cx)).children(self.or_actions(root, c, cx)))
-            .when(listed && !first, |d| d.children(self.crash_actions(root, c, cx)))
-            .when(listed && !first, |d| d.children(self.config_switches(root, c, None, cx)))
-            .children(follow)
-            .when(has_lead, |d| d.child(details_button))
-            .children(folded_body.filter(|_| details_open))
-            .into_any_element()
+        let (store_p, root_p) = (self.store.clone(), root.to_path_buf());
+        let (store_h, root_h) = (self.store.clone(), root.to_path_buf());
+        let shown = crate::crash_card::Shown {
+            root,
+            crash: c,
+            rel,
+            blocked: playing,
+            mod_count,
+            times,
+            head_buttons,
+            extras,
+            turned_off: turned,
+            updates_root: Some(root.to_path_buf()),
+            history: Some(Rc::new(move |w, cx| crate::backups_view::open(store_h.clone(), root_h.clone(), w, cx))),
+            peek: Rc::new(move |project, _, cx| {
+                let root = root_p.clone();
+                store_p.update(cx, |_, cx| cx.emit(crate::store::StoreEvent::Peek { root, project }));
+            }),
+            info: &info,
+        };
+        crate::crash_card::render(self, shown, cx)
+    }
+
+    /// "<mod> needs <id> [Install]" for the crash's mods that need one that
+    /// isn't there.
+    fn needs_rows(&mut self, root: &Path, c: &hopper::crashdetect::Crash, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use hopper::crashdetect::Certainty;
+        let theme = cx.theme().clone();
+        let store = self.store.read(cx);
+        let inst = store.instance(root)?;
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (i, s) in c.suspects.iter().filter(|s| s.certainty <= Certainty::Likely).enumerate() {
+            for (k, (id, ver)) in s.needs.iter().enumerate() {
+                let loader = ["minecraft", "neoforge", "forge", "fabricloader", "quilt_loader", "java"].contains(&id.as_str());
+                // Installed since the crash: a jar named like it that provides it.
+                let loose = id.replace(['_', '-'], "");
+                let have = inst.addons.iter().filter(|a| a.enabled).any(|a| {
+                    a.file_name.to_lowercase().replace(['_', '-'], "").contains(&loose) && hopper::deps::provides(&inst.addon_path(a)).iter().any(|p| p == id)
+                });
+                let label = if ver.is_empty() { format!("Needs {id}") } else { format!("Needs {id} {ver}") };
+                let (root3, id3) = (root.to_path_buf(), id.clone());
+                let row = h_flex()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .child(crash_story::mod_ref(&self.store, root, &s.file_name, &format!("needs{i}:{k}"), cx))
+                    .child(div().text_sm().font_family(theme.mono_font_family.clone()).text_color(crate::theme::chip_ink(theme.warning)).child(label));
+                let row = if have {
+                    row.child(widgets::done_mark(ElementId::Name(format!("crash-have:{i}:{k}").into()), "Installed", true, cx))
+                } else if loader {
+                    row.child(widgets::caption("Change it in Settings › Loader", cx).text_xs())
+                } else {
+                    row.child(
+                        Button::new(ElementId::Name(format!("crash-need:{i}:{k}").into()))
+                            .small()
+                            .outline()
+                            .icon(IconName::Download)
+                            .label("Install")
+                            .tooltip("From Modrinth or CurseForge, with what it needs")
+                            .on_click(cx.listener(move |this, _, _, cx| this.install_needed(&root3, id3.clone(), cx))),
+                    )
+                };
+                rows.push(row.into_any_element());
+            }
+        }
+        (!rows.is_empty()).then(|| v_flex().gap_2().children(rows).into_any_element())
     }
     /// Mods whose mixins failed in the current or last game: no crash (yet),
     /// but worth knowing when something misbehaves.
@@ -1008,35 +977,21 @@ impl LogsView {
         widgets::closable_notice(body, key, widgets::Closed::Chip, title, theme.warning, &self.store, cx)
     }
 
-    /// The card's other fixes: back to a version that works, or undoing the
-    /// update the crash followed. (Turning mods off, and playing without
-    /// them, is the lead's button: `crash_lead.rs`.)
+    /// The card's other fix: back to a version that works, for a mod that
+    /// needs a newer mod or loader. (Turning mods off and rolling back an
+    /// update are the card's own buttons: crash_card.rs.)
     fn crash_actions(&mut self, root: &Path, c: &hopper::crashdetect::Crash, cx: &mut Context<Self>) -> Option<AnyElement> {
         use hopper::crashdetect::Certainty;
         let store = self.store.read(cx);
-        let playing = store.running(root).is_some();
-        // A mod that needs a newer mod or loader: back to a version that works.
         let reverts: Vec<crate::revert_ui::Offer> = c
             .suspects
             .iter()
             .filter(|s| s.certainty <= Certainty::Likely)
             .filter_map(|s| store.revert_offer(root, s.file_name.trim_end_matches(".disabled")))
             .collect();
-        // A mod made for an older version of the mod it changes, after that
-        // mod was updated: undoing the update is the second choice, after
-        // turning the mod off (only while History still has the older copy).
-        let undos: Vec<hopper::crashdetect::Changed> = c
-            .suspects
-            .iter()
-            .filter(|s| s.partner.is_some())
-            .filter_map(|s| s.changed.clone())
-            .filter(|ch| ch.backup.exists())
-            .take(1)
-            .collect();
-        if reverts.is_empty() && undos.is_empty() {
+        if reverts.is_empty() {
             return None;
         }
-        let turned = c.turned_off.len();
         let revert_buttons: Vec<AnyElement> = reverts
             .into_iter()
             .enumerate()
@@ -1057,30 +1012,7 @@ impl LogsView {
                     .into_any_element()
             })
             .collect();
-        Some(
-            h_flex()
-                .gap_2()
-                .pt_1()
-                .flex_wrap()
-                .children(revert_buttons)
-                .when(turned == 0, |r| {
-                    r.children(undos.into_iter().map(|ch| {
-                        let root = root.to_path_buf();
-                        Button::new("crash-undo-update")
-                            .small()
-                            .outline()
-                            .icon(IconName::Undo2)
-                            .label(format!("Undo the {} update", ch.name))
-                            .tooltip(format!("Puts back {} {} from History. It may help.", ch.name, ch.from))
-                            .disabled(playing)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let store = this.store.clone();
-                                crate::crash_help::undo_changed(&store, &root, &ch, window, cx);
-                            }))
-                    }))
-                })
-                .into_any_element(),
-        )
+        Some(h_flex().gap_2().flex_wrap().children(revert_buttons).into_any_element())
     }
     /// Installs a mod the crash says is missing (as the Mods tab's banner
     /// does), as a task.

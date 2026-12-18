@@ -324,10 +324,56 @@ pub fn put_back(root: &Path, c: &Changed) -> anyhow::Result<PathBuf> {
     crate::backups::restore(root, &saved)
 }
 
+/// What "Undo those changes" did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Undone {
+    /// Changes undone.
+    pub done: usize,
+    /// The mods whose change couldn't be undone: History no longer keeps
+    /// the older copy (or putting it back failed).
+    pub kept: Vec<String>,
+}
+
+/// The crash card's "Undo those changes" on a game or server folder: older
+/// copies back from History, added mods off, switched mods back. One
+/// History row for all of it.
+pub fn undo_changes(root: &Path, entries: &[ChangeEntry]) -> Undone {
+    let _one = crate::actor::batch(root, crate::actor::Who::you());
+    let mut out = Undone::default();
+    for e in entries {
+        let ok = match e.kind {
+            ChangeKind::Updated | ChangeKind::RolledBack | ChangeKind::Removed => match &e.backup {
+                Some(b) if crate::backups::exists(b) => {
+                    let c = Changed { file_name: e.file_name.clone(), name: e.name.clone(), from: e.from.clone(), to: e.to.clone(), when: e.when, backup: b.clone() };
+                    put_back(root, &c).is_ok()
+                }
+                _ => false,
+            },
+            ChangeKind::Added | ChangeKind::TurnedOn => turn_off_in(root, std::slice::from_ref(&e.file_name)).is_ok(),
+            ChangeKind::TurnedOff => turn_on_in(root, std::slice::from_ref(&e.file_name)).is_ok(),
+        };
+        if ok {
+            out.done += 1;
+        } else {
+            out.kept.push(if e.name.is_empty() { e.file_name.clone() } else { e.name.clone() });
+        }
+    }
+    out
+}
+
 /// Turns these jars off in a server folder, as Hopper Server does: through
 /// the folder's mod list when it has one (its entry follows), else by
 /// renaming each to `.disabled`.
 pub fn turn_off_in(root: &Path, files: &[String]) -> anyhow::Result<()> {
+    switch_in(root, files, false)
+}
+
+/// Undoes [`turn_off_in`] (the crash card's Undo).
+pub fn turn_on_in(root: &Path, files: &[String]) -> anyhow::Result<()> {
+    switch_in(root, files, true)
+}
+
+fn switch_in(root: &Path, files: &[String], on: bool) -> anyhow::Result<()> {
     let mut inst = crate::instances::load(root).filter(|i| i.unreadable.is_none());
     for f in files {
         let bare = f.trim_end_matches(".disabled");
@@ -335,11 +381,12 @@ pub fn turn_off_in(root: &Path, files: &[String]) -> anyhow::Result<()> {
             .as_mut()
             .and_then(|i| Some((i.addons.iter().position(|a| a.file_name.eq_ignore_ascii_case(bare) && a.folder() == "mods")?, i)));
         match listed {
-            Some((idx, i)) => crate::install::set_enabled(i, idx, false).map_err(crate::install::explain_locked)?,
+            Some((idx, i)) => crate::install::set_enabled(i, idx, on).map_err(crate::install::explain_locked)?,
             None => {
-                let p = root.join("mods").join(bare);
-                if p.is_file() {
-                    fs::rename(&p, root.join("mods").join(format!("{bare}.disabled")))?;
+                let (jar, off) = (root.join("mods").join(bare), root.join("mods").join(format!("{bare}.disabled")));
+                let (from, to) = if on { (off, jar) } else { (jar, off) };
+                if from.is_file() {
+                    fs::rename(&from, &to)?;
                 }
             }
         }
@@ -386,6 +433,43 @@ mod tests {
         let aside: Vec<String> = crate::backups::list(&root).into_iter().flat_map(|s| s.files).map(|f| f.restore_to).collect();
         assert_eq!(aside, ["mods/forbidden_arcanus-1.21.1-2.6.2.jar"]);
         assert!(put_back(&root, &c).is_err(), "the older copy is used up");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// "Undo those changes": an update goes back, an added mod goes off,
+    /// and a change History no longer has the older copy of is named.
+    #[test]
+    fn undo_those_changes_puts_back_turns_off_and_names_what_it_cant() {
+        let root = std::env::temp_dir().join(format!("hopper-crash-undo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mods = root.join("mods");
+        let set = root.join(".hopper-backups").join("1792845542");
+        fs::create_dir_all(&mods).unwrap();
+        fs::create_dir_all(&set).unwrap();
+        fake_jar(&mods.join("forbidden_arcanus-2.6.2.jar"), "forbidden_arcanus", "Forbidden Arcanus", "2.6.2");
+        fake_jar(&set.join("forbidden_arcanus-2.6.1.jar"), "forbidden_arcanus", "Forbidden Arcanus", "2.6.1");
+        fs::write(set.join(crate::backups::ORIGINS), r#"{"forbidden_arcanus-2.6.1.jar":"mods/forbidden_arcanus-2.6.1.jar"}"#).unwrap();
+        fake_jar(&mods.join("newmod-1.0.jar"), "newmod", "New Mod", "1.0");
+        let entry = |kind, file: &str, name: &str, backup: Option<PathBuf>| ChangeEntry {
+            kind,
+            file_name: file.into(),
+            name: name.into(),
+            from: String::new(),
+            to: String::new(),
+            when: 1792845542,
+            backup,
+            involved: false,
+        };
+        let entries = [
+            entry(ChangeKind::Updated, "forbidden_arcanus-2.6.2.jar", "Forbidden Arcanus", Some(set.join("forbidden_arcanus-2.6.1.jar"))),
+            entry(ChangeKind::Added, "newmod-1.0.jar", "New Mod", None),
+            entry(ChangeKind::Updated, "gone-2.0.jar", "Gone Mod", Some(root.join(".hopper-backups/1/gone-1.0.jar"))),
+        ];
+        let done = undo_changes(&root, &entries);
+        assert_eq!(done, Undone { done: 2, kept: vec!["Gone Mod".into()] });
+        let mut jars: Vec<String> = fs::read_dir(&mods).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        jars.sort();
+        assert_eq!(jars, ["forbidden_arcanus-2.6.1.jar", "newmod-1.0.jar.disabled"]);
         let _ = fs::remove_dir_all(&root);
     }
 

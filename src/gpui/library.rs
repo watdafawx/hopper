@@ -334,6 +334,8 @@ pub struct LibraryView {
     pack_desc: Entity<widgets::DescView>,
     /// The header's History button, for the open instance.
     history_btn: std::cell::RefCell<Option<Entity<crate::history_button::HistoryButton>>>,
+    /// The crash banner's card (its verdict), by crash; `None` while reading.
+    banner_card: Option<(String, Option<std::rc::Rc<hopper::crashdetect::Card>>)>,
     selected: Option<PathBuf>,
     tab: InstTab,
     /// The Friends panel is docked beside the page.
@@ -792,9 +794,6 @@ impl LibraryView {
                     cx.notify();
                 }
             }),
-            cx.subscribe(&logs, |this, _, event: &crate::logs::LogsEvent, cx| match event {
-                crate::logs::LogsEvent::OpenMods => this.set_tab(InstTab::Mods, cx),
-            }),
             cx.subscribe(&friends, |this, _, event, cx| this.friends_event(event, cx)),
             cx.subscribe(&worlds, |this, _, event, cx| this.content_event(event, cx)),
             cx.subscribe(&store, |this, _, event: &store::StoreEvent, cx| this.disk_event(event, cx)),
@@ -847,6 +846,7 @@ impl LibraryView {
             store,
             pack_desc,
             history_btn: Default::default(),
+            banner_card: None,
             selected: None,
             tab: first_tab,
             friends_open: false,
@@ -2157,12 +2157,13 @@ impl LibraryView {
     fn crash_banner_key(root: &Path, c: &hopper::crashdetect::Crash) -> String {
         hopper::settings::notice_key(&root.to_string_lossy(), "crash-banner", &format!("crash|{}|{}", c.source.to_string_lossy(), c.when))
     }
-
     /// Once per crash, on every tab but Logs & crashes: what happened in a
-    /// line, the likely mod with how sure Hopper is, "Turn off <mod>" and
-    /// "See what happened". The tab's own dot stays until that tab is opened.
+    /// line with the crash card's verdict ("X stopped the game.", "It
+    /// stopped in one of 3 mods."), "Turn off X" only when Hopper is sure,
+    /// and "See what happened". The tab's own dot stays until that tab is
+    /// opened.
     fn crash_banner(&mut self, inst: &Instance, cx: &mut Context<Self>) -> Option<Notice> {
-        use hopper::crashdetect::Certainty;
+        use hopper::crashdetect::Verdict;
         if self.logs_shown(cx) {
             return None;
         }
@@ -2171,39 +2172,59 @@ impl LibraryView {
         if !c.turned_off.is_empty() || self.store.read(cx).notice_hidden(&key) {
             return None;
         }
-        // Only now, with a crash to tell: every addon, for its names.
+        // The card's verdict, read off the UI thread once per crash.
+        let ck = crate::crash_card::key(&c);
+        let card = match &self.banner_card {
+            Some((k, card)) if *k == ck => card.clone(),
+            _ => {
+                self.banner_card = Some((ck.clone(), None));
+                let (root, crash) = (inst.root.clone(), c.clone());
+                cx.spawn(async move |this, cx| {
+                    let card = cx.background_spawn(async move { hopper::crashdetect::card(&root, &crash) }).await;
+                    this.update(cx, |this, cx| {
+                        if this.banner_card.as_ref().is_some_and(|(k, _)| *k == ck) {
+                            this.banner_card = Some((ck, Some(std::rc::Rc::new(card))));
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+                None
+            }
+        };
         let inst = &self.store.read(cx).instance(&inst.root)?.clone();
-        let lead = hopper::crashdetect::lead(&c);
         let name_of = |f: &str| {
             inst.addons
                 .iter()
                 .find(|a| a.file_name.eq_ignore_ascii_case(f.trim_end_matches(".disabled")))
                 .map(|a| a.name.clone())
                 .filter(|n| !n.is_empty())
-                .or_else(|| hopper::crashdetect::jar_known_name(&inst.root.join("mods"), f))
+                .unwrap_or_else(|| hopper::crashdetect::jar_name(&inst.root.join("mods"), f))
         };
-        let name = lead.and_then(|s| name_of(&s.file_name));
-        let offer: Vec<String> = hopper::crashdetect::turn_off_offer(&c)
-            .into_iter()
-            .filter(|s| inst.addons.iter().any(|a| a.enabled && a.file_name.eq_ignore_ascii_case(s.file_name.trim_end_matches(".disabled"))))
-            .map(|s| s.file_name.clone())
-            .collect();
         let title = if c.stuck { "The game got stuck starting last time." } else { "The game crashed last time you played." };
-        let guess = lead.map_or(Certainty::Possible, |s| s.certainty);
-        let subject = match (lead, &name) {
-            (Some(s), Some(n)) if s.certainty != Certainty::Possible => format!("{n} is the most likely cause ({}).", s.certainty.word()),
-            (Some(s), Some(n)) => format!("{n} might be the cause ({}).", s.certainty.word()),
-            (Some(s), None) => format!("An unknown mod is the most likely cause ({}).", s.certainty.word()),
-            _ => "Hopper is not sure which mod caused it.".to_string(),
+        let subject = match &card {
+            Some(card) => crate::crash_card::verdict_line(card, &name_of),
+            None => "Hopper is reading the crash.".to_string(),
         };
-        let label = hopper::crashdetect::turn_off_label(name.as_deref().unwrap_or("this mod"), guess, offer.len());
+        // One mod, and Hopper is sure: turning it off is the one fix here.
+        let offer: Option<(String, Vec<String>, usize)> = card.as_ref().and_then(|card| match &card.verdict {
+            Verdict::Sure { suspect } => {
+                let on = |f: &str| inst.addons.iter().any(|a| a.enabled && a.file_name.eq_ignore_ascii_case(f.trim_end_matches(".disabled")));
+                let files: Vec<String> =
+                    std::iter::once(&suspect.m.file_name).chain(suspect.add_ons.iter().map(|a| &a.file_name)).filter(|f| on(f)).cloned().collect();
+                let add_ons = files.len().saturating_sub(usize::from(on(&suspect.m.file_name)));
+                (!files.is_empty()).then(|| (name_of(&suspect.m.file_name), files, add_ons))
+            }
+            _ => None,
+        });
         let playing = self.store.read(cx).running(&inst.root).is_some();
         let r1 = inst.root.clone();
         let mut n = Notice::new("crash-banner", Tier::Stop, title).subject(subject).since(c.when).closable().dismiss_key(&self.store, key);
-        if !offer.is_empty() {
+        if let Some((name, files, add_ons)) = offer {
+            let label = crate::crash_card::turn_off_label(&name, add_ons);
             n = n.primary({
                 let click = cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    let files = offer.clone();
                     let r = this.store.update(cx, |s, cx| {
                         let r = s.crash_turn_off(&r1, &files);
                         cx.notify();
