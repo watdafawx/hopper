@@ -168,6 +168,10 @@ pub struct LogsView {
     pane: Pane,
     /// The user picked a tab for this instance; it stays.
     tab_picked: bool,
+    /// The tab the player last clicked: the next instance opens on it too,
+    /// so someone checking crashes across packs isn't sent back to
+    /// latest.log each time.
+    last_clicked: Option<Pane>,
     query: Entity<InputState>,
     /// Lines the viewer shows when filtered (errors only or a search);
     /// `None` shows them all.
@@ -314,6 +318,7 @@ impl LogsView {
             goto_line: None,
             pane: Pane::Latest,
             tab_picked: false,
+            last_clicked: None,
             query,
             visible: None,
             lines: LineSelect::new(cx),
@@ -342,9 +347,10 @@ impl LogsView {
             // Stays there from instance to instance, and reads the runs again.
             self.select(Pane::Performance, cx);
         } else if new_root {
-            // Opens on the game's log; after a crash, render switches to
-            // the crash reports.
-            self.select(Pane::Latest, cx);
+            // Opens on the tab last clicked, else the game's log; after a
+            // crash, render switches from the game's log to the crash
+            // reports.
+            self.select(self.last_clicked.unwrap_or(Pane::Latest), cx);
         } else if self.pane == Pane::Crashes {
             // The tab opened again on the same instance.
             crash_list::open_newest(self, cx);
@@ -653,6 +659,7 @@ impl Render for LogsView {
         }
         let tabs = crash_list::tabs("log-tabs", self.pane, self.crashes.count(), running, true, cx, |this, p, cx| {
             this.tab_picked = true;
+            this.last_clicked = Some(p);
             this.select(p, cx);
         });
         let body = match self.pane {
