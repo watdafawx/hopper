@@ -31,7 +31,10 @@ use crate::widgets::{DIALOG_CHROME_FOOTER as DIALOG_CHROME, DIALOG_TOP};
 /// Collapsible groups of the preview.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Group {
-    Files(FileAction),
+    /// A folder of pack content (quests, scripts...).
+    Folder(hopper::packsections::Folder),
+    /// Compared: the files only the pack changed.
+    PackOnly,
     /// Server mode: the mods on your versions.
     Versions,
 }
@@ -57,15 +60,25 @@ enum Section {
 /// Rows a list draws before "…N more".
 const LIST_CAP: usize = 300;
 
-/// The bulk choice for files both you and the pack changed.
+/// One pick for a whole section or folder of the files that differ.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Bulk {
-    /// Pack content takes the pack's copy, settings keep yours.
+enum Pick {
+    /// The plan's defaults: pack content takes the pack's copy, settings
+    /// you changed keep yours (or Both).
     Suggested,
     Mine,
     Pack,
-    /// Picked per file.
-    Review,
+}
+
+/// Where a file row sits, which decides how it is named.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowCtx {
+    /// Game and mod settings: the mod's name, then the file's.
+    Settings,
+    /// Inside a folder of pack content: the file as words, then its name.
+    InGroup,
+    /// Pack content listed on its own: the file as words, then its folder.
+    Loose,
 }
 
 /// Finished comparisons by the job that made them: (instance, pack file,
@@ -159,8 +172,9 @@ pub struct UpdatePreview {
     both: HashSet<String>,
     /// Settings files whose differing settings are listed.
     settings_open: HashSet<String>,
-    /// How the conflicting files were picked, all at once or per file.
-    bulk: Bulk,
+    /// The plan's own picks, to tell "Suggested" from picks made by hand.
+    default_take: HashSet<String>,
+    default_both: HashSet<String>,
     /// Server mode: mods on your versions go to the pack's too.
     reset_versions: bool,
     /// Mods you turned off to turn on, and removed ones to add back (their
@@ -253,7 +267,8 @@ impl UpdatePreview {
             take: HashSet::new(),
             both: HashSet::new(),
             settings_open: HashSet::new(),
-            bulk: Bulk::Pack,
+            default_take: HashSet::new(),
+            default_both: HashSet::new(),
             reset_versions: false,
             turn_on: HashSet::new(),
             paint: Default::default(),
@@ -451,10 +466,14 @@ impl UpdatePreview {
                 let server = self.server.is_some();
                 let to = if server { "the server pack".to_string() } else { p.file.display_name.clone() };
                 let mine = if server { "The server's own mods and files stay." } else { "Your own mods and files stay." };
-                let what = match self.bulk {
+                let rels: Vec<String> = p.conflicts().map(|f| f.rel.clone()).collect();
+                let quick = !p.base_known;
+                let all_mine = !rels.is_empty() && self.picked(quick, &rels, &[Pick::Mine]).is_some();
+                let by_hand = self.picked(quick, &rels, &[Pick::Suggested]).is_none();
+                let what = match () {
                     _ if self.clean => format!("Every pack mod and pack file becomes {to}'s, like the CurseForge app."),
-                    Bulk::Mine => format!("Mods update to {to}'s; your edited files stay as they are."),
-                    Bulk::Review => format!("Mods update to {to}'s; files as you picked them."),
+                    _ if all_mine => format!("Mods update to {to}'s; your edited files stay as they are."),
+                    _ if by_hand => format!("Mods update to {to}'s; files as you picked them."),
                     _ if p.base_known => format!("Mods and the pack's files update to {to}'s, keeping your edits as picked."),
                     _ => format!("Pack files are replaced with {to}'s, like the CurseForge app."),
                 };
@@ -1045,78 +1064,55 @@ impl UpdatePreview {
         Some(c.into_any_element())
     }
 
-    /// The plan's default picks for conflicting files. The per-file list
-    /// starts folded behind the bulk choice.
+    /// The plan's default picks for the files that differ, kept to tell
+    /// "Suggested" apart from picks made by hand.
     fn set_defaults(&mut self, p: &UpdatePlan) {
         self.take = p.default_take();
         self.both = p.default_both();
-        let n = p.count(FileAction::Conflict);
-        // A quick update: the pack's copy, like the CurseForge app.
-        self.bulk = if !p.base_known {
-            Bulk::Pack
-        } else if self.take.is_empty() {
-            Bulk::Mine
-        } else if self.take.len() == n {
-            Bulk::Pack
-        } else {
-            Bulk::Suggested
-        };
-        // Settings you changed that the pack changes too: asked, file by file.
-        if p.settings.values().any(|d| d.iter().any(|x| x.changed_by_you)) || (!p.base_known && !p.settings.is_empty()) {
-            self.bulk = Bulk::Review;
-            self.open.insert(Group::Files(FileAction::Conflict));
+        self.default_take = self.take.clone();
+        self.default_both = self.both.clone();
+    }
+
+    /// Mine (0), the pack's (1) or both (2) for `rel`, as picked now.
+    fn pick_of(&self, rel: &str) -> usize {
+        if self.both.contains(rel) { 2 } else { usize::from(self.take.contains(rel)) }
+    }
+
+    /// What `p` picks for `rel`.
+    fn pick_for(&self, quick: bool, rel: &str, p: Pick) -> usize {
+        match p {
+            Pick::Mine => 0,
+            // Without a base, your own settings (options.txt…) stay.
+            Pick::Pack => usize::from(!(quick && hopper::packdiff::keep_local(rel))),
+            Pick::Suggested if self.default_both.contains(rel) => 2,
+            Pick::Suggested => usize::from(self.default_take.contains(rel)),
         }
     }
 
-    /// Picks every conflicting file at once, or unfolds the list to pick
-    /// each.
-    fn pick_bulk(&mut self, b: Bulk, cx: &mut Context<Self>) {
-        let Some(Ok(plan)) = &self.plan else { return };
-        let all: Vec<String> = plan
-            .files
-            .iter()
-            .filter(|f| f.action == FileAction::Conflict)
-            .map(|f| f.rel.clone())
-            .collect();
-        match b {
-            Bulk::Suggested => {
-                self.take = plan.default_take();
-                self.both = plan.default_both();
-            }
-            Bulk::Mine => {
-                for r in &all {
-                    self.take.remove(r);
-                    self.both.remove(r);
-                }
-            }
-            // Without a base, your own settings (options.txt…) stay.
-            Bulk::Pack if !plan.base_known => self.take = plan.default_take(),
-            Bulk::Pack => {
-                for r in &all {
-                    self.both.remove(r);
-                }
-                self.take.extend(all)
-            }
-            Bulk::Review => {
-                self.open.insert(Group::Files(FileAction::Conflict));
-            }
+    /// The first of `picks` every file of `rels` has now; none when mixed.
+    fn picked(&self, quick: bool, rels: &[String], picks: &[Pick]) -> Option<usize> {
+        picks.iter().position(|p| rels.iter().all(|r| self.pick_of(r) == self.pick_for(quick, r, *p)))
+    }
+
+    /// Picks `p` for every file of `rels` (a section or a folder).
+    fn pick_all(&mut self, rels: &[String], p: Pick, cx: &mut Context<Self>) {
+        let quick = matches!(&self.plan, Some(Ok(plan)) if !plan.base_known);
+        for r in rels {
+            let v = self.pick_for(quick, r, p);
+            self.set_pick(r, v);
         }
-        self.bulk = b;
         cx.notify();
     }
 
-    /// "Your choice": what happens to the pack files that differ from
-    /// yours, all at once or per file, with the per-file list folded below.
-    /// A quick update offers to compare with your changes; a compared one
-    /// to go back.
+    /// "Keep my changes": the files that differ in two sections, game and
+    /// mod settings, and pack content folded into folders. A quick update
+    /// offers to compare first; compared, only the files you changed ask
+    /// and the files only the pack changed fold into one line.
     fn choice_card(&self, plan: &UpdatePlan, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let rows: Vec<String> = plan
-            .files
-            .iter()
-            .filter(|f| f.action == FileAction::Conflict)
-            .map(|f| f.rel.clone())
-            .collect();
-        let n = rows.len();
+        use hopper::packsections::{self as ps, Sections};
+        let sections = Sections::of(plan);
+        let content: Vec<String> = sections.content_rels().cloned().collect();
+        let n = sections.settings.len() + content.len();
         let server = self.server.is_some();
         let quick = !plan.base_known;
         // A server with no old server pack to compare with: comparing would
@@ -1129,142 +1125,184 @@ impl UpdatePreview {
         if n == 0 && !plan.compared {
             return None;
         }
-        let files = if n == 1 { "file" } else { "files" };
-        let to = if server {
-            "the server pack".to_string()
-        } else {
-            plan.file.display_name.clone()
-        };
-        let title = if n == 0 {
-            "Compared with your changes: none clash with the pack's".to_string()
-        } else if quick {
-            if server {
-                format!("{n} server {files} differ from the server pack")
-            } else {
-                format!("{n} pack {files} differ from {to}")
-            }
-        } else {
-            format!("{n} {files} you and the pack both changed")
-        };
-        let mine_label = if server { "Keep the server's" } else { "Keep my edits" };
-        let mut choices = Vec::new();
-        if quick {
-            choices.push((Bulk::Pack, "Use the pack's"));
-            choices.push((Bulk::Mine, mine_label));
-        } else {
-            let suggested = plan.default_take().len();
-            // "Suggested" only when it differs from both "all" choices.
-            if suggested > 0 && suggested < n {
-                choices.push((Bulk::Suggested, "Suggested"));
-            }
-            choices.push((Bulk::Mine, mine_label));
-            choices.push((Bulk::Pack, "Use all the pack's"));
-        }
-        choices.push((Bulk::Review, "Review each"));
-        let selected = choices
-            .iter()
-            .position(|(b, _)| *b == self.bulk)
-            .unwrap_or(choices.len() - 1);
-        let mine = rows.iter().filter(|r| !self.take.contains(*r)).count();
-        let backups = if server {
-            "The server's copies can be undone from History."
-        } else {
-            "Yours can be undone from History."
-        };
-        let note = match self.bulk {
-            Bulk::Pack if quick && mine > 0 => format!(
-                "The new version's copy replaces each one, like the CurseForge app. {backups} Your own settings ({}) stay.",
-                rows.iter().filter(|r| !self.take.contains(*r)).cloned().collect::<Vec<_>>().join(", ")
-            ),
-            Bulk::Pack if quick => format!("The new version's copy replaces each one, like the CurseForge app. {backups}"),
-            Bulk::Pack => format!("The pack's copy replaces every one. {backups}"),
-            Bulk::Suggested => format!(
-                "Pack content (quests, scripts) takes the pack's copy ({}); settings keep yours ({mine}). {backups}",
-                n - mine
-            ),
-            Bulk::Mine if server => "The server's copy of every one stays; the pack's changes to them are skipped.".to_string(),
-            Bulk::Mine => "Your copy of every one stays; the pack's changes to them are skipped.".to_string(),
-            Bulk::Review => format!("Picked per file: {mine} keep yours, {} take the pack's. {backups}", n - mine),
-        };
-        let open = self.open.contains(&Group::Files(FileAction::Conflict));
-        let picks: Vec<Bulk> = choices.iter().map(|(b, _)| *b).collect();
+        let tag = if server { "the server pack".to_string() } else { ps::version_tag(&plan.file.file_name, &plan.file.display_name) };
+        let theirs = if server { "the server pack's".to_string() } else { format!("{tag}'s") };
         let theme = cx.theme();
-        let (warning, primary, muted) = (theme.warning, theme.primary, theme.muted_foreground);
-        let (radius, border) = (theme.radius, theme.border);
-        let compare_note = if server {
-            "Finds the files you edited on the server so you can keep them, and merges edits where the pack changed other lines. Reads the old server pack's file list (no full download)."
-                .to_string()
-        } else {
-            format!(
-                "Finds the files you edited yourself so you can keep them, and merges edits where the pack changed other lines. Downloads the version you have ({}) too.",
-                self.from
-            )
-        };
-        let card = v_flex()
-            .gap_2()
-            .px_3()
-            .py_2p5()
-            .rounded(radius)
-            .border_1()
-            .border_color(primary.opacity(widgets::alpha::LINE))
-            .bg(primary.opacity(0.04))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(widgets::chip(primary).xsmall().child("Your choice"))
-                    .child(div().text_sm().font_semibold().child(title)),
-            )
-            .when(n > 0, |c| {
-                c.child(
-                    h_flex().child(
-                        widgets::Segmented::new("bulk-pick")
-                            .selected_index(selected)
-                            .children(choices.iter().map(|(_, l)| widgets::SegItem::new().label(*l)))
-                            .on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                                if let Some(b) = picks.get(*ix) {
-                                    this.pick_bulk(*b, cx);
-                                }
-                            })),
-                    ),
+        let (warning, muted, border, radius) = (theme.warning, theme.muted_foreground, theme.border, theme.radius);
+        let surface = theme.muted.opacity(widgets::alpha::HOVER);
+        let files = |n: usize| if n == 1 { "file" } else { "files" };
+
+        // The top: what differs and why compare (quick), or how it split up.
+        let top: AnyElement = if quick {
+            let title = if n == 0 {
+                "Compared with your changes: none clash with the pack's".to_string()
+            } else if server {
+                format!("{n} server {} differ from the server pack", files(n))
+            } else {
+                format!("{n} {} differ from {tag}", files(n))
+            };
+            let why = can_compare.then(|| {
+                if server {
+                    "Want only the files edited on the server? Hopper reads the old server pack's file list to compare (no full download).".to_string()
+                } else {
+                    format!(
+                        "Want only the files you edited yourself? Hopper downloads {} to compare, then can also keep your settings inside the pack's new files.",
+                        ps::version_tag(&self.from, &self.from)
+                    )
+                }
+            });
+            h_flex()
+                .gap_3()
+                .px_3()
+                .py_2p5()
+                .rounded(radius)
+                .bg(surface)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(div().text_sm().font_semibold().child(title))
+                        .children(why.map(|w| widgets::fine_print(w, cx))),
                 )
-                .child(widgets::fine_print(note, cx))
+                .when(can_compare, |c| {
+                    c.child(
+                        Button::new("compare-changes")
+                            .small()
+                            .outline()
+                            .icon(IconName::GitCompare)
+                            .label("Compare with my changes")
+                            .flex_none()
+                            .on_click(cx.listener(|this, _, _, cx| this.set_compare(true, cx))),
+                    )
+                })
+                .into_any_element()
+        } else {
+            let only = plan.count(FileAction::Update);
+            let tile = |v: usize, what: String, cx: &App| {
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .px_3()
+                    .py_2()
+                    .rounded(radius)
+                    .bg(surface)
+                    .child(div().text_xl().font_bold().child(v.to_string()))
+                    .child(widgets::fine_print(what, cx))
+            };
+            let yours = if server { "changed on the server · you pick" } else { "you changed · you pick" };
+            h_flex()
+                .gap_2()
+                .items_stretch()
+                .child(tile(n, format!("{} {yours}", files(n)), cx))
+                .child(tile(only, "only the pack changed · they update".into(), cx))
+                .child(tile(plan.mods.len(), if plan.mods.len() == 1 { "mod updates" } else { "mods update" }.into(), cx))
+                .into_any_element()
+        };
+
+        // Game and mod settings: open, one pick for the section.
+        let mine_all = if server { "Keep the server's" } else { "Keep all mine" };
+        let picks: Vec<(Pick, &'static str)> = if quick {
+            vec![(Pick::Mine, mine_all), (Pick::Pack, "Pack's")]
+        } else {
+            vec![(Pick::Suggested, "Suggested"), (Pick::Mine, mine_all), (Pick::Pack, "Pack's")]
+        };
+        let settings_part = (!sections.settings.is_empty()).then(|| {
+            let rels = std::rc::Rc::new(sections.settings.clone());
+            let kinds: Vec<Pick> = picks.iter().map(|(p, _)| *p).collect();
+            let selected = self.picked(quick, &rels, &kinds);
+            let (title, note) = match (quick, server) {
+                (true, false) => ("Game & mod settings", Some(format!("Yours and {theirs} differ"))),
+                (true, true) => ("Server settings", Some("The server's and the server pack's differ".to_string())),
+                (false, false) => ("Settings you changed", None),
+                (false, true) => ("Settings changed on the server", None),
+            };
+            let r2 = rels.clone();
+            let seg = widgets::Segmented::new("settings-pick")
+                .xsmall()
+                .when_some(selected, |s, i| s.selected_index(i))
+                .children(picks.iter().map(|(_, l)| widgets::SegItem::new().label(*l)))
+                .on_click(cx.listener(move |this, ix: &usize, _, cx| {
+                    if let Some(p) = kinds.get(*ix) {
+                        this.pick_all(&r2, *p, cx);
+                    }
+                }));
+            v_flex()
+                .gap_1()
+                .child(Self::section_head(title, rels.len(), note, Some(seg), cx))
+                .child(self.conflicts("settings", (*rels).clone(), RowCtx::Settings, cx))
+        });
+
+        // Pack content: folders before comparing, the files you edited after.
+        let content_part = (!content.is_empty()).then(|| {
+            if quick {
+                v_flex()
+                    .gap_1()
+                    .child(Self::section_head(
+                        "Pack content",
+                        content.len(),
+                        Some(format!("Quests, scripts and default configs that differ from {tag}'s")),
+                        None,
+                        cx,
+                    ))
+                    .children(sections.content.iter().map(|g| {
+                        let open = self.open.contains(&Group::Folder(g.folder));
+                        v_flex()
+                            .child(self.folder_row(g, quick, cx))
+                            .when(open, |c| c.child(div().pl(rems(1.5)).child(self.conflicts(g.key, g.rels.clone(), RowCtx::InGroup, cx))))
+                    }))
+            } else {
+                v_flex()
+                    .gap_1()
+                    .child(Self::section_head(
+                        if server { "Pack content edited on the server" } else { "Pack content you edited" },
+                        content.len(),
+                        Some("The pack changed these too".into()),
+                        None,
+                        cx,
+                    ))
+                    .child(self.conflicts("content", content.clone(), RowCtx::Loose, cx))
+            }
+        });
+
+        // Compared: the files only the pack changed, in one line.
+        let pack_only = (!quick).then(|| ps::pack_only(plan)).filter(|g| !g.is_empty()).map(|groups| {
+            let m: usize = groups.iter().map(|g| g.rels.len()).sum();
+            let open = self.open.contains(&Group::PackOnly);
+            let rels: Vec<String> = groups.iter().flat_map(|g| g.rels.iter().cloned()).collect();
+            v_flex()
+                .gap_1()
                 .child(
                     h_flex()
-                        .id("review-files")
-                        .gap_1()
-                        .text_sm()
-                        .text_color(muted)
-                        .clickable(cx)
-                        .hover(move |s| s.text_color(crate::theme::ink(primary)))
-                        .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).small())
-                        .child(if open { "Hide the files".to_string() } else { format!("Review {n} {files}") })
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle(Group::Files(FileAction::Conflict), cx))),
-                )
-                .when(open, |c| c.child(self.conflicts(rows, cx)))
-            })
-            .when(can_compare, |c| {
-                c.child(
-                    h_flex()
-                        .gap_3()
-                        .items_start()
+                        .id("pack-only")
+                        .gap_2()
                         .px_3()
                         .py_2()
                         .rounded(radius)
                         .border_1()
-                        .border_dashed()
                         .border_color(border)
+                        .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).small().text_color(muted))
                         .child(
-                            Button::new("compare-changes")
-                                .small()
-                                .outline()
-                                .icon(IconName::GitCompare)
-                                .label("Compare with my changes")
-                                .flex_none()
-                                .on_click(cx.listener(|this, _, _, cx| this.set_compare(true, cx))),
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().text_sm().child(format!("{m} {} only the pack changed", files(m))))
+                                .child(widgets::fine_print(format!("{}. They take {theirs} copy.", ps::breakdown(&groups)), cx)),
                         )
-                        .child(widgets::fine_print(compare_note, cx).flex_1().min_w_0()),
+                        .child(
+                            Button::new("pack-only-show")
+                                .xsmall()
+                                .ghost()
+                                .label(if open { "Hide" } else { "Show" })
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle(Group::PackOnly, cx))),
+                        ),
                 )
-            })
+                .when(open, |c| c.child(self.plain_rows(rels, cx)))
+        });
+
+        let card = v_flex()
+            .gap_4()
+            .child(top)
             .when(plan.compared, |c| {
                 c.child(
                     h_flex().child(div().flex_1()).child(
@@ -1289,8 +1327,146 @@ impl UpdatePreview {
                             "The version you have couldn't be downloaded, so your edits can't be told from the pack's."
                         }),
                 )
-            });
+            })
+            .children(settings_part)
+            .children(content_part)
+            .children(pack_only);
         Some(card.into_any_element())
+    }
+
+    /// A section's title line: name, count, a note, and its pick.
+    fn section_head(title: &'static str, count: usize, note: Option<String>, pick: Option<widgets::Segmented>, cx: &App) -> Div {
+        let muted = cx.theme().muted_foreground;
+        h_flex()
+            .gap_2()
+            .child(div().text_sm().font_semibold().flex_none().child(title))
+            .child(widgets::chip(muted).child(count.to_string()))
+            .child(div().flex_1().min_w_0().text_xs().text_color(muted).truncate().children(note))
+            .children(pick)
+    }
+
+    /// One folder of pack content: its files folded, with one pick for all
+    /// of them (none picked while they differ).
+    fn folder_row(&self, g: &hopper::packsections::FolderGroup, quick: bool, cx: &mut Context<Self>) -> AnyElement {
+        use hopper::packsections::Folder;
+        let folder = g.folder;
+        let open = self.open.contains(&Group::Folder(folder));
+        let rels = std::rc::Rc::new(g.rels.clone());
+        let picked = self.picked(quick, &rels, &[Pick::Mine, Pick::Pack]);
+        let mine = rels.iter().filter(|r| self.pick_of(r) == 0).count();
+        let count = hopper::words::count(rels.len(), "file");
+        let count = if picked.is_none() && mine > 0 { format!("{count} · {mine} mine") } else { count };
+        // Quests and scripts show their mod's icon; other folders a folder.
+        let owner = match folder {
+            Folder::Other | Folder::DefaultConfigs => None,
+            _ => match &self.plan {
+                Some(Ok(p)) => rels.first().and_then(|r| p.owners.get(r).cloned()),
+                _ => None,
+            },
+        };
+        let icon = match owner {
+            Some(o) => self.owner_icon(&format!("folder:{}", g.key), Some(o), cx),
+            None => div()
+                .size(rems(1.25))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(cx.theme().muted_foreground)
+                .child(Icon::new(IconName::Folder).small())
+                .into_any_element(),
+        };
+        let view = cx.entity();
+        let set = {
+            let rels = rels.clone();
+            std::rc::Rc::new(move |v: usize, _: &mut Window, cx: &mut App| {
+                let rels = rels.clone();
+                view.update(cx, |this, cx| this.pick_all(&rels, if v == 1 { Pick::Pack } else { Pick::Mine }, cx))
+            })
+        };
+        let paint = &self.paint;
+        let opt = |ix: usize, label: &'static str| {
+            let set = set.clone();
+            crate::drag_pick::paint_option(widgets::SegItem::new().label(label), paint, "conflicts", ix, move |v, w, cx| set(v, w, cx))
+        };
+        let row_set = set.clone();
+        let muted = cx.theme().muted_foreground;
+        let mine_label = if self.server.is_some() { "Server's" } else { "Mine" };
+        let r2 = rels.clone();
+        crate::drag_pick::paint_row(h_flex().id(SharedString::from(format!("folder-row:{}", g.key))), paint, "conflicts", move |v, w, cx| row_set(v, w, cx))
+            .hover(|s| widgets::row_hover(s, cx))
+            .gap_2()
+            .py_0p5()
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("folder-open:{}", g.key)))
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .clickable(cx)
+                    .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).small().text_color(muted).flex_none())
+                    .child(icon)
+                    .child(div().flex_1().min_w_0().text_sm().truncate().child(g.label))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(Group::Folder(folder), cx))),
+            )
+            .child(div().flex_none().text_xs().text_color(muted).child(count))
+            .child(
+                widgets::Segmented::new(SharedString::from(format!("folder-pick:{}", g.key)))
+                    .xsmall()
+                    .when_some(picked, |s, i| s.selected_index(i))
+                    .child(opt(0, mine_label))
+                    .child(opt(1, "Pack's"))
+                    .on_click(cx.listener(move |this, ix: &usize, _, cx| {
+                        this.pick_all(&r2, if *ix == 1 { Pick::Pack } else { Pick::Mine }, cx)
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// Files listed without a pick (the ones only the pack changed): their
+    /// name and path, built only while in view.
+    fn plain_rows(&self, rels: Vec<String>, cx: &mut Context<Self>) -> AnyElement {
+        let kinds = std::rc::Rc::new(vec![0; rels.len()]);
+        let rels = std::rc::Rc::new(rels);
+        v_flex()
+            .pl(rems(1.5))
+            .child(lazy_rows::lazy_rows(
+                kinds,
+                cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
+                    let muted = cx.theme().muted_foreground;
+                    range
+                        .map(|i| {
+                            let rel = &rels[i];
+                            h_flex()
+                                .gap_2()
+                                .py_0p5()
+                                .text_sm()
+                                .child(Icon::new(IconName::File).small().text_color(muted).flex_none())
+                                .child(div().flex_none().max_w(rems(18.)).truncate().child(hopper::packsections::friendly_name(rel)))
+                                .child(div().flex_1().min_w_0().text_xs().text_color(muted).truncate().child(rel.clone()))
+                                .into_any_element()
+                        })
+                        .collect()
+                }),
+            ))
+            .into_any_element()
+    }
+
+    /// The footer's "After update" line: how the files that differ end up.
+    fn after_update(&self) -> Option<String> {
+        if self.clean || self.server.as_ref().is_some_and(|t| t.apply.is_some()) {
+            return None;
+        }
+        let Some(Ok(p)) = &self.plan else { return None };
+        let (mut mine, mut pack, mut both) = (0, 0, 0);
+        for f in p.conflicts() {
+            match self.pick_of(&f.rel) {
+                0 => mine += 1,
+                1 => pack += 1,
+                _ => both += 1,
+            }
+        }
+        (mine + pack + both > 0).then(|| hopper::packsections::after_line(mine, pack, both, self.server.is_some()))
     }
 
     /// Server mode: keep the mods on your versions, or put them back to the
@@ -2399,15 +2575,16 @@ impl UpdatePreview {
             )
     }
 
-    fn conflicts(&self, rows: Vec<String>, cx: &mut Context<Self>) -> AnyElement {
-        // Only the rows in view are built: without the installed version
-        // every differing file is listed, often hundreds. A row with its
-        // settings or diff open has a height of its own; the rest share one
-        // (with or without the settings button, to be safe).
+    /// Files to pick for, `key` telling the lists apart. Only the rows in
+    /// view are built: without the installed version every differing file
+    /// is listed, often hundreds. A row with its settings or diff open has
+    /// a height of its own; the rest share one by what they show.
+    fn conflicts(&self, key: &str, rows: Vec<String>, ctx: RowCtx, cx: &mut Context<Self>) -> AnyElement {
         let plan = match &self.plan {
             Some(Ok(p)) => Some(p),
             _ => None,
         };
+        let quick = plan.is_some_and(|p| !p.base_known);
         let last = rows.len().saturating_sub(1);
         let kinds: Vec<lazy_rows::Kind> = rows
             .iter()
@@ -2417,39 +2594,49 @@ impl UpdatePreview {
                 if i == last || self.settings_open.contains(rel) || self.diffs.contains_key(rel) {
                     lazy_rows::kind(i)
                 } else {
-                    u32::from(plan.is_some_and(|p| p.settings.get(rel).is_some_and(|s| !s.is_empty())))
+                    let sets = plan.is_some_and(|p| p.settings.get(rel).is_some_and(|s| !s.is_empty()));
+                    let chip = ctx == RowCtx::Settings && quick && hopper::packdiff::keep_local(rel);
+                    u32::from(sets) | (u32::from(chip) << 1)
                 }
             })
             .collect();
         let rows = std::rc::Rc::new(rows);
-        v_flex()
-            .pl(rems(1.25))
-            .child(lazy_rows::lazy_rows(
-                std::rc::Rc::new(kinds),
-                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                    range
-                        .map(|i| {
-                            let row = this.conflict_row(&rows[i], cx);
-                            // The list's gap between rows, as room under each.
-                            if i < last { row.pb_1() } else { row }.into_any_element()
-                        })
-                        .collect()
-                }),
-            ))
-            .into_any_element()
+        lazy_rows::lazy_rows(
+            std::rc::Rc::new(kinds),
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|i| {
+                        let row = this.conflict_row(&rows[i], ctx, cx);
+                        // The list's gap between rows, as room under each.
+                        if i < last { row.pb_1() } else { row }.into_any_element()
+                    })
+                    .collect()
+            }),
+        )
+        .keyed(key)
+        .into_any_element()
     }
 
-    /// One file of [`Self::conflicts`]: Mine / Pack's (/ Both), its
-    /// settings that differ and its diff when open.
-    fn conflict_row(&self, rel: &str, cx: &mut Context<Self>) -> Div {
+    /// One file of [`Self::conflicts`]: its mod and name, Mine / Pack's
+    /// (/ Both), and its settings table or diff when open.
+    fn conflict_row(&self, rel: &str, ctx: RowCtx, cx: &mut Context<Self>) -> Div {
+        use hopper::packsections as ps;
         let plan = match &self.plan {
             Some(Ok(p)) => Some(p),
             _ => None,
         };
         let rel = rel.to_string();
-        let can_both = plan.as_ref().is_some_and(|p| p.can_both(&rel));
-        let settings = plan.as_ref().and_then(|p| p.settings.get(&rel).cloned()).unwrap_or_default();
-        let pick = if self.both.contains(&rel) { 2 } else { usize::from(self.take.contains(&rel)) };
+        let server = self.server.is_some();
+        let quick = plan.is_some_and(|p| !p.base_known);
+        let compared = plan.is_some_and(|p| p.compared);
+        let can_both = plan.is_some_and(|p| p.can_both(&rel));
+        let settings = plan.and_then(|p| p.settings.get(&rel).cloned()).unwrap_or_default();
+        let theirs = match plan {
+            _ if server => "Server pack's".to_string(),
+            Some(p) => format!("{}'s", ps::version_tag(&p.file.file_name, &p.file.display_name)),
+            None => "Pack's".to_string(),
+        };
+        let pick = self.pick_of(&rel);
         let diff = self.diffs.get(&rel).cloned();
         let (r1, r2, r3) = (rel.clone(), rel.clone(), rel.clone());
         // Pressed and dragged down the list: the same side on each file.
@@ -2461,7 +2648,6 @@ impl UpdatePreview {
                 view.update(cx, |this, cx| {
                     let ok = v != 2 || matches!(&this.plan, Some(Ok(p)) if p.can_both(&rel));
                     if ok && this.set_pick(&rel, v) {
-                        this.bulk = Bulk::Review;
                         cx.notify();
                     }
                 })
@@ -2477,7 +2663,18 @@ impl UpdatePreview {
         let mine_n = settings.iter().filter(|d| d.changed_by_you).count();
         let open_set = self.settings_open.contains(&rel);
         let theme = cx.theme().clone();
-        let owner = plan.as_ref().and_then(|p| p.owners.get(&rel).cloned());
+        let owner = plan.and_then(|p| p.owners.get(&rel).cloned());
+        let file = rel.rsplit('/').next().unwrap_or(&rel).to_string();
+        // Settings read as their mod; pack content as the file's name.
+        let (name, aside) = match ctx {
+            RowCtx::Settings => (owner.as_ref().map_or_else(|| ps::friendly_name(&rel), |o| o.name.clone()), file),
+            RowCtx::InGroup => (ps::friendly_name(&rel), file),
+            RowCtx::Loose => (ps::friendly_name(&rel), ps::folder_of(&rel).label().to_string()),
+        };
+        let kept = ctx == RowCtx::Settings && quick && hopper::packdiff::keep_local(&rel);
+        let mine_label = if server { "Server's" } else { "Mine" };
+        let cell = |w: f32| div().w(rems(w)).flex_none().min_w_0().truncate();
+        let mono = theme.mono_font_family.clone();
         v_flex()
             .child(
                 crate::drag_pick::paint_row(h_flex().id(SharedString::from(format!("crow:{rel}"))), paint, "conflicts", move |v, w, cx| row_set(v, w, cx))
@@ -2486,19 +2683,25 @@ impl UpdatePreview {
                     .py_0p5()
                     .child(self.owner_icon(&rel, owner, cx))
                     .child(
-                        div()
+                        h_flex()
                             .flex_1()
                             .min_w_0()
+                            .gap_2()
                             .text_sm()
-                            .truncate()
-                            .child(rel.clone()),
+                            .child(div().min_w_0().flex_shrink_0().max_w(rems(18.)).truncate().child(name))
+                            .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).truncate().child(aside)),
                     )
+                    .when(kept, |d| d.child(widgets::chip(theme.muted_foreground).child("kept by default")))
                     .when(n_set > 0, |d| {
                         d.child(
                             Button::new(SharedString::from(format!("sets:{rel}")))
                                 .xsmall()
                                 .ghost()
-                                .label(if mine_n > 0 { format!("{mine_n} of yours · {n_set} differ") } else { format!("{} differ", hopper::words::count(n_set, "setting")) })
+                                .label(if mine_n > 0 {
+                                    format!("{mine_n} of yours · {n_set} {}", if n_set == 1 { "differs" } else { "differ" })
+                                } else {
+                                    format!("{} {}", hopper::words::count(n_set, "setting"), if n_set == 1 { "differs" } else { "differ" })
+                                })
                                 .tooltip("The settings where yours and the pack's differ")
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if !this.settings_open.remove(&r3) {
@@ -2512,42 +2715,84 @@ impl UpdatePreview {
                         Button::new(SharedString::from(format!("diff:{rel}")))
                             .xsmall()
                             .ghost()
-                            .label(if diff.is_some() { "Hide changes" } else { "Changes" })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_diff(r1.clone(), cx)
-                            })),
+                            .label(if diff.is_some() { "Hide lines" } else { "Lines" })
+                            .tooltip("The lines where yours and the pack's differ")
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_diff(r1.clone(), cx))),
                     )
                     .child(
                         widgets::Segmented::new(SharedString::from(format!("pick:{rel}")))
                             .xsmall()
                             .selected_index(pick)
-                            .child(opt(0, "Mine"))
+                            .child(opt(0, mine_label))
                             .child(opt(1, "Pack's"))
                             .when(can_both, |t| t.child(opt(2, "Both")))
                             .on_click(cx.listener(move |this, ix: &usize, _, cx| {
                                 this.set_pick(&r2, *ix);
-                                this.bulk = Bulk::Review;
                                 cx.notify();
                             })),
                     ),
             )
             .when(open_set, |c| {
+                // Setting / Yours / the pack's / After update, the last
+                // following the row's pick.
+                let yours = if server { "Server's" } else { "Yours" };
+                let foot = if can_both {
+                    Some(format!("Both: {theirs} new file with the settings you changed put back."))
+                } else if quick && !compared {
+                    Some("Mine keeps all of yours. Compare first to keep only the ones you changed.".to_string())
+                } else {
+                    None
+                };
                 c.child(
                     v_flex()
-                        .pl_3()
-                        .pb_1()
-                        .gap_0p5()
-                        .when(can_both, |d| d.child(widgets::caption("Both: the pack's new file, with the settings you changed put back in.", cx).text_xs()))
-                        .children(settings.iter().take(200).map(|s| {
+                        .ml(rems(1.75))
+                        .mt_0p5()
+                        .mb_1()
+                        .px_3()
+                        .py_2()
+                        .gap_1()
+                        .rounded(theme.radius)
+                        .bg(theme.muted.opacity(widgets::alpha::HOVER))
+                        .text_xs()
+                        .child(
                             h_flex()
                                 .gap_2()
-                                .text_xs()
-                                .child(div().w(rems(14.)).flex_none().truncate().child(s.label.clone()))
-                                .child(div().font_family("Consolas").text_color(theme.muted_foreground).truncate().max_w(rems(12.)).child(format!("yours {}", s.yours)))
-                                .child(Icon::new(IconName::ArrowRight).xsmall().text_color(theme.muted_foreground))
-                                .child(div().font_family("Consolas").truncate().max_w(rems(12.)).child(format!("pack's {}", s.pack)))
-                                .when(s.changed_by_you, |d| d.child(widgets::chip(theme.primary).child("you changed it")))
-                        })),
+                                .text_color(theme.muted_foreground)
+                                .child(cell(14.).child("Setting"))
+                                .child(cell(9.).child(yours))
+                                .child(cell(9.).child(theirs.clone()))
+                                .child(div().flex_1().min_w_0().truncate().child("After update")),
+                        )
+                        .children(settings.iter().take(200).map(|s| {
+                            let (after, kept_yours) = match pick {
+                                0 => (s.yours.clone(), false),
+                                1 => (s.pack.clone(), false),
+                                _ if s.changed_by_you => (s.yours.clone(), true),
+                                _ => (s.pack.clone(), false),
+                            };
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    h_flex()
+                                        .w(rems(14.))
+                                        .flex_none()
+                                        .min_w_0()
+                                        .gap_1()
+                                        .child(div().min_w_0().truncate().child(s.label.clone()))
+                                        .when(s.changed_by_you, |d| d.child(widgets::chip(theme.primary).child("you changed it"))),
+                                )
+                                .child(cell(9.).font_family(mono.clone()).child(s.yours.clone()))
+                                .child(cell(9.).font_family(mono.clone()).child(s.pack.clone()))
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_1()
+                                        .child(div().min_w_0().truncate().font_family(mono.clone()).font_semibold().child(after))
+                                        .when(kept_yours, |d| d.child(div().flex_none().text_color(theme.muted_foreground).child("kept yours"))),
+                                )
+                        }))
+                        .children(foot.map(|f| div().pt_0p5().text_color(theme.muted_foreground).child(f))),
                 )
             })
             .when_some(diff, |c, d| c.child(Self::diff_block(d, cx)))
@@ -2875,6 +3120,27 @@ pub(crate) fn mode_note_for(clean: bool, server: bool) -> &'static str {
     }
 }
 
+/// "After update: 3 mine · 1 pack's · undo from History" at the start of
+/// the footer (empty room when there's nothing to pick).
+fn after_footer(line: Option<String>, cx: &App) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    // The buttons' wrappers are full width and share what's left, so the
+    // line takes a set half (a flex_1 one gets squeezed to nothing).
+    h_flex()
+        .when(line.is_some(), |d| d.w(relative(0.5)))
+        .flex_none()
+        .min_w_0()
+        .gap_1p5()
+        .text_sm()
+        .children(line.map(|l| {
+            [
+                div().flex_none().font_semibold().child("After update").into_any_element(),
+                div().min_w_0().truncate().text_color(muted).child(l).into_any_element(),
+            ]
+        }).into_iter().flatten())
+        .into_any_element()
+}
+
 /// A dialog's main button, ready.
 fn go_button(id: &'static str, icon: IconName, label: &'static str) -> Button {
     Button::new(id).primary().w_full().icon(icon).label(label)
@@ -3026,6 +3292,7 @@ fn show(
     window.open_dialog(cx, move |dialog, window, cx| {
         let v2 = view.clone();
         let (close, go) = view.read(cx).instance_footer(cx);
+        let after = after_footer(view.read(cx).after_update(), cx);
         dialog
             .title(title.clone())
             .w(rems(if view.read(cx).peek.is_some() { 86. } else { 54. }).to_pixels(window.rem_size()))
@@ -3033,6 +3300,7 @@ fn show(
             .child(view.clone())
             .footer(
                 DialogFooter::new()
+                    .child(after)
                     .child(DialogClose::new().child(Button::new("upd-cancel").outline().label(close)))
                     .child(DialogAction::new().child(go)),
             )
@@ -3125,6 +3393,7 @@ fn show_server(store: Entity<Store>, t: ServerTarget, job: Option<u64>, window: 
     window.open_dialog(cx, move |dialog, window, cx| {
         let v2 = view.clone();
         let (close, go) = view.read(cx).server_footer(cx);
+        let after = after_footer(view.read(cx).after_update(), cx);
         dialog
             .title(title.clone())
             .w(rems(if view.read(cx).peek.is_some() { 86. } else { 54. }).to_pixels(window.rem_size()))
@@ -3132,6 +3401,7 @@ fn show_server(store: Entity<Store>, t: ServerTarget, job: Option<u64>, window: 
             .child(view.clone())
             .footer(
                 DialogFooter::new()
+                    .child(after)
                     .child(DialogClose::new().child(Button::new("supd-cancel").outline().label(close)))
                     .child(DialogAction::new().child(go)),
             )

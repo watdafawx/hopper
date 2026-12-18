@@ -491,6 +491,8 @@ async fn set_switch_setting(
 
 /// What the web panel shows of a plan.
 fn summary(plan_id: u64, p: &ServerPlan) -> Value {
+    let sections = hopper_core::packsections::Sections::of(&p.plan);
+    let pack_only = if p.plan.base_known { hopper_core::packsections::pack_only(&p.plan) } else { Vec::new() };
     json!({
         "plan": plan_id.to_string(),
         "target": { "id": p.pack.id.to_string(), "name": p.pack.display_name },
@@ -521,6 +523,16 @@ fn summary(plan_id: u64, p: &ServerPlan) -> Value {
         "take": p.plan.default_take(),
         // A clean update's picks: every differing file takes the pack's.
         "clean_take": p.plan.clean_take(),
+        // Keep my changes, laid out as desktop does: settings, pack content
+        // folded into folders, and (compared) the files only the pack changed.
+        "sections": sections,
+        "pack_only": &pack_only,
+        "pack_only_line": hopper_core::packsections::breakdown(&pack_only),
+        "keep_local": p.plan.conflicts().filter(|f| hopper_core::packdiff::keep_local(&f.rel)).map(|f| &f.rel).collect::<Vec<_>>(),
+        // Each listed file's name as words.
+        "names": p.plan.conflicts().map(|f| &f.rel).chain(pack_only.iter().flat_map(|g| &g.rels))
+            .map(|r| (r.clone(), Value::from(hopper_core::packsections::friendly_name(r))))
+            .collect::<serde_json::Map<String, Value>>(),
     })
 }
 
