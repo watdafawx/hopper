@@ -1673,6 +1673,9 @@ impl UpdatePreview {
         let backup = v.backup_worlds;
         let clean = v.clean;
         let mode = v.pack_mode();
+        // What this update decides, so every friend ends with the same files
+        // (read now, while a kept file is still the player's copy).
+        let picks = (!clean && store.read(cx).is_sync_copy(&root)).then(|| (plan.clone(), root.clone(), overrides.clone()));
         // The done toast says how many of the player's edits stayed, as
         // the summary's "pack files you changed: kept" counted them.
         let kept = if v.clean { 0 } else { v.edited_kept(plan) };
@@ -1690,13 +1693,21 @@ impl UpdatePreview {
         // files still go to .hopper-backups.
         // The update runs in the background: Tasks, the instance's row and
         // a toast at the end follow it, so the dialog closes now.
-        store.update(cx, |s, cx| {
-            if clean || mode.friends != hopper::synccore::ConfigMode::Keep {
-                s.sync_note_pack_mode(&root, mode);
-            }
-            s.update_pack(&root, file, Some(overrides), backup, kept);
-            cx.notify();
-        });
+        // Comparing a big pack's kept files takes a moment: not in the window.
+        cx.spawn(async move |cx| {
+            let picks = match picks {
+                Some((plan, root, o)) => cx.background_spawn(async move { plan.picks(&root, &o) }).await,
+                None => Default::default(),
+            };
+            store.update(cx, |s, cx| {
+                if s.is_sync_copy(&root) {
+                    s.sync_note_pack_mode(&root, mode, picks);
+                }
+                s.update_pack(&root, file, Some(overrides), backup, kept);
+                cx.notify();
+            });
+        })
+        .detach();
         true
     }
 
@@ -3188,8 +3199,33 @@ impl Render for UpdatePreview {
                     .into_any_element()
             } else {
                 body
-            });
+            })
+            .children(self.friends_line(cx));
         h_flex().items_start().gap_4().child(main).children(peek)
+    }
+}
+
+impl UpdatePreview {
+    /// The line above the buttons for a copy kept in step with a group: the
+    /// friends get the files this update ends with.
+    fn friends_line(&self, cx: &App) -> Option<AnyElement> {
+        let Some(Ok(plan)) = &self.plan else { return None };
+        // A clean update here only leaves the friends' files as they are.
+        if self.server.is_some() || (self.clean && !self.clean_all) || !self.store.read(cx).is_sync_copy(&self.root) {
+            return None;
+        }
+        Some(
+            h_flex()
+                .gap_2()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(Icon::new(IconName::Users).xsmall().flex_none())
+                .child(format!(
+                    "Friends get {} with the same picks, so everyone can join the same server. Their keybinds, video and minimap settings stay theirs.",
+                    plan.file.display_name
+                ))
+                .into_any_element(),
+        )
     }
 }
 

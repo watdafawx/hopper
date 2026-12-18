@@ -556,7 +556,10 @@ pub fn why_line_with(e: &Engine, c: &Change, now_file: Option<&str>) -> Option<S
                 None => format!("{} answered a question about it.", name(c)),
             })
         }
-        Why::PackUpdate { mode } => Some(match mode.friends {
+        Why::PackUpdate { mode, picks } => Some(match mode.friends {
+            super::model::ConfigMode::Keep if picks.sent => {
+                "It came with a pack update. Everyone got the same files; their own keybinds, video and minimap settings stayed theirs.".to_string()
+            }
             super::model::ConfigMode::Keep => "It came with a pack update. Everyone kept their own settings files.".to_string(),
             super::model::ConfigMode::Clean => "It came with a pack update. Everyone got the pack's own settings files.".to_string(),
         }),
@@ -860,8 +863,10 @@ mod tests {
         assert_eq!(why_line(&e, &by_hand), None);
         let drift = Change { why: Why::SharedDrift, ..by_hand.clone() };
         assert_eq!(why_line(&e, &drift).as_deref(), Some("It was missing from noah's mods folder, and noah chose Remove for everyone."));
-        let pack = Change { why: Why::PackUpdate { mode: Default::default() }, ..by_hand.clone() };
+        let pack = Change { why: Why::PackUpdate { mode: Default::default(), picks: Default::default() }, ..by_hand.clone() };
         assert_eq!(why_line(&e, &pack).as_deref(), Some("It came with a pack update. Everyone kept their own settings files."));
+        let picked = Change { why: Why::PackUpdate { mode: Default::default(), picks: crate::packpicks::PackPicks { sent: true, ..Default::default() } }, ..by_hand.clone() };
+        assert!(why_line(&e, &picked).unwrap().contains("Everyone got the same files"));
         // An answer says whose change it answered.
         let theirs = change("noah", 2, "cf:9", file("s.jar"), Value::Gone, "x", 0);
         e.log.insert(theirs.clone(), None);

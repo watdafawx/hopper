@@ -263,7 +263,7 @@ const CARRY_MAX: usize = 4 << 20;
 /// (`*-client.toml`, options.txt, client scripts) never go, nor does
 /// `fml.toml`: the loader's own settings for each machine.
 pub fn join_relevant(rel: &str) -> bool {
-    if !crate::configdiff::safe_rel(rel) || crate::configdiff::is_noise(rel) {
+    if !crate::configdiff::safe_rel(rel) || crate::configdiff::is_noise(rel) || crate::packpicks::player_own(rel) {
         return false;
     }
     let l = rel.replace('\\', "/").to_ascii_lowercase();

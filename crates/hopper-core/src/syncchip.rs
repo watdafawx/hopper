@@ -166,6 +166,8 @@ pub enum BehindStep {
     Game,
     /// Some didn't go in; Hopper tries again.
     Failed,
+    /// A friend moved the pack to a new version, which goes in first.
+    Pack,
 }
 
 impl SyncState {
@@ -211,6 +213,8 @@ pub struct SyncIn {
     pub unsent: usize,
     /// Changes are being taken in right now.
     pub applying: bool,
+    /// What comes in is a new pack version (it lands first).
+    pub pack: bool,
     /// The game runs and holds changes back.
     pub game: bool,
     /// Changes failed and Hopper tries again.
@@ -239,6 +243,8 @@ pub fn sync_state(i: &SyncIn) -> SyncState {
                 BehindStep::Failed
             } else if i.game {
                 BehindStep::Game
+            } else if i.pack {
+                BehindStep::Pack
             } else if i.applying {
                 BehindStep::Getting
             } else {
@@ -464,6 +470,13 @@ pub fn group_look(state: &SyncState, now: u64) -> GroupLook {
                     mk(Tone::Warn, Behind, "Behind · close the game".to_string(), "Behind"),
                     "Waiting for the game to close".to_string(),
                     format!("{} land when it closes.", changes_n(*changes)),
+                    None,
+                ),
+                // Friends come back to this: one plain line, then Play.
+                BehindStep::Pack => (
+                    mk(Tone::Busy, Spin, "Updating pack".to_string(), "Updating…").busy(),
+                    format!("Updating the pack{by}"),
+                    "It's ready to play as soon as this is done.".to_string(),
                     None,
                 ),
                 BehindStep::Failed => (
@@ -1294,6 +1307,7 @@ mod sync_state_tests {
             connected: true,
             unsent: 0,
             applying: false,
+            pack: false,
             game: false,
             failing: false,
             from: vec![],
@@ -1342,6 +1356,13 @@ mod sync_state_tests {
         assert_eq!(at(&|j| j.game = true).look.label, "Behind · close the game");
         assert!(at(&|j| j.failing = true).look.fixed);
         assert_eq!(at(&|_| {}).title, "2 changes to take in from Mia");
+        // A new pack version: one plain line, no button, then Play.
+        let pack = at(&|j| j.pack = true);
+        assert_eq!((pack.look.label.as_str(), pack.title.as_str()), ("Updating pack", "Updating the pack from Mia"));
+        assert!(pack.look.busy && pack.button.is_none());
+        assert_eq!(at(&|j| { j.pack = true; j.applying = true }).look.label, "Updating pack");
+        // Its failure still says so.
+        assert!(at(&|j| { j.pack = true; j.failing = true }).look.fixed);
     }
 
     #[test]

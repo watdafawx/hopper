@@ -111,6 +111,7 @@ pub mod modsides;
 pub mod pack_ident;
 pub mod packdiff;
 pub mod packsections;
+pub mod packpicks;
 pub mod packs;
 pub mod pack_follow;
 pub mod pack_where;
