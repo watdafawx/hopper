@@ -1226,6 +1226,9 @@ pub struct ServersView {
     icons: HashMap<PathBuf, (Option<u64>, Option<PathBuf>)>,
     /// Header art blurred for its backdrop, by art path.
     blurs: HashMap<PathBuf, Option<PathBuf>>,
+    /// Each server's server pack record as of the store's `server_rev`,
+    /// for the version the header names (`None` while it's read).
+    pack_markers: std::cell::RefCell<HashMap<PathBuf, (u64, Option<Option<hopper::server_pack_update::Marker>>)>>,
     /// The detail area's width in rem, for the header's figures.
     detail_w: f32,
     /// The header's pills and actions, and the tab bar, fitted to the room
@@ -1489,6 +1492,7 @@ impl ServersView {
             pack_open: false,
             icons: HashMap::new(),
             blurs: HashMap::new(),
+            pack_markers: Default::default(),
             detail_w: 80.0,
             hero_pills: Default::default(),
             hero_actions: Default::default(),
@@ -1766,6 +1770,33 @@ impl ServersView {
                 own.or_else(logo).map(|p| (srv.root.clone(), p))
             })
             .collect()
+    }
+
+    /// Reads `server`'s server pack record for the header (again after the
+    /// app changed the server's files).
+    fn want_marker(&self, server: &ServerInfo, cx: &mut Context<Self>) {
+        let rev = self.store.read(cx).server_rev();
+        let mut markers = self.pack_markers.borrow_mut();
+        if markers.get(&server.root).is_some_and(|(r, _)| *r == rev) {
+            return;
+        }
+        let old = markers.get(&server.root).and_then(|(_, m)| m.clone());
+        // The last answer stays up while the new one is read.
+        markers.insert(server.root.clone(), (rev, old));
+        drop(markers);
+        let server = server.clone();
+        cx.spawn(async move |this, cx| {
+            let root = server.root.clone();
+            let m = cx.background_spawn(async move { hopper::server_pack_update::recorded_on(&server) }).await;
+            this.update(cx, |this, cx| {
+                if let Some(e) = this.pack_markers.borrow_mut().get_mut(&root).filter(|(r, _)| *r == rev) {
+                    e.1 = Some(m);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Starts blurring `art` for the header's backdrop, once.
@@ -2175,6 +2206,10 @@ impl ServersView {
         if self.tab == 0 && pack_id != 0 {
             self.store.update(cx, |st, _| st.want_pack_page(pack_id));
         }
+        if pack_id != 0 {
+            self.want_marker(s, cx);
+        }
+        let marker = self.pack_markers.borrow().get(&s.root).and_then(|(_, m)| m.clone()).flatten();
         // The control polls this server every second or two; the store's
         // copy is slower, so the header's pill follows the control's.
         let fresh = self.control.read(cx).stats_of(&s.root).cloned();
@@ -2253,9 +2288,17 @@ impl ServersView {
                 ),
                 1,
             );
-            if let Some(p) = inst.pack.as_ref().filter(|p| !p.version.trim().is_empty()) {
-                info = info.item("Pack version", p.version.clone(), 1);
-                pack_version = Some(p.version.clone());
+            // The server's own version: the instance updates first and the
+            // server can stay behind.
+            let own = store.instance(&s.root).and_then(|i| i.pack.as_ref());
+            if let Some(v) = hopper::server_pack_update::server_version(own, marker.as_ref(), inst.pack.as_ref()) {
+                let theirs = inst.pack.as_ref().map(|p| p.version.trim()).filter(|p| !p.is_empty() && *p != v);
+                let shown = match theirs {
+                    Some(p) => format!("{v} (your pack: {p})"),
+                    None => v.clone(),
+                };
+                info = info.item("Pack version", shown, 1);
+                pack_version = Some(v);
             }
         }
         // server.properties, in words (the MOTD is in the header).

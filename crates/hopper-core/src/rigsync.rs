@@ -1567,6 +1567,9 @@ mod tests {
             // Proxy Compatible Forge calls itself "both" and has the id "pcf".
             m("pcf", "proxy-compatible-forge-1.3.1.jar", "both"),
             m("fabricproxy-lite", "FabricProxy-Lite-2.12.0.jar", ""),
+            // The live test (2026-12-18): PCF's side came back "client", and
+            // Update took it off a proxied server, so nobody could join.
+            m("proxy_compatible_forge", "ProxyCompatibleForge-1.1.7.jar", "client"),
             m("waystones", "waystones-21.jar", "both"),
         ];
         let diff = diff_mods(&client, &server);
@@ -1596,8 +1599,11 @@ mod tests {
         // `remove` leaves them if one is handed over anyway.
         let removed = remove(&diff, &srv("S", "srv"));
         assert_eq!(removed.len(), 1, "{removed:?}");
-        let proxies: Vec<&DiffEntry> = diff.iter().filter(|d| d.mod_name.starts_with("pcf") || d.mod_name.starts_with("fabricproxy")).collect();
-        assert_eq!(proxies.len(), 2);
+        let proxies: Vec<&DiffEntry> = diff
+            .iter()
+            .filter(|d| d.mod_name.starts_with("pcf") || d.mod_name.starts_with("proxy") || d.mod_name.starts_with("fabricproxy"))
+            .collect();
+        assert_eq!(proxies.len(), 3);
         for d in proxies {
             assert_eq!(Group::of(d), Group::ServerSide);
             assert!(!Group::of(d).pickable());
@@ -1622,8 +1628,9 @@ mod tests {
         assert!(on("forgepluginmessage-1.0.1.jar", "forgepluginmessage", ""));
         assert!(!on("waystones-21.jar", "waystones", "both"));
         assert!(!on("pcfx-1.0.jar", "pcfx", ""));
-        // A jar that says it's client-only isn't a proxy mod.
-        assert!(!on("fabricproxy-1.0.jar", "fabricproxy", "client"));
+        // The sites list Proxy Compatible Forge as client-only: it still is one.
+        assert!(on("ProxyCompatibleForge-1.1.7.jar", "proxy_compatible_forge", "client"));
+        assert!(on("fabricproxy-1.0.jar", "fabricproxy", "client"));
     }
 
     #[test]

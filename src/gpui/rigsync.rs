@@ -1127,7 +1127,9 @@ impl SyncPanel {
                 (if n == 0 { ServerState::InSync } else { ServerState::Differ { mods: n, blocked } }, n)
             }
         };
-        let look = hopper::syncchip::server_look(&state, &other);
+        // A push goes to the server: named by it on either page.
+        let named = if matches!(state, ServerState::Working(_)) { server.name.clone() } else { other.clone() };
+        let look = hopper::syncchip::server_look(&state, &named);
         let (title, line): (String, String) = match &state {
             ServerState::InSync => (format!("Same mods as {other}"), "Nothing to send or take.".into()),
             ServerState::Differ { mods, blocked } => (
@@ -1139,7 +1141,7 @@ impl SyncPanel {
                 },
             ),
             ServerState::Comparing => (format!("Comparing with {other}"), "Looking at both mod lists.".into()),
-            ServerState::Working(_) => (format!("Sending to {other}"), "It takes a moment. Nothing else to do.".into()),
+            ServerState::Working(_) => (format!("Sending to {named}"), "It takes a moment. Nothing else to do.".into()),
             ServerState::Offline => (format!("{other} is offline"), "Can't reach it. Hopper tries again by itself.".into()),
             // Only the pre-join check says this (`join_help::into_chip`).
             ServerState::WontJoin => (format!("{other} turns this pack away"), String::new()),
@@ -2960,6 +2962,11 @@ impl SyncPanel {
                     let mut t = RowTags::of(m, inst, store, now);
                     if d.client.is_none() {
                         (t.new, t.added) = (false, false);
+                    }
+                    // Proxy mods stay on the server whatever their jar says:
+                    // no "Client only" badge next to "Server only".
+                    if hopper::diff::known_server_only(m) {
+                        t.side = Some(hopper::modsides::Side { side: "server".into(), from: hopper::modsides::From::CurseForge });
                     }
                     Some(t)
                 })

@@ -3739,6 +3739,12 @@ impl Store {
             // What the instance records now, for Undo all in History to put back.
             let pack_before = hopper::backups::PackBefore::of_instance(&full);
             let updated = hopper::modpack::update_any(&mut full, pid, &file, overrides.as_ref(), job);
+            // The files kept as the player's go to the paired server too
+            // when it is updated to this version.
+            if updated.is_ok() {
+                let kept = overrides.as_ref().map_or(&[][..], |o| o.carry.as_slice());
+                hopper::server_pack_update::note_picks(&full.root, file.id, kept);
+            }
             if let Some(since) = clean_since {
                 hopper::backups::mark_reason(&full.root, since, "Clean update");
             }

@@ -173,6 +173,11 @@ pub struct ServerPlan {
     /// instead of "updated".
     #[serde(default)]
     pub from_file_id: u64,
+    /// Made on a Hopper Server, which keeps it under this id: applying it
+    /// sends the id and the picks, not the plan back (a big pack's plan is
+    /// megabytes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<String>,
 }
 
 impl ServerPlan {
@@ -182,6 +187,174 @@ impl ServerPlan {
         self.plan.mods.append(&mut self.kept_versions);
         self.kept.yours = 0;
     }
+
+    /// A plan around `plan`, for tests.
+    #[cfg(test)]
+    pub(crate) fn of(plan: UpdatePlan) -> ServerPlan {
+        ServerPlan {
+            pack: plan.file.clone(),
+            plan,
+            loader: None,
+            base: None,
+            base_assumed: false,
+            mods_note: None,
+            kept: KeptMods::default(),
+            kept_versions: Vec::new(),
+            from_file_id: 0,
+            plan_id: None,
+        }
+    }
+
+    /// The plan with `picks`' mod choices made: mods on your versions
+    /// reset when asked, dropped mods kept.
+    pub fn picked(&self, picks: &Picks) -> ServerPlan {
+        let mut p = self.clone();
+        if picks.reset_versions {
+            p.reset_versions();
+        }
+        if !picks.keep.is_empty() {
+            let keep: HashSet<String> = picks.keep.iter().map(|k| k.to_lowercase()).collect();
+            p.plan.mods.retain(|m| !(m.action == ModAction::Remove && keep.contains(&m.from.to_lowercase())));
+        }
+        p
+    }
+}
+
+/// What the person picked in a server pack update, sent with the plan (or
+/// its id) to [`apply`].
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Picks {
+    /// Conflicting files where the pack's copy wins.
+    pub take: HashSet<String>,
+    /// Dropped mods one of the server's own mods needs, kept (file names).
+    pub keep: HashSet<String>,
+    /// Mods on the server's own versions go to the pack's too.
+    pub reset_versions: bool,
+    /// The paired instance's own copies of files its update kept (see
+    /// [`note_picks`]): the server gets them too, unless it has its own edit.
+    pub carry: Vec<CarryFile>,
+}
+
+/// One file the instance's update kept as the player's, with its text.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct CarryFile {
+    pub rel: String,
+    pub text: String,
+}
+
+/// In an instance: the files its last pack update kept as the player's that
+/// a server needs too, for that pack file.
+pub const PICKS_FILE: &str = ".hopper-pack-picks.json";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+struct PickRecord {
+    pack_file_id: u64,
+    files: Vec<String>,
+}
+
+/// Picks larger than this stay home: settings files and scripts are small.
+const CARRY_MAX: usize = 4 << 20;
+
+/// Whether a player's copy of `rel` matters for joining a server or for
+/// how the server plays: server and common configs, default configs,
+/// server and startup scripts, global data packs. Client settings
+/// (`*-client.toml`, options.txt, client scripts) never go, nor does
+/// `fml.toml`: the loader's own settings for each machine.
+pub fn join_relevant(rel: &str) -> bool {
+    if !crate::configdiff::safe_rel(rel) || crate::configdiff::is_noise(rel) || crate::packpicks::player_own(rel) {
+        return false;
+    }
+    let l = rel.replace('\\', "/").to_ascii_lowercase();
+    let Some((top, rest)) = l.split_once('/') else { return false };
+    if l == "config/fml.toml" {
+        return false;
+    }
+    match top {
+        "kubejs" => ["server_scripts/", "startup_scripts/", "data/"].iter().any(|p| rest.starts_with(p)),
+        "config" | "defaultconfigs" | "global_packs" | "openloader" | "scripts" => {
+            !crate::configdiff::client_side(top, rest)
+        }
+        _ => false,
+    }
+}
+
+/// Notes in instance `root` which files its update to `pack_file_id` kept
+/// as the player's ([`crate::modpack::Overrides::carry`]); the ones a server
+/// needs go along when its server is updated to the same version.
+pub fn note_picks(root: &Path, pack_file_id: u64, kept: &[String]) {
+    let mut files: Vec<String> = kept.iter().filter(|r| join_relevant(r)).cloned().collect();
+    files.sort();
+    files.dedup();
+    let path = root.join(PICKS_FILE);
+    if files.is_empty() {
+        let _ = fs::remove_file(path);
+        return;
+    }
+    let r = PickRecord { pack_file_id, files };
+    if let Err(e) = serde_json::to_vec_pretty(&r).map_err(anyhow::Error::from).and_then(|b| Ok(fs::write(&path, b)?)) {
+        log::warn!("noting pack picks in {}: {e:#}", root.display());
+    }
+}
+
+/// The instance's picks to carry to its server updated to `pack_file_id`:
+/// the files [`note_picks`] noted for that version, as they are now. None
+/// when the server goes to another version.
+pub fn carry_for(inst_root: &Path, pack_file_id: u64) -> Vec<CarryFile> {
+    let Some(r) = fs::read(inst_root.join(PICKS_FILE)).ok().and_then(|b| serde_json::from_slice::<PickRecord>(&b).ok()) else {
+        return Vec::new();
+    };
+    if r.pack_file_id != pack_file_id {
+        return Vec::new();
+    }
+    let mut size = 0;
+    let mut out = Vec::new();
+    for rel in r.files.into_iter().filter(|r| join_relevant(r)) {
+        // Text only: these are settings and scripts.
+        let Ok(text) = fs::read_to_string(inst_root.join(&rel)) else { continue };
+        size += text.len();
+        if size > CARRY_MAX {
+            log::warn!("pack picks: over {CARRY_MAX} bytes, {rel} and later stay home");
+            break;
+        }
+        out.push(CarryFile { rel, text });
+    }
+    out
+}
+
+/// What a carried file does on the server after its update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Carry {
+    /// The server has the pack's copy (or none): the player's goes there.
+    Write,
+    /// Already the same.
+    Same,
+    /// The server has its own edit of it: that stays.
+    KeepServer,
+}
+
+/// Where the player's copy of `rel` (`mine`) stands against the server's
+/// file after the update (`server`): the server's own edits — kept files,
+/// merges, conflicts where the pack's copy wasn't taken, or a file the
+/// server pack doesn't ship — stay the server's.
+fn carry_verdict(plan: &UpdatePlan, take: &HashSet<String>, rel: &str, server: Option<&[u8]>, mine: &[u8]) -> Carry {
+    let Some(have) = server else { return Carry::Write };
+    if have == mine {
+        return Carry::Same;
+    }
+    let servers_own = match plan.files.iter().find(|f| f.rel == rel) {
+        Some(f) => match f.action {
+            // One a mod only wrote out again holds nobody's edit.
+            FileAction::KeepYours => plan.your_edits.iter().any(|e| e == rel),
+            FileAction::KeepDropped | FileAction::Merge => true,
+            FileAction::Conflict => !take.contains(rel),
+            FileAction::Add | FileAction::Update | FileAction::Remove => false,
+        },
+        // Unchanged on both sides: the server has the pack's copy.
+        None => !plan.same.iter().any(|s| s == rel),
+    };
+    if servers_own { Carry::KeepServer } else { Carry::Write }
 }
 
 /// The pack versions a server could be updated to: the newer one first
@@ -329,6 +502,24 @@ pub fn plan(
             packdiff::edited(rel, None, &yours, &theirs)
         })
     };
+    // The server's own edits among the files the pack left alone. A quest
+    // file can't be told from one FTB Quests saved again: it counts as one.
+    let your_edits: Vec<String> = {
+        let mut z = zip::ZipArchive::new(fs::File::open(&new_zip)?)?;
+        files
+            .iter()
+            .filter(|f| f.action == FileAction::KeepYours)
+            .filter(|f| {
+                packdiff::quest_file(&f.rel)
+                    || match (fs::read(server.root.join(&f.rel)), read(&mut z, &packdiff::entry_name(&prefix, &f.rel))) {
+                        (Ok(have), Some(pack)) => packdiff::really_edited(&f.rel, &have, &pack),
+                        // Can't tell: the server's copy stays.
+                        _ => true,
+                    }
+            })
+            .map(|f| f.rel.clone())
+            .collect()
+    };
     let mut merged = HashMap::new();
     if let Some(b) = file_base {
         let conflicts: Vec<_> = files
@@ -473,6 +664,7 @@ pub fn plan(
             settings: Default::default(),
             settings_merged: Default::default(),
             quiet,
+            your_edits,
             owners,
         },
         pack: pack.clone(),
@@ -483,6 +675,7 @@ pub fn plan(
         kept,
         kept_versions,
         from_file_id: marker.as_ref().map_or(0, |m| m.server_pack_file_id),
+        plan_id: None,
     })
 }
 
@@ -694,6 +887,49 @@ fn mod_changes(
     (out, kept, added)
 }
 
+/// The pack version a server runs, for its page: from its server pack
+/// record (`marker`, which every update from a server pack writes), else
+/// the pack its own hopper.json names (`own`). Never the paired instance's
+/// version on its own word: the instance updates first and the server can
+/// stay behind. `paired` only names a version both are on.
+pub fn server_version(own: Option<&crate::instances::PackRef>, marker: Option<&Marker>, paired: Option<&crate::instances::PackRef>) -> Option<String> {
+    let pid = paired.map_or(0, |p| p.project_id);
+    let same_pack = |id: u64| pid == 0 || id == pid;
+    let named = |p: &crate::instances::PackRef| Some(p.version.trim().to_string()).filter(|v| !v.is_empty());
+    if let Some(m) = marker.filter(|m| m.pack_file_id != 0 && same_pack(m.project_id)) {
+        if let Some(v) = [paired, own].into_iter().flatten().find(|p| p.file_id == m.pack_file_id).and_then(named) {
+            return Some(v);
+        }
+        let label = crate::instance_ops::pack_version_label(&m.server_pack);
+        return Some(if label.is_empty() { m.server_pack.clone() } else { label }).filter(|v| !v.is_empty());
+    }
+    own.filter(|p| same_pack(p.project_id)).and_then(named)
+}
+
+/// The instance update dialog's line about its paired server `name`.
+/// `auto`: "Update paired servers" is on, so the mods go right after the
+/// update; the server's files (and the picks kept here) go when it is
+/// updated from its server pack.
+pub fn paired_line(name: &str, auto: bool) -> String {
+    if auto {
+        format!("{name} gets this update's mods too while it's offline, and the rest when you sync it.")
+    } else {
+        format!("{name} gets this update too when you sync it.")
+    }
+}
+
+/// After a server pack update, when `n` mods on the server are older than
+/// the pack's own (server packs are sometimes built from an older list).
+pub fn behind_note(n: usize) -> Option<String> {
+    (n > 0).then(|| {
+        format!(
+            "The server pack has older versions of {} than the pack you play. Server sync updates {}.",
+            crate::words::count(n, "mod"),
+            if n == 1 { "it" } else { "them" }
+        )
+    })
+}
+
 /// What [`apply`] did.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Report {
@@ -703,9 +939,35 @@ pub struct Report {
     pub removed: usize,
     pub panel: Option<String>,
     pub backups: Option<PathBuf>,
+    /// The instance's picks written to the server ([`Picks::carry`]).
+    #[serde(default)]
+    pub carried: Vec<String>,
+    /// Picks not written: the server has its own edit of the file.
+    #[serde(default)]
+    pub kept_server: Vec<String>,
 }
 
 impl Report {
+    /// What happened to the instance's picks, for a note: `None` when
+    /// none were sent.
+    pub fn picks_note(&self) -> Option<String> {
+        let name = |rel: &String| rel.rsplit('/').next().unwrap_or(rel).to_string();
+        let list = |v: &[String]| {
+            let names: Vec<String> = v.iter().map(name).collect();
+            // Four names still read as a sentence; a long list says how many.
+            if names.len() > 4 { crate::words::names(&names, 3) } else { crate::groupdeps::and_list(&names) }
+        };
+        let mut out = Vec::new();
+        if !self.carried.is_empty() {
+            out.push(format!("Your picks for {} went to the server too.", list(&self.carried)));
+        }
+        if !self.kept_server.is_empty() {
+            let it = if self.kept_server.len() == 1 { "it was" } else { "they were" };
+            out.push(format!("Kept the server's own {}: {it} changed on the server too.", list(&self.kept_server)));
+        }
+        (!out.is_empty()).then(|| out.join(" "))
+    }
+
     pub fn summary(&self) -> String {
         let mut parts = Vec::new();
         if let Some((from, to)) = &self.loader {
@@ -721,13 +983,13 @@ impl Report {
     }
 }
 
-/// Updates `server` as `p` says. `take` holds the conflicting files where
-/// the pack's copy wins. Refuses while the server answers a ping. Replaced
-/// and removed files go to `.hopper-backups/<time>/server-pack-update/`.
+/// Updates `server` as `p` with `picks` says. Refuses while the server
+/// answers a ping. Replaced and removed files go to
+/// `.hopper-backups/<time>/server-pack-update/`.
 pub fn apply(
     server: &ServerInfo,
     p: &ServerPlan,
-    take: &HashSet<String>,
+    picks: &Picks,
     host: &str,
     java: &Path,
     panel: Option<&dyn crate::panel::ServerPanel>,
@@ -735,8 +997,10 @@ pub fn apply(
 ) -> anyhow::Result<Report> {
     // A server on a Hopper Server: the panel updates its own files.
     if let Some(r) = &server.remote {
-        return crate::hopperd::Client::for_remote(r)?.pack_apply(&r.id, p, take, job);
+        return crate::hopperd::Client::for_remote(r)?.pack_apply(&r.id, p, picks, job);
     }
+    let p = &p.picked(picks);
+    let take = &picks.take;
     crate::remotefs::local_only(&server.root, "Updating the server's pack")?;
     if matches!(server::ping(host, server.port()), Status::Online { .. }) {
         bail!("{} is running. Stop it first.", server.name);
@@ -779,10 +1043,11 @@ pub fn apply(
         let dest = backups.join(rel);
         fs::create_dir_all(dest.parent().unwrap_or(&backups))?;
         if keep {
-            fs::copy(&src, &dest)?;
+            fs::copy(&src, &dest).with_context(|| format!("setting aside {rel}"))?;
         } else {
             fs::rename(&src, &dest)
-                .or_else(|_| fs::copy(&src, &dest).and_then(|_| fs::remove_file(&src)))?;
+                .or_else(|_| fs::copy(&src, &dest).and_then(|_| fs::remove_file(&src)))
+                .with_context(|| format!("setting aside {rel}"))?;
         }
         Ok(())
     };
@@ -852,8 +1117,28 @@ pub fn apply(
     for (rel, bytes) in &o.write {
         let out = root.join(rel);
         fs::create_dir_all(out.parent().unwrap_or(root))?;
-        fs::write(out, bytes)?;
+        fs::write(out, bytes).with_context(|| format!("writing {rel}"))?;
         report.files += 1;
+    }
+    // The paired instance's picks, where the server hasn't its own edit.
+    let level = server.properties.get("level-name").cloned().unwrap_or_else(|| "world".into());
+    for c in &picks.carry {
+        // Sent by a client: only server folders' settings and scripts.
+        if !join_relevant(&c.rel) || !updatable(&c.rel, &level) {
+            continue;
+        }
+        let path = root.join(&c.rel);
+        let have = fs::read(&path).ok();
+        match carry_verdict(plan, take, &c.rel, have.as_deref(), c.text.as_bytes()) {
+            Carry::Same => {}
+            Carry::KeepServer => report.kept_server.push(c.rel.clone()),
+            Carry::Write => {
+                stash(&c.rel, true)?;
+                fs::create_dir_all(path.parent().unwrap_or(root))?;
+                fs::write(&path, &c.text).with_context(|| format!("writing {}", c.rel))?;
+                report.carried.push(c.rel.clone());
+            }
+        }
     }
     job.progress(total, total);
 
@@ -1181,7 +1466,7 @@ fn real_server_pack_update() {
     assert!(p.loader.is_none());
     assert_eq!(p.kept.added, 1, "my-own-mod stays");
 
-    let r = apply(&server, &p, &HashSet::new(), "127.0.0.1", Path::new("java"), None, &job).unwrap();
+    let r = apply(&server, &p, &Picks::default(), "127.0.0.1", Path::new("java"), None, &job).unwrap();
     println!("{}", r.summary());
     assert_eq!(fs::read_to_string(root.join("world/level.dat")).unwrap(), "keep");
     assert_eq!(fs::read_to_string(root.join("ops.json")).unwrap(), "[]");
@@ -1210,4 +1495,167 @@ fn real_server_pack_update() {
     assert!(written.is_file(), "{} written", written.display());
     assert_eq!(recorded(&root).unwrap().server_pack_file_id, p.plan.file.id);
     let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(test)]
+mod picks_tests {
+    use super::*;
+    use crate::packdiff::FileChange;
+
+    fn plan(files: &[(&str, FileAction)], same: &[&str]) -> UpdatePlan {
+        let mut p = UpdatePlan::sample(0, 0);
+        p.mods.clear();
+        p.files = files.iter().map(|(r, a)| FileChange { rel: r.to_string(), action: *a }).collect();
+        p.same = same.iter().map(|s| s.to_string()).collect();
+        p
+    }
+
+    #[test]
+    fn only_files_a_server_uses_are_carried() {
+        for rel in [
+            "config/ae2-common.toml",
+            "config/mekanism/general.toml",
+            "defaultconfigs/ftbultimine-server.snbt",
+            "kubejs/server_scripts/recipes.js",
+            "kubejs/startup_scripts/items.js",
+            "kubejs/data/tnp/recipes/x.json",
+            "scripts/crafttweaker.zs",
+        ] {
+            assert!(join_relevant(rel), "{rel}");
+        }
+        for rel in [
+            "options.txt",
+            "config/jei-client.toml",
+            "config/fml.toml",
+            "config/ae2-client.toml",
+            "kubejs/client_scripts/tooltips.js",
+            "kubejs/assets/x/lang/en_us.json",
+            "resourcepacks/x.zip",
+            "config/../server.properties",
+            "/etc/passwd",
+            "C:/Windows/x.toml",
+            "config",
+        ] {
+            assert!(!join_relevant(rel), "{rel}");
+        }
+    }
+
+    /// The live test (2026-12-18): the admin's own ftbultimine-server.snbt
+    /// was overwritten. The player's pick for a file the server edited
+    /// itself never replaces the server's: it stays and is reported.
+    #[test]
+    fn a_pick_writes_over_the_pack_copy_but_never_over_the_servers_edit() {
+        let mut p = plan(
+            &[
+                ("config/kept-by-server.toml", FileAction::KeepYours),
+                ("config/rewritten.toml", FileAction::KeepYours),
+                ("config/merged.toml", FileAction::Merge),
+                ("config/conflict-kept.toml", FileAction::Conflict),
+                ("config/conflict-taken.toml", FileAction::Conflict),
+                ("config/updated.toml", FileAction::Update),
+            ],
+            &["config/same.toml"],
+        );
+        p.your_edits = vec!["config/kept-by-server.toml".into()];
+        let take: HashSet<String> = ["config/conflict-taken.toml".to_string()].into();
+        let v = |rel: &str, have: Option<&[u8]>| carry_verdict(&p, &take, rel, have, b"mine");
+        assert_eq!(v("config/kept-by-server.toml", Some(b"admin")), Carry::KeepServer);
+        // A mod on the server wrote its settings out again: no admin edit.
+        assert_eq!(v("config/rewritten.toml", Some(b"pack, reordered")), Carry::Write);
+        assert_eq!(v("config/merged.toml", Some(b"merged")), Carry::KeepServer);
+        assert_eq!(v("config/conflict-kept.toml", Some(b"admin")), Carry::KeepServer);
+        assert_eq!(v("config/conflict-taken.toml", Some(b"pack")), Carry::Write);
+        assert_eq!(v("config/updated.toml", Some(b"pack")), Carry::Write);
+        assert_eq!(v("config/same.toml", Some(b"pack")), Carry::Write);
+        // Not in the server pack and the server has its own copy: its own.
+        assert_eq!(v("kubejs/server_scripts/admin.js", Some(b"admin")), Carry::KeepServer);
+        assert_eq!(v("kubejs/server_scripts/new.js", None), Carry::Write);
+        assert_eq!(v("config/kept-by-server.toml", Some(b"mine")), Carry::Same);
+    }
+
+    #[test]
+    fn picks_noted_for_a_version_go_with_that_version_only() {
+        let dir = std::env::temp_dir().join(format!("hopper-picks-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("config")).unwrap();
+        fs::create_dir_all(dir.join("kubejs/server_scripts")).unwrap();
+        fs::write(dir.join("config/ae2-common.toml"), "mine = true").unwrap();
+        fs::write(dir.join("kubejs/server_scripts/a.js"), "// mine").unwrap();
+        fs::write(dir.join("options.txt"), "fov:90").unwrap();
+        let kept = ["config/ae2-common.toml", "kubejs/server_scripts/a.js", "options.txt"].map(String::from);
+        note_picks(&dir, 87, &kept);
+        let c = carry_for(&dir, 87);
+        let rels: Vec<&str> = c.iter().map(|f| f.rel.as_str()).collect();
+        assert_eq!(rels, ["config/ae2-common.toml", "kubejs/server_scripts/a.js"], "client settings stay home");
+        assert_eq!(c[0].text, "mine = true");
+        assert!(carry_for(&dir, 85).is_empty(), "another version gets none");
+        // An update that kept nothing clears the note.
+        note_picks(&dir, 88, &[]);
+        assert!(!dir.join(PICKS_FILE).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn picks_make_the_mod_choices_on_the_plan() {
+        let mut up = plan(&[], &[]);
+        up.mods = vec![
+            ModChange { name: "a".into(), from: "Needed-1.0.jar".into(), action: ModAction::Remove, ..Default::default() },
+            ModChange { name: "b".into(), from: "gone-1.0.jar".into(), action: ModAction::Remove, ..Default::default() },
+        ];
+        let mut sp = ServerPlan::of(up);
+        sp.kept_versions = vec![ModChange { name: "c".into(), from: "c-2.jar".into(), to: "c-1.jar".into(), action: ModAction::Update, ..Default::default() }];
+        let none = sp.picked(&Picks::default());
+        assert_eq!(none.plan.mods.len(), 2);
+        let p = sp.picked(&Picks { keep: ["needed-1.0.jar".to_string()].into(), reset_versions: true, ..Default::default() });
+        let froms: Vec<&str> = p.plan.mods.iter().map(|m| m.from.as_str()).collect();
+        assert_eq!(froms, ["gone-1.0.jar", "c-2.jar"]);
+        // Applying the picked plan again changes nothing more.
+        assert_eq!(p.picked(&Picks::default()).plan.mods.len(), 2);
+    }
+
+    #[test]
+    fn the_report_says_where_the_picks_went() {
+        let r = Report {
+            carried: vec!["config/ae2-common.toml".into(), "kubejs/server_scripts/a.js".into()],
+            kept_server: vec!["defaultconfigs/ftbultimine-server.snbt".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            r.picks_note().unwrap(),
+            "Your picks for ae2-common.toml and a.js went to the server too. Kept the server's own ftbultimine-server.snbt: it was changed on the server too."
+        );
+        let many = Report { carried: (1..=8).map(|i| format!("config/m{i}.toml")).collect(), ..Default::default() };
+        assert_eq!(many.picks_note().unwrap(), "Your picks for m1.toml, m2.toml, m3.toml and 5 more went to the server too.");
+        assert_eq!(Report::default().picks_note(), None);
+        assert_eq!(behind_note(0), None);
+        assert_eq!(behind_note(3).unwrap(), "The server pack has older versions of 3 mods than the pack you play. Server sync updates them.");
+    }
+
+    /// The live test (2026-12-18): the server page said v8.7 (the
+    /// instance's) while the server's files were still 8.5.
+    #[test]
+    fn the_server_page_names_the_servers_own_version() {
+        use crate::instances::PackRef;
+        let pr = |file_id: u64, version: &str| PackRef { project_id: 7, file_id, version: version.into(), ..Default::default() };
+        let inst = pr(870, "8.7");
+        let m = |pack_file_id: u64, server_pack: &str| Marker { project_id: 7, pack_file_id, server_pack_file_id: 1, server_pack: server_pack.into() };
+        // Behind: the record's server pack names it.
+        assert_eq!(server_version(None, Some(&m(850, "ServerFiles-8.5.zip")), Some(&inst)).as_deref(), Some("8.5"));
+        // Its own hopper.json, on the same file as the record.
+        assert_eq!(server_version(Some(&pr(850, "8.5")), Some(&m(850, "x.zip")), Some(&inst)).as_deref(), Some("8.5"));
+        // Caught up: the pack's own name for the version.
+        assert_eq!(server_version(None, Some(&m(870, "ServerFiles-8.7.zip")), Some(&inst)).as_deref(), Some("8.7"));
+        // No record: its hopper.json, never the instance's word.
+        assert_eq!(server_version(Some(&pr(850, "8.5")), None, Some(&inst)).as_deref(), Some("8.5"));
+        assert_eq!(server_version(None, None, Some(&inst)), None);
+        // Another pack's record or hopper.json doesn't count.
+        let other = PackRef { project_id: 9, file_id: 1, version: "1.0".into(), ..Default::default() };
+        assert_eq!(server_version(Some(&other), None, Some(&inst)), None);
+    }
+
+    #[test]
+    fn the_instance_dialog_names_its_paired_server() {
+        assert_eq!(paired_line("DrunkGamblers", false), "DrunkGamblers gets this update too when you sync it.");
+        assert!(paired_line("DrunkGamblers", true).starts_with("DrunkGamblers gets this update's mods too"));
+    }
 }

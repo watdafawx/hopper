@@ -143,6 +143,19 @@ pub fn node_name(panel: &str, node: &str) -> String {
     NODE_NAMES.lock().unwrap_or_else(|e| e.into_inner()).get(&(panel.to_string(), node.to_string())).cloned().unwrap_or_else(|| node.to_string())
 }
 
+/// A server pack update's `/pack/apply` body: the plan's id and the picks
+/// when the panel kept the plan, else the whole plan with its mod choices
+/// made (an older panel).
+fn pack_apply_body(plan: &crate::server_pack_update::ServerPlan, picks: &crate::server_pack_update::Picks) -> Value {
+    match &plan.plan_id {
+        Some(plan_id) => json!({
+            "plan_id": plan_id, "take": picks.take, "keep": picks.keep, "reset_versions": picks.reset_versions,
+            "carry": picks.carry, "report": true,
+        }),
+        None => json!({ "plan": plan.picked(picks), "take": picks.take, "carry": picks.carry, "report": true }),
+    }
+}
+
 /// The job a panel's answer started: a number for its own, `"<node>:7"`
 /// for one a node runs (the main passes the node's job on under that id).
 fn job_id(v: &Value) -> Option<String> {
@@ -562,6 +575,8 @@ fn reply(resp: anyhow::Result<ureq::http::Response<ureq::Body>>) -> anyhow::Resu
     match status {
         200..=299 => Ok(v),
         401 => bail!("Hopper Server doesn't know this PC any more. Pair again in Settings → Server panel."),
+        // axum's own refusal is plain text, no JSON error.
+        413 => Err(Refused { status, retry_after, msg: "Hopper Server turned the request away: it was too large.".into() }.into()),
         _ => Err(Refused {
             status,
             retry_after,
@@ -1150,22 +1165,30 @@ impl Client {
             &format!("/servers/{}/pack/plan", enc(id)),
             json!({ "inst": inst, "pack": pack, "compare": compare, "cf_key": crate::cf::api_key().unwrap_or(""), "keep_days": keep_days() }),
         )?;
-        let result = self.follow(&job_id(&v).context("no job id")?, job)?;
-        Ok(serde_json::from_value(result)?)
+        let plan_job = job_id(&v).context("no job id")?;
+        let result = self.follow(&plan_job, job)?;
+        let mut plan: crate::server_pack_update::ServerPlan = serde_json::from_value(result)?;
+        // A panel that keeps the plan is sent its id back, not the plan.
+        if self.can(PACK_APPLY_ID) && node_of(id).is_none() {
+            plan.plan_id = Some(plan_job);
+        }
+        Ok(plan)
     }
 
-    /// Applies a server pack update on the panel.
+    /// Applies a server pack update on the panel: by the plan's id when the
+    /// panel kept it (the body is then only the picks), else the whole plan
+    /// with the mod choices made here.
     pub fn pack_apply(
         &self,
         id: &str,
         plan: &crate::server_pack_update::ServerPlan,
-        take: &std::collections::HashSet<String>,
+        picks: &crate::server_pack_update::Picks,
         job: &crate::jobs::Job,
     ) -> anyhow::Result<crate::server_pack_update::Report> {
-        let v = self.post(
-            &format!("/servers/{}/pack/apply", enc(id)),
-            json!({ "plan": plan, "take": take, "cf_key": crate::cf::api_key().unwrap_or(""), "keep_days": keep_days() }),
-        )?;
+        let mut body = pack_apply_body(plan, picks);
+        body["cf_key"] = json!(crate::cf::api_key().unwrap_or(""));
+        body["keep_days"] = json!(keep_days());
+        let v = self.post(&format!("/servers/{}/pack/apply", enc(id)), body)?;
         let result = self.follow(&job_id(&v).context("no job id")?, job)?;
         Ok(serde_json::from_value(result)?)
     }
@@ -2288,6 +2311,9 @@ pub const OLD_PANEL: &str = "This Hopper Server is too old to pair with this ver
 pub const OLD_HOPPER: &str = "This version of Hopper is too old to pair with this Hopper Server. Update Hopper, then pair again.";
 /// The panel capability (in its hello) for commit-and-reveal pairing.
 pub const PAIR_COMMIT: &str = "pair.commit";
+/// The panel capability for a server pack update applied by its plan's id
+/// (it keeps the desktop's plans), with the instance's picks carried along.
+pub const PACK_APPLY_ID: &str = "pack.apply_id";
 
 /// The random nonce a joining side (a desktop, a node) picks before it
 /// learns the request's id and secret.
@@ -2346,6 +2372,39 @@ pub fn device_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The live test (2026-12-18): a big pack's compared plan was 3 MB, the
+    /// panel turned it away (axum's 2 MB), and the desktop said "can't
+    /// reach". A plan the panel kept goes back as its id and the picks.
+    #[test]
+    fn a_kept_plan_is_applied_by_its_id_and_the_picks_alone() {
+        use crate::server_pack_update::{CarryFile, Picks, ServerPlan};
+        let mut plan = ServerPlan::of(crate::packdiff::UpdatePlan::sample(40_000, 500));
+        let picks = Picks {
+            take: ["config/edited-0001.toml".to_string()].into(),
+            keep: ["needed-1.0.jar".to_string()].into(),
+            reset_versions: true,
+            carry: vec![CarryFile { rel: "config/ae2-common.toml".into(), text: "x = 1".into() }],
+        };
+        let whole = pack_apply_body(&plan, &picks).to_string().len();
+        assert!(whole > 2 << 20, "the sample is as big as the live one: {whole}");
+        plan.plan_id = Some("42".into());
+        let body = pack_apply_body(&plan, &picks);
+        assert!(body.to_string().len() < 4096, "{}", body.to_string().len());
+        assert_eq!(body["plan_id"], "42");
+        assert!(body.get("plan").is_none());
+        assert_eq!(body["reset_versions"], true);
+        assert_eq!(body["keep"][0], "needed-1.0.jar");
+        assert_eq!(body["carry"][0]["rel"], "config/ae2-common.toml");
+        assert_eq!(body["report"], true);
+    }
+
+    #[test]
+    fn a_panel_refusing_a_large_request_says_so() {
+        let resp = ureq::http::Response::builder().status(413).body(ureq::Body::builder().data("Failed to buffer the request body: length limit exceeded")).unwrap();
+        let e = reply(Ok(resp)).unwrap_err().to_string();
+        assert_eq!(e, "Hopper Server turned the request away: it was too large.");
+    }
 
     #[test]
     fn who_may_manage_a_panel() {

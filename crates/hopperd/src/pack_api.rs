@@ -18,7 +18,7 @@
 use crate::api::{ApiError, ApiResult, bad, not_found, require, require_owner};
 use crate::servers::Entry;
 use crate::App;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -39,7 +39,9 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/v1/servers/{id}/pack/changelog", get(changelog))
         .route("/api/v1/servers/{id}/pack/plan", post(plan))
         .route("/api/v1/servers/{id}/pack/diff", get(diff))
-        .route("/api/v1/servers/{id}/pack/apply", post(apply))
+        // A desktop older than plans kept by id sends the whole plan: a big
+        // pack's is megabytes, past axum's 2 MB default.
+        .route("/api/v1/servers/{id}/pack/apply", post(apply).layer(DefaultBodyLimit::max(APPLY_MAX_BODY)))
         .route("/api/v1/settings/pack-switch", get(switch_setting).put(set_switch_setting))
         .route("/api/v1/pack-updates", get(all_updates))
         .route("/api/v1/jobs/{job}", get(job))
@@ -315,13 +317,30 @@ async fn all_updates(State(app): State<Arc<App>>, headers: HeaderMap, method: Me
 
 // ---- planning ---------------------------------------------------------------------------------
 
-/// Plans the web panel made, by job id: (server id, plan). One per server.
+/// Plans made here, by job id: (server id, plan). One per server, the
+/// newest. Kept until an update with it went through, so a retry after a
+/// failed one applies the very same plan.
 static PLANS: Mutex<Option<HashMap<u64, (String, ServerPlan)>>> = Mutex::new(None);
 
-fn take_plan(job: u64, server: &str) -> Option<ServerPlan> {
+/// Most a desktop's apply sends: the whole plan, from desktops older than
+/// plans kept by id.
+const APPLY_MAX_BODY: usize = 32 << 20;
+
+fn keep_plan(job: u64, server: &str, p: ServerPlan) {
     let mut g = PLANS.lock().unwrap();
-    let m = g.as_mut()?;
-    (m.get(&job)?.0 == server).then(|| m.remove(&job).map(|(_, p)| p))?
+    let m = g.get_or_insert_with(HashMap::new);
+    m.retain(|_, (s, _)| s != server);
+    m.insert(job, (server.to_string(), p));
+}
+
+fn plan_of(job: u64, server: &str) -> Option<ServerPlan> {
+    with_plan(job, server, ServerPlan::clone)
+}
+
+fn drop_plan(job: u64) {
+    if let Some(m) = PLANS.lock().unwrap().as_mut() {
+        m.remove(&job);
+    }
 }
 
 fn with_plan<T>(job: u64, server: &str, f: impl FnOnce(&ServerPlan) -> T) -> Option<T> {
@@ -374,6 +393,10 @@ async fn plan(
             let server = hopper_core::server::load(&e.root);
             let r = spu::plan(&server, &inst, &pack, compare, job);
             hopper_core::modpack::prune_packs_older_than(keep_days);
+            // Kept here too: the desktop applies it by this job's id.
+            if let Ok(p) = &r {
+                keep_plan(job.id(), &e.id, p.clone());
+            }
             r
         });
         return Ok(Json(json!({ "job": job })));
@@ -410,10 +433,7 @@ async fn plan(
         let p = spu::plan(&server, &inst, &pack, web_compare, job)?;
         hopper_core::modpack::prune_packs_older_than(keep_days);
         let out = summary(job.id(), &p);
-        let mut g = PLANS.lock().unwrap();
-        let m = g.get_or_insert_with(HashMap::new);
-        m.retain(|_, (s, _)| s != &e.id);
-        m.insert(job.id(), (e.id.clone(), p));
+        keep_plan(job.id(), &e.id, p);
         Ok(out)
     });
     Ok(Json(json!({ "job": job })))
@@ -620,22 +640,28 @@ async fn diff(
 
 #[derive(Deserialize)]
 struct ApplyBody {
-    /// Desktop: the whole plan.
+    /// Desktops before plans kept by id: the whole plan, its mod choices
+    /// made.
     #[serde(default)]
     plan: Option<ServerPlan>,
-    /// Web: the plan job's id.
+    /// The plan job's id: the web panel, and desktops since plans are kept.
     #[serde(default)]
     plan_id: Option<String>,
     /// Conflicting files where the pack's copy wins.
     #[serde(default)]
     take: HashSet<String>,
-    /// Web: dropped mods one of the server's own mods needs, kept (their
-    /// files).
+    /// Dropped mods one of the server's own mods needs, kept (their files).
     #[serde(default)]
-    keep: Vec<String>,
-    /// Web: mods on the server's own versions go to the pack's too.
+    keep: HashSet<String>,
+    /// Mods on the server's own versions go to the pack's too.
     #[serde(default)]
     reset_versions: bool,
+    /// Desktop: the paired instance's picks for the server's files.
+    #[serde(default)]
+    carry: Vec<spu::CarryFile>,
+    /// Desktop: answer with the full report, not the web panel's summary.
+    #[serde(default)]
+    report: bool,
     #[serde(default)]
     cf_key: String,
     #[serde(default)]
@@ -655,33 +681,31 @@ async fn apply(
         return Err(ApiError(StatusCode::CONFLICT, format!("{} is running. Stop it first.", e.name)));
     }
     ensure_cf_key(&b.cf_key);
-    let web = b.plan.is_none();
-    let mut plan = match (b.plan, b.plan_id.as_deref().and_then(|p| p.trim().parse::<u64>().ok())) {
+    // A desktop with the whole plan sends `report` too only since plans
+    // are kept; older ones sent a plan alone.
+    let web = !b.report && b.plan.is_none();
+    let plan_job = b.plan_id.as_deref().and_then(|p| p.trim().parse::<u64>().ok());
+    let plan = match (b.plan, plan_job) {
         (Some(p), _) => p,
-        (None, Some(job)) => take_plan(job, &id).ok_or_else(|| bad("That comparison is gone: compare again."))?,
+        // Never another plan in its place: a retry applies what was reviewed.
+        (None, Some(job)) => plan_of(job, &id).ok_or_else(|| bad("That comparison is gone (Hopper Server restarted since?): compare again."))?,
         (None, None) => return Err(bad("Which update?")),
     };
-    // Desktop resets in the plan it sends; the web panel asks here.
-    if b.reset_versions {
-        plan.reset_versions();
-    }
-    if !b.keep.is_empty() {
-        let keep: HashSet<String> = b.keep.iter().map(|k| k.to_lowercase()).collect();
-        plan.plan
-            .mods
-            .retain(|m| !(m.action == hopper_core::packdiff::ModAction::Remove && keep.contains(&m.from.to_lowercase())));
-    }
+    let picks = spu::Picks { take: b.take, keep: b.keep, reset_versions: b.reset_versions, carry: b.carry };
     log::info!("{}: updating from {}", e.name, plan.plan.file.display_name);
     let title = format!("{} → {}", e.name, plan.pack.display_name);
     let keep_days = b.keep_days.unwrap_or(KEEP_DAYS);
-    let take = b.take;
     let job = spawn(&app, title, move |job| {
         let server = hopper_core::server::load(&e.root);
         // NeoForge's installer runs with the server's own Java.
         let java = server.java.clone().map(std::path::PathBuf::from).unwrap_or_else(|| "java".into());
-        let r = spu::apply(&server, &plan, &take, "127.0.0.1", &java, None, job);
+        let r = spu::apply(&server, &plan, &picks, "127.0.0.1", &java, None, job);
         hopper_core::modpack::prune_packs_older_than(keep_days);
         let r = r?;
+        // Done with: a failed update keeps it for the retry.
+        if let Some(j) = plan_job {
+            drop_plan(j);
+        }
         after_update(&e, &plan);
         if !web {
             return Ok(serde_json::to_value(&r)?);
@@ -766,6 +790,51 @@ async fn cancel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The live test (2026-12-18): after a failed update the desktop's
+    /// retry fell back to a quick plan and overwrote the server's edits. A
+    /// kept plan stays until an update with it went through, for that
+    /// server only, and a new comparison replaces it.
+    #[test]
+    fn a_plan_stays_until_its_update_went_through() {
+        let up = hopper_core::packdiff::UpdatePlan::sample(1, 0);
+        let p = ServerPlan {
+            pack: up.file.clone(),
+            plan: up,
+            loader: None,
+            base: None,
+            base_assumed: false,
+            mods_note: None,
+            kept: Default::default(),
+            kept_versions: Vec::new(),
+            from_file_id: 0,
+            plan_id: None,
+        };
+        let (job, srv) = (9_000_001, "plans-test-a");
+        keep_plan(job, srv, p.clone());
+        assert!(plan_of(job, srv).is_some());
+        // A failed try took a copy: it's still there for the next.
+        assert!(plan_of(job, srv).is_some());
+        assert!(plan_of(job, "plans-test-b").is_none(), "another server's id gets nothing");
+        // A new comparison for the server replaces it.
+        keep_plan(job + 1, srv, p);
+        assert!(plan_of(job, srv).is_none());
+        drop_plan(job + 1);
+        assert!(plan_of(job + 1, srv).is_none());
+    }
+
+    #[test]
+    fn an_apply_body_with_the_picks_parses() {
+        let b: ApplyBody = serde_json::from_value(json!({
+            "plan_id": "12", "take": ["config/a.toml"], "keep": ["x.jar"], "reset_versions": true,
+            "carry": [{ "rel": "config/ae2-common.toml", "text": "a" }], "report": true,
+        }))
+        .unwrap();
+        assert_eq!((b.plan_id.as_deref(), b.report, b.carry.len(), b.keep.len()), (Some("12"), true, 1, 1));
+        // The web panel's body, as before.
+        let w: ApplyBody = serde_json::from_value(json!({ "plan_id": "12", "take": [], "keep": [] })).unwrap();
+        assert!(!w.report && w.plan.is_none());
+    }
 
     #[test]
     fn pack_from_link_and_record() {
