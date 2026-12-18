@@ -15,6 +15,7 @@
   import { crashesChanged } from './lib/crashseen.svelte.js';
   import LogText from './LogText.svelte';
   import ModPeek from './ModPeek.svelte';
+  import ProjectPeek from './lib/ProjectPeek.svelte';
   import SelectionBar from './lib/SelectionBar.svelte';
   import { Selection } from './lib/selection.svelte.js';
 
@@ -37,6 +38,8 @@
   let listErr = $state('');
   let picked = $state('');
   let peek = $state(null);
+  // A mod the server doesn't have (a crash says it needs it): its site page.
+  let projectPeek = $state(null);
 
   // The panel works out a few verdicts per ask; ask again until done.
   let more = 0;
@@ -263,7 +266,7 @@
         {#if picked}
           <!-- A report the card can't draw still gets a card, never an empty side. -->
           <svelte:boundary onerror={(e) => console.error('crash card', e)}>
-            <div class="cardw"><CrashCard {server} path={picked} times={timesOf(pickedRow)} fixes={picked === list?.[0]?.path && settled} onPeek={(m) => (peek = m)} {onShare} {openFile} {openHistory} /></div>
+            <div class="cardw"><CrashCard {server} path={picked} times={timesOf(pickedRow)} fixes={picked === list?.[0]?.path && settled} onPeek={(m) => ((projectPeek = null), (peek = m))} onProject={(p) => ((peek = null), (projectPeek = p))} {onShare} {openFile} {openHistory} /></div>
             {#snippet failed(error)}
               <div class="card col">
                 <b class="small">Hopper couldn't show this report</b>
@@ -279,6 +282,7 @@
           <div class="muted small">Pick a crash report to see what Hopper makes of it.</div>
         {/if}
       </div>
+      {#if projectPeek}<ProjectPeek source={projectPeek.source} id={projectPeek.id} onClose={() => (projectPeek = null)} />{/if}
       {#if peek}<ModPeek {server} mod={peek} onClose={() => (peek = null)} onChanged={() => {}} onUpdate={() => { peek = null; openMods(); }} />{/if}
     </div>
   {:else if view === 'older'}
@@ -338,6 +342,7 @@
   .meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .sure.certain { color: var(--ink-green); background: var(--green-dim); }
   .sure.likely { color: var(--ink-gold); background: var(--gold-dim); }
+  .sure.possible { color: var(--ink-subtle); background: var(--hover); }
   .v.muted { color: var(--muted); }
   /* The card stands alone ("Open report" shows the report's own text). */
   .read { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; overflow: auto; }

@@ -8,20 +8,27 @@
   // `path` is the report under the server folder; `fixes` is true for the
   // newest crash of a stopped server (an old report is read-only).
   import { untrack } from 'svelte';
-  import { AlertTriangle, Bot, Check, ChevronDown, ChevronRight, Copy, Download, ExternalLink, FileText, History, Minus, Plus, Power, PowerOff, RefreshCw, Share2, Undo2, ArrowUp, X } from '@lucide/svelte';
+  import { AlertTriangle, Bot, Bug, Check, ChevronDown, ChevronRight, Copy, Download, ExternalLink, FileText, History, Info, Minus, Plus, Power, PowerOff, RefreshCw, Share2, Trash2, Undo2, ArrowUp, X } from '@lucide/svelte';
   import { api, post } from './lib/api.js';
   import { say } from './lib/toast.svelte.js';
   import { copyText } from './lib/browse.js';
   import { download } from './lib/transfers.svelte.js';
-  import { setOn } from './lib/modops.js';
+  import { setOn, removeMods } from './lib/modops.js';
+  import { followJob } from './lib/jobs.js';
+  import { confirmIt } from './lib/dialog.svelte.js';
+  import { ModIds } from './lib/modids.svelte.js';
+  import { readIds, LOADERS } from './lib/modids.js';
+  import { issueUrl } from './lib/report.js';
+  import PushPlayers from './lib/PushPlayers.svelte';
   import { exactLabel, fullDate } from './lib/worlds.js';
   import { canShareLog } from './lib/nodes.js';
   import { crashEpoch, cardPlayed, markCardPlayed } from './lib/crashseen.svelte.js';
   import { SERVER_LABELS, STAGES, whileWhat, stopAt, tickerEnd, passing, changeText, sureWhy, offLabel, withGaps, openable } from './lib/crashcard.js';
   import CrashTurnOff from './CrashTurnOff.svelte';
 
-  // onPeek(mod): an installed mod's panel. times: {n, first} when this failure came more than once.
-  let { server, path, fixes = false, times = null, onPeek, onShare, openFile, openHistory } = $props();
+  // onPeek(mod): an installed mod's panel; onProject({source, id}): a mod the server doesn't have, as its site
+  // lists it. times: {n, first} when this failure came more than once.
+  let { server, path, fixes = false, times = null, onPeek, onProject = null, onShare, openFile, openHistory } = $props();
 
   const sid = $derived(server.id);
   const base = $derived(`/servers/${encodeURIComponent(server.id)}`);
@@ -42,6 +49,17 @@
   let aiBusy = $state(false);
   let aiText = $state('');
   let aiCopied = $state(false);
+  // Where each mod id the crash says is missing stands now (installed since, the game or its loader, still missing).
+  let needsNow = $state({});
+  // Mod ids being added from this card (id -> what the job says).
+  let adding = $state({});
+  // A changed setting being sent to players (the push dialog's items).
+  let pushing = $state(null);
+  // A change put back from this card: {from, name}.
+  let back = $state(null);
+  // "Undo those changes": running, and what it put back and what it couldn't.
+  let undoing = $state(false);
+  let undone = $state(null);
   let seq = 0;
   // Fold the long chip lists.
   let allFailed = $state(false);
@@ -60,8 +78,10 @@
       const q = path ? `?path=${encodeURIComponent(path)}` : '';
       const [r, m] = await Promise.all([api(`${base}/crash/card${q}`), api(`${base}/mods/list`).catch(() => ({ mods: [] }))]);
       if (n !== seq) return;
+      if (data?.when !== r.when) back = null;
       data = r;
       mods = m.mods || [];
+      needsNow = r.needs || {};
       picking = null;
     } catch (e) {
       if (n === seq) err = e?.message || "Hopper couldn't read this report.";
@@ -79,6 +99,9 @@
     aiAsk = false;
     aiText = '';
     data = null;
+    back = null;
+    undone = null;
+    ids.reset();
     untrack(load);
   });
 
@@ -92,7 +115,7 @@
   // ---- the bar and its ticker ----------------------------------------------
   const stageIx = $derived(Math.max(0, STAGES.indexOf(card?.stage)));
   const modCount = $derived(on.length);
-  const labelOf = (i) => (i === 2 && stageIx === 2 && modCount ? `Loading ${modCount.toLocaleString()} mods` : labels[i]);
+  const labelOf = (i) => (i === 2 && stageIx === 2 && modCount ? `Loading ${modCount.toLocaleString()} ${modCount === 1 ? "mod" : "mods"}` : labels[i]);
   const ticker = $derived(card ? [...passing(on.map((m) => m.name)).map((n) => `Loading ${n}…`), tickerEnd(verdict)] : []);
   // The bar plays the first time this crash is shown in this browser (0.7 s, beside the answer); never again.
   const playKey = $derived(`${data?.when ?? ''}.${card?.report ?? path}`);
@@ -182,12 +205,170 @@
     }
   }
 
+  // ---- what the crash names, for the fixes -------------------------------------------
+  // The panel's own read of the crash (its suspects with the mods they need, the
+  // steps, the config switches): the card above decides who is to blame; these
+  // are the ways to fix it that the older card had too.
+  const ids = new ModIds();
+  const crash = $derived(data?.crash || null);
+  const suspects = $derived(crash?.suspects || []);
+  const susOf = (file) => suspects.find((s) => s.file_name === file) || null;
+  const needSuspects = $derived(suspects.filter((s) => s.needs?.length && !s.knock_on));
+  const switches = $derived(crash?.switches || []);
+  const switchedOff = $derived(crash?.switched_off || []);
+  const isItem = (sw) => !sw.kind || sw.kind === 'item';
+  const entries = $derived(card?.changes?.entries || []);
+  const sq = (t) => (t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const fileOfMod = (id) => suspects.find((s) => s.mod_id === id)?.file_name || mods.find((m) => sq(m.file).startsWith(sq(id)))?.file;
+  const wantIds = $derived.by(() => {
+    const want = new Set();
+    for (const s of needSuspects) for (const [id] of s.needs) want.add(id);
+    for (const sw of [...switches, ...switchedOff]) if (sw.mod_id && !fileOfMod(sw.mod_id)) want.add(sw.mod_id);
+    return [...want];
+  });
+  $effect(() => {
+    const list = wantIds;
+    if (list.length) untrack(() => ids.ask(base, list));
+  });
+  const idName = (id) => ids.nameOf(id, (f) => modOf(f)?.name || f);
+  const needNames = $derived.by(() => {
+    const m = new Map();
+    for (const s of needSuspects) for (const [id] of s.needs) if (idName(id)) m.set(id, idName(id));
+    return m;
+  });
+  const named = (t) => readIds(t || '', needNames);
+  const needState = (id) => needsNow[id] || 'missing';
+  // The mods the crash says are missing, in order.
+  const missing = $derived(needSuspects.flatMap((s) => s.needs.filter(([id]) => needState(id) === 'missing').map(([id, ver]) => ({ id, ver, who: s }))));
+  // Once everything a mod needs is installed, "Add what it needs" is done.
+  const stepsOf = (s) =>
+    s.needs?.length && s.needs.every(([id]) => needState(id) === 'installed')
+      ? (s.steps || []).map((t) => (/^add what /i.test(t) ? 'It has what it needs now. Start the server to try again.' : t))
+      : s.steps || [];
+  const stepSuspects = $derived(suspects.filter((s) => !s.knock_on && s.certainty !== 'Possible' && stepsOf(s).length));
+  // The lead's own update: rolling it back is the fix. A mod made for an older version of the mod it
+  // changes, after that one was updated: undoing the update is a second choice.
+  const rollback = $derived(data?.rollback || null);
+  const undoUpdate = $derived(rollback ? null : suspects.find((s) => s.partner && s.changed)?.changed || null);
+  const kept = $derived(entries.filter((e) => e.kept));
+  // The one filled button of the answer: a missing mod to add, the update to roll back, the mod to turn
+  // off (Sure), a setting that works around the crash, else Copy for AI.
+  const primary = $derived.by(() => {
+    if (!verdict) return '';
+    if (fixes && missing.length) return 'install';
+    if (verdict.case === 'sure') return !fixes ? '' : rollback && !back ? 'rollback' : 'off';
+    if (fixes && switches.some((sw) => !isItem(sw))) return 'switch';
+    return 'ai';
+  });
+  // A cause that isn't one mod, said by the crash itself.
+  const note = $derived(data?.advice || { Memory: 'Java ran out of memory. Give the server more in its Java settings.', Native: "Java itself crashed. Try another Java in the server's Java settings." }[data?.kind] || '');
+
+  // The card's Install for a mod the crash says is missing: found by its id on Modrinth or CurseForge and
+  // added with what it needs. The server starts again by hand.
+  async function installNeed(id) {
+    adding = { ...adding, [id]: 'Adding…' };
+    try {
+      const { job } = await post(`${base}/mods/install-needed`, { mod_id: id });
+      const r = await followJob(job, (st) => (adding = { ...adding, [id]: readIds(st.detail, new Map([[id, idName(id)]])) || 'Adding…' }));
+      needsNow = { ...needsNow, [id]: 'installed' };
+      say(`Added ${(r?.added?.length ? r.added : [idName(id) || id]).join(', ')}. Start the server to try again.`);
+      ids.ask(base, [id], true);
+      try {
+        mods = (await api(`${base}/mods/list`)).mods || mods;
+      } catch {
+        // the card keeps the mods it had
+      }
+    } catch (e) {
+      say(e.message, true);
+    } finally {
+      const { [id]: _done, ...rest } = adding;
+      adding = rest;
+    }
+  }
+
+  async function putBack(ch) {
+    busy = true;
+    try {
+      const r = await post(`${base}/crash/put-back`, { file: ch.file_name });
+      say(`${ch.from || 'The older version'} is back. ${ch.to || 'The newer one'} is in Mods › History.`);
+      const keep = { file: r.back, from: ch.from, name: ch.name };
+      await load();
+      back = keep;
+    } catch (e) {
+      say(e.message, true);
+    } finally {
+      busy = false;
+    }
+  }
+
+  // A mod that only works on a player's PC: out of the server (it goes to History, with Undo).
+  async function removeFromServer(c) {
+    busy = true;
+    if (await removeMods(base, [modOf(c.file_name)], alive)) await load();
+    busy = false;
+  }
+
+  // "Undo those changes": every change since the server last worked that History kept a copy of goes back, as one row in History.
+  async function undoAll() {
+    undoing = true;
+    try {
+      const r = await post(`${base}/crash/undo-changes`, {});
+      undone = r;
+      say(r.done.length ? `Put back ${r.done.length === 1 ? '1 change' : `${r.done.length} changes`}. The newer copies are in Mods › History. Start the server to try again.` : "Nothing could be put back.", !r.done.length);
+      await load();
+    } catch (e) {
+      say(e.message, true);
+    } finally {
+      undoing = false;
+    }
+  }
+
+  // Settings in the crash's mods' configs that work around it, keeping the mod. An item's switch asks first
+  // (it deletes the ones in worlds); the rest change on one click, show the change and can be undone.
+  const fromText = (sw) => sw.from || 'true';
+  const toText = (sw) => sw.to || 'false';
+  const fileName = (sw) => sw.file.split('/').pop();
+  const action = (sw) => (sw.kind === 'limit' ? `Raise ${sw.label} to ${toText(sw)}` : `Turn off ${sw.label}`);
+  const doneText = (sw) => (sw.kind === 'limit' ? `${sw.label} is ${toText(sw)}` : `${sw.label} is off`);
+  async function switchOff(sw) {
+    if (isItem(sw)) {
+      const ok = await confirmIt(`Turn off ${sw.label}?`, {
+        body: `Sets ${sw.key} to false in ${sw.file}, line ${sw.line}. Every ${sw.label} already in the worlds goes away. The config as it was goes to Mods › History.`,
+        ok: 'Turn off',
+      });
+      if (!ok) return;
+    }
+    busy = true;
+    try {
+      await post(`${base}/crash/switch-off`, { file: sw.file, key: sw.key });
+      say(`${doneText(sw)}. The old config is in Mods › History. Start the server to try again.`);
+      await load();
+    } catch (e) {
+      say(e.message, true);
+    } finally {
+      busy = false;
+    }
+  }
+  async function switchOn(sw) {
+    busy = true;
+    try {
+      await post(`${base}/crash/switch-on`, { file: sw.file, key: sw.key });
+      say(`${sw.kind === 'limit' ? `${sw.label} is ${fromText(sw)}` : `${sw.label} is on`} again. The config as it was is in Mods › History.`);
+      await load();
+    } catch (e) {
+      say(e.message, true);
+    } finally {
+      busy = false;
+    }
+  }
+  // The change as the push dialog takes it: players' Hopper applies it.
+  const pushItems = (sw) => [{ rel: sw.file, client_rel: sw.file, diffs: [{ path: sw.path || [], key: sw.key, label: sw.label, client: fromText(sw), server: toText(sw) }] }];
+
   // ---- details -------------------------------------------------------------------
   const failed = $derived(card?.knock_ons?.failed || []);
   const nearby = $derived(card?.knock_ons?.nearby || []);
   const tookDown = $derived(failed.length + nearby.length);
   const lines = $derived(withGaps(card?.excerpt?.lines || []));
-  const entries = $derived(card?.changes?.entries || []);
   const KIND = { added: Plus, updated: ArrowUp, rolled_back: Undo2, removed: Minus, turned_on: Power, turned_off: PowerOff };
   const day = (t) => exactLabel(t).replace(' · ', ', ').replace(/:\d\d$/, '');
   const kindLabel = (e) => (e.kind === 'updated' ? 'Updated' : e.kind === 'added' ? 'Added' : e.kind === 'removed' ? 'Removed' : e.kind === 'rolled_back' ? 'Rolled back' : e.kind === 'turned_on' ? 'Turned on' : 'Turned off');
@@ -228,11 +409,114 @@
 
 {#snippet modFile(file)}{@render mod({ file_name: file, name: modOf(file)?.name || file })}{/snippet}
 
-{#snippet offButton(c, main = false)}
+{#snippet offButton(c, main = false, long = false)}
   {#if !isOn(c.file_name)}
     <span class="done"><Check size={13} />{c.name} is off</span>
   {:else}
-    <button class="btn" class:pri={main} disabled={busy || !modOf(c.file_name)} title="You can turn it back on in Mods, and History can undo it." onclick={() => offClick(c)}><PowerOff size={14} />{main ? offLabel(c) : 'Turn off'}</button>
+    <button class="btn" class:pri={main} disabled={busy || !modOf(c.file_name)} title="You can turn it back on in Mods, and History can undo it." onclick={() => offClick(c)}><PowerOff size={14} />{main || long ? offLabel(c) : 'Turn off'}</button>
+  {/if}
+{/snippet}
+
+<!-- A mod the crash names by id ("needs arcane_framework"): the jar the server has (the same name and icon),
+     the project a mod site lists (its page opens beside the card), the game or loader by its name; the id
+     itself, quieter, only while the panel is still looking or when nothing is found. -->
+{#snippet idMod(id)}
+  {@const r = ids.refs[id]}
+  {#if r?.kind === 'installed'}
+    {@render modFile(r.file)}
+  {:else if r?.kind === 'project'}
+    <button class="mod" title="Open {r.name}" onclick={() => onProject?.(r)}>{#if r.icon}<img src={r.icon} alt="" width="18" height="18" loading="lazy" />{:else}<span class="ph sm">{initial(r.name)}</span>{/if}<b>{r.name}</b></button>
+  {:else if r?.kind === 'loader' || LOADERS[id]}
+    <span class="mod"><b>{LOADERS[id] || id}</b></span>
+  {:else}
+    <code class="rawid" title={r ? 'Hopper found no mod with this id' : 'Looking this mod up…'}>{id}</code>
+  {/if}
+{/snippet}
+
+<!-- The mods the crash says are missing, each with Install (the first one is the card's filled button when nothing better is). -->
+{#snippet needsBlock()}
+  {#if fixes && needSuspects.length}
+    <div class="fixes">
+      {#each needSuspects as s (s.file_name)}
+        {#each s.needs as [id, ver] (id)}
+          {@const ns = needState(id)}
+          {@const first = missing[0]?.id === id && missing[0]?.who === s}
+          <div class="need">
+            <span>{modOf(s.file_name)?.name || s.file_name.replace(/\.disabled$/, '').replace(/\.jar$/, '')} needs</span>{@render idMod(id)}{#if ver}<span class="ver">{ver}</span>{/if}
+            {#if ns === 'installed'}
+              <span class="done"><Check size={13} />Installed</span><span class="tiny muted">Start the server to try again.</span>
+            {:else if ns === 'loader'}
+              <span class="muted">Change it in the loader versions (the loader in the page header)</span>
+            {:else}
+              <button class="btn" class:pri={first && primary === 'install'} disabled={!!adding[id]} title="From Modrinth or CurseForge, with what it needs" onclick={() => installNeed(id)}>{#if adding[id]}<span class="spinner"></span>{adding[id]}{:else}<Download size={14} />Install{idName(id) ? ` ${idName(id)}` : ''}{/if}</button>
+            {/if}
+          </div>
+        {/each}
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet rollBtn(ch, main = false)}
+  {#if back}
+    <span class="done"><Check size={13} />{back.from || 'The older version'} is back</span><span class="tiny muted">Start the server to try again. Undo from Mods › History.</span>
+  {:else}
+    <button class="btn" class:pri={main} disabled={busy || alive} title={alive ? 'Stop the server first' : 'Swaps in the copy Hopper kept. The newer one goes to Mods › History, so you can undo this there.'} onclick={() => putBack(ch)}><Undo2 size={14} />{main ? (ch.from ? `Roll back to ${ch.from}` : 'Roll back to the older version') : `Undo the ${ch.name} update`}</button>
+  {/if}
+{/snippet}
+
+<!-- A mod that only works on a player's PC: out of the server. -->
+{#snippet moreFixes(c)}
+  {#if fixes && susOf(c.file_name)?.client_only && modOf(c.file_name)}
+    <button class="btn" disabled={busy || alive} title={alive ? 'Stop the server first' : `Moves ${c.file_name} to .hopper-backups`} onclick={() => removeFromServer(c)}><Trash2 size={14} />Remove from server</button>
+  {/if}
+{/snippet}
+
+<!-- Settings that work around the crash while keeping the mod. -->
+{#snippet switchBlock()}
+  {#if fixes && (switches.length || switchedOff.length)}
+    {@const firstNon = switches.findIndex((sw) => !isItem(sw))}
+    <div class="fixes switches">
+      <span class="tiny muted b">{primary === 'switch' ? 'What to do' : 'Or keep the mod and change a setting'}</span>
+      {#each switches as sw, i (sw.file + sw.key)}
+        <div class="sw">
+          {#if isItem(sw)}
+            <div class="line">
+              <span>Keep</span>{#if fileOfMod(sw.mod_id)}{@render modFile(fileOfMod(sw.mod_id))}{:else}{@render idMod(sw.mod_id)}{/if}<span>and turn off only the item that broke:</span><code>{sw.key} = true</code><span class="tiny muted">in {sw.file}, line {sw.line}</span>
+            </div>
+            <div class="row acts">
+              <button class="btn" disabled={busy || alive} title={alive ? 'Stop the server first: it may write its config back when it stops.' : 'Sets it to false after you confirm. The old config goes to Mods › History.'} onclick={() => switchOff(sw)}><PowerOff size={14} />Turn off {sw.label}…</button>
+              <button class="btn ghost" title="Opens the file in the editor" onclick={() => openFile(sw.file)}><FileText size={14} />Open config</button>
+            </div>
+            <div class="tiny warnline"><b>Existing {sw.label} will be deleted.</b> Every {sw.label} already in the worlds goes away the next time they load.</div>
+          {:else}
+            <div class="line strong">
+              <span>{sw.kind === 'limit' ? `Raise ${sw.label} in` : `Turn off ${sw.label} in`}</span>{#if fileOfMod(sw.mod_id)}{@render modFile(fileOfMod(sw.mod_id))}{:else}{@render idMod(sw.mod_id)}{/if}{#if sw.kind === 'limit'}<span>to {toText(sw)}</span>{/if}<span class="tiny muted">({sw.file} · {sw.key})</span>
+            </div>
+            {#if sw.why}<div class="tiny muted">{sw.why}</div>{/if}
+            <div class="row acts">
+              <button class="btn" class:pri={i === firstNon && primary === 'switch'} disabled={busy || alive} title={alive ? 'Stop the server first: it may write its config back when it stops.' : 'Changes this one setting. The old file goes to Mods › History, and Undo puts it back.'} onclick={() => switchOff(sw)}><PowerOff size={14} />{action(sw)}</button>
+              <button class="btn ghost" title="Opens the file in the editor" onclick={() => openFile(sw.file)}><FileText size={14} />Open config</button>
+            </div>
+          {/if}
+        </div>
+      {/each}
+      {#each switchedOff as sw, i (sw.file + sw.key)}
+        <div class="sw">
+          <div class="line"><span class="done"><Check size={13} />{doneText(sw)}</span><span class="tiny muted">{data.changes?.[i]?.length ? 'Start the server to try again. The old file is in Mods › History.' : `${sw.key} = ${toText(sw)} in ${fileName(sw)}. Start the server to try again.`}</span></div>
+          {#if data.changes?.[i]?.length}
+            <div class="diff">
+              <div class="tiny muted">{sw.file}</div>
+              {#each data.changes[i] as [isNew, text], k (k)}<div class="dl" class:add={isNew} class:del={!isNew}>{isNew ? '+' : '-'} {text.trim()}</div>{/each}
+            </div>
+          {/if}
+          <div class="row acts">
+            {#if sw.shared}<button class="btn" disabled={busy} title="Players' Hopper shows the change and applies it on one click" onclick={() => (pushing = sw)}>Send to players…</button>{/if}
+            <button class="btn ghost" disabled={busy || alive} title={alive ? 'Stop the server first' : `Sets ${sw.key} = ${fromText(sw)} again. The config as it is now goes to Mods › History.`} onclick={() => switchOn(sw)}><Undo2 size={14} />{isItem(sw) ? 'Turn it back on' : 'Undo'}</button>
+          </div>
+        </div>
+      {/each}
+    </div>
   {/if}
 {/snippet}
 
@@ -241,6 +525,8 @@
     {#if aiBusy}<span class="spinner"></span>Uploading…{:else if aiCopied}<Check size={14} />Copied{:else}<Bot size={14} />Copy for AI{/if}
   </button>
 {/snippet}
+
+{#if pushing}<PushPlayers {server} items={pushItems(pushing)} onClose={() => (pushing = null)} />{/if}
 
 {#if loading && !card && !err}
   <div class="muted small row"><span class="spinner"></span>Reading the report…</div>
@@ -310,13 +596,19 @@
             <div class="why"><span class="verd sure">We're sure</span><span class="muted">{sureWhy(card)}</span></div>
           </div>
         </div>
+        {@render needsBlock()}
         {#if fixes}
           <div class="row acts">
-            {@render offButton(s, true)}
+            {#if rollback}{@render rollBtn(rollback, primary === 'rollback')}{/if}
+            {@render offButton(s, primary === 'off', true)}
             <button class="btn" disabled={checking || !modOf(s.file_name)} onclick={() => checkUpdate(s)}>{#if checking}<span class="spinner"></span>Checking…{:else}Check for an update{/if}</button>
+            {@render moreFixes(s)}
+            {#if undoUpdate}{@render rollBtn(undoUpdate)}{/if}
           </div>
+          {#if rollback && !back}<div class="tiny muted">Rolling back is safe. The newer version goes to History, so you can undo it there.</div>{/if}
           {#if !isOn(s.file_name)}<div class="tiny muted">Start the server to try again.</div>{/if}
         {/if}
+        {@render switchBlock()}
         {#if failed.length}<p class="note">{failed.length === 1 ? '1 other mod' : `${failed.length} other mods`} failed only because of it. Leave {failed.length === 1 ? 'it' : 'them'} on.</p>{/if}
       </div>
     {:else if verdict.case === 'narrowed' && verdict.candidates.length === 1}
@@ -330,11 +622,13 @@
             <div class="why"><span class="verd maybe">Not sure</span><span class="muted">{c.why}</span></div>
           </div>
         </div>
+        {@render needsBlock()}
         <div class="row acts">
-          {@render copyButton(true)}
-          {#if fixes}{@render offButton(c)}{/if}
+          {@render copyButton(primary === 'ai')}
+          {#if fixes}{@render offButton(c)}{@render moreFixes(c)}{#if undoUpdate}{@render rollBtn(undoUpdate)}{/if}{/if}
         </div>
         {#if fixes && !isOn(c.file_name)}<div class="tiny muted">Start the server to try again.</div>{/if}
+        {@render switchBlock()}
         {#if failed.length}<p class="note">{failed.length === 1 ? '1 other mod' : `${failed.length} other mods`} failed only because of the first error. Leave {failed.length === 1 ? 'it' : 'them'} on.</p>{/if}
       </div>
     {:else if verdict.case === 'narrowed'}
@@ -352,11 +646,13 @@
                 {#if c.pair_of}<span class="tiny muted">Goes with {verdict.candidates.find((x) => x.file_name === c.pair_of)?.name || 'the one above'}</span>{/if}
                 {#if c.changed}<span class="chip warn">{kindLabel(c.changed)} {day(c.changed.when)}</span>{/if}
               </div>
-              {#if fixes}{@render offButton(c)}{/if}
+              {#if fixes}{@render offButton(c)}{@render moreFixes(c)}{/if}
             </li>
           {/each}
         </ul>
-        <div class="row acts">{@render copyButton(true)}<span class="tiny muted hint">Uploads the report and log to mclo.gs and copies a short message to paste into an AI chat.</span></div>
+        {@render needsBlock()}
+        <div class="row acts">{@render copyButton(primary === 'ai')}{#if fixes && undoUpdate}{@render rollBtn(undoUpdate)}{/if}<span class="tiny muted hint">Uploads the report and log to mclo.gs and copies a short message to paste into an AI chat.</span></div>
+        {@render switchBlock()}
         {#if failed.length}<p class="note">{failed.length === 1 ? '1 other mod' : `${failed.length} other mods`} failed only because of the first error. Leave {failed.length === 1 ? 'it' : 'them'} on.</p>{/if}
       </div>
     {:else}
@@ -364,18 +660,31 @@
         <div class="said">
           <h2>Hopper can't tell which mod this was.</h2>
           <p class="muted sub">
-            {data.advice || "The log doesn't point at a mod, so Hopper won't guess."}
+            {note || "The log doesn't point at a mod, so Hopper won't guess."}
             {#if entries.length}
               {entries.length === 1 ? '1 mod changed' : `${entries.length} mods changed`} {card.changes.since ? 'since the server last worked' : 'in the two weeks before the crash'}. The cause may be among {entries.length === 1 ? 'it' : 'them'}.
             {/if}
           </p>
         </div>
+        {@render needsBlock()}
         <div class="row acts">
-          {@render copyButton(true)}
+          {@render copyButton(primary === 'ai')}
           {#if entries.length}<button class="btn" onclick={openHistory}><History size={14} />See what changed</button>{/if}
+          {#if fixes && kept.length}<button class="btn" disabled={undoing || busy || alive} title={alive ? 'Stop the server first' : 'Puts back the older copy of each mod that changed, from History. What comes out goes to History too, so you can undo this there.'} onclick={undoAll}>{#if undoing}<span class="spinner"></span>Putting back…{:else}<Undo2 size={14} />Undo those changes{/if}</button>{/if}
         </div>
+        {#if undone}
+          <div class="tiny muted undone">
+            {#if undone.done.length}<span class="done"><Check size={13} />Put back: {undone.done.join(', ')}.</span> Start the server to try again.{/if}
+            {#each undone.left as l (l.name)}<div>{l.name}: {l.why}</div>{/each}
+          </div>
+        {/if}
+        {@render switchBlock()}
       </div>
     {/if}
+
+    {#if note && verdict.case !== 'unsure'}<p class="note">{note}</p>{/if}
+    {#if data.lingered}<div class="tiny muted">{data.lingered}</div>{/if}
+    {#if data.follow_note}<div class="tiny muted follow"><Info size={12} />{data.follow_note}</div>{/if}
 
     {#if picking}
       <CrashTurnOff suspects={picking} mod={modFile} tag={noTag} named={(t) => t} nameOf={(f) => modOf(f)?.name || f} {busy} onConfirm={turnOff} onCancel={() => (picking = null)} />
@@ -385,6 +694,7 @@
       <button class="link" aria-expanded={details} onclick={() => (details = !details)}>{#if details}<ChevronDown size={13} />Hide details{:else}<ChevronRight size={13} />Show details{/if}</button>
       {#if canShareLog(server)}<button class="link" title="Puts the report on mclo.gs, after showing what is hidden" onclick={() => onShare(card.report)}><Share2 size={13} />Share with someone who can help</button>{/if}
       <button class="link" onclick={() => openFile(card.report)}><FileText size={13} />Open report</button>
+      <a class="link" href={issueUrl(`Crash: ${crash?.headline || 'the server crashed'}`)} target="_blank" rel="noopener" title="Tell Hopper's makers it named the wrong mod"><Bug size={13} />Report a wrong cause</a>
       {#if !path || fixes}<button class="link end" disabled={loading} title="Look again" aria-label="Look again" onclick={load}><RefreshCw size={13} /></button>{/if}
     </footer>
 
@@ -398,6 +708,18 @@
             {/each}
           </ul>
         </section>
+
+        {#if stepSuspects.length}
+          <section>
+            <h3>What to do</h3>
+            {#each stepSuspects as s (s.file_name)}
+              <div class="steps">
+                <b>{modOf(s.file_name)?.name || s.file_name.replace(/\.disabled$/, '').replace(/\.jar$/, '')}</b>
+                <ol>{#each stepsOf(s) as t, k (k)}<li><span class="muted">{k + 1}.</span><span>{named(t)}</span></li>{/each}</ol>
+              </div>
+            {/each}
+          </section>
+        {/if}
 
         {#if tookDown}
           <section>
@@ -542,6 +864,30 @@
   .cand { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--base); }
   .ctext { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
   .done { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--t-green); }
+  .undone { display: flex; flex-direction: column; gap: 2px; }
+  .follow { display: flex; gap: 6px; align-items: flex-start; }
+  .follow :global(svg) { flex: none; margin-top: 2px; }
+  /* The ways to fix it besides turning the mod off: what a crash needs, and settings that work around it. */
+  .fixes { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--base); }
+  .need { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; font-size: 13px; }
+  .need .ver { font-family: var(--mono); color: var(--muted); }
+  .rawid { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  .sw { display: flex; flex-direction: column; gap: 6px; }
+  .sw + .sw { padding-top: 10px; border-top: 1px solid var(--line); }
+  .line { font-size: 13px; line-height: 24px; }
+  .line > :global(*) { margin-right: 6px; vertical-align: middle; }
+  .strong { font-weight: 600; }
+  .b { font-weight: 600; }
+  .warnline { color: var(--t-gold); white-space: normal; }
+  .diff { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--term); font-family: var(--mono); font-size: 12px; }
+  .dl { padding: 1px 4px; border-radius: var(--radius-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .dl.add { color: var(--ink-green); background: var(--green-dim); }
+  .dl.del { color: var(--ink-red); background: var(--red-dim); }
+  code { font-family: var(--mono); font-size: 12px; color: var(--t-gold); }
+  .steps { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+  .steps ol { list-style: none; display: flex; flex-direction: column; gap: 2px; }
+  .steps li { display: flex; gap: 6px; }
+  .steps li > :first-child { flex: none; width: 1rem; }
 
   .mod { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; color: var(--text); padding: 0; min-width: 0; }
   button.mod:hover b { color: var(--t-acc); }
