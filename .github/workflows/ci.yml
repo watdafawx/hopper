@@ -77,12 +77,14 @@ jobs:
   # Hopper desktop on Linux and macOS. Pushes and pull requests only check
   # that it compiles (fast); the nightly run and a manual run do the full
   # release build and package it as artifacts to try. Not required to pass
-  # while the ports are under way.
+  # while the ports are under way. macOS runs only nightly and by hand: its
+  # runners are often unavailable, and a job cancelled waiting for one turned
+  # every push red (no release ships a macOS build yet).
   desktop-build:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     steps:
