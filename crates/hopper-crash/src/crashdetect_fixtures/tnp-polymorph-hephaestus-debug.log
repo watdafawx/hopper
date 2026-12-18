@@ -1,0 +1,2 @@
+[17Dec2026 19:28:38.317] [modloading-sync-worker/DEBUG] [mixin/]: Mixing hephaestus.MixinCastingBlockEntity from polymorph-compatibility.mixins.json into com.titammods.block.TableBlockEntity
+[17Dec2026 19:28:38.318] [modloading-sync-worker/DEBUG] [mixin/]: Mixing TableBlockEntityMixin from hephaestus_sg.mixins.json into com.titammods.block.TableBlockEntity

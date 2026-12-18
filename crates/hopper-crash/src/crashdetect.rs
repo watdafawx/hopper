@@ -100,6 +100,10 @@ static MIXIN_FAILED: LazyLock<Regex> = LazyLock::new(|| re(r"Mixin apply for mod
 static MIXIN_INJECT: LazyLock<Regex> = LazyLock::new(|| {
     re(r"Critical injection failure: .*? in [\w.-]+\.json:[\w$.]+ from mod ([\w.-]+) .*?(?:Scanned 0 target|could not find any targets)")
 });
+/// [`MIXIN_INJECT`]'s mixin and mod: `in a.mixins.json:client.BMixin from mod a`.
+static INJECT_IN: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"Critical injection failure: .*? in [\w.-]+\.json:([\w$.]+) from mod ([\w.-]+) .*?(?:Scanned 0 target|could not find any targets)")
+});
 /// A mod that cancels or rewrites other mods' mixins says so under its own
 /// log name: `[asyncparticles-member-canceller/]: Cancelled mixin method a.B;c by …`.
 static MIXIN_CANCELLER: LazyLock<Regex> =
@@ -615,14 +619,34 @@ fn injection_victims(lines: &[&str]) -> Vec<(String, String)> {
     out
 }
 
+/// The class a mixin's name says it changes, to compare mixins of two mods:
+/// `client.ParticleEngineMixin`, `MixinParticleEngine` and
+/// `a.b.ParticleEngineMixin;m;(…)V` all give `particleengine`.
+fn mixin_stem(name: &str) -> String {
+    let name = name.split(';').next().unwrap_or(name);
+    let last = name.rsplit(['.', ':']).next().unwrap_or(name);
+    let last = last.split('$').next().unwrap_or(last);
+    let last = last.strip_prefix("Mixin").unwrap_or(last);
+    let last = last.strip_suffix("Mixin").unwrap_or(last);
+    last.trim_matches('_').to_ascii_lowercase()
+}
+
 /// A mod that cancels other mods' mixins, when a mixin of another mod found
-/// nothing to attach to: what it rewrote isn't there for the others.
+/// nothing to attach to: what it rewrote isn't there for the others. Only
+/// a cancelled mixin for the same class counts (by name): a rewrite of
+/// another class doesn't explain it.
 fn blame_cancellers(raws: &mut Vec<Raw>, text: &str, owns: Owns) {
-    let Some(owner) = text.lines().find_map(|l| MIXIN_INJECT.captures(l)).map(|m| m[1].to_string()) else { return };
+    let failed: Vec<(String, String)> =
+        text.lines().filter_map(|l| INJECT_IN.captures(l)).map(|m| (m[2].to_string(), mixin_stem(&m[1]))).filter(|(_, s)| !s.is_empty()).collect();
+    if failed.is_empty() {
+        return;
+    }
     for l in text.lines() {
         let Some(c) = MIXIN_CANCELLER.captures(l) else { continue };
         let id = c[1].to_string();
-        if id.eq_ignore_ascii_case(&owner) || owns(&id).is_none() || raws.iter().any(|r| r.mod_id.eq_ignore_ascii_case(&id)) {
+        let cancelled = c[2].rsplit(' ').next().unwrap_or(&c[2]);
+        let Some((owner, _)) = failed.iter().find(|(o, s)| !id.eq_ignore_ascii_case(o) && *s == mixin_stem(cancelled)) else { continue };
+        if owns(&id).is_none() || raws.iter().any(|r| r.mod_id.eq_ignore_ascii_case(&id)) {
             continue;
         }
         let what = cut(c[2].split(';').next().unwrap_or(&c[2]), 120);
@@ -649,8 +673,9 @@ fn blame_the_mixin(raws: &mut [Raw], text: &str) {
         }
         // Mods after it said they came after it failing: it was the owner's change.
         let (from, to) = (format!(" {victim} had already failed"), format!(" {owner}'s change to the game's code had already failed"));
+        let (from2, to2) = (format!("from {victim} failing first"), format!("from {owner}'s change failing first"));
         for r in raws.iter_mut() {
-            r.why = r.why.replace(&from, &to);
+            r.why = r.why.replace(&from, &to).replace(&from2, &to2);
         }
     }
     let Some(culprit) = mixin_culprit(&lines) else { return };
@@ -1972,7 +1997,14 @@ fn analyze(
         .filter(|(f, _)| suspects.iter().any(|s| s.mod_id.eq_ignore_ascii_case(&f.mod_id) && s.certainty <= Certainty::Likely))
         .collect();
     if engine && (!failed.is_empty() || text.contains(UNDO_FRAME)) {
-        let first = failed.first().map(|(r, _)| r.mod_id.clone());
+        // The first mod the loader names may only have been loading when
+        // another mod's change failed: that change is what came first.
+        let victims = injection_victims(&loading.lines().collect::<Vec<_>>());
+        let first = all_failed
+            .first()
+            .and_then(|(f, _)| victims.iter().find(|(v, _)| v.eq_ignore_ascii_case(&f.mod_id)))
+            .map(|(_, owner)| (format!("{owner}'s change to the game's code had already failed"), owner.clone()))
+            .or_else(|| failed.first().map(|(r, _)| (format!("{} had already failed to load", r.mod_id), r.mod_id.clone())));
         for s in suspects.iter_mut().filter(|s| !s.client_only && !all_failed.iter().any(|(f, _)| f.mod_id.eq_ignore_ascii_case(&s.mod_id))) {
             // The report's own loader list or a known error can still be
             // sure of a mod; and a side note (Possible) stays one.
@@ -1983,7 +2015,7 @@ fn analyze(
             s.knock_on = true;
             s.steps.clear();
             let text = match &first {
-                Some(f) => format!("Knock-on: the report's error came after {f} had already failed to load. Ignore it; fix {f} first."),
+                Some((what, f)) => format!("Knock-on: the report's error came after {what}. Ignore it; fix {f} first."),
                 None => "Knock-on: the report's error came while the loader was undoing the registries after an earlier error. Ignore it; the first error in the log is the cause.".to_string(),
             };
             if !is_knock_on_why(&s.why) {
@@ -2031,7 +2063,12 @@ fn analyze(
     // A mixin that didn't find a part of another mod's class: that mod
     // changed, or is another version than the mixin was made for.
     if engine {
-        for miss in [text, log].iter().flat_map(|t| crate::crashengine::mixin_misses(t)).fold(Vec::new(), |mut v, m| {
+        // A change that found nothing to attach to: the class it went into
+        // is only in debug.log.
+        let nothing = [text, log, loading].iter().any(|t| t.contains("Scanned 0 target"));
+        let debug_text = if nothing { debug().unwrap_or_default() } else { String::new() };
+        let injected = [text, log, loading].iter().flat_map(|t| crate::crashengine::injection_misses(t, &debug_text)).collect::<Vec<_>>();
+        for miss in [text, log].iter().flat_map(|t| crate::crashengine::mixin_misses(t)).chain(injected).fold(Vec::new(), |mut v, m| {
             if !v.contains(&m) {
                 v.push(m);
             }
@@ -2092,6 +2129,8 @@ fn mixin_target(facts: &dyn crate::modfacts::ModFacts, root: &Path, text: &str, 
     let report_ver = |t: &str| owner_ids.iter().find_map(|id| crate::crashengine::version_in_report(t, id)).map(|v| crate::modjar::version_of(&v));
     let now_ver = report_ver(text).unwrap_or_else(|| crate::crashengine::shown_version(facts, &dir, owner));
     let member = &miss.member;
+    // A change that found nothing to attach to doesn't say what it looked for.
+    let unnamed = member.is_empty();
     // The versions of B this mixin already failed on: earlier reports with
     // the same miss (the crash list groups these as "×2").
     let mut tried: Vec<String> = Vec::new();
@@ -2157,18 +2196,18 @@ fn mixin_target(facts: &dyn crate::modfacts::ModFacts, root: &Path, text: &str, 
                 format!("Turn off {caller} and play. {oname} can stay."),
                 format!("Or undo the {oname} update (back to {back}). This may help, if {caller} was made for that version."),
             ],
-            format!("It looks for {member} in {oname}, which this {oname} no longer has."),
-            format!("Changed by an update: {ofull} doesn't have {member}, which {caller} looks for. Nothing is wrong with {oname} itself."),
+            if unnamed { format!("Its change to {oname} found nothing to attach to: this {oname} no longer has the code it was made for.") } else { format!("It looks for {member} in {oname}, which this {oname} no longer has.") },
+            if unnamed { format!("Changed by an update: {ofull} no longer has the code {caller} changes. Nothing is wrong with {oname} itself.") } else { format!("Changed by an update: {ofull} doesn't have {member}, which {caller} looks for. Nothing is wrong with {oname} itself.") },
         )
     } else {
         (
-            format!("{caller} was made for a different version of {oname} (you have {now_ver}): it looks for {member} in {oname}, which this {oname} doesn't have."),
+            if unnamed { format!("{caller} was made for a different version of {oname} (you have {now_ver}): its change to {oname} found nothing to attach to.") } else { format!("{caller} was made for a different version of {oname} (you have {now_ver}): it looks for {member} in {oname}, which this {oname} doesn't have.") },
             vec![
                 format!("Turn off {caller} until there's a version made for {ofull}. {oname} can stay."),
                 format!("Or update {caller}, if a newer version is out."),
             ],
-            format!("It looks for {member} in {oname}, which this {oname} doesn't have."),
-            format!("{caller} changes its code and didn't find {member} there. Nothing is wrong with {oname} itself."),
+            if unnamed { format!("Its change to {oname} found nothing to attach to: this {oname} doesn't have the code it was made for.") } else { format!("It looks for {member} in {oname}, which this {oname} doesn't have.") },
+            if unnamed { format!("{caller} changes its code and found nothing to attach to there. Nothing is wrong with {oname} itself.") } else { format!("{caller} changes its code and didn't find {member} there. Nothing is wrong with {oname} itself.") },
         )
     };
     // A mixin only applies when the game first uses the class: in the
@@ -4296,6 +4335,85 @@ java.lang.IllegalStateException: Forbidden & Arcanus machine content requires 2.
         let (root, c) = cascade_card("long", &log);
         assert_only_polymorph_is_the_cause(&c);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The same crash with the run's debug.log, which says which class
+    /// Polymorph+'s change went into (Hephaestus's `TableBlockEntity`): the
+    /// card names Hephaestus as the mod it was made for, Hephaestus is only
+    /// possible, and the mods that failed after it point at Polymorph+'s
+    /// change, not at Hephaestus or at the first of themselves.
+    #[test]
+    fn a_change_that_found_nothing_in_another_mod_names_that_mod() {
+        let root = std::env::temp_dir().join(format!("hopper-crash-inject-target-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["crash-reports", "logs", "mods"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let dir = root.join("mods");
+        for (file, id, name) in [
+            ("polymorph_plus-neoforge-1.6.0-1.21.1.jar", "polymorph_plus", "Polymorph+"),
+            ("create-1.21.1-6.0.10.jar", "create", "Create"),
+            ("cc-tweaked-1.21.1-forge-1.120.2.jar", "computercraft", "CC: Tweaked"),
+            ("snowyspirit-1.21.1-3.2.2-neoforge.jar", "snowyspirit", "Snowy Spirit"),
+            ("AdvancedPeripherals-1.21.1-0.7.62b.jar", "advancedperipherals", "Advanced Peripherals"),
+            ("rechiseledcreate-1.1.1-neoforge-mc1.21.jar", "rechiseledcreate", "Rechiseled: Create"),
+            ("wormhole-1.1.18-neoforge-mc1.21.jar", "wormhole", "Wormhole (Portals)"),
+            ("oritech-neoforge-1.21.1-1.2.14.jar", "oritech", "Oritech"),
+        ] {
+            fake_jar(&dir.join(file), id, name, "1.0");
+        }
+        jar_with_classes(&dir.join("hephaestus-neoforge-1.21.1-1.0.21.jar"), "hephaestus", "Hephaestus Forge", &["com.titammods.block.TableBlockEntity"]);
+        let report = root.join("crash-reports/crash-2026-12-17_19.28.56-client.txt");
+        fs::write(&report, TNP_CASCADE_REPORT).unwrap();
+        fs::write(root.join("logs/latest.log"), TNP_CASCADE_LOG).unwrap();
+        fs::write(root.join("logs/debug.log"), include_str!("crashdetect_fixtures/tnp-polymorph-hephaestus-debug.log")).unwrap();
+        let start = crate::runlog::first_time(TNP_CASCADE_LOG).unwrap();
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs((start + 100) as u64);
+        for f in [report.clone(), root.join("logs/latest.log"), root.join("logs/debug.log")] {
+            set_mtime(&f, at);
+        }
+        let mods: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let c = from_report(&root, &report, &mods, |f| crate::modjar::own_ids(&dir.join(f)).0).unwrap();
+        assert_only_polymorph_is_the_cause(&c);
+        let s = |id: &str| c.suspects.iter().find(|s| s.mod_id == id).unwrap_or_else(|| panic!("{id}: {:?}", c.suspects));
+        let p = s("polymorph_plus");
+        assert_eq!(p.partner.as_ref().map(|x| x.file_name.as_str()), Some("hephaestus-neoforge-1.21.1-1.0.21.jar"), "{p:?}");
+        assert!(p.why.contains("made for a different version of Hephaestus Forge"), "{}", p.why);
+        let h = s("hephaestus");
+        assert_eq!(h.certainty, Certainty::Possible);
+        assert!(h.why.contains("Nothing is wrong with Hephaestus Forge"), "{}", h.why);
+        for later in ["rechiseledcreate", "snowyspirit", "wormhole"] {
+            let w = &s(later).why;
+            assert!(!w.contains("from hephaestus failing first"), "{later}: {w}");
+            assert!(!w.contains("after rechiseledcreate had already failed"), "{later}: {w}");
+        }
+        assert!(s("snowyspirit").why.contains("polymorph_plus's change failing first"), "{}", s("snowyspirit").why);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// TNP Limitless 8, 2026-12-17 19:25: Soph Upgrade Addons' change to
+    /// Sophisticated Backpacks found nothing to attach to. Async Particles
+    /// had only cancelled a change to the level renderer (Veil's), another
+    /// class: it isn't blamed. The run's debug.log names each class.
+    #[test]
+    fn a_rewrite_of_another_class_does_not_explain_a_failed_change() {
+        let log = include_str!("crashdetect_fixtures/tnp-injection-other-class-latest.log");
+        let owns = |ns: &str| ["sophisticatedbackpacks", "soph_upgrade_addons", "asyncparticles"].contains(&ns).then_some(true);
+        let mut raws: Vec<Raw> = Vec::new();
+        blame_cancellers(&mut raws, log, &owns);
+        assert!(raws.is_empty(), "{raws:?}");
+        let debug = include_str!("crashdetect_fixtures/tnp-injection-other-class-debug.log");
+        let got = crate::crashengine::injection_misses(log, debug);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].mod_id, "soph_upgrade_addons");
+        assert_eq!(got[0].class, "net.p3pp3rf1y.sophisticatedbackpacks.client.KeybindHandler");
+        assert!(got[0].member.is_empty());
+        // No debug.log from that run: nothing to say about the class.
+        assert!(crate::crashengine::injection_misses(log, "").is_empty());
+        assert_eq!(mixin_stem("client.ParticleEngineMixin"), "particleengine");
+        assert_eq!(mixin_stem("MixinParticleEngine"), "particleengine");
+        assert_eq!(mixin_stem("einstein.subtle_effects.mixin.client.particle.ParticleEngineMixin;shouldRenderParticle;(L)Z"), "particleengine");
+        assert_eq!(mixin_stem("foundry.veil.mixin.performance.client.PerformanceLevelRendererMixin;m;()V"), "performancelevelrenderer");
     }
 
     const TNP_CLASH_REPORT: &str = include_str!("crashdetect_fixtures/tnp-server-mixin-clash-crash.txt");

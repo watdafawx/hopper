@@ -793,6 +793,41 @@ pub fn mixin_misses(text: &str) -> Vec<MixinMiss> {
     out
 }
 
+/// A change that found nothing to attach to, naming its mixin:
+/// `Critical injection failure: Redirector x in a.mixins.json:client.BMixin from mod a failed injection check, (0/1) succeeded. Scanned 0 target(s).`
+static INJECT_NOTHING: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"Critical injection failure: .*? in ([\w.-]+\.json):([\w$.]+) from mod ([\w.-]+) .*?Scanned 0 target")
+});
+/// Mixin's note of which class a mixin goes into (`debug.log` only):
+/// `Mixing client.BMixin from a.mixins.json into net.x.B`.
+static MIXING_INTO: LazyLock<Regex> = LazyLock::new(|| re(r"Mixing ([\w$.]+) from ([\w.-]+\.json) into ([\w.$]+)\s*$"));
+
+/// Each change in `text` that found nothing to attach to, with the class it
+/// went into from `debug` (Mixin names the class only there). The part it
+/// looked for isn't named, so `member` is empty. A mixin into the game's
+/// own class gives a class no mod jar has, and is dropped by the caller.
+pub fn injection_misses(text: &str, debug: &str) -> Vec<MixinMiss> {
+    let mut out: Vec<MixinMiss> = Vec::new();
+    for c in text.lines().filter_map(|l| INJECT_NOTHING.captures(l)) {
+        let (config, mixin, mod_id) = (&c[1], &c[2], c[3].to_string());
+        if !is_mod(&mod_id) {
+            continue;
+        }
+        // The last note before the failure is the one that failed.
+        let Some(class) = debug.lines().rev().filter(|l| l.contains(mixin)).find_map(|l| {
+            let m = MIXING_INTO.captures(l)?;
+            (&m[1] == mixin && &m[2] == config).then(|| m[3].to_string())
+        }) else {
+            continue;
+        };
+        let miss = MixinMiss { mod_id, class, member: String::new() };
+        if !out.contains(&miss) {
+            out.push(miss);
+        }
+    }
+    out
+}
+
 /// The mod a crash report lists with `id`, and its version, from the
 /// report's own mod list (`vista-1.21.1-5.6.8-neoforge.jar |Vista |vista
 /// |1.21.1-5.6.8 |…`) or a frame of its code (`TRANSFORMER/vista@1.21.1-5.6.8/`).

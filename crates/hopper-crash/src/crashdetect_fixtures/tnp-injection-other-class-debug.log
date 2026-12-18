@@ -1,0 +1,2 @@
+[17Dec2026 19:25:43.498] [modloading-worker-0/DEBUG] [mixin/]: Mixing client.sophisticatedbackpacks.MixinKeybindHandler from soph_upgrade_addons.mixins.json into net.p3pp3rf1y.sophisticatedbackpacks.client.KeybindHandler
+[17Dec2026 19:21:23.808] [modloading-worker-0/DEBUG] [mixin/]: Mixing client.ParticleEngineMixin from reanimal-common.mixins.json into net.minecraft.client.particle.ParticleEngine
