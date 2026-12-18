@@ -25,6 +25,8 @@ use std::time::Duration;
 
 /// How long the load bar and the ticker play.
 const PLAY: Duration = Duration::from_millis(700);
+/// How many of the latest changes Details lists (involved ones always show).
+const CHANGES_SHOWN: usize = 12;
 /// How long "Copied" stays on the Copy for AI button.
 const COPIED_FOR: Duration = Duration::from_secs(3);
 
@@ -217,15 +219,12 @@ fn card_of<V: CardHost>(this: &mut V, root: &Path, c: &Crash, cx: &mut Context<V
 pub fn render<V: CardHost>(this: &mut V, mut s: Shown, cx: &mut Context<V>) -> AnyElement {
     let card = card_of(this, s.root, s.crash, cx);
     let k = key(s.crash);
-    let ai_main = card.as_ref().is_some_and(|c| match &c.verdict {
-        Verdict::Sure { .. } => false,
-        Verdict::Narrowed { act_on, .. } => act_on.is_none(),
-        Verdict::Unsure => true,
-    });
+    // Narrowed and Unsure carry Copy for AI in the answer itself.
+    let ai_in_answer = card.as_ref().is_some_and(|c| !matches!(c.verdict, Verdict::Sure { .. }));
     let mut head_buttons = std::mem::take(&mut s.head_buttons);
     let extras = std::mem::take(&mut s.extras);
-    // Copy for AI sits top right, unless it is the answer's own main button.
-    if !ai_main && card.is_some() {
+    // Copy for AI sits top right, unless the answer has it.
+    if !ai_in_answer && card.is_some() {
         head_buttons.insert(0, ai_button(this, &s, &k, false, cx));
     }
     let head = crash_list::card_head(title(s.crash, card.as_ref().map(|c| c.stage)), s.crash.when, s.times, head_buttons, cx);
@@ -425,6 +424,30 @@ fn link(s: &Shown, file: &str, own: &str, key: &str, cx: &App) -> Stateful<Div> 
     )
 }
 
+/// The one-line why under the answer's heading, wrapping when long.
+fn why_text(t: impl Into<SharedString>, cx: &App) -> Div {
+    div().flex_1().min_w_0().text_sm().text_color(cx.theme().muted_foreground).whitespace_normal().child(t.into())
+}
+
+/// The name alone, for a heading beside [`big_icon`] (which already shows
+/// the icon): opens the mod's page like [`link`].
+fn name_link(s: &Shown, file: &str, own: &str, key: &str, cx: &App) -> AnyElement {
+    let info = (s.info)(file, cx);
+    let (peek, p) = (s.peek.clone(), info.project);
+    let accent = cx.theme().primary;
+    div()
+        .id(ElementId::Name(format!("crash-card:{key}").into()))
+        .min_w_0()
+        .truncate()
+        .child(mod_name(s, file, own, cx))
+        .when(p != 0, |d| {
+            d.clickable_roomy(cx)
+                .hover(move |st| st.text_color(crate::theme::ink(accent)))
+                .on_click(move |_, w, cx| peek(p, w, cx))
+        })
+        .into_any_element()
+}
+
 /// The big icon of the mod the answer names: a red ring when Hopper is sure.
 fn big_icon(s: &Shown, file: &str, ring: Option<Hsla>, cx: &App) -> AnyElement {
     let info = (s.info)(file, cx);
@@ -460,14 +483,15 @@ fn answer<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, cx: &mut C
                         .flex_1()
                         .min_w_0()
                         .gap_1p5()
-                        .child(heading(vec![link(s, &suspect.m.file_name, &suspect.m.name, "sure", cx).into_any_element(), words(format!("stopped the {what} here."))]))
+                        .child(heading(vec![name_link(s, &suspect.m.file_name, &suspect.m.name, "sure", cx), words(format!("stopped the {what} here."))]))
                         .child(
                             h_flex()
                                 .gap_2()
-                                .items_center()
+                                .items_start()
                                 .min_w_0()
-                                .child(widgets::chip(theme.success).child("We're sure"))
-                                .child(widgets::caption(why, cx).flex_1().min_w_0()),
+                                .child(widgets::chip(theme.success).child("We're sure").flex_none())
+                                // Wraps: the why is often long, and cut short it says nothing.
+                                .child(why_text(why, cx)),
                         ),
                 );
             let buttons = sure_buttons(this, card, s, suspect, cx);
@@ -496,14 +520,15 @@ fn answer<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, cx: &mut C
                         .flex_1()
                         .min_w_0()
                         .gap_1p5()
-                        .child(heading(vec![words("Most likely".to_string()), link(s, &c.m.file_name, &c.m.name, "likely", cx).into_any_element()]))
+                        .child(heading(vec![words("Most likely".to_string()), name_link(s, &c.m.file_name, &c.m.name, "likely", cx)]))
                         .child(
                             h_flex()
                                 .gap_2()
-                                .items_center()
+                                .items_start()
                                 .min_w_0()
-                                .child(widgets::chip(theme.warning).child("Hopper isn't sure"))
-                                .child(widgets::caption(c.why.clone(), cx).flex_1().min_w_0()),
+                                .child(widgets::chip(theme.warning).child("Hopper isn't sure").flex_none())
+                                // Wraps: the why is often long, and cut short it says nothing.
+                                .child(why_text(c.why.clone(), cx)),
                         ),
                 );
             v_flex()
@@ -526,7 +551,9 @@ fn answer<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, cx: &mut C
         Verdict::Unsure => {
             let line = unsure_line(card, s.crash);
             let changed: Vec<ChangeEntry> = card.changes.entries.clone();
-            let undo = changed.iter().any(|e| undoable(e, s));
+            // Only with a start that worked to go back to: "the two weeks
+            // before" can be hundreds of changes that had nothing to do with it.
+            let undo = card.changes.since.is_some() && changed.iter().any(|e| undoable(e, s));
             let blocked = s.blocked;
             let mut row = h_flex().gap_3().flex_wrap().child(ai_button(this, s, k, true, cx));
             if !changed.is_empty() {
@@ -784,7 +811,7 @@ fn sure_buttons<V: CardHost>(this: &mut V, card: &Card, s: &Shown, c: &Candidate
     let add_ons = c.add_ons.iter().filter(|a| files.contains(&a.file_name)).count();
     let mut row = h_flex().gap_3().flex_wrap().items_center();
     let rollback = rollback_of(c);
-    row = row.child(turn_off_button("crash-card-off", turn_off_label(&name, add_ons), files, name.clone(), rollback.is_none(), s.blocked, cx));
+    row = row.child(turn_off_button("crash-card-off", turn_off_label(&name, add_ons), files, name.clone(), true, s.blocked, cx));
     match rollback {
         Some(ch) => row = row.child(rollback_button("crash-card-rollback", ch, false, s.blocked, cx)),
         None => {
@@ -901,7 +928,6 @@ fn candidate_tile<V: CardHost>(_this: &mut V, s: &Shown, all: &[Candidate], c: &
     let files = off_files(s, c, cx);
     let pair = c.pair_of.as_ref().and_then(|p| all.iter().find(|o| &o.m.file_name == p)).map(|o| format!("Doesn't fit {}", name_of(s, o, cx)));
     let note = pair.or_else(|| (!c.add_ons.is_empty()).then(|| if c.add_ons.len() == 1 { "With its add-on".to_string() } else { format!("With its {} add-ons", c.add_ons.len()) }));
-    let label = if files.is_empty() { "Off".to_string() } else { "Turn off".to_string() };
     v_flex()
         .flex_1()
         .min_w_0()
@@ -925,18 +951,22 @@ fn candidate_tile<V: CardHost>(_this: &mut V, s: &Shown, all: &[Candidate], c: &
                 ),
         )
         .child(div().flex_1())
-        .child(h_flex().child(
+        // Already off: a quiet mark, not a dead button.
+        .child(h_flex().child(if files.is_empty() {
+            widgets::done_mark(SharedString::from(format!("crash-card-tile-is-off:{i}")), "Off", false, cx).into_any_element()
+        } else {
             Button::new(SharedString::from(format!("crash-card-tile-off:{i}")))
                 .small()
                 .outline()
                 .icon(IconName::PowerOff)
-                .label(label)
-                .disabled(s.blocked || files.is_empty())
+                .label("Turn off")
+                .disabled(s.blocked)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let text = if files.len() == 1 { format!("Turned off {name}.") } else { format!("Turned off {name} and {} more.", files.len() - 1) };
                     this.card_switch(files.clone(), false, Some(text), window, cx);
-                })),
-        ))
+                }))
+                .into_any_element()
+        }))
         .into_any_element()
 }
 
@@ -1212,7 +1242,16 @@ fn details<V: CardHost>(this: &mut V, card: &Card, s: &Shown, cx: &mut Context<V
                 true,
             )),
         }
-        for (i, e) in card.changes.entries.iter().enumerate() {
+        // A big pack changes a lot in two weeks: the changes the crash
+        // involves and the latest few show; the rest are in History.
+        let all = &card.changes.entries;
+        let shown = |i: usize| all[i].involved || i + CHANGES_SHOWN >= all.len();
+        let hidden = (0..all.len()).filter(|&i| !shown(i)).count();
+        if hidden > 0 {
+            let more = if hidden == 1 { "1 earlier change".to_string() } else { format!("{hidden} earlier changes") };
+            rows.push(row(String::new(), dot(IconName::Ellipsis, theme.muted_foreground), div().text_color(theme.muted_foreground).child(format!("{more}. History has them all.")).into_any_element(), None, false));
+        }
+        for (i, e) in all.iter().enumerate().filter(|&(i, _)| shown(i)) {
             let verb = match e.kind {
                 ChangeKind::Added => "added".to_string(),
                 ChangeKind::Updated if !e.from.is_empty() && !e.to.is_empty() => format!("updated ({} → {})", e.from, e.to),
