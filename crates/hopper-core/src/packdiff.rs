@@ -439,7 +439,10 @@ impl UpdatePlan {
     pub fn default_take(&self) -> HashSet<String> {
         self.conflicts()
             // Settings you changed are asked about, not taken by default.
-            .filter(|f| !self.settings.get(&f.rel).is_some_and(|d| !d.is_empty()))
+            // In a quick update nobody knows who changed pack content
+            // (quests, scripts), and keeping the old copy beside the new
+            // mods breaks more than it saves: it takes the pack's.
+            .filter(|f| (!self.base_known && pack_content(&f.rel)) || !self.settings.get(&f.rel).is_some_and(|d| !d.is_empty()))
             .filter(|f| if self.base_known { pack_content(&f.rel) } else { !keep_local(&f.rel) })
             .map(|f| f.rel.clone())
             .collect()
@@ -1945,6 +1948,17 @@ mod tests {
         assert!(take.contains("config/a.toml"));
         assert!(take.contains("kubejs/server_scripts/pack.js"));
         assert!(!take.contains("options.txt"));
+
+        // Settings that differ keep yours; pack content (quests, scripts)
+        // with settings that differ still takes the pack's: nobody knows
+        // who changed it in a quick update.
+        let mut plan = plan;
+        let diff = vec![SettingDiff { path: Vec::new(), key: "a".into(), label: "a".into(), yours: "1".into(), pack: "2".into(), changed_by_you: false }];
+        plan.settings.insert("config/a.toml".into(), diff.clone());
+        plan.settings.insert("kubejs/server_scripts/pack.js".into(), diff);
+        let take = plan.default_take();
+        assert!(!take.contains("config/a.toml"));
+        assert!(take.contains("kubejs/server_scripts/pack.js"));
 
         let skip: HashSet<String> = new.keys().cloned().collect();
         let yours = your_files(&root, new.keys().map(String::as_str), &skip);
