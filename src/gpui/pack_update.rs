@@ -109,17 +109,34 @@ fn applying<T>(f: impl FnOnce(&mut HashMap<u64, ServerTarget>) -> T) -> T {
     f(g.get_or_insert_with(HashMap::new))
 }
 
+/// Server updates that didn't go through, by server folder: the plan and
+/// the picks. Opening the dialog again tries that same update again; a new
+/// comparison could come out a quick one, whose defaults overwrite the
+/// server's own edits.
+static RETRY: std::sync::Mutex<Option<HashMap<PathBuf, ServerTarget>>> = std::sync::Mutex::new(None);
+
+fn retries<T>(f: impl FnOnce(&mut HashMap<PathBuf, ServerTarget>) -> T) -> T {
+    let mut g = RETRY.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(HashMap::new))
+}
+
+/// The failed update job `id` left to try again.
+fn retry_of(id: u64) -> Option<ServerTarget> {
+    retries(|m| m.values().find(|t| t.retry.as_ref().is_some_and(|r| r.job == id)).cloned())
+}
+
 /// Whether job `id` has a review to open: a finished pack comparison, or
 /// a server comparison or update, finished or still running.
 pub fn has_review(id: u64, done: bool) -> bool {
     (done && REVIEWS.lock().ok().and_then(|g| g.as_ref().map(|m| m.contains_key(&id))).unwrap_or(false))
         || server_reviews(|m| m.contains_key(&id))
         || applying(|m| m.contains_key(&id))
+        || retry_of(id).is_some()
 }
 
 /// Opens the review job `id` made (or is making), without comparing again.
 pub fn reopen(store: Entity<Store>, id: u64, window: &mut Window, cx: &mut App) {
-    if let Some(t) = applying(|m| m.get(&id).cloned()) {
+    if let Some(t) = applying(|m| m.get(&id).cloned()).or_else(|| retry_of(id)) {
         show_server(store, t, None, window, cx);
         return;
     }
@@ -154,6 +171,19 @@ struct ServerTarget {
     /// The update job, once "Update server" was clicked: the dialog stays
     /// open and its button shows how far it got.
     apply: Option<u64>,
+    /// An update of `splan` that didn't go through: the picks it had.
+    retry: Option<Retry>,
+}
+
+/// The picks of a server update that failed, put back for the next try.
+#[derive(Clone)]
+struct Retry {
+    take: HashSet<String>,
+    keep_needed: HashSet<String>,
+    reset_versions: bool,
+    /// The failed job and why it failed.
+    job: u64,
+    error: String,
 }
 
 pub struct UpdatePreview {
@@ -744,6 +774,10 @@ impl UpdatePreview {
         t.splan = None;
         t.via = None;
         t.status = None;
+        // Asked for anew (another version or mode): the failed one is over.
+        if t.retry.take().is_some() {
+            retries(|m| m.remove(&t.server.root));
+        }
         self.reset_versions = false;
 
         self.plan = None;
@@ -905,26 +939,36 @@ impl UpdatePreview {
         if let Some(id) = t.apply {
             return v.store.read(cx).job_state(id).is_none_or(|j| j.done);
         }
-        let Some(mut p) = t.splan.clone() else { return false };
-        if v.reset_versions {
-            p.reset_versions();
-        }
+        let Some(p) = t.splan.clone() else { return false };
         let shown = t.clone();
-        // Dropped mods one of the server's own mods needs, kept.
-        p.plan
-            .mods
-            .retain(|m| !(m.action == ModAction::Remove && v.keep_needed.contains(&m.from.to_lowercase())));
         if let Some(id) = t.job {
             server_reviews(|m| m.remove(&id));
         }
         // Applied where it was compared.
         let server = t.via.clone().unwrap_or_else(|| t.server.clone());
-        let (take, client_root) = (v.take.clone(), t.inst.root.clone());
+        // Through the web panel's own instance there's no client to carry from.
+        let paired = t.inst.root != t.server.root;
+        let client = paired.then(|| t.inst.clone());
+        let picks = hopper::server_pack_update::Picks {
+            take: v.take.clone(),
+            keep: v.keep_needed.clone(),
+            reset_versions: v.reset_versions,
+            carry: if paired { hopper::server_pack_update::carry_for(&t.inst.root, p.pack.id) } else { Vec::new() },
+        };
+        let again = Retry {
+            take: v.take.clone(),
+            keep_needed: v.keep_needed.clone(),
+            reset_versions: v.reset_versions,
+            job: 0,
+            error: String::new(),
+        };
         let s = v.store.read(cx);
         let host = s.settings().server_host.clone();
+        let anyway = s.settings().sync_anyway.clone();
         let java = hopper::launch::installer_java(std::path::Path::new(&s.settings().launcher_dir));
         let panel = hopper::panel::for_server(s.settings(), &server);
         let (shown_root, to_v) = (shown.server.root.clone(), hopper::undo::version_of(&p.plan.file.file_name));
+        let failed = ServerTarget { apply: None, ..shown.clone() };
         let id = s.spawn_job_id(format!("{} → {}", server.name, p.plan.file.display_name), move |job| {
             job.announce();
             let to = hopper::undo::version_of(&p.plan.file.file_name);
@@ -932,13 +976,42 @@ impl UpdatePreview {
                 hopper::jobs::pack_done_title(&server.name, &to, p.from_file_id, p.plan.file.id),
                 format!("{} didn't update", server.name),
             );
-            let r = hopper::server_pack_update::apply(&server, &p, &take, &host, &java, panel.as_deref(), job);
+            let r = hopper::server_pack_update::apply(&server, &p, &picks, &host, &java, panel.as_deref(), job);
             applying(|m| m.remove(&job.id()));
-            let r = r?;
+            let r = match r {
+                Ok(r) => {
+                    retries(|m| m.remove(&failed.server.root));
+                    r
+                }
+                // The same plan and picks wait for the next try.
+                Err(e) => {
+                    let error = format!("{e:#}");
+                    let retry = Some(Retry { job: job.id(), error, ..again });
+                    retries(|m| m.insert(failed.server.root.clone(), ServerTarget { retry, ..failed }));
+                    return Err(e);
+                }
+            };
             job.detail(r.summary());
             job.toast_body(format!("{}.", r.summary().trim_end_matches('.')), None);
             if let Some(b) = &r.backups {
                 job.note(format!("Replaced and removed files: {}", b.display()));
+            }
+            match r.picks_note() {
+                Some(n) => job.note(n),
+                // An older Hopper Server leaves them out.
+                None if !picks.carry.is_empty() => job.note(format!(
+                    "Your picks for the server's files weren't sent: {} needs a newer Hopper Server. Server sync › Configs can send them.",
+                    server.name
+                )),
+                None => {}
+            }
+            let Some(inst) = client else { return Ok(crate::store::Msg::ServersChanged) };
+            // Server packs can ship older jars than the pack itself.
+            if let (Ok((mine, _)), Ok(theirs)) = (hopper::rigsync::client_mods(&inst, &anyway), hopper::rigsync::server_mods_with_off(&server)) {
+                let behind = hopper::rigsync::diff_mods(&mine, &theirs).iter().filter(|d| d.status == hopper::model::DiffStatus::ClientNewer).count();
+                if let Some(n) = hopper::server_pack_update::behind_note(behind) {
+                    job.note(n);
+                }
             }
             // Server packs often leave out global datapacks and the
             // configs of mods new to the pack.
@@ -948,7 +1021,7 @@ impl UpdatePreview {
                     .filter(|m| m.side != "client" && !m.mod_id.is_empty())
                     .map(|m| (m.mod_id, m.mod_name))
                     .collect();
-                let d = hopper::configdiff::drift(&client_root, &server.root, &mods);
+                let d = hopper::configdiff::drift(&inst.root, &server.root, &mods);
                 if !d.is_empty() {
                     job.note(format!(
                         "Still different from your instance: {}. Review them in Server sync.",
@@ -1009,6 +1082,12 @@ impl UpdatePreview {
         };
         let inst_file = t.inst.pack.as_ref().map_or(0, |p| p.file_id);
         let mut c = v_flex().gap_2();
+        if let Some(r) = &t.retry {
+            c = c.child(warn(format!(
+                "The last try didn't finish: {}. Your picks are as you left them; Update server tries the same update again.",
+                r.error.trim_end_matches('.')
+            )));
+        }
         if t.targets.len() > 1 {
             let labels: Vec<String> = t
                 .targets
@@ -2935,6 +3014,15 @@ impl Render for UpdatePreview {
                 };
                 let changes = self.changes(&plan, cx);
                 let stays = self.stays(&plan, cx);
+                // The paired server follows: its mods at once (when set
+                // to), its files and your picks for them on its update.
+                let paired_line = (!server_mode)
+                    .then(|| {
+                        let s = self.store.read(cx);
+                        let name = s.server_of(&self.root)?.name.clone();
+                        Some(hopper::server_pack_update::paired_line(&name, s.settings().auto_update_servers))
+                    })
+                    .flatten();
                 // Mods kept only on this PC: friends sync leaves them alone,
                 // but an update the player starts can change them.
                 let kept: Vec<String> = if server_mode {
@@ -3000,6 +3088,16 @@ impl Render for UpdatePreview {
                                     if n == 1 { "it" } else { "them" },
                                     if n == 1 { "it" } else { "them" },
                                 )),
+                        )
+                    })
+                    .when_some(paired_line, |c, line| {
+                        c.child(
+                            h_flex()
+                                .gap_2()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(Icon::new(IconName::ServerCog).xsmall().flex_none())
+                                .child(line),
                         )
                     })
                     .when(!server_mode, |c| {
@@ -3337,7 +3435,11 @@ pub fn open_server_to(
         return;
     }
     // An update to it still running: show its progress.
-    if let Some(t) = applying(|m| m.values().find(|t| t.server.root == server.root).cloned()) {
+    // An update to it that failed: the same plan and picks, to try again
+    // (unless another version was asked for).
+    let retry = retries(|m| m.get(&server.root).cloned())
+        .filter(|t| file.as_ref().is_none_or(|f| t.splan.as_ref().is_some_and(|p| p.pack.id == f.id)));
+    if let Some(t) = applying(|m| m.values().find(|t| t.server.root == server.root).cloned()).or(retry) {
         show_server(store, t, None, window, cx);
         return;
     }
@@ -3353,6 +3455,7 @@ pub fn open_server_to(
         job: None,
         status: None,
         apply: None,
+        retry: None,
     };
     show_server(store, t, None, window, cx);
 }
@@ -3365,11 +3468,13 @@ fn show_server(store: Entity<Store>, t: ServerTarget, job: Option<u64>, window: 
     let clean = store.read(cx).settings().clean_update(&server.root);
     let view = cx.new(|cx| {
         let applying = t.apply.is_some();
+        let retry = t.retry.clone().filter(|_| !applying && t.splan.is_some());
         let job = if applying { t.job } else { job };
         let mut v = UpdatePreview::new(store, server.root.clone(), Some(ServerTarget { job, ..t }), String::new(), window, cx);
         v.clean = clean;
-        if applying {
-            // Shows the plan being applied, without comparing again.
+        if applying || retry.is_some() {
+            // Shows the plan being applied, or the one that failed, without
+            // comparing again.
             let t = v.server.as_ref().and_then(|t| {
                 let on = t.via.clone().unwrap_or_else(|| t.server.clone());
                 t.splan.clone().map(|p| (t.targets.clone(), p, on))
@@ -3380,7 +3485,17 @@ fn show_server(store: Entity<Store>, t: ServerTarget, job: Option<u64>, window: 
                     v.loaded(&p, cx);
                 }
             }
-            v.follow_apply(cx);
+            match retry {
+                // The picks it had, not the plan's defaults.
+                Some(r) => {
+                    v.take = r.take;
+                    v.keep_needed = r.keep_needed;
+                    if r.reset_versions != v.reset_versions {
+                        v.pick_versions(r.reset_versions, cx);
+                    }
+                }
+                None => v.follow_apply(cx),
+            }
         } else {
             match job {
                 Some(_) => v.follow(cx),

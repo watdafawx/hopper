@@ -515,6 +515,9 @@ impl UpdatePlan {
             o.backup.push(rel.clone());
             o.write.retain(|(r, _)| r != rel);
             o.write.push((rel.clone(), b.clone()));
+            if !o.carry.contains(rel) {
+                o.carry.push(rel.clone());
+            }
         }
     }
 
@@ -540,6 +543,7 @@ impl UpdatePlan {
                 }
                 FileAction::Conflict => {
                     o.skip.insert(f.rel.clone());
+                    o.carry.push(f.rel.clone());
                 }
                 FileAction::Remove => o.remove.push(f.rel.clone()),
                 FileAction::Merge => {
@@ -547,6 +551,7 @@ impl UpdatePlan {
                         o.skip.insert(f.rel.clone());
                         o.backup.push(f.rel.clone());
                         o.write.push((f.rel.clone(), b.clone()));
+                        o.carry.push(f.rel.clone());
                     }
                 }
                 FileAction::Add | FileAction::Update => {}
@@ -619,6 +624,7 @@ impl UpdatePlan {
                 FileAction::KeepYours | FileAction::Merge => {
                     o.skip.remove(&f.rel);
                     o.write.retain(|(r, _)| *r != f.rel);
+                    o.carry.retain(|r| *r != f.rel);
                     if !o.backup.contains(&f.rel) {
                         o.backup.push(f.rel.clone());
                     }
@@ -2643,5 +2649,36 @@ mod real {
             let d = plan.diff(&inst.root, &c.rel).unwrap();
             println!("{}", d.unwrap_or("(binary)".into()).lines().take(25).collect::<Vec<_>>().join("\n"));
         }
+    }
+}
+
+#[cfg(test)]
+mod carry_tests {
+    use super::*;
+
+    /// The files an update kept as the player's although the pack changed
+    /// them ("Mine" and merges) are the ones a paired server gets too; a
+    /// file the pack didn't touch, or one where the pack's copy was taken,
+    /// isn't.
+    #[test]
+    fn picks_kept_over_the_packs_change_are_carried() {
+        let mut p = UpdatePlan::sample(0, 0);
+        p.files = [
+            ("config/mine.toml", FileAction::Conflict),
+            ("config/taken.toml", FileAction::Conflict),
+            ("config/merged.toml", FileAction::Merge),
+            ("config/untouched.toml", FileAction::KeepYours),
+            ("config/new.toml", FileAction::Add),
+        ]
+        .iter()
+        .map(|(r, a)| FileChange { rel: r.to_string(), action: *a })
+        .collect();
+        p.merged.insert("config/merged.toml".into(), b"m".to_vec());
+        let take: HashSet<String> = ["config/taken.toml".to_string()].into();
+        let mut o = p.decisions(&take);
+        o.carry.sort();
+        assert_eq!(o.carry, ["config/merged.toml", "config/mine.toml"]);
+        // A clean update gives every edit way to the pack: nothing to carry.
+        assert!(p.clean_decisions().carry.is_empty(), "{:?}", p.clean_decisions().carry);
     }
 }
