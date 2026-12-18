@@ -933,6 +933,22 @@ async fn mods(
     Ok(Json(json!({ "mods": mods })))
 }
 
+/// Each suspect's steps ("Update X" only while a newer X is out, by the last update check).
+pub(crate) fn fill_steps(id: &str, root: &std::path::Path, c: &mut hopper_core::crashdetect::Crash) {
+    let ups: Option<std::collections::HashSet<u64>> = crate::mods_api::own_updates(id)
+        .map(|v| v.iter().filter_map(|u| u["project_id"].as_str()?.parse().ok()).collect());
+    let inst = hopper_core::instances::load(root);
+    let mods = root.join("mods");
+    for s in &mut c.suspects {
+        let pid = inst
+            .as_ref()
+            .and_then(|i| i.addons.iter().find(|a| a.file_name.eq_ignore_ascii_case(s.file_name.trim_end_matches(".disabled"))))
+            .map_or(0, |a| a.project_id);
+        let newer = ups.as_ref().and_then(|u| (pid != 0).then(|| u.contains(&pid)));
+        s.steps = hopper_core::crashdetect::steps_shown(s, &mods, newer);
+    }
+}
+
 /// The server's last crash, read like Hopper reads a game's: the mods it
 /// names with how sure, what happened in order, and what changed lately.
 /// `report` is the crash file inside the server folder, to open or share.
@@ -945,44 +961,31 @@ async fn crash(
     require(&app, &headers, &method)?;
     let e = app.servers.get(&id).ok_or_else(|| not_found("server"))?;
     let root = e.root.clone();
-    // The last update check: an "Update X" step shows only while a newer X is out.
-    let ups: Option<std::collections::HashSet<u64>> = crate::mods_api::own_updates(&id)
-        .map(|v| v.iter().filter_map(|u| u["project_id"].as_str()?.parse().ok()).collect());
-    let c = tokio::task::spawn_blocking(move || {
-        let mut c = hopper_core::crashdetect::server(&root)?;
-        let inst = hopper_core::instances::load(&root);
-        let mods = root.join("mods");
-        for s in &mut c.suspects {
-            let pid = inst
-                .as_ref()
-                .and_then(|i| i.addons.iter().find(|a| a.file_name.eq_ignore_ascii_case(s.file_name.trim_end_matches(".disabled"))))
-                .map_or(0, |a| a.project_id);
-            let newer = ups.as_ref().and_then(|u| (pid != 0).then(|| u.contains(&pid)));
-            s.steps = hopper_core::crashdetect::steps_shown(s, &mods, newer);
-        }
-        // The lead, headline, rollback, offer and story, as Logs & crashes gets them.
-        let card = crate::logs_api::card(&root, &c);
-        Some((c, card))
-    })
-    .await
-    .map_err(bad)?;
-    let (c, card) = c.unzip();
-    let report = c
-        .as_ref()
-        .and_then(|c| c.source.strip_prefix(&e.root).ok())
-        .map(|p| p.to_string_lossy().replace('\\', "/"));
+    let v = tokio::task::spawn_blocking(move || crash_json(&id, &root, hopper_core::crashdetect::server(&root))).await.map_err(bad)?;
+    Ok(Json(v))
+}
+
+/// A crash as the panel's pages read it: the mods it names with how sure
+/// (and the steps each has), the lead, headline, rollback, offer and story
+/// as Logs & crashes gets them, what each missing mod is now, what Hopper
+/// changed for each setting turned off since, and `report` (the crash file
+/// inside the server folder, to open or share).
+pub(crate) fn crash_json(id: &str, root: &std::path::Path, c: Option<hopper_core::crashdetect::Crash>) -> Value {
+    let Some(mut c) = c else { return json!({ "crash": null, "report": null, "lingered": null, "changes": [], "needs": {} }) };
+    fill_steps(id, root, &mut c);
+    let card = crate::logs_api::card(root, &c);
+    let report = c.source.strip_prefix(root).ok().map(|p| p.to_string_lossy().replace('\\', "/"));
     // Java kept running after the crash until the watchdog ended it.
-    let lingered = c.as_ref().and_then(|c| c.lingered_note());
+    let lingered = c.lingered_note();
     // What Hopper changed for each setting turned off since: the card's diff.
-    let changes: Vec<Vec<(bool, String)>> =
-        c.as_ref().map(|c| c.switched_off.iter().map(|s| hopper_core::configswitch::applied_diff(&e.root, s)).collect()).unwrap_or_default();
+    let changes: Vec<Vec<(bool, String)>> = c.switched_off.iter().map(|s| hopper_core::configswitch::applied_diff(root, s)).collect();
     // What each mod the crash says is missing is now (installed since, the game or its loader, still missing).
-    let needs = c.as_ref().map(|c| hopper_core::crashdetect::need_statuses(&e.root.join("mods"), c)).unwrap_or_default();
+    let needs = hopper_core::crashdetect::need_statuses(&root.join("mods"), &c);
     let mut v = json!({ "crash": c, "report": report, "lingered": lingered, "changes": changes, "needs": needs });
-    if let (Some(Value::Object(card)), Some(o)) = (card, v.as_object_mut()) {
+    if let (Value::Object(card), Some(o)) = (card, v.as_object_mut()) {
         o.extend(card);
     }
-    Ok(Json(v))
+    v
 }
 
 #[derive(serde::Deserialize)]

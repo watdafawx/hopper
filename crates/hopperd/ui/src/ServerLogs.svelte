@@ -3,7 +3,7 @@
   // server's are the same there): its crash reports, newest first with
   // Hopper's one-line verdict (the same failure again and its follow-up
   // reports fold under one row), and the picked one read like the
-  // crash card (ServerCrash with `given`, with its fixes for the newest); then latest.log and debug.log,
+  // crash card (CrashCard, with its fixes for the newest); then latest.log and debug.log,
   // followed while the server runs (LogText).
   import { FileWarning, RefreshCw, FileText, Share2, ChevronRight, Trash2 } from '@lucide/svelte';
   import { api, post } from './lib/api.js';
@@ -11,7 +11,7 @@
   import { bytes } from './lib/format.js';
   import { confirmIt } from './lib/dialog.svelte.js';
   import { say } from './lib/toast.svelte.js';
-  import ServerCrash from './ServerCrash.svelte';
+  import CrashCard from './CrashCard.svelte';
   import { crashesChanged } from './lib/crashseen.svelte.js';
   import LogText from './LogText.svelte';
   import ModPeek from './ModPeek.svelte';
@@ -21,7 +21,7 @@
 
   /** sub: 'crashes' | 'latest' | 'debug'; go(sub) changes it. */
   import { canShareLog } from './lib/nodes.js';
-  let { server, sub = 'crashes', go, onShare, openFile, openMods } = $props();
+  let { server, sub = 'crashes', go, onShare, openFile, openMods, openHistory } = $props();
 
   const SUBS = [
     ['crashes', 'Crash reports'],
@@ -37,8 +37,6 @@
   let list = $state(null);
   let listErr = $state('');
   let picked = $state('');
-  let read = $state(null);
-  let readErr = $state('');
   let peek = $state(null);
   // A mod the server doesn't have (a crash says it needs it): its site page.
   let projectPeek = $state(null);
@@ -72,22 +70,6 @@
     }
   }
 
-  // Only the report picked last shows (picking fast).
-  let seq = 0;
-  async function loadRead(p) {
-    const n = ++seq;
-    read = null;
-    readErr = '';
-    if (!p) return;
-    try {
-      const r = await api(`${base}/crashes/read?path=${encodeURIComponent(p)}`);
-      // An empty reply still ends the wait: the "couldn't read" card shows.
-      if (n === seq) read = r || { crash: null, report: p };
-    } catch (e) {
-      if (n === seq) readErr = e?.message || "Hopper couldn't read this report.";
-    }
-  }
-
   $effect(() => () => clearTimeout(more));
 
   // Looked at again when the server stops or crashes (a new report).
@@ -95,9 +77,6 @@
   $effect(() => {
     settled;
     if (view === 'crashes') loadList();
-  });
-  $effect(() => {
-    loadRead(picked);
   });
 
   const fileOf = (p) => p.split('/').pop();
@@ -284,47 +263,27 @@
         {/if}
       </div>
       <div class="read">
-        {#if readErr}
-          <div class="card col">
-            <b class="small">Hopper couldn't read this report</b>
-            <p class="tiny err">{readErr}</p>
-            <div class="row acts">
-              <button class="btn sm" onclick={() => loadRead(picked)}><RefreshCw size={13} />Try again</button>
-              {#if picked}<button class="btn sm" onclick={() => openFile(picked)}><FileText size={13} />Open report</button>{/if}
-            </div>
-          </div>
-        {:else if picked && !read}
-          <div class="muted small row"><span class="spinner"></span>Reading the report…</div>
-        {:else if read?.crash}
+        {#if picked}
           <!-- A report the card can't draw still gets a card, never an empty side. -->
           <svelte:boundary onerror={(e) => console.error('crash card', e)}>
-            <div class="cardw"><ServerCrash {server} given={read} times={timesOf(pickedRow)} fixes={picked === list?.[0]?.path && settled} onPeek={(m) => ((projectPeek = null), (peek = m))} onProject={(p) => ((peek = null), (projectPeek = p))} {onShare} {openFile} /></div>
+            <div class="cardw"><CrashCard {server} path={picked} times={timesOf(pickedRow)} fixes={picked === list?.[0]?.path && settled} onPeek={(m) => ((projectPeek = null), (peek = m))} onProject={(p) => ((peek = null), (projectPeek = p))} {onShare} {openFile} {openHistory} /></div>
             {#snippet failed(error)}
               <div class="card col">
                 <b class="small">Hopper couldn't show this report</b>
                 <p class="tiny muted">Drawing what it found went wrong ({error?.message || 'unknown error'}). Open the report to see what it says.</p>
                 <div class="row acts">
-                  <button class="btn sm" onclick={() => openFile(read.report)}><FileText size={13} />Open report</button>
-                  {#if canShareLog(server)}<button class="btn sm" onclick={() => onShare(read.report)}><Share2 size={13} />Share on mclo.gs</button>{/if}
+                  <button class="btn sm" onclick={() => openFile(picked)}><FileText size={13} />Open report</button>
+                  {#if canShareLog(server)}<button class="btn sm" onclick={() => onShare(picked)}><Share2 size={13} />Share on mclo.gs</button>{/if}
                 </div>
               </div>
             {/snippet}
           </svelte:boundary>
-        {:else if read}
-          <div class="card col">
-            <b class="small">Hopper couldn't read this report</b>
-            <p class="tiny muted">It may not be a Minecraft crash report. Open it to see what it says.</p>
-            <div class="row acts">
-              <button class="btn sm" onclick={() => openFile(read.report)}><FileText size={13} />Open report</button>
-              {#if canShareLog(server)}<button class="btn sm" onclick={() => onShare(read.report)}><Share2 size={13} />Share on mclo.gs</button>{/if}
-            </div>
-          </div>
         {:else if list?.length}
           <div class="muted small">Pick a crash report to see what Hopper makes of it.</div>
         {/if}
       </div>
-      {#if peek}<ModPeek {server} mod={peek} onClose={() => (peek = null)} onChanged={() => {}} onUpdate={() => { peek = null; openMods(); }} />{/if}
       {#if projectPeek}<ProjectPeek source={projectPeek.source} id={projectPeek.id} onClose={() => (projectPeek = null)} />{/if}
+      {#if peek}<ModPeek {server} mod={peek} onClose={() => (peek = null)} onChanged={() => {}} onUpdate={() => { peek = null; openMods(); }} />{/if}
     </div>
   {:else if view === 'older'}
     <div class="older card col" role="listbox" tabindex="-1" aria-multiselectable="true" aria-label="Older logs" onkeydown={oldKey}>
@@ -383,6 +342,7 @@
   .meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .sure.certain { color: var(--ink-green); background: var(--green-dim); }
   .sure.likely { color: var(--ink-gold); background: var(--gold-dim); }
+  .sure.possible { color: var(--ink-subtle); background: var(--hover); }
   .v.muted { color: var(--muted); }
   /* The card stands alone ("Open report" shows the report's own text). */
   .read { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; overflow: auto; }

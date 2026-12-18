@@ -24,6 +24,9 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/v1/servers/{id}/logs/text", get(text))
         .route("/api/v1/servers/{id}/crashes", get(crashes))
         .route("/api/v1/servers/{id}/crashes/read", get(crash_read))
+        .route("/api/v1/servers/{id}/crash/card", get(crash_card))
+        .route("/api/v1/servers/{id}/crash/ai", post(crash_ai))
+        .route("/api/v1/servers/{id}/crash/undo-changes", post(crash_undo))
         .route("/api/v1/servers/{id}/logs/delete", post(delete))
         .route("/api/v1/servers/{id}/logs/clear", post(clear))
 }
@@ -105,9 +108,22 @@ pub(crate) fn card(root: &std::path::Path, c: &hopper_core::crashdetect::Crash) 
 
 /// Verdicts already worked out, by report and its size and time: a crash
 /// report doesn't change once written. With each, the row's few words
-/// beside its time ("after updating Large Meals").
-type Verdicts = std::collections::HashMap<(std::path::PathBuf, u64, u64), (String, Option<String>)>;
+/// beside its time ("after updating Large Meals"), and the crash card's case
+/// ("sure", "narrowed", "unsure") with the words the row's chip says for it
+/// ("Sure", "Most likely", "One of 3", "Not sure"), the same as the card.
+type Verdicts = std::collections::HashMap<(std::path::PathBuf, u64, u64), (String, Option<String>, &'static str, String)>;
 static VERDICTS: std::sync::LazyLock<std::sync::Mutex<Verdicts>> = std::sync::LazyLock::new(Default::default);
+
+/// The case a card is in and what a list row's chip says for it.
+fn row_chip(v: &hopper_core::crashdetect::Verdict) -> (&'static str, String) {
+    use hopper_core::crashdetect::Verdict;
+    match v {
+        Verdict::Sure { .. } => ("sure", "Sure".into()),
+        Verdict::Narrowed { candidates, .. } if candidates.len() == 1 => ("narrowed", "Most likely".into()),
+        Verdict::Narrowed { candidates, .. } => ("narrowed", format!("One of {}", candidates.len())),
+        Verdict::Unsure => ("unsure", "Not sure".into()),
+    }
+}
 
 /// How many of the newest reports get a verdict in the list.
 const WITH_VERDICT: usize = 25;
@@ -137,28 +153,29 @@ async fn crashes(State(app): State<Arc<App>>, headers: HeaderMap, method: Method
                 let p = e.root.join(&f.path);
                 let key = (p.clone(), f.size, f.modified);
                 let cached = VERDICTS.lock().unwrap_or_else(|x| x.into_inner()).get(&key).cloned();
-                let (verdict, context) = match cached {
-                    Some((v, ctx)) => (Some(v), ctx),
+                let (verdict, context, case, chip) = match cached {
+                    Some((v, ctx, case, chip)) => (Some(v), ctx, case, chip),
                     None if i < WITH_VERDICT && budget == 0 => {
                         pending = true;
-                        (None, None)
+                        (None, None, "", String::new())
                     }
                     None if i < WITH_VERDICT => {
                         budget -= 1;
                         let v = hopper_core::crashdetect::server_report(&e.root, &p)
                             .map(|c| {
                                 let v = hopper_core::crashdetect::verdict(&c, &|s| hopper_core::crashdetect::jar_name(&mods, &s.file_name));
-                                (v, hopper_core::crashdetect::row_context(&c))
+                                let (case, chip) = row_chip(&hopper_core::crashdetect::card(&e.root, &c).verdict);
+                                (v, hopper_core::crashdetect::row_context(&c), case, chip)
                             })
                             .unwrap_or_default();
                         VERDICTS.lock().unwrap_or_else(|x| x.into_inner()).insert(key, v.clone());
-                        (Some(v.0), v.1)
+                        (Some(v.0), v.1, v.2, v.3)
                     }
-                    None => (None, None),
+                    None => (None, None, "", String::new()),
                 };
                 // Read from the report's own text (the verdict can't tell).
                 let follow = i < WITH_VERDICT && f.path.ends_with(".txt") && hopper_core::crashgroup::is_follow_up_text(&hopper_core::logs::tail(&p, 2 << 20));
-                json!({ "path": f.path, "size": f.size, "modified": f.modified, "verdict": verdict, "context": context, "follow": follow })
+                json!({ "path": f.path, "size": f.size, "modified": f.modified, "verdict": verdict, "context": context, "case": case, "chip": chip, "follow": follow })
             })
             .collect::<Vec<_>>();
         // Follow-up reports (their error only came while the loader undid
@@ -212,11 +229,16 @@ async fn crashes(State(app): State<Arc<App>>, headers: HeaderMap, method: Method
         // desktop's list does (crashgroup::row_verdict).
         for v in list.iter_mut() {
             let row = v["verdict"].as_str().map(hopper_core::crashgroup::row_verdict);
+            // The chip says what the card says: "Sure" only for one mod it is sure of.
+            let (case, chip) = (v["case"].as_str().unwrap_or("").to_string(), v["chip"].as_str().unwrap_or("").to_string());
             if let (Some(o), Some(r)) = (v.as_object_mut(), row) {
-                o.insert(
-                    "row".into(),
-                    json!({ "title": r.title, "certainty": r.certainty, "word": r.certainty.map(|c| c.word()), "dots": r.certainty.map(|c| c.dots()) }),
-                );
+                let (certainty, word, dots) = match case.as_str() {
+                    "sure" => (r.certainty.map(|c| json!(c)), r.certainty.map(|c| c.word().to_string()), r.certainty.map(|c| c.dots())),
+                    "narrowed" if chip == "Most likely" => (Some(json!("Likely")), Some(chip), Some(2)),
+                    "narrowed" | "unsure" => (Some(json!("Possible")), Some(chip), Some(1)),
+                    _ => (None, None, None),
+                };
+                o.insert("row".into(), json!({ "title": r.title, "certainty": certainty, "word": word, "dots": dots }));
             }
         }
         (list, pending)
@@ -260,6 +282,209 @@ async fn crash_read(State(app): State<Arc<App>>, headers: HeaderMap, method: Met
     .await
     .map_err(bad)?
     .map_err(|e| bad(format!("{e:#}")))?;
+    Ok(Json(v))
+}
+
+/// The crash a card is for: the one picked by its report's path under the
+/// server folder (only a crash report the logs list knows), else the
+/// server's last one.
+fn crash_for(root: &std::path::Path, path: &str) -> anyhow::Result<Option<hopper_core::crashdetect::Crash>> {
+    if path.is_empty() {
+        return Ok(hopper_core::crashdetect::server(root));
+    }
+    let rel = path.replace('\\', "/");
+    if !logshare::list(root).iter().any(|f| f.crash && f.path == rel) {
+        anyhow::bail!("That isn't one of this server's crash reports.");
+    }
+    Ok(hopper_core::crashdetect::server_report(root, &root.join(&rel)))
+}
+
+/// A card as the browser gets it: the engine's JSON, with the report as a
+/// path under the server folder; History's kept copies (absolute paths on the
+/// machine) are left out, each change says `kept` instead (Undo can use it).
+fn card_json(root: &std::path::Path, card: &hopper_core::crashdetect::Card) -> Value {
+    let mut v = serde_json::to_value(card).unwrap_or(Value::Null);
+    if let Some(abs) = v["report"].as_str() {
+        let p = std::path::Path::new(abs);
+        let rel = p.strip_prefix(root).unwrap_or_else(|_| std::path::Path::new(p.file_name().unwrap_or_default()));
+        v["report"] = json!(rel.to_string_lossy().replace('\\', "/"));
+    }
+    if let Some(Value::Array(entries)) = v.pointer_mut("/changes/entries") {
+        for e in entries {
+            if let Some(o) = e.as_object_mut() {
+                let kept = o.remove("backup").is_some_and(|b| !b.is_null());
+                o.insert("kept".into(), kept.into());
+            }
+        }
+    }
+    v
+}
+
+#[derive(Deserialize)]
+struct CardQ {
+    /// The crash report under the server folder; none = the last crash.
+    #[serde(default)]
+    path: String,
+}
+
+/// The crash card (design/crash-card.md): how sure Hopper is, how far the
+/// start got, what changed, the error from the log, why, and what it took
+/// down. `card` is null when the report can't be read. With it, what the
+/// fixes need (the crash's own suspects with their missing mods and steps,
+/// the config switches, the lead and its rollback: `crash_json`).
+async fn crash_card(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>, Query(q): Query<CardQ>) -> ApiResult<Json<Value>> {
+    require(&app, &headers, &method)?;
+    let e = app.servers.get(&id).ok_or_else(|| not_found("server"))?;
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let Some(c) = crash_for(&e.root, &q.path)? else {
+            return Ok(json!({ "card": null }));
+        };
+        let card = hopper_core::crashdetect::card(&e.root, &c);
+        let mut v = json!({ "when": c.when, "kind": c.kind, "advice": c.advice, "follow_note": hopper_core::crashdetect::follow_up_note(&c), "card": card_json(&e.root, &card) });
+        if let (Value::Object(more), Some(o)) = (crate::api::crash_json(&id, &e.root, Some(c)), v.as_object_mut()) {
+            o.extend(more);
+        }
+        Ok(v)
+    })
+    .await
+    .map_err(bad)?
+    .map_err(|e| bad(format!("{e:#}")))?;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct AiBody {
+    #[serde(default)]
+    path: String,
+    /// As Share: leave user folders and names in (IPs and secrets always go).
+    #[serde(default)]
+    keep_names: bool,
+}
+
+/// Prompts already made, by crash report and the names setting: a second
+/// "Copy for AI" gives the same links instead of uploading the files again.
+type Prompts = std::collections::HashMap<(std::path::PathBuf, bool), String>;
+static PROMPTS: std::sync::LazyLock<std::sync::Mutex<Prompts>> = std::sync::LazyLock::new(Default::default);
+
+/// "Copy for AI": the crash report and the log of its start go to mclo.gs
+/// (made safe like Share), and the text to copy comes back: a short
+/// neutral prompt with the two raw links. Public once uploaded, so the card
+/// says so before the first use.
+async fn crash_ai(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>, Json(b): Json<AiBody>) -> ApiResult<Json<Value>> {
+    require(&app, &headers, &method)?;
+    let e = app.servers.get(&id).ok_or_else(|| not_found("server"))?;
+    let name = e.name.clone();
+    let prompt = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+        use hopper_core::crashdetect as cd;
+        let c = crash_for(&e.root, &b.path)?.ok_or_else(|| anyhow::anyhow!("There is no crash to share."))?;
+        let key = (c.source.clone(), b.keep_names);
+        if let Some(p) = PROMPTS.lock().ok().and_then(|m| m.get(&key).cloned()) {
+            return Ok(p);
+        }
+        let files = cd::ai_files(&e.root, &c, b.keep_names, None);
+        // One file that didn't go leaves its line out; none is an error.
+        let mut failed = None;
+        let mut sent = |r: Option<anyhow::Result<String>>| match r {
+            Some(Ok(u)) => Some(u),
+            Some(Err(e)) => {
+                failed = Some(e);
+                None
+            }
+            None => None,
+        };
+        let report_url = sent(files.report.as_deref().map(hopper_core::mclogs::upload));
+        let log_url = sent(files.log.as_deref().map(hopper_core::mclogs::upload));
+        if report_url.is_none() && log_url.is_none() {
+            anyhow::bail!("{}", failed.map_or_else(|| "There is nothing to share.".to_string(), |e| e.to_string()));
+        }
+        let prompt = cd::ai_prompt(true, report_url.as_deref(), log_url.as_deref());
+        if let Ok(mut m) = PROMPTS.lock() {
+            m.insert(key, prompt.clone());
+        }
+        Ok(prompt)
+    })
+    .await
+    .map_err(bad)?
+    .map_err(|e| bad(format!("{e:#}")))?;
+    log::info!("{name}: shared a crash report and its log on mclo.gs for an AI to read");
+    Ok(Json(json!({ "prompt": prompt })))
+}
+
+/// What "Undo those changes" could not put back, with why (Mods › History
+/// has the rest): a change with no kept copy is only a record there.
+type Unsaid = Vec<(String, String)>;
+
+/// Puts back every change since the server last worked that History kept a
+/// copy of: an update or rollback swaps the older jar in (the newer one goes
+/// to History), a removed mod comes back with its entry. Added mods and
+/// switches have no kept copy; they come back in `Unsaid` by name.
+fn undo_changes(root: &std::path::Path, inst: &mut hopper_core::instances::Instance, entries: &[hopper_core::crashdetect::ChangeEntry]) -> (Vec<String>, Unsaid) {
+    use hopper_core::crashdetect::{ChangeKind, Changed, put_back};
+    let sets = hopper_core::backups::list(root);
+    let (mut done, mut left) = (Vec::new(), Unsaid::new());
+    for e in entries {
+        let why = |t: &str| (e.name.clone(), t.to_string());
+        let Some(kept) = e.backup.as_ref() else {
+            left.push(why(match e.kind {
+                ChangeKind::Added => "It was added, and nothing was set aside. Turn it off or remove it in Mods.",
+                ChangeKind::TurnedOn => "It was turned on, and nothing was set aside. Turn it off in Mods.",
+                ChangeKind::TurnedOff => "It was turned off, and nothing was set aside. Turn it on in Mods.",
+                _ => "Hopper has no kept copy of the older one.",
+            }));
+            continue;
+        };
+        let res = match e.kind {
+            ChangeKind::Updated | ChangeKind::RolledBack => {
+                let ch = Changed { file_name: e.file_name.clone(), name: e.name.clone(), from: e.from.clone(), to: e.to.clone(), when: e.when, backup: kept.clone() };
+                put_back(root, &ch).map(|back| {
+                    // The mod list's entry follows the jar that's back.
+                    if let Some(a) = inst.addons.iter_mut().find(|a| a.file_name == ch.file_name) {
+                        a.file_name = back.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    }
+                })
+            }
+            ChangeKind::Removed => match sets.iter().flat_map(|s| &s.files).find(|f| &f.path == kept) {
+                Some(f) => hopper_core::undo::undo(inst, f).map(|_| ()),
+                None => Err(anyhow::anyhow!("The older copy isn't in History any more.")),
+            },
+            _ => Err(anyhow::anyhow!("Hopper has no kept copy of the older one.")),
+        };
+        match res {
+            Ok(()) => done.push(e.name.clone()),
+            Err(err) => left.push(why(&format!("{err:#}"))),
+        }
+    }
+    (done, left)
+}
+
+/// "Undo those changes" on a crash Hopper can't name a mod for: every
+/// change since the server last worked that History kept a copy of goes
+/// back, as one row in History (what comes out goes there too, so it can be
+/// undone). Only for a stopped server's last crash.
+async fn crash_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    require(&app, &headers, &method)?;
+    let e = app.servers.get(&id).ok_or_else(|| not_found("server"))?;
+    if e.server.state().is_alive() {
+        return Err(bad("Stop the server first."));
+    }
+    let by = crate::mods_api::changer(&app, &headers, &method);
+    let name = e.name.clone();
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let c = hopper_core::crashdetect::server(&e.root).ok_or_else(|| anyhow::anyhow!("The server's last start didn't crash."))?;
+        let entries = hopper_core::crashdetect::card(&e.root, &c).changes.entries;
+        anyhow::ensure!(!entries.is_empty(), "No mods changed since the server last worked.");
+        // One row in History, whatever the number of jars.
+        let _row = hopper_core::actor::batch(&e.root, by);
+        let mut inst = crate::mods_api::instance_of(&e)?;
+        let (done, left) = undo_changes(&e.root, &mut inst, &entries);
+        inst.save()?;
+        Ok(json!({ "done": done, "left": left.iter().map(|(n, w)| json!({ "name": n, "why": w })).collect::<Vec<_>>() }))
+    })
+    .await
+    .map_err(bad)?
+    .map_err(|e| bad(format!("{e:#}")))?;
+    log::info!("{name}: put back changes after a crash ({} done)", v["done"].as_array().map_or(0, Vec::len));
+    crate::mods_api::forget_updates(&id);
     Ok(Json(v))
 }
 
@@ -356,4 +581,87 @@ async fn clear(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, 
         .map_err(bad)?
         .map_err(|e| bad(format!("{e:#}")))?;
     Ok(Json(json!({ "deleted": n })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The browser gets the report under the server folder, and no path of
+    /// History's kept copies.
+    #[test]
+    fn the_card_has_no_machine_paths() {
+        let root = std::env::temp_dir().join("hopperd-card-paths");
+        let report = root.join("crash-reports").join("crash-1-server.txt");
+        let card: hopper_core::crashdetect::Card = serde_json::from_value(json!({
+            "verdict": { "case": "unsure" },
+            "stage": "mods",
+            "server": true,
+            "changes": { "since": null, "entries": [{
+                "kind": "updated", "file_name": "a.jar", "name": "A", "from": "1", "to": "2", "when": 5,
+                "backup": root.join(".hopper-backups").join("1").join("a.jar"), "involved": false
+            }] },
+            "excerpt": null,
+            "evidence": [],
+            "knock_ons": { "because_of": null, "failed": [], "nearby": [] },
+            "report": report,
+            "log_file": "logs/latest.log"
+        }))
+        .unwrap();
+        let v = card_json(&root, &card);
+        assert_eq!(v["report"], "crash-reports/crash-1-server.txt");
+        assert!(v["changes"]["entries"][0].get("backup").is_none());
+        assert_eq!(v["changes"]["entries"][0]["kept"], true);
+        assert_eq!(v["changes"]["entries"][0]["name"], "A");
+        assert_eq!(v["verdict"]["case"], "unsure");
+    }
+
+    fn jar(p: &std::path::Path, id: &str, ver: &str) {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::fs::File::create(p).unwrap());
+        z.start_file::<_, ()>("META-INF/neoforge.mods.toml", Default::default()).unwrap();
+        write!(z, "modLoader=\"javafml\"\n[[mods]]\nmodId=\"{id}\"\nversion=\"{ver}\"\ndisplayName=\"{id}\"\n").unwrap();
+        z.finish().unwrap();
+    }
+
+    fn entry(kind: hopper_core::crashdetect::ChangeKind, file: &str, name: &str, backup: Option<std::path::PathBuf>) -> hopper_core::crashdetect::ChangeEntry {
+        hopper_core::crashdetect::ChangeEntry { kind, file_name: file.into(), name: name.into(), from: "1".into(), to: "2".into(), when: 1_792_845_542, backup, involved: false }
+    }
+
+    /// An update and a removal go back from History, one set aside for the
+    /// other's sake; an added mod has no kept copy and is said so.
+    #[test]
+    fn undo_puts_back_what_history_kept_and_names_the_rest() {
+        use hopper_core::crashdetect::ChangeKind::*;
+        let root = std::env::temp_dir().join(format!("hopperd-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (mods, set) = (root.join("mods"), root.join(".hopper-backups").join("1792845542"));
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::create_dir_all(&set).unwrap();
+        jar(&mods.join("a-2.jar"), "a", "2");
+        jar(&mods.join("b-1.jar"), "b", "1");
+        jar(&set.join("a-1.jar"), "a", "1");
+        jar(&set.join("c-1.jar"), "c", "1");
+        std::fs::write(set.join(hopper_core::backups::ORIGINS), r#"{"a-1.jar":"mods/a-1.jar","c-1.jar":"mods/c-1.jar"}"#).unwrap();
+        let entries = [
+            entry(Updated, "a-2.jar", "A", Some(set.join("a-1.jar"))),
+            entry(Removed, "c-1.jar", "C", Some(set.join("c-1.jar"))),
+            entry(Added, "b-1.jar", "B", None),
+            entry(TurnedOff, "d-1.jar", "D", None),
+        ];
+        let mut inst = hopper_core::instances::Instance { root: root.clone(), ..Default::default() };
+        let (done, left) = undo_changes(&root, &mut inst, &entries);
+        assert_eq!(done, ["A", "C"]);
+        assert_eq!(left.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["B", "D"]);
+        assert!(left[0].1.contains("Turn it off or remove it"), "{left:?}");
+        assert!(mods.join("a-1.jar").is_file() && !mods.join("a-2.jar").exists(), "the older jar is in, the newer is not");
+        assert!(mods.join("c-1.jar").is_file(), "the removed mod is back");
+        assert!(mods.join("b-1.jar").is_file(), "an added mod is left alone");
+        let aside: Vec<String> = hopper_core::backups::list(&root).into_iter().flat_map(|s| s.files).map(|f| f.restore_to).collect();
+        assert_eq!(aside, ["mods/a-2.jar"], "the newer jar is in History, so this can be undone");
+        // The same again: the kept copies are used up, so each says why.
+        let (done, left) = undo_changes(&root, &mut inst, &entries[..2]);
+        assert!(done.is_empty() && left.len() == 2, "{done:?} {left:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

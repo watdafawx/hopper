@@ -29,3 +29,21 @@ export const crashEpoch = $state({});
 export function crashesChanged(id) {
   crashEpoch[id] = (crashEpoch[id] || 0) + 1;
 }
+
+// The crash card's load bar plays the first time a crash is shown in this
+// browser, never again (the key is the crash's time and report).
+const played = (id, key) => `hopper.crash-card.${id}.${key}`;
+
+export function cardPlayed(id, key) {
+  try {
+    return localStorage.getItem(played(id, key)) === '1';
+  } catch {
+    return true;
+  }
+}
+
+export function markCardPlayed(id, key) {
+  try {
+    localStorage.setItem(played(id, key), '1');
+  } catch {}
+}

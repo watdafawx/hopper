@@ -438,7 +438,7 @@
   {:else if tab === 'trash'}
     <div class="full"><Trash server={s} close={() => nav('files')} /></div>
   {:else if tab === 'logs'}
-    <div class="full"><ServerLogs server={s} sub={path} go={(k) => nav('logs', k === 'crashes' ? '' : k)} onShare={(p) => (sharing = { path: p })} openFile={(p) => nav('edit', p)} openMods={() => nav('mods')} /></div>
+    <div class="full"><ServerLogs server={s} sub={path} go={(k) => nav('logs', k === 'crashes' ? '' : k)} onShare={(p) => (sharing = { path: p })} openFile={(p) => nav('edit', p)} openMods={() => nav('mods')} openHistory={() => nav('mods', 'history')} /></div>
   {:else if tab === 'mods'}
     <div class="full scroll"><Mods server={s} sub0={path} openConfigs={(key) => nav('configs', key)} /></div>
   {:else if tab === 'configs'}
