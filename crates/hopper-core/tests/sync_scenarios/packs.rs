@@ -370,6 +370,10 @@ fn the_pack_lands_before_its_mods() {
     let pack = runs.iter().position(|r| r.contains(&Key::Pack)).expect("the pack landed");
     assert_eq!(runs[pack], vec![Key::Pack], "the pack goes in alone: {runs:?}");
     assert!(runs[..pack].iter().all(|r| r.iter().all(|k| !matches!(k, Key::Mod(_)))), "no mod lands before it: {runs:?}");
-    assert!(runs[pack + 1..].iter().flatten().any(|k| *k == m(9)), "its new mod lands after it: {runs:?}");
+    // Live check 2026-12-18: B downloaded the new version's mods a second
+    // time after the pack had brought them, and read "This PC differs".
+    assert!(runs[pack + 1..].iter().all(|r| r.is_empty()), "the pack brought its mods, nothing follows: {runs:?}");
+    assert_eq!(g.value("B", &m(9)), Value::PackDefault);
+    assert_eq!(g.status("B"), Status::InSync);
     assert!(g.engine("B").retry.is_empty(), "nothing failed: {:?}", g.engine("B").retry);
 }

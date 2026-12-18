@@ -376,14 +376,34 @@ impl Engine {
     /// the pack took them, so where the group agrees they are gone and the
     /// folder lacks them, this PC has them as the pack removed them, and they
     /// never show as missing. Nothing is recorded (the updater's record says
-    /// it for the group). Returns whether anything moved.
-    pub fn pack_dropped(&mut self, keys: &[Key], disk: &Snapshot) -> bool {
+    /// it for the group).
+    ///
+    /// The updater's records of the mods and the loader that came with that
+    /// version are met by the update too: where the folder already has what
+    /// they say, they are taken in here, not applied again. Returns whether
+    /// anything moved.
+    pub fn pack_landed(&mut self, keys: &[Key], disk: &Snapshot) -> bool {
         let mut moved = false;
         for key in keys {
             let gone = disk.values.get(key).is_none_or(|v| matches!(v, Value::Gone | Value::PackRemoved));
             let had = self.applied.get(key).cloned().unwrap_or_default();
             if gone && !had.is_away() && self.value(key).is_away() {
                 self.applied.insert(key.clone(), Value::PackRemoved);
+                moved = true;
+            }
+        }
+        if disk.unreadable {
+            return moved;
+        }
+        for s in self.lands() {
+            let found = disk.values.get(&s.key);
+            let met = match (&s.key, &s.to) {
+                (Key::Mod(_), Value::PackDefault | Value::PackOff) | (Key::Loader, _) => found == Some(&s.to),
+                (Key::Mod(_), Value::PackRemoved) => found.is_none(),
+                _ => false,
+            };
+            if met {
+                self.applied.insert(s.key, s.to);
                 moved = true;
             }
         }

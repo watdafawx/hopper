@@ -3315,6 +3315,7 @@ pub fn update_any(
     // Your own update is one row in History; a file that arrives later from
     // the website joins it.
     let _row = crate::actor::ensure_batch(&inst.root, crate::actor::Who::you());
+    let _moving = crate::synccore::local::pack_moving(&inst.root);
     let merged;
     let overrides = match overrides {
         Some(o) => o,

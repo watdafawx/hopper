@@ -1419,7 +1419,7 @@ impl UpdatePreview {
         let mode = v.pack_mode();
         // What this update decides, so every friend ends with the same files
         // (read now, while a kept file is still the player's copy).
-        let picks = if clean { Default::default() } else { plan.picks(&root, &overrides) };
+        let picks = (!clean && store.read(cx).is_sync_copy(&root)).then(|| (plan.clone(), root.clone(), overrides.clone()));
         // The done toast says how many of the player's edits stayed, as
         // the summary's "pack files you changed: kept" counted them.
         let kept = if v.clean { 0 } else { v.edited_kept(plan) };
@@ -1437,13 +1437,21 @@ impl UpdatePreview {
         // files still go to .hopper-backups.
         // The update runs in the background: Tasks, the instance's row and
         // a toast at the end follow it, so the dialog closes now.
-        store.update(cx, |s, cx| {
-            if s.is_sync_copy(&root) {
-                s.sync_note_pack_mode(&root, mode, picks);
-            }
-            s.update_pack(&root, file, Some(overrides), backup, kept);
-            cx.notify();
-        });
+        // Comparing a big pack's kept files takes a moment: not in the window.
+        cx.spawn(async move |cx| {
+            let picks = match picks {
+                Some((plan, root, o)) => cx.background_spawn(async move { plan.picks(&root, &o) }).await,
+                None => Default::default(),
+            };
+            store.update(cx, |s, cx| {
+                if s.is_sync_copy(&root) {
+                    s.sync_note_pack_mode(&root, mode, picks);
+                }
+                s.update_pack(&root, file, Some(overrides), backup, kept);
+                cx.notify();
+            });
+        })
+        .detach();
         true
     }
 

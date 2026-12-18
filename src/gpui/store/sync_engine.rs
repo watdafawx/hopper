@@ -372,16 +372,21 @@ impl Store {
             }
             // Mods a friend's pack update dropped here: the pack took them,
             // they aren't missing.
-            if !slot.applying {
-                let dropped = local::take_dropped(&root);
-                if slot.engine.pack_dropped(&dropped, snap) {
-                    slot.dirty = true;
-                }
+            // Once the app has read the update's last save in.
+            if !slot.applying
+                && !ahead
+                && let Some(dropped) = local::take_dropped(&root)
+                && slot.engine.pack_landed(&dropped, snap)
+            {
+                slot.dirty = true;
             }
             // What the player did here since the last tick.
             // Not while an apply runs: what it writes is the friend's, and the
             // register moves only when it is done. Edits wait their turn.
-            let edits = if slot.applying { Vec::new() } else { local::take(&root) };
+            // Nor while the player's own pack update runs: the copy is
+            // between two versions until it ends.
+            let moving = local::is_pack_moving(&root);
+            let edits = if slot.applying || moving { Vec::new() } else { local::take(&root) };
             for edit in edits {
                 // The disk already matched this at the last apply: nothing
                 // here changed, so there is no change of the player's to send
@@ -400,7 +405,7 @@ impl Store {
             // The pack's version, the loader and the Minecraft version have no
             // hook of their own: a change of them here, not made by an apply,
             // is the player's.
-            if !slot.applying && !ahead {
+            if !slot.applying && !ahead && !moving {
                 for key in local::VERSION_KEYS {
                     let Some(now_v) = snap.values.get(&key).cloned() else { continue };
                     match slot.engine.applied.get(&key) {
@@ -461,7 +466,7 @@ impl Store {
             let outs = if post { slot.engine.outbox(&to, &snap, 0) } else { Vec::new() };
             slot.unsent = slot.engine.unsent(&to);
             slot.to = to;
-            let apply_now = !slot.applying && !busy && root.is_dir() && (self.sync.ticks % 4 == 0 || slot.dirty);
+            let apply_now = !slot.applying && !ahead && !busy && root.is_dir() && (self.sync.ticks % 4 == 0 || slot.dirty);
             let plan = if apply_now {
                 let mut p = slot.engine.plan();
                 p.steps.retain(|s| !kept.contains(&s.key));

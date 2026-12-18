@@ -166,15 +166,20 @@ its own defaults. The pack version record carries that mode.
 
 Picks travel too (2026-12-18, `packpicks.rs`): friends are never asked, and
 everything that decides whether they can join one server ends the same on
-every PC. `Why::PackUpdate { mode, picks }` carries, for each file the
-update decided (both changed it, or a merge), the updater's resulting text
-when it isn't the pack's copy (Mine, Both, a merge); a decided file not
-listed ends as the pack's copy everywhere. Each text is at most 48 KiB, all
-of them 192 KiB (deflated in the packet), smallest first; any other file
-travels as a 16-hex hash of the result in `left`: a PC whose copy has that
-hash keeps it (members usually start from the same files, as the live
-ATM10 check showed: 140 mod-rewritten configs, the same on both PCs), any
-other keeps its own default. Never carried, never overwritten:
+every PC. `Why::PackUpdate { mode, picks }` carries the updater's result for
+each pack file that doesn't end as the pack's copy (Mine, Both, a merge, or
+an edit of a file the pack didn't change); any pack file not listed ends as
+the pack's copy everywhere. Results, not choices: a quick update and a
+compared one sort the same files differently (a live check had 20 files
+"updated" on one PC and "yours, kept" on the other). Each result is a line
+patch on the pack's new copy, which every PC has in the same zip, checked by
+a hash of the result. A patch is at most 48 KiB, all of them 192 KiB
+(deflated in the packet): real changes first, then files a mod only wrote
+out again (spacing, comments), smallest first. What doesn't fit travels as
+the hash alone in `left`: a PC whose copy has that hash keeps it, any other
+keeps its own default. `dropped_stay` says a quick update left files the
+pack dropped in place, so friends leave theirs. Never carried, never
+overwritten:
 the player's own preference files (`packpicks::player_own`: `KEEP_LOCAL`,
 `-client` files, keybinds, minimaps, waypoints, Sodium/Iris video, JEI).
 A friend's apply (`modpack::update_group_pack`) never stops: picks, else
@@ -186,6 +191,13 @@ values go back in on the next settings tick. On the friend's PC the pack
 step lands first and alone (`Wait::PackFirst` holds the mods, locks and
 loader that came with it); mods the pack dropped are recorded as
 `PackRemoved` by the updater, so no PC shows them as missing.
+
+An update saves its new mods before it can name the new version, so while it
+runs (`local::pack_moving`) its saves are the pack's, never files the player
+picked, and the tick records nothing of that copy. Once a friend's update
+landed, the records it already met (its new mods, its loader) are taken in
+from the folder (`Engine::pack_landed`), so no second pass downloads them
+again and nothing reads as "This PC differs".
 
 ## 7. Atomic apply with authors (`apply.rs`, IO)
 

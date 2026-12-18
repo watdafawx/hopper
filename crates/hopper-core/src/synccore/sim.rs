@@ -273,7 +273,7 @@ impl Pc {
     fn took(&mut self, report: &apply::ApplyReport, versions: &BTreeMap<String, SimPack>) -> bool {
         let mut moved = false;
         let mut run = Vec::new();
-        let mut dropped = Vec::new();
+        let mut dropped = None;
         let old_pack = self.engine.applied.get(&Key::Pack).map_or_else(String::new, |v| v.text().to_string());
         for r in &report.results {
             if r.outcome != Outcome::Done {
@@ -288,7 +288,7 @@ impl Pc {
                 if r.key == Key::Pack
                     && let (Some(old), Some(new)) = (versions.get(&old_pack), versions.get(now.text()))
                 {
-                    dropped = self.pack_landed(old, new, &mode, &picks);
+                    dropped = Some(self.pack_landed(old, new, &mode, &picks));
                 }
             }
             moved = true;
@@ -296,8 +296,10 @@ impl Pc {
         self.runs.push(run);
         self.engine.applied(report);
         // The app's tick: what the pack dropped isn't missing.
-        let snap = self.snapshot();
-        self.engine.pack_dropped(&dropped, &snap);
+        if let Some(dropped) = dropped {
+            let snap = self.snapshot();
+            self.engine.pack_landed(&dropped, &snap);
+        }
         moved
     }
 

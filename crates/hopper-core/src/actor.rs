@@ -571,7 +571,7 @@ pub(crate) fn note_save(old: Option<&Instance>, new: &Instance) {
     for o in removed(&old.addons, &new.addons) {
         crate::backups::note_removed(&new.root, o);
     }
-    let pack_still = old.pack == new.pack;
+    let pack_still = old.pack == new.pack && !crate::synccore::local::is_pack_moving(&new.root);
     // A mod kept "Only on this PC" (marked before or by this save, as
     // "Install for me only" does) is never a change for friends. Checked
     // here and not when the edits are taken: the app's copy of the
