@@ -349,9 +349,11 @@ pub fn edited(rel: &str, base: Option<&[u8]>, yours: &[u8], theirs: &[u8]) -> Ed
 
 /// Whether `yours` is an edit someone made, next to the pack's copy: for a
 /// settings file a value differs (mods write their settings out again with
-/// new comments, order and keys), for anything else the content does.
+/// new comments, order and keys), for anything else the content does. Never
+/// for quest files: FTB Quests saves them all again with new ids and fields
+/// (115 of them in an untouched ATM10), so a difference proves nothing.
 pub fn really_edited(rel: &str, yours: &[u8], pack: &[u8]) -> bool {
-    if same_content(rel, yours, pack) {
+    if rel.starts_with("config/ftbquests/") || same_content(rel, yours, pack) {
         return false;
     }
     if crate::configedit::Format::of(rel).is_none() {
@@ -2731,5 +2733,7 @@ mod carry_tests {
         assert!(!really_edited("config/a.toml", b"# made by a mod\n[a]\ny = true\nx = 1\nz = 3\n", pack));
         assert!(really_edited("kubejs/server_scripts/a.js", b"a()\nmine()\n", b"a()\n"));
         assert!(!really_edited("kubejs/server_scripts/a.js", b"a()\r\n", b"a()\n"));
+        let quest = "config/ftbquests/quests/chapters/aether.snbt";
+        assert!(!really_edited(quest, b"{ id: \"1\" corner: 1b }", b"{ corner: true }"));
     }
 }
