@@ -640,6 +640,7 @@ pub fn plan(
             settings: Default::default(),
             settings_merged: Default::default(),
             quiet,
+            your_edits: Vec::new(),
             owners,
         },
         pack: pack.clone(),

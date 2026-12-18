@@ -222,6 +222,10 @@ pub struct UpdatePlan {
     /// undo the update exactly.
     #[serde(default)]
     pub(crate) quiet: Vec<String>,
+    /// `KeepYours` files you really edited (see [`really_edited`]), not
+    /// ones a mod only wrote out again: a paired server gets them too.
+    #[serde(default)]
+    pub(crate) your_edits: Vec<String>,
     /// The mod each conflicting file belongs to (by path), for its icon and
     /// page next to the file.
     #[serde(default)]
@@ -343,6 +347,20 @@ pub fn edited(rel: &str, base: Option<&[u8]>, yours: &[u8], theirs: &[u8]) -> Ed
     }
 }
 
+/// Whether `yours` is an edit someone made, next to the pack's copy: for a
+/// settings file a value differs (mods write their settings out again with
+/// new comments, order and keys), for anything else the content does.
+pub fn really_edited(rel: &str, yours: &[u8], pack: &[u8]) -> bool {
+    if same_content(rel, yours, pack) {
+        return false;
+    }
+    if crate::configedit::Format::of(rel).is_none() {
+        return true;
+    }
+    let (Ok(y), Ok(p)) = (std::str::from_utf8(yours), std::str::from_utf8(pack)) else { return false };
+    setting_diffs(rel, None, y, p).is_some()
+}
+
 /// Conflicts in `files` that aren't edits of yours (by `kind`) become plain
 /// updates that take the pack's copy without asking. Returns them, so the
 /// update still backs them up for History's undo.
@@ -408,6 +426,7 @@ impl UpdatePlan {
             settings: HashMap::new(),
             settings_merged: HashMap::new(),
             quiet: Vec::new(),
+            your_edits: Vec::new(),
             owners: HashMap::new(),
         }
     }
@@ -537,6 +556,9 @@ impl UpdatePlan {
             match f.action {
                 FileAction::KeepYours | FileAction::KeepDropped => {
                     o.skip.insert(f.rel.clone());
+                    if self.your_edits.contains(&f.rel) {
+                        o.carry.push(f.rel.clone());
+                    }
                 }
                 FileAction::Conflict if take_theirs.contains(&f.rel) => {
                     o.backup.push(f.rel.clone())
@@ -1027,6 +1049,15 @@ pub fn plan(inst: &Instance, file: &cf::File, compare: bool, job: &Job) -> anyho
         let base = base_zip.as_ref().and_then(|z| read_entry(z, &base_prefixes, rel));
         edited(rel, base.as_deref(), &yours, &theirs)
     });
+    let your_edits: Vec<String> = files
+        .iter()
+        .filter(|f| f.action == FileAction::KeepYours)
+        .filter(|f| match (fs::read(inst.root.join(&f.rel)), read_entry(&new_zip, &prefixes, &f.rel)) {
+            (Ok(yours), Some(pack)) => really_edited(&f.rel, &yours, &pack),
+            _ => false,
+        })
+        .map(|f| f.rel.clone())
+        .collect();
     let mut merged = HashMap::new();
     if let Some(old_zip) = &old_zip {
         job.detail("Merging config files you and the pack both changed");
@@ -1144,6 +1175,7 @@ pub fn plan(inst: &Instance, file: &cf::File, compare: bool, job: &Job) -> anyho
         settings,
         settings_merged,
         quiet,
+        your_edits,
         owners,
     })
 }
@@ -1947,6 +1979,7 @@ mod tests {
             settings: HashMap::new(),
             settings_merged: HashMap::new(),
             quiet: Vec::new(),
+            your_edits: Vec::new(),
             owners: HashMap::new(),
         };
         // Like CurseForge: the pack's copy, except your own settings.
@@ -2236,6 +2269,7 @@ mod tests {
             settings: HashMap::new(),
             settings_merged: HashMap::new(),
             quiet: Vec::new(),
+            your_edits: Vec::new(),
             owners: HashMap::new(),
         };
         // Keep all off.
@@ -2301,6 +2335,7 @@ mod tests {
             settings: HashMap::new(),
             settings_merged: HashMap::new(),
             quiet: Vec::new(),
+            your_edits: Vec::new(),
             owners: HashMap::new(),
         };
         let o = plan.decisions_with(&HashSet::new(), &HashSet::new());
@@ -2407,6 +2442,7 @@ mod tests {
             settings: HashMap::new(),
             settings_merged: HashMap::new(),
             quiet,
+            your_edits: Vec::new(),
             owners: HashMap::new(),
         };
         // Only the real edits are asked about; the pack's copy replaces the
@@ -2449,6 +2485,7 @@ mod tests {
             settings: HashMap::new(),
             settings_merged: HashMap::new(),
             quiet: Vec::new(),
+            your_edits: Vec::new(),
             owners: HashMap::new(),
         };
         let o = plan.decisions(&["d".to_string()].into());
@@ -2502,6 +2539,7 @@ mod tests {
             settings: HashMap::new(),
             settings_merged: HashMap::new(),
             quiet: Vec::new(),
+            your_edits: Vec::new(),
             owners: HashMap::new(),
         };
         let o = plan.clean_decisions();
@@ -2656,29 +2694,42 @@ mod real {
 mod carry_tests {
     use super::*;
 
-    /// The files an update kept as the player's although the pack changed
-    /// them ("Mine" and merges) are the ones a paired server gets too; a
-    /// file the pack didn't touch, or one where the pack's copy was taken,
-    /// isn't.
+    /// What an update kept as the player's goes to a paired server too:
+    /// "Mine", merges, and real edits of files the pack didn't change. A
+    /// file a mod only wrote out again, or one where the pack's copy was
+    /// taken, doesn't.
     #[test]
-    fn picks_kept_over_the_packs_change_are_carried() {
+    fn what_the_player_kept_is_carried() {
         let mut p = UpdatePlan::sample(0, 0);
         p.files = [
             ("config/mine.toml", FileAction::Conflict),
             ("config/taken.toml", FileAction::Conflict),
             ("config/merged.toml", FileAction::Merge),
-            ("config/untouched.toml", FileAction::KeepYours),
+            ("config/rewritten.toml", FileAction::KeepYours),
+            ("kubejs/server_scripts/edited.js", FileAction::KeepYours),
             ("config/new.toml", FileAction::Add),
         ]
         .iter()
         .map(|(r, a)| FileChange { rel: r.to_string(), action: *a })
         .collect();
         p.merged.insert("config/merged.toml".into(), b"m".to_vec());
+        p.your_edits = vec!["kubejs/server_scripts/edited.js".into()];
         let take: HashSet<String> = ["config/taken.toml".to_string()].into();
         let mut o = p.decisions(&take);
         o.carry.sort();
-        assert_eq!(o.carry, ["config/merged.toml", "config/mine.toml"]);
+        assert_eq!(o.carry, ["config/merged.toml", "config/mine.toml", "kubejs/server_scripts/edited.js"]);
         // A clean update gives every edit way to the pack: nothing to carry.
         assert!(p.clean_decisions().carry.is_empty(), "{:?}", p.clean_decisions().carry);
+    }
+
+    /// The live test (2026-12-18): a changed value in ae2-common.toml and a
+    /// changed script count in a compared update as they do in a quick one.
+    #[test]
+    fn a_changed_value_is_an_edit_and_a_rewrite_is_not() {
+        let pack = b"[a]\nx = 1\ny = true\n";
+        assert!(really_edited("config/a.toml", b"[a]\nx = 2\ny = true\n", pack));
+        assert!(!really_edited("config/a.toml", b"# made by a mod\n[a]\ny = true\nx = 1\nz = 3\n", pack));
+        assert!(really_edited("kubejs/server_scripts/a.js", b"a()\nmine()\n", b"a()\n"));
+        assert!(!really_edited("kubejs/server_scripts/a.js", b"a()\r\n", b"a()\n"));
     }
 }

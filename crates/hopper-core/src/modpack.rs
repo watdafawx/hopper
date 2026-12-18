@@ -96,8 +96,8 @@ pub struct Overrides {
     /// Mods kept only on this PC ([`crate::groupkey::addon_key`]), for an
     /// update a follow brings: left as they are, and kept out when removed.
     pub only_here: HashSet<String>,
-    /// Files the pack changed where your copy (or your settings put into
-    /// the pack's) stays: the paired server gets them too when it is
+    /// Files you edited where your copy (or your settings put into the
+    /// pack's) stays: the paired server gets them too when it is
     /// updated to this version ([`crate::server_pack_update::note_picks`]).
     pub carry: Vec<String>,
 }
