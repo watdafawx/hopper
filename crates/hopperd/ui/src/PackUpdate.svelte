@@ -8,7 +8,7 @@
   // finds the files edited on the server so they can be kept. Replaced and
   // removed files go to .hopper-backups.
   import { X, ChevronDown, ChevronRight as Caret, TriangleAlert, Package, ServerCog, Server, FileText, Archive, Check,
-    ShieldCheck, Settings2, GitCompare, Download, FolderOpen, Plus } from '@lucide/svelte';
+    ShieldCheck, Settings2, GitCompare, Download, Folder, FolderOpen, Plus } from '@lucide/svelte';
   import { onMount, onDestroy, untrack } from 'svelte';
   import { api, post } from './lib/api.js';
   import { followJob } from './lib/jobs.js';
@@ -68,7 +68,8 @@
   let status = $state(null);
   let jobId = null;
   let take = $state(new Set());
-  let bulk = $state('pack');
+  // The plan's own picks, to tell "Suggested" from picks made by hand.
+  let defaultTake = $state(new Set());
   let keep = $state(new Set());
   // Mods on the server's own versions go to the pack's too.
   let resetVersions = $state(false);
@@ -77,7 +78,8 @@
   let filter = $state(0);
   let query = $state('');
   let folders = $state(new Set());
-  let openConflicts = $state(false);
+  let openFolders = $state(new Set());
+  let openPackOnly = $state(false);
   let diffs = $state({});
   let applying = $state(null);
   let result = $state(null);
@@ -95,7 +97,8 @@
     planErr = '';
     section = null;
     diffs = {};
-    openConflicts = false;
+    openFolders = new Set();
+    openPackOnly = false;
     status = { detail: 'Finding the server pack', progress: null };
     const mine = Symbol();
     jobId = mine;
@@ -193,59 +196,72 @@
 
   function defaults(p) {
     take = new Set(p.take || []);
-    const n = (p.files || []).filter((f) => f.action === 'Conflict').length;
-    bulk = !p.base_known ? 'pack' : take.size === 0 ? 'mine' : take.size === n ? 'pack' : 'suggested';
+    defaultTake = new Set(p.take || []);
     keep = new Set();
     resetVersions = false;
     openVersions = false;
     if (clean) {
       take = new Set(p.clean_take || []);
       resetVersions = true;
-      openConflicts = false;
     }
   }
 
-  const choices = $derived.by(() => {
-    if (!plan) return [];
-    const out = [];
+  // ---- Keep my changes: settings, pack content in folders (as desktop) ----
+  const settingsRels = $derived(plan?.sections?.settings || []);
+  const groups = $derived(plan?.sections?.content || []);
+  const contentRels = $derived(groups.flatMap((g) => g.rels));
+  const keepLocal = $derived(new Set(plan?.keep_local || []));
+  const packOnly = $derived(plan?.pack_only || []);
+  const packOnlyN = $derived(packOnly.reduce((n, g) => n + g.rels.length, 0));
+  const nameOf = (rel) => plan?.names?.[rel] || rel;
+  const fileOf = (rel) => rel.slice(rel.lastIndexOf('/') + 1);
+  const folderLabel = (rel) => groups.find((g) => g.rels.includes(rel))?.label || '';
+
+  /** What a pick for a section or folder gives `rel`: true takes the pack's. */
+  function pickFor(rel, p) {
+    if (p === 'mine') return false;
+    // Without a base, the server's own settings (server.properties…) stay.
+    if (p === 'pack') return !(quick && keepLocal.has(rel));
+    return defaultTake.has(rel);
+  }
+  /** The first of `picks` every file of `rels` has now; -1 while they're mixed. */
+  const picked = (rels, picks) => picks.findIndex((p) => rels.every((r) => take.has(r) === pickFor(r, p)));
+  function pickAll(rels, p) {
+    const s = new Set(take);
+    for (const r of rels) pickFor(r, p) ? s.add(r) : s.delete(r);
+    take = s;
+  }
+  const settingsPicks = $derived(quick ? [['mine', "Keep the server's"], ['pack', "Pack's"]] : [['suggested', 'Suggested'], ['mine', "Keep the server's"], ['pack', "Pack's"]]);
+
+  // Every row that takes a pick, in the order shown, so a pick dragged
+  // down the rows reaches the folders and files alike.
+  const pickRows = $derived.by(() => {
+    const out = settingsRels.map((r) => ({ key: r, rels: [r] }));
     if (quick) {
-      out.push(['pack', "Use the pack's"], ['mine', "Keep the server's"]);
-    } else {
-      const suggested = (plan.take || []).length;
-      // "Suggested" only when it differs from both "all" choices.
-      if (suggested > 0 && suggested < conflicts.length) out.push(['suggested', 'Suggested']);
-      out.push(['mine', "Keep the server's"], ['pack', "Use all the pack's"]);
-    }
-    out.push(['review', 'Review each']);
+      for (const g of groups) {
+        out.push({ key: `folder:${g.key}`, rels: g.rels });
+        if (openFolders.has(g.key)) out.push(...g.rels.map((r) => ({ key: r, rels: [r] })));
+      }
+    } else out.push(...contentRels.map((r) => ({ key: r, rels: [r] })));
     return out;
   });
+  const pickIx = $derived(new Map(pickRows.map((r, i) => [r.key, i])));
+  const paintAt = (i, v) => pickRows[i] && pickAll(pickRows[i].rels, v === 1 ? 'pack' : 'mine');
 
-  function pickBulk(b) {
-    if (b === 'suggested') take = new Set(plan.take || []);
-    else if (b === 'mine') take = new Set();
-    // Without a base, the server's own settings (server.properties…) stay.
-    else if (b === 'pack' && !plan.base_known) take = new Set(plan.take || []);
-    else if (b === 'pack') take = new Set(conflicts);
-    else openConflicts = true;
-    bulk = b;
+  function toggleGroup(key) {
+    const s = new Set(openFolders);
+    s.has(key) ? s.delete(key) : s.add(key);
+    openFolders = s;
   }
 
-  const mineN = $derived(conflicts.filter((r) => !take.has(r)).length);
-  const choiceTitle = $derived.by(() => {
-    const n = conflicts.length;
-    const f = n === 1 ? 'file' : 'files';
-    if (n === 0) return "Compared with the server's changes: none clash with the pack's";
-    return quick ? `${n} server ${f} differ from the server pack` : `${n} ${f} you and the pack both changed`;
-  });
-  const choiceNote = $derived.by(() => {
-    const backups = "The server's copies go to .hopper-backups.";
-    const n = conflicts.length;
-    if (bulk === 'pack' && quick && mineN > 0) return `The new version's copy replaces each one, like the CurseForge app. ${backups} The server's own settings (${conflicts.filter((r) => !take.has(r)).join(', ')}) stay.`;
-    if (bulk === 'pack' && quick) return `The new version's copy replaces each one, like the CurseForge app. ${backups}`;
-    if (bulk === 'pack') return `The pack's copy replaces every one. ${backups}`;
-    if (bulk === 'suggested') return `Pack content (quests, scripts) takes the pack's copy (${n - mineN}); settings keep yours (${mineN}). ${backups}`;
-    if (bulk === 'mine') return "The server's copy of every one stays; the pack's changes to them are skipped.";
-    return `Picked per file: ${mineN} keep yours, ${n - mineN} take the pack's. ${backups}`;
+  const allMine = $derived(conflicts.length > 0 && conflicts.every((r) => !take.has(r)));
+  const byHand = $derived(conflicts.some((r) => take.has(r) !== defaultTake.has(r)));
+
+  const afterLine = $derived.by(() => {
+    if (!plan || clean || !conflicts.length) return '';
+    const pack = conflicts.filter((r) => take.has(r)).length;
+    const mine = conflicts.length - pack;
+    return [mine && `${mine} the server's`, pack && `${pack} pack's`, 'undo from History'].filter(Boolean).join(' · ');
   });
 
   // Pressed on Mine / Pack's and dragged down the list: each file takes the same.
@@ -254,10 +270,7 @@
     const s = new Set(take);
     theirs ? s.add(rel) : s.delete(rel);
     take = s;
-    bulk = 'review';
   }
-
-  const paintAt = (i, v) => conflicts[i] != null && setTake(conflicts[i], v === 1);
 
   async function toggleDiff(rel) {
     if (diffs[rel] !== undefined) {
@@ -416,7 +429,7 @@
 
   const strip = $derived(
     plan
-      ? `${clean ? "Every pack mod and pack file becomes the server pack's, like the CurseForge app." : bulk === 'mine' ? "Mods update to the server pack's; the server's edited files stay as they are." : bulk === 'review' ? "Mods update to the server pack's; files as you picked them." : plan.base_known ? "Mods and the pack's files update to the server pack's, keeping your edits as picked." : "Pack files are replaced with the server pack's, like the CurseForge app."} The server's own mods and files stay.`
+      ? `${clean ? "Every pack mod and pack file becomes the server pack's, like the CurseForge app." : allMine ? "Mods update to the server pack's; the server's edited files stay as they are." : byHand ? "Mods update to the server pack's; files as you picked them." : plan.base_known ? "Mods and the pack's files update to the server pack's, keeping your edits as picked." : "Pack files are replaced with the server pack's, like the CurseForge app."} The server's own mods and files stay.`
       : planErr ? "The update couldn't be prepared: see Changes."
         : why ? why
           : 'Preparing the update in the background…',
@@ -469,6 +482,34 @@
       {/each}
     </div>
   {/if}
+{/snippet}
+
+<!-- One file to pick for: its mod and name (settings), or its name as words and its file or folder (pack content). -->
+{#snippet fileRow(rel, where)}
+  {@const theirs = take.has(rel)}
+  {@const owner = plan.owners?.[rel]}
+  {@const ix = pickIx.get(rel)}
+  <div class="cf" role="presentation" data-pick-ix={ix} onpointerenter={(e) => paintOver(e, 'conflicts', ix, paintAt)}>
+    <div class="row row-hover fline">
+      <!-- The owning mod's icon opens its page; a file no mod owns gets a plain file icon in the same slot, so every name lines up. -->
+      {#if owner && owner.project && owner.project !== '0'}
+        <button class="oi" title="Open {owner.name}" onclick={() => openPeek(owner.project)}>{#if owner.icon}<img src={owner.icon} alt="" width="20" height="20" loading="lazy" />{:else}<span class="ph"></span>{/if}</button>
+      {:else if owner}
+        <span class="oi" title={owner.name}>{#if owner.icon}<img src={owner.icon} alt="" width="20" height="20" loading="lazy" />{:else}<span class="ph"></span>{/if}</span>
+      {:else}
+        <span class="oi none" aria-hidden="true"><FileText size={14} /></span>
+      {/if}
+      <span class="ell small nm" title={rel}>{where === 'settings' && owner ? owner.name : nameOf(rel)}</span>
+      <span class="ell tiny muted grow" title={rel}>{where === 'loose' ? folderLabel(rel) : fileOf(rel)}</span>
+      {#if where === 'settings' && quick && keepLocal.has(rel)}<span class="chip xs">kept by default</span>{/if}
+      <button class="btn sm ghost" onclick={() => toggleDiff(rel)}>{diffs[rel] !== undefined ? 'Hide lines' : 'Lines'}</button>
+      <div class="seg xs">
+        <button class:on={!theirs} onpointerdown={(e) => paintDown(e, 'conflicts', ix, 0, paintAt)} onclick={() => setTake(rel, false)}>Server's</button>
+        <button class:on={theirs} onpointerdown={(e) => paintDown(e, 'conflicts', ix, 1, paintAt)} onclick={() => setTake(rel, true)}>Pack's</button>
+      </div>
+    </div>
+    {#if diffs[rel] !== undefined}{@render diffBlock(diffs[rel])}{/if}
+  </div>
 {/snippet}
 
 {#snippet diffBlock(d)}
@@ -585,55 +626,85 @@
               </div>
             {/if}
 
-            <!-- Your choice -->
+            <!-- Keep my changes: the files that differ, as desktop lays them out -->
             {#if conflicts.length || plan.compared}
-              <div class="choice col">
-                <div class="row"><span class="chip acc xs">Your choice</span><b class="small">{choiceTitle}</b></div>
-                {#if conflicts.length}
-                  <div class="seg">{#each choices as [k, label] (k)}<button class:on={bulk === k} onclick={() => pickBulk(k)}>{label}</button>{/each}</div>
-                  <div class="tiny muted">{choiceNote}</div>
-                  <button class="lh small" onclick={() => (openConflicts = !openConflicts)}>{#if openConflicts}<ChevronDown size={13} />Hide the files{:else}<Caret size={13} />Review {conflicts.length} file{conflicts.length === 1 ? '' : 's'}{/if}</button>
-                  {#if openConflicts}
-                    <div class="cfl">
-                      {#each conflicts as rel, ci (rel)}
-                        {@const theirs = take.has(rel)}
-                        {@const owner = plan.owners?.[rel]}
-                        <div class="cf" role="presentation" onpointerenter={(e) => paintOver(e, 'conflicts', ci, paintAt)}>
-                          <div class="row">
-                            <!-- The owning mod's icon opens its page; a file no mod owns gets a plain file icon in the same slot, so every path lines up. -->
-                            {#if owner && owner.project && owner.project !== '0'}
-                              <button class="oi" title="Open {owner.name}" onclick={() => openPeek(owner.project)}>{#if owner.icon}<img src={owner.icon} alt="" width="20" height="20" loading="lazy" />{:else}<span class="ph"></span>{/if}</button>
-                            {:else if owner}
-                              <span class="oi" title={owner.name}>{#if owner.icon}<img src={owner.icon} alt="" width="20" height="20" loading="lazy" />{:else}<span class="ph"></span>{/if}</span>
-                            {:else}
-                              <span class="oi none" aria-hidden="true"><FileText size={14} /></span>
-                            {/if}
-                            <span class="ell small grow" title={rel}>{rel}</span>
-                            <button class="btn sm ghost" onclick={() => toggleDiff(rel)}>{diffs[rel] !== undefined ? 'Hide changes' : 'Changes'}</button>
-                            <div class="seg xs">
-                              <button class:on={!theirs} onpointerdown={(e) => paintDown(e, 'conflicts', ci, 0, paintAt)} onclick={() => setTake(rel, false)}>Mine</button>
-                              <button class:on={theirs} onpointerdown={(e) => paintDown(e, 'conflicts', ci, 1, paintAt)} onclick={() => setTake(rel, true)}>Pack's</button>
-                            </div>
-                          </div>
-                          {#if diffs[rel] !== undefined}{@render diffBlock(diffs[rel])}{/if}
+              {#if quick}
+                <div class="topstrip row">
+                  <div class="col grow g2">
+                    <b class="small">{conflicts.length ? `${plural(conflicts.length, 'server file')} differ from the server pack` : "Compared with the server's changes: none clash with the pack's"}</b>
+                    {#if canCompare}<span class="tiny muted">Want only the files edited on the server? Hopper reads the old server pack's file list to compare (no full download).</span>{/if}
+                  </div>
+                  {#if canCompare}<button class="btn sm" onclick={() => setCompare(true)}><GitCompare size={13} />Compare with my changes</button>{/if}
+                </div>
+              {:else}
+                <div class="tiles">
+                  <div class="tile"><b>{conflicts.length}</b><span class="tiny muted">{conflicts.length === 1 ? 'file' : 'files'} changed on the server · you pick</span></div>
+                  <div class="tile"><b>{packOnlyN}</b><span class="tiny muted">only the pack changed · they update</span></div>
+                  <div class="tile"><b>{mods.length}</b><span class="tiny muted">{mods.length === 1 ? 'mod updates' : 'mods update'}</span></div>
+                </div>
+              {/if}
+              {#if plan.compared}<div class="row"><span class="sp"></span><button class="btn sm ghost" onclick={() => setCompare(false)}>Back to the quick update</button></div>{/if}
+              {#if plan.compared && !plan.base_known}<div class="tiny warn row"><TriangleAlert size={12} />No record of the server pack this server came from, so your edits can't be told from the pack's.</div>{/if}
+
+              <div class="picks col" data-pick-list="conflicts">
+                {#if settingsRels.length}
+                  {@const sel = picked(settingsRels, settingsPicks.map(([k]) => k))}
+                  <div class="shead row">
+                    <b class="small">{quick ? 'Server settings' : 'Settings changed on the server'}</b><span class="chip xs">{settingsRels.length}</span>
+                    <span class="tiny muted ell grow">{quick ? "The server's and the server pack's differ" : ''}</span>
+                    <div class="seg xs">{#each settingsPicks as [k, label], i (k)}<button class:on={sel === i} onclick={() => pickAll(settingsRels, k)}>{label}</button>{/each}</div>
+                  </div>
+                  {#each settingsRels as rel (rel)}{@render fileRow(rel, 'settings')}{/each}
+                {/if}
+
+                {#if contentRels.length}
+                  <div class="shead row">
+                    <b class="small">{quick ? 'Pack content' : 'Pack content edited on the server'}</b><span class="chip xs">{contentRels.length}</span>
+                    <span class="tiny muted ell grow">{quick ? "Quests, scripts and default configs that differ from the server pack's" : 'The pack changed these too'}</span>
+                  </div>
+                  {#if quick}
+                    {#each groups as g (g.key)}
+                      {@const open = openFolders.has(g.key)}
+                      {@const sel = picked(g.rels, ['mine', 'pack'])}
+                      {@const mine = g.rels.filter((r) => !take.has(r)).length}
+                      {@const ix = pickIx.get(`folder:${g.key}`)}
+                      {@const owner = g.key === 'other' || g.key === 'defaultconfigs' ? null : plan.owners?.[g.rels[0]]}
+                      <div class="cf row frow row-hover" role="presentation" data-pick-ix={ix} onpointerenter={(e) => paintOver(e, 'conflicts', ix, paintAt)}>
+                        <button class="fopen row grow" aria-expanded={open} onclick={() => toggleGroup(g.key)}>
+                          {#if open}<ChevronDown size={13} />{:else}<Caret size={13} />{/if}
+                          {#if owner}<span class="oi">{#if owner.icon}<img src={owner.icon} alt="" width="20" height="20" loading="lazy" />{:else}<span class="ph"></span>{/if}</span>{:else}<span class="oi none" aria-hidden="true"><Folder size={14} /></span>{/if}
+                          <span class="ell small grow">{g.label}</span>
+                        </button>
+                        <span class="tiny muted">{plural(g.rels.length, 'file')}{sel < 0 && mine ? ` · ${mine} the server's` : ''}</span>
+                        <div class="seg xs">
+                          <button class:on={sel === 0} onpointerdown={(e) => paintDown(e, 'conflicts', ix, 0, paintAt)} onclick={() => pickAll(g.rels, 'mine')}>Server's</button>
+                          <button class:on={sel === 1} onpointerdown={(e) => paintDown(e, 'conflicts', ix, 1, paintAt)} onclick={() => pickAll(g.rels, 'pack')}>Pack's</button>
                         </div>
+                      </div>
+                      {#if open}<div class="ingroup col">{#each g.rels as rel (rel)}{@render fileRow(rel, 'group')}{/each}</div>{/if}
+                    {/each}
+                  {:else}
+                    {#each contentRels as rel (rel)}{@render fileRow(rel, 'loose')}{/each}
+                  {/if}
+                {/if}
+
+                {#if !quick && packOnlyN}
+                  <div class="ponly row">
+                    {#if openPackOnly}<ChevronDown size={13} />{:else}<Caret size={13} />{/if}
+                    <div class="col grow g2">
+                      <span class="small">{plural(packOnlyN, 'file')} only the pack changed</span>
+                      <span class="tiny muted">{plan.pack_only_line}. They take the server pack's copy.</span>
+                    </div>
+                    <button class="btn sm ghost" onclick={() => (openPackOnly = !openPackOnly)}>{openPackOnly ? 'Hide' : 'Show'}</button>
+                  </div>
+                  {#if openPackOnly}
+                    <div class="ingroup col">
+                      {#each packOnly.flatMap((g) => g.rels) as rel (rel)}
+                        <div class="cf row"><span class="oi none" aria-hidden="true"><FileText size={14} /></span><span class="ell small nm">{nameOf(rel)}</span><span class="ell tiny muted grow" title={rel}>{rel}</span></div>
                       {/each}
                     </div>
                   {/if}
                 {/if}
-                {#if canCompare}
-                  <div class="cmp row">
-                    <button class="btn sm" onclick={() => setCompare(true)}><GitCompare size={13} />Compare with my changes</button>
-                    <span class="tiny muted grow">Finds the files you edited on the server so you can keep them, and merges edits where the pack changed other lines. Reads the old server pack's file list (no full download).</span>
-                  </div>
-                {/if}
-                {#if plan.compared}<div class="row"><span class="sp"></span><button class="btn sm ghost" onclick={() => setCompare(false)}>Back to the quick update</button></div>{/if}
-                {#if plan.compared && !plan.base_known}<div class="tiny warn row"><TriangleAlert size={12} />No record of the server pack this server came from, so your edits can't be told from the pack's.</div>{/if}
-              </div>
-            {:else if canCompare}
-              <div class="cmp row">
-                <button class="btn sm" onclick={() => setCompare(true)}><GitCompare size={13} />Compare with my changes</button>
-                <span class="tiny muted grow">Finds the files you edited on the server so you can keep them, and merges edits where the pack changed other lines. Reads the old server pack's file list (no full download).</span>
               </div>
             {/if}
             {/if}
@@ -742,6 +813,7 @@
         {/if}
         {#if plan && alive}<div class="small gold">Stop the server first.</div>{/if}
         <div class="foot">
+          <span class="after small ell">{#if afterLine}<b>After update</b> <span class="muted">{afterLine}</span>{/if}</span>
           <button class="btn" disabled={!!applying} onclick={close}>Cancel</button>
           <button class="btn pri" disabled={!plan || alive || !!applying} title={alive ? 'Stop the server first' : ''} onclick={update}>
             <Download size={14} />{applying ? 'Updating…' : plan ? 'Update' : why ? 'Update' : 'Update · preparing'}
@@ -787,9 +859,21 @@
   .seg.xs button { padding: 1px 8px; font-size: 11.5px; }
   .lh { display: flex; align-items: center; gap: 4px; color: var(--subtle); align-self: flex-start; }
   .lh:hover { color: var(--t-acc); }
-  .cfl { display: flex; flex-direction: column; padding-left: 20px; gap: 1px; max-height: 340px; overflow: auto; user-select: none; }
-  .cf { padding: 2px 0; }
-  .cmp { border: 1px dashed var(--line2); border-radius: var(--radius-lg); padding: 8px 10px; align-items: flex-start; gap: 12px; }
+  .picks { gap: 2px; user-select: none; }
+  /* Long lists: rows off screen aren't laid out (the web's lazy rows). */
+  .cf { padding: 1px 0; content-visibility: auto; contain-intrinsic-size: auto 28px; }
+  .fline, .frow { gap: 8px; padding: 1px 6px; border-radius: var(--radius); }
+  .nm { flex: 0 1 auto; max-width: 260px; }
+  .fopen { gap: 6px; text-align: left; min-width: 0; color: inherit; }
+  .ingroup { padding-left: 24px; gap: 1px; }
+  .shead { gap: 8px; margin: 10px 0 4px; }
+  .shead:first-child { margin-top: 0; }
+  .topstrip { gap: 12px; background: var(--raise); border-radius: var(--radius-lg); padding: 10px 12px; }
+  .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .tile { display: flex; flex-direction: column; gap: 2px; background: var(--raise); border-radius: var(--radius-lg); padding: 8px 12px; min-width: 0; }
+  .tile b { font-size: 18px; }
+  .ponly { gap: 8px; margin-top: 10px; border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 8px 12px; }
+  .g2 { gap: 2px; }
   .g0 { gap: 2px; }
   .h { font-weight: 600; font-size: 13.5px; margin-bottom: 2px; }
   .sum { display: flex; align-items: center; gap: 10px; text-align: left; padding: 4px 6px; border-radius: var(--radius); width: 100%; cursor: default; }
@@ -829,8 +913,10 @@
   .redt { color: var(--red-text); gap: 6px; align-items: flex-start; }
   .gold { color: var(--t-gold); }
   .prep { gap: 8px; }
-  .foot { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; flex: none; }
-  .foot.one { grid-template-columns: 1fr; }
+  .foot { display: flex; align-items: center; gap: 10px; flex: none; }
+  .foot > .btn { min-width: 130px; }
+  .after { flex: 1; min-width: 0; }
+  .foot.one > .btn { flex: 1; }
   .foot .btn { justify-content: center; padding: 7px; }
   .icon { padding: 3px 5px; }
   :global(.bluet) { color: var(--t-blue); }
