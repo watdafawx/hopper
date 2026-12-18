@@ -41,6 +41,13 @@ pub struct Env<'a> {
     pub kept: &'a dyn Fn(&Path) -> bool,
 }
 
+impl Env<'_> {
+    /// The same, asking `facts` for what the jars say (a [`crate::modfacts::Memo`] of `self.facts`).
+    fn with_facts<'b>(&'b self, facts: &'b dyn crate::modfacts::ModFacts) -> Env<'b> {
+        Env { facts, history: self.history, added: self.added, switches: self.switches, kept: self.kept }
+    }
+}
+
 /// Kept beside the instance until the next game that ends normally.
 pub const FILE: &str = ".hopper-crash.json";
 
@@ -1368,6 +1375,9 @@ pub fn game_report_with(env: &Env, root: &Path, report: &Path) -> Option<Crash> 
         return crate::stuckfile::read(report, false);
     }
     let dir = root.join("mods");
+    // One listing of the mods folder, and each jar asked once (see [`crate::modfacts::Memo`]).
+    let memo = crate::modfacts::Memo::new(env.facts).listing(&dir);
+    let env = &env.with_facts(&memo);
     let mods: Vec<String> = fs::read_dir(&dir)
         .into_iter()
         .flatten()
@@ -1382,6 +1392,8 @@ pub fn game_report_with(env: &Env, root: &Path, report: &Path) -> Option<Crash> 
 /// log is still there.
 fn report_only(env: &Env, root: &Path, report: &Path) -> Option<Crash> {
     let dir = root.join("mods");
+    let memo = crate::modfacts::Memo::new(env.facts).listing(&dir);
+    let env = &env.with_facts(&memo);
     let mods: Vec<String> = fs::read_dir(&dir)
         .into_iter()
         .flatten()
@@ -1861,6 +1873,10 @@ fn analyze(
     mods: &[String],
     ids: &impl Fn(&str) -> Vec<String>,
 ) -> (Vec<Suspect>, Option<Stopped>) {
+    // The jars are asked the same things thousands of times: each answer is worked out once.
+    let memo = crate::modfacts::Memo::new(env.facts).listing(&root.join("mods"));
+    let env = &env.with_facts(&memo);
+    let ids = &crate::modfacts::once(ids);
     let (facts, history, added) = (env.facts, &(env.history)(root), &(env.added)(root));
     let mut raws = signals(text);
     crate::crashsigs::report_signals(text, &mut raws);

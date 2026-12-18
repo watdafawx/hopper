@@ -36,6 +36,15 @@ fn modified_secs(p: &Path) -> Option<i64> {
     Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
 }
 
+/// [`modified_secs`] of a listed file, from the listing where it has it (a
+/// stat per file costs far more on Windows: 150 logs, 8 ms).
+fn entry_secs(e: &std::fs::DirEntry) -> Option<i64> {
+    match e.metadata() {
+        Ok(m) if m.is_file() => Some(m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64),
+        _ => modified_secs(&e.path()),
+    }
+}
+
 /// `2026-11-05-7.log.gz` or `2026-11-05-7.log`: an older game log (not
 /// debug.log's `debug-1.log.gz`).
 fn is_old_log(name: &str) -> bool {
@@ -91,7 +100,7 @@ pub fn for_report(root: &Path, written: i64) -> Option<RunLog> {
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            (name == "latest.log" || is_old_log(&name)).then(|| Some((modified_secs(&e.path())?, name)))?
+            (name == "latest.log" || is_old_log(&name)).then(|| Some((entry_secs(&e)?, name)))?
         })
         // The report is written a moment before the log's last lines.
         .filter(|(t, _)| *t + 5 >= written)

@@ -345,7 +345,11 @@ static JARS: LazyLock<Mutex<JarCache>> = LazyLock::new(Default::default);
 
 pub fn jar(path: &Path) -> Option<Arc<JarInfo>> {
     let meta = std::fs::metadata(path).ok()?;
-    let stamp = (meta.len(), meta.modified().ok());
+    jar_at(path, (meta.len(), meta.modified().ok()))
+}
+
+/// [`jar`] for a file whose size and time a listing of its folder already gave.
+pub fn jar_at(path: &Path, stamp: crate::modfacts::Stamp) -> Option<Arc<JarInfo>> {
     let cache = || JARS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((len, at, info)) = cache().get(path)
         && (*len, *at) == stamp

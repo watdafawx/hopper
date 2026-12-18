@@ -273,6 +273,11 @@ const JAR_THREADS: usize = 3;
 
 /// Reads jars on a few threads.
 fn read_all(list: &[&PathBuf]) -> Vec<(PathBuf, Arc<JarInfo>)> {
+    read_all_with(list, &|p| jar(p))
+}
+
+/// [`read_all`] reading each jar with `read`.
+fn read_all_with(list: &[&PathBuf], read: &(dyn Fn(&PathBuf) -> Option<Arc<JarInfo>> + Sync)) -> Vec<(PathBuf, Arc<JarInfo>)> {
     let chunk = list.len().div_ceil(JAR_THREADS).max(1);
     let out = std::thread::scope(|s| {
         let parts: Vec<_> = list
@@ -280,7 +285,7 @@ fn read_all(list: &[&PathBuf]) -> Vec<(PathBuf, Arc<JarInfo>)> {
             .map(|part| {
                 std::thread::Builder::new()
                     .name("jar-scan".into())
-                    .spawn_scoped(s, move || part.iter().filter_map(|p| jar(p).map(|j| ((*p).clone(), j))).collect::<Vec<_>>())
+                    .spawn_scoped(s, move || part.iter().filter_map(|p| read(p).map(|j| ((*p).clone(), j))).collect::<Vec<_>>())
                     .expect("a thread for reading jars")
             })
             .collect();
@@ -363,6 +368,18 @@ pub fn dependents(mods_dir: &Path) -> HashMap<String, usize> {
     let enabled = hopper_crash::modjar::jar_files(mods_dir);
     let refs: Vec<&PathBuf> = enabled.iter().collect();
     hopper_crash::modjar::dependents_of(&read_all(&refs))
+}
+
+/// [`dependents`] with the size and time of each jar from a listing of the
+/// folder (see [`hopper_crash::modfacts::list`]).
+pub fn dependents_listed(mods_dir: &Path, listed: &HashMap<PathBuf, hopper_crash::modfacts::Stamp>) -> HashMap<String, usize> {
+    let enabled = hopper_crash::modjar::jar_files(mods_dir);
+    let refs: Vec<&PathBuf> = enabled.iter().collect();
+    let read = |p: &PathBuf| match listed.get(p) {
+        Some(stamp) => jar_at(p, *stamp),
+        None => jar(p),
+    };
+    hopper_crash::modjar::dependents_of(&read_all_with(&refs, &read))
 }
 
 /// Each requirement of a turned-on jar that other turned-on jars meet: (the
@@ -992,6 +1009,9 @@ impl hopper_crash::modfacts::ModFacts for Jars {
     fn own_ids(&self, jar: &Path) -> (Vec<String>, String) {
         own_ids(jar)
     }
+    fn own_ids_at(&self, jar: &Path, stamp: hopper_crash::modfacts::Stamp) -> (Vec<String>, String) {
+        own_ids_at(jar, (stamp.0, stamp.1.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos())))
+    }
     fn own_version(&self, jar: &Path) -> String {
         own_version(jar)
     }
@@ -1006,6 +1026,9 @@ impl hopper_crash::modfacts::ModFacts for Jars {
     }
     fn dependents(&self, mods_dir: &Path) -> HashMap<String, usize> {
         dependents(mods_dir)
+    }
+    fn dependents_at(&self, mods_dir: &Path, listed: &HashMap<PathBuf, hopper_crash::modfacts::Stamp>) -> HashMap<String, usize> {
+        dependents_listed(mods_dir, listed)
     }
 }
 
@@ -1070,6 +1093,29 @@ mod tests {
             z.write_all(b).unwrap();
         }
         z.finish().unwrap().into_inner()
+    }
+
+    /// The crash rules read each jar's size and time from one listing of the
+    /// folder: the answers are the ones a read of each jar gives.
+    #[test]
+    fn answers_from_a_folder_listing_match_the_ones_read_per_jar() {
+        use hopper_crash::modfacts::{ModFacts, list};
+        let dir = std::env::temp_dir().join(format!("hopper-deps-listed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let toml = |id: &str, dep: &str| format!("modLoader=\"javafml\"\n[[mods]]\nmodId=\"{id}\"\nversion=\"1.0\"\n{dep}");
+        let need = "[[dependencies.addon]]\nmodId=\"lib\"\nmandatory=true\nversionRange=\"*\"\nside=\"BOTH\"\n";
+        jar(&dir.join("lib.jar"), &[("META-INF/neoforge.mods.toml", &toml("lib", ""))]);
+        jar(&dir.join("addon.jar"), &[("META-INF/neoforge.mods.toml", &toml("addon", need))]);
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        let listed = list(&dir);
+        assert_eq!(listed.len(), 3, "every plain file is listed");
+        assert_eq!(dependents_listed(&dir, &listed), dependents(&dir));
+        assert_eq!(dependents_listed(&dir, &listed).get("lib"), Some(&1));
+        let (path, stamp) = (dir.join("addon.jar"), listed[&dir.join("addon.jar")]);
+        assert_eq!(Jars.own_ids_at(&path, stamp), own_ids(&path));
+        assert_eq!(own_ids(&path).0, ["addon"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// DeceasedCraft (Forge 1.20.1, Sinytra Connector) showed three missing
