@@ -314,7 +314,13 @@ pub fn put_back(root: &Path, c: &Changed) -> anyhow::Result<PathBuf> {
         .find(|f| f.path == c.backup)
         .ok_or_else(|| anyhow::anyhow!("The older copy of {} isn't in History any more.", c.name))?;
     // Set aside like any update's old jar, so History knows which mod it is.
-    crate::sync::backup_into(root, &root.join("mods").join(&c.file_name))?;
+    // The jar the change named may be gone since (removed, or turned off:
+    // then it is `.disabled`); the older copy must not land beside it.
+    let mods = root.join("mods");
+    let bare = c.file_name.trim_end_matches(".disabled");
+    for now in [bare.to_string(), format!("{bare}.disabled")] {
+        crate::sync::backup_into(root, &mods.join(now))?;
+    }
     crate::backups::restore(root, &saved)
 }
 
@@ -380,6 +386,47 @@ mod tests {
         let aside: Vec<String> = crate::backups::list(&root).into_iter().flat_map(|s| s.files).map(|f| f.restore_to).collect();
         assert_eq!(aside, ["mods/forbidden_arcanus-1.21.1-2.6.2.jar"]);
         assert!(put_back(&root, &c).is_err(), "the older copy is used up");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// "Undo those changes" on a change whose jar went since (removed) or
+    /// was turned off: the older copy comes back, and a turned-off newer jar
+    /// goes to History instead of staying beside it.
+    #[test]
+    fn putting_back_over_a_gone_or_turned_off_jar() {
+        let root = std::env::temp_dir().join(format!("hopper-crash-gone-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mods = root.join("mods");
+        let set = root.join(".hopper-backups").join("1792845542");
+        fs::create_dir_all(&mods).unwrap();
+        fs::create_dir_all(&set).unwrap();
+        fake_jar(&set.join("forbidden_arcanus-2.6.1.jar"), "forbidden_arcanus", "Forbidden Arcanus", "2.6.1");
+        fs::write(set.join(crate::backups::ORIGINS), r#"{"forbidden_arcanus-2.6.1.jar":"mods/forbidden_arcanus-2.6.1.jar"}"#).unwrap();
+        let c = Changed {
+            file_name: "forbidden_arcanus-1.21.1-2.6.2.jar".into(),
+            name: "Forbidden Arcanus".into(),
+            from: "2.6.1".into(),
+            to: "2.6.2".into(),
+            when: 1792845542,
+            backup: set.join("forbidden_arcanus-2.6.1.jar"),
+        };
+        // Gone from mods: nothing to set aside, the older copy still returns.
+        assert_eq!(put_back(&root, &c).unwrap(), mods.join("forbidden_arcanus-2.6.1.jar"));
+        let jars = |d: &Path| -> Vec<String> {
+            let mut v: Vec<String> = fs::read_dir(d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(jars(&mods), ["forbidden_arcanus-2.6.1.jar"]);
+
+        // Turned off since: the .disabled newer jar goes to History.
+        fs::remove_file(mods.join("forbidden_arcanus-2.6.1.jar")).unwrap();
+        fs::create_dir_all(&set).unwrap();
+        fake_jar(&set.join("forbidden_arcanus-2.6.1.jar"), "forbidden_arcanus", "Forbidden Arcanus", "2.6.1");
+        fs::write(set.join(crate::backups::ORIGINS), r#"{"forbidden_arcanus-2.6.1.jar":"mods/forbidden_arcanus-2.6.1.jar"}"#).unwrap();
+        fake_jar(&mods.join("forbidden_arcanus-1.21.1-2.6.2.jar.disabled"), "forbidden_arcanus", "Forbidden Arcanus", "2.6.2");
+        assert_eq!(put_back(&root, &c).unwrap(), mods.join("forbidden_arcanus-2.6.1.jar"));
+        assert_eq!(jars(&mods), ["forbidden_arcanus-2.6.1.jar"]);
         let _ = fs::remove_dir_all(&root);
     }
 
