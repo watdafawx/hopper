@@ -106,8 +106,10 @@ const KNOWN_CLIENT_ONLY: &[&str] = &[
 
 /// Mods only a server behind a proxy (Velocity, BungeeCord) has: they let
 /// the proxy's players in and the pack never has them. Matched like
-/// `KNOWN_CLIENT_ONLY`, but ahead of what the jar says about its side: some
-/// of them (Proxy Compatible Forge) call themselves "both".
+/// `KNOWN_CLIENT_ONLY`, and ahead of whatever side the jar or the sites
+/// report: Proxy Compatible Forge calls itself "both" and comes back as
+/// client-only from the sites, yet a server behind a proxy turns everyone
+/// away without it.
 const KNOWN_SERVER_ONLY: &[&str] = &[
     // Mod ids and jar names from the jars on Modrinth.
     "pcf",
@@ -157,9 +159,9 @@ fn on_list(list: &[&str], m: &ModInfo) -> bool {
 }
 
 /// A proxy-forwarding mod that belongs on the server alone (see
-/// `KNOWN_SERVER_ONLY`). A jar that says it is client-only isn't one.
+/// `KNOWN_SERVER_ONLY`), whatever side it reports.
 pub fn known_server_only(m: &ModInfo) -> bool {
-    m.side != "client" && on_list(KNOWN_SERVER_ONLY, m)
+    on_list(KNOWN_SERVER_ONLY, m)
 }
 
 /// Whether a jar named `file_name` is on the built-in client-only list.
