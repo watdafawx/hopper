@@ -3216,14 +3216,15 @@ impl UpdatePreview {
         }
         Some(
             h_flex()
+                .items_start()
                 .gap_2()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(Icon::new(IconName::Users).xsmall().flex_none())
-                .child(format!(
+                .child(Icon::new(IconName::Users).xsmall().flex_none().mt_0p5())
+                .child(div().flex_1().min_w_0().child(format!(
                     "Friends get {} with the same picks, so everyone can join the same server. Their keybinds, video and minimap settings stay theirs.",
                     plan.file.display_name
-                ))
+                )))
                 .into_any_element(),
         )
     }

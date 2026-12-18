@@ -18,7 +18,7 @@
 use crate::api::{ApiError, ApiResult, bad, not_found, require, require_owner};
 use crate::servers::Entry;
 use crate::App;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -673,9 +673,12 @@ async fn apply(
     headers: HeaderMap,
     method: Method,
     Path(id): Path<String>,
-    Json(b): Json<ApplyBody>,
+    req: Request,
 ) -> ApiResult<Json<Value>> {
+    // Signed in first: this route takes a large body, which nobody else
+    // gets to send.
     require(&app, &headers, &method)?;
+    let Json(b) = Json::<ApplyBody>::from_request(req, &()).await.map_err(|e| ApiError(e.status(), e.body_text()))?;
     let e = app.servers.get(&id).ok_or_else(|| not_found("server"))?;
     if e.server.state().is_alive() {
         return Err(ApiError(StatusCode::CONFLICT, format!("{} is running. Stop it first.", e.name)));

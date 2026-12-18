@@ -1030,3 +1030,14 @@ async fn ca_certificate_download() {
         assert!(!String::from_utf8_lossy(&b).contains("PRIVATE"), "never the key");
     }
 }
+
+/// Applying a pack update takes a large body: it's only read for someone
+/// signed in, so a body that wouldn't even parse still gets the 401.
+#[tokio::test]
+async fn a_pack_updates_large_body_is_read_after_the_sign_in_check() {
+    let t = panel();
+    let path = format!("/api/v1/servers/{}/pack/apply", t.server);
+    let (s, _, b) = call("POST", &path).json(json!({ "take": 5 })).send(&t).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert_eq!(body(&b)["error"], "Sign in first.");
+}
