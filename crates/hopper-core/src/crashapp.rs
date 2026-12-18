@@ -54,6 +54,65 @@ pub fn game_report(root: &Path, report: &Path) -> Option<Crash> {
     game_report_with(&APP, root, report)
 }
 
+/// [`card_with`] in Hopper: the crash card's verdict and its parts
+/// (design/crash-card.md).
+pub fn card(root: &Path, c: &Crash) -> Card {
+    card_with(&APP, root, c)
+}
+
+/// The two files "Copy for AI" shares, as they go to mclo.gs: the crash
+/// report and the log of its start, each made safe to share
+/// ([`crate::hosting::logshare::for_share`]: IPs and secrets hidden, and
+/// unless `keep_names`, the user folder and `player`). `None` for a file
+/// that isn't there.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AiFiles {
+    pub report: Option<String>,
+    pub log: Option<String>,
+}
+
+/// [`AiFiles`] for crash `c` of the game or server in `root`. The UI uploads
+/// each ([`crate::mclogs::upload`]) and builds the prompt with [`ai_prompt`].
+pub fn ai_files(root: &Path, c: &Crash, keep_names: bool, player: Option<&str>) -> AiFiles {
+    let (report, run) = crash_texts(root, c);
+    let share = |t: &str| crate::hosting::logshare::for_share(t, Some(root), keep_names, player);
+    // The whole start's log, not only up to the crash: what came after
+    // can matter to a reader too.
+    let log = match &c.log_file {
+        Some(rel) => hopper_crash::runlog::read_text(&root.join(rel)),
+        None => run.and_then(|(rel, _)| hopper_crash::runlog::read_text(&root.join(rel))),
+    };
+    AiFiles { report: (!report.is_empty()).then(|| share(&report)), log: log.map(|l| share(&l)) }
+}
+
+/// mclo.gs's plain-text link for a share link (`https://mclo.gs/abc` ->
+/// `https://api.mclo.gs/1/raw/abc`): AIs read plain text better than the
+/// page. Anything else is kept as it is.
+pub fn mclogs_raw(url: &str) -> String {
+    match url.trim().trim_end_matches('/').rsplit_once('/') {
+        Some((host, id)) if (host.ends_with("://mclo.gs") || host.ends_with("://www.mclo.gs")) && !id.is_empty() => format!("https://api.mclo.gs/1/raw/{id}"),
+        _ => url.trim().to_string(),
+    }
+}
+
+/// "Copy for AI": a short, neutral prompt with the raw links of the
+/// uploaded files. It says nothing of Hopper's own verdict, so the AI reads
+/// the files without being steered.
+pub fn ai_prompt(server: bool, report_url: Option<&str>, log_url: Option<&str>) -> String {
+    let (what, log) = if server { ("server", "Server log") } else { ("game", "Game log") };
+    let mut s = format!(
+        "My modded Minecraft {what} crashed. Please read the crash report and the {} below and tell me which mod most likely caused it and how to fix it. Keep it simple.",
+        log.to_lowercase()
+    );
+    if let Some(u) = report_url {
+        s.push_str(&format!("\nCrash report: {}", mclogs_raw(u)));
+    }
+    if let Some(u) = log_url {
+        s.push_str(&format!("\n{log}: {}", mclogs_raw(u)));
+    }
+    s
+}
+
 /// The rules' [`hopper_crash::crashdetect::LiveWatch`], looking with [`APP`].
 #[derive(Default)]
 pub struct LiveWatch(hopper_crash::crashdetect::LiveWatch);
@@ -185,10 +244,32 @@ pub fn history(root: &Path) -> Vec<crate::crashengine::HistorySet> {
             files: s
                 .files
                 .iter()
-                .map(|f| crate::crashengine::HistoryFile { path: f.path.clone(), name: f.name.clone(), restore_to: f.restore_to.clone(), now: f.now.clone(), title: f.title() })
+                .map(|f| crate::crashengine::HistoryFile {
+                    path: f.path.clone(),
+                    name: f.name.clone(),
+                    restore_to: f.restore_to.clone(),
+                    now: f.now.clone(),
+                    title: f.title(),
+                    change: history_change(f.change),
+                })
                 .collect(),
         })
         .collect()
+}
+
+/// History's word for a change, as the crash card's list reads it.
+fn history_change(c: crate::backups::Change) -> crate::crashengine::HistoryChange {
+    use crate::backups::Change;
+    use crate::crashengine::HistoryChange as H;
+    match c {
+        Change::Added => H::Added,
+        Change::Updated | Change::Switched | Change::Replaced => H::Updated,
+        Change::RolledBack => H::RolledBack,
+        Change::Removed => H::Removed,
+        Change::TurnedOn => H::TurnedOn,
+        Change::TurnedOff => H::TurnedOff,
+        _ => H::Other,
+    }
 }
 
 /// A suspect's steps to show. `newer`: whether a newer version of it is
@@ -803,5 +884,39 @@ mod tests {
         assert_eq!(steps_shown(&s, &dir, None), s.steps, "unknown: kept");
         assert_eq!(steps_shown(&s, &dir, Some(true)), s.steps);
         assert_eq!(steps_shown(&s, &dir, Some(false)), ["Turn off coolmod and start again (mods that need it go too)."]);
+    }
+
+    #[test]
+    fn copy_for_ai_is_a_neutral_prompt_with_raw_links() {
+        assert_eq!(mclogs_raw("https://mclo.gs/AbC12"), "https://api.mclo.gs/1/raw/AbC12");
+        assert_eq!(mclogs_raw(" https://mclo.gs/AbC12/ "), "https://api.mclo.gs/1/raw/AbC12");
+        assert_eq!(mclogs_raw("https://example.com/x"), "https://example.com/x");
+        assert_eq!(
+            ai_prompt(false, Some("https://mclo.gs/r1"), Some("https://mclo.gs/l1")),
+            "My modded Minecraft game crashed. Please read the crash report and the game log below and tell me which mod most likely caused it and how to fix it. Keep it simple.\nCrash report: https://api.mclo.gs/1/raw/r1\nGame log: https://api.mclo.gs/1/raw/l1"
+        );
+        let server = ai_prompt(true, Some("https://mclo.gs/r1"), None);
+        assert!(server.starts_with("My modded Minecraft server crashed. Please read the crash report and the server log below"), "{server}");
+        assert!(!server.contains("Server log:"), "no log uploaded: no line for it");
+    }
+
+    #[test]
+    fn copy_for_ai_shares_the_report_and_its_start_log_scrubbed() {
+        let root = std::env::temp_dir().join(format!("hopper-ai-files-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("crash-reports")).unwrap();
+        fs::create_dir_all(root.join("logs")).unwrap();
+        let report = root.join("crash-reports/crash-2026-12-17_19.16.35-fml.txt");
+        fs::write(&report, "---- Minecraft Crash Report ----\nDescription: Initializing game\n\njava.lang.X: at C:\\Users\\bob\\x\n").unwrap();
+        fs::write(root.join("logs/latest.log"), "[17Dec2026 19:16:00.000] [main/INFO] [x/]: Setting user: Steve\nlater\n").unwrap();
+        let c = Crash { source: report.clone(), log_file: Some("logs/latest.log".into()), ..Default::default() };
+        let f = ai_files(&root, &c, false, Some("Steve"));
+        let r = f.report.expect("the report");
+        assert!(r.contains("C:\\Users\\<user>") && !r.contains("bob"), "{r}");
+        let l = f.log.expect("the log");
+        assert!(l.contains("<player>") && l.contains("later"), "{l}");
+        // Names kept when asked.
+        assert!(ai_files(&root, &c, true, Some("Steve")).log.unwrap().contains("Steve"));
+        let _ = fs::remove_dir_all(&root);
     }
 }

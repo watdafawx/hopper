@@ -1,0 +1,22 @@
+---- Minecraft Crash Report ----
+// This doesn't make any sense!
+
+Time: 2026-12-17 19:16:35
+Description: Mod loading failures have occurred; consult the issue messages for more details
+
+net.neoforged.neoforge.logging.CrashReportExtender$ModLoadingCrashException: Mod loading has failed
+
+
+A detailed walkthrough of the error, its code path and all known details is as follows:
+---------------------------------------------------------------------------------------
+
+-- Mod loading issue for: villagerguardgunners --
+Details:
+	Mod file: /G:/Games/Minecraft/Curse/Instances/TNP Limitless 8/mods/villagerguardgunners-1.21.1-neoforge-1.13-neoforge.jar
+	Failure message: Mod villagerguardgunners requires kotlinforforge 5.12.0
+		Currently, kotlinforforge is 5.13.0
+		
+	Mod version: 1.13-neoforge
+	Mod issues URL: <No issues URL found>
+	Exception message: <No associated exception found>
+

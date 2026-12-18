@@ -79,6 +79,24 @@ pub struct HistoryFile {
     pub now: Option<String>,
     /// Its name for people.
     pub title: String,
+    /// What happened to it, as History says (judged against the folder now).
+    pub change: HistoryChange,
+}
+
+/// What a History entry did to its file (hopper-core's `backups::Change`,
+/// as far as the crash card's "since it last worked" list needs it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryChange {
+    Added,
+    Updated,
+    RolledBack,
+    Removed,
+    TurnedOn,
+    TurnedOff,
+    /// Anything else (a config edit, a switch to another file, unknown).
+    #[default]
+    Other,
 }
 
 /// One frame of the report's trace, as the rules see it.

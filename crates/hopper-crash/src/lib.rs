@@ -14,6 +14,7 @@ pub mod crashpacks;
 pub mod crashscan;
 pub mod crashsigs;
 pub mod crashtrace;
+pub mod crashverdict;
 pub mod logs;
 pub mod modfacts;
 pub mod modindex;

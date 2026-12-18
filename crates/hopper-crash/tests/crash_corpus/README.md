@@ -37,7 +37,13 @@ advice = "another"               # a word the advice must have (optional)
 pass = true                      # enforced (else only tracked)
 scored = true                    # false: nobody can pin it on a mod yet
 note = "What really caused it, in a sentence."
+verdict = "narrowed"             # the crash card's case: sure, narrowed, unsure (optional)
 ```
+
+Each row also prints the crash card's verdict (`card: sure: <mod>`, see
+`design/crash-card.md`). The test fails when a scored case is "sure" of a
+mod that isn't in `expect`: the card may point at one mod only when it's
+right.
 
 `_mods/<hash>.txt.gz` is the instance's mod list at the time, one jar per line
 (tab-separated): file, mod ids, name, version, required mods (`id` or

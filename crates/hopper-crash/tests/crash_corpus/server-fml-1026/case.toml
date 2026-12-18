@@ -6,3 +6,4 @@ expect = ["logisticsnetworks", "buildinggadgetsextra", "buildinggadgets2"]
 at_least = "Certain"
 note = "Server copy of problem 2."
 pass = true
+verdict = "narrowed"

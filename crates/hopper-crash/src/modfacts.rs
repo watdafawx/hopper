@@ -28,6 +28,11 @@ pub trait ModFacts {
     fn dependents_at(&self, mods_dir: &Path, _listed: &HashMap<PathBuf, Stamp>) -> HashMap<String, usize> {
         self.dependents(mods_dir)
     }
+    /// The mod ids the jar needs (not the optional ones). Read from the jar
+    /// (cached per run) unless the app has its own cache.
+    fn requires(&self, jar: &Path) -> Vec<String> {
+        crate::modjar::jar(jar).map(|j| j.requires.iter().map(|(i, _)| i.clone()).collect()).unwrap_or_default()
+    }
 }
 
 /// A file's size and modified time, as its folder's listing gives them. On
@@ -62,6 +67,7 @@ pub struct Memo<'a> {
     version: Mutex<HashMap<PathBuf, String>>,
     wants: Mutex<HashMap<PathBuf, Vec<String>>>,
     provides: Mutex<HashMap<PathBuf, Vec<String>>>,
+    requires: Mutex<HashMap<PathBuf, Vec<String>>>,
     range: Mutex<HashMap<(PathBuf, String), Option<String>>>,
     dependents: Mutex<HashMap<PathBuf, HashMap<String, usize>>>,
     /// The jars of one folder as it was listed when this was made.
@@ -76,6 +82,7 @@ impl<'a> Memo<'a> {
             version: Default::default(),
             wants: Default::default(),
             provides: Default::default(),
+            requires: Default::default(),
             range: Default::default(),
             dependents: Default::default(),
             listed: None,
@@ -112,6 +119,9 @@ impl ModFacts for Memo<'_> {
     }
     fn wants(&self, jar: &Path) -> Vec<String> {
         memo(&self.wants, &jar.to_path_buf(), || self.inner.wants(jar))
+    }
+    fn requires(&self, jar: &Path) -> Vec<String> {
+        memo(&self.requires, &jar.to_path_buf(), || self.inner.requires(jar))
     }
     fn provides(&self, jar: &Path) -> Vec<String> {
         memo(&self.provides, &jar.to_path_buf(), || self.inner.provides(jar))

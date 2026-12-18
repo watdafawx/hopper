@@ -1,0 +1,17 @@
+---- Minecraft Crash Report ----
+
+// tfw no sable gf
+Please make sure this issue is not caused by Sable before reporting it to other mod authors.
+If you cannot reproduce it without Sable, file a report on the issue tracker
+https://github.com/ryanhcode/sable/issues
+
+// Daisy, daisy...
+
+Time: 2026-12-17 19:34:29
+Description: Initializing game
+
+java.lang.IllegalStateException: Mod 'architectury' is not available!
+	at TRANSFORMER/architectury@13.0.12/dev.architectury.platform.hooks.EventBusesHooks.lambda$whenAvailable$0(EventBusesHooks.java:34) ~[architectury-13.0.12-neoforge.jar%231445!/:?] {re:classloading}
+	at java.base/java.util.Optional.orElseThrow(Optional.java:403) ~[?:?] {}
+
+

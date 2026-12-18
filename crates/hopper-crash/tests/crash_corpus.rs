@@ -72,6 +72,9 @@ struct Case {
     scored: bool,
     #[serde(default)]
     note: String,
+    /// The crash card's case ("sure", "narrowed", "unsure"), when checked.
+    #[serde(default)]
+    verdict: String,
 }
 
 fn yes() -> bool {
@@ -163,6 +166,26 @@ struct Row {
     name: String,
     case: Case,
     crash: Option<Crash>,
+    /// The crash card's verdict (the engine's run only).
+    verdict: Option<crashdetect::Verdict>,
+}
+
+impl Row {
+    /// "sure: a", "narrowed: a|b", "unsure".
+    fn verdict_cell(&self) -> String {
+        match &self.verdict {
+            None => "-".into(),
+            Some(v) => {
+                let case = match v.sureness() {
+                    crashdetect::Sureness::Sure => "sure",
+                    crashdetect::Sureness::Narrowed => "narrowed",
+                    crashdetect::Sureness::Unsure => "unsure",
+                };
+                let mods: Vec<&str> = v.candidates().iter().map(|c| c.m.mod_id.as_str()).collect();
+                if mods.is_empty() { case.into() } else { format!("{case}: {}", mods.join("|")) }
+            }
+        }
+    }
 }
 
 impl Row {
@@ -276,7 +299,8 @@ fn run(engine: bool) -> Vec<Row> {
                 }
             }
         }
-        rows.push(Row { name, case, crash });
+        let verdict = crash.as_ref().filter(|_| engine).map(|c| crashdetect::card_with(&ENV, &root, c).verdict);
+        rows.push(Row { name, case, crash, verdict });
     }
     let _ = fs::remove_dir_all(&base);
     rows
@@ -325,6 +349,18 @@ fn crash_corpus() {
         println!("{:<22} {:<3} {:<4} {:<4} {:<26} {}", r.name, r.case.problem, mark(b), mark(r), want, got(r));
         if got(b) != got(r) {
             println!("{:<63} was: {}", "", got(b));
+        }
+        println!("{:<63} card: {}", "", r.verdict_cell());
+        // The card points at one mod only when Hopper is sure: never at a
+        // wrong one.
+        if let Some(crashdetect::Verdict::Sure { suspect }) = &r.verdict
+            && r.case.scored
+            && !r.case.expect.iter().any(|e| e.eq_ignore_ascii_case(&suspect.m.mod_id))
+        {
+            failed.push(format!("{}: sure of {}, expected {:?}", r.name, suspect.m.mod_id, r.case.expect));
+        }
+        if !r.case.verdict.is_empty() && !r.verdict_cell().starts_with(&r.case.verdict) {
+            failed.push(format!("{}: card {} (expected {})", r.name, r.verdict_cell(), r.case.verdict));
         }
         if std::env::var("CORPUS_WHY").is_ok() {
             for (label, c) in [("old", &b.crash), ("new", &r.crash)] {

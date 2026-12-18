@@ -1,0 +1,17 @@
+---- Minecraft Crash Report ----
+
+// What did you do
+Please make sure this issue is not caused by Sable before reporting it to other mod authors.
+If you cannot reproduce it without Sable, file a report on the issue tracker
+https://github.com/ryanhcode/sable/issues
+
+// My bad.
+
+Time: 2026-12-17 19:25:57
+Description: Initializing game
+
+java.lang.IllegalStateException: Cannot get config value before config is loaded.
+	at MC-BOOTSTRAP/com.google.common@32.1.2-jre/com.google.common.base.Preconditions.checkState(Preconditions.java:512) ~[guava-32.1.2-jre.jar%23130!/:?] {re:mixin}
+	at TRANSFORMER/neoforge@21.1.268/net.neoforged.neoforge.common.ModConfigSpec$ConfigValue.getRaw(ModConfigSpec.java:1235) ~[neoforge-21.1.268-universal.jar%231350!/:?] {re:mixin,re:mixin,re:classloading,re:mixin,re:mixin,re:mixin,re:mixin}
+
+

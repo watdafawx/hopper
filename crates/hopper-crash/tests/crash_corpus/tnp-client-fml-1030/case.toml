@@ -6,3 +6,4 @@ expect = ["buildinggadgetsextra", "logisticsnetworks", "buildinggadgets2"]
 at_least = "Certain"
 note = "Two addons want different Building Gadgets 2 versions."
 pass = true
+verdict = "narrowed"

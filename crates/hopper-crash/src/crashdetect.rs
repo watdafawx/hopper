@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 pub use crate::crashcard::{Certainty, Changed, Crash, CrashKind, Fact, Partner, Stopped, Suspect, Switch};
+pub use crate::crashverdict::{Candidate, Card, ChangeEntry, ChangeKind, Changes, Check, Evidence, Excerpt, KnockOns, LogLine, ModRef, Stage, Sureness, Verdict, card_with, changes_since, crash_texts};
 
 /// What the rules get from the app for a folder: what its jars say, its
 /// History, when its mods were added, and the config settings that work
@@ -43,7 +44,7 @@ pub struct Env<'a> {
 
 impl Env<'_> {
     /// The same, asking `facts` for what the jars say (a [`crate::modfacts::Memo`] of `self.facts`).
-    fn with_facts<'b>(&'b self, facts: &'b dyn crate::modfacts::ModFacts) -> Env<'b> {
+    pub(crate) fn with_facts<'b>(&'b self, facts: &'b dyn crate::modfacts::ModFacts) -> Env<'b> {
         Env { facts, history: self.history, added: self.added, switches: self.switches, kept: self.kept }
     }
 }
@@ -57,13 +58,38 @@ pub const GOOD_RUN_FILE: &str = ".hopper-good-run";
 
 /// Notes that a game (or server) here just ended normally: what's added or
 /// updated after it is new since the last game that worked.
+/// The file keeps the last [`GOOD_RUNS_KEPT`] times, one per line, so an
+/// older crash still finds the good start before it.
 pub fn mark_good_run(root: &Path) {
-    let _ = fs::write(root.join(GOOD_RUN_FILE), crate::time::now().to_string());
+    let mut runs = good_runs(root);
+    runs.push(crate::time::now());
+    let from = runs.len().saturating_sub(GOOD_RUNS_KEPT);
+    let text: Vec<String> = runs[from..].iter().map(i64::to_string).collect();
+    let _ = fs::write(root.join(GOOD_RUN_FILE), text.join("\n"));
+}
+
+/// How many good starts [`GOOD_RUN_FILE`] remembers.
+const GOOD_RUNS_KEPT: usize = 20;
+
+/// Every good start noted, oldest first (a file from before the list has one).
+fn good_runs(root: &Path) -> Vec<i64> {
+    fs::read_to_string(root.join(GOOD_RUN_FILE)).unwrap_or_default().lines().filter_map(|l| l.trim().parse().ok()).collect()
 }
 
 /// When the last game that worked ended, if Hopper saw one.
 pub fn last_good_run(root: &Path) -> Option<i64> {
-    fs::read_to_string(root.join(GOOD_RUN_FILE)).ok()?.trim().parse().ok()
+    good_runs(root).into_iter().max()
+}
+
+/// The last good start that ended before `t` (a crash's time).
+pub fn good_run_before(root: &Path, t: i64) -> Option<i64> {
+    good_runs(root).into_iter().filter(|g| *g > 0 && *g < t).max()
+}
+
+/// Where "what changed" starts for a crash at `before`: the last good
+/// start before it, or two weeks back when Hopper never saw one.
+pub fn changes_from(root: &Path, before: i64) -> i64 {
+    good_run_before(root, before).unwrap_or(before - RECENT)
 }
 
 /// The quiet line under a crash card whose report only has a follow-up
@@ -2118,7 +2144,9 @@ fn analyze(
     (suspects, stopped)
 }
 
-/// How far back History and older crash reports count for "what changed".
+/// How far back History counts for "what changed" when Hopper never saw
+/// a good start (else [`changes_from`]), and how far back older crash
+/// reports count.
 const RECENT: i64 = 14 * 86_400;
 
 /// Facts left by [`mixin_target`].
@@ -2169,11 +2197,12 @@ fn mixin_target(facts: &dyn crate::modfacts::ModFacts, root: &Path, text: &str, 
     }
     tried.retain(|v| *v != now_ver);
     let repeated = !tried.is_empty() && !now_ver.is_empty();
-    // B's latest change in History, before this crash.
+    // B's latest change in History, since the last good start.
+    let since = changes_from(root, before);
     let changed = if repeated {
         None
     } else {
-        sets.iter().filter(|s| s.when > before - RECENT).find_map(|set| {
+        sets.iter().filter(|s| s.when > since).find_map(|set| {
             let f = set.files.iter().find(|f| {
                 f.restore_to.starts_with("mods/")
                     && f.name.to_ascii_lowercase().trim_end_matches(".disabled").ends_with(".jar")
@@ -2620,7 +2649,8 @@ fn updated_reader(facts: &dyn crate::modfacts::ModFacts, root: &Path, before: i6
     let ri = suspects.iter().position(only_read)?;
     let (full, ns) = unbound_read_of(&suspects[ri].why).map(|(f, n)| (f.to_string(), n.to_string()))?;
     let oi = suspects.iter().position(|s| s.mod_id.eq_ignore_ascii_case(&ns) && s.why.starts_with(UNBOUND_OWNER_WHY))?;
-    let recent: Vec<&crate::crashengine::HistorySet> = sets.iter().filter(|s| s.when > before - RECENT).collect();
+    let from = changes_from(root, before);
+    let recent: Vec<&crate::crashengine::HistorySet> = sets.iter().filter(|s| s.when > from).collect();
     let needs = facts.wants(&dir.join(&suspects[ri].file_name)).iter().any(|i| i.eq_ignore_ascii_case(&ns));
     if !needs || own_change(facts, &dir, &suspects[oi].file_name, &recent).is_some() {
         return None;

@@ -6,3 +6,4 @@ expect = ["ibp"]
 at_least = "Certain"
 note = "InteractiveBlockPrompt is client-only: it loads ClientLevel on a dedicated server."
 pass = true
+verdict = "sure"
