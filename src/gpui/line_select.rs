@@ -213,7 +213,8 @@ pub fn view<T: Lines>(
         .map_or(1, |k| (k + 1).to_string().len())
         .max(3);
     let ls = this.line_select_mut();
-    ls.gutter_w = ls.char_w * (digits + 2) as f32;
+    // One spare character: at exactly `digits` wide, rounding wrapped the last digit.
+    ls.gutter_w = ls.char_w * (digits + 3) as f32;
     // Characters per row: what the box holds beside the numbers. Until the
     // box has been laid out once, nothing wraps.
     let room = ls.bounds.get().size.width - ls.gutter_w - px(RIGHT_ROOM);
@@ -328,6 +329,7 @@ fn row<T: Lines>(this: &mut T, ix: usize, cx: &mut Context<T>) -> AnyElement {
                 .flex_none()
                 .h(rems(ROW_H))
                 .pr(cw * 2.)
+                .whitespace_nowrap()
                 .text_right()
                 // Full muted colour: at 60% the numbers measured 3.0:1 (dark)
                 // and 2.5:1 (light), under the 4.5:1 text needs.

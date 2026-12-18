@@ -23,7 +23,7 @@
   import { exactLabel, fullDate } from './lib/worlds.js';
   import { canShareLog } from './lib/nodes.js';
   import { crashEpoch, cardPlayed, markCardPlayed } from './lib/crashseen.svelte.js';
-  import { SERVER_LABELS, STAGES, whileWhat, stopAt, tickerEnd, passing, changeText, sureWhy, offLabel, withGaps, openable } from './lib/crashcard.js';
+  import { SERVER_LABELS, STAGES, whileWhat, stopAt, tickerEnd, passing, changeText, sureWhy, offLabel, removedText, withGaps, openable } from './lib/crashcard.js';
   import CrashTurnOff from './CrashTurnOff.svelte';
 
   // onPeek(mod): an installed mod's panel; onProject({source, id}): a mod the server doesn't have, as its site
@@ -171,9 +171,14 @@
 
   // ---- fixes ---------------------------------------------------------------------
   // Turning off acts at once for one mod; a mod with add-ons asks which to turn off first.
+  // The mods that need it (through any mod id it carries) are ticked too: left on, they'd be missing it.
   const unitOf = (c) => ({ file_name: c.file_name, name: c.name, why: c.why, add_ons: c.add_ons || [] });
   function offClick(c) {
-    const items = [{ file_name: c.file_name, why: c.why }, ...(c.add_ons || []).map((a) => ({ file_name: a.file_name, why: `An add-on of ${c.name}. It needs it.` }))].filter((s) => modOf(s.file_name) && isOn(s.file_name));
+    const items = [
+      { file_name: c.file_name, why: c.why },
+      ...(c.add_ons || []).map((a) => ({ file_name: a.file_name, why: `An add-on of ${c.name}. It needs it.` })),
+      ...(c.needed_by || []).map((a) => ({ file_name: a.file_name, why: `It needs ${c.name}, so it can't stay on without it.` })),
+    ].filter((s) => modOf(s.file_name) && isOn(s.file_name));
     if (items.length === 1) turnOff([items[0].file_name]);
     else if (items.length) picking = items;
   }
@@ -410,10 +415,12 @@
 {#snippet modFile(file)}{@render mod({ file_name: file, name: modOf(file)?.name || file })}{/snippet}
 
 {#snippet offButton(c, main = false, long = false)}
-  {#if !isOn(c.file_name)}
+  {#if removedText(c)}
+    <span class="done"><Check size={13} />{removedText(c)}</span>
+  {:else if !isOn(c.file_name)}
     <span class="done"><Check size={13} />{c.name} is off</span>
   {:else}
-    <button class="btn" class:pri={main} disabled={busy || !modOf(c.file_name)} title="You can turn it back on in Mods, and History can undo it." onclick={() => offClick(c)}><PowerOff size={14} />{main || long ? offLabel(c) : 'Turn off'}</button>
+    <button class="btn" class:pri={main} disabled={busy || !modOf(c.file_name)} title="You can turn it back on in Mods, and History can undo it." onclick={() => offClick(c)}><PowerOff size={14} />{main || long || c.add_ons?.length || c.needed_by?.length ? offLabel(c) : 'Turn off'}</button>
   {/if}
 {/snippet}
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { stopAt, SERVER_LABELS, whileWhat, tickerEnd, passing, changeText, sureWhy, offLabel, withGaps, openable } from '../src/lib/crashcard.js';
+import { stopAt, SERVER_LABELS, whileWhat, tickerEnd, passing, changeText, sureWhy, offLabel, removedText, withGaps, openable } from '../src/lib/crashcard.js';
 
 test('the stop marker sits in the middle of its stage column', () => {
   assert.equal(stopAt('Java', SERVER_LABELS), 10);
@@ -48,6 +48,19 @@ test('turning off names the add-ons that go with it', () => {
   assert.equal(offLabel({ name: 'Hephaestus', add_ons: [{}] }), 'Turn off Hephaestus and its add-on');
   assert.equal(offLabel({ name: 'Hephaestus', add_ons: [] }), 'Turn off Hephaestus');
   assert.equal(offLabel({ name: 'Hephaestus', add_ons: [{}, {}] }, true), 'Turn off it and its 2 add-ons');
+});
+
+test('the mods that need it go with it, add-ons counted in', () => {
+  assert.equal(offLabel({ name: 'Polymorph+', add_ons: [], needed_by: [{}, {}] }), 'Turn off Polymorph+ and the 2 mods that need it');
+  assert.equal(offLabel({ name: 'Polymorph+', add_ons: [], needed_by: [{}] }), 'Turn off Polymorph+ and the mod that needs it');
+  assert.equal(offLabel({ name: 'Hephaestus', add_ons: [{}], needed_by: [{}] }), 'Turn off Hephaestus and the 2 mods that need it');
+});
+
+test('a mod removed since the crash says so instead of a button', () => {
+  assert.equal(removedText({ name: 'Hephaestus', now: 'on' }), null);
+  assert.equal(removedText({ name: 'Hephaestus', now: 'off' }), null);
+  assert.equal(removedText({ name: 'Hephaestus', now: 'gone' }), 'Hephaestus was removed since the crash');
+  assert.equal(removedText({ name: 'Hephaestus', now: 'gone', gone_since: Date.UTC(2026, 11, 18, 12) / 1000 }), 'Hephaestus was removed on 18 Dec');
 });
 
 test('lines that are not next to each other get a gap between them', () => {

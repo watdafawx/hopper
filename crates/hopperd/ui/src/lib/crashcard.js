@@ -48,11 +48,23 @@ export function sureWhy(card) {
   return card.verdict.suspect?.why || '';
 }
 
-/** "Turn off X" or "Turn off X and its 2 add-ons". */
+/** "Turn off X", "Turn off X and its 2 add-ons", or with other mods that need it
+ * "Turn off X and the 2 mods that need it" (its add-ons counted in). */
 export function offLabel(c, short = false) {
   const n = c.add_ons?.length || 0;
+  const need = c.needed_by?.length || 0;
   const who = short ? 'it' : c.name;
+  if (need) return `Turn off ${who} and the ${n + need === 1 ? 'mod that needs' : `${n + need} mods that need`} it`;
   return n ? `Turn off ${who} and its ${n === 1 ? 'add-on' : `${n} add-ons`}` : `Turn off ${who}`;
+}
+
+/** A mod the card names that was removed from the folder since the crash: it still counts,
+ * and the card says so instead of a button ("X was removed on 18 Dec"). Else null. */
+export function removedText(c) {
+  if (c.now !== 'gone') return null;
+  if (!c.gone_since) return `${c.name} was removed since the crash`;
+  const day = new Date(c.gone_since * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  return `${c.name} was removed on ${day}`;
 }
 
 /** The lines the excerpt shows, with a gap marker between lines that aren't next to each other. */

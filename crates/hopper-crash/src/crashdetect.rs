@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 pub use crate::crashcard::{Certainty, Changed, Crash, CrashKind, Fact, Partner, Stopped, Suspect, Switch};
-pub use crate::crashverdict::{Candidate, Card, ChangeEntry, ChangeKind, Changes, Check, Evidence, Excerpt, KnockOns, LogLine, ModRef, Stage, Sureness, Verdict, card_with, changes_since, crash_texts};
+pub use crate::crashverdict::{Candidate, Card, ChangeEntry, ChangeKind, Changes, Check, Evidence, Excerpt, KnockOns, LogLine, ModNow, ModRef, Stage, Sureness, Verdict, card_with, changes_since, crash_texts};
 
 /// What the rules get from the app for a folder: what its jars say, its
 /// History, when its mods were added, and the config settings that work
@@ -1901,8 +1901,16 @@ fn analyze(
 ) -> (Vec<Suspect>, Option<Stopped>) {
     // The jars are asked the same things thousands of times: each answer is worked out once.
     let memo = crate::modfacts::Memo::new(env.facts).listing(&root.join("mods"));
-    let env = &env.with_facts(&memo);
-    let ids = &crate::modfacts::once(ids);
+    // Mods the report lists that are gone from the folder since still
+    // count, as the report names them: deleting one later never makes an
+    // old crash look surer.
+    let gone = gone_mods(&env.with_facts(&memo), root, mods, text);
+    let with_gone = crate::modfacts::WithGone::new(&memo, &root.join("mods"), &gone);
+    let env = &env.with_facts(&with_gone);
+    let all: Vec<String> = mods.iter().cloned().chain(gone.keys().cloned()).collect();
+    let mods = all.as_slice();
+    let listed_ids = |f: &str| gone.get(f).map(|l| vec![l.id.clone()]).unwrap_or_else(|| ids(f));
+    let ids = &crate::modfacts::once(&listed_ids);
     let (facts, history, added) = (env.facts, &(env.history)(root), &(env.added)(root));
     let mut raws = signals(text);
     crate::crashsigs::report_signals(text, &mut raws);
@@ -1967,8 +1975,13 @@ fn analyze(
         }
     }
     // Which installed jars have a mod id: one, several or none.
+    // A jar turned off since the crash still counts when no turned-on one has the id.
     let owns = |ns: &str| {
-        let n = mods.iter().filter(|f| f.ends_with(".jar") && ids(f).iter().any(|i| i.eq_ignore_ascii_case(ns))).count();
+        let count = |end: &str| mods.iter().filter(|f| f.ends_with(end) && ids(f).iter().any(|i| i.eq_ignore_ascii_case(ns))).count();
+        let n = match count(".jar") {
+            0 => count(".jar.disabled"),
+            n => n,
+        };
         (n > 0).then_some(n == 1)
     };
     // A long log is read from its tail, so what failed while loading is only
@@ -2120,6 +2133,19 @@ fn analyze(
             let Some(owner) = idx.jar_of_class(&miss.class).map(str::to_string) else { continue };
             mixin_target(facts, root, text, before, &miss, &owner, &mut suspects, &sets);
         }
+        // No debug.log of that start (or the class's jar is gone since):
+        // a mixin made for another mod is named by it
+        // (`polymorph-compatibility.mixins.json:hephaestus.MixinCastingBlockEntity`).
+        for (mod_id, mixin) in [text, log, loading].iter().flat_map(|t| crate::crashengine::injection_mixins(t)) {
+            let placed = suspects.iter().any(|s| s.mod_id.eq_ignore_ascii_case(&mod_id) && !s.knock_on && s.partner.is_some());
+            if placed {
+                continue;
+            }
+            if let Some(owner) = mixin_named_mod(&mixin, &mod_id, mods, ids) {
+                let miss = crate::crashengine::MixinMiss { mod_id, class: String::new(), member: String::new() };
+                mixin_target(facts, root, text, before, &miss, &owner, &mut suspects, &sets);
+            }
+        }
     }
     // The mod reading an unbound value was updated lately and its owner
     // wasn't: the update is the likely cause, not the owner.
@@ -2142,6 +2168,39 @@ fn analyze(
         s.steps = default_steps(s, &jar_name_with(facts, &dir, &s.file_name), need);
     }
     (suspects, stopped)
+}
+
+/// The mods `report` lists that are gone from the folder since (see
+/// [`crate::modfacts::gone`]), each with History's kept copy when it has one.
+pub(crate) fn gone_mods(env: &Env, root: &Path, present: &[String], report: &str) -> std::collections::HashMap<String, crate::modfacts::Listed> {
+    let mut gone = crate::modfacts::gone(env.facts, &root.join("mods"), present, crate::crashengine::report_mods(report));
+    if !gone.is_empty() {
+        for f in (env.history)(root).into_iter().flat_map(|s| s.files) {
+            // The copy, or the note History keeps instead of it (`.hopper-ref`).
+            let note = PathBuf::from(format!("{}.hopper-ref", f.path.display()));
+            let kept = if f.path.is_file() { Some(f.path) } else { note.is_file().then_some(note) };
+            if let Some(l) = gone.get_mut(f.name.trim_end_matches(".hopper-ref").trim_end_matches(".disabled"))
+                && l.kept.is_none()
+            {
+                l.kept = kept;
+            }
+        }
+    }
+    gone
+}
+
+/// The one jar whose mod id a mixin's package names (`hephaestus` in
+/// `hephaestus.MixinCastingBlockEntity`), other than the mixin's own mod.
+fn mixin_named_mod(mixin: &str, own: &str, mods: &[String], ids: &impl Fn(&str) -> Vec<String>) -> Option<String> {
+    let mut parts: Vec<&str> = mixin.split('.').collect();
+    parts.pop();
+    for p in parts.iter().rev().filter(|p| p.len() >= 3 && !p.eq_ignore_ascii_case(own) && !NOT_MODS.contains(p)) {
+        let mut jars = mods.iter().filter(|f| ids(f).iter().any(|i| i.eq_ignore_ascii_case(p)));
+        if let (Some(j), None) = (jars.next(), jars.next()) {
+            return Some(j.clone());
+        }
+    }
+    None
 }
 
 /// How far back History counts for "what changed" when Hopper never saw

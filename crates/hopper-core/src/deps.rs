@@ -1030,6 +1030,47 @@ impl hopper_crash::modfacts::ModFacts for Jars {
     fn dependents_at(&self, mods_dir: &Path, listed: &HashMap<PathBuf, hopper_crash::modfacts::Stamp>) -> HashMap<String, usize> {
         dependents_listed(mods_dir, listed)
     }
+    fn requires(&self, jar: &Path) -> Vec<String> {
+        if jar.to_string_lossy().ends_with(crate::backups::REF_EXT) {
+            return ref_requires(jar);
+        }
+        hopper_crash::modjar::jar(jar).map(|j| j.requires.iter().map(|(i, _)| i.clone()).collect()).unwrap_or_default()
+    }
+}
+
+/// The mod ids a mod History kept only as a note needs (a removed jar):
+/// the projects its note says it requires, as the instance's jars of those
+/// projects are. Lets a crash from before the removal still see the mod
+/// it was an add-on of.
+fn ref_requires(note: &Path) -> Vec<String> {
+    #[derive(serde::Deserialize)]
+    struct Requires {
+        #[serde(default)]
+        requires: Vec<u64>,
+    }
+    // The note keeps the instance's entry for the jar (`addon`).
+    #[derive(serde::Deserialize)]
+    struct Note {
+        #[serde(default)]
+        requires: Vec<u64>,
+        addon: Option<Requires>,
+    }
+    let Some(read) = std::fs::read(note).ok().and_then(|b| serde_json::from_slice::<Note>(&b).ok()) else { return Vec::new() };
+    let read = Requires { requires: if read.requires.is_empty() { read.addon.map(|a| a.requires).unwrap_or_default() } else { read.requires } };
+    // <instance>/.hopper-backups/<when>/<file>.hopper-ref
+    let Some(root) = note.ancestors().nth(3) else { return Vec::new() };
+    if read.requires.is_empty() {
+        return Vec::new();
+    }
+    let Some(inst) = crate::instances::load(root) else { return Vec::new() };
+    inst.addons
+        .iter()
+        .filter(|a| a.project_id != 0 && read.requires.contains(&a.project_id) && a.folder() == "mods")
+        .flat_map(|a| {
+            let on = root.join("mods").join(&a.file_name);
+            own_ids(&if on.is_file() { on } else { root.join("mods").join(format!("{}.disabled", a.file_name)) }).0
+        })
+        .collect()
 }
 
 #[cfg(test)]

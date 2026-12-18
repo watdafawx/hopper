@@ -154,12 +154,25 @@ pub fn undo_toast<V: CardHost>(view: WeakEntity<V>, text: String, files: Vec<Str
 /// The toast id: one crash-card toast at a time.
 struct CardHostToast;
 
-/// "Turn off Hephaestus and its 2 add-ons".
-pub fn turn_off_label(name: &str, add_ons: usize) -> String {
-    match add_ons {
-        0 => format!("Turn off {name}"),
-        1 => format!("Turn off {name} and its add-on"),
-        n => format!("Turn off {name} and its {n} add-ons"),
+/// "Turn off Hephaestus and its 2 add-ons"; with other mods that need it,
+/// "Turn off Polymorph+ and the 2 mods that need it" (its add-ons counted in).
+pub fn turn_off_label(name: &str, add_ons: usize, needed: usize) -> String {
+    match (add_ons, needed) {
+        (0, 0) => format!("Turn off {name}"),
+        (1, 0) => format!("Turn off {name} and its add-on"),
+        (n, 0) => format!("Turn off {name} and its {n} add-ons"),
+        (a, n) if a + n == 1 => format!("Turn off {name} and the mod that needs it"),
+        (a, n) => format!("Turn off {name} and the {} mods that need it", a + n),
+    }
+}
+
+/// The undo toast's words: "Turned off Polymorph+, Ars Polymorphia and
+/// Polymorphic Occultism." (past three others: "and 4 more").
+pub fn turned_off_text(name: &str, others: &[String]) -> String {
+    match others {
+        [] => format!("Turned off {name}."),
+        o if o.len() <= 3 => format!("Turned off {}.", and_list(&std::iter::once(name.to_string()).chain(o.iter().cloned()).collect::<Vec<_>>())),
+        o => format!("Turned off {name}, {} and {} more.", o[..2].join(", "), o.len() - 2),
     }
 }
 
@@ -747,10 +760,35 @@ fn and_list(v: &[String]) -> String {
     }
 }
 
+/// A mod the card names that isn't on any more, in a few words: "Removed
+/// since 18 Dec" (gone from the folder since the crash), else "Off".
+/// It still counts; the card only stops offering to turn it off.
+pub fn not_on_word(m: &hopper::crashdetect::ModRef) -> String {
+    match (m.now, m.gone_since) {
+        (hopper::crashdetect::ModNow::Gone, Some(t)) => format!("Removed on {}", hopper::time::day_month(t)),
+        (hopper::crashdetect::ModNow::Gone, None) => "Removed".to_string(),
+        _ => "Off".to_string(),
+    }
+}
+
+/// [`not_on_word`] with its date, for the sentence beside it.
+pub fn not_on_line(m: &hopper::crashdetect::ModRef, name: &str) -> String {
+    match (m.now, m.gone_since) {
+        (hopper::crashdetect::ModNow::Gone, Some(t)) => format!("{name} was removed on {}", hopper::time::day_month(t)),
+        (hopper::crashdetect::ModNow::Gone, None) => format!("{name} was removed since the crash"),
+        _ => format!("{name} is off"),
+    }
+}
+
 /// The files "Turn off X and its add-ons" turns off: those on now.
 fn off_files(s: &Shown, c: &Candidate, cx: &App) -> Vec<String> {
+    // Its add-ons and the mods that need it go with it, not on their own.
+    if !(s.info)(&c.m.file_name, cx).on {
+        return Vec::new();
+    }
     std::iter::once(&c.m.file_name)
         .chain(c.add_ons.iter().map(|a| &a.file_name))
+        .chain(c.needed_by.iter().map(|a| &a.file_name))
         .filter(|f| (s.info)(f, cx).on)
         .cloned()
         .collect()
@@ -773,10 +811,20 @@ fn put_back_done(ch: &Changed) -> Option<()> {
 
 /// A turn-off button that acts at once, with one undo toast.
 /// "Turn off X"; once X is off, a quiet "X is off" in its place.
-fn turn_off_button<V: CardHost>(id: impl Into<ElementId>, label: String, files: Vec<String>, name: String, main: bool, blocked: bool, cx: &mut Context<V>) -> AnyElement {
+/// A candidate's Turn off: its label, files and the toast's words.
+fn going(s: &Shown, c: &Candidate, cx: &App) -> (String, Vec<String>, String) {
+    let name = name_of(s, c, cx);
+    let files = off_files(s, c, cx);
+    let add_ons = c.add_ons.iter().filter(|a| files.contains(&a.file_name)).count();
+    let needed = c.needed_by.iter().filter(|a| files.contains(&a.file_name)).count();
+    let others: Vec<String> = c.add_ons.iter().chain(&c.needed_by).filter(|a| files.contains(&a.file_name)).map(|a| mod_name(s, &a.file_name, &a.name, cx)).collect();
+    (turn_off_label(&name, add_ons, needed), files, turned_off_text(&name, &others))
+}
+
+fn turn_off_button<V: CardHost>(id: impl Into<ElementId>, (label, files, toast): (String, Vec<String>, String), m: &hopper::crashdetect::ModRef, name: String, main: bool, blocked: bool, cx: &mut Context<V>) -> AnyElement {
     let id = id.into();
     if files.is_empty() {
-        return widgets::done_mark(id, format!("{name} is off"), false, cx).into_any_element();
+        return widgets::done_mark(id, not_on_line(m, &name), false, cx).into_any_element();
     }
     Button::new(id)
         .when(main, |b| b.primary())
@@ -785,8 +833,7 @@ fn turn_off_button<V: CardHost>(id: impl Into<ElementId>, label: String, files: 
         .label(label)
         .disabled(blocked)
         .on_click(cx.listener(move |this, _, window, cx| {
-            let text = if files.len() == 1 { format!("Turned off {name}.") } else { format!("Turned off {name} and {} more.", files.len() - 1) };
-            this.card_switch(files.clone(), false, Some(text), window, cx);
+            this.card_switch(files.clone(), false, Some(toast.clone()), window, cx);
         }))
         .into_any_element()
 }
@@ -814,18 +861,17 @@ fn sure_buttons<V: CardHost>(this: &mut V, card: &Card, s: &Shown, c: &Candidate
     let name = name_of(s, c, cx);
     let files = off_files(s, c, cx);
     let theme = cx.theme().clone();
-    // Off already (here or by hand): say so instead of a dead button.
+    // Off or removed already (here or by hand): say so instead of a dead button.
     if files.is_empty() {
         return h_flex()
             .gap_3()
-            .child(widgets::done_mark("crash-card-off-done", format!("{name} is off"), false, cx))
+            .child(widgets::done_mark("crash-card-off-done", not_on_line(&c.m, &name), false, cx))
             .child(widgets::caption(if card.server { "Start the server to try again." } else { "Play to try again." }, cx))
             .into_any_element();
     }
-    let add_ons = c.add_ons.iter().filter(|a| files.contains(&a.file_name)).count();
     let mut row = h_flex().gap_3().flex_wrap().items_center();
     let rollback = rollback_of(c);
-    row = row.child(turn_off_button("crash-card-off", turn_off_label(&name, add_ons), files, name.clone(), true, s.blocked, cx));
+    row = row.child(turn_off_button("crash-card-off", going(s, c, cx), &c.m, name.clone(), true, s.blocked, cx));
     match rollback {
         Some(ch) => row = row.child(rollback_button("crash-card-rollback", ch, false, s.blocked, cx)),
         None => {
@@ -911,9 +957,7 @@ fn narrowed_buttons<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, 
                 Some(ch) => rollback_button("crash-card-act", ch, true, s.blocked, cx),
                 None => {
                     let name = name_of(s, c, cx);
-                    let files = off_files(s, c, cx);
-                    let add_ons = c.add_ons.iter().filter(|a| files.contains(&a.file_name)).count();
-                    turn_off_button("crash-card-act", turn_off_label(&name, add_ons), files, name, true, s.blocked, cx)
+                    turn_off_button("crash-card-act", going(s, c, cx), &c.m, name, true, s.blocked, cx)
                 }
             };
             row = row.child(main).child(ai_button(this, s, k, false, cx));
@@ -924,9 +968,7 @@ fn narrowed_buttons<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, 
             if one {
                 let c = &candidates[0];
                 let name = name_of(s, c, cx);
-                let files = off_files(s, c, cx);
-                let add_ons = c.add_ons.iter().filter(|a| files.contains(&a.file_name)).count();
-                row = row.child(turn_off_button("crash-card-off", turn_off_label(&name, add_ons), files, name, false, s.blocked, cx));
+                row = row.child(turn_off_button("crash-card-off", going(s, c, cx), &c.m, name, false, s.blocked, cx));
             }
         }
     }
@@ -938,8 +980,9 @@ fn narrowed_buttons<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, 
 /// the last good start, and its own Turn off.
 fn candidate_tile<V: CardHost>(_this: &mut V, s: &Shown, all: &[Candidate], c: &Candidate, i: usize, cx: &mut Context<V>) -> AnyElement {
     let theme = cx.theme().clone();
-    let name = name_of(s, c, cx);
-    let files = off_files(s, c, cx);
+    let (label, files, toast) = going(s, c, cx);
+    // Just "Turn off" when it goes alone; the whole label when mods go with it.
+    let label = if files.len() > 1 { label } else { "Turn off".to_string() };
     let pair = c.pair_of.as_ref().and_then(|p| all.iter().find(|o| &o.m.file_name == p)).map(|o| format!("Doesn't fit {}", name_of(s, o, cx)));
     let note = pair.or_else(|| (!c.add_ons.is_empty()).then(|| if c.add_ons.len() == 1 { "With its add-on".to_string() } else { format!("With its {} add-ons", c.add_ons.len()) }));
     v_flex()
@@ -967,17 +1010,16 @@ fn candidate_tile<V: CardHost>(_this: &mut V, s: &Shown, all: &[Candidate], c: &
         .child(div().flex_1())
         // Already off: a quiet mark, not a dead button.
         .child(h_flex().child(if files.is_empty() {
-            widgets::done_mark(SharedString::from(format!("crash-card-tile-is-off:{i}")), "Off", false, cx).into_any_element()
+            widgets::done_mark(SharedString::from(format!("crash-card-tile-is-off:{i}")), not_on_word(&c.m), false, cx).into_any_element()
         } else {
             Button::new(SharedString::from(format!("crash-card-tile-off:{i}")))
                 .small()
                 .outline()
                 .icon(IconName::PowerOff)
-                .label("Turn off")
+                .label(label)
                 .disabled(s.blocked)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    let text = if files.len() == 1 { format!("Turned off {name}.") } else { format!("Turned off {name} and {} more.", files.len() - 1) };
-                    this.card_switch(files.clone(), false, Some(text), window, cx);
+                    this.card_switch(files.clone(), false, Some(toast.clone()), window, cx);
                 }))
                 .into_any_element()
         }))
@@ -1314,7 +1356,8 @@ fn details<V: CardHost>(this: &mut V, card: &Card, s: &Shown, cx: &mut Context<V
                     .gap_3()
                     .items_start()
                     .when_some(bg, |d, c| d.bg(c))
-                    .child(div().flex_none().w(rems(0.6 * width as f32)).text_color(theme.muted_foreground).child(l.number.to_string()))
+                    // At least as wide as the widest number, and never narrower than its own.
+                    .child(div().flex_none().min_w(rems(0.6 * width as f32)).whitespace_nowrap().text_right().text_color(theme.muted_foreground).child(l.number.to_string()))
                     .child(div().flex_1().min_w_0().whitespace_normal().when(l.first_error || l.names_mod, |d| d.text_color(theme.foreground)).child(l.text.clone()))
                     .into_any_element(),
             );
@@ -1429,7 +1472,7 @@ fn file_row(id: &str, label: &str, path: PathBuf, remote: bool, cx: &App) -> Any
 
 #[cfg(test)]
 mod tests {
-    use super::{thousands, turn_off_label};
+    use super::{thousands, turn_off_label, turned_off_text};
 
     #[test]
     fn counts_read_with_commas() {
@@ -1440,8 +1483,15 @@ mod tests {
 
     #[test]
     fn turn_off_names_the_add_ons() {
-        assert_eq!(turn_off_label("Hephaestus", 0), "Turn off Hephaestus");
-        assert_eq!(turn_off_label("Hephaestus", 1), "Turn off Hephaestus and its add-on");
-        assert_eq!(turn_off_label("Hephaestus", 2), "Turn off Hephaestus and its 2 add-ons");
+        assert_eq!(turn_off_label("Hephaestus", 0, 0), "Turn off Hephaestus");
+        assert_eq!(turn_off_label("Hephaestus", 1, 0), "Turn off Hephaestus and its add-on");
+        assert_eq!(turn_off_label("Hephaestus", 2, 0), "Turn off Hephaestus and its 2 add-ons");
+        assert_eq!(turn_off_label("Polymorph+", 0, 2), "Turn off Polymorph+ and the 2 mods that need it");
+        assert_eq!(turn_off_label("Polymorph+", 0, 1), "Turn off Polymorph+ and the mod that needs it");
+        let two = ["Ars Polymorphia".to_string(), "Polymorphic Occultism".to_string()];
+        assert_eq!(turned_off_text("Polymorph+", &two), "Turned off Polymorph+, Ars Polymorphia and Polymorphic Occultism.");
+        assert_eq!(turned_off_text("A", &[]), "Turned off A.");
+        let five: Vec<String> = ["B", "C", "D", "E", "F"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(turned_off_text("A", &five), "Turned off A, B, C and 3 more.");
     }
 }

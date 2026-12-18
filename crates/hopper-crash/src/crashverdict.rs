@@ -40,6 +40,26 @@ pub struct ModRef {
     pub name: String,
     /// Its version (empty when the jar doesn't say).
     pub version: String,
+    /// Where it is now: a crash is read as it happened, so a mod turned
+    /// off or removed since still counts; the card says so instead of
+    /// offering to turn it off.
+    #[serde(default)]
+    pub now: ModNow,
+    /// When History removed it, for [`ModNow::Gone`] (seconds).
+    #[serde(default)]
+    pub gone_since: Option<i64>,
+}
+
+/// A mod the card names, in the folder now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModNow {
+    #[default]
+    On,
+    /// Turned off (`.disabled`).
+    Off,
+    /// Not in the folder any more (only the crash report names it).
+    Gone,
 }
 
 /// A mod the verdict names.
@@ -58,6 +78,11 @@ pub struct Candidate {
     pub pair_of: Option<String>,
     /// Its add-ons, which go with it (turned off along with it).
     pub add_ons: Vec<ModRef>,
+    /// The other turned-on mods that need it (or need one that does),
+    /// through any mod id it carries: they go with it too, so turning it
+    /// off doesn't leave mods missing what they need.
+    #[serde(default)]
+    pub needed_by: Vec<ModRef>,
     /// Its change since the game last worked, when there is one (the
     /// card's "involved" tag).
     pub changed: Option<ChangeEntry>,
@@ -593,22 +618,24 @@ struct Folder<'a> {
     facts: &'a dyn crate::modfacts::ModFacts,
     dir: PathBuf,
     ids: HashMap<String, Vec<String>>,
+    /// The turned-off jars, and those only the crash report still names.
+    off: Vec<String>,
+    gone: Vec<String>,
 }
 
 impl<'a> Folder<'a> {
     fn new(facts: &'a dyn crate::modfacts::ModFacts, dir: &Path) -> Self {
-        let ids = std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
+        let files: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let ids = files
+            .iter()
             .filter(|n| n.ends_with(".jar"))
             .map(|n| {
-                let ids = facts.own_ids(&dir.join(&n)).0;
-                (n, ids)
+                let ids = facts.own_ids(&dir.join(n)).0;
+                (n.clone(), ids)
             })
             .collect();
-        Folder { facts, dir: dir.to_path_buf(), ids }
+        let off = files.into_iter().filter(|n| n.ends_with(".jar.disabled")).collect();
+        Folder { facts, dir: dir.to_path_buf(), ids, off, gone: Vec::new() }
     }
 }
 
@@ -623,6 +650,18 @@ impl Kin for Folder<'_> {
         let mut v: Vec<String> = self.ids.keys().cloned().collect();
         v.sort();
         v
+    }
+    /// A turned-on jar that is mod `id` (or carries it inside, as Kotlin
+    /// for Forge's jar does), else one turned off or gone since the crash:
+    /// a mod that was there at the crash still counts.
+    fn jar_of(&self, id: &str) -> Option<String> {
+        let is = |j: &String| self.ids(j).iter().any(|i| i.eq_ignore_ascii_case(id));
+        let on = self.installed();
+        on.iter()
+            .find(|j| is(j))
+            .or_else(|| on.iter().find(|j| self.facts.provides(&self.dir.join(j)).iter().any(|i| i.eq_ignore_ascii_case(id))))
+            .or_else(|| self.off.iter().chain(&self.gone).find(|j| is(j)))
+            .cloned()
     }
 }
 
@@ -648,19 +687,48 @@ pub fn card_with(env: &Env, root: &Path, c: &Crash) -> Card {
     let dir = root.join("mods");
     // One listing of the mods folder, and each jar asked once.
     let memo = crate::modfacts::Memo::new(env.facts).listing(&dir);
-    let env = &env.with_facts(&memo);
-    let folder = Folder::new(env.facts, &dir);
+    let (report, run) = crash_texts(root, c);
+    // Mods removed since the crash still count, as its report names them.
+    let present: Vec<String> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let gone = crate::crashdetect::gone_mods(&env.with_facts(&memo), root, &present, &report);
+    let with_gone = crate::modfacts::WithGone::new(&memo, &dir, &gone);
+    let env = &env.with_facts(&with_gone);
+    let mut folder = Folder::new(env.facts, &dir);
+    folder.gone = gone.keys().cloned().collect();
+    folder.gone.sort();
+    let before = modified_secs(&c.source).unwrap_or(c.when);
+    let history = std::cell::OnceCell::new();
     let mref = |file: &str, id: &str| {
         let version = env.facts.own_version(&dir.join(file));
         let id = if id.is_empty() { folder.ids(file).into_iter().next().unwrap_or_default() } else { id.to_string() };
+        let bare = file.trim_end_matches(".disabled");
+        let now = if dir.join(bare).is_file() {
+            ModNow::On
+        } else if dir.join(format!("{bare}.disabled")).is_file() {
+            ModNow::Off
+        } else {
+            ModNow::Gone
+        };
+        // When History removed it after the crash.
+        let gone_since = (now == ModNow::Gone)
+            .then(|| {
+                history
+                    .get_or_init(|| (env.history)(root))
+                    .iter()
+                    .filter(|s| s.when > before && s.files.iter().any(|f| matches!(f.change, HistoryChange::Removed) && f.name.trim_end_matches(".disabled") == bare))
+                    .map(|s| s.when)
+                    .min()
+            })
+            .flatten();
         ModRef {
             file_name: file.to_string(),
             mod_id: id,
             name: jar_name_with(env.facts, &dir, file),
             version: if version.is_empty() { crate::modjar::version_of(file) } else { version },
+            now,
+            gone_since,
         }
     };
-    let before = modified_secs(&c.source).unwrap_or(c.when);
     let mut changes = changes_since(env, root, before);
     let (sureness, picked) = pick(c, &folder);
     // A pick's add-ons: its add-on suspects, and installed mods of its id
@@ -690,10 +758,15 @@ pub fn card_with(env: &Env, root: &Path, c: &Crash) -> Card {
                 why: s.map(|s| s.why.clone()).unwrap_or_default(),
                 pair_of: p.pair_of.clone(),
                 add_ons: add_ons(p),
+                needed_by: Vec::new(),
                 changed: None,
             }
         })
         .collect();
+    for cd in &mut cands {
+        let going: Vec<String> = std::iter::once(cd.m.file_name.clone()).chain(cd.add_ons.iter().map(|a| a.file_name.clone())).collect();
+        cd.needed_by = needed_by(env.facts, &dir, &folder.installed(), &going).iter().map(|f| mref(f, "")).collect();
+    }
     // Changes that are the verdict's mods.
     for e in &mut changes.entries {
         let bare = e.file_name.trim_end_matches(".disabled");
@@ -718,7 +791,6 @@ pub fn card_with(env: &Env, root: &Path, c: &Crash) -> Card {
         }
         Sureness::Unsure => Verdict::Unsure,
     };
-    let (report, run) = crash_texts(root, c);
     let log = run.as_ref().map(|r| r.1.as_str()).unwrap_or_default();
     let stage = stage_of(&report, log, c.server, c.kind);
     let ids_of = |cd: &Candidate| -> Vec<String> {
@@ -735,6 +807,33 @@ pub fn card_with(env: &Env, root: &Path, c: &Crash) -> Card {
     let knock_ons = knock_ons(c, &verdict, &mref);
     let evidence = evidence(c, &verdict, &changes, excerpt.as_ref(), &knock_ons, &report, log, &mref, &folder);
     Card { verdict, stage, server: c.server, changes, excerpt, evidence, knock_ons, report: c.source.clone(), log_file: run.map(|r| r.0) }
+}
+
+/// The turned-on jars in `on` that need a mod id only the `going` jars
+/// carry, and those that need one of them in turn.
+fn needed_by(facts: &dyn crate::modfacts::ModFacts, dir: &Path, on: &[String], going: &[String]) -> Vec<String> {
+    let mut gone: Vec<String> = going.iter().map(|f| f.trim_end_matches(".disabled").to_string()).collect();
+    let mut out: Vec<String> = Vec::new();
+    loop {
+        let staying: Vec<&String> = on.iter().filter(|j| !gone.contains(j)).collect();
+        let still: std::collections::HashSet<String> = staying.iter().flat_map(|j| facts.provides(&dir.join(j))).map(|i| i.to_ascii_lowercase()).collect();
+        let lost: std::collections::HashSet<String> = gone
+            .iter()
+            .flat_map(|j| facts.provides(&dir.join(j)).into_iter().chain(facts.own_ids(&dir.join(j)).0))
+            .map(|i| i.to_ascii_lowercase())
+            .filter(|i| !still.contains(i))
+            .collect();
+        let next: Vec<String> = staying
+            .into_iter()
+            .filter(|j| facts.requires(&dir.join(j)).iter().any(|r| lost.contains(&r.to_ascii_lowercase())))
+            .cloned()
+            .collect();
+        if next.is_empty() {
+            return out;
+        }
+        gone.extend(next.iter().cloned());
+        out.extend(next);
+    }
 }
 
 /// The card's "What it took down" lists.
@@ -1076,9 +1175,22 @@ mod tnp {
     /// History for a test folder: a Kotlin for Forge update set aside in
     /// `backup/` (when that copy is there), at the time in `backup/when`.
     fn history(root: &Path) -> Vec<HistorySet> {
+        // Jars removed after the crash (`backup/removed/<jar>`, its time in `<jar>.when`).
+        let mut sets: Vec<HistorySet> = std::fs::read_dir(root.join("backup/removed"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "jar"))
+            .map(|p| {
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                let when = std::fs::read_to_string(p.with_extension("jar.when")).unwrap().trim().parse().unwrap();
+                HistorySet { when, files: vec![HistoryFile { path: p, restore_to: format!("mods/{name}"), name, change: HistoryChange::Removed, ..Default::default() }] }
+            })
+            .collect();
         let kept = root.join("backup/kotlinforforge-5.12.0.jar");
-        let Ok(when) = std::fs::read_to_string(root.join("backup/when")) else { return Vec::new() };
-        vec![HistorySet {
+        let Ok(when) = std::fs::read_to_string(root.join("backup/when")) else { return sets };
+        sets.push(HistorySet {
             when: when.trim().parse().unwrap(),
             files: vec![HistoryFile {
                 path: kept,
@@ -1088,7 +1200,8 @@ mod tnp {
                 title: "Kotlin for Forge".into(),
                 change: HistoryChange::Updated,
             }],
-        }]
+        });
+        sets
     }
     fn no_dates(_: &Path) -> HashMap<String, i64> {
         HashMap::new()
@@ -1125,6 +1238,12 @@ mod tnp {
     /// A folder with these jars, the report and the log (and debug.log),
     /// all written 100 s into the start; the crash read as the app reads it.
     fn read(tag: &str, jars: &[Jar], report: (&str, &str), log: &str, debug: &str) -> (PathBuf, Crash) {
+        read_later(tag, jars, report, log, debug, &|_| {})
+    }
+
+    /// [`read`], after `later` changed the mods folder (a mod removed or
+    /// turned off since the crash).
+    fn read_later(tag: &str, jars: &[Jar], report: (&str, &str), log: &str, debug: &str, later: &dyn Fn(&Path)) -> (PathBuf, Crash) {
         let root = std::env::temp_dir().join(format!("hopper-verdict-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for d in ["crash-reports", "logs", "mods"] {
@@ -1146,6 +1265,7 @@ mod tnp {
         for f in &files {
             set_mtime(f, at);
         }
+        later(&dir);
         let mods: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         let c = crate::crashdetect::from_report_with(&ENV, &root, &rp, &mods, |f| crate::modjar::own_ids(&dir.join(f)).0).unwrap();
         (root, c)
@@ -1363,6 +1483,195 @@ mod tnp {
         let card = card_with(&ENV, &root, &c);
         assert_polymorph_pair(&card);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A jar with nothing of its own but a nested jar that is mod `id`, as
+    /// Kotlin for Forge's `-all` jar is.
+    fn container(p: &Path, id: &str, name: &str, ver: &str) {
+        let inner = p.with_extension("inner");
+        jar(&inner, id, name, ver, NO, NO);
+        let bytes = std::fs::read(&inner).unwrap();
+        std::fs::remove_file(&inner).unwrap();
+        let mut z = zip::ZipWriter::new(std::fs::File::create(p).unwrap());
+        z.start_file::<_, ()>(format!("META-INF/jarjar/{id}-{ver}.jar"), Default::default()).unwrap();
+        z.write_all(&bytes).unwrap();
+        z.finish().unwrap();
+    }
+
+    fn gone(dir: &Path, files: &[&str]) {
+        for f in files {
+            std::fs::remove_file(dir.join(f)).unwrap();
+        }
+    }
+
+    fn turn_off(dir: &Path, files: &[&str]) {
+        for f in files {
+            std::fs::rename(dir.join(f), dir.join(format!("{f}.disabled"))).unwrap();
+        }
+    }
+
+    /// 19:16:35, read after Kotlin for Forge went back to 5.12.0 (its `-all`
+    /// jar, whose mod id is only in a nested jar): still the pair.
+    #[test]
+    fn a_refused_version_stays_a_pair_after_the_other_mod_is_rolled_back() {
+        let jars: [Jar; 2] = [
+            ("villagerguardgunners-1.21.1-neoforge-1.13-neoforge.jar", "villagerguardgunners", "Villager Guard Gunners", &["kotlinforforge"], NO),
+            ("kotlinforforge-5.13.0-all.jar", "kotlinforforge", "Kotlin for Forge", NO, NO),
+        ];
+        let report = include_str!("crashdetect_fixtures/tnp-1217-fml-crash.txt");
+        let (root, c) = read_later("fml-back", &jars, ("crash-2026-12-17_19.16.35-fml.txt", report), "", "", &|dir| {
+            gone(dir, &["kotlinforforge-5.13.0-all.jar"]);
+            container(&dir.join("kotlinforforge-5.12.0-all.jar"), "kotlinforforge", "Kotlin for Forge", "5.12.0");
+        });
+        let card = card_with(&ENV, &root, &c);
+        assert_eq!(card.verdict.sureness(), Sureness::Narrowed, "{:?}", card.verdict);
+        assert_eq!(card.verdict.candidates()[1].m.file_name, "kotlinforforge-5.12.0-all.jar");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 19:34:29, read after the three Hephaestus jars were deleted, with
+    /// debug.log from a later start (or none): Polymorph+'s change to it
+    /// still names it, so still the pair, Hephaestus shown as removed.
+    #[test]
+    fn a_pair_stays_a_pair_after_its_other_mod_is_deleted() {
+        let mut jars = POLYMORPH.to_vec();
+        jars.push(("architectury-13.0.12-neoforge.jar", "architectury", "Architectury", NO, NO));
+        let heph = ["hephaestus-neoforge-1.21.1-1.0.21.jar", "hephaestus_tools-neoforge-1.21.1-1.0.14.jar", "hephaestus_sg-neoforge-1.21.1-1.0.1.jar"];
+        for debug in [include_str!("crashdetect_fixtures/tnp-polymorph-hephaestus-debug.log"), ""] {
+            let (root, c) = read_later(
+                "architectury-gone",
+                &jars,
+                ("crash-2026-12-17_19.34.29-client.txt", include_str!("crashdetect_fixtures/tnp-1217-architectury-crash.txt")),
+                include_str!("crashdetect_fixtures/tnp-registry-cascade-latest.log"),
+                debug,
+                &|dir| gone(dir, &heph),
+            );
+            let card = card_with(&ENV, &root, &c);
+            let Verdict::Narrowed { candidates, .. } = &card.verdict else { panic!("debug {}: {:?} from {:?}", debug.len(), card.verdict, c.suspects) };
+            assert_eq!(names_of(&card.verdict), ["polymorph_plus", "hephaestus"]);
+            assert_eq!((candidates[1].m.now, candidates[1].m.name.as_str()), (ModNow::Gone, "Hephaestus Forge"));
+            assert_eq!(candidates[0].m.now, ModNow::On);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// The same with Hephaestus turned off since: the pair, Hephaestus off.
+    #[test]
+    fn a_pair_stays_a_pair_after_its_other_mod_is_turned_off() {
+        let mut jars = POLYMORPH.to_vec();
+        jars.push(("architectury-13.0.12-neoforge.jar", "architectury", "Architectury", NO, NO));
+        let (root, c) = read_later(
+            "architectury-off",
+            &jars,
+            ("crash-2026-12-17_19.34.29-client.txt", include_str!("crashdetect_fixtures/tnp-1217-architectury-crash.txt")),
+            include_str!("crashdetect_fixtures/tnp-registry-cascade-latest.log"),
+            include_str!("crashdetect_fixtures/tnp-polymorph-hephaestus-debug.log"),
+            &|dir| turn_off(dir, &["hephaestus-neoforge-1.21.1-1.0.21.jar"]),
+        );
+        let card = card_with(&ENV, &root, &c);
+        let Verdict::Narrowed { candidates, .. } = &card.verdict else { panic!("{:?} from {:?}", card.verdict, c.suspects) };
+        assert_eq!(names_of(&card.verdict), ["polymorph_plus", "hephaestus"]);
+        assert_eq!(candidates[1].m.now, ModNow::Off);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 19:25:57, read after Soph Upgrade Addons was deleted: still sure of
+    /// it (the report names it), shown as removed.
+    #[test]
+    fn a_sure_mod_deleted_since_is_still_named() {
+        let jars: [Jar; 4] = [
+            ("SophUpgradeAddons-1.21.1-0.9.2.1.jar", "soph_upgrade_addons", "Soph Upgrade Addons", &["sophisticatedbackpacks"], NO),
+            ("sophisticatedbackpacks-1.21.1-3.26.27.2292.jar", "sophisticatedbackpacks", "Sophisticated Backpacks", NO, &["net.p3pp3rf1y.sophisticatedbackpacks.client.KeybindHandler"]),
+            ("AsyncParticles-21.1.4.14-1.21.1.jar", "asyncparticles", "AsyncParticles", NO, NO),
+            ("screenshot_viewer-1.3.4-neoforge-mc1.21.1.jar", "screenshot_viewer", "Screenshot Viewer", NO, NO),
+        ];
+        let (root, c) = read_later(
+            "soph-gone",
+            &jars,
+            ("crash-2026-12-17_19.25.57-client.txt", include_str!("crashdetect_fixtures/tnp-1217-soph-crash.txt")),
+            include_str!("crashdetect_fixtures/tnp-injection-other-class-latest.log"),
+            include_str!("crashdetect_fixtures/tnp-injection-other-class-debug.log"),
+            &|dir| {
+                // Removed through Hopper, a day later: History keeps it.
+                let soph = "SophUpgradeAddons-1.21.1-0.9.2.1.jar";
+                let kept = dir.parent().unwrap().join("backup/removed");
+                std::fs::create_dir_all(&kept).unwrap();
+                std::fs::rename(dir.join(soph), kept.join(soph)).unwrap();
+                let at = modified_secs(&dir.join("sophisticatedbackpacks-1.21.1-3.26.27.2292.jar")).unwrap() + 86_400;
+                std::fs::write(kept.join(format!("{soph}.when")), at.to_string()).unwrap();
+            },
+        );
+        let card = card_with(&ENV, &root, &c);
+        let Verdict::Sure { suspect } = &card.verdict else { panic!("{:?} from {:?}", card.verdict, c.suspects) };
+        assert_eq!((suspect.m.mod_id.as_str(), suspect.m.name.as_str(), suspect.m.now), ("soph_upgrade_addons", "Soph Upgrade Addons", ModNow::Gone));
+        assert!(suspect.m.gone_since.is_some(), "History says when");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 19:21:42, read after one of its two mods was turned off: still the
+    /// two, never sure of the other one.
+    #[test]
+    fn turning_off_one_of_two_never_makes_the_other_sure() {
+        let jars: [Jar; 6] = [
+            ("reanimal-neoforge-0.7.2-1.21.1.jar", "reanimal", "Re:Animal", NO, NO),
+            ("SophUpgradeAddons-1.21.1-0.9.2.1.jar", "soph_upgrade_addons", "Soph Upgrade Addons", &["sophisticatedbackpacks"], NO),
+            ("SubtleEffects-neoforge-1.21.1-1.15.3.jar", "subtle_effects", "Subtle Effects", NO, NO),
+            ("sophisticatedbackpacks-1.21.1-3.26.27.2292.jar", "sophisticatedbackpacks", "Sophisticated Backpacks", NO, NO),
+            ("findme-3.3.5-neoforge.jar", "findme", "FindMe", NO, NO),
+            ("AsyncParticles-21.1.4.14-1.21.1.jar", "asyncparticles", "AsyncParticles", NO, NO),
+        ];
+        for off in ["AsyncParticles-21.1.4.14-1.21.1.jar", "reanimal-neoforge-0.7.2-1.21.1.jar"] {
+            let (root, c) = read_later(
+                "rewrite-off",
+                &jars,
+                ("crash-2026-12-17_19.21.42-client.txt", include_str!("crashdetect_fixtures/tnp-injection-rewrite-crash.txt")),
+                include_str!("crashdetect_fixtures/tnp-injection-rewrite-latest.log"),
+                "",
+                &|dir| turn_off(dir, &[off]),
+            );
+            let card = card_with(&ENV, &root, &c);
+            assert_eq!(card.verdict.sureness(), Sureness::Narrowed, "{off} off: {:?} from {:?}", card.verdict, c.suspects);
+            let got = names_of(&card.verdict);
+            assert!(got.contains(&"reanimal".to_string()) && got.contains(&"asyncparticles".to_string()), "{off} off: {got:?}");
+            let now: Vec<ModNow> = card.verdict.candidates().iter().filter(|cd| cd.m.file_name.starts_with(&off[..5])).map(|cd| cd.m.now).collect();
+            assert_eq!(now, [ModNow::Off], "{off}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// Polymorph+ carries `polymorph` inside: the mods that need polymorph
+    /// go with it, and those that need them; a mod whose need another jar
+    /// still meets stays.
+    #[test]
+    fn mods_that_need_a_mod_go_with_it_through_ids_it_carries() {
+        let dir = std::env::temp_dir().join(format!("hopper-verdict-needed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // polymorph_plus.jar: its own id, and polymorph in a nested jar.
+        let inner = dir.join("inner.tmp");
+        jar(&inner, "polymorph", "Polymorph", "1.0", NO, NO);
+        let bytes = std::fs::read(&inner).unwrap();
+        std::fs::remove_file(&inner).unwrap();
+        let mut z = zip::ZipWriter::new(std::fs::File::create(dir.join("polymorph_plus.jar")).unwrap());
+        z.start_file::<_, ()>("META-INF/neoforge.mods.toml", Default::default()).unwrap();
+        write!(z, "modLoader=\"javafml\"\n[[mods]]\nmodId=\"polymorph_plus\"\nversion=\"1.6.0\"\ndisplayName=\"Polymorph+\"\n").unwrap();
+        z.start_file::<_, ()>("META-INF/jarjar/polymorph.jar", Default::default()).unwrap();
+        z.write_all(&bytes).unwrap();
+        z.finish().unwrap();
+        jar(&dir.join("ars_polymorphia.jar"), "ars_polymorphia", "Ars Polymorphia", "1.0", &["polymorph"], NO);
+        jar(&dir.join("polymorphic_occultism.jar"), "polymorphic_occultism", "Polymorphic Occultism", "1.0", &["polymorph"], NO);
+        jar(&dir.join("on_top.jar"), "on_top", "On Top", "1.0", &["ars_polymorphia"], NO);
+        jar(&dir.join("lib.jar"), "lib", "Lib", "1.0", NO, NO);
+        jar(&dir.join("lib_too.jar"), "lib_two", "Lib Two", "1.0", NO, NO);
+        jar(&dir.join("needs_lib.jar"), "needs_lib", "Needs Lib", "1.0", &["lib"], NO);
+        let mut on: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        on.sort();
+        let facts = &crate::modjar::Plain;
+        let mut got = needed_by(facts, &dir, &on, &["polymorph_plus.jar".into()]);
+        got.sort();
+        assert_eq!(got, ["ars_polymorphia.jar", "on_top.jar", "polymorphic_occultism.jar"]);
+        assert!(needed_by(facts, &dir, &on, &["lib_too.jar".into()]).is_empty(), "nothing needs it");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

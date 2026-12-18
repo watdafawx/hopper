@@ -15,3 +15,9 @@ java.lang.IllegalStateException: Cannot get config value before config is loaded
 	at TRANSFORMER/neoforge@21.1.268/net.neoforged.neoforge.common.ModConfigSpec$ConfigValue.getRaw(ModConfigSpec.java:1235) ~[neoforge-21.1.268-universal.jar%231350!/:?] {re:mixin,re:mixin,re:classloading,re:mixin,re:mixin,re:mixin,re:mixin}
 
 
+-- System Details --
+	Mod List: 
+		SophUpgradeAddons-1.21.1-0.9.2.1.jar              |Soph Upgrade Addons           |soph_upgrade_addons           |0.9.2.1             |Manifest: NOSIGNATURE
+		sophisticatedbackpacks-1.21.1-3.26.27.2292.jar    |Sophisticated Backpacks       |sophisticatedbackpacks        |3.26.27             |Manifest: NOSIGNATURE
+		AsyncParticles-21.1.4.14-1.21.1.jar               |AsyncParticles                |asyncparticles                |21.1.4.14           |Manifest: NOSIGNATURE
+		screenshot_viewer-1.3.4-neoforge-mc1.21.1.jar     |Screenshot Viewer             |screenshot_viewer             |1.3.4               |Manifest: NOSIGNATURE

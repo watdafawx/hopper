@@ -846,6 +846,44 @@ pub fn injection_misses(text: &str, debug: &str) -> Vec<MixinMiss> {
     out
 }
 
+/// Each change in `text` that found nothing to attach to: (its mod, its
+/// mixin, as `hephaestus.MixinCastingBlockEntity`), for when `debug.log`
+/// can't say which class it went into.
+pub fn injection_mixins(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for c in text.lines().filter_map(|l| INJECT_NOTHING.captures(l)) {
+        let m = (c[3].to_string(), c[2].to_string());
+        if is_mod(&m.0) && !out.contains(&m) {
+            out.push(m);
+        }
+    }
+    out
+}
+
+/// The jars a crash report's own mod list names, as they were at the crash
+/// (`hephaestus-neoforge-1.21.1-1.0.21.jar |Hephaestus Forge |hephaestus
+/// |1.0.21 |…`). The game and its loader are left out.
+pub fn report_mods(text: &str) -> Vec<crate::modfacts::Listed> {
+    let mut out: Vec<crate::modfacts::Listed> = Vec::new();
+    let Some(at) = text.find("Mod List:") else { return out };
+    for l in text[at..].lines().skip(1) {
+        let cols: Vec<&str> = l.split('|').map(str::trim).collect();
+        if cols.len() < 4 {
+            // The list ends at the first line that isn't a row.
+            if out.is_empty() {
+                continue;
+            }
+            break;
+        }
+        let (file, name, id, version) = (cols[0], cols[1], cols[2], cols[3]);
+        if !file.to_ascii_lowercase().ends_with(".jar") || !is_mod(id) || ["neoforge", "forge", "fml", "minecraft"].contains(&id) {
+            continue;
+        }
+        out.push(crate::modfacts::Listed { file: file.to_string(), name: name.to_string(), id: id.to_string(), version: version.to_string(), kept: None });
+    }
+    out
+}
+
 /// The mod a crash report lists with `id`, and its version, from the
 /// report's own mod list (`vista-1.21.1-5.6.8-neoforge.jar |Vista |vista
 /// |1.21.1-5.6.8 |…`) or a frame of its code (`TRANSFORMER/vista@1.21.1-5.6.8/`).

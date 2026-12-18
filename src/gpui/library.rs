@@ -2208,21 +2208,23 @@ impl LibraryView {
             None => "Hopper is reading the crash.".to_string(),
         };
         // One mod, and Hopper is sure: turning it off is the one fix here.
-        let offer: Option<(String, Vec<String>, usize)> = card.as_ref().and_then(|card| match &card.verdict {
+        // Its add-ons and the mods that need it go with it.
+        let offer: Option<(String, Vec<String>)> = card.as_ref().and_then(|card| match &card.verdict {
             Verdict::Sure { suspect } => {
                 let on = |f: &str| inst.addons.iter().any(|a| a.enabled && a.file_name.eq_ignore_ascii_case(f.trim_end_matches(".disabled")));
-                let files: Vec<String> =
-                    std::iter::once(&suspect.m.file_name).chain(suspect.add_ons.iter().map(|a| &a.file_name)).filter(|f| on(f)).cloned().collect();
-                let add_ons = files.len().saturating_sub(usize::from(on(&suspect.m.file_name)));
-                (!files.is_empty()).then(|| (name_of(&suspect.m.file_name), files, add_ons))
+                on(&suspect.m.file_name).then_some(())?;
+                let add_ons: Vec<&hopper::crashdetect::ModRef> = suspect.add_ons.iter().filter(|a| on(&a.file_name)).collect();
+                let needed: Vec<&hopper::crashdetect::ModRef> = suspect.needed_by.iter().filter(|a| on(&a.file_name)).collect();
+                let files: Vec<String> = std::iter::once(&suspect.m.file_name).chain(add_ons.iter().chain(&needed).map(|a| &a.file_name)).cloned().collect();
+                let name = name_of(&suspect.m.file_name);
+                Some((crate::crash_card::turn_off_label(&name, add_ons.len(), needed.len()), files))
             }
             _ => None,
         });
         let playing = self.store.read(cx).running(&inst.root).is_some();
         let r1 = inst.root.clone();
         let mut n = Notice::new("crash-banner", Tier::Stop, title).subject(subject).since(c.when).closable().dismiss_key(&self.store, key);
-        if let Some((name, files, add_ons)) = offer {
-            let label = crate::crash_card::turn_off_label(&name, add_ons);
+        if let Some((label, files)) = offer {
             n = n.primary({
                 let click = cx.listener(move |this, _: &ClickEvent, window, cx| {
                     let r = this.store.update(cx, |s, cx| {
