@@ -152,7 +152,9 @@ pub fn say_coming(key: &Key, from: &Value, to: &Value, name: &str) -> String {
         Key::Lock(_) if *to == Value::Gone => format!("Unlock {name}"),
         Key::Lock(_) => format!("Lock {name}"),
         Key::Loader => loader_move(from, to),
-        Key::Pack => version_move("Pack", from, to),
+        // The record names a pack version by its site ids ("cf:925200/10130060"),
+        // which mean nothing to a player.
+        Key::Pack => "Update the pack".to_string(),
         Key::Game => version_move("Minecraft", from, to),
         k => java_name(k).map_or_else(|| "A setting".to_string(), capital),
     }
@@ -176,7 +178,10 @@ pub fn say_sent(changes: &[Change], name: &dyn Fn(&Change) -> String) -> String 
         let more = if mods.len() > 1 { format!(" and {} more", mods.len() - 1) } else { String::new() };
         parts.push(format!("{verb} {}{more}", name(first)));
     }
-    for key in [Key::Pack, Key::Loader, Key::Game] {
+    if changes.iter().any(|c| c.key == Key::Pack) {
+        parts.push("Updated the pack".to_string());
+    }
+    for key in [Key::Loader, Key::Game] {
         if let Some(c) = changes.iter().find(|c| c.key == key) {
             parts.push(say_coming(&c.key, &c.was, &c.now, ""));
         }
@@ -275,6 +280,19 @@ mod tests {
         make(&mut e, Key::JvmArgs, Value::Text("-XX:+UseZGC".into()), 1_000);
         make(&mut e, Key::Java, Value::Text("graalvm 25".into()), 1_001);
         assert_eq!(say_sent(&e.sends(1)[0].changes, &name), "Java arguments and Java version");
+    }
+
+    /// A pack version travels as site ids ("cf:925200/10130060"): the line
+    /// never shows them.
+    #[test]
+    fn a_pack_update_reads_as_words_not_ids() {
+        let (from, to) = (Value::Text("cf:925200/9431424".into()), Value::Text("cf:925200/10130060".into()));
+        assert_eq!(say_coming(&Key::Pack, &from, &to, "RIG"), "Update the pack");
+        let mut e = me();
+        make(&mut e, Key::Pack, to.clone(), 1_000);
+        make(&mut e, mk("jade"), file("jade-1.jar"), 1_000);
+        let lines: Vec<String> = e.sends(5).iter().map(|s| say_sent(&s.changes, &name)).collect();
+        assert!(lines.iter().any(|l| l.contains("Updated the pack")) && lines.iter().all(|l| !l.contains("cf:")), "{lines:?}");
     }
 
     #[test]

@@ -162,8 +162,27 @@ cleans only this PC; friends' turned-off pack mods stay off; friends keep
 their changed config files. "Clean for everyone" is a separate tick box
 (off by default), carried in the record as `PackUpdate { here, friends,
 keep_off }`, so every receiver applies the *same* stated mode instead of
-its own defaults. The pack version record carries that mode; config file
-contents still never travel (only configsync's shared settings do).
+its own defaults. The pack version record carries that mode.
+
+Picks travel too (2026-12-18, `packpicks.rs`): friends are never asked, and
+everything that decides whether they can join one server ends the same on
+every PC. `Why::PackUpdate { mode, picks }` carries, for each file the
+update decided (both changed it, or a merge), the updater's resulting text
+when it isn't the pack's copy (Mine, Both, a merge); a decided file not
+listed ends as the pack's copy everywhere. Each text is at most 48 KiB, all
+of them 192 KiB (deflated in the packet); a bigger or binary file is listed
+in `left` and keeps each PC's default. Never carried, never overwritten:
+the player's own preference files (`packpicks::player_own`: `KEEP_LOCAL`,
+`-client` files, keybinds, minimaps, waypoints, Sodium/Iris video, JEI).
+A friend's apply (`modpack::update_group_pack`) never stops: picks, else
+the safe defaults, and a mod of theirs that needs one the pack drops keeps
+it; what stayed theirs is a note on the task. Wire: an optional field, no
+version bump (older Hoppers skip it and keep their defaults). Settings the
+group shares (configsync) are never "yours" in the update, and the group's
+values go back in on the next settings tick. On the friend's PC the pack
+step lands first and alone (`Wait::PackFirst` holds the mods, locks and
+loader that came with it); mods the pack dropped are recorded as
+`PackRemoved` by the updater, so no PC shows them as missing.
 
 ## 7. Atomic apply with authors (`apply.rs`, IO)
 

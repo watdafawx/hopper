@@ -3329,12 +3329,16 @@ pub fn update_any(
     // Settings the new version writes are the pack's, not the player's:
     // shared settings (`configsync`) must not send them as changes of theirs.
     let settings_before = crate::configsync::before_pack_update(&inst.root);
+    let addons_before = inst.addons.clone();
     if crate::modrinth::is_mr(pack_id) {
         update_mrpack(inst, &m, file, Some(overrides), job)?;
     } else {
         update(inst, &m, file, Some(overrides), job)?;
     }
     crate::configsync::after_pack_update(&inst.root, &settings_before);
+    // Mods the pack dropped are the pack's change, not missing ones.
+    let dropped = crate::synccore::local::dropped_by_pack(&addons_before, &inst.addons);
+    crate::synccore::local::note_pack_dropped(&inst.root, dropped, crate::actor::own_batch(&inst.root).as_deref());
     // Mods you had turned off stay off unless you chose to turn them on.
     if !overrides.enable.is_empty() {
         for pid in &overrides.enable {
@@ -3363,12 +3367,21 @@ pub fn update_any_synced(inst: &mut Instance, pack_id: u64, file: &cf::File, job
     synced_with(inst, pack_id, file, &plan, job)
 }
 
-/// [`update_any_synced`] for the pack version a group pack kept both ways
-/// moved to, unless the update needs the player to pick (settings both
-/// they and the pack changed, or a mod of theirs needs one the pack
-/// drops: [`crate::packdiff::UpdatePlan::needs_say`]). False: nothing was
-/// changed; the player picks in the update dialog.
-pub fn update_group_pack(inst: &mut Instance, pack_id: u64, file: &cf::File, mode: &crate::synccore::PackMode, job: &Job) -> anyhow::Result<bool> {
+/// [`update_any_synced`] for the pack version a group pack moved to. It
+/// never stops to ask: friends open Hopper and press Play. Each file the
+/// update decides ends as it did on the updater's PC (`picks`, carried in
+/// the record; [`crate::packdiff::UpdatePlan::follow_picks`]), except the
+/// player's own preference files; a record without picks (an older Hopper)
+/// keeps this PC's safe defaults. A mod of the player's that needs one the
+/// pack drops keeps it. Returns plain notes of what stayed theirs.
+pub fn update_group_pack(
+    inst: &mut Instance,
+    pack_id: u64,
+    file: &cf::File,
+    mode: &crate::synccore::PackMode,
+    picks: &crate::packpicks::PackPicks,
+    job: &Job,
+) -> anyhow::Result<Vec<String>> {
     use crate::synccore::ConfigMode;
     let plan = crate::packdiff::plan(inst, file, true, job)?;
     // The mode is what the record stated for friends: a clean update here
@@ -3376,12 +3389,23 @@ pub fn update_group_pack(inst: &mut Instance, pack_id: u64, file: &cf::File, mod
     // ticked. A clean update settles every conflict itself.
     let mut o = match mode.friends {
         ConfigMode::Clean => plan.clean_decisions_with(mode.keep_off),
-        ConfigMode::Keep if plan.needs_say() => return Ok(false),
-        ConfigMode::Keep => plan.keep_decisions(mode.keep_off),
+        ConfigMode::Keep => {
+            let mut o = plan.keep_decisions(mode.keep_off);
+            plan.follow_picks(&mut o, picks);
+            o
+        }
     };
+    let notes = match mode.friends {
+        ConfigMode::Keep => plan.follow_notes(picks),
+        ConfigMode::Clean => plan.needed.iter().map(|n| format!("Kept {}: {} needs it.", n.name, n.by)).collect(),
+    };
+    // The safe side of "a mod of yours needs one the pack drops": kept, so
+    // the game still starts. The updater's own choice for it arrives as that
+    // mod's record and lands after this.
+    o.keep_dropped = plan.needed.iter().map(|n| n.file.to_lowercase()).collect();
     o.only_here = inst.only_here.keys().cloned().collect();
     update_any(inst, pack_id, file, Some(&o), job)?;
-    Ok(true)
+    Ok(notes)
 }
 
 fn synced_with(inst: &mut Instance, pack_id: u64, file: &cf::File, plan: &crate::packdiff::UpdatePlan, job: &Job) -> anyhow::Result<()> {

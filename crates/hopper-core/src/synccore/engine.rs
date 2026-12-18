@@ -372,6 +372,24 @@ impl Engine {
         d
     }
 
+    /// Mods a friend's pack update just dropped here (`local::take_dropped`):
+    /// the pack took them, so where the group agrees they are gone and the
+    /// folder lacks them, this PC has them as the pack removed them, and they
+    /// never show as missing. Nothing is recorded (the updater's record says
+    /// it for the group). Returns whether anything moved.
+    pub fn pack_dropped(&mut self, keys: &[Key], disk: &Snapshot) -> bool {
+        let mut moved = false;
+        for key in keys {
+            let gone = disk.values.get(key).is_none_or(|v| matches!(v, Value::Gone | Value::PackRemoved));
+            let had = self.applied.get(key).cloned().unwrap_or_default();
+            if gone && !had.is_away() && self.value(key).is_away() {
+                self.applied.insert(key.clone(), Value::PackRemoved);
+                moved = true;
+            }
+        }
+        moved
+    }
+
     /// Whether `key`'s records apply on this PC: not one this Hopper doesn't
     /// know, and for a Java key, unless it was switched off here. Friends
     /// open Hopper and press Play, so what's shared needs no yes from them.
@@ -953,8 +971,17 @@ impl Engine {
             waits.push((key.clone(), wait));
         }
         let mut steps = Vec::new();
-        for step in self.lands() {
-            if self.blocked.get(&step.key) == Some(&step.by) {
+        let lands = self.lands();
+        // A pack version still to land goes first, on its own: the mods, locks
+        // and loader that came with it (or before it) are the new version's,
+        // and land on top of it once it is in. Taken one by one on the old
+        // version they mixed two versions for as long as the pack took, and
+        // the new version's own mods couldn't be found.
+        let pack_first = lands.iter().any(|s| s.key == Key::Pack);
+        for step in lands {
+            if pack_first && matches!(step.key, Key::Mod(_) | Key::Lock(_) | Key::Loader) {
+                waits.push((step.key, Wait::PackFirst));
+            } else if self.blocked.get(&step.key) == Some(&step.by) {
                 waits.push((step.key, Wait::ByHand));
             } else if let Some(r) = self.retry.get(&step.key).filter(|r| r.by == step.by && self.contact < r.until) {
                 waits.push((step.key, Wait::Retry { after_secs: r.until - self.contact }));

@@ -320,6 +320,12 @@ pub fn undoing(root: &Path) -> Guard {
 /// Who changed an instance's settings in the save running on `root` on this
 /// thread, as a group copy shares them: you (also History's Undo, marked so),
 /// a friend's sync, or nobody's (a quiet scope: None).
+/// What a save of `root` on this thread is made as now: the player's own
+/// (with its batch), or None for a friend's sync or a quiet save.
+pub(crate) fn own_batch(root: &Path) -> Option<String> {
+    settings_tag(root).filter(|t| t.who.is_you()).map(|t| t.batch)
+}
+
 fn settings_tag(root: &Path) -> Option<Tag> {
     let r = norm(root);
     SCOPES.with(|v| {

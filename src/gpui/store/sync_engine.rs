@@ -10,7 +10,7 @@ use gpui_kit::*;
 use hopper::groupstatus::Status as Chip;
 use hopper::mailbox::{Event, Kind};
 use hopper::synccore::{
-    self, Answer, ApplyPlan, Arrival, Dot, Edit, Engine, Key, PackMode, Snapshot, Status, Step, Trust, Value, Why,
+    self, Answer, ApplyPlan, Arrival, Dot, Edit, Engine, Key, PackMode, PackPicks, Snapshot, Status, Step, Trust, Value, Why,
     apply::{self, ApplyReport, Outcome, StepResult},
     bridge, local, wire,
 };
@@ -80,9 +80,10 @@ struct Slot {
     /// How often the relay said "too much" to a post: each time halves what
     /// this copy tries to keep there, until it goes in (`wire::fit`).
     shrink: u32,
-    /// How the player's next pack update was made (a clean one), for its
-    /// record; none means the everyday one.
-    pack_mode: Option<PackMode>,
+    /// How the player's next pack update was made (its mode and the
+    /// player's picks of the files it decided), for its record; none means
+    /// the everyday one with no picks.
+    pack_mode: Option<(PackMode, PackPicks)>,
     /// Members whose newer Hopper sends what this one can't read (a subset of
     /// `engine.outdated`; the rest are friends whose Hopper is older).
     newer: BTreeSet<String>,
@@ -369,6 +370,14 @@ impl Store {
             if slot.engine.adopt_jars(&jar_files, &snap) {
                 slot.dirty = true;
             }
+            // Mods a friend's pack update dropped here: the pack took them,
+            // they aren't missing.
+            if !slot.applying {
+                let dropped = local::take_dropped(&root);
+                if slot.engine.pack_dropped(&dropped, snap) {
+                    slot.dirty = true;
+                }
+            }
             // What the player did here since the last tick.
             // Not while an apply runs: what it writes is the friend's, and the
             // register moves only when it is done. Edits wait their turn.
@@ -400,7 +409,12 @@ impl Store {
                             slot.dirty = true;
                         }
                         Some(v) if *v != now_v => {
-                            let why = if key == Key::Pack { Why::PackUpdate { mode: slot.pack_mode.take().unwrap_or_default() } } else { Why::Player };
+                            let why = if key == Key::Pack {
+                                let (mode, picks) = slot.pack_mode.take().unwrap_or_default();
+                                Why::PackUpdate { mode, picks }
+                            } else {
+                                Why::Player
+                            };
                             slot.engine.record(Edit { key: key.clone(), now: now_v.clone(), why, batch: String::new() }, 0);
                             slot.engine.applied.insert(key, now_v);
                             slot.dirty = true;
@@ -831,7 +845,9 @@ impl Store {
                 }
                 Outcome::Failed(why) => {
                     log::warn!("a synced change didn't go in ({:?}): {why}", r.key);
-                    let line = format!("Couldn't take in {}'s change. {why} Hopper tries again.", r.by.author);
+                    // The friend's shown name, never their mailbox id.
+                    let who = slot.engine.log.changes.get(&r.by).map(|(c, _)| c.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "a friend".into());
+                    let line = format!("Couldn't take in {who}'s change. {why} Hopper tries again.");
                     if slot.said.insert(format!("{:?}|{}", r.key, r.by.n)) {
                         said.push(line);
                     }
@@ -1121,6 +1137,7 @@ impl Store {
             connected,
             unsent: slot.unsent,
             applying: slot.applying || self.group_pulling(root),
+            pack: waiting.steps.iter().any(|s| s.key == Key::Pack) || waiting.waits.iter().any(|(k, _)| *k == Key::Pack),
             game: self.running(root).is_some() && slot.engine.game_running,
             failing: retry || self.group_pulled(root).is_some_and(|(_, bad)| bad),
             from,
@@ -1455,13 +1472,14 @@ impl Store {
     /// settings were replaced here only. Friends keep theirs unless the
     /// player ticks "Clean for everyone" (`sync_note_pack_mode`).
     pub fn sync_note_clean_update(&mut self, root: &Path) {
-        self.sync_note_pack_mode(root, PackMode { here: synccore::ConfigMode::Clean, friends: synccore::ConfigMode::Keep, keep_off: true });
+        self.sync_note_pack_mode(root, PackMode { here: synccore::ConfigMode::Clean, friends: synccore::ConfigMode::Keep, keep_off: true }, PackPicks::default());
     }
 
-    /// Sets how the next pack update of this copy is recorded.
-    pub fn sync_note_pack_mode(&mut self, root: &Path, mode: PackMode) {
+    /// Sets how the next pack update of this copy is recorded: its mode and
+    /// the player's picks, which every friend applies the same.
+    pub fn sync_note_pack_mode(&mut self, root: &Path, mode: PackMode, picks: PackPicks) {
         if let Some(slot) = self.sync.slots.values_mut().find(|s| s.root == root) {
-            slot.pack_mode = Some(mode);
+            slot.pack_mode = Some((mode, picks));
         }
     }
 

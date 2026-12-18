@@ -30,7 +30,7 @@ pub mod wire;
 pub use engine::{Answer, Engine, Received, Review, Status};
 pub use gate::{Risk, Trust};
 pub use local::{Drift, Snapshot};
-pub use model::{Arrival, Change, ConfigMode, Dot, Edit, Key, PackMode, Seen, Value, Why};
+pub use model::{Arrival, Change, ConfigMode, Dot, Edit, Key, PackMode, PackPicks, Seen, Value, Why};
 pub use plan::{ApplyPlan, FriendPlan, PackPlan, Step, Wait};
 
 /// The id of one group copy's engine, its saved state and its events: the

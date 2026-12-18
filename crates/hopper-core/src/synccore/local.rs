@@ -292,6 +292,56 @@ pub fn take(root: &Path) -> Vec<Edit> {
     })
 }
 
+/// Mods a friend's pack update dropped here, per watched root, for the
+/// app's tick ([`take_dropped`]).
+static DROPPED: Mutex<BTreeMap<String, Vec<Key>>> = Mutex::new(BTreeMap::new());
+
+/// A pack update of the watched `root` just dropped these mods (pack mods
+/// before, gone after). The pack took them, not the player, so no PC may
+/// read them as missing from its mods folder:
+///
+/// - the player's own update (`own`: its batch) queues them as removals,
+///   so the group's records agree with the new version on every PC;
+/// - a friend's update taken in here only marks them, and the tick moves
+///   what this PC applied once the group agrees ([`super::Engine::pack_dropped`]).
+pub fn note_pack_dropped(root: &Path, keys: Vec<Key>, own: Option<&str>) {
+    if keys.is_empty() || !with_watched(|w| w.contains_key(&norm(root))) {
+        return;
+    }
+    match own {
+        Some(batch) => {
+            for key in keys {
+                let why = Why::PackUpdate { mode: Default::default(), picks: Default::default() };
+                note(root, Edit { key, now: Value::PackRemoved, why, batch: batch.to_string() });
+            }
+        }
+        None => {
+            let mut g = DROPPED.lock().unwrap_or_else(|e| e.into_inner());
+            let list = g.entry(norm(root)).or_default();
+            for key in keys {
+                if !list.contains(&key) {
+                    list.push(key);
+                }
+            }
+        }
+    }
+}
+
+/// Takes the mods [`note_pack_dropped`] marked for a friend's update.
+pub fn take_dropped(root: &Path) -> Vec<Key> {
+    DROPPED.lock().unwrap_or_else(|e| e.into_inner()).remove(&norm(root)).unwrap_or_default()
+}
+
+/// The pack mods of `old` that `new` no longer has: what a pack update
+/// dropped (a mod the player kept stays in `new`).
+pub fn dropped_by_pack(old: &[Addon], new: &[Addon]) -> Vec<Key> {
+    let after: BTreeSet<Key> = new.iter().map(key_of).collect();
+    let mut out: Vec<Key> = old.iter().filter(|a| a.from_pack).map(key_of).filter(|k| !after.contains(k)).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Hopper closed: the in-memory queue is gone, the file stays (tests).
 #[cfg(test)]
 fn forget_in_memory(root: &Path) {

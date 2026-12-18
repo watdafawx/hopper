@@ -157,6 +157,8 @@ struct Pc {
     crash_after: Option<usize>,
     /// Died mid-apply: nothing runs until `Group::recover_apply`.
     crashed: bool,
+    /// The keys each apply run landed, in order.
+    runs: Vec<Vec<Key>>,
 }
 
 impl Pc {
@@ -235,8 +237,10 @@ impl Pc {
 
     /// Runs the engine's steps through `apply::run` on this PC's real
     /// folder. Returns whether anything landed.
-    fn apply_steps(&mut self, steps: Vec<Step>) -> bool {
+    fn apply_steps(&mut self, steps: Vec<Step>, versions: &BTreeMap<String, SimPack>) -> bool {
+        let ships_now = versions.get(self.engine.applied.get(&Key::Pack).map_or("", Value::text)).map(|p| p.mods.clone());
         let fetch = SimFetch {
+            ships_now,
             keys: steps
                 .iter()
                 .filter_map(|s| match &s.to {
@@ -262,26 +266,66 @@ impl Pc {
             self.crashed = true;
             return true;
         }
-        self.took(&report)
+        self.took(&report, versions)
     }
 
     /// Takes a report in: the engine, the disk map and a pack update's mode.
-    fn took(&mut self, report: &apply::ApplyReport) -> bool {
+    fn took(&mut self, report: &apply::ApplyReport, versions: &BTreeMap<String, SimPack>) -> bool {
         let mut moved = false;
+        let mut run = Vec::new();
+        let mut dropped = Vec::new();
+        let old_pack = self.engine.applied.get(&Key::Pack).map_or_else(String::new, |v| v.text().to_string());
         for r in &report.results {
             if r.outcome != Outcome::Done {
                 continue;
             }
             let Some((c, _)) = self.engine.log.changes.get(&r.by) else { continue };
             let (now, why, mine) = (c.now.clone(), c.why.clone(), c.dot.author == self.engine.me);
-            self.disk_put(&r.key, now);
-            if let Why::PackUpdate { mode } = why {
+            self.disk_put(&r.key, now.clone());
+            run.push(r.key.clone());
+            if let Why::PackUpdate { mode, picks } = why {
                 self.pack_moved(&mode, mine);
+                if r.key == Key::Pack
+                    && let (Some(old), Some(new)) = (versions.get(&old_pack), versions.get(now.text()))
+                {
+                    dropped = self.pack_landed(old, new, &mode, &picks);
+                }
             }
             moved = true;
         }
+        self.runs.push(run);
         self.engine.applied(report);
+        // The app's tick: what the pack dropped isn't missing.
+        let snap = self.snapshot();
+        self.engine.pack_dropped(&dropped, &snap);
         moved
+    }
+
+    /// A friend's pack update landed here (`update_group_pack`): the new
+    /// version's mods come in and the dropped ones go, and each file the
+    /// update decides follows the updater's picks, through the real
+    /// decision code. Returns the dropped mods.
+    fn pack_landed(&mut self, old: &SimPack, new: &SimPack, mode: &PackMode, picks: &super::model::PackPicks) -> Vec<Key> {
+        let plan = file_plan(&self.root, old, new);
+        let mut o = plan.keep_decisions(mode.keep_off);
+        plan.follow_picks(&mut o, picks);
+        write_files(&self.root, new, &o);
+        self.pack_mods(old, new)
+    }
+
+    /// The new version's mods on disk, the dropped ones gone. Returns the
+    /// dropped ones.
+    fn pack_mods(&mut self, old: &SimPack, new: &SimPack) -> Vec<Key> {
+        for k in &new.mods {
+            if self.disk_value(k).is_away() {
+                self.disk_put(k, Value::PackDefault);
+            }
+        }
+        let dropped: Vec<Key> = old.mods.iter().filter(|k| !new.mods.contains(k)).cloned().collect();
+        for k in &dropped {
+            self.disk.remove(k);
+        }
+        dropped
     }
 
     /// A change the player makes here: a record, unless the mod stays on
@@ -311,6 +355,18 @@ pub struct Group {
     /// pack move removes none of it (the sim removes nothing on a move).
     #[allow(dead_code)]
     ships: BTreeMap<String, Vec<Key>>,
+    /// Pack versions with their mods and files ([`Group::pack_version`]):
+    /// moving between two of them installs and drops their mods and updates
+    /// their files the way a real pack update does.
+    versions: BTreeMap<String, SimPack>,
+}
+
+/// One pack version as [`Group::pack_version`] defines it.
+#[derive(Clone, Debug, Default)]
+pub struct SimPack {
+    pub mods: Vec<Key>,
+    /// Path -> text of the pack's files (config, scripts).
+    pub files: BTreeMap<String, String>,
 }
 
 impl Drop for Group {
@@ -336,6 +392,7 @@ impl Group {
             shared: BTreeSet::new(),
             setting_log: Vec::new(),
             ships: BTreeMap::new(),
+            versions: BTreeMap::new(),
         };
         for n in names {
             g.add_pc(n, true);
@@ -497,7 +554,93 @@ impl Group {
         let batch = self.new_batch(who);
         let now = Value::Text(version.to_string());
         let pc = self.pc_mut(who);
-        pc.make(&Key::Pack, &now, Why::PackUpdate { mode }, &batch, at);
+        pc.make(&Key::Pack, &now, Why::PackUpdate { mode, picks: Default::default() }, &batch, at);
+        pc.pack_moved(&mode, true);
+    }
+    /// A pack version with its mods and files. Every PC starts with the
+    /// first one defined on disk (files and mods), as if installed from it.
+    pub fn pack_version(&mut self, version: &str, mods: &[Key], files: &[(&str, &str)]) {
+        let pack = SimPack { mods: mods.to_vec(), files: files.iter().map(|(r, t)| (r.to_string(), t.to_string())).collect() };
+        if self.versions.is_empty() {
+            for pc in self.pcs.values_mut() {
+                for k in &pack.mods {
+                    pc.disk_put(k, Value::PackDefault);
+                    pc.engine.applied.insert(k.clone(), Value::PackDefault);
+                }
+                write_files(&pc.root, &pack, &Default::default());
+                pc.disk_put(&Key::Pack, Value::Text(version.to_string()));
+                pc.engine.applied.insert(Key::Pack, Value::Text(version.to_string()));
+            }
+        }
+        self.versions.insert(version.to_string(), pack);
+    }
+    /// A file of this PC's instance, as Hopper or the player wrote it.
+    pub fn write_file(&mut self, who: &str, rel: &str, text: &str) {
+        let path = self.pc(who).root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    /// A file of this PC's instance (None: not there).
+    pub fn file(&self, who: &str, rel: &str) -> Option<String> {
+        std::fs::read_to_string(self.pc(who).root.join(rel)).ok()
+    }
+    /// The settings files whose settings the group shares (configsync), on
+    /// every PC: a pack update reads them as the group's.
+    pub fn share_settings_files(&mut self, rels: &[&str]) {
+        for pc in self.pcs.values() {
+            let local = crate::configsync::Local { shared: rels.iter().map(|r| r.to_string()).collect(), ..Default::default() };
+            local.save(&pc.root).unwrap();
+        }
+    }
+    /// The keys each apply run on this PC landed, in order.
+    pub fn apply_runs(&self, who: &str) -> Vec<Vec<Key>> {
+        self.pc(who).runs.clone()
+    }
+    /// Whether the update dialog on this PC, moving to `version`, would have
+    /// to ask: settings both the player and the pack changed (the real
+    /// `setting_diffs` and `needs_say`, shared files read as the group's).
+    pub fn update_would_ask(&self, who: &str, version: &str) -> bool {
+        let pc = self.pc(who);
+        let (Some(old), Some(new)) = (self.versions.get(pc.engine.applied.get(&Key::Pack).map_or("", Value::text)), self.versions.get(version)) else {
+            return false;
+        };
+        let mut plan = file_plan(&pc.root, old, new);
+        let shared = crate::configsync::shared_files(&pc.root);
+        for f in plan.files.iter().filter(|f| f.action == crate::packdiff::FileAction::Conflict) {
+            let yours = std::fs::read_to_string(pc.root.join(&f.rel)).unwrap_or_default();
+            if let Some((d, _)) = crate::packdiff::setting_diffs(&f.rel, old.files.get(&f.rel).map(String::as_str), &yours, &new.files[&f.rel], shared.contains(&f.rel)) {
+                plan.settings.insert(f.rel.clone(), d);
+            }
+        }
+        plan.needs_say()
+    }
+    /// `who` updates the pack between two [`Group::pack_version`]s in the
+    /// update dialog, keeping their own copy of the files in `mine` where
+    /// both changed it and taking the pack's elsewhere. Like the app: the
+    /// new version's mods and the dropped ones are this player's records in
+    /// the update's batch, and the pack record carries the picks.
+    pub fn update_pack_picking(&mut self, who: &str, version: &str, mode: PackMode, mine: &[&str]) {
+        let at = self.contact(who);
+        let batch = self.new_batch(who);
+        let old = self.versions.get(self.pc(who).engine.applied.get(&Key::Pack).map_or("", Value::text)).cloned().expect("a pack version the sim knows");
+        let new = self.versions.get(version).cloned().expect("a pack version the sim knows");
+        let pc = self.pc_mut(who);
+        let plan = file_plan(&pc.root, &old, &new);
+        let take: std::collections::HashSet<String> =
+            plan.conflicts().filter(|f| !mine.contains(&f.rel.as_str())).map(|f| f.rel.clone()).collect();
+        let o = plan.decisions_with(&take, &Default::default());
+        let picks = plan.picks(&pc.root, &o);
+        write_files(&pc.root, &new, &o);
+        for k in new.mods.iter().filter(|k| !old.mods.contains(k)) {
+            pc.make(k, &Value::PackDefault, Why::Player, &batch, at);
+        }
+        for k in old.mods.iter().filter(|k| !new.mods.contains(k)) {
+            let why = Why::PackUpdate { mode: Default::default(), picks: Default::default() };
+            pc.make(k, &Value::PackRemoved, why, &batch, at);
+            pc.disk.remove(k);
+        }
+        let now = Value::Text(version.to_string());
+        pc.make(&Key::Pack, &now, Why::PackUpdate { mode, picks }, &batch, at);
         pc.pack_moved(&mode, true);
     }
     /// What a pack version ships, for every PC's lookups.
@@ -568,9 +711,10 @@ impl Group {
     /// The start-up half of a restart: finishes the swap a crash cut short
     /// and tells the engine (what `apply::recover` returns).
     pub fn recover_apply(&mut self, who: &str) {
+        let versions = self.versions.clone();
         let pc = self.pc_mut(who);
         if let Some(report) = apply::recover(&pc.root).expect("the journal can be recovered") {
-            pc.took(&report);
+            pc.took(&report, &versions);
         }
         pc.crashed = false;
     }
@@ -841,6 +985,7 @@ impl Group {
                 tries: BTreeMap::new(),
                 crash_after: None,
                 crashed: false,
+                runs: Vec::new(),
             },
         );
         let pc = &self.pcs[name];
@@ -984,7 +1129,7 @@ impl Group {
             let steps: Vec<Step> =
                 pc.engine.plan().steps.into_iter().filter(|s| !pc.only_here.contains(&s.key)).collect();
             if !steps.is_empty() {
-                moved |= pc.apply_steps(steps);
+                moved |= pc.apply_steps(steps, &self.versions);
             }
             for (dot, note) in pc.engine.not_followed() {
                 if pc.told_loader.insert(dot) {
@@ -1031,6 +1176,9 @@ impl Group {
 /// Downloads files of a plan into the staging folder, naming each file by
 /// its key so the sim can count a mod's files.
 struct SimFetch {
+    /// The mods the PC's pack version ships, when the sim knows them: a pack
+    /// mod is only found in the version that has it.
+    ships_now: Option<Vec<Key>>,
     /// File id to the key it is for.
     keys: BTreeMap<String, Key>,
     fail: RefCell<BTreeMap<Key, Outcome>>,
@@ -1051,6 +1199,55 @@ impl Fetch for SimFetch {
 
     fn file_name(&self, key: &Key, file: &str) -> String {
         format!("{}{}.jar", file_prefix(key), safe(&jar_text(file)))
+    }
+
+    fn apply_other(&self, step: &Step) -> anyhow::Result<()> {
+        if step.to == Value::PackDefault && self.ships_now.as_ref().is_some_and(|s| !s.contains(&step.key)) {
+            anyhow::bail!("that mod isn't in this pack version here yet");
+        }
+        Ok(())
+    }
+}
+
+/// The files of a pack update from `old` to `new` on the instance at `root`,
+/// the way `packdiff::plan` sorts them (the installed version known).
+fn file_plan(root: &Path, old: &SimPack, new: &SimPack) -> crate::packdiff::UpdatePlan {
+    use crate::packdiff::{FileAction, FileChange};
+    let mut plan = crate::packdiff::UpdatePlan::sample(0, 0);
+    plan.mods.clear();
+    plan.base_known = true;
+    plan.compared = true;
+    plan.files = new
+        .files
+        .iter()
+        .filter_map(|(rel, theirs)| {
+            let action = match std::fs::read_to_string(root.join(rel)).ok() {
+                None => FileAction::Add,
+                Some(y) if y == *theirs => return None,
+                Some(y) if old.files.get(rel) == Some(&y) => FileAction::Update,
+                Some(_) if old.files.get(rel) == Some(theirs) => FileAction::KeepYours,
+                Some(_) => FileAction::Conflict,
+            };
+            Some(FileChange { rel: rel.clone(), action })
+        })
+        .collect();
+    plan
+}
+
+/// Writes a pack update's files as `o` says: its texts, the pack's copy, or
+/// the file left as it is.
+fn write_files(root: &Path, new: &SimPack, o: &crate::modpack::Overrides) {
+    let mut rels: BTreeSet<&String> = new.files.keys().collect();
+    rels.extend(o.write.iter().map(|(r, _)| r));
+    for rel in rels {
+        let text = match o.write.iter().find(|(r, _)| r == rel) {
+            Some((_, b)) => String::from_utf8_lossy(b).into_owned(),
+            None if o.skip.contains(rel) => continue,
+            None => new.files[rel].clone(),
+        };
+        let path = root.join(rel);
+        let _ = std::fs::create_dir_all(path.parent().unwrap_or(root));
+        let _ = std::fs::write(path, text);
     }
 }
 
