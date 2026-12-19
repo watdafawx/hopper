@@ -1136,6 +1136,11 @@ pub fn apply(
             return Ok(());
         }
         let dest = backups.join(rel);
+        // Written twice (the pack's copy, then the player's): History keeps
+        // what was there before the update.
+        if keep && dest.is_file() {
+            return Ok(());
+        }
         fs::create_dir_all(dest.parent().unwrap_or(&backups))?;
         if keep {
             fs::copy(&src, &dest).with_context(|| format!("setting aside {rel}"))?;
@@ -1189,7 +1194,9 @@ pub fn apply(
 
     // Files.
     job.detail("Updating files");
-    let o = plan.decisions(take);
+    let mut o = plan.decisions(take);
+    // A compared clean update: files only the server edited give way too.
+    plan.take_packs(take, &mut o);
     for rel in &o.backup {
         stash(rel, true)?;
     }
@@ -1201,7 +1208,7 @@ pub fn apply(
         job.check_cancelled()?;
         let write = match f.action {
             FileAction::Add | FileAction::Update => true,
-            FileAction::Conflict => take.contains(&f.rel),
+            FileAction::Conflict | FileAction::KeepYours | FileAction::Merge => take.contains(&f.rel),
             _ => false,
         };
         if write {
@@ -1753,6 +1760,94 @@ mod picks_tests {
         // Another pack's record or hopper.json doesn't count.
         let other = PackRef { project_id: 9, file_id: 1, version: "1.0".into(), ..Default::default() };
         assert_eq!(server_version(Some(&other), None, Some(&inst)), None);
+    }
+
+    /// A compared clean update takes the pack's copy of every file, also
+    /// those only the server edited; the same plan with nothing taken keeps
+    /// them. History holds the server's own copy, even where the player's
+    /// copy went over the pack's, and its undo puts it back in place.
+    #[test]
+    fn a_compared_clean_update_replaces_the_servers_edits_and_history_has_them() {
+        let dir = std::env::temp_dir().join(format!("hopper-spu-clean-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let files = [
+            ("config/only-server.toml", FileAction::KeepYours),
+            ("config/rewritten.toml", FileAction::KeepYours),
+            ("config/both.toml", FileAction::Conflict),
+            ("config/merged.toml", FileAction::Merge),
+            ("config/dropped.toml", FileAction::KeepDropped),
+        ];
+        fs::create_dir_all(&dir).unwrap();
+        let zip = dir.join("pack.zip");
+        let mut w = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+        for (rel, a) in &files {
+            if *a != FileAction::KeepDropped {
+                w.start_file(*rel, zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut w, b"pack").unwrap();
+            }
+        }
+        w.finish().unwrap();
+        let mut up = plan(&files, &[]);
+        up.base_known = true;
+        up.compared = true;
+        up.new_zip = zip;
+        up.prefixes = vec![String::new()];
+        up.your_edits = vec!["config/only-server.toml".into()];
+        up.merged.insert("config/merged.toml".into(), b"merged".to_vec());
+        let sp = ServerPlan {
+            pack: up.file.clone(),
+            plan: up,
+            loader: None,
+            base: None,
+            base_assumed: false,
+            mods_note: None,
+            kept: Default::default(),
+            kept_versions: Vec::new(),
+            from_file_id: 0,
+            plan_id: None,
+        };
+        let run = |tag: &str, picks: &Picks| {
+            let root = dir.join(tag);
+            fs::create_dir_all(root.join("config")).unwrap();
+            // Port 1: nothing answers there.
+            fs::write(root.join("server.properties"), "server-port=1\nlevel-name=world\n").unwrap();
+            for (rel, _) in &files {
+                fs::write(root.join(rel), format!("server's {rel}")).unwrap();
+            }
+            let job = crate::jobs::Jobs::default().start("test");
+            let r = apply(&crate::server::load(&root), &sp, picks, "127.0.0.1", Path::new("java"), None, &job).unwrap();
+            (root, r)
+        };
+        let read = |root: &Path, rel: &str| fs::read_to_string(root.join(rel)).ok();
+
+        let (root, _) = run("keep", &Picks::default());
+        assert_eq!(read(&root, files[0].0).unwrap(), "server's config/only-server.toml");
+        assert_eq!(read(&root, "config/merged.toml").unwrap(), "merged");
+        assert!(read(&root, "config/dropped.toml").is_some());
+
+        let take = sp.plan.clean_take();
+        assert_eq!(
+            sp.plan.replaced_edits(&take),
+            ["config/only-server.toml", "config/both.toml", "config/merged.toml", "config/dropped.toml"],
+            "a file a mod only wrote out again is nobody's edit"
+        );
+        let carry = vec![CarryFile { rel: "config/both.toml".into(), text: "the player's".into() }];
+        let (root, r) = run("clean", &Picks { take, carry, ..Default::default() });
+        for rel in ["config/only-server.toml", "config/rewritten.toml", "config/merged.toml"] {
+            assert_eq!(read(&root, rel).unwrap(), "pack", "{rel}");
+        }
+        assert_eq!(read(&root, "config/both.toml").unwrap(), "the player's");
+        assert_eq!(read(&root, "config/dropped.toml"), None);
+        let kept = r.backups.unwrap();
+        for (rel, _) in &files {
+            assert_eq!(fs::read_to_string(kept.join(rel)).unwrap(), format!("server's {rel}"), "{rel} in History");
+        }
+        let mut back: Vec<String> = crate::backups::list(&root).iter().flat_map(|s| &s.files).map(|f| f.restore_to.clone()).collect();
+        back.sort();
+        let mut want = files.map(|(rel, _)| rel);
+        want.sort();
+        assert_eq!(back, want, "Undo puts each back where it was");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

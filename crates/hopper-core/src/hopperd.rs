@@ -2321,6 +2321,10 @@ pub const PAIR_COMMIT: &str = "pair.commit";
 /// The panel capability for a server pack update applied by its plan's id
 /// (it keeps the desktop's plans), with the instance's picks carried along.
 pub const PACK_APPLY_ID: &str = "pack.apply_id";
+/// The panel capability for a clean update from a compared plan. An older
+/// panel leaves the files only the server edited as they are, so it needs
+/// an uncompared plan for that.
+pub const PACK_CLEAN_COMPARED: &str = "pack.clean_compared";
 
 /// The random nonce a joining side (a desktop, a node) picks before it
 /// learns the request's id and secret.
