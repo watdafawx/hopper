@@ -24,6 +24,13 @@ impl PlanFail {
     }
 }
 
+/// "The server couldn't be compared: <why>.", or the plain sentences for a
+/// network error.
+fn because(what: &str, e: &str) -> String {
+    use hopper::plain_error::{is_raw, plain};
+    if is_raw(e) { format!("{what}. {}", plain(e)) } else { format!("{what}: {}.", e.trim_end_matches('.')) }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Screen {
     #[default]
@@ -333,6 +340,7 @@ impl UpdatePreview {
             self.flow.saved = Some(s);
         }
         self.clean = on;
+        self.flow.scrolls[1].set_offset(Default::default());
         let plan = self.server.as_ref().and_then(|t| t.splan.as_ref()).map(|p| p.plan.clone());
         if let Some(p) = plan {
             if self.needs_other_plan() {
@@ -394,7 +402,7 @@ impl UpdatePreview {
                     sf::lines(&server, &r2, pack, mine.as_deref())
                 })
                 .await
-                .unwrap_or_else(|e: anyhow::Error| Some(format!("The lines couldn't be read: {e:#}")));
+                .unwrap_or_else(|e: anyhow::Error| Some(because("The lines couldn't be read", &format!("{e:#}"))));
             this.update(cx, |this, cx| {
                 // Closed meanwhile: it stays closed.
                 if let Some(slot) = this.diffs.get_mut(&rel) {
@@ -848,10 +856,13 @@ impl UpdatePreview {
             // Not `overflow_y_scrollbar`: that one fills its parent, which has
             // no height of its own here.
             .child(
+                // The scrollbar is in the dialog's own side margin, off the
+                // rows' arrows.
                 v_flex()
                     .relative()
                     .min_h_0()
-                    .child(div().id(("sf-body", ix)).min_h_0().overflow_y_scroll().track_scroll(scroll).child(body))
+                    .mr(rems(-0.875))
+                    .child(div().id(("sf-body", ix)).min_h_0().pr(rems(0.875)).overflow_y_scroll().track_scroll(scroll).child(body))
                     .vertical_scrollbar(scroll),
             );
         h_flex().items_start().gap_4().child(main).children(peek).into_any_element()
@@ -949,7 +960,7 @@ impl UpdatePreview {
                 .into_any_element();
         }
         widgets::notice_bar(warning, IconName::TriangleAlert, cx)
-            .child(widgets::notice_text(format!("The server couldn't be compared: {}.", e.trim_end_matches('.'))))
+            .child(widgets::notice_text(because("The server couldn't be compared", e)))
             .child(Button::new("sf-again").small().outline().label("Try again").on_click(cx.listener(|this, _, _, cx| this.server_again(cx))))
             .into_any_element()
     }
@@ -990,7 +1001,7 @@ impl UpdatePreview {
         }
         if let Some(Err(e)) = self.flow.known.as_ref().filter(|_| !self.clean && self.flow.bring) {
             out.push(
-                Self::warn(format!("Your own pack couldn't be compared with the server: {}.", e.trim_end_matches('.')), cx)
+                Self::warn(because("Your own pack couldn't be compared with the server", e), cx)
                     .child(
                         Button::new("sf-known-again")
                             .flex_none()
@@ -1373,7 +1384,7 @@ impl UpdatePreview {
                 return out
                     .child(
                         widgets::notice_bar(warning, IconName::TriangleAlert, cx)
-                            .child(widgets::notice_text(format!("The server couldn't be compared: {}.", e.trim_end_matches('.'))))
+                            .child(widgets::notice_text(because("The server couldn't be compared", e)))
                             .child(Button::new("sf-known-again2").small().outline().label("Try again").on_click(cx.listener(|this, _, _, cx| {
                                 this.load_known(cx);
                                 cx.notify();
@@ -1537,7 +1548,7 @@ impl UpdatePreview {
             out = match &self.flow.left {
                 None => out.child(Self::waiting("Looking at what still differs from your pack", cx)),
                 Some(Err(e)) => out.child(
-                    Self::warn(format!("What still differs couldn't be read: {}.", e.trim_end_matches('.')), cx).child(
+                    Self::warn(because("What still differs couldn't be read", e), cx).child(
                         Button::new("sf-left-again").flex_none().xsmall().outline().label("Try again").on_click(cx.listener(|this, _, _, cx| {
                             this.load_left(cx);
                             cx.notify();
