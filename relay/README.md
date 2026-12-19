@@ -73,8 +73,9 @@ All routes except `register` and `health` need
 | `POST /v1/groups/<id>/accept` | invited member says yes; gets the group's packs |
 | `POST /v1/groups/<id>/leave` | member (not the owner) |
 | `POST /v1/groups/<id>/in-step` | `{on}`: follow what other members follow |
+| `POST /v1/groups/<id>/lead` | owner: `{lead}`: the joined member whose changes count, `""` for everyone. Members see `lead` and `lead_seq` on the group |
 | `POST /v1/groups/<id>/follow` | `{from, inst}`: tell in-step members you followed a group pack |
-| `GET /v1/health` | `{ok:true, v:2, configs:true, jars:true, jar_max, jar_status:true}` |
+| `GET /v1/health` | `{ok:true, v:2, configs:true, jars:true, jar_max, jar_status:true, lead:true}` |
 | `PUT /v1/jars/<sha256>?group=<id>[&group=...]` | the jar as the body, `Content-Length` = its size → `{ok, sha256, size, expires}` |
 | `GET /v1/jars/<sha256>?group=<id>` | the bytes (`application/octet-stream`, `nosniff`, attachment) |
 | `POST /v1/jars/<sha256>/done` | `{group, state: got \| declined}` |

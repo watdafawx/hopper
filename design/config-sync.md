@@ -260,6 +260,12 @@ settings the same way and sends nothing, as it does for mods.
 Many settings at once (a first share) are one notice per sender and pack,
 not one per mod.
 
+**Under a lead** (friends-sync.md, "One lead"): only the lead's settings and
+the lead's choice of which mods are shared count, told apart by the event
+number they came with (`Configs::led`). What a follower changes is kept as
+theirs (`Local::refused`) until the lead changes the same setting or they
+press "Match". Followers see which settings are shared but have no switch.
+
 ## 4. Transport
 
 **Field.** Recipes get a new optional field, `configs`, beside `code` and

@@ -50,11 +50,12 @@ impl Store {
     }
 
     /// The group's "Take changes from" for this PC: whether it is set to
-    /// the maker only (None: this PC made the group, so it doesn't apply).
+    /// the maker only (None: this PC made the group or the group has a lead,
+    /// so it doesn't apply).
     pub fn group_owner_only(&self, group: &str) -> Option<bool> {
         let me = self.mailbox_id();
         let g = self.settings.friend_groups.iter().find(|g| g.id == group)?;
-        (!g.owner.is_empty() && g.owner != me).then_some(g.owner_only)
+        (!g.owner.is_empty() && g.owner != me && g.lead.is_empty()).then_some(g.owner_only)
     }
 
     /// Sets "Take changes from" for a group. Back to everyone: what waited

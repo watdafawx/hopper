@@ -19,6 +19,7 @@ pub mod gate;
 pub mod link;
 pub mod local;
 pub mod model;
+pub mod lead;
 pub mod plan;
 pub mod register;
 pub mod sent;
@@ -29,6 +30,7 @@ pub mod wire;
 
 pub use engine::{Answer, Engine, Received, Review, Status};
 pub use gate::{Risk, Trust};
+pub use lead::{Apart, Lead, Reign};
 pub use local::{Drift, Snapshot};
 pub use model::{Arrival, Change, ConfigMode, Dot, Edit, Key, PackMode, PackPicks, Seen, Value, Why};
 pub use plan::{ApplyPlan, FriendPlan, PackPlan, Step, Wait};

@@ -219,6 +219,14 @@ pub struct PackCopy {
     /// (`configsync`).
     #[serde(skip_serializing_if = "crate::configsync::Configs::is_empty")]
     pub configs: crate::configsync::Configs,
+    /// The code the group has from this PC, with the mods it leaves out
+    /// (the sharer's own copy). While the copy has something only here, its
+    /// shared settings go out with this one: someone who joins must not get
+    /// what is only here.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub code: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
 }
 
 impl PackCopy {

@@ -40,6 +40,12 @@ pub struct CfgState {
     /// The mailbox passes shared settings on (None: not asked yet).
     relay: Option<bool>,
     relay_asked: bool,
+    /// Members' settings that came before it was known who leads their group.
+    late: Vec<Event>,
+    /// What each copy keeps another way than the group: (mod, how many).
+    apart: HashMap<String, Vec<(String, usize)>>,
+    /// Copies (local ids) to match to the group on the next tick.
+    matching: HashSet<String>,
     /// Who started or stopped sharing, taken where no notice could be
     /// shown (a copy set up late); said on the next tick.
     pub(super) unsaid: Vec<(PathBuf, Taken)>,
@@ -157,7 +163,8 @@ impl Store {
     pub fn set_settings_shared(&mut self, root: &Path, m: &str, on: bool, cx: &mut Context<Self>) {
         let me = self.mailbox_id();
         let Some(inst) = self.instance(root).cloned() else { return };
-        if me.is_empty() || self.group_copy(root).is_none() {
+        // While someone else leads, what is shared is theirs to say.
+        if me.is_empty() || self.group_copy(root).is_none() || self.lead_followed(root).is_some() {
             return;
         }
         let local = inst.id.clone();
@@ -235,6 +242,15 @@ impl Store {
         if e.configs.is_empty() || e.from == me {
             return Vec::new();
         }
+        // Whose changes count isn't known yet: looked at on a later tick.
+        let unsettled = |c: &&hopper::groupkey::PackCopy| {
+            c.inst == e.inst && self.settings.friend_groups.iter().find(|g| g.id == c.group).is_some_and(|g| g.lead_seq != c.configs.era)
+        };
+        if !self.groups_fresh() || self.settings.group_copies.iter().any(|c| unsettled(&c)) {
+            self.cfg.late.retain(|x| !(x.from == e.from && x.inst == e.inst && x.seq <= e.seq));
+            self.cfg.late.push(e.clone());
+            return Vec::new();
+        }
         let Some(theirs) = configsync::decode(&e.configs) else {
             log::warn!("shared settings from {} didn't read", e.from);
             return Vec::new();
@@ -305,6 +321,7 @@ impl Store {
         if me.is_empty() {
             return;
         }
+        self.settle_configs(&me, cx);
         let copies: Vec<_> = self.settings.group_copies.iter().filter(|c| c.configs.shared().next().is_some()).cloned().collect();
         for c in copies {
             if self.cfg.busy.contains(&c.local) {
@@ -335,6 +352,55 @@ impl Store {
                 let _ = tx.send(Msg::ConfigTicked(Box::new(CfgTicked { local, root, sig, files, r })));
             });
         }
+    }
+
+    /// Tells each copy's shared settings who leads the group, then takes in
+    /// what came before that was known.
+    fn settle_configs(&mut self, me: &str, cx: &mut Context<Self>) {
+        let mut copies = self.settings.group_copies.clone();
+        for c in copies.iter_mut().filter(|c| !self.cfg.busy.contains(&c.local)) {
+            let Some(g) = self.settings.friend_groups.iter().find(|g| g.id == c.group) else { continue };
+            let Some((lead, era, led)) = self.sync_led(&c.local, g.lead_seq) else { continue };
+            let Some(root) = self.instances.iter().find(|i| i.id == c.local).map(|i| i.root.clone()) else { continue };
+            if c.configs.era != era || c.configs.led != led {
+                let was = c.configs.clone();
+                let stay = c.configs.settle(me, &lead, era, led);
+                if !stay.is_empty()
+                    && let Err(e) = configsync::stay(&root, stay)
+                {
+                    log::warn!("keeping this PC's own settings in {}: {e:#}", root.display());
+                    c.configs = was;
+                    continue;
+                }
+            }
+            if self.cfg.matching.remove(&c.local)
+                && let Err(e) = configsync::match_group(&root, &c.configs)
+            {
+                cx.emit(StoreEvent::Notice(format!("Couldn't match the group's settings. {e:#}"), true));
+            }
+        }
+        if copies != self.settings.group_copies {
+            self.update_settings_quietly(|st| st.group_copies = copies);
+        }
+        // Not yet known again: they go back on the list.
+        for e in std::mem::take(&mut self.cfg.late) {
+            let taken = self.take_configs(&e);
+            self.say_taken(taken, cx);
+        }
+    }
+
+    /// "Match Alex" for the shared settings of the copy at `root`.
+    pub(super) fn settings_match(&mut self, root: &Path) {
+        if let Some(c) = self.group_copy(root) {
+            self.cfg.matching.insert(c.local.clone());
+            self.cfg.at = None;
+        }
+    }
+
+    /// The shared settings the copy at `root` has another way than the
+    /// group's lead: (mod, how many).
+    pub fn settings_apart(&self, root: &Path) -> &[(String, usize)] {
+        self.group_copy(root).filter(|c| c.configs.follows).and_then(|c| self.cfg.apart.get(&c.local)).map_or(&[], Vec::as_slice)
     }
 
     pub(super) fn on_config_held(&mut self, h: CfgHeld, cx: &mut Context<Self>) {
@@ -379,6 +445,7 @@ impl Store {
                 }
             });
         }
+        self.cfg.apart.insert(local.clone(), t.apart);
         for f in &t.failed {
             log::warn!("writing shared settings: {f}");
         }

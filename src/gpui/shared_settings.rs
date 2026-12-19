@@ -219,10 +219,18 @@ impl Ticks {
 
 // ---- the dialog -------------------------------------------------------------------
 
+/// The list's name: the player's, or the lead's they follow.
+pub(crate) fn title(lead: Option<&str>) -> String {
+    lead.map_or_else(|| "Mod settings you share".to_string(), |l| format!("Mod settings {l} shares"))
+}
+
 /// Opens "Mod settings you share": every shared mod of the group in one
 /// list, to see what changed and stop sharing several at once.
 pub(crate) fn open(store: Entity<Store>, panel: Entity<FriendsPanel>, gid: String, gname: String, window: &mut Window, cx: &mut App) {
+    // While someone else leads the group, what is shared is theirs to stop.
+    let lead = store.read(cx).group_followed(&gid).map(|(_, name)| name);
     let view = cx.new(|cx| Manage {
+        lead: lead.clone(),
         store,
         panel,
         gid,
@@ -242,7 +250,7 @@ pub(crate) fn open(store: Entity<Store>, panel: Entity<FriendsPanel>, gid: Strin
         let picked = view.read(cx).ticks.picked.len();
         let v = view.clone();
         dialog
-            .title("Mod settings you share")
+            .title(title(lead.as_deref()))
             .w(rems(40.).to_pixels(window.rem_size()))
             .margin_top(rems(widgets::DIALOG_TOP).to_pixels(window.rem_size()))
             .child(view.clone())
@@ -256,9 +264,9 @@ pub(crate) fn open(store: Entity<Store>, panel: Entity<FriendsPanel>, gid: Strin
                             .whitespace_nowrap()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child(format!("{picked} selected")),
+                            .children(lead.is_none().then(|| format!("{picked} selected"))),
                     )
-                    .child(
+                    .children(lead.is_none().then(|| {
                         Button::new("shared-stop-picked")
                             .outline()
                             .label("Stop sharing selected")
@@ -266,8 +274,8 @@ pub(crate) fn open(store: Entity<Store>, panel: Entity<FriendsPanel>, gid: Strin
                             .on_click(move |_, window, cx| {
                                 v.update(cx, |m, cx| m.stop_picked(cx));
                                 window.refresh();
-                            }),
-                    )
+                            })
+                    }))
                     // A wrapper that is only as wide as the button: the action
                     // fills its parent, which would crowd out the count.
                     .child(div().flex_none().child(DialogAction::new().child(Button::new("shared-done").primary().label("Done")))),
@@ -277,6 +285,9 @@ pub(crate) fn open(store: Entity<Store>, panel: Entity<FriendsPanel>, gid: Strin
 }
 
 struct Manage {
+    /// Who leads the group, when that is someone else: the list is only to
+    /// read then.
+    lead: Option<String>,
     store: Entity<Store>,
     /// The Friends panel, which opens a mod's page beside the dialog.
     panel: Entity<FriendsPanel>,
@@ -330,6 +341,7 @@ impl Render for Manage {
         let order = self.order(&items, cx);
         let ids: Rc<Vec<String>> = Rc::new(order.iter().map(|&i| items[i].id.clone()).collect());
         self.ticks.keep_only(&ids);
+        let read_only = self.lead.is_some();
         let any_last = items.iter().any(|m| m.last > 0);
         let group: SharedString = "shared-pick".into();
 
@@ -340,15 +352,15 @@ impl Render for Manage {
             .pb_1()
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child(div().w(rems(1.5)).flex_none().child({
+            .children((!read_only).then(|| {
                 let (me, ids) = (me.clone(), ids.clone());
-                Checkbox::new("shared-all").checked(all_on).on_click(move |_, window, cx| {
+                div().w(rems(1.5)).flex_none().child(Checkbox::new("shared-all").checked(all_on).on_click(move |_, window, cx| {
                     me.update(cx, |m, cx| {
                         m.ticks.all(&ids);
                         cx.notify();
                     });
                     window.refresh();
-                })
+                }))
             }))
             .child(div().flex_1().min_w_0().child("Mod"))
             .child(div().w(rems(STATUS_W)).flex_none().child("Status"))
@@ -365,7 +377,7 @@ impl Render for Manage {
                 let (me, id) = (me.clone(), m.id.clone());
                 Rc::new(move |v: usize, window: &mut Window, cx: &mut App| {
                     me.update(cx, |t, cx| {
-                        if t.ticks.picked.contains(&id) != (v == 1) {
+                        if !read_only && t.ticks.picked.contains(&id) != (v == 1) {
                             t.ticks.set(&id, v == 1);
                             cx.notify();
                         }
@@ -377,6 +389,9 @@ impl Render for Manage {
             let click = {
                 let (me, id, ids) = (me.clone(), m.id.clone(), ids.clone());
                 Rc::new(move |e: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+                    if read_only {
+                        return;
+                    }
                     me.update(cx, |t, cx| {
                         t.ticks.click(&id, e.modifiers.shift, &ids);
                         cx.notify();
@@ -428,7 +443,7 @@ impl Render for Manage {
                             c_row(e, window, cx);
                         }
                     })
-                    .child(tick)
+                    .children((!read_only).then_some(tick))
                     .child(
                         v_flex()
                             .flex_1()
@@ -491,15 +506,18 @@ impl Render for Manage {
             .w_full()
             .gap_3()
             .child(widgets::fine_print(
-                format!("When you change one of these mods' settings, {} gets the change right away.", self.gname),
+                match &self.lead {
+                    Some(l) => format!("When {l} changes one of these mods' settings, you get the change right away. Yours stay on this PC."),
+                    None => format!("When you change one of these mods' settings, {} gets the change right away.", self.gname),
+                },
                 cx,
             ))
             .child(widgets::search_input(&self.search).small().cleanable(true))
             .child(v_flex().w_full().child(head).child(body))
-            .child(widgets::fine_print(
+            .when(!read_only, |c| c.child(widgets::fine_print(
                 "Drag across rows or Shift-click to pick several. Stopping keeps your own settings as they are.",
                 cx,
-            ))
+            )))
     }
 }
 

@@ -10,7 +10,8 @@
 use super::digest::StateEntry;
 use super::engine::Engine;
 use super::gate::Trust;
-use super::model::{Arrival, Change, Dot, Key, MemberId, Value};
+use super::lead::{Pin, Reign};
+use super::model::{Arrival, Change, Dot, Key, MemberId, Seen, Value};
 use super::register::Log;
 use super::wire::MemberStatus;
 use serde::{Deserialize, Serialize};
@@ -62,6 +63,23 @@ struct Saved {
     /// None in a file from before Java settings were followed.
     #[serde(default)]
     opted_out: Option<Vec<Key>>,
+    /// Who leads the group, and what this PC keeps apart from it
+    /// ([`super::lead`]).
+    #[serde(default)]
+    lead: MemberId,
+    #[serde(default)]
+    era: u64,
+    #[serde(default)]
+    reigns: BTreeMap<u64, Reign>,
+    #[serde(default)]
+    at_start: Seen,
+    #[serde(default)]
+    stated: u64,
+    #[serde(default)]
+    pins: Vec<(Key, Pin)>,
+    /// None in a file from before leads: anything may have been sent.
+    #[serde(default)]
+    posted: Option<u64>,
 }
 
 /// The engine as bytes.
@@ -87,6 +105,13 @@ pub fn encode(e: &Engine) -> Vec<u8> {
         java_asked: false,
         limits: serde_json::json!({ "away_secs": 86_400, "many_removals": 5 }),
         opted_out: Some(e.opted_out.iter().cloned().collect()),
+        lead: e.lead.clone(),
+        era: e.era,
+        reigns: e.reigns.clone(),
+        at_start: e.at_start.clone(),
+        stated: e.stated,
+        pins: e.pins.iter().map(|(k, p)| (k.clone(), p.clone())).collect(),
+        posted: Some(e.posted),
     };
     serde_json::to_vec(&saved).expect("saved state is plain data")
 }
@@ -103,8 +128,16 @@ pub fn decode(bytes: &[u8], copy: &str) -> Option<Engine> {
         None if s.java_asked || !s.shared.is_empty() => Key::JAVA.into_iter().filter(|k| !s.shared.contains(k)).collect(),
         None => BTreeSet::new(),
     };
+    let posted = s.posted.unwrap_or_else(|| s.log.iter().filter(|(c, _)| c.dot.author == s.me).map(|(c, _)| c.dot.n).max().unwrap_or(0));
     Some(Engine {
         opted_out,
+        lead: s.lead,
+        era: s.era,
+        reigns: s.reigns,
+        at_start: s.at_start,
+        stated: s.stated,
+        pins: s.pins.into_iter().collect(),
+        posted,
         copy: s.copy,
         me: s.me,
         name: s.name,

@@ -210,6 +210,12 @@ pub struct Group {
     pub packs: Vec<GroupPack>,
     /// Group packs some member follows.
     pub follows: Vec<GroupFollow>,
+    /// The member whose changes alone count in the shared packs; empty:
+    /// everyone's do.
+    pub lead: String,
+    /// The event number of the last change of `lead`; 0: never set (or an
+    /// older mailbox).
+    pub lead_seq: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -413,6 +419,8 @@ pub struct Mailbox {
     proto: OnceLock<u64>,
     /// Whether the mailbox carries shared mod settings, asked with `proto`.
     configs: OnceLock<bool>,
+    /// Whether a group there can have a lead, asked with `proto`.
+    leads: OnceLock<bool>,
     /// This PC's saved account was unknown to the mailbox, so it signed up
     /// again (the service lost its data).
     reset: bool,
@@ -432,6 +440,7 @@ impl Mailbox {
             agent,
             proto: OnceLock::new(),
             configs: OnceLock::new(),
+            leads: OnceLock::new(),
             reset: false,
         }
     }
@@ -563,6 +572,7 @@ impl Mailbox {
         let v = self.get("/v1/health", None)?;
         let p = v["v"].as_u64().unwrap_or(1);
         let _ = self.configs.set(v["configs"].as_bool().unwrap_or(false));
+        let _ = self.leads.set(v["lead"].as_bool().unwrap_or(false));
         Ok(*self.proto.get_or_init(|| p))
     }
 
@@ -571,6 +581,12 @@ impl Mailbox {
     pub fn shares_settings(&self) -> anyhow::Result<bool> {
         self.proto()?;
         Ok(self.configs.get().copied().unwrap_or(false))
+    }
+
+    /// Whether a group on this mailbox can have one lead (an older one can't,
+    /// so the choice stays hidden). No network call; false until asked.
+    pub fn has_leads(&self) -> bool {
+        self.leads.get().copied().unwrap_or(false)
     }
 
     fn need_groups(&self) -> anyhow::Result<()> {
@@ -764,6 +780,12 @@ impl Mailbox {
     /// Owner only: deletes the group; members lose what came through it.
     pub fn delete_group(&self, id: &str) -> anyhow::Result<()> {
         self.group_post(id, "delete", serde_json::json!({}))
+    }
+
+    /// Owner only: the member whose changes alone count in the group's packs;
+    /// empty: everyone's do.
+    pub fn set_lead(&self, id: &str, lead: &str) -> anyhow::Result<()> {
+        self.group_post(id, "lead", serde_json::json!({ "lead": lead }))
     }
 
     /// Says yes to a group invitation; its packs arrive as events.

@@ -863,6 +863,9 @@ impl InstanceSettings {
         let sj = store.sync_java(root)?;
         let saved = store.instance(root)?;
         let edited = self.edited(cx)?;
+        if let Some(l) = &sj.lead {
+            return hopper::java_sync::save_line_led(l, &|k| sj.on.contains(k), &saved.settings, &edited.settings);
+        }
         hopper::java_sync::save_line(&sj.group, &|k| sj.shares.contains(k), &|k| sj.on.contains(k), &saved.settings, &edited.settings)
     }
 

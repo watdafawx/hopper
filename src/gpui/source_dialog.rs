@@ -240,7 +240,7 @@ impl SourceForm {
     /// Whether "for me only" is offered, and who the pack is shared with:
     /// adding a mod, or making one follow a source (not a pack file, not on
     /// a Hopper Server), in an instance kept the same as friends. Same test
-    /// as Install's right-click in the browser ([`Store::synced_with`]).
+    /// as Install's right-click in the browser ([`Store::changes_reach`]).
     /// A pack or shader from a link is left out on purpose: it isn't in
     /// the mod list friends sync reads, so it never reaches them anyway.
     /// A mod already kept only here has nothing left to choose.
@@ -257,7 +257,7 @@ impl SourceForm {
                 return None;
             }
         }
-        store.synced_with(&self.root).map(|w| w.for_whom())
+        store.changes_reach(&self.root).map(|w| w.for_whom())
     }
 
     /// The "for me only" checkbox, when offered: one place for adding and
@@ -964,12 +964,12 @@ pub struct FindForm {
 impl FindForm {
     /// Who the pack is shared with, when "for me only" is offered: the
     /// mods are on this PC and the pack is kept the same as friends
-    /// ([`Store::synced_with`]), as for one mod's Follow.
+    /// ([`Store::changes_reach`]), as for one mod's Follow.
     fn offers_for_me(&self, cx: &App) -> Option<String> {
         if self.remote {
             return None;
         }
-        self.store.read(cx).synced_with(&self.root).map(|w| w.for_whom())
+        self.store.read(cx).changes_reach(&self.root).map(|w| w.for_whom())
     }
 
     /// Whether the ticked box makes the batch "for me only".

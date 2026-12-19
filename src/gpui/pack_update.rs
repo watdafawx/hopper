@@ -582,6 +582,7 @@ impl UpdatePreview {
         if !s.is_sync_copy(&self.root) {
             return None;
         }
+        // None for a follower of the group's lead: nobody gets their update.
         let sp = s.sync_pack_plan(&self.root, &plan.file.display_name, self.pack_mode())?;
         let old = s.sync_old_friends(&self.root);
         if sp.friends.is_empty() && old.is_empty() {
@@ -2947,7 +2948,9 @@ impl UpdatePreview {
     fn friends_line(&self, cx: &App) -> Option<AnyElement> {
         let Some(Ok(plan)) = &self.plan else { return None };
         // A clean update here only leaves the friends' files as they are.
-        if (self.clean && !self.clean_all) || !self.store.read(cx).is_sync_copy(&self.root) {
+        // Nobody gets the update of a copy that follows its group's lead.
+        let s = self.store.read(cx);
+        if (self.clean && !self.clean_all) || !s.is_sync_copy(&self.root) || s.lead_followed(&self.root).is_some() {
             return None;
         }
         Some(

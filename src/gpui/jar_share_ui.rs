@@ -385,7 +385,7 @@ pub fn open_share(store: Entity<Store>, root: PathBuf, file: String, window: &mu
     store.update(cx, |s, _| s.jar_status_nudge());
     let pick = cx.new(|_| Pick::default());
     // One group needs no choosing: it is the one asked.
-    let groups = store.read(cx).jar_groups();
+    let groups = store.read(cx).jar_groups_open();
     if groups.len() == 1 {
         pick.update(cx, |p, _| {
             p.groups.insert(groups[0].id.clone());
@@ -395,7 +395,7 @@ pub fn open_share(store: Entity<Store>, root: PathBuf, file: String, window: &mu
         let theme = cx.theme().clone();
         let (groups, shared) = {
             let s = store.read(cx);
-            (s.jar_groups(), s.jar_shared_with_file(&root, &file))
+            (s.jar_groups_open(), s.jar_shared_with_file(&root, &file))
         };
         let shared_ids: Vec<&str> = shared.iter().map(|(g, _, _)| g.as_str()).collect();
         let open: Vec<_> = groups.iter().filter(|g| !shared_ids.contains(&g.id.as_str())).cloned().collect();

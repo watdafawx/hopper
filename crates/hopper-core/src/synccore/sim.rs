@@ -20,6 +20,7 @@
 use super::apply::{self, Fetch, FetchError, Fs, Outcome, RealFs};
 use super::engine::{Answer, Engine, Review, Status};
 use super::gate::Trust;
+use super::lead::Lead;
 use super::local::{self, Drift, Snapshot};
 use super::model::{Arrival, Change, ConfigMode, Dot, Edit, Key, PackMode, Value, Why};
 use super::plan::{PackPlan, Step, Wait};
@@ -66,6 +67,14 @@ enum Notice {
     Told(String),
 }
 
+/// Who leads, as the relay has it (the first member made the group).
+#[derive(Clone, Debug, Default)]
+struct Leads {
+    maker: String,
+    lead: String,
+    seq: u64,
+}
+
 /// The relay between the PCs.
 #[derive(Default)]
 pub struct SimRelay {
@@ -73,6 +82,7 @@ pub struct SimRelay {
     /// The newest event per (recipient, sender).
     pub events: BTreeMap<(String, String), Event>,
     notices: BTreeMap<String, Vec<Notice>>,
+    leads: Leads,
     pub limits: RelayLimits,
     /// Nobody can post or read.
     pub down: bool,
@@ -159,6 +169,13 @@ struct Pc {
     crashed: bool,
     /// The keys each apply run landed, in order.
     runs: Vec<Vec<Key>>,
+    /// It has read every event up to this number.
+    cursor: u64,
+    /// It read the group since it came online: it posts nothing before.
+    read_group: bool,
+    /// Who leads, as it read it last (`slow_group`: it reads no newer answer).
+    leads: Leads,
+    slow_group: bool,
 }
 
 impl Pc {
@@ -279,8 +296,8 @@ impl Pc {
             if r.outcome != Outcome::Done {
                 continue;
             }
-            let Some((c, _)) = self.engine.log.changes.get(&r.by) else { continue };
-            let (now, why, mine) = (c.now.clone(), c.why.clone(), c.dot.author == self.engine.me);
+            let Some(now) = self.engine.step_value(&r.key, &r.by) else { continue };
+            let (why, mine) = self.engine.log.changes.get(&r.by).map_or((Why::Player, true), |(c, _)| (c.why.clone(), c.dot.author == self.engine.me));
             self.disk_put(&r.key, now.clone());
             run.push(r.key.clone());
             if let Why::PackUpdate { mode, picks } = why {
@@ -396,6 +413,7 @@ impl Group {
             ships: BTreeMap::new(),
             versions: BTreeMap::new(),
         };
+        g.relay.leads.maker = names.first().map(|n| n.to_string()).unwrap_or_default();
         for n in names {
             g.add_pc(n, true);
             g.members.insert(n.to_string());
@@ -420,8 +438,10 @@ impl Group {
             }
         }
         for _ in 0..200 {
-            let mut moved = self.post_all();
+            let mut moved = self.read_groups();
+            moved |= self.post_all();
             moved |= self.deliver_all();
+            moved |= self.read_groups();
             moved |= self.deliver_notices();
             moved |= self.apply_all();
             moved |= self.settings_all();
@@ -747,6 +767,28 @@ impl Group {
         let dot = Dot { author: author.to_string(), n };
         self.pc_mut(who).engine.log.changes.remove(&dot);
     }
+    /// The group's maker says who leads ("": everyone).
+    pub fn lead(&mut self, lead: &str) {
+        self.relay.seq += 1;
+        self.relay.leads.lead = lead.to_string();
+        self.relay.leads.seq = self.relay.seq;
+    }
+    /// This PC gets no newer answer about the group for now: it goes on as if
+    /// nothing was chosen (a Hopper from before leads never gets one).
+    pub fn slow_group(&mut self, who: &str, on: bool) {
+        self.pc_mut(who).slow_group = on;
+    }
+    /// "Match the lead": everything this PC has differently.
+    pub fn match_lead(&mut self, who: &str) {
+        let pc = self.pc_mut(who);
+        let keys: Vec<Key> = pc.engine.apart().into_iter().map(|a| a.key).collect();
+        pc.engine.match_group(&keys);
+    }
+    /// Everything on this PC's disk, and how many files it applied so far.
+    pub fn disk(&self, who: &str) -> (BTreeMap<Key, Value>, usize) {
+        let pc = self.pc(who);
+        (pc.disk.clone(), pc.runs.iter().map(Vec::len).sum())
+    }
     /// This PC sends packets of another wire version from now on.
     pub fn old_hopper(&mut self, who: &str) {
         self.pc_mut(who).wire_version = WIRE_VERSION + 1;
@@ -772,6 +814,7 @@ impl Group {
                 pc.away.clear();
             }
             pc.online = true;
+            pc.read_group = false;
         }
     }
     /// The order senders' waiting events reach `who` next time.
@@ -800,6 +843,10 @@ impl Group {
     pub fn remove(&mut self, by: &str, member: &str) {
         self.members.remove(member);
         self.relay.events.retain(|(to, _), _| to != member);
+        if self.relay.leads.lead == member {
+            let maker = self.relay.leads.maker.clone();
+            self.lead(&maker);
+        }
         self.relay.notices.entry(member.to_string()).or_default().push(Notice::Removed { by: by.into() });
         for m in self.members.clone() {
             if m != by {
@@ -988,6 +1035,10 @@ impl Group {
                 crash_after: None,
                 crashed: false,
                 runs: Vec::new(),
+                cursor: 0,
+                read_group: false,
+                leads: Leads::default(),
+                slow_group: false,
             },
         );
         let pc = &self.pcs[name];
@@ -1013,6 +1064,23 @@ impl Group {
         }
     }
 
+    /// Every online PC reads who leads its group.
+    fn read_groups(&mut self) -> bool {
+        if self.relay.down {
+            return false;
+        }
+        let (leads, mut moved) = (self.relay.leads.clone(), false);
+        for pc in self.pcs.values_mut().filter(|p| p.online && p.following) {
+            if !pc.slow_group {
+                pc.leads = leads.clone();
+            }
+            pc.read_group = true;
+            let Leads { maker, lead, seq } = pc.leads.clone();
+            moved |= pc.engine.set_lead(&Lead { lead, era: seq, maker, caught_up: pc.cursor >= seq });
+        }
+        moved
+    }
+
     /// Every online PC posts what each member hasn't acked, a checkpoint to
     /// a new member or one that asked for it, or its status when that
     /// changed. One event per member, however many copies it holds.
@@ -1025,7 +1093,7 @@ impl Group {
         for s in &members {
             let at = self.now;
             let pc = self.pc_mut(s);
-            if !pc.online || !pc.following || (pc.push_by_hand && !pc.push_pending) {
+            if !pc.online || !pc.following || !pc.read_group || (pc.push_by_hand && !pc.push_pending) {
                 continue;
             }
             let extra = pc.copies.len() - 1;
@@ -1058,7 +1126,12 @@ impl Group {
         let names: Vec<String> = self.pcs.keys().cloned().collect();
         let mut moved = false;
         for p in &names {
-            let pc = self.pc(p);
+            let seq = self.relay.seq;
+            let pc = self.pc_mut(p);
+            if pc.online && pc.following {
+                moved |= pc.cursor < pc.leads.seq;
+                pc.cursor = seq;
+            }
             if !pc.online || !pc.following || !self.relay.events.keys().any(|(to, _)| to == p) {
                 continue;
             }

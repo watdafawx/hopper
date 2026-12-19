@@ -24,10 +24,12 @@ impl Log {
     /// in an arrival it didn't have.
     pub fn insert(&mut self, change: Change, arrival: Option<Arrival>) -> bool {
         match self.changes.get_mut(&change.dot) {
-            Some((_, have)) => {
+            Some((c, have)) => {
                 if have.is_none() {
                     *have = arrival;
                 }
+                // An older Hopper passed it on without its era.
+                c.era = c.era.max(change.era);
                 false
             }
             None => {
@@ -165,8 +167,13 @@ pub(super) fn settle(records: &[&Change]) -> Register {
 
 /// The register of every key, from the whole log.
 pub fn fold(log: &Log) -> BTreeMap<Key, Register> {
+    fold_of(log.changes.values().map(|(c, _)| c))
+}
+
+/// The register of every key, from some of the log's records.
+pub(super) fn fold_of<'a>(changes: impl Iterator<Item = &'a Change>) -> BTreeMap<Key, Register> {
     let mut by_key: BTreeMap<&Key, Vec<&Change>> = BTreeMap::new();
-    for (change, _) in log.changes.values() {
+    for change in changes {
         by_key.entry(&change.key).or_default().push(change);
     }
     by_key.into_iter().map(|(k, v)| (k.clone(), settle(&v))).collect()
@@ -244,6 +251,7 @@ mod tests {
             online_at: 0,
             batch: format!("{author}{n}"),
             why: Why::Player,
+            era: 0,
         }
     }
 

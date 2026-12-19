@@ -371,15 +371,16 @@ fn sync_group_chip(store: &Entity<Store>, root: &Path, state: hopper::syncchip::
     let pulling = s.group_pulling(root);
     let pushing = s.pushing_at(root);
     let notes = s.sync_away_notes(root);
+    let kept = if matches!(state, SyncState::Differs { .. }) { hopper::synccore::cards::kept_line(&s.sync_drift_rows(root)) } else { None };
     let line = match s.group_pulled(root) {
         Some((t, _)) => t.to_string(),
-        None => gl.line.clone(),
+        None => kept.map_or_else(|| gl.line.clone(), str::to_string),
     };
     let mut actions: Vec<Action> = Vec::new();
     let (st, rt) = (store.clone(), root.to_path_buf());
     if let Some(label) = &gl.button {
         let run: crate::sync_chip::Run = match &state {
-            SyncState::Differs { .. } => {
+            SyncState::Differs { .. } | SyncState::Follows { here: 1.., .. } => {
                 let (st, rt) = (st.clone(), rt.clone());
                 Rc::new(move |_, cx| st.update(cx, |s, cx| s.sync_put_back_keys(&rt, None, cx)))
             }
@@ -441,6 +442,16 @@ fn sync_group_chip(store: &Entity<Store>, root: &Path, state: hopper::syncchip::
                 crate::sync_cards::drift_view(rows, sync_env(&st, &rt), narrow, window, cx)
             }))
         }
+        SyncState::Follows { here: 1.., .. } => {
+            let (st, rt) = (store.clone(), root.to_path_buf());
+            Some(Rc::new(move |_, cx| {
+                let s = st.read(cx);
+                let jar = |m: &str| s.instance(&rt).and_then(|i| i.addons.iter().find(|a| hopper::groupkey::is_addon(a, m))).map(|a| a.file_name.clone()).unwrap_or_default();
+                let rows = s.sync_drift_rows(&rt);
+                let settings = s.settings_apart(&rt).iter().map(|(m, n)| (m.clone(), jar(m), *n)).collect();
+                crate::sync_cards::apart_view(rows, settings, sync_env(&st, &rt), cx)
+            }))
+        }
         SyncState::Behind { .. } => {
             let (st, rt) = (store.clone(), root.to_path_buf());
             Some(Rc::new(move |window, cx| {
@@ -476,6 +487,7 @@ fn sync_group_chip(store: &Entity<Store>, root: &Path, state: hopper::syncchip::
     if !notes.is_empty() {
         let (st, rt) = (store.clone(), root.to_path_buf());
         let count = notes.len();
+        let follows = s.lead_followed(root).is_some();
         sections.push(Section {
             title: if count == 1 { "1 note".into() } else { format!("{count} notes").into() },
             line: "".into(),
@@ -491,7 +503,7 @@ fn sync_group_chip(store: &Entity<Store>, root: &Path, state: hopper::syncchip::
                     });
                     let put: Rc<dyn Fn(&mut Window, &mut App)> =
                         Rc::new(move |window, cx| crate::sync_put_back::open(s2.clone(), r2.clone(), id.clone(), name.clone(), since, window, cx));
-                    list = list.child(crate::sync_cards::away_row(ix, &n.name, n.changes, see, put, cx));
+                    list = list.child(crate::sync_cards::away_row(ix, &n.name, n.changes, see, (!follows).then_some(put), cx));
                 }
                 list.into_any_element()
             })),
@@ -518,7 +530,7 @@ fn sync_group_chip(store: &Entity<Store>, root: &Path, state: hopper::syncchip::
             }],
         });
     }
-    let wide = matches!(state, SyncState::NeedsYou { .. } | SyncState::Differs { .. } | SyncState::Behind { .. }) || has_history;
+    let wide = matches!(state, SyncState::NeedsYou { .. } | SyncState::Differs { .. } | SyncState::Behind { .. } | SyncState::Follows { here: 1.., .. }) || has_history;
     Chip {
         id: "group".into(),
         look: gl.look,

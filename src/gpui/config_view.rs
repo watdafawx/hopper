@@ -1745,6 +1745,8 @@ impl ConfigView {
         let m = self.share_key(cx)?;
         let theme = cx.theme().clone();
         let root = self.root.clone();
+        // What is shared is the lead's to say: a follower only reads it.
+        let lead = self.store.read(cx).lead_followed(&root);
         let (group, on, kept, too_big, who) = {
             let store = self.store.read(cx);
             let c = store.group_configs(&root).and_then(|c| c.mods.get(&m));
@@ -1753,6 +1755,9 @@ impl ConfigView {
             let who = c.filter(|c| c.shared.on && c.shared.by != me && !c.shared.name.is_empty()).map(|c| c.shared.name.clone());
             (store.group_of(&root).unwrap_or_else(|| "the group".into()), on, store.settings_kept(&root, &m), store.settings_too_big(&root), who)
         };
+        if lead.is_some() && !on {
+            return None;
+        }
         let usually = !on && hopper::configsync::usually_personal(&self.files);
         // Settings shaped like a password stay on this PC; the sharer is told.
         let secrets: Vec<String> = self
@@ -1781,9 +1786,12 @@ impl ConfigView {
         }));
         let head = h_flex()
             .gap_2()
-            .child(div().flex_1().min_w_0().truncate().text_sm().child(format!("Share these settings with {group}")))
+            .child(div().flex_1().min_w_0().truncate().text_sm().child(match &lead {
+                Some(l) => format!("{l} shares these settings with {group}"),
+                None => format!("Share these settings with {group}"),
+            }))
             .when(usually, |d| d.child(widgets::chip(theme.muted_foreground).child("Usually personal")))
-            .child(switch);
+            .when(lead.is_none(), |d| d.child(switch));
         // Not `caption`: that one cuts to one line, and these wrap.
         let line = |text: String, cx: &App| div().text_xs().text_color(cx.theme().muted_foreground).whitespace_normal().child(text);
         let mut col = v_flex().gap_1p5().px_3().py_2().rounded(theme.radius).border_1().border_color(theme.border).child(head);
@@ -1815,7 +1823,10 @@ impl ConfigView {
             col = col.child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(line("You keep your own settings for this mod. Friends' changes wait until you sync again.".into(), cx)))
+                    .child(div().flex_1().min_w_0().child(line(
+                        format!("You keep your own settings for this mod. {} changes wait until you sync again.", lead.as_ref().map_or("Friends'".to_string(), |l| format!("{l}'s"))),
+                        cx,
+                    )))
                     .child(Button::new("cfg-share-sync").outline().small().label("Sync again").on_click(cx.listener(move |this, _, _, cx| {
                         let r = this.root.clone();
                         this.store.update(cx, |s, cx| s.keep_settings(&r, &m3, false, cx));
@@ -1829,7 +1840,10 @@ impl ConfigView {
                 h_flex()
                     .gap_2()
                     .child(div().flex_1().min_w_0().child(line(
-                        format!("Changes you make here go to everyone in {group}. Only the settings you change travel, so each friend keeps their other settings.{by}"),
+                        match &lead {
+                            Some(l) => format!("What {l} changes here reaches you. What you change stays on this PC until {l} changes the same setting."),
+                            None => format!("Changes you make here go to everyone in {group}. Only the settings you change travel, so each friend keeps their other settings.{by}"),
+                        },
                         cx,
                     )))
                     .child(Button::new("cfg-share-keep").ghost().small().label("Keep mine").on_click(cx.listener(move |this, _, _, cx| {

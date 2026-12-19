@@ -35,7 +35,9 @@ pub struct SyncJava {
     pub group: String,
     /// The keys switched on: shared from here, or followed.
     pub on: BTreeSet<Key>,
-    /// The ones this PC's changes go out for.
+    /// Who leads the group, when that is someone else.
+    pub lead: Option<String>,
+    /// The ones this PC's changes go out for: none under someone's lead.
     pub shares: BTreeSet<Key>,
     /// Each Java key's group value, when someone shared one.
     pub theirs: Vec<(Key, Option<hopper::java_sync::Theirs>)>,
@@ -336,8 +338,25 @@ impl Store {
             // each tick it ran over. A quick change ends before the next tick.
             let working = self.is_busy(&root);
             let jar_files = self.jar_group_files(&group);
+            let fresh_groups = self.groups_fresh();
+            let led = self.settings.friend_groups.iter().find(|g| g.id == group).map(|g| synccore::Lead {
+                lead: g.lead.clone(),
+                era: g.lead_seq,
+                maker: g.owner.clone(),
+                caught_up: self.mailbox_seq >= g.lead_seq,
+            });
             let Some(slot) = self.sync.slots.get_mut(&local_id) else { continue };
             slot.group = group.clone();
+            // Who leads, before anything made here is taken in or sent. Not
+            // under a post or an apply: what they carry was made before.
+            if let Some(led) = led.as_ref().filter(|_| fresh_groups && !slot.posting && !slot.applying)
+                && slot.engine.set_lead(led)
+            {
+                slot.dirty = true;
+                // What was asked under the old rule isn't asked any more.
+                slot.hidden.clear();
+            }
+            let knows_lead = fresh_groups && led.is_none_or(|l| slot.engine.era >= l.era);
             if let Some(f) = fresh {
                 slot.snap = f.snap;
                 for (jar, v) in f.jars {
@@ -456,6 +475,7 @@ impl Store {
             // Post what the group hasn't got.
             let to: Vec<String> = members.iter().map(|(id, _)| id.clone()).collect();
             let post = (healthy || force)
+                && knows_lead
                 && !push_wait
                 && !((working || ahead) && !slot.applying && slot.engine.unsent(&to) > 0)
                 && !slot.posting
@@ -692,6 +712,10 @@ impl Store {
             let people = synccore::cards::authors(&slot.engine);
             for (name, n) in &got.by_author {
                 let Some((id, _)) = people.iter().find(|(_, shown)| shown == name) else { continue };
+                // Nothing of the others' came in here.
+                if slot.engine.led() && *id != slot.engine.lead {
+                    continue;
+                }
                 match slot.away.iter_mut().find(|a| a.id == *id) {
                     Some(a) => a.changes += n,
                     None => slot.away.push(AwayNote { id: id.clone(), name: name.clone(), changes: *n, since: before }),
@@ -852,7 +876,8 @@ impl Store {
                     log::warn!("a synced change didn't go in ({:?}): {why}", r.key);
                     // The friend's shown name, never their mailbox id.
                     let who = slot.engine.log.changes.get(&r.by).map(|(c, _)| c.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "a friend".into());
-                    let line = format!("Couldn't take in {who}'s change. {why} Hopper tries again.");
+                    // Number 0 is no friend's change: the player matched the lead.
+                    let line = if r.by.n == 0 { format!("Couldn't match the group. {why} Hopper tries again.") } else { format!("Couldn't take in {who}'s change. {why} Hopper tries again.") };
                     if slot.said.insert(format!("{:?}|{}", r.key, r.by.n)) {
                         said.push(line);
                     }
@@ -1148,7 +1173,24 @@ impl Store {
             from,
             push_by_hand: self.settings.push_by_hand && !self.push_now.contains(local_id),
             checked: self.mailbox_checked,
+            follows: slot.engine.follows().then(|| {
+                let name = self.lead_followed(root).unwrap_or_else(|| "the lead".into());
+                (name, self.sync_drift_rows(root).len() + self.settings_apart(root).iter().map(|(_, n)| n).sum::<usize>())
+            }),
         }))
+    }
+
+    /// Whether the copy of the instance `id` has something another way than
+    /// its group that isn't a change on its way.
+    pub(super) fn sync_differs_on_purpose(&self, id: &str) -> bool {
+        self.sync.slots.get(id).is_some_and(|s| !s.engine.pins.is_empty())
+    }
+
+    /// Who led the copy's group when, for its shared settings, with who does
+    /// now and the number of that choice. None: not settled here yet.
+    pub(super) fn sync_led(&self, id: &str, lead_seq: u64) -> Option<(String, u64, Vec<hopper::configsync::Led>)> {
+        let e = &self.sync.slots.get(id)?.engine;
+        (self.groups_fresh() && e.era == lead_seq).then(|| (e.lead.clone(), e.era, e.led_times()))
     }
 
     /// This PC's own group changes the friends service has not taken yet,
@@ -1302,7 +1344,13 @@ impl Store {
         let Some(slot) = self.sync.slots.values_mut().find(|s| s.root == root) else { return };
         let drifts: Vec<_> = slot.engine.drift(&slot.snap).into_iter().filter(|d| keys.as_ref().is_none_or(|k| k.contains(&d.key))).collect();
         let batch = format!("{}:drift:{}", slot.engine.me, unix_now());
-        let edits = if keys.is_some() { local::row_edits(&drifts, &batch) } else { local::share_edits(&drifts, &batch) };
+        let mut edits = if keys.is_some() { local::row_edits(&drifts, &batch) } else { local::share_edits(&drifts, &batch) };
+        // What was kept here under a lead goes out as it is here: done in
+        // Hopper, so as the player's own change, not one made outside it.
+        edits.extend(slot.engine.apart().into_iter().filter(|a| keys.as_ref().is_some_and(|k| k.contains(&a.key))).map(|a| {
+            let why = if a.key == Key::Pack { Why::PackUpdate { mode: PackMode::default(), picks: PackPicks::default() } } else { Why::Player };
+            Edit { key: a.key, now: a.here, why, batch: batch.clone() }
+        }));
         for e in edits {
             let (key, now) = (e.key.clone(), e.now.clone());
             slot.engine.record(e, 0);
@@ -1368,7 +1416,9 @@ impl Store {
     /// "Put back": the changes `member` made since `since` become one batch of
     /// this player's Undo records, which every PC follows.
     pub fn sync_undo_member(&mut self, root: &Path, member: &str, since: u64, cx: &mut Context<Self>) {
-        let Some(slot) = self.sync.slots.values_mut().find(|s| s.root == root) else { return };
+        // A follower can't put it back for the others; their own copy changes
+        // like any mod of theirs.
+        let Some(slot) = self.sync.slots.values_mut().find(|s| s.root == root && !s.engine.follows()) else { return };
         for e in slot.engine.undo_member(member, since) {
             slot.engine.record(e, 0);
         }
@@ -1382,7 +1432,8 @@ impl Store {
     /// What a pack update to `version` does on each PC, for the update dialog
     /// (`mode`: what the player ticked).
     pub fn sync_pack_plan(&self, root: &Path, version: &str, mode: PackMode) -> Option<synccore::PackPlan> {
-        let slot = self.sync.slots.values().find(|s| s.root == root)?;
+        // Nobody gets a follower's update.
+        let slot = self.sync.slots.values().find(|s| s.root == root && !s.engine.follows())?;
         Some(slot.engine.pack_plan(version, mode))
     }
 
@@ -1431,7 +1482,21 @@ impl Store {
 
     /// "Make my copy match": the mods folder goes back to what was applied
     /// (`keys`: only these; a row of "This PC differs"). Nothing is sent.
+    /// What was changed here under a lead goes back to the group's with the
+    /// next plan.
     pub fn sync_put_back_keys(&mut self, root: &Path, keys: Option<Vec<Key>>, cx: &mut Context<Self>) {
+        if keys.is_none() {
+            self.settings_match(root);
+        }
+        if let Some(slot) = self.sync.slots.values_mut().find(|s| s.root == root) {
+            let back: Vec<Key> = slot.engine.apart().into_iter().map(|a| a.key).filter(|k| keys.as_ref().is_none_or(|keys| keys.contains(k))).collect();
+            if !back.is_empty() {
+                slot.engine.match_group(&back);
+                slot.dirty = true;
+                Self::sync_save(slot);
+                cx.notify();
+            }
+        }
         let Some((local_id, slot)) = self.sync.slots.iter().find(|(_, s)| s.root == root) else { return };
         let local_id = local_id.clone();
         let drifts = slot.engine.drift(&slot.snap);
@@ -1511,7 +1576,9 @@ impl Store {
                 (k.clone(), t)
             })
             .collect();
-        Some(SyncJava { group, on: slot.engine.java_on(), shares: slot.engine.shared.clone(), theirs, old: self.sync_old_friends(root) })
+        let lead = slot.engine.follows().then(|| self.lead_followed(root)).flatten();
+        let shares = if lead.is_some() { BTreeSet::new() } else { slot.engine.shared.clone() };
+        Some(SyncJava { group, on: slot.engine.java_on(), shares, lead, theirs, old: self.sync_old_friends(root) })
     }
 
     /// The friend whose change `key` of the group copy at `root` holds now,

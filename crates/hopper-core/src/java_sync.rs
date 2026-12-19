@@ -257,6 +257,11 @@ fn capital(s: &str) -> String {
 /// The line under the rows: how the switches work.
 pub const HOW: &str = "What the group shares is used here by itself. Change one yourself and yours stays on this PC. A switch you turn on goes both ways.";
 
+/// [`HOW`] while someone else leads the group.
+pub fn how_led(lead: &str) -> String {
+    format!("What {lead} shares is used here by itself. Change one yourself and yours stays on this PC. If {lead} changes it later, you get {lead}'s.")
+}
+
 /// The group popover's summary of what the copy syncs: "Synced with the group:
 /// Java arguments and Java version. Memory stays yours." None when nothing is
 /// switched on.
@@ -330,6 +335,13 @@ pub fn save_line(group: &str, on: &dyn Fn(&Key) -> bool, follows: &dyn Fn(&Key) 
         s.push_str(&format!(" {} {verb} yours.", capital(&n)));
     }
     Some(s)
+}
+
+/// [`save_line`] for a follower of the group's lead: nothing goes out, and
+/// the lead's next change of the same thing still lands.
+pub fn save_line_led(lead: &str, follows: &dyn Fn(&Key) -> bool, old: &LaunchSettings, new: &LaunchSettings) -> Option<String> {
+    let own: Vec<String> = changed(old, new).into_iter().filter(|k| follows(k)).map(|k| lower(title(&k))).collect();
+    (!own.is_empty()).then(|| format!("Saving keeps your own {} on this PC until {lead} changes it.", and_list(&own)))
 }
 
 /// What switching a key on asks first, when it replaces this PC's value:

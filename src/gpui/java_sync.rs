@@ -49,7 +49,8 @@ pub fn block(store: &Entity<Store>, root: &Path, cx: &mut App) -> Option<AnyElem
     if let Some(sum) = hopper::java_sync::summary(&|k| sj.on.contains(k)) {
         foot = foot.child(widgets::fine_print(sum, cx).text_color(theme.foreground));
     }
-    foot = foot.child(widgets::fine_print(hopper::java_sync::HOW, cx));
+    let how = sj.lead.as_deref().map_or_else(|| hopper::java_sync::HOW.to_string(), hopper::java_sync::how_led);
+    foot = foot.child(widgets::fine_print(how, cx));
     Some(card.child(foot).into_any_element())
 }
 
