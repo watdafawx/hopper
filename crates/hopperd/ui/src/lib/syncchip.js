@@ -28,6 +28,8 @@ export function serverLook(state, other = '') {
   }
 }
 
+// The Restart chip's heading: how many changes load after a restart (hopper-core's restart_list::title).
+export const restartTitle = (n) => (n === 1 ? '1 change loads after a restart' : `${n} changes load after a restart`);
 // "Restart to load" while the server runs: what changed since it started loads only after a
 // restart. It stands alone beside the sync chips (never merged with them) and needs nothing now.
 export function restartLook(changed, what = 'server') {

@@ -657,11 +657,11 @@ pub fn preview(name: &str) -> Vec<Chip> {
     let restart = |changed: bool| {
         let look = hopper::syncchip::restart_look(changed, "game");
         let (title, line) = if changed {
-            ("Changed while the game runs", "Restart it to load the changes.")
+            (hopper::restart_list::title(3), "The real chip lists each mod here; the preview has none to name.")
         } else {
-            ("Waiting for the game to close", "2 old files the game still has open will be removed when it closes.")
+            ("Waiting for the game to close".to_string(), "2 old files the game still has open will be removed when it closes.")
         };
-        let mut chip = make("restart", look, title, line, None, "Hide");
+        let mut chip = make("restart", look, &title, line, None, "Hide");
         for a in &mut chip.sections[0].actions {
             a.icon = None;
             a.primary = false;

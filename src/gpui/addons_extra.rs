@@ -1999,7 +1999,8 @@ impl AddonsView {
     /// close. Each part has its Hide, as the strips had their ✕.
     pub(crate) fn restart_chip(&self, inst: &Instance, cx: &App) -> Option<crate::sync_chip::Chip> {
         use crate::sync_chip::{Action, Chip, Section};
-        let changed = self.store.read(cx).changed_while_running(&inst.root);
+        let rows = self.store.read(cx).changes_while_running(&inst.root).to_vec();
+        let changed = !rows.is_empty();
         let waiting = self.waiting_line(inst, cx);
         if !changed && waiting.is_none() {
             return None;
@@ -2008,11 +2009,12 @@ impl AddonsView {
         let mut sections = Vec::new();
         if changed {
             let (store, root) = (self.store.clone(), inst.root.clone());
+            let (list_store, list_root) = (store.clone(), root.clone());
             sections.push(Section {
-                title: "Changed while the game runs".into(),
-                line: "Restart it to load the changes.".into(),
+                title: hopper::restart_list::title(rows.len()).into(),
+                line: "".into(),
                 progress: None,
-                body: None,
+                body: Some(std::rc::Rc::new(move |_, cx| crate::restart_list::view(rows.clone(), &list_store, &list_root, cx))),
                 actions: vec![hide(
                     "Hide",
                     std::rc::Rc::new(move |_, cx| {

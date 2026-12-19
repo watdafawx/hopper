@@ -64,7 +64,7 @@ impl Store {
             let root = changed_root(&c).to_path_buf();
             // Mods or packs changed under a running game: say so in its tabs.
             if let Change::Content(_, Area::Mods | Area::ResourcePacks | Area::ShaderPacks) = &c {
-                self.note_content(&root);
+                self.note_content(&root, false, cx);
             }
             // Loose or external edits in `mods/` don't change `inst.addons`,
             // so bump the pack/server file rev to refresh paired comparisons.
@@ -163,6 +163,8 @@ impl Store {
             log::info!("{}: found a new instance", root.display());
         }
         self.put_instance(*inst);
+        // Its entries name what changed under a running game.
+        self.note_content(&root, true, cx);
         if new {
             self.instances.sort_by_key(|i| i.name.to_lowercase());
             self.check_updates(&root, false);

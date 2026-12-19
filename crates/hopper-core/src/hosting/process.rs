@@ -303,6 +303,12 @@ struct Shared {
     /// Its mods when it started ([`crate::disk_watch::content_stamp`]),
     /// to tell whether they changed since.
     started_with: Option<std::collections::BTreeSet<(String, u64)>>,
+    /// What was known of those mods then (names, projects), so an update
+    /// reads as the mod it was and not as one removed and one added.
+    started_known: Vec<crate::restart_list::Known>,
+    /// When that stamp was taken (unix seconds): History is read from here, so
+    /// nobody is named for a change from before Hopper looked.
+    started_known_at: i64,
     exit: Option<Option<i32>>,
     info: Option<RunInfo>,
     root: PathBuf,
@@ -739,7 +745,30 @@ impl LocalServer {
             return false;
         }
         let Some(start) = self.lock().started_with.clone() else { return false };
-        crate::disk_watch::content_stamp(&self.root) != start
+        crate::restart_list::differs(&start, &crate::disk_watch::content_stamp(&self.root))
+    }
+
+    /// What changed since it started, one row per mod or pack (empty while
+    /// it's stopped). Reads History folders from the start on to name who,
+    /// so ask it when the list is opened, not on every refresh.
+    pub fn changes_since_start(&self) -> Vec<crate::restart_list::Row> {
+        if !self.state().is_alive() {
+            return Vec::new();
+        }
+        let (start, mut known, since) = {
+            let g = self.lock();
+            let Some(start) = g.started_with.clone() else { return Vec::new() };
+            (start, g.started_known.clone(), g.started_known_at)
+        };
+        let now = crate::disk_watch::content_stamp(&self.root);
+        // A new file is named by what the server knows of it now.
+        known.extend(self.known_mods());
+        crate::restart_list::rows(&start, &now, &known, &crate::restart_list::actors_since(&self.root, since))
+    }
+
+    /// The mods this server's list names, to word what changed.
+    fn known_mods(&self) -> Vec<crate::restart_list::Known> {
+        crate::instances::load(&self.root).map(|i| crate::restart_list::known_of(&i.addons)).unwrap_or_default()
     }
 
     /// Starts the server as its run.bat would. Fails when it is already
@@ -893,6 +922,7 @@ impl LocalServer {
             (proc, Some(info))
         };
         let stamp = crate::disk_watch::content_stamp(&self.root);
+        let known = self.known_mods();
         let run = {
             let mut g = self.lock();
             g.run += 1;
@@ -907,6 +937,8 @@ impl LocalServer {
             g.exit = None;
             g.started_at = Some(started);
             g.started_with = Some(stamp);
+            g.started_known = known;
+            g.started_known_at = started.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
             g.root = self.root.clone();
             g.info = info;
             g.feed = Feed::open(&path);
@@ -994,6 +1026,8 @@ impl LocalServer {
             g.started_at = Some(UNIX_EPOCH + Duration::from_secs(info.started));
             // Found running: what it loaded is unknown, so from now.
             g.started_with = Some(crate::disk_watch::content_stamp(&self.root));
+            g.started_known = self.known_mods();
+            g.started_known_at = crate::time::now() as i64;
             g.root = self.root.clone();
             g.info = Some(info);
             g.feed = Feed::open(&path);

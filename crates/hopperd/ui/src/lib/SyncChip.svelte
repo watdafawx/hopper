@@ -9,7 +9,7 @@
 
   // chips: [{ look, title, line, actions: [{ label, primary, disabled, run }], progress }]. The
   // Restart and "Needs you" chips stand alone beside the sync chips ([syncchip.js] `standsAlone`).
-  // A chip may bring its own popover body (`body`, a snippet; `wide` for a list) and `autoOpen`
+  // A chip may bring its own popover body (`body`, a snippet; `wide` for a list), or a `list` snippet between its title and buttons (`mid`: a little wider) and `autoOpen`
   // keys: its popover opens by itself the first time one of them is seen in this browser tab. A chip
   // with `onclick` (a summary of the page's notice dock) has no popover: a click runs it.
   let { chips = [], room = 0 } = $props();
@@ -78,15 +78,16 @@
         </button>
         {#if open === x.key}
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-          <div class="popover spop" use:keepInside class:wide={x.sections.some((c) => c.wide)} role="dialog" aria-label="Details" onclick={(e) => e.stopPropagation()}>
+          <div class="popover spop" use:keepInside class:wide={x.sections.some((c) => c.wide)} class:mid={x.sections.some((c) => c.mid)} role="dialog" aria-label="Details" onclick={(e) => e.stopPropagation()}>
             {#each x.sections as c, i (i)}
               {#if i}<div class="spsep"></div>{/if}
               {#if c.body}
                 {@render c.body()}
               {:else}
               <div class="spsec">
-                <b>{c.title}</b>
+                {#if c.title}<b>{c.title}</b>{/if}
                 {#if c.line}<span class="muted small">{c.line}</span>{/if}
+                {#if c.list}{@render c.list()}{/if}
                 {#if c.progress != null}<span class="spprog"><i style:width="{Math.round(c.progress * 100)}%"></i></span>{/if}
                 {#if c.actions?.length}
                   <span class="spacts">{#each c.actions as a (a.label)}<button class="btn sm" class:go={a.primary} disabled={a.disabled} onclick={() => (a.run(), (open = null))}>{a.label}</button>{/each}</span>
@@ -124,6 +125,7 @@
   @media (prefers-reduced-motion: reduce) { .si.spin, .sbar { animation: none; } }
   .spop { position: absolute; z-index: 30; top: calc(100% + 6px); left: 0; width: min(19.5rem, calc(100vw - 24px)); padding: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
   .spop.wide { width: min(32rem, calc(100vw - 24px)); }
+  .spop.mid { width: min(24rem, calc(100vw - 24px)); }
   .spsec { display: flex; flex-direction: column; gap: 4px; }
   .spsep { border-top: 1px solid var(--line); }
   .spprog { height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--text) 12%, transparent); overflow: hidden; }

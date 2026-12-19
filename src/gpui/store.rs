@@ -184,6 +184,9 @@ pub enum Msg {
     Crashed(PathBuf, Option<hopper::crashdetect::Crash>),
     /// A saved crash read again with today's rules (no notification).
     CrashReread(PathBuf, hopper::crashdetect::Crash),
+    /// Who History says changed an instance's files since its running game's
+    /// content was last compared (see [`Store::note_content`]).
+    Actors(PathBuf, HashMap<String, String>),
     /// A running game wrote a crash report and is still open (its error
     /// screen).
     LiveCrash(PathBuf, hopper::crashdetect::Crash),
@@ -523,10 +526,19 @@ fn anim_parts(key: &str) -> (&str, Option<u32>, crate::anim::Limits) {
     }
 }
 
-/// A running game's content when it started, and whether it changed since.
+/// A running game's content when it started, and what changed since.
 struct StartedWith {
     stamp: std::collections::BTreeSet<(String, u64)>,
-    changed: bool,
+    /// What was known of those files then, to name an update as the mod it was.
+    known: Vec<hopper::restart_list::Known>,
+    /// When the stamp was taken (unix seconds): History is read from here, so
+    /// nobody is named for a change from before Hopper looked.
+    at: i64,
+    /// One row per mod or pack that loads differently now; empty when nothing does.
+    rows: Vec<hopper::restart_list::Row>,
+    /// Who History says changed each file since `at`, by file name. It may
+    /// arrive after the rows ([`Msg::Actors`]).
+    who: HashMap<String, String>,
     dismissed: bool,
 }
 
@@ -655,7 +667,7 @@ pub struct Store {
     /// Daily restarts, crash restarts and autostart for hosted servers.
     scheduler: Option<hopper::hosting::Scheduler>,
     /// What each running game started with, to tell whether its content
-    /// changed since (see [`Store::changed_while_running`]).
+    /// changed since (see [`Store::changes_while_running`]).
     started_with: HashMap<PathBuf, StartedWith>,
     /// Servers synced while they ran, by folder: when the server had
     /// started then (the panel's word; empty when unknown). Gone once it
@@ -1693,7 +1705,7 @@ impl Store {
                     self.server_files_changed(&root);
                 }
                 self.prune_fetches(&root);
-                self.note_content(&root);
+                self.note_content(&root, true, cx);
                 self.read_waiting(&root);
                 self.want_group_needs(&root);
                 self.tidy_left_out(&root);
@@ -1714,7 +1726,9 @@ impl Store {
                 for root in now.keys().filter(|k| !self.running.contains_key(*k)) {
                     self.warnings.remove(root);
                     let stamp = hopper::disk_watch::content_stamp(root);
-                    self.started_with.insert(root.clone(), StartedWith { stamp, changed: false, dismissed: false });
+                    let known = self.instance(root).map(|i| hopper::restart_list::known_of(&i.addons)).unwrap_or_default();
+                    let at = hopper::time::now() as i64;
+                    self.started_with.insert(root.clone(), StartedWith { stamp, known, at, rows: Vec::new(), who: HashMap::new(), dismissed: false });
                 }
                 self.started_with.retain(|k, _| now.contains_key(k));
                 if self.settings.record_sessions {
@@ -1799,6 +1813,7 @@ impl Store {
                 list.extend(w);
                 cx.notify();
             }
+            Msg::Actors(root, who) => self.on_actors(&root, who, cx),
             // A saved crash read again: no news, just a better guess.
             Msg::CrashReread(root, c) => {
                 hopper::crashdetect::save(&root, &c);
@@ -2744,11 +2759,12 @@ impl Store {
         self.crashes.get(root).is_some_and(|c| c.is_some())
     }
 
-    /// Whether mods or packs changed while the game runs, so the content
-    /// tabs say they apply on its next start. Not shown just because the
-    /// game runs: players know that; only once something changed.
-    pub fn changed_while_running(&self, root: &Path) -> bool {
-        self.started_with.get(root).is_some_and(|s| s.changed && !s.dismissed)
+    /// What changed under the running game, one row per mod or pack, so the
+    /// Restart chip says what its next start loads. Not shown just because
+    /// the game runs: players know that; only once something changed. Empty
+    /// while nothing did, or once the player closed it.
+    pub fn changes_while_running(&self, root: &Path) -> &[hopper::restart_list::Row] {
+        self.started_with.get(root).filter(|s| !s.dismissed).map_or(&[], |s| &s.rows)
     }
 
     /// The player closed that note: it stays closed until the content
@@ -2775,15 +2791,51 @@ impl Store {
         self.live_syncs.remove(server);
     }
 
-    /// Compares a running game's content with what it started with.
-    /// Changed back (a mod turned off and on again) counts as unchanged.
-    pub(crate) fn note_content(&mut self, root: &Path) {
+    /// Compares a running game's content with what it started with, into
+    /// rows. Changed back (a mod turned off and on again) leaves the list;
+    /// a mod added or removed while turned off changes nothing the game
+    /// loads, so it isn't one. `ask_who`: the change just ended an action
+    /// whose History entry is written by now, so ask who made it (the rows
+    /// that changed ask too).
+    pub(crate) fn note_content(&mut self, root: &Path, ask_who: bool, cx: &mut Context<Self>) {
+        let now_known = self.instance(root).map(|i| hopper::restart_list::known_of(&i.addons)).unwrap_or_default();
         let Some(s) = self.started_with.get_mut(root) else { return };
-        let changed = hopper::disk_watch::content_stamp(root) != s.stamp;
-        if changed != s.changed {
-            s.changed = changed;
+        let now = hopper::disk_watch::content_stamp(root);
+        let mut known = s.known.clone();
+        known.extend(now_known);
+        let rows = hopper::restart_list::rows(&s.stamp, &now, &known, &s.who);
+        let same = rows.len() == s.rows.len() && rows.iter().zip(&s.rows).all(|(a, b)| (a.kind, &a.file, &a.from, &a.to) == (b.kind, &b.file, &b.from, &b.to));
+        if rows.is_empty() != s.rows.is_empty() {
             s.dismissed = false;
         }
+        let icons: Vec<String> = rows.iter().map(|r| r.icon.clone()).filter(|i| !i.is_empty()).collect();
+        let (at, ask) = (s.at, !rows.is_empty() && (ask_who || !same));
+        s.rows = rows;
+        for icon in &icons {
+            self.want_image(icon);
+        }
+        if ask {
+            // History's folders are read off the UI thread.
+            let root = root.to_path_buf();
+            self.spawn(move || Msg::Actors(root.clone(), hopper::restart_list::actors_since(&root, at)));
+        }
+        if !same {
+            cx.notify();
+        }
+    }
+
+    /// History named who made the changes under a running game.
+    fn on_actors(&mut self, root: &Path, who: HashMap<String, String>, cx: &mut Context<Self>) {
+        let Some(s) = self.started_with.get_mut(root) else { return };
+        if s.who == who {
+            return;
+        }
+        s.who = who;
+        let mut known = s.known.clone();
+        known.extend(self.instance(root).map(|i| hopper::restart_list::known_of(&i.addons)).unwrap_or_default());
+        let Some(s) = self.started_with.get_mut(root) else { return };
+        s.rows = hopper::restart_list::rows(&s.stamp, &hopper::disk_watch::content_stamp(root), &known, &s.who);
+        cx.notify();
     }
 
     pub fn jobs(&self) -> &Jobs {

@@ -54,6 +54,7 @@ fn de_ids<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u64>, D::Error> 
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/api/v1/servers/{id}/mods/list", get(list))
+        .route("/api/v1/servers/{id}/mods/restart-changes", get(restart_changes))
         .route("/api/v1/servers/{id}/mods/meta", put(set_meta))
         .route("/api/v1/servers/{id}/mods/identify", post(identify))
         .route("/api/v1/servers/{id}/mods/records", put(put_records))
@@ -348,6 +349,32 @@ pub(crate) fn instance(e: &Entry) -> anyhow::Result<Instance> {
         forget_updates(&e.id);
     }
     Ok(i)
+}
+
+/// What changed since the server started, for its "Restart to load" chip:
+/// one row per mod or pack. Asked when the chip's popover opens, not with
+/// the server list, because it reads History to name who.
+async fn restart_changes(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    method: Method,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let e = entry(&app, &headers, &method, &id)?;
+    // Not "by you": the page's own user did that.
+    let me = changer(&app, &headers, &method).name;
+    let rows = blocking(move || Ok(e.server.changes_since_start())).await?;
+    let rows: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "kind": r.kind.label(), "name": r.name, "file": r.file, "icon": icon_url(&r.icon),
+                "project_id": id_str(r.project), "from": r.from, "to": r.to,
+                "by": r.by.filter(|n| *n != me),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "rows": rows })))
 }
 
 fn side_label(env: &str) -> &str {

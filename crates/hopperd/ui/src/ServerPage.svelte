@@ -24,6 +24,7 @@
   import { unseen, markSeen } from './lib/crashseen.svelte.js';
   import ServerLogs from './ServerLogs.svelte';
   import ModPeek from './ModPeek.svelte';
+  import RestartList from './RestartList.svelte';
   import Spark from './Spark.svelte';
   import Files from './Files.svelte';
   import Editor from './Editor.svelte';
@@ -147,8 +148,11 @@
     s?.changed_since_start && !restartHidden
       ? {
           look: restartLook(true, 'server'),
-          title: 'Changed while the server runs',
-          line: 'Restart it to load the changes.',
+          // The list says what changed (it asks the panel when the popover opens), under its own heading.
+          title: '',
+          line: '',
+          list: restartList,
+          mid: true,
           actions: [
             { label: 'Restart', primary: true, disabled: s.state === 'stopping', run: () => askPower(s, 'restart') },
             { label: 'Hide', run: () => (restartHidden = true) },
@@ -161,6 +165,8 @@
   const needs = $derived(needsChip(notices, id));
   // A start that looks stuck, or a crash: the chip right after the state pill.
   const run = $derived(runChip(notices, id));
+  // A mod's name in that list opens its peek on the Mods tab (beside the list it is in), else the tab.
+  const openRestartMod = (file) => (modsShared.peek ? modsShared.peek(file) : nav('mods'));
   const headChips = $derived([...(run ? [run] : []), ...syncChips, ...(needs ? [needs] : []), ...(restartChip ? [restartChip] : [])]);
   // The relay setup dialog (this panel's own servers, owner only).
   let relaySetup = $state(false);
@@ -323,6 +329,9 @@
     leave(panel);
   });
 </script>
+
+<!-- The Restart chip's list (see restartChip). -->
+{#snippet restartList()}<RestartList server={s} openMod={openRestartMod} />{/snippet}
 
 {#if !s}
   <div class="pad muted">{feed.servers.length ? 'No server with that id.' : panel && panel.state !== 'ok' ? `Can't reach ${panel.name} right now.` : 'Loading…'}</div>

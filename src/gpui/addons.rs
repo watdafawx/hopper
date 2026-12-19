@@ -1321,7 +1321,9 @@ impl AddonsView {
         (m.rollbacks.len(), m.rolling.len()).hash(&mut h);
         self.change_sig(cx).hash(&mut h);
         self.crash_stop.as_ref().map(|(st, _)| st.file_name.clone()).hash(&mut h);
-        self.store.read(cx).changed_while_running(self.root.as_deref().unwrap_or(Path::new(""))).hash(&mut h);
+        for r in self.store.read(cx).changes_while_running(self.root.as_deref().unwrap_or(Path::new(""))) {
+            (r.kind as u8, &r.file, &r.from, &r.to, &r.by).hash(&mut h);
+        }
         h.finish()
     }
 
