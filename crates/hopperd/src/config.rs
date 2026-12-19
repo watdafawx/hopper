@@ -87,8 +87,10 @@ pub struct Config {
     pub compare_before_switch: bool,
     /// Pack updates are clean: every pack mod and file becomes the server
     /// pack's, like the CurseForge app. Off (the default): "Keep changes",
-    /// which previews first.
-    pub clean_pack_updates: bool,
+    /// which previews first. A new key: the old `clean_pack_updates = true`
+    /// in existing configs was only the old default (every save wrote it),
+    /// not a choice, so it is ignored (and gone after the next save).
+    pub pack_update_clean_default: bool,
     /// The choice per server id, once picked there (true = clean).
     pub pack_update_clean: std::collections::HashMap<String, bool>,
     /// How long each server's `.hopper-backups` keeps the files behind Undo.
@@ -135,7 +137,7 @@ impl Default for Config {
             check_updates: true,
             skip_auto_up_to: None,
             compare_before_switch: false,
-            clean_pack_updates: false,
+            pack_update_clean_default: false,
             pack_update_clean: Default::default(),
             backup_retention: Default::default(),
             files_changes: false,
@@ -289,6 +291,32 @@ mod tests {
         c.save(&dir).unwrap();
         let back = Config::load_or_create(&dir).unwrap();
         assert_eq!((back.sftp_port, back.sftp_last_port), (0, 2222));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every save wrote `clean_pack_updates = true`, the old default, so an
+    /// existing install has it without ever choosing it: it opens on Keep
+    /// changes. A choice made after that is kept, and so are the per-server
+    /// ones.
+    #[test]
+    fn an_old_clean_pack_updates_default_is_ignored_and_a_new_choice_survives() {
+        let dir = temp("clean");
+        std::fs::write(dir.join(FILE), "port = 9000\nclean_pack_updates = true\n\n[pack_update_clean]\nsrv1 = true\nsrv2 = false\n").unwrap();
+        let mut c = Config::load_or_create(&dir).unwrap();
+        assert!(!c.pack_update_clean_default, "the old saved value is not a choice");
+        assert_eq!((c.pack_update_clean.get("srv1"), c.pack_update_clean.get("srv2")), (Some(&true), Some(&false)), "per-server choices are read");
+        // Saving drops the old key.
+        c.save(&dir).unwrap();
+        let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(!text.contains("clean_pack_updates"), "{text}");
+        assert!(!Config::load_or_create(&dir).unwrap().pack_update_clean_default);
+        // The owner picks Clean update as the default: it stays through save and load.
+        c.pack_update_clean_default = true;
+        c.pack_update_clean.insert("srv3".into(), true);
+        c.save(&dir).unwrap();
+        let back = Config::load_or_create(&dir).unwrap();
+        assert!(back.pack_update_clean_default);
+        assert_eq!((back.pack_update_clean.get("srv1"), back.pack_update_clean.get("srv3")), (Some(&true), Some(&true)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

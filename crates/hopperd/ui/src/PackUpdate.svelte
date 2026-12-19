@@ -115,8 +115,9 @@
     jobId = mine;
     let job = null;
     try {
-      // A clean update takes the pack's files as they are: no comparison.
-      job = (await post(`${base}/pack/plan`, { file: fileId, compare: !clean })).job;
+      // Always compared: a clean update lists the server's edits from it, and
+      // switching Clean / Keep only resets the picks, never the comparison.
+      job = (await post(`${base}/pack/plan`, { file: fileId, compare: true })).job;
       if (jobId !== mine) return post(`/jobs/${job}/cancel`).catch(() => {});
       jobId = job;
       const r = await followJob(job, (st) => jobId === job && (status = st));
@@ -137,8 +138,9 @@
     clean = on;
     api('/settings/pack-switch', { method: 'PUT', body: { server: server.id, clean: on } }).catch((e) => say(e.message, true));
     updateErr = '';
-    // The other kind of update is another comparison (and starts from its own defaults).
-    prepare();
+    section = null;
+    // The same comparison serves both kinds: only the picks start over.
+    if (plan) defaults(plan);
   }
 
   onMount(async () => {
@@ -188,10 +190,15 @@
   });
   const files = $derived(plan?.files || []);
   const conflicts = $derived(files.filter((f) => f.action === 'Conflict').map((f) => f.rel));
-  // Compared, but the server pack the server came from is unknown: the
-  // server's edits can't be told from the pack's, so every differing file is listed.
-  const unknown = $derived(!!plan && plan.compared && !plan.base_known);
-  const written = $derived(files.filter((f) => ['Add', 'Update', 'Merge'].includes(f.action) || (f.action === 'Conflict' && take.has(f.rel))));
+  // The server pack the server came from is unknown: the server's edits
+  // can't be told from the pack's, so every differing file is listed, and
+  // nothing is called an edit.
+  const unknown = $derived(!!plan && !plan.base_known);
+  const actionOf = $derived(new Map(files.map((f) => [f.rel, f.action])));
+  // A clean update also takes the pack's copy of files only the server
+  // edited (KeepYours) and of merged ones; a file the pack dropped goes.
+  // A merge nobody picked is written merged.
+  const written = $derived(files.filter((f) => ['Add', 'Update', 'Merge'].includes(f.action) || (['Conflict', 'KeepYours'].includes(f.action) && take.has(f.rel))));
   const changesLabel = $derived(
     plan ? `Changes · ${plural(mods.length, 'mod')} · ${plural(written.length, 'file')}`
       : planErr ? "Changes · couldn't prepare"
@@ -265,7 +272,8 @@
 
   const afterLine = $derived.by(() => {
     if (!plan) return '';
-    if (clean) return "all the pack's · undo from History";
+    // Left over in a clean update: the server's own settings (server.properties…).
+    if (clean) return `${edited.length ? `${edited.length} the server's · the rest the pack's` : "all the pack's"} · undo from History`;
     const pack = conflicts.filter((r) => take.has(r)).length;
     const mine = conflicts.length - pack;
     if (!mine) return "all the pack's";
@@ -280,8 +288,10 @@
     return `${head.join(', ')} and ${rest} more`;
   };
   const labelOf = (rel) => plan?.owners?.[rel]?.name || nameOf(rel);
-  /** The server's edits a clean update replaces (the files the pack's copy takes). */
-  const replacedRels = $derived(clean ? conflicts.filter((r) => take.has(r)) : []);
+  /** The server's edits a clean update replaces or removes, as the panel counts them (not a file a mod only wrote out again). */
+  const replacedRels = $derived(clean ? plan?.clean_replaced || [] : []);
+  /** Of those, the files the new pack no longer has: removed, not replaced. */
+  const removedEdited = $derived(replacedRels.filter((r) => actionOf.get(r) === 'KeepDropped'));
   /** From the screen's versions: "8.5 → 8.7". */
   const fromTo = $derived(shortVersions(pack.current.name, target?.name || ''));
 
@@ -363,7 +373,9 @@
 
   // What changes: server pack files.
   const newN = $derived(written.filter((f) => f.action === 'Add').length);
-  const mergedN = $derived(written.filter((f) => f.action === 'Merge').length);
+  // A merge a clean update takes the pack's copy of is a replaced file.
+  const isMerged = (f) => f.action === 'Merge' && !take.has(f.rel);
+  const mergedN = $derived(written.filter(isMerged).length);
   const filesText = $derived(
     !written.length ? 'No server pack files change'
       : !plan?.base_known ? `${plural(written.length, 'server pack file')} written: ${written.length - newN} replaced, ${newN} new`
@@ -373,9 +385,11 @@
   const fileRows = $derived(
     written
       .filter((f) => (filter === 1 ? f.action !== 'Add' : filter === 2 ? f.action === 'Add' : true))
-      .map((f) => ({ rel: f.rel, chip: f.action === 'Add' ? ['New', 'running'] : f.action === 'Merge' ? ['Merged', 'lan'] : ['Replaced', 'acc'], diff: f.action !== 'Add' })),
+      .map((f) => ({ rel: f.rel, chip: f.action === 'Add' ? ['New', 'running'] : isMerged(f) ? ['Merged', 'lan'] : ['Replaced', 'acc'], diff: f.action !== 'Add' })),
   );
-  const gone = $derived(files.filter((f) => f.action === 'Remove').map((f) => ({ rel: f.rel, chip: ['Removed', 'crashed'], diff: false })));
+  // Dropped by the pack: unedited ones always, edited ones when a clean update takes them (removed, not replaced).
+  const gone = $derived(files.filter((f) => f.action === 'Remove' || (f.action === 'KeepDropped' && take.has(f.rel))).map((f) => ({ rel: f.rel, chip: ['Removed', 'crashed'], diff: false })));
+  const goneEdited = $derived(gone.filter((g) => actionOf.get(g.rel) === 'KeepDropped').length);
 
   // What stays.
   const yourMods = $derived(plan?.your_mods || []);
@@ -388,7 +402,8 @@
       .filter((r) => matches(r.m.name) || matches(r.m.from))
       .sort((a, b) => Number(!!b.need) - Number(!!a.need) || a.m.name.localeCompare(b.m.name, undefined, { sensitivity: 'base' })),
   );
-  const edited = $derived(files.filter((f) => ['KeepYours', 'KeepDropped'].includes(f.action) || (f.action === 'Conflict' && !take.has(f.rel))).map((f) => ({ rel: f.rel, chip: ['Changed by you', ''], diff: true })));
+  // Files the update leaves as the server has them (in a clean update: only the server's own settings, server.properties…).
+  const edited = $derived(files.filter((f) => ['KeepYours', 'KeepDropped', 'Conflict'].includes(f.action) && !take.has(f.rel)).map((f) => ({ rel: f.rel, chip: ['Stays', ''], diff: f.action !== 'KeepDropped' })));
 
   function toggleKeep(file) {
     const s = new Set(keep);
@@ -435,7 +450,7 @@
       });
       finish();
       applying = null;
-      result = { ...r, mode, stayed, replaced: r.replaced || [] };
+      result = { ...r, mode, stayed, replaced: r.replaced || [], unknown };
       onDone();
       // The page changed while it ran: a toast says how it ended.
       if (closed) say(`${r.headline || `${name} updated to ${r.version}`}. ${String(r.summary || '').replace(/\.$/, '')}.`);
@@ -451,6 +466,14 @@
 
   // ---- after a clean update: the server's edits it replaced, to put back ----
   const putRows = $derived(result?.replaced || []);
+  const putRemoved = $derived(putRows.filter((f) => f.removed).length);
+  /** The heading over the files to put back, worded as what happened to them. */
+  const putHeading = $derived(
+    result?.unknown ? "Files that differed from the pack's"
+      : putRemoved === putRows.length ? "The server's edits that were removed"
+        : putRemoved ? "The server's edits that were replaced or removed"
+          : "The server's edits that were replaced",
+  );
   const shownPut = $derived(moreOpen ? putRows : putRows.slice(0, 2));
   // Drag across the tick boxes to tick (or untick) several.
   function tickDown(e, rel, ix) {
@@ -480,6 +503,12 @@
       putting = false;
     }
   }
+
+  // The window is as tall as its content on the screens after the update and
+  // while Changes has only a loading, error or no-server-pack message; the
+  // comparison itself (and the update running over it) keeps the full height,
+  // so nothing jumps while it works.
+  const compact = $derived(!!result || (tab === 1 && !plan));
 
   const strip = $derived(
     plan
@@ -563,13 +592,14 @@
   </div>
 {/snippet}
 
-<!-- A replaced file to put back: ticked to bring the server's copy back. -->
-{#snippet putRow(rel, ix)}
+<!-- A replaced (or removed) file to put back: ticked to bring the server's copy back. -->
+{#snippet putRow(rel, ix, removed)}
   <label class="pb row row-hover" data-pick-ix={ix}>
     <input type="checkbox" aria-label="Put back {labelOf(rel)}" checked={ticked.has(rel)} disabled={putting} onpointerdown={(e) => tickDown(e, rel, ix)} onclick={(e) => tickClick(rel, e)} />
     {@render ownerIcon(rel)}
     <span class="ell small nm" title={rel}>{labelOf(rel)}</span>
     <span class="ell tiny muted grow" title={rel}>{fileOf(rel)}</span>
+    {#if removed}<span class="chip crashed xs" title="The new pack doesn't have this file, so the update removed it.">Removed</span>{/if}
   </label>
 {/snippet}
 
@@ -606,7 +636,7 @@
 
 <div class="dialog-back" role="presentation" onclick={(e) => e.target === e.currentTarget && !applying && close()}>
   <div class="pair">
-    <div class="box popover col">
+    <div class="box popover col" class:full={!compact}>
       <h3 class="row">
         {#if pack.icon}<img class="pi" src={pack.icon} alt="" width="22" height="22" />{:else}<Package size={16} />{/if}
         <span class="ell">{result ? `${server.name} is on ${fromTo[1]}` : `Update ${server.name}`}</span><span class="sp"></span>
@@ -630,20 +660,21 @@
             {#if putRows.length}
               <div class="col g0" data-pick-list="putback">
                 <div class="row shead">
-                  <b class="small">The server's edits that were replaced</b><span class="chip xs">{putRows.length}</span>
+                  <b class="small">{putHeading}</b><span class="chip xs">{putRows.length}</span>
                   <span class="tiny muted">Tick the ones to put back</span>
                 </div>
-                {#each shownPut as f, ix (f.rel)}{@render putRow(f.rel, ix)}{/each}
+                {#each shownPut as f, ix (f.rel)}{@render putRow(f.rel, ix, f.removed)}{/each}
                 {#if putRows.length > shownPut.length}<button class="lh small more" onclick={() => (moreOpen = true)}><Caret size={13} />{putRows.length - shownPut.length} more</button>{/if}
               </div>
             {:else if !putNote}
-              <div class="small row"><Check size={14} class="greent" /><span>None of the server's own files were edited, so nothing was replaced.</span></div>
+              <div class="small row"><Check size={14} class="greent" /><span>{result.unknown ? "None of the server's files differed from the pack's." : "None of the server's own files were edited, so nothing was replaced."}</span></div>
             {/if}
             {#if putNote}
               <div class="col g2 note">
                 {#if putNote.error}<div class="small redt row"><TriangleAlert size={14} /><span>{putNote.error}</span></div>{/if}
                 {#if putNote.restored?.length}<div class="small row"><Check size={14} class="greent" /><span>{plural(putNote.restored.length, 'file')} put back: {nameList(putNote.restored.map(labelOf), 3)}.{putNote.restart_needed ? ' Restart the server to use them.' : ''}</span></div>{/if}
                 {#if putNote.changed?.length}<div class="small row warn"><TriangleAlert size={14} /><span>{nameList(putNote.changed.map(labelOf), 3)} {putNote.changed.length === 1 ? 'was' : 'were'} edited again after the update, so {putNote.changed.length === 1 ? 'it stays' : 'they stay'} as {putNote.changed.length === 1 ? 'it is' : 'they are'}. The server's copy from before the update is in History.</span></div>{/if}
+                {#if putNote.appeared?.length}<div class="small row warn"><TriangleAlert size={14} /><span>Something new is now where {nameList(putNote.appeared.map(labelOf), 3)} {putNote.appeared.length === 1 ? 'was' : 'were'}, so {putNote.appeared.length === 1 ? 'it stays' : 'they stay'} as {putNote.appeared.length === 1 ? 'it is' : 'they are'}. The server's copy from before the update is in History.</span></div>{/if}
                 {#if putNote.missing?.length}<div class="small row warn"><TriangleAlert size={14} /><span>History no longer has the older copy of {nameList(putNote.missing.map(labelOf), 3)}.</span></div>{/if}
                 {#each putNote.failed || [] as f (f.rel)}<div class="small redt row"><TriangleAlert size={14} /><span>{labelOf(f.rel)} couldn't be put back: {f.error}</span></div>{/each}
               </div>
@@ -713,16 +744,21 @@
           {:else if clean}
             <div class="notice col">
               <b class="small">The server takes the pack's files as they are</b>
-              <div class="small subtle">You can put your own edits back right after.</div>
+              <div class="small subtle">{unknown ? "You can put the server's own copies back right after." : 'You can put your own edits back right after.'}</div>
             </div>
             <div class="col g0">
-              <div class="h">Replaced</div>
+              <div class="h">{removedEdited.length && removedEdited.length === replacedRels.length ? 'Removed' : removedEdited.length ? 'Replaced and removed' : 'Replaced'}</div>
               {#snippet replacedBody()}
-                {#if replacedRels.length}<span class="col"><span>{plural(replacedRels.length, 'file')} edited on the server</span><span class="tiny muted">{nameList(replacedRels.map(fileOf))}</span></span>
-                {:else}<span class="muted">None of the server's files are edited</span>{/if}
+                {#if replacedRels.length}
+                  <span class="col">
+                    <span>{plural(replacedRels.length, 'file')} {unknown ? (replacedRels.length === 1 ? "differs from the pack's" : "differ from the pack's") : 'edited on the server'}</span>
+                    <span class="tiny muted">{nameList(replacedRels.map(fileOf))}</span>
+                    {#if removedEdited.length}<span class="tiny muted">{removedEdited.length} {removedEdited.length === 1 ? 'is' : 'are'} not in the new pack, so {removedEdited.length === 1 ? 'it goes' : 'they go'} instead of being replaced.</span>{/if}
+                  </span>
+                {:else}<span class="muted">{unknown ? "None of the server's files differ from the pack's" : "None of the server's files are edited"}</span>{/if}
               {/snippet}
               {@render sumRow(replacedRels.length ? TriangleAlert : Check, replacedRels.length ? 'gold' : 'green', replacedRels.length ? section === 'replaced' : null, () => toggleSection('replaced'), replacedBody)}
-              {#if section === 'replaced'}<div class="area">{#each replacedRels.slice(0, LIST_CAP) as rel (rel)}{@render editRow(rel, true)}{/each}</div>{/if}
+              {#if section === 'replaced'}<div class="area">{#each replacedRels.slice(0, LIST_CAP) as rel (rel)}{@render editRow(rel, actionOf.get(rel) !== 'KeepDropped')}{/each}{#if replacedRels.length > LIST_CAP}<div class="tiny muted">…{replacedRels.length - LIST_CAP} more</div>{/if}</div>{/if}
             </div>
           {:else}
             <!-- Keep changes: mods on the server's own versions -->
@@ -866,7 +902,7 @@
               {/if}
 
               {#if gone.length}
-                {#snippet goneBody()}{plural(gone.length, 'file')} the pack dropped, unedited: to backups{/snippet}
+                {#snippet goneBody()}{plural(gone.length, 'file')} the pack dropped{goneEdited ? '' : ', unedited'}: to backups{/snippet}
                 {@render sumRow(Archive, 'red', section === 'dropped', () => toggleSection('dropped'), goneBody)}
                 {#if section === 'dropped'}<div class="area">{@render tools([])}{@render fileTree(gone)}</div>{/if}
               {/if}
@@ -897,7 +933,7 @@
               {/if}
               {#if plan.kept?.left_off}<div class="tiny muted indent">{plan.kept.left_off} pack mods the server doesn't have stay off.</div>{/if}
               {#if edited.length}
-                {#snippet editedBody()}{edited.length} pack files the server changed: kept{/snippet}
+                {#snippet editedBody()}{clean ? `${plural(edited.length, 'file')} of the server's own settings: kept` : `${edited.length} pack files the server ${unknown ? 'has different' : 'changed'}: kept`}{/snippet}
                 {@render sumRow(Check, 'green', section === 'edited', () => toggleSection('edited'), editedBody)}
                 {#if section === 'edited'}<div class="area">{@render tools([])}{@render fileTree(edited)}</div>{/if}
               {/if}
@@ -940,7 +976,8 @@
 
 <style>
   .pair { display: flex; gap: 14px; align-items: flex-start; max-width: 100%; }
-  .box { width: min(780px, calc(100vw - 32px)); height: calc(100dvh - var(--dialog-top) - 24px); gap: 10px; padding: 14px; }
+  .box { width: min(780px, calc(100vw - 32px)); max-height: calc(100dvh - var(--dialog-top) - 24px); gap: 10px; padding: 14px; }
+  .box.full { height: calc(100dvh - var(--dialog-top) - 24px); }
   .peek { width: 460px; flex: none; height: calc(100dvh - var(--dialog-top) - 24px); overflow: auto; }
   @media (max-width: 1300px) { .peek { position: fixed; right: 16px; top: var(--dialog-top); z-index: 61; } }
   .box h3 { margin: 0; font-size: 15px; font-weight: 600; }
@@ -962,8 +999,9 @@
   .acct { color: var(--t-acc); flex: none; display: grid; }
   .choice { border: 1px solid #f9731655; background: #f973160a; border-radius: var(--radius-lg); padding: 10px 12px; gap: 8px; }
   .notice { border: 1px solid var(--line2); border-radius: var(--radius-lg); padding: 10px 12px; gap: 3px; }
-  .infobox { gap: 10px; align-items: flex-start; border: 1px solid var(--line2); border-radius: var(--radius-lg); padding: 9px 12px; font-size: 12.5px; color: var(--subtle); }
-  .infobox > :global(svg) { flex: none; margin-top: 1px; }
+  /* The icon sits in a box as tall as the first text line, so it centres on it whatever the line height. */
+  .infobox { gap: 10px; align-items: flex-start; border: 1px solid var(--line2); border-radius: var(--radius-lg); padding: 9px 12px; font-size: 12.5px; line-height: 18px; color: var(--subtle); }
+  .infobox > :global(svg) { flex: none; margin-top: 1.5px; }
   .note { gap: 4px; }
   .failed { overflow-wrap: anywhere; }
   .pb { gap: 10px; padding: 3px 6px; border-radius: var(--radius); cursor: pointer; }

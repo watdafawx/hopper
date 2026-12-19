@@ -361,9 +361,10 @@ struct PlanBody {
     /// Web: the pack file id to update to (the server's own pack).
     #[serde(default)]
     file: Option<String>,
-    /// Compare with the server's changes. Desktop: old desktops don't send
-    /// it, and always compared. Web: off unless asked (a quick update, as
-    /// desktop does by default).
+    /// Compare with the server's changes. On unless said otherwise, desktop
+    /// and web alike: an uncompared plan lists every file that differs from
+    /// the pack as an edit, which a clean update's page would then call the
+    /// server's.
     #[serde(default)]
     compare: Option<bool>,
     #[serde(default)]
@@ -387,7 +388,6 @@ async fn plan(
     let e = app.servers.get(&id).ok_or_else(|| not_found("server"))?;
     ensure_cf_key(&b.cf_key);
     let keep_days = b.keep_days.unwrap_or(KEEP_DAYS);
-    let web_compare = b.compare.unwrap_or(false);
     let compare = b.compare.unwrap_or(true);
     if let (Some(inst), Some(pack)) = (b.inst, b.pack) {
         let title = format!("Comparing {} with {}", e.name, pack.display_name);
@@ -432,7 +432,7 @@ async fn plan(
         let old = inst.pack.take().unwrap_or_default();
         inst.pack = Some(PackRef { project_id: pid, file_id: cur, server_pack_file_id: server_pack, ..old });
         let server = hopper_core::server::load(&e.root);
-        let p = spu::plan(&server, &inst, &pack, web_compare, job)?;
+        let p = spu::plan(&server, &inst, &pack, compare, job)?;
         hopper_core::modpack::prune_packs_older_than(keep_days);
         let out = summary(job.id(), &p);
         keep_plan(job.id(), &e.id, p);
@@ -461,8 +461,8 @@ async fn switch_setting(
         .server
         .as_deref()
         .and_then(|id| cfg.pack_update_clean.get(id).copied())
-        .unwrap_or(cfg.clean_pack_updates);
-    Ok(Json(json!({ "compare": cfg.compare_before_switch, "clean_default": cfg.clean_pack_updates, "clean": clean })))
+        .unwrap_or(cfg.pack_update_clean_default);
+    Ok(Json(json!({ "compare": cfg.compare_before_switch, "clean_default": cfg.pack_update_clean_default, "clean": clean })))
 }
 
 #[derive(Deserialize)]
@@ -502,7 +502,7 @@ async fn set_switch_setting(
         cfg.compare_before_switch = c;
     }
     if let Some(c) = b.clean_default {
-        cfg.clean_pack_updates = c;
+        cfg.pack_update_clean_default = c;
     }
     if let (Some(id), Some(c)) = (b.server, b.clean) {
         cfg.pack_update_clean.insert(id, c);
@@ -543,16 +543,23 @@ fn summary(plan_id: u64, p: &ServerPlan) -> Value {
             "name": o.name, "icon": o.icon, "project": o.project.to_string(),
         }))).collect::<serde_json::Map<String, Value>>(),
         "take": p.plan.default_take(),
-        // A clean update's picks: every differing file takes the pack's.
+        // A clean update's picks: every differing file takes the pack's
+        // (a file the pack dropped is removed).
         "clean_take": p.plan.clean_take(),
+        // The server's edits a clean update replaces or removes, in plan
+        // order: what the page lists before the update.
+        "clean_replaced": p.plan.replaced_edits(&p.plan.clean_take()),
         // Keep my changes, laid out as desktop does: settings, pack content
         // folded into folders, and (compared) the files only the pack changed.
         "sections": sections,
         "pack_only": &pack_only,
         "pack_only_line": hopper_core::packsections::breakdown(&pack_only),
         "keep_local": p.plan.conflicts().filter(|f| hopper_core::packdiff::keep_local(&f.rel)).map(|f| &f.rel).collect::<Vec<_>>(),
-        // Each listed file's name as words.
-        "names": p.plan.conflicts().map(|f| &f.rel).chain(pack_only.iter().flat_map(|g| &g.rels))
+        // Each listed file's name as words: every file a pick or a clean
+        // update can replace, not only the conflicts. (Only conflicts have a
+        // mod in `owners`: the others show this name.)
+        "names": p.plan.files.iter().filter(|f| matches!(f.action, FileAction::Conflict | FileAction::KeepYours | FileAction::Merge | FileAction::KeepDropped)).map(|f| &f.rel)
+            .chain(pack_only.iter().flat_map(|g| &g.rels))
             .map(|r| (r.clone(), Value::from(hopper_core::packsections::friendly_name(r))))
             .collect::<serde_json::Map<String, Value>>(),
     })
@@ -702,14 +709,10 @@ async fn apply(
     let keep_days = b.keep_days.unwrap_or(KEEP_DAYS);
     let job = spawn(&app, title, move |job| {
         let server = hopper_core::server::load(&e.root);
-        // The server's own edits this update replaces, for the web panel's "Put back".
-        let replaced: Vec<String> = plan
-            .plan
-            .files
-            .iter()
-            .filter(|f| f.action == FileAction::Conflict && picks.take.contains(&f.rel))
-            .map(|f| f.rel.clone())
-            .collect();
+        // The server's own edits this update replaces or removes (conflicts,
+        // merges, dropped files, edited ones only the server touched), for
+        // the web panel's "Put back".
+        let replaced = plan.plan.replaced_edits(&picks.take);
         // NeoForge's installer runs with the server's own Java.
         let java = server.java.clone().map(std::path::PathBuf::from).unwrap_or_else(|| "java".into());
         let r = spu::apply(&server, &plan, &picks, "127.0.0.1", &java, None, job);
@@ -741,13 +744,23 @@ async fn apply(
 /// What the update set aside of the server's own edits (`wanted`), as the
 /// web panel puts it back: the History folder's name, and each file with
 /// the hash of what the update wrote in its place (so a later edit shows).
+/// A file the update removed has nothing there to hash: it is marked
+/// `removed`, and comes back only while nothing new is at its path.
 fn replaced_files(root: &FsPath, backups: Option<&FsPath>, wanted: &[String]) -> (String, Vec<Value>) {
     let Some(dir) = backups else { return (String::new(), Vec::new()) };
     let stamp = dir.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let files = wanted
         .iter()
         .filter(|rel| dir.join(rel).is_file())
-        .filter_map(|rel| Some(json!({ "rel": rel, "hash": hopper_core::javadl::sha256_file(&root.join(rel)).ok()? })))
+        .filter_map(|rel| {
+            let now = root.join(rel);
+            match hopper_core::javadl::sha256_file(&now) {
+                Ok(hash) => Some(json!({ "rel": rel, "hash": hash })),
+                Err(_) if !now.exists() => Some(json!({ "rel": rel, "hash": "", "removed": true })),
+                // Still there but unreadable: nothing to compare later.
+                Err(_) => None,
+            }
+        })
         .collect();
     (stamp, files)
 }
@@ -765,6 +778,10 @@ struct PutBackFile {
     /// What the update wrote there: a file that has changed since stays.
     #[serde(default)]
     hash: String,
+    /// The update removed it (the pack dropped it): it comes back only
+    /// while nothing is at its path.
+    #[serde(default)]
+    removed: bool,
 }
 
 /// What [`put_back_files`] did, file by file.
@@ -773,6 +790,8 @@ struct PutBack {
     restored: Vec<String>,
     /// Edited again after the update: left as it is.
     changed: Vec<String>,
+    /// A removed file whose place has something new in it: left as it is.
+    appeared: Vec<String>,
     /// History doesn't have the copy any more.
     missing: Vec<String>,
     failed: Vec<Value>,
@@ -793,13 +812,18 @@ fn put_back_files(inst: &mut Instance, stamp: &str, files: &[PutBackFile]) -> an
         let rel = f.rel.replace('\\', "/");
         let first = rel.trim_start_matches('/').split('/').next().unwrap_or_default();
         anyhow::ensure!(!is_internal(first) && first != hopper_core::sync::BACKUP_DIR, "{rel} isn't a file the update replaced.");
-        work.push((resolve(&stash, &rel)?, resolve(&root, &rel)?, rel, f.hash.as_str()));
+        work.push((resolve(&stash, &rel)?, resolve(&root, &rel)?, rel, f.hash.as_str(), f.removed));
     }
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let mut out = PutBack::default();
-    for (src, dest, rel, was) in work {
+    for (src, dest, rel, was, removed) in work {
         if !src.is_file() {
             out.missing.push(rel);
+            continue;
+        }
+        // The update took this file away: only an empty place gets it back.
+        if removed && dest.exists() {
+            out.appeared.push(rel);
             continue;
         }
         if dest.is_file() && !was.is_empty() && hopper_core::javadl::sha256_file(&dest).is_ok_and(|now| now != was) {
@@ -1092,6 +1116,128 @@ mod tests {
         let set = hopper_core::backups::history(&root);
         let put = set.iter().flat_map(|s| &s.files).filter(|f| f.restore_to == "config/a.toml" && std::fs::read(&f.path).ok().as_deref() == Some(b"pack's config/a.toml\n".as_slice())).count();
         assert_eq!(put, 1, "the replaced pack copy is in History");
+    }
+
+    /// The files a compared plan sorts differently: both sides edited
+    /// (Conflict), only the server edited (KeepYours), only rewritten by a
+    /// mod (KeepYours, not an edit), merged (Merge) and dropped by the pack
+    /// but edited here (KeepDropped).
+    const MIXED: [(&str, FileAction, &str); 5] = [
+        ("config/both.toml", FileAction::Conflict, "server's both\n"),
+        ("config/only.toml", FileAction::KeepYours, "server's only\n"),
+        ("config/rewritten.toml", FileAction::KeepYours, "rewritten\n"),
+        ("config/merged.toml", FileAction::Merge, "server's merged\n"),
+        ("config/dropped.toml", FileAction::KeepDropped, "server's dropped\n"),
+    ];
+
+    /// A server with those files, and a kept, compared plan for it (as the
+    /// panel's compare makes it) over a real zip.
+    fn updating_mixed(t: &T, plan_job: u64, base_known: bool) -> std::path::PathBuf {
+        let root = t.app.servers.get(&t.server).unwrap().root.clone();
+        std::fs::write(root.join("server.properties"), "server-port=1\nlevel-name=world\n").unwrap();
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        let zip = t.dir.join(format!("pack-{plan_job}.zip"));
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+        for (rel, action, text) in MIXED {
+            std::fs::write(root.join(rel), text).unwrap();
+            if action != FileAction::KeepDropped {
+                w.start_file(rel, zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut w, format!("pack's {rel}\n").as_bytes()).unwrap();
+            }
+        }
+        w.finish().unwrap();
+        let mut up = hopper_core::packdiff::UpdatePlan::sample(0, 0);
+        up.mods.clear();
+        up.base_known = base_known;
+        up.compared = true;
+        up.files = MIXED.iter().map(|(rel, action, _)| hopper_core::packdiff::FileChange { rel: rel.to_string(), action: *action }).collect();
+        let pack = up.file.clone();
+        let p = ServerPlan { pack, plan: up, loader: None, base: None, base_assumed: false, mods_note: None, kept: Default::default(), kept_versions: Vec::new(), from_file_id: 0, plan_id: None };
+        let mut v = serde_json::to_value(&p).unwrap();
+        v["plan"]["new_zip"] = json!(zip);
+        v["plan"]["prefixes"] = json!([""]);
+        v["plan"]["your_edits"] = json!(["config/only.toml"]);
+        v["plan"]["merged"] = json!({ "config/merged.toml": "merged\n".as_bytes() });
+        keep_plan(plan_job, &t.server, serde_json::from_value(v).unwrap());
+        root
+    }
+
+    /// A clean update takes the pack's copy of the files only the server
+    /// edited, of merges, and drops a file the pack dropped: what the page
+    /// lists beforehand is what it reports afterwards, and Put back brings
+    /// each one back (the dropped one too, unless something new is there).
+    #[tokio::test]
+    async fn a_clean_update_lists_replaces_and_puts_back_kept_merged_and_dropped_files() {
+        let _turn = TURN.lock().await;
+        let t = panel();
+        let root = updating_mixed(&t, 9_100_004, true);
+        let cookie = cookie_login(&t).await;
+        let was = |rel: &str| sha(&root.join(rel));
+        let before: Vec<String> = MIXED.iter().map(|(rel, _, _)| was(rel)).collect();
+        // What the page shows before the update.
+        let (plan, take) = with_plan(9_100_004, &t.server, |p| (summary(9_100_004, p), p.plan.clean_take())).unwrap();
+        let listed = ["config/both.toml", "config/only.toml", "config/merged.toml", "config/dropped.toml"];
+        assert_eq!(plan["clean_replaced"], json!(listed), "a file a mod only rewrote isn't an edit");
+        assert_eq!(plan["clean_take"].as_array().unwrap().len(), 5);
+        for (rel, ..) in MIXED {
+            assert!(plan["names"][rel].is_string(), "{rel} has a name for the page");
+        }
+        let take: Vec<String> = take.into_iter().collect();
+        let (s, b) = send(&t, &cookie, "POST", format!("/api/v1/servers/{}/pack/apply", t.server), json!({ "plan_id": "9100004", "take": take })).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        let done = finished(&t, &cookie, b["job"].as_u64().unwrap()).await;
+        assert!(done["error"].is_null(), "{done}");
+        let r = &done["result"];
+        let read = |rel: &str| std::fs::read_to_string(root.join(rel)).ok();
+        for rel in ["config/both.toml", "config/only.toml", "config/rewritten.toml", "config/merged.toml"] {
+            assert_eq!(read(rel).unwrap(), format!("pack's {rel}\n"), "{rel}");
+        }
+        assert_eq!(read("config/dropped.toml"), None, "the pack dropped it: removed");
+        let replaced: Vec<&str> = r["replaced"].as_array().unwrap().iter().map(|f| f["rel"].as_str().unwrap()).collect();
+        assert_eq!(replaced, listed, "{r}");
+        let dropped = &r["replaced"][3];
+        assert_eq!((dropped["removed"].clone(), dropped["hash"].clone()), (json!(true), json!("")), "a removed file is listed, marked");
+        let stamp = r["stamp"].as_str().unwrap().to_string();
+        // Something new at the dropped file's path by now: it is left alone.
+        std::fs::write(root.join("config/dropped.toml"), "something new\n").unwrap();
+        let (s, b) = send(&t, &cookie, "POST", format!("/api/v1/servers/{}/pack/put-back", t.server), json!({ "stamp": stamp, "files": [r["replaced"][3]] })).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert_eq!((b["appeared"].clone(), b["restored"].clone()), (json!(["config/dropped.toml"]), json!([])), "{b}");
+        assert_eq!(read("config/dropped.toml").unwrap(), "something new\n");
+        std::fs::remove_file(root.join("config/dropped.toml")).unwrap();
+        // The rest comes back byte for byte.
+        let (s, b) = send(&t, &cookie, "POST", format!("/api/v1/servers/{}/pack/put-back", t.server), json!({ "stamp": stamp, "files": r["replaced"] })).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert_eq!(b["restored"].as_array().unwrap().len(), 4, "{b}");
+        for (i, (rel, ..)) in MIXED.iter().enumerate() {
+            if *rel == "config/rewritten.toml" {
+                assert_eq!(read(rel).unwrap(), format!("pack's {rel}\n"), "not listed, so not put back");
+            } else {
+                assert_eq!(was(rel), before[i], "{rel} is the server's own copy again");
+            }
+        }
+    }
+
+    /// A removed file whose copy History kept comes back to an empty place
+    /// the same way (the page's "removed" flag), and one edited after the
+    /// update still stays put.
+    #[tokio::test]
+    async fn a_removed_file_that_is_listed_without_a_hash_comes_back_only_to_an_empty_place() {
+        let _turn = TURN.lock().await;
+        let t = panel();
+        let root = updating_mixed(&t, 9_100_005, false);
+        let cookie = cookie_login(&t).await;
+        // Without a base nobody knows who edited what: the plan says so.
+        assert_eq!(with_plan(9_100_005, &t.server, |p| summary(9_100_005, p)).unwrap()["base_known"], false);
+        let (s, b) = send(&t, &cookie, "POST", format!("/api/v1/servers/{}/pack/apply", t.server), json!({ "plan_id": "9100005", "take": ["config/dropped.toml"] })).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        let r = finished(&t, &cookie, b["job"].as_u64().unwrap()).await["result"].clone();
+        assert_eq!(r["replaced"], json!([{ "rel": "config/dropped.toml", "hash": "", "removed": true }]), "{r}");
+        assert!(!root.join("config/dropped.toml").exists());
+        let (s, b) = send(&t, &cookie, "POST", format!("/api/v1/servers/{}/pack/put-back", t.server), json!({ "stamp": r["stamp"], "files": r["replaced"] })).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert_eq!(b["restored"], json!(["config/dropped.toml"]), "{b}");
+        assert_eq!(std::fs::read_to_string(root.join("config/dropped.toml")).unwrap(), "server's dropped\n");
     }
 
     /// A partial failure is reported file by file: what couldn't be put
