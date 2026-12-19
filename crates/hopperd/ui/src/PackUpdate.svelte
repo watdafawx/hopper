@@ -403,7 +403,7 @@
       .sort((a, b) => Number(!!b.need) - Number(!!a.need) || a.m.name.localeCompare(b.m.name, undefined, { sensitivity: 'base' })),
   );
   // Files the update leaves as the server has them (in a clean update: only the server's own settings, server.properties…).
-  const edited = $derived(files.filter((f) => ['KeepYours', 'KeepDropped', 'Conflict'].includes(f.action) && !take.has(f.rel)).map((f) => ({ rel: f.rel, chip: ['Stays', ''], diff: f.action !== 'KeepDropped' })));
+  const edited = $derived(files.filter((f) => ['KeepYours', 'KeepDropped', 'Conflict'].includes(f.action) && !take.has(f.rel)).map((f) => ({ rel: f.rel, chip: ['Kept', ''], diff: f.action !== 'KeepDropped' })));
 
   function toggleKeep(file) {
     const s = new Set(keep);
@@ -586,6 +586,7 @@
       {@render ownerIcon(rel)}
       <span class="ell small nm" title={rel}>{labelOf(rel)}</span>
       <span class="ell tiny muted grow" title={rel}>{fileOf(rel)}</span>
+      {#if actionOf.get(rel) === 'KeepDropped'}<span class="chip crashed xs" title="The new pack doesn't have this file, so the update removes it.">Removed</span>{/if}
       {#if lines}<button class="btn sm ghost" onclick={() => toggleDiff(rel)}>{diffs[rel] !== undefined ? 'Hide lines' : 'Lines'}</button>{/if}
     </div>
     {#if lines && diffs[rel] !== undefined}{@render diffBlock(diffs[rel])}{/if}
@@ -999,9 +1000,9 @@
   .acct { color: var(--t-acc); flex: none; display: grid; }
   .choice { border: 1px solid #f9731655; background: #f973160a; border-radius: var(--radius-lg); padding: 10px 12px; gap: 8px; }
   .notice { border: 1px solid var(--line2); border-radius: var(--radius-lg); padding: 10px 12px; gap: 3px; }
-  /* The icon sits in a box as tall as the first text line, so it centres on it whatever the line height. */
+  /* The first text line is 18px tall; the 15px icon is dropped 3px so its ink lines up with that line's ink (measured on screenshots). */
   .infobox { gap: 10px; align-items: flex-start; border: 1px solid var(--line2); border-radius: var(--radius-lg); padding: 9px 12px; font-size: 12.5px; line-height: 18px; color: var(--subtle); }
-  .infobox > :global(svg) { flex: none; margin-top: 1.5px; }
+  .infobox > :global(svg) { flex: none; margin-top: 3px; }
   .note { gap: 4px; }
   .failed { overflow-wrap: anywhere; }
   .pb { gap: 10px; padding: 3px 6px; border-radius: var(--radius); cursor: pointer; }
@@ -1041,6 +1042,8 @@
   .si.gold { background: var(--gold-dim); color: var(--t-gold); } .si.red { background: var(--red-dim); color: var(--red-text); } .si.green { background: var(--green-dim); color: var(--t-green); }
   .si.mut { background: #ffffff10; color: var(--muted); }
   .sb { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+  /* A title with lines under it reads as one row (the mock's), not three blocks 8px apart. */
+  .sb > :global(.col) { gap: 1px; }
   .show { display: inline-flex; align-items: center; gap: 2px; color: var(--muted); font-size: 12px; }
   .sum.click:hover .show { color: var(--t-acc); }
   .area { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 8px 30px; padding: 10px; background: var(--base); border: 1px solid var(--line); border-radius: var(--radius-lg); }
