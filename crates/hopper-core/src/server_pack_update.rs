@@ -1168,16 +1168,15 @@ pub fn apply(
     let plan = &p.plan;
     let prefix = plan.prefixes.first().cloned().unwrap_or_default();
     let mut z = zip::ZipArchive::new(fs::File::open(&plan.new_zip)?)?;
-    // What wasn't there before: Undo all takes it out again.
-    let came = std::cell::RefCell::new(Vec::new());
-    let coming = |rel: &str| {
-        if !root.join(rel).exists() && !backups.join(rel).exists() {
-            came.borrow_mut().push(rel.to_string());
-        }
-    };
+    // What the update adds: Undo all takes it out again. From the plan and
+    // not the folder, where a first try that failed may have put some.
+    let mut came: Vec<String> = (plan.mods.iter())
+        .filter(|m| !m.to.is_empty() && m.to != m.from)
+        .map(|m| format!("mods/{}", dest_name(m)))
+        .chain(plan.files.iter().filter(|f| f.action == FileAction::Add).map(|f| f.rel.clone()))
+        .collect();
     // `rel` in the server pack, written to `dest_rel` in the server folder.
     let mut extract = |rel: &str, dest_rel: &str| -> anyhow::Result<()> {
-        coming(dest_rel);
         let mut e = z
             .by_name(&packdiff::entry_name(&prefix, rel))
             .with_context(|| format!("{rel} isn't in the server pack"))?;
@@ -1260,7 +1259,9 @@ pub fn apply(
             Carry::Same => {}
             Carry::KeepServer => report.kept_server.push(c.rel.clone()),
             Carry::Write => {
-                coming(&c.rel);
+                if have.is_none() {
+                    came.push(c.rel.clone());
+                }
                 stash(&c.rel, true)?;
                 fs::create_dir_all(path.parent().unwrap_or(root))?;
                 fs::write(&path, &c.text).with_context(|| format!("writing {}", c.rel))?;
@@ -1285,7 +1286,7 @@ pub fn apply(
     let mark = crate::backups::PackMark {
         before: Some(before),
         file_id: p.pack.id,
-        came: came.take(),
+        came,
         went: went.take().into_iter().filter(|r| !root.join(r).exists()).collect(),
         ..crate::backups::PackMark::new(server.name.clone(), version)
     };
@@ -1898,6 +1899,8 @@ mod picks_tests {
         for rel in ["mods/a-1.jar", "mods/gone-1.jar", "mods/proxy-1.jar", "config/pack.toml"] {
             fs::write(root.join(rel), "8.5").unwrap();
         }
+        // Left by a first try that failed.
+        fs::write(root.join("mods/new-1.jar"), "8.7").unwrap();
         fs::write(root.join("server.properties"), "server-port=1\nlevel-name=world\n").unwrap();
         let ch = |from: &str, to: &str, action| ModChange { from: from.into(), to: to.into(), action, ..Default::default() };
         let mods = [ch("a-1.jar", "a-2.jar", ModAction::Update), ch("", "new-1.jar", ModAction::Add), ch("gone-1.jar", "", ModAction::Remove)];

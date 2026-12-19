@@ -32,6 +32,11 @@ pub fn plain(raw: impl AsRef<str>) -> String {
     if OFFLINE.iter().any(|m| low.contains(m)) {
         return "Couldn't connect. Check your internet connection, then try again.".into();
     }
+    // Windows' own words for it, whatever language they are in.
+    if low.contains("(os error 32)") {
+        let what = raw.rsplit_once(": ").map_or(String::new(), |(what, _)| format!("{what}: "));
+        return format!("{what}it's open in another program. Close that program, then try again.");
+    }
     raw.to_string()
 }
 

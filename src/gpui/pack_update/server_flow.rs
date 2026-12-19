@@ -276,7 +276,7 @@ impl UpdatePreview {
 
     /// The picks as the update gets them.
     fn server_picks(&self) -> Option<spu::Picks> {
-        let Some(Ok(plan)) = &self.plan else { return None };
+        let Some(Ok(_)) = &self.plan else { return None };
         let mut p = if self.clean {
             spu::Picks { take: self.take.clone(), ..Default::default() }
         } else {
@@ -493,7 +493,7 @@ impl UpdatePreview {
             job.detail(r.summary());
             match &trouble {
                 // Never a plain "updated" when part of it didn't get there.
-                Some(_) => job.toast(out.headline(&name), format!("{name} didn't update")),
+                Some(_) => job.toast_info(out.headline(&name), ""),
                 None => {}
             }
             job.toast_body(format!("{}.", r.summary().trim_end_matches('.')), None);
@@ -533,6 +533,8 @@ impl UpdatePreview {
                     t.apply = None;
                     t.retry = retry;
                 }
+                // Why is told at the top.
+                this.flow.scrolls[1].set_offset(Default::default());
             }
             cx.notify();
         });
@@ -966,7 +968,7 @@ impl UpdatePreview {
         if let Some(r) = &t.retry {
             out.push(
                 Self::warn(
-                    format!("The last try didn't finish: {}. Your picks are as you left them.", r.error.trim_end_matches('.')),
+                    format!("The last try didn't finish: {}. Your picks are as you left them.", hopper::plain_error::plain(&r.error).trim_end_matches('.')),
                     cx,
                 )
                 .child(
@@ -1504,15 +1506,16 @@ impl UpdatePreview {
                 rows = rows.child(self.fold("synced", IconName::Check, success, title, note, (t.total() > 0).then_some(&list as _), cx));
                 if !r.failed.is_empty() {
                     let title = format!("{} didn't sync", hopper::words::count(r.failed.len(), "mod"));
+                    let failed: Vec<String> = r.failed.iter().map(hopper::plain_error::plain).collect();
                     let list = |_: &Self, cx: &mut Context<Self>| {
-                        widgets::expand_area(cx).children(r.failed.iter().map(|f| widgets::fine_print(f.clone(), cx))).into_any_element()
+                        widgets::expand_area(cx).children(failed.iter().map(|f| widgets::fine_print(f.clone(), cx))).into_any_element()
                     };
-                    rows = rows.child(self.fold("mods-failed", IconName::TriangleAlert, danger, title, r.failed.first().cloned(), Some(&list), cx));
+                    rows = rows.child(self.fold("mods-failed", IconName::TriangleAlert, danger, title, failed.first().cloned(), Some(&list), cx));
                 }
             }
             Some(Err(e)) => {
                 any = true;
-                rows = rows.child(self.fold("mods-failed", IconName::TriangleAlert, danger, "Your mods didn't sync".into(), Some(e.clone()), None, cx));
+                rows = rows.child(self.fold("mods-failed", IconName::TriangleAlert, danger, "Your mods didn't sync".into(), Some(hopper::plain_error::plain(e)), None, cx));
             }
             None => {}
         }
