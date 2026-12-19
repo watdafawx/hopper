@@ -633,7 +633,6 @@ impl UpdatePreview {
                 let (sent, failed) = sf::send_files(&t.server, &t.inst.root, &files);
                 out.files.retain(|f| !sent.contains(f));
                 out.files.extend(sent);
-                out.replaced.retain(|r| !out.files.contains(r));
                 out.kept_server.retain(|r| !out.files.contains(r));
                 out.files_failed = failed;
             }
