@@ -27,7 +27,7 @@
 <b>{rows ? restartTitle(rows.length) : 'Restart to load'}</b>
 {#if rows?.length}
   <div class="rlist" role="list">
-    {#each rows as r (r.file)}
+    {#each rows as r, i (`${i}:${r.file}`)}
       {@const d = detail(r)}
       <div class="rrow row-hover" role="listitem">
         <div class="rtop">
