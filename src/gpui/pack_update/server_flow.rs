@@ -823,6 +823,12 @@ impl UpdatePreview {
         }
     }
 
+    /// [`Self::versions_text`], wrapped: the version the server is on comes
+    /// after its name, so a long name must not cut it off.
+    fn versions_line(&self, cx: &App) -> Div {
+        div().text_sm().text_color(cx.theme().muted_foreground).child(self.versions_text())
+    }
+
     pub(super) fn render_server(&mut self, total_h: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let peek = self.peek_column(total_h, cx);
         let (ix, head, body) = match self.flow.screen {
@@ -863,7 +869,7 @@ impl UpdatePreview {
             .child(
                 h_flex()
                     .gap_3()
-                    .child(widgets::caption(self.versions_text(), cx).flex_1().min_w_0())
+                    .child(self.versions_line(cx).flex_1().min_w_0())
                     .child(div().flex_none().child(seg)),
             )
             .child(self.tabs(cx))
@@ -1360,7 +1366,7 @@ impl UpdatePreview {
     fn mods_only_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (warning, success, danger, info) = (theme.warning, theme.success, theme.danger, theme.info);
-        let mut out = v_flex().gap_3p5().child(widgets::caption(self.versions_text(), cx));
+        let mut out = v_flex().gap_3p5().child(self.versions_line(cx));
         let k = match &self.flow.known {
             None => return out.child(Self::waiting("Comparing your mods with the server's", cx)).into_any_element(),
             Some(Err(e)) => {
@@ -1691,7 +1697,8 @@ impl UpdatePreview {
                                 .into_any_element(),
                         );
                     }
-                    if v.paired() {
+                    // Without a server pack the notice has this button.
+                    if v.paired() && !v.server.as_ref().is_some_and(|t| t.no_pack) {
                         left.push(link("supd-mods", "Only sync mods", Self::go_mods_only));
                     }
                     let go = Button::new("supd-go").primary().icon(IconName::Server).label("Update server").disabled(!v.ready(cx));

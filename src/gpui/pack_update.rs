@@ -1196,7 +1196,7 @@ impl UpdatePreview {
             .px_3()
             .py_2()
             .rounded(theme.radius)
-            .bg(theme.muted.opacity(widgets::alpha::HOVER))
+            .bg(theme.foreground.opacity(widgets::alpha::HOVER))
             .child(div().text_xl().font_bold().child(v.to_string()))
             .child(widgets::fine_print(what, cx))
     }
