@@ -1796,6 +1796,7 @@ fn walk(
             // A pack update keeps its copies under "pack-update/", with the
             // instance's folders below that.
             None if rel.starts_with("pack-update/") => rel["pack-update/".len()..].to_string(),
+            None if rel.starts_with("server-pack-update/") => rel["server-pack-update/".len()..].to_string(),
             // Kept under its folder ("mods/x.jar") by drag and drop and sync.
             None if rel.contains('/') => rel.clone(),
             None => guess(&p, &name),
@@ -2990,6 +2991,14 @@ mod tests {
         assert_eq!(sets[0].files[0].restore_to, "config/a.json");
         let back = restore(&root, &sets[0].files[0]).unwrap();
         assert_eq!(back, root.join("config/a.json"));
+        // A server's update keeps them under its own folder name.
+        let dir = root.join(crate::sync::BACKUP_DIR).join("2000").join("server-pack-update").join("config");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("b.json"), "the server's").unwrap();
+        let sets = list(&root);
+        let b = sets.iter().flat_map(|s| &s.files).find(|f| f.name == "b.json").unwrap();
+        assert_eq!(b.restore_to, "config/b.json");
+        assert_eq!(restore(&root, b).unwrap(), root.join("config/b.json"));
         fs::remove_dir_all(&root).unwrap();
     }
 
