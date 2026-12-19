@@ -667,6 +667,13 @@ impl UpdatePlan {
         if !keep_off {
             o.enable.extend(self.still_off.iter().map(|m| m.project));
         }
+        self.take_packs(&take, &mut o);
+        o
+    }
+
+    /// Files in `take` that `o` would leave yours, or merged, take the
+    /// pack's copy instead (a conflict in `take` already does).
+    pub(crate) fn take_packs(&self, take: &HashSet<String>, o: &mut Overrides) {
         for f in self.files.iter().filter(|f| take.contains(&f.rel)) {
             match f.action {
                 // Your edit (or the merge of it) gives way to the pack's copy.
@@ -686,7 +693,22 @@ impl UpdatePlan {
                 _ => {}
             }
         }
-        o
+    }
+
+    /// The edited files a `take` replaces or removes. Not those a mod only
+    /// wrote out again. Without a base nobody knows who changed a file, so
+    /// every differing one counts: say "differ", not "edited", then.
+    pub fn replaced_edits(&self, take: &HashSet<String>) -> Vec<String> {
+        self.files
+            .iter()
+            .filter(|f| take.contains(&f.rel))
+            .filter(|f| match f.action {
+                FileAction::Conflict | FileAction::Merge | FileAction::KeepDropped => true,
+                FileAction::KeepYours => self.your_edits.contains(&f.rel),
+                FileAction::Add | FileAction::Update | FileAction::Remove => false,
+            })
+            .map(|f| f.rel.clone())
+            .collect()
     }
 
     /// What this update leaves on this PC, for the group's record: every
