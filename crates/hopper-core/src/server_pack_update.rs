@@ -416,8 +416,8 @@ fn sha1(b: &[u8]) -> String {
 pub(crate) fn forecast(plan: &UpdatePlan, take: &HashSet<String>, rel: &str, on: OnServer) -> Carry {
     let rewritten = plan.files.iter().find(|f| f.rel == rel).is_some_and(|f| match f.action {
         FileAction::Add | FileAction::Update | FileAction::Remove => true,
-        FileAction::Conflict => take.contains(rel),
-        _ => false,
+        // Taken: the pack's copy, whoever edited it.
+        FileAction::Conflict | FileAction::KeepYours | FileAction::Merge | FileAction::KeepDropped => take.contains(rel),
     });
     match on {
         _ if rewritten => Carry::Write,
@@ -435,13 +435,20 @@ fn servers_own(plan: &UpdatePlan, take: &HashSet<String>, rel: &str) -> bool {
         Some(f) => match f.action {
             // One a mod only wrote out again holds nobody's edit.
             FileAction::KeepYours => !take.contains(rel) && plan.your_edits.iter().any(|e| e == rel),
-            FileAction::KeepDropped | FileAction::Merge => true,
-            FileAction::Conflict => !take.contains(rel),
+            FileAction::KeepDropped | FileAction::Merge | FileAction::Conflict => !take.contains(rel),
             FileAction::Add | FileAction::Update | FileAction::Remove => false,
         },
         // Unchanged on both sides: the server has the pack's copy.
         None => !plan.same.iter().any(|s| s == rel),
     }
+}
+
+/// Whether a clean update of `server` needs a plan that wasn't compared:
+/// its Hopper Server leaves the files only it edited as they are otherwise.
+pub fn clean_needs_quick(server: &ServerInfo) -> bool {
+    server.remote.as_ref().is_some_and(|r| {
+        crate::hopperd::Client::for_remote(r).is_ok_and(|c| !c.can(crate::hopperd::PACK_CLEAN_COMPARED))
+    })
 }
 
 /// The pack's author has no server pack for the version asked for: only the

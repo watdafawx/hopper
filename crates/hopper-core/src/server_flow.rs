@@ -355,6 +355,9 @@ pub struct Outcome {
     pub kept_server: Vec<String>,
     /// A clean update: files edited on the server that took the pack's copy.
     pub replaced: Vec<String>,
+    /// Those are known edits. Without the old server pack they are only the
+    /// files that differed from the pack's.
+    pub edits_known: bool,
     /// The mod sync after it: `None` when it wasn't asked for.
     pub mods: Option<Result<crate::server_update::Report, String>>,
 }

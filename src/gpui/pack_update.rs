@@ -95,8 +95,9 @@ static REVIEWS: std::sync::Mutex<Option<HashMap<u64, Review>>> = std::sync::Mute
 /// compared, the result once there). The task list reopens one while it is
 /// still downloading, and the dialog follows the job instead of owning it.
 /// The pack versions, the plan, and the server it was made on (the share's
-/// server, or the same folder on its Hopper Server).
-type ServerResult = Result<(Vec<cf::File>, ServerPlan, ServerInfo), PlanFail>;
+/// server, or the same folder on its Hopper Server), and whether a clean
+/// update of it needs an uncompared plan.
+type ServerResult = Result<(Vec<cf::File>, ServerPlan, ServerInfo, bool), PlanFail>;
 type ServerReview = (ServerTarget, Option<ServerResult>);
 static SERVER_REVIEWS: std::sync::Mutex<Option<HashMap<u64, ServerReview>>> = std::sync::Mutex::new(None);
 
@@ -182,8 +183,10 @@ struct ServerTarget {
     apply: Option<u64>,
     /// An update of `splan` that didn't go through: the picks it had.
     retry: Option<Retry>,
-    /// Compared for a clean update.
+    /// Opened for a clean update.
     clean: bool,
+    /// A clean update needs an uncompared plan (an older Hopper Server).
+    clean_quick: bool,
     /// Update to the instance's own pack version, without offering others.
     to_mine: bool,
     /// The pack version asked for has no server pack: only mods can go.
@@ -805,7 +808,8 @@ impl UpdatePreview {
                 }
                 let server = via.unwrap_or_else(|| t.server.clone());
                 let p = hopper::server_pack_update::plan(&server, &t.inst, &targets[pick], compare, &job)?;
-                Ok::<_, anyhow::Error>((targets, p, server))
+                let quick = hopper::server_pack_update::clean_needs_quick(&server);
+                Ok::<_, anyhow::Error>((targets, p, server, quick))
             })();
             job.finish(&r.as_ref().map(|_| ()).map_err(|e| anyhow::anyhow!("{e:#}")));
             match r {
@@ -880,11 +884,12 @@ impl UpdatePreview {
 
     fn take_result(&mut self, id: u64, r: ServerResult) {
         match r {
-            Ok((targets, p, on)) => {
+            Ok((targets, p, on, clean_quick)) => {
                 self.from = p.base.clone().unwrap_or_else(|| "this server".into());
                 self.plan = Some(Ok(p.plan.clone()));
                 if let Some(t) = self.server.as_mut() {
                     t.targets = targets;
+                    t.clean_quick = clean_quick;
                     t.splan = Some(p);
                     t.via = (on.root != t.server.root).then_some(on);
                     t.status = None;

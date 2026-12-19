@@ -225,6 +225,13 @@ impl UpdatePreview {
 
     /// The comparison is in: the picks the player had, then the lists.
     pub(super) fn server_loaded(&mut self, cx: &mut Context<Self>) {
+        // Switched while it was still comparing, to what this server can't
+        // do from that comparison.
+        if self.needs_other_plan() {
+            self.compare = !self.compare;
+            self.plan_server(cx);
+            return;
+        }
         self.flow.mine.clear();
         self.flow.open.clear();
         let pack = self.server.as_ref().and_then(|t| t.splan.as_ref()).map(|p| p.pack.id);
@@ -256,7 +263,9 @@ impl UpdatePreview {
     /// The files that ask, and the copies each can take.
     fn flow_sections(&mut self) {
         let Some(Ok(plan)) = &self.plan else { return };
-        let rels: HashSet<String> = self.carry().iter().map(|c| c.rel.clone()).collect();
+        // One the server has already is nothing to pick.
+        let same = |rel: &String| self.known().is_some_and(|k| k.states.get(rel) == Some(&OnServer::Same));
+        let rels: HashSet<String> = self.carry().iter().map(|c| c.rel.clone()).filter(|r| !same(r)).collect();
         let asks = sf::asks(plan, &rels);
         let sides = asks.settings.iter().chain(asks.content_rels()).map(|r| (r.clone(), sf::sides(plan, r, &rels))).collect();
         self.flow.asks = asks;
@@ -307,19 +316,31 @@ impl UpdatePreview {
         });
     }
 
-    /// Clean takes the pack's files as they are, which is another
-    /// comparison; the picks made so far wait for the way back.
+    /// Whether the comparison isn't one the picked way of updating can use.
+    fn needs_other_plan(&self) -> bool {
+        let quick = self.clean && self.server.as_ref().is_some_and(|t| t.clean_quick);
+        self.compare == quick
+    }
+
+    /// Both ways use the same comparison (but for an older Hopper Server);
+    /// the picks made so far wait for the way back.
     fn server_clean(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.clean == on {
             return;
         }
-        if on && self.plan.is_some() {
-            self.flow.saved = self.save_picks();
+        if on && let Some(s) = self.save_picks() {
+            self.flow.saved = Some(s);
         }
         self.clean = on;
-        self.compare = !on;
-        self.drop_comparison(cx);
-        self.plan_server(cx);
+        let plan = self.server.as_ref().and_then(|t| t.splan.as_ref()).map(|p| p.plan.clone());
+        if let Some(p) = plan {
+            if self.needs_other_plan() {
+                self.drop_comparison(cx);
+            }
+            self.reset_versions = false;
+            self.plan = Some(Ok(p.clone()));
+            self.loaded(&p, cx);
+        }
         cx.notify();
     }
 
@@ -421,7 +442,7 @@ impl UpdatePreview {
             a.settings.iter().chain(a.content_rels()).filter(|r| v.pick_of(r) == 0).cloned().collect()
         };
         let replaced: Vec<String> =
-            if clean { p.plan.conflicts().filter(|f| picks.take.contains(&f.rel)).map(|f| f.rel.clone()).collect() } else { Vec::new() };
+            if clean { p.plan.replaced_edits(&picks.take) } else { Vec::new() };
         let again = Retry { picks: saved, clean, bring, job: 0, error: String::new() };
         let s = v.store.read(cx);
         let needs = Needs::of(s, &server);
@@ -452,7 +473,7 @@ impl UpdatePreview {
                     out.kept_server.push(rel);
                 }
             }
-            out.replaced = replaced;
+            (out.replaced, out.edits_known) = (replaced, p.plan.base_known);
             let trouble = out.trouble();
             if paired && inst.pack.as_ref().is_some_and(|i| i.file_id == p.pack.id) {
                 spu::set_left_out(&inst.root, &failed.server.root, p.pack.id, !along || trouble.is_some());
@@ -1230,7 +1251,6 @@ impl UpdatePreview {
         let theme = cx.theme();
         let (warning, info, success) = (crate::theme::ink(theme.warning), theme.info, theme.success);
         let surface = theme.muted.opacity(widgets::alpha::HOVER);
-        let t = self.server.as_ref();
         let mut out = v_flex().gap_3p5().child(
             Self::boxed(cx)
                 .bg(surface)
@@ -1238,15 +1258,19 @@ impl UpdatePreview {
                 .child(Self::heading("The server takes the pack's files as they are"))
                 .when(self.paired(), |b| b.child(widgets::fine_print("You can sync your own changes right after, on the next screen.", cx))),
         );
-        let replaced: Vec<String> = plan.conflicts().filter(|f| self.take.contains(&f.rel)).map(|f| f.rel.clone()).collect();
+        let replaced = plan.replaced_edits(&self.take);
         if !replaced.is_empty() {
-            // Without the old server pack's list nobody can tell an edit
-            // from an old pack file.
-            let edited = t.and_then(|t| t.splan.as_ref()).is_some_and(|p| p.base.is_some());
+            // Without the old server pack nobody can tell an edit from an
+            // old pack file.
+            let edited = plan.base_known;
             let title = format!(
                 "{} {}",
                 hopper::words::count(replaced.len(), "file"),
-                if edited { "edited on the server" } else { "on the server that differ from the pack's" }
+                match (edited, replaced.len()) {
+                    (true, _) => "edited on the server",
+                    (_, 1) => "that differs from the pack's",
+                    _ => "that differ from the pack's",
+                }
             );
             let note = format!("{}. Undo from History.", spu::file_names(&replaced));
             out = out.child(
@@ -1495,7 +1519,8 @@ impl UpdatePreview {
         }
         if !o.replaced.is_empty() {
             let n = o.replaced.len();
-            let text = format!("{} edited on the server {} replaced.", hopper::words::count(n, "file"), if n == 1 { "was" } else { "were" });
+            let what = if o.edits_known { "edited on the server" } else { "that differed from the pack's" };
+            let text = format!("{} {what} {} replaced.", hopper::words::count(n, "file"), if n == 1 { "was" } else { "were" });
             let root = self.server.as_ref().map(|t| t.server.root.clone()).unwrap_or_default();
             out = out.child(
                 h_flex()
@@ -1757,6 +1782,7 @@ fn target(server: ServerInfo, inst: Instance, latest: Option<cf::File>, targets:
         apply: None,
         retry: None,
         clean: false,
+        clean_quick: false,
         to_mine,
         no_pack: false,
     }
@@ -1838,11 +1864,15 @@ fn show_with(store: Entity<Store>, t: ServerTarget, job: Option<u64>, done: Opti
         let retry = t.retry.clone().filter(|_| !applying && t.splan.is_some());
         let job = if applying { t.job } else { job };
         let clean = retry.as_ref().map_or(t.clean, |r| r.clean);
+        let t_compared = t.splan.as_ref().is_none_or(|p| p.plan.compared);
         let mut v = UpdatePreview::new(store.clone(), root, Some(ServerTarget { job, ..t }), String::new(), window, cx);
         // Its state decides what can be pressed: redraw when it changes.
         v.flow._store = Some(cx.observe(&store, |_, _, cx| cx.notify()));
         v.tab = 1;
-        (v.clean, v.compare) = (clean, !clean);
+        v.clean = clean;
+        // Compared either way; a server that can't use that for a clean
+        // update says so with the result.
+        v.compare = t_compared;
         v.flow.bring = retry.as_ref().is_none_or(|r| r.bring);
         if let Some((o, ticks)) = done {
             v.show_outcome(o, ticks, cx);
@@ -1853,7 +1883,7 @@ fn show_with(store: Entity<Store>, t: ServerTarget, job: Option<u64>, done: Opti
             // comparing again.
             let t = v.server.as_ref().and_then(|t| {
                 let on = t.via.clone().unwrap_or_else(|| t.server.clone());
-                t.splan.clone().map(|p| (t.targets.clone(), p, on))
+                t.splan.clone().map(|p| (t.targets.clone(), p, on, t.clean_quick))
             });
             if let Some(r) = retry {
                 v.take = r.picks.take.clone();

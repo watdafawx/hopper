@@ -182,6 +182,25 @@ fn what_goes_along_skips_what_is_there_already() {
     assert!(picks(&p, &none, &none, false, &c).carry.is_empty(), "unticked: none go");
 }
 
+/// A clean update replaces the server's edits too, so each kept file that
+/// still differs is offered afterwards.
+#[test]
+fn a_clean_update_leaves_every_kept_file_to_offer() {
+    let mut p = plan(
+        &[(SETTING, FileAction::KeepYours), ("config/m.toml", FileAction::Merge), ("config/d.toml", FileAction::KeepDropped)],
+        true,
+    );
+    p.your_edits = vec![SETTING.into()];
+    let take = p.clean_take();
+    assert_eq!(p.replaced_edits(&take).len(), 3);
+    for rel in [SETTING, "config/m.toml", "config/d.toml"] {
+        assert_eq!(spu::forecast(&p, &take, rel, OnServer::Differs), Carry::Write, "{rel}");
+        // Even the same now: the update writes over it.
+        assert_eq!(spu::forecast(&p, &take, rel, OnServer::Same), Carry::Write, "{rel}");
+        assert_eq!(spu::forecast(&p, &set(&[]), rel, OnServer::Differs), Carry::KeepServer, "{rel}");
+    }
+}
+
 #[test]
 fn after_lines() {
     assert_eq!(after_line(2, 12), "2 the server's · 12 yours · the rest the pack's");

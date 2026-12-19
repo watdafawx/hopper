@@ -1300,7 +1300,7 @@ impl Client {
     }
 
     /// Whether the panel says it has `cap` (its hello's capabilities).
-    fn can(&self, cap: &str) -> bool {
+    pub(crate) fn can(&self, cap: &str) -> bool {
         self.caps
             .get_or_init(|| {
                 self.get("/hello")
