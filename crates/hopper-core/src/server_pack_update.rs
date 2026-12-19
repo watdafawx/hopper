@@ -396,7 +396,17 @@ pub fn on_server(server: &ServerInfo, files: &[CarryFile]) -> anyhow::Result<Has
     let rels: Vec<String> = files.iter().map(|f| f.rel.clone()).collect();
     let have: HashMap<String, String> = match &server.remote {
         Some(r) => crate::hopperd::Client::for_remote(r)?.hashes(&r.id, &rels)?,
-        None => rels.iter().filter_map(|r| Some((r.clone(), sha1(&fs::read(server.root.join(r)).ok()?)))).collect(),
+        None => rels
+            .iter()
+            .filter_map(|r| {
+                let path = server.root.join(r);
+                match fs::read(&path) {
+                    Ok(b) => Some((r.clone(), sha1(&b))),
+                    // Open in another program: there, and not known to match.
+                    Err(_) => path.is_file().then(|| (r.clone(), String::new())),
+                }
+            })
+            .collect(),
     };
     Ok(files
         .iter()
