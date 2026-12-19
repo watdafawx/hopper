@@ -30,6 +30,7 @@ mod diverge;
 mod dropbox;
 mod everyday;
 mod java;
+mod lead;
 mod membership;
 mod packs;
 mod undo;

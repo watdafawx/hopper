@@ -54,6 +54,9 @@ pub struct MemberStatus {
     /// `needs_state`; a hash alone is 16 bytes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub state: Vec<StateEntry>,
+    /// What the sender knows of the times a member led ([`super::lead`]).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub reigns: BTreeMap<u64, super::lead::Reign>,
 }
 
 /// One copy's part of a packet.
@@ -440,6 +443,7 @@ mod tests {
             online_at: 0,
             batch: format!("b{n}"),
             why: Why::Player,
+            era: 0,
         }
     }
 

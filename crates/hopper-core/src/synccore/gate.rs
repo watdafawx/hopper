@@ -195,6 +195,7 @@ mod tests {
             online_at: 1000,
             batch: "b1".into(),
             why: Default::default(),
+            era: 0,
         }
     }
 

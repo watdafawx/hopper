@@ -9,10 +9,11 @@
 use super::apply::{ApplyReport, Outcome};
 use super::digest::{self, StateEntry};
 use super::gate::{self, GateCtx, Risk, Trust};
+use super::lead::{Pin, Reign};
 use super::local::{self, Drift, Snapshot};
 use super::model::{Arrival, Change, Dot, Edit, Key, MemberId, PackMode, Seen, Value, Why};
 use super::plan::{self, ApplyPlan, PackPlan, Step, Wait};
-use super::register::{self, fold, merge, Log, Merge, Register};
+use super::register::{self, fold_of, merge, Log, Merge, Register};
 use super::wire::{self, Body, MemberStatus, Packet, WIRE_VERSION};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -136,6 +137,20 @@ pub struct Engine {
     /// following. A key in neither set follows what a friend shares, and
     /// nothing of this PC's leaves.
     pub opted_out: BTreeSet<Key>,
+    /// Who leads the group ([`super::lead`]); empty: everyone's changes count.
+    pub lead: MemberId,
+    /// The event number of that choice.
+    pub era: u64,
+    /// Every time a member led, as far as this PC knows.
+    pub reigns: BTreeMap<u64, Reign>,
+    /// What this PC had when it read of the lead.
+    pub at_start: Seen,
+    /// The last era this PC said its word on (what had been taken in by then).
+    pub stated: u64,
+    /// What this PC has differently from the group and keeps so.
+    pub pins: BTreeMap<Key, Pin>,
+    /// The highest own record the relay took.
+    pub posted: u64,
     /// [`Engine::registers`] as last worked out (not saved).
     pub(crate) folded: Folded,
 }
@@ -152,6 +167,11 @@ type FoldedFrom = (usize, u64, u64, BTreeMap<MemberId, Trust>);
 impl Folded {
     fn get(&self) -> std::sync::MutexGuard<'_, Option<(FoldedFrom, Arc<BTreeMap<Key, Register>>)>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Who leads changed what counts.
+    pub(super) fn clear(&self) {
+        *self.get() = None;
     }
 }
 
@@ -261,6 +281,14 @@ impl Engine {
         if pack_keeps_out(&self.pack_keeps, &edit.key, &edit.now) || !self.counts_here(&edit.key) {
             return Dot { author: self.me.clone(), n: 0 };
         }
+        // Someone else leads: the change stays on this PC. A Java setting
+        // nobody shares is the player's own as ever.
+        if self.follows() && (!edit.key.is_java() || self.shared.contains(&edit.key) || self.group_value(&edit.key).is_some()) {
+            self.pin(&edit.key, &edit.now);
+            return Dot { author: self.me.clone(), n: 0 };
+        }
+        // What the group had, when this PC had its own.
+        let groups = self.pins.remove(&edit.key).map(|p| self.registers().get(&edit.key).map_or(p.group, |r| r.winner.now.clone()));
         // Only a switch the player turned on sends their Java. A follower who
         // changes it keeps their own from then on, and the group's stays.
         if edit.key.is_java() && !self.shared.contains(&edit.key) {
@@ -278,7 +306,7 @@ impl Engine {
         let lamport = self.log.changes.values().map(|(c, _)| c.lamport).max().unwrap_or(0) + 1;
         // What this PC had, not what the group agrees: a held change must
         // not make a later removal look like a turn-off of something new.
-        let was = self.applied_of(&edit.key, &edit.now);
+        let was = groups.unwrap_or_else(|| self.applied_of(&edit.key, &edit.now));
         // The app now applies the mod under this text: the old one goes.
         if let Some(old) = legacy_of(&edit.key) {
             self.applied.remove(&old);
@@ -301,6 +329,7 @@ impl Engine {
             online_at: if online_at == 0 { self.contact } else { online_at },
             batch,
             why,
+            era: self.era,
         };
         self.log.insert(change, None);
         dot
@@ -387,7 +416,9 @@ impl Engine {
         for key in keys {
             let gone = disk.values.get(key).is_none_or(|v| matches!(v, Value::Gone | Value::PackRemoved));
             let had = self.applied.get(key).cloned().unwrap_or_default();
-            if gone && !had.is_away() && self.value(key).is_away() {
+            // A change that was only here goes with the version it was made on.
+            let only_here = gone && self.pins.remove(key).is_some();
+            if gone && !had.is_away() && (only_here || self.value(key).is_away()) {
                 self.applied.insert(key.clone(), Value::PackRemoved);
                 moved = true;
             }
@@ -524,7 +555,7 @@ impl Engine {
     }
     /// The register hash of everything this PC holds.
     pub fn hash(&self) -> String {
-        register::hash(&fold(&self.log))
+        register::hash(&fold_of(self.counted().into_iter()))
     }
 
     /// Whether this PC, level with `from` by `seen`, holds a different
@@ -545,7 +576,7 @@ impl Engine {
         status.needs_state = self.asks_state(to);
         // The list of mods goes only to a friend who asked for it.
         if self.members.get(to).is_some_and(|m| m.needs_state) {
-            status.state = digest::entries(&self.applied, &self.kept_here);
+            status.state = digest::entries(&self.applied, &self.uncompared());
         }
         status
     }
@@ -576,12 +607,12 @@ impl Engine {
     /// landed everything (so no download, back-off, running game or held
     /// record explains it), the same pack version, a Hopper that sends the
     /// digest, a friend whose changes count, and a different state hash.
-    fn comparable(&self, m: &MemberStatus, mine: &str, hash: &str, settled: bool) -> bool {
+    pub(super) fn comparable(&self, m: &MemberStatus, mine: &str, hash: &str, settled: bool) -> bool {
         m.member != self.me
             && !m.state_hash.is_empty()
             && !m.reg_hash.is_empty()
             && !self.outdated.contains(&m.member)
-            && self.trust.get(&m.member) != Some(&Trust::Ignore)
+            && self.trust_in(&m.member) != Trust::Ignore
             && m.settled
             && settled
             && m.reg_hash == hash
@@ -592,8 +623,12 @@ impl Engine {
     /// Whether this PC needs `member`'s list of mods: they are comparable
     /// and this PC doesn't hold the list for their current hash yet.
     fn asks_state(&self, member: &str) -> bool {
+        // With a lead, only a follower asks, and only for the lead's.
+        if self.led() && (!self.follows() || *member != self.lead) {
+            return false;
+        }
         let Some(m) = self.members.get(member) else { return false };
-        let mine = digest::hash(&digest::entries(&self.applied, &self.kept_here));
+        let mine = digest::hash(&digest::entries(&self.applied, &self.uncompared()));
         self.comparable(m, &mine, &self.hash(), self.settled())
             && self.states.get(member).is_none_or(|(h, _)| *h != m.state_hash)
     }
@@ -602,12 +637,12 @@ impl Engine {
     /// PC's with nothing in flight and nothing unlanded on either side. A
     /// mod any record is about is never in them: its value is the group's.
     fn differ_reviews(&self) -> Vec<Review> {
-        if self.members.is_empty() {
+        if self.members.is_empty() || self.led() {
             return Vec::new();
         }
-        let mine = digest::entries(&self.applied, &self.kept_here);
+        let mine = digest::entries(&self.applied, &self.uncompared());
         let (mine_hash, hash, settled) = (digest::hash(&mine), self.hash(), self.settled());
-        let explained: BTreeSet<Key> = self.log.changes.values().map(|(c, _)| c.key.clone()).collect();
+        let explained = self.explained();
         let mut out = Vec::new();
         for (id, m) in &self.members {
             if !self.comparable(m, &mine_hash, &hash, settled) {
@@ -633,6 +668,11 @@ impl Engine {
             });
         }
         out
+    }
+
+    /// The keys a record of the group is about.
+    pub(super) fn explained(&self) -> BTreeSet<Key> {
+        self.counted().into_iter().map(|c| c.key.clone()).collect()
     }
 
     /// A person joined the group: every packet to them carries a checkpoint
@@ -714,6 +754,8 @@ impl Engine {
     /// The relay took `event`: it is what the member was last sent, so the
     /// same thing is not posted again.
     pub fn sent(&mut self, event: &Outgoing) {
+        let own = event.posted.dots.iter().filter(|d| d.author == self.me).map(|d| d.n).max();
+        self.posted = self.posted.max(own.unwrap_or(0));
         self.posting.last.insert(event.to.clone(), event.posted.clone());
         if event.ask_now {
             self.posting.checkpointed.insert(event.to.clone());
@@ -755,6 +797,7 @@ impl Engine {
         if !list.is_empty() && !status.state_hash.is_empty() {
             self.states.insert(from.to_string(), (status.state_hash.clone(), list));
         }
+        self.learn_reigns(&status.reigns);
         let before: BTreeSet<u64> = self.reviews().iter().map(|r| r.id).collect();
         let mut got = Received::default();
         for c in changes {
@@ -768,6 +811,7 @@ impl Engine {
         self.members.insert(from.to_string(), status);
         self.outdated.remove(from);
         self.touch(arrival.at);
+        self.settle_pins();
         got.notes = self.tell_losers();
         got.reviews = self
             .reviews()
@@ -784,7 +828,7 @@ impl Engine {
         let j = self.judged();
         let mut out = Vec::new();
         for (key, reg) in j.regs.iter() {
-            if !reg.is_clash() || !self.counts_here(key) {
+            if self.led() || !reg.is_clash() || !self.counts_here(key) {
                 continue;
             }
             let other = clash_other(reg);
@@ -925,6 +969,9 @@ impl Engine {
             if j.held.contains_key(&w.dot) || !self.counts_here(key) {
                 continue;
             }
+            if self.pinned(key, &w.dot) {
+                continue;
+            }
             let from = self.applied_of(key, &w.now);
             if from == w.now || (*key == Key::Loader && !loader_follows(&from, &w.now)) {
                 continue;
@@ -943,6 +990,7 @@ impl Engine {
                 why: w.why.clone(),
             });
         }
+        steps.extend(self.pins_back());
         steps
     }
 
@@ -1023,8 +1071,9 @@ impl Engine {
         for r in &report.results {
             match &r.outcome {
                 Outcome::Done => {
-                    if let Some((c, _)) = self.log.changes.get(&r.by) {
-                        self.applied.insert(r.key.clone(), c.now.clone());
+                    if let Some(now) = self.step_value(&r.key, &r.by) {
+                        self.pins.remove(&r.key);
+                        self.applied.insert(r.key.clone(), now);
                         if let Some(old) = legacy_of(&r.key) {
                             self.applied.remove(&old);
                         }
@@ -1109,6 +1158,7 @@ impl Engine {
         self.registers()
             .get(key)
             .map(|r| r.winner.now.clone())
+            .or_else(|| self.pins.get(key).map(|p| p.group.clone()))
             .or_else(|| self.applied.get(key).cloned())
             .unwrap_or_default()
     }
@@ -1116,8 +1166,11 @@ impl Engine {
     /// The record that stands for `key`, as in [`Engine::registers`], from
     /// this key's records only: the mods list asks for every row it draws.
     pub fn last_change(&self, key: &Key) -> Option<&Change> {
-        let counts = |c: &Change| self.trust.get(&c.dot.author) != Some(&Trust::Ignore);
-        let records: Vec<&Change> = self.log.changes.values().map(|(c, _)| c).filter(|c| c.key == *key && counts(c)).collect();
+        let counts = |c: &Change| self.trust_in(&c.dot.author) != Trust::Ignore;
+        let records: Vec<&Change> = match self.reigns.is_empty() {
+            true => self.log.changes.values().map(|(c, _)| c).filter(|c| c.key == *key && counts(c)).collect(),
+            false => return self.registers().get(key).and_then(|r| self.log.changes.get(&r.winner.dot)).map(|(c, _)| c),
+        };
         if records.is_empty() {
             return None;
         }
@@ -1219,9 +1272,10 @@ impl Engine {
                 .map(|(k, _)| k.clone())
                 .collect(),
             game_running: self.game_running,
-            state_hash: digest::hash(&digest::entries(&self.applied, &self.kept_here)),
+            state_hash: digest::hash(&digest::entries(&self.applied, &self.uncompared())),
             reg_hash: self.hash(),
             settled: self.settled(),
+            reigns: self.reigns.clone(),
             ..MemberStatus::default()
         }
     }
@@ -1234,7 +1288,7 @@ impl Engine {
             .changes
             .values()
             .map(|(c, _)| c)
-            .filter(|c| c.dot.author == self.me && !acked.covers(&c.dot))
+            .filter(|c| c.dot.author == self.me && !acked.covers(&c.dot) && !self.waits_for_word(c))
             .cloned()
             .collect()
     }
@@ -1296,18 +1350,19 @@ impl Engine {
             .map(|d| d.n)
             .max()
             .unwrap_or(0)
+            .max(self.posted)
             + 1
     }
 
     /// The registers of the records that count here: everything but what a
     /// member set to "Ignore" made (those stay in the log for acks).
-    fn registers(&self) -> Arc<BTreeMap<Key, Register>> {
+    pub(super) fn registers(&self) -> Arc<BTreeMap<Key, Register>> {
         let (mut sum_n, mut sum_lamport) = (0u64, 0u64);
         for c in self.log.changes.keys() {
             sum_n = sum_n.wrapping_add(c.n);
         }
         for (c, _) in self.log.changes.values() {
-            sum_lamport = sum_lamport.wrapping_add(c.lamport);
+            sum_lamport = sum_lamport.wrapping_add(c.lamport).wrapping_add(c.era);
         }
         let from: FoldedFrom = (self.log.changes.len(), sum_n, sum_lamport, self.trust.clone());
         let mut folded = self.folded.get();
@@ -1322,17 +1377,8 @@ impl Engine {
     }
 
     fn fold_registers(&self) -> BTreeMap<Key, Register> {
-        let mut regs = if self.trust.values().any(|t| *t == Trust::Ignore) {
-            let mut log = Log::default();
-            for (c, a) in self.log.changes.values() {
-                if self.trust.get(&c.dot.author) != Some(&Trust::Ignore) {
-                    log.insert(c.clone(), *a);
-                }
-            }
-            fold(&log)
-        } else {
-            fold(&self.log)
-        };
+        let counts = |c: &&Change| self.trust_in(&c.dot.author) != Trust::Ignore || self.made_as_lead(c);
+        let mut regs = fold_of(self.counted().into_iter().filter(counts));
         // A Modrinth mod recorded under its old text and its new one is one
         // mod: the new text's records are the ones that count. Both landed
         // as two jars (user report 2026-12-09: SeedGen turned off for the
@@ -1344,11 +1390,19 @@ impl Engine {
         regs
     }
 
+    /// "Take changes from" for `member`. Unused while one member leads.
+    fn trust_in(&self, member: &str) -> Trust {
+        match self.led() {
+            true => Trust::Auto,
+            false => self.trust.get(member).copied().unwrap_or_default(),
+        }
+    }
+
     /// What this PC applied of `key`, a value about to become `to`. A
     /// Modrinth mod applied under its old text (`cf:<num_id>`, see
     /// [`local::legacy_mr_key`]) is that mod and that file: read as nothing
     /// here, a change under the new text put a second jar beside it.
-    fn applied_of(&self, key: &Key, to: &Value) -> Value {
+    pub(super) fn applied_of(&self, key: &Key, to: &Value) -> Value {
         if let Some(v) = self.applied.get(key) {
             return v.clone();
         }
@@ -1397,7 +1451,10 @@ impl Engine {
         };
         let mut held: BTreeMap<Dot, Vec<Risk>> = BTreeMap::new();
         for h in gate::held(&items, &ctx) {
-            let risks: Vec<Risk> = h.risks.into_iter().filter(|r| *r != Risk::Clash).collect();
+            // A lead's change lands without a question, but for a link this PC
+            // hasn't allowed.
+            let led = self.led() || self.log.changes.get(&h.dot).is_some_and(|(c, _)| self.made_as_lead(c));
+            let risks: Vec<Risk> = h.risks.into_iter().filter(|r| *r != Risk::Clash && (!led || *r == Risk::NewSource)).collect();
             if !risks.is_empty() {
                 held.insert(h.dot, risks);
             }
@@ -1412,7 +1469,7 @@ impl Engine {
             }
         }
         for c in &items {
-            let back = by_key.get(&c.key).is_some_and(|rs| rs.iter().any(|r| gate::moves_back(c, r)));
+            let back = !self.led() && !self.made_as_lead(c) && by_key.get(&c.key).is_some_and(|rs| rs.iter().any(|r| gate::moves_back(c, r)));
             if back {
                 held.entry(c.dot.clone()).or_default().push(Risk::MovedBack);
             }
@@ -1947,6 +2004,7 @@ mod tests {
                 online_at: T0,
                 batch: "b:1".into(),
                 why: Why::Player,
+                era: 0,
             },
             None,
         );

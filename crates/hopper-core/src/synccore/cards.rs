@@ -683,6 +683,7 @@ mod tests {
             online_at,
             batch: batch.to_string(),
             why: Why::Player,
+            era: 0,
         }
     }
 

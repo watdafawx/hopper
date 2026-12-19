@@ -299,6 +299,14 @@ pub struct Change {
     pub online_at: u64,
     pub batch: String,
     pub why: Why,
+    /// The newest choice of who leads the group its author knew of
+    /// ([`super::lead`]). 0: none, or an older Hopper made it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub era: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// How the relay numbered an event: its number and its time (seconds).
