@@ -1938,5 +1938,126 @@ class FriendListTest(Base):
         self.assertLess(oa[0][0], 2)
 
 
+class LeadTest(Base):
+    """One member whose changes to the shared packs count."""
+
+    def setUp(self):
+        super().setUp()
+        self.a, self.b, self.c, self.out = (Client(self.relay, "hopper-test-" + n) for n in "abcd")
+        self.a.befriend(self.b)
+        self.a.befriend(self.c)
+        g = self.a.post("/v1/groups", {"name": "Crew", "members": [self.b.id, self.c.id]})["group"]
+        self.gid = g["id"]
+        self.b.post("/v1/groups/%s/accept" % self.gid)
+
+    def lead(self, who, lead):
+        return who.post("/v1/groups/%s/lead" % self.gid, {"lead": lead})
+
+    def seen(self, who):
+        g = who.groups()[self.gid]
+        return g["lead"], g["lead_seq"]
+
+    def test_everyone_is_the_default_and_the_service_says_it_knows_leads(self):
+        self.assertTrue(self.a.get("/v1/health")["lead"])
+        self.assertEqual(self.seen(self.a), ("", 0))
+
+    def test_only_the_owner_sets_it_and_only_to_a_joined_member(self):
+        self.assertEqual(self.lead(self.b, self.b.id)["status"], 403)
+        self.assertEqual(self.lead(self.out, self.out.id)["status"], 404)
+        self.assertEqual(self.lead(self.c, self.c.id)["status"], 404)     # invited, hasn't said yes
+        for who, status in [(self.c.id, 404), (self.out.id, 404), ("nobody", 404), (None, 400), (7, 400), ([self.a.id], 400)]:
+            self.assertEqual(self.lead(self.a, who)["status"], status, who)
+        self.assertEqual(self.a.post("/v1/groups/%s/lead" % self.gid, {})["status"], 400)
+        self.assertEqual(self.seen(self.a), ("", 0))
+        self.assertEqual(self.lead(self.a, self.b.id)["group"]["lead"], self.b.id)
+        self.assertEqual(self.seen(self.b)[0], self.b.id)
+
+    def test_an_invited_member_does_not_see_who_leads(self):
+        self.lead(self.a, self.a.id)
+        g = self.c.groups()[self.gid]
+        self.assertNotIn("lead", g)
+        self.assertNotIn("lead_seq", g)
+
+    def test_every_change_gets_a_number_the_feed_reaches_at_once(self):
+        self.a.events()
+        self.b.events()
+        self.lead(self.a, self.a.id)
+        first = self.seen(self.a)[1]
+        for who in (self.a, self.b):     # the one who set it too
+            self.assertEqual([e["kind"] for e in who.events()], ["group"])
+            self.assertGreaterEqual(who.after, first)
+        # Saying the same again is no new choice.
+        self.lead(self.a, self.a.id)
+        self.assertEqual(self.seen(self.a)[1], first)
+        self.assertEqual(self.b.events(), [])
+        self.lead(self.a, "")
+        self.assertEqual(self.seen(self.b)[0], "")
+        self.assertGreater(self.seen(self.b)[1], first)
+
+    def test_the_maker_leads_when_the_lead_goes(self):
+        for how in ("leave", "remove", "unfriend"):
+            with self.subTest(how):
+                self.lead(self.a, self.b.id)
+                before = self.seen(self.a)[1]
+                self.a.events()
+                if how == "leave":
+                    self.b.post("/v1/groups/%s/leave" % self.gid)
+                elif how == "remove":
+                    self.a.post("/v1/groups/%s" % self.gid, {"remove": [self.b.id]})
+                else:
+                    self.b.post("/v1/remove", {"id": self.a.id})
+                lead, seq = self.seen(self.a)
+                self.assertEqual(lead, self.a.id)
+                self.assertGreater(seq, before)
+                self.assertIn("group", [e["kind"] for e in self.a.events()])
+                self.assertGreaterEqual(self.a.after, seq)
+                if how == "unfriend":
+                    self.a.befriend(self.b)
+                self.a.post("/v1/groups/%s" % self.gid, {"add": [self.b.id]})
+                self.b.post("/v1/groups/%s/accept" % self.gid)
+                self.assertEqual(self.seen(self.b)[0], self.a.id)
+
+    def test_someone_else_leaving_keeps_the_lead(self):
+        self.c.post("/v1/groups/%s/accept" % self.gid)
+        self.lead(self.a, self.b.id)
+        was = self.seen(self.a)
+        self.c.post("/v1/groups/%s/leave" % self.gid)
+        self.assertEqual(self.seen(self.a), was)
+
+    def restart(self, change=None):
+        mb.flush()
+        with open(mb.STATE, encoding="utf-8") as f:
+            s = json.load(f)
+        if change:
+            change(s["groups"][self.gid])
+            with open(mb.STATE, "w", encoding="utf-8") as f:
+                json.dump(s, f)
+        mb.reset()
+        mb.load()
+
+    def test_the_lead_survives_a_restart_and_old_files_load(self):
+        self.lead(self.a, self.b.id)
+        was = self.seen(self.a)
+        self.restart()
+        self.assertEqual(self.seen(self.a), was)
+
+        def old(g):
+            del g["lead"], g["lead_seq"]
+        self.restart(old)
+        self.assertEqual(self.seen(self.a), ("", 0))
+        self.assertEqual(self.lead(self.a, self.a.id)["group"]["lead"], self.a.id)
+
+    def test_a_lead_who_left_under_an_older_service_is_replaced_at_the_start(self):
+        self.lead(self.a, self.b.id)
+        was = self.seen(self.a)[1]
+
+        def left(g):
+            del g["members"][self.b.id]
+        self.restart(left)
+        lead, seq = self.seen(self.a)
+        self.assertEqual(lead, self.a.id)
+        self.assertGreater(seq, was)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -344,6 +344,13 @@ def load():
         if migrated:
             print(f"hashed {migrated} stored tokens", file=sys.stderr)
             mark_dirty()
+        # A service from before leads may have run on this file meanwhile and
+        # let the lead go: the maker leads then, as in drop_member.
+        for g in state["groups"].values():
+            if g.get("lead") and not joined(g, g["lead"]):
+                state["seq"] += 1
+                g["lead"], g["lead_seq"] = g["owner"], state["seq"]
+                mark_dirty()
         gone = prune_accounts()
         if gone:
             print(f"removed {gone} idle accounts with no friends or groups", file=sys.stderr)
@@ -930,6 +937,9 @@ def group_view(gid, g, uid):
         "packs": [],
         "follows": [],
     }
+    if me.get("joined"):
+        out["lead"] = g.get("lead", "")
+        out["lead_seq"] = g.get("lead_seq", 0)
     if not me.get("joined"):
         # An invitation shows the name and who made it, nothing else, until
         # the invited PC says yes.
@@ -977,11 +987,28 @@ def tell_group(gid, g, actor, also=()):
             make_event(m, "group", actor, group=gid)
 
 
+def set_lead(gid, g, lead, actor):
+    """Who changes the group's shared packs: one member, or "" for everyone.
+    `lead_seq` numbers the choice in the same count as the events, so a PC
+    that has read its feed up to it has everything sent before the choice.
+    The one who chose hears of it too: their feed has to reach that number."""
+    if g.get("lead", "") == lead:
+        return
+    state["seq"] += 1
+    g["lead"] = lead
+    g["lead_seq"] = state["seq"]
+    if actor in g["members"]:
+        make_event(actor, "group", actor, group=gid)
+
+
 def drop_member(gid, g, m, actor):
     """Takes `m` out of the group: they get a revoke for every group pack,
-    and the packs they shared into it are taken back from the others."""
+    and the packs they shared into it are taken back from the others. When
+    they led it, its maker leads from now on, never everyone by itself."""
     was_joined = joined(g, m)
     del g["members"][m]
+    if g.get("lead") == m:
+        set_lead(gid, g, g["owner"], actor)
     jar_forget_member(gid, m)
     if was_joined:
         for k, p in list(g["packs"].items()):
@@ -1714,7 +1741,8 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         if u.path == "/v1/health":
             return self.send(200, {"ok": True, "service": "hopper-mailbox", "v": 2, "configs": True,
-                                   "jars": JARS_ON, "jar_max": JAR_MAX_BYTES, "jar_status": JARS_ON})
+                                   "jars": JARS_ON, "jar_max": JAR_MAX_BYTES, "jar_status": JARS_ON,
+                                   "lead": True})
         jm = _JAR_PATH.fullmatch(u.path)
         if jm and not jm.group(2):
             return self.jar_get(jm.group(1), q)
@@ -2406,6 +2434,18 @@ class Handler(BaseHTTPRequestHandler):
         if action == "in-step":
             g["members"][uid]["in_step"] = bool(body.get("on"))
             tell_group(gid, g, uid)
+            return 200, {"group": group_view(gid, g, uid)}
+        if action == "lead":
+            if not owner:
+                return 403, {"error": "only the group's owner changes it"}
+            lead = body.get("lead")
+            if not isinstance(lead, str):
+                return 400, {"error": "say who leads"}
+            if lead and not joined(g, lead):
+                return 404, {"error": "no such member"}
+            if g.get("lead", "") != lead:
+                set_lead(gid, g, lead, uid)
+                tell_group(gid, g, uid)
             return 200, {"group": group_view(gid, g, uid)}
         if action == "follow":
             frm = text(body.get("from"), 64)
