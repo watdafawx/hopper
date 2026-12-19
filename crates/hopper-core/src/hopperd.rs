@@ -1193,6 +1193,13 @@ impl Client {
         Ok(serde_json::from_value(result)?)
     }
 
+    /// The lines where the server's copy of `rel` and the pack's differ, from
+    /// the plan the panel kept (`None`: not text).
+    pub fn pack_diff(&self, id: &str, plan_id: &str, rel: &str) -> anyhow::Result<Option<String>> {
+        let v = self.get(&format!("/servers/{}/pack/diff?plan={}&rel={}", enc(id), enc(plan_id), enc(rel)))?;
+        Ok(v["diff"].as_str().map(str::to_string))
+    }
+
     // ---- files -----------------------------------------------------------------
 
     /// Uploads `local` to `rel` in the server folder, replacing what is

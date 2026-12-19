@@ -255,7 +255,7 @@ const ENTRIES: &[Entry] = &[
     e(C::Servers, "servers-root", "Server packs", "The folder your server folders are in (a shared folder for a server on another PC).", "folder rig path directory"),
     e(C::Servers, "hosted-root", "Hosted servers", "Servers Hopper runs on this PC live here.", "folder host path directory"),
     e(C::Servers, "server-host", "Server host", "The server PC's name or address, for status pings.", "hostname ping address rig"),
-    e(C::Servers, "auto-update", "Update paired servers", "After a pack update, update its paired server too (only while it is offline).", "rig auto update"),
+    e(C::Servers, "auto-update", "Update paired servers", "Reinstalling the version your pack is on sends its mods to the paired server too (only while it is offline). A new version waits for you to review the server's update.", "rig auto update"),
     e(C::Servers, "hopper-panels", "Hopper Servers", "Panels this PC is paired with. Each one is a group in the Servers list, with everything its web page can do.", "hopper server hopperd panels paired remove"),
     e(C::Servers, "relays", "Relays", "The VPS relays your Hopper Servers use, and the servers behind each. Set one up from a server's page: More › Relay through a VPS.", "relay vps velocity players join proxy"),
     e(C::Servers, "panel-add", "Add a panel", "Crafty Controller 4, MCSS or Pterodactyl, as many as you use. Hopper starts, stops and updates servers through them.", "crafty mcss pterodactyl server panel add several multiple"),
