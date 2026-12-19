@@ -4131,7 +4131,7 @@ impl AddonsView {
                     let a = hopper::instances::Addon { file_name: file.clone(), enabled: true, ..Default::default() };
                     let off = s.jar_unavailable(&a);
                     let item = s.jar_can_share(&a).then(|| {
-                        let label = match (s.jar_shared_with(&a).is_empty(), s.jar_groups().as_slice()) {
+                        let label = match (s.jar_shared_with(&a).is_empty(), s.jar_groups_open().as_slice()) {
                             (false, _) => "Sharing with friends…".to_string(),
                             (true, [g]) => format!("Share with {}", g.name),
                             (true, _) => "Share with friends…".to_string(),
@@ -5848,7 +5848,7 @@ Change version", a.file_name).into()
                     if !s.jar_can_share(a) {
                         return None;
                     }
-                    let groups = s.jar_groups();
+                    let groups = s.jar_groups_open();
                     let label = match (s.jar_shared_with(a).is_empty(), groups.as_slice()) {
                         (false, _) => "Sharing with friends…".to_string(),
                         (true, [g]) => format!("Share with {}", g.name),

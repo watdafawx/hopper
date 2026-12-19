@@ -35,7 +35,9 @@ pub struct SyncJava {
     pub group: String,
     /// The keys switched on: shared from here, or followed.
     pub on: BTreeSet<Key>,
-    /// The ones this PC's changes go out for.
+    /// Who leads the group, when that is someone else.
+    pub lead: Option<String>,
+    /// The ones this PC's changes go out for: none under someone's lead.
     pub shares: BTreeSet<Key>,
     /// Each Java key's group value, when someone shared one.
     pub theirs: Vec<(Key, Option<hopper::java_sync::Theirs>)>,
@@ -1573,7 +1575,9 @@ impl Store {
                 (k.clone(), t)
             })
             .collect();
-        Some(SyncJava { group, on: slot.engine.java_on(), shares: slot.engine.shared.clone(), theirs, old: self.sync_old_friends(root) })
+        let lead = slot.engine.follows().then(|| self.lead_followed(root)).flatten();
+        let shares = if lead.is_some() { BTreeSet::new() } else { slot.engine.shared.clone() };
+        Some(SyncJava { group, on: slot.engine.java_on(), shares, lead, theirs, old: self.sync_old_friends(root) })
     }
 
     /// The friend whose change `key` of the group copy at `root` holds now,

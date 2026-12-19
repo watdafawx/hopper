@@ -1044,6 +1044,11 @@ impl FriendsPanel {
         if from.is_some_and(|g| g.owner == p.id) {
             bits.push("Made the group".into());
         }
+        let leader = from.and_then(|g| leader(s, std::slice::from_ref(&g.id)));
+        let leads = from.is_some_and(|g| g.lead == p.id);
+        if let Some(l) = leader.filter(|_| joined && !leads) {
+            bits.push(format!("Follows {}", l.unwrap_or_else(|| "you".into())));
+        }
         bits.push(match member {
             Some(m) => member_status(m, false, p.friend.as_ref(), down),
             None => status(p.friend.as_ref(), p.met, down),
@@ -1087,7 +1092,13 @@ impl FriendsPanel {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().text_sm().font_medium().truncate().child(widgets::marked(p.name.clone(), words, cx)))
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .gap_1p5()
+                            .child(div().min_w_0().text_sm().font_medium().truncate().child(widgets::marked(p.name.clone(), words, cx)))
+                            .when(leads, |h| h.child(widgets::chip(theme.primary).child("Lead"))),
+                    )
                     .when(!sub.is_empty(), |c| c.child(widgets::caption(sub, cx).text_xs().truncate())),
             )
             .when(!joined, |r| r.child(widgets::chip(theme.muted_foreground).child("Invited")))
@@ -1095,6 +1106,36 @@ impl FriendsPanel {
             .children(menu)
             .when(joined, |r| r.child(Icon::new(IconName::ChevronRight).small().flex_none().text_color(theme.muted_foreground)))
             .into_any_element()
+    }
+
+    /// The player's own row in a group with a lead: who they follow, or that
+    /// they lead. Other groups don't list the player.
+    fn you_row(&self, g: &Group, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let s = self.store.read(cx);
+        let leader = leader(s, std::slice::from_ref(&g.id))?;
+        let (name, mc_id) = s.mailbox_profile();
+        let head = self.head(&mc_id, &name, rems(1.75), cx);
+        let chip = widgets::chip(cx.theme().primary).child("Lead");
+        let mut bits: Vec<String> = Vec::new();
+        if g.owner == self.store.read(cx).mailbox_id() {
+            bits.push("Made the group".into());
+        }
+        bits.extend(leader.as_ref().map(|l| format!("Follows {l}")));
+        Some(
+            h_flex()
+                .gap_2()
+                .px_3()
+                .py_1p5()
+                .child(with_dot(head, false, cx))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(h_flex().gap_1p5().child(div().text_sm().font_medium().child("You")).when(leader.is_none(), |h| h.child(chip)))
+                        .when(!bits.is_empty(), |c| c.child(widgets::caption(bits.join(" \u{b7} "), cx).text_xs().truncate())),
+                )
+                .into_any_element(),
+        )
     }
 
     /// A page's top: back to People, then whose page it is.
@@ -1269,6 +1310,21 @@ impl FriendsPanel {
         .text_sm();
         // Through a group the pack is kept the same both ways.
         let two_way = !e.groups.is_empty();
+        let (kept, follow_says) = match leader(self.store.read(cx), &e.groups) {
+            _ if !two_way => ("You follow this pack. Your copy updates when they change theirs.".to_string(), "Follow: your copy updates when they change theirs.".to_string()),
+            None => (
+                "You follow this pack. It stays the same for everyone in the group: changes go both ways.".to_string(),
+                "Follow: this pack stays the same for everyone in the group. Changes go both ways.".to_string(),
+            ),
+            Some(None) => (
+                "You follow this pack. You lead the group: your changes go to everyone.".to_string(),
+                "Follow: this pack stays the same for everyone in the group. You lead it: your changes go to everyone.".to_string(),
+            ),
+            Some(Some(l)) => (
+                format!("You follow this pack. Your copy updates when {l} changes theirs."),
+                format!("Follow: your copy updates when {l}, who leads the group, changes theirs."),
+            ),
+        };
         // The row's one button, at the right edge like Share on your packs:
         // Update when mods wait for an answer, else Follow, else the
         // Following chip. Pull now goes with the group status, under it.
@@ -1276,14 +1332,7 @@ impl FriendsPanel {
             div()
                 .id(SharedString::from(format!("following:{key}")))
                 .flex_none()
-                .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(if two_way {
-                        "You follow this pack. It stays the same for everyone in the group: changes go both ways."
-                    } else {
-                        "You follow this pack. Your copy updates when they change theirs."
-                    })
-                    .build(w, cx)
-                })
+                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(kept.clone()).build(w, cx))
                 .child(widgets::chip(theme.success).child("Following"))
                 .into_any_element()
         };
@@ -1297,13 +1346,7 @@ impl FriendsPanel {
                     .outline()
                     .label("Follow")
                     .disabled(down)
-                    .tooltip(if down {
-                        CANT_CONNECT
-                    } else if two_way {
-                        "Follow: this pack stays the same for everyone in the group. Changes go both ways."
-                    } else {
-                        "Follow: your copy updates when they change theirs."
-                    })
+                    .tooltip(if down { CANT_CONNECT.to_string() } else { follow_says })
                     .on_click(cx.listener(move |this, _, window, cx| this.follow(e.clone(), window, cx)))
                     .into_any_element()
             }
@@ -1544,7 +1587,12 @@ impl FriendsPanel {
         let mine = g.owner == s.mailbox_id();
         let can_add = mine && s.mailbox_friends().iter().any(|f| !g.members.iter().any(|m| m.id == f.id));
         // Stop sharing every mod's settings at once (the dialog stops some).
-        let targets: Vec<(PathBuf, String)> = shared_settings::shared_mods(s, &g.id).into_iter().map(|m| (m.root, m.key)).collect();
+        // What a lead shares is theirs to stop.
+        let targets: Vec<(PathBuf, String)> = if s.group_followed(&g.id).is_some() {
+            Vec::new()
+        } else {
+            shared_settings::shared_mods(s, &g.id).into_iter().map(|m| (m.root, m.key)).collect()
+        };
         let (view, g2) = (cx.entity(), g.clone());
         Button::new(("group-menu", ix))
             .ghost()
@@ -1718,7 +1766,15 @@ impl FriendsPanel {
         let step_id = g.id.clone();
         let title = |t: &str| div().text_sm().font_medium().child(t.to_string());
         let section = |t: &'static str| widgets::caption(t, cx).text_xs().font_medium();
-        let (packs_cap, mods_cap) = (section("Shared packs"), section("Mod settings you share"));
+        let leader = leader(s, std::slice::from_ref(&g.id));
+        let followed = leader.clone().flatten();
+        let (packs_cap, mods_cap) = (section("Shared packs"), widgets::caption(shared_settings::title(followed.as_deref()), cx).text_xs().font_medium());
+        let who_changes = self.who_changes(g, leader.clone(), cx);
+        let step_says = match &leader {
+            None => "When someone in the group changes a mod in a shared pack, your copy changes too. Your other packs are never touched.".to_string(),
+            Some(None) => "Your friends' copies of shared packs stay the same as yours. Your other packs are never touched.".to_string(),
+            Some(Some(l)) => format!("When {l} changes a mod in a shared pack, your copy changes too. Your other packs are never touched."),
+        };
         // "Take changes from": not on the maker's own PC, where it means
         // nothing. The choice drops under its label when the panel is narrow.
         let take_from = owner_only.map(|only| {
@@ -1741,7 +1797,7 @@ impl FriendsPanel {
                 )
         });
         // The per-PC choice lives in Settings; the group says it.
-        let push_line = push_by_hand.then(|| {
+        let push_line = (push_by_hand && followed.is_none()).then(|| {
             h_flex()
                 .gap_3()
                 .items_center()
@@ -1766,10 +1822,7 @@ impl FriendsPanel {
                     .gap_3()
                     .items_start()
                     .child(
-                        v_flex().flex_1().min_w_0().gap_0p5().child(title("Keep shared packs in sync")).child(widgets::fine_print(
-                            "When someone in the group changes a mod in a shared pack, your copy changes too. Your other packs are never touched.",
-                            cx,
-                        )),
+                        v_flex().flex_1().min_w_0().gap_0p5().child(title("Keep shared packs in sync")).child(widgets::fine_print(step_says, cx)),
                     )
                     .child(crate::switch::Switch::new("group-step").checked(g.me.in_step).on_click({
                         let store = self.store.clone();
@@ -1779,6 +1832,7 @@ impl FriendsPanel {
                         }
                     })),
             )
+            .children(who_changes)
             .children(take_from)
             .children(push_line);
         let mods = self.shared_settings_block(g, cx);
@@ -1791,6 +1845,80 @@ impl FriendsPanel {
             .into_any_element()
     }
 
+    /// "Who changes shared packs": Everyone or one lead, and which member that
+    /// is. Its maker's to choose; the others read who leads, when someone
+    /// does. `leader`: as [`leader`] says. The choices drop under their labels
+    /// when the panel is narrow.
+    fn who_changes(&self, g: &Group, leader: Option<Option<String>>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let s = self.store.read(cx);
+        let me = s.mailbox_id();
+        let title = |t: &str| div().text_sm().font_medium().flex_1().min_w(rems(7.)).child(t.to_string());
+        let line = || h_flex().flex_wrap().gap_x_3().gap_y_1().items_center();
+        let you = "Your changes go to everyone. Nobody else's changes reach you or the group.";
+        if g.owner != me {
+            let leader = leader?;
+            let says = match &leader {
+                None => you.to_string(),
+                Some(l) => format!("{l} leads this group. What you change stays on your PC."),
+            };
+            let name = leader.unwrap_or_else(|| "You".into());
+            return Some(
+                v_flex()
+                    .gap_0p5()
+                    .child(line().child(title("Who changes shared packs")).child(div().min_w_0().max_w_full().text_sm().truncate().child(name)))
+                    .child(widgets::fine_print(says, cx))
+                    .into_any_element(),
+            );
+        }
+        // An older friends service can't hold one.
+        if !s.groups_can_have_lead() && leader.is_none() {
+            return None;
+        }
+        let (gid, first) = (g.id.clone(), me.clone());
+        let choice = line().child(title("Who changes shared packs")).child(
+            widgets::Segmented::new("group-who-changes")
+                .selected_index(usize::from(leader.is_some()))
+                .child(widgets::SegItem::new().label("Everyone"))
+                .child(widgets::SegItem::new().label("One lead"))
+                .on_click(cx.listener(move |this, ix: &usize, _, cx| {
+                    let (gid, lead) = (gid.clone(), if *ix == 1 { first.clone() } else { String::new() });
+                    this.store.update(cx, |s, cx| s.set_group_lead(&gid, &lead, cx));
+                })),
+        );
+        let Some(leader) = leader else { return Some(choice.into_any_element()) };
+        // You first, then everyone who joined.
+        let mut who = vec![(me.clone(), "You".to_string())];
+        who.extend(g.members.iter().filter(|m| m.joined && m.id != me).map(|m| (m.id.clone(), name_or(&m.name, "A friend"))));
+        let items = who.iter().map(|(id, name)| (name.clone(), *id == g.lead)).collect();
+        let (store, gid, lead) = (self.store.clone(), g.id.clone(), g.lead.clone());
+        let says = match &leader {
+            None => you.to_string(),
+            Some(l) => format!("{l}'s changes go to everyone. Everyone else's, yours too, stay on their own PC."),
+        };
+        let pick = widgets::picker(
+            "group-lead",
+            leader.unwrap_or_else(|| "You".into()),
+            items,
+            cx.theme().font_size,
+            Rc::new(move |ix, _, cx| {
+                let Some((id, _)) = who.get(ix).filter(|(id, _)| *id != lead) else { return };
+                store.update(cx, |s, cx| s.set_group_lead(&gid, id, cx));
+            }),
+        );
+        Some(
+            v_flex()
+                .gap_2p5()
+                .child(choice)
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(line().child(title("Lead")).child(div().w(rems(10.)).max_w_full().child(pick)))
+                        .child(widgets::fine_print(says, cx)),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// "Mod settings you share": a few of the mods' icons, how many there
     /// are, and See list (the dialog, where they are stopped). None when the
     /// group shares no mod's settings.
@@ -1800,6 +1928,8 @@ impl FriendsPanel {
             return None;
         }
         let theme = cx.theme().clone();
+        let lead = self.store.read(cx).group_followed(&g.id).map(|(_, name)| name);
+        let tip = if lead.is_some() { "See each mod and what changed" } else { "See each mod, what changed, and stop sharing some" };
         let (gid, gname) = (g.id.clone(), g.name.clone());
         // Overlapping icons: each sits in a slot narrower than itself, so the
         // next one covers its edge and the row's width is the real one (a
@@ -1837,11 +1967,17 @@ impl FriendsPanel {
                                 .xsmall()
                                 .outline()
                                 .label("See list")
-                                .tooltip("See each mod, what changed, and stop sharing some")
+                                .tooltip(tip)
                                 .on_click(cx.listener(move |this, _, window, cx| this.manage_shared(gid.clone(), gname.clone(), window, cx))),
                         ),
                 )
-                .child(widgets::fine_print("Your config changes for these go to the group right away.", cx))
+                .child(widgets::fine_print(
+                    match &lead {
+                        Some(l) => format!("{l}'s config changes for these reach you right away."),
+                        None => "Your config changes for these go to the group right away.".to_string(),
+                    },
+                    cx,
+                ))
                 .into_any_element(),
         )
     }
@@ -2178,10 +2314,11 @@ impl FriendsPanel {
         // Everyone in a group shows under it; the rest after the groups.
         let mut grouped: Vec<String> = Vec::new();
         for (gi, g) in groups.iter().enumerate().filter(|(_, g)| g.me.joined) {
-            // Whoever made it first, then the rest, the invited last.
+            // The lead first, whoever made it, then the rest, the invited last.
             let mut members: Vec<_> = g.members.iter().filter(|m| m.id != me && !self.leaving(&g.id, &m.id)).collect();
-            members.sort_by_key(|m| (m.id != g.owner, !m.joined));
+            members.sort_by_key(|m| (m.id != g.lead, m.id != g.owner, !m.joined));
             let mut rows = Vec::new();
+            let you = words.is_empty().then(|| self.you_row(g, cx)).flatten();
             for (mi, m) in members.into_iter().enumerate() {
                 let p = people.iter().find(|p| p.id == m.id).cloned().unwrap_or_else(|| Person {
                     friend: None,
@@ -2201,6 +2338,10 @@ impl FriendsPanel {
                 continue;
             }
             shown += rows.len();
+            // The player after the lead, or first when that's them.
+            if let Some(you) = you {
+                rows.insert(usize::from(g.lead != me).min(rows.len()), you);
+            }
             list = list.child(self.group_card(gi, g, recipes, rows, cx));
         }
         let rest: Vec<AnyElement> = people
@@ -2641,6 +2782,13 @@ fn hits(text: &str, words: &[String]) -> bool {
     words.iter().all(|w| lower.contains(w.as_str()))
 }
 
+/// Who leads the first of `groups` that has one lead: `Some(None)` is the
+/// player, else the lead's name. None: everyone's changes count.
+fn leader(s: &Store, groups: &[String]) -> Option<Option<String>> {
+    let g = s.mailbox_groups().iter().find(|g| !g.lead.is_empty() && groups.contains(&g.id))?;
+    Some((g.lead != s.mailbox_id()).then(|| g.members.iter().find(|m| m.id == g.lead).map_or_else(|| "the lead".into(), |m| name_or(&m.name, "the lead"))))
+}
+
 /// A group's line under its name: "Group · 3 friends · 1 not joined yet ·
 /// 2 shared packs · gets 1 of your packs". The word "Group" first, so the
 /// card can't be taken for a friend.
@@ -2896,7 +3044,10 @@ impl Render for FollowChooser {
         // A group's pack is kept the same both ways; a friend's own share
         // only comes from them.
         let group = !self.req.groups.is_empty();
-        let intro = if group {
+        let lead = leader(self.store.read(cx), &self.req.groups).flatten();
+        let intro = if let Some(l) = &lead {
+            format!("Follow: your copy updates when {l}, who leads the group, changes theirs. Your changes stay on this PC. Only the mod list is shared. The mods download from their own sites.")
+        } else if group {
             "Follow: this pack stays the same for everyone in the group. When anyone changes it, you included, the change reaches everyone. Only the mod list is shared. The mods download from their own sites.".to_string()
         } else {
             format!("Follow: your copy updates when {who} changes theirs. Your changes stay on this PC. Only the mod list comes from {who}. The mods download from their own sites.")
@@ -2915,7 +3066,9 @@ impl Render for FollowChooser {
                         .rounded(theme.radius)
                         .bg(theme.warning.opacity(widgets::alpha::TINT))
                         .child(Icon::new(IconName::TriangleAlert).small().flex_none().text_color(theme.warning))
-                        .child(div().flex_1().min_w_0().text_sm().child(if group {
+                        .child(div().flex_1().min_w_0().text_sm().child(if let Some(l) = &lead {
+                            format!("{inst} gets {l}'s mods and settings now. After that, what {l} changes comes to you, and what you change stays on this PC. You can undo each change in History.")
+                        } else if group {
                             format!("{inst} gets the group's mods and settings now. After that, what you change there goes to the group, and what others change comes to you. You can undo each change in History.")
                         } else {
                             format!("{inst} gets {who}'s mods and settings now, and again each time {who} changes the pack. Your own changes there are replaced. You can undo each change in History.")

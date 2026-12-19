@@ -2307,7 +2307,7 @@ impl Store {
 
     /// The mailbox's name and Minecraft UUID: the signed-in player when there
     /// is one, otherwise this PC's name.
-    fn mailbox_profile(&self) -> (String, String) {
+    pub fn mailbox_profile(&self) -> (String, String) {
         if let Some(a) = self.accounts.active().filter(|a| !a.name.is_empty()) {
             return (a.name.clone(), a.id.clone());
         }

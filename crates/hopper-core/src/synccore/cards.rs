@@ -454,8 +454,14 @@ pub fn drift_rows(e: &Engine, disk: &Snapshot) -> Vec<DriftRow> {
 
 /// The row of something this PC kept for itself under a lead.
 pub fn apart_row(a: super::lead::Apart) -> DriftRow {
+    let is_mod = matches!(a.key, Key::Mod(_));
     let r = drift_row(Drift { key: a.key, expected: a.group, found: a.here });
+    // Only a mod is added or taken out; a lock, the loader or a Java setting
+    // is one way or another.
+    let r = DriftRow { added: r.added && is_mod, ..r };
     let (reason, share) = match (&r.drift.expected, &r.drift.found) {
+        (_, here) if matches!(r.drift.key, Key::Lock(_)) => (if *here == Value::Gone { "unlocked only on this PC" } else { "locked only on this PC" }, "Use mine for everyone"),
+        _ if !is_mod => ("changed only on this PC", "Use mine for everyone"),
         _ if r.added => ("only on this PC", "Add for everyone"),
         (_, Value::Gone | Value::PackRemoved) => ("removed only on this PC", "Remove for everyone"),
         (_, Value::File { on: false, .. } | Value::PackOff) => ("turned off only on this PC", "Use mine for everyone"),
@@ -503,6 +509,18 @@ pub fn share_tick(row: &DriftRow) -> &'static str {
         _ if row.added => "Everyone gets this mod.",
         "Use mine for everyone" => "Everyone gets it as it is here.",
         _ => "It goes from everyone's PC too.",
+    }
+}
+
+/// What a row is about when that isn't a mod; None for a mod or its lock.
+pub fn key_title(key: &Key) -> Option<&'static str> {
+    match key {
+        Key::Mod(_) | Key::Lock(_) => None,
+        Key::Pack => Some("Modpack version"),
+        Key::Loader => Some("Mod loader"),
+        Key::Game => Some("Minecraft version"),
+        Key::JvmArgs | Key::Memory | Key::Java => Some(crate::java_sync::title(key)),
+        Key::Unknown(_) => Some("A setting"),
     }
 }
 

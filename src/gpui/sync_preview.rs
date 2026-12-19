@@ -278,7 +278,7 @@ pub fn chip(name: &str) -> Option<Chip> {
             body: Some(Rc::new(move |_, cx| {
                 let mut list = v_flex().w_full().gap_1();
                 for (ix, (who, n)) in [("Mia", 4usize), ("Noah", 1)].into_iter().take(notes).enumerate() {
-                    list = list.child(crate::sync_cards::away_row(ix, who, n, Rc::new(|_, _| {}), Rc::new(|_, _| {}), cx));
+                    list = list.child(crate::sync_cards::away_row(ix, who, n, Rc::new(|_, _| {}), Some(Rc::new(|_, _| {})), cx));
                 }
                 list.into_any_element()
             })),

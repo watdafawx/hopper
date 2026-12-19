@@ -268,10 +268,10 @@ pub fn link(env: &Env, id: SharedString, info: &ModInfo, cx: &App) -> AnyElement
 }
 
 /// The text of a mod's key, for the lookups of [`Env::want`]; `None` for the
-/// keys that aren't a mod (loader, game, pack, locks).
+/// keys that aren't a mod (loader, game, pack).
 pub fn key_text(key: &hopper::synccore::Key) -> Option<String> {
     match key {
-        hopper::synccore::Key::Mod(id) => Some(id.clone()),
+        Key::Mod(id) | Key::Lock(id) => Some(id.clone()),
         _ => None,
     }
 }
@@ -300,7 +300,7 @@ fn skeleton_mod(id: SharedString, cx: &App) -> AnyElement {
 pub fn mod_of(env: &Env, file: &str, key: &hopper::synccore::Key, cx: &App) -> ModInfo {
     let mut info = (env.info)(file, cx);
     if info.project == 0 && info.icon.is_none() {
-        if let hopper::synccore::Key::Mod(id) = key {
+        if let Key::Mod(id) | Key::Lock(id) = key {
             let by_key = (env.by_key)(id, cx);
             // Its page, its icon, a placeholder, or the only name there is.
             if by_key.project != 0 || by_key.icon.is_some() || by_key.pending || info.name.is_empty() {
@@ -474,6 +474,60 @@ fn card_button(card: &Card, b: &Btn, ix: usize, ticked: bool, others: bool, env:
     btn.on_click(move |_, window, cx| answer_fn(&card2, answer, others, window, cx))
 }
 
+/// What a follower of the group's lead has another way, each with why.
+/// `settings`: the mods whose shared settings differ, with how many. Nothing
+/// here is sent to anyone, so a row's one button takes it back to the lead's;
+/// a single thing has only the popover's own "Match" button.
+pub fn apart_view(rows: Vec<DriftRow>, settings: Vec<(String, usize)>, env: Env, cx: &mut App) -> AnyElement {
+    (env.want)(rows.iter().filter_map(|r| key_text(&r.drift.key)).chain(settings.iter().map(|(m, _)| m.clone())).collect(), cx);
+    let many = rows.len() + settings.len() > 1;
+    let theme = cx.theme().clone();
+    let line = |ix: usize, name: AnyElement, why: String| {
+        h_flex()
+            .id(("apart-row", ix))
+            .w_full()
+            .gap_2()
+            .p_2()
+            .items_center()
+            .rounded(theme.radius)
+            .bg(theme.muted.opacity(0.5))
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .flex_1()
+                    .child(h_flex().min_w_0().text_sm().child(name))
+                    .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(why)),
+            )
+    };
+    let mut list = v_flex().w_full().gap_1();
+    let n = rows.len();
+    for (ix, row) in rows.into_iter().enumerate() {
+        let name = row_name(&env, format!("apart-mod:{ix}").into(), &row, cx);
+        let put = env.put_back.clone();
+        list = list.child(line(ix, name, row.reason.clone()).when(many, |d| {
+            d.child(Button::new(("apart-match", ix)).small().outline().label("Match").tooltip("Make this one the same as the group's again").on_click(move |_, w, cx| put(&row, w, cx)))
+        }));
+    }
+    for (ix, (m, count)) in settings.into_iter().enumerate() {
+        // A file no mod owns is shared by its path.
+        let name = match hopper::configsync::key_file(&m) {
+            Some(rel) => div().min_w_0().truncate().child(rel.to_string()).into_any_element(),
+            None => link(&env, format!("apart-set:{ix}").into(), &mod_of(&env, "", &Key::Mod(m.clone()), cx), cx),
+        };
+        let why = if count == 1 { "1 setting only on this PC".to_string() } else { format!("{count} settings only on this PC") };
+        list = list.child(line(n + ix, name, why));
+    }
+    list.into_any_element()
+}
+
+/// A row's name: the mod as its link, or what else the row is about.
+fn row_name(env: &Env, id: SharedString, row: &DriftRow, cx: &App) -> AnyElement {
+    match hopper::synccore::cards::key_title(&row.drift.key) {
+        Some(title) => div().min_w_0().truncate().font_medium().child(title).into_any_element(),
+        None => link(env, id, &mod_of(env, &row.file, &row.drift.key, cx), cx),
+    }
+}
+
 /// The rows of "This PC differs": what changed outside Hopper, with Put back
 /// and a second button that shares it with everyone, after a tick.
 pub fn drift_view(rows: Vec<DriftRow>, env: Env, narrow: bool, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -529,11 +583,11 @@ fn drift_row(row: DriftRow, ix: usize, env: &Env, narrow: bool, window: &mut Win
     };
     // Why the name is only a guess gets a line of its own that wraps, so it
     // is never cut off at a narrow width.
-    let note = info.note.clone();
+    let note = info.note.clone().filter(|_| key_text(&row.drift.key).is_some());
     let what = v_flex()
         .min_w_0()
         .flex_1()
-        .child(h_flex().min_w_0().text_sm().child(link(env, format!("drift-mod:{ix}").into(), &info, cx)))
+        .child(h_flex().min_w_0().text_sm().child(row_name(env, format!("drift-mod:{ix}").into(), &row, cx)))
         .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(reason))
         .children(note.map(|n| div().text_xs().text_color(theme.muted_foreground).child(n)));
     // Another file than the group's has a third answer, "Use mine for
@@ -560,7 +614,7 @@ fn drift_row(row: DriftRow, ix: usize, env: &Env, narrow: bool, window: &mut Win
                 .items_center()
                 .child(
                     Checkbox::new(("drift-tick-box", ix))
-                        .label(if row.added { "Everyone gets this mod." } else { "It goes from everyone's PC too." })
+                        .label(hopper::synccore::cards::share_tick(&row))
                         .checked(is_ticked)
                         .on_click(move |v: &bool, _, cx| {
                             let v = *v;
@@ -577,8 +631,9 @@ fn drift_row(row: DriftRow, ix: usize, env: &Env, narrow: bool, window: &mut Win
 }
 
 /// One friend's "while you were away" note: what they changed, with See (their
-/// changes in History) and "Put back…" (the dialog).
-pub fn away_row(ix: usize, name: &str, changes: usize, see: Rc<dyn Fn(&mut Window, &mut App)>, put: Rc<dyn Fn(&mut Window, &mut App)>, cx: &App) -> AnyElement {
+/// changes in History) and "Put back…" (the dialog; none for a follower of the
+/// group's lead, who can't put it back for the others).
+pub fn away_row(ix: usize, name: &str, changes: usize, see: Rc<dyn Fn(&mut Window, &mut App)>, put: Option<Rc<dyn Fn(&mut Window, &mut App)>>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let says = format!("{name} changed {} while you were away.", if changes == 1 { "1 mod".to_string() } else { format!("{changes} mods") });
     h_flex()
@@ -591,6 +646,6 @@ pub fn away_row(ix: usize, name: &str, changes: usize, see: Rc<dyn Fn(&mut Windo
         .child(gpui_kit::component::Icon::new(IconName::Info).small().text_color(theme.info))
         .child(div().min_w_0().flex_1().text_sm().child(says))
         .child(Button::new(("away-see", ix)).small().ghost().label("See").on_click(move |_, w, cx| see(w, cx)))
-        .child(Button::new(("away-put", ix)).small().outline().label("Put back…").on_click(move |_, w, cx| put(w, cx)))
+        .children(put.map(|put| Button::new(("away-put", ix)).small().outline().label("Put back…").on_click(move |_, w, cx| put(w, cx))))
         .into_any_element()
 }
