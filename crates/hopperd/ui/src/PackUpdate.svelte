@@ -2,21 +2,22 @@
   // A server's modpack update, laid out as Hopper desktop's update window:
   // "What's new" (the changelog of every version the update brings, with
   // the pack author's advice on updating picked out) shows at once while
-  // the update is prepared; "Changes" holds Your choice, What changes and
-  // What stays. By default it's a quick update like the CurseForge app (the
-  // server pack's files replace the server's); "Compare with my changes"
-  // finds the files edited on the server so they can be kept. Replaced and
-  // removed files go to .hopper-backups.
+  // the update is prepared; "Changes" holds what the update does. "Keep
+  // changes" (the default) compares the pack with the server's files by
+  // itself and asks which of the server's edits stay; "Clean update" takes
+  // the pack's files as they are, like the CurseForge app, and offers the
+  // server's edits back afterwards. Replaced and removed files go to
+  // .hopper-backups (History).
   import { X, ChevronDown, ChevronRight as Caret, TriangleAlert, Package, ServerCog, Server, FileText, Archive, Check,
-    ShieldCheck, Settings2, GitCompare, Download, Folder, FolderOpen, Plus } from '@lucide/svelte';
+    ShieldCheck, Settings2, Folder, Plus, Globe, History as HistoryIcon } from '@lucide/svelte';
   import { onMount, onDestroy, untrack } from 'svelte';
   import { api, post } from './lib/api.js';
   import { followJob } from './lib/jobs.js';
-  import { packJobs } from './lib/packs.svelte.js';
+  import { packJobs, shortVersions } from './lib/packs.svelte.js';
   import { say } from './lib/toast.svelte.js';
   import { ago } from './lib/browse.js';
   import { plural } from './lib/worlds.js';
-  import { paintDown, paintOver } from './lib/dragpick.svelte.js';
+  import { paintDown, paintOver, startPick, clickSwallowed, tickLabel } from './lib/dragpick.svelte.js';
   import BrowseRich from './BrowseRich.svelte';
   import VersionCard from './lib/VersionCard.svelte';
   import FoldRow from './lib/FoldRow.svelte';
@@ -27,7 +28,7 @@
 
   // `file`: the pack version to update to (the newest by default);
   // `onOtherVersion`: opens the pack's Versions and changelogs to pick another.
-  let { server, check, file = null, compareFirst = true, onClose, onDone = () => {}, openFiles = null, onOtherVersion = null } = $props();
+  let { server, check, file = null, onClose, onDone = () => {}, openHistory = null, onOtherVersion = null } = $props();
 
   const base = $derived(`/servers/${encodeURIComponent(server.id)}`);
   const pack = $derived(check.pack);
@@ -39,7 +40,7 @@
     !pack.updatable
       ? "Modrinth packs don't publish server packs, so Hopper can't update this server in place. Make a new server from the new version (Overview › New server) and move the world over."
       : target && !target.server_files
-        ? `The author of ${pack.name} didn't publish a server pack for ${target.name}, so Hopper can't update the server from it. Pick another version.`
+        ? `The author hasn't published a server pack for ${target.name} yet, so Hopper can't update this server from it. Pick another version.`
         : '',
   );
 
@@ -59,10 +60,9 @@
   }
 
   // ---- preparing the update ----
-  let compare = $state(false);
-  // A clean update (every pack mod and file becomes the pack's), or keep
-  // the server's changes: the server's own choice, else the default.
-  let clean = $state(true);
+  // Keep changes (the default) or a clean update (every pack mod and file
+  // becomes the pack's): this server's own last choice, else the default.
+  let clean = $state(false);
   let plan = $state(null);
   let planErr = $state('');
   let status = $state(null);
@@ -82,8 +82,19 @@
   let openPackOnly = $state(false);
   let diffs = $state({});
   let applying = $state(null);
+  /** An update that failed: the comparison and the picks stay, so it can be tried again. */
+  let updateErr = $state('');
+  /** How the update ended, for the screen after it. */
   let result = $state(null);
   let peek = $state(null);
+  // After a clean update: the server's edits it replaced, to put back.
+  let ticked = $state(new Set());
+  let putting = $state(false);
+  let putNote = $state(null);
+  let moreOpen = $state(false);
+  let keptOpen = $state(false);
+  /** The window was closed (the page changed) while the update ran. */
+  let closed = false;
 
   /** Stops the comparison running, if any (a pending start is a Symbol). */
   function cancelJob() {
@@ -104,16 +115,14 @@
     jobId = mine;
     let job = null;
     try {
-      job = (await post(`${base}/pack/plan`, { file: fileId, compare })).job;
+      // A clean update takes the pack's files as they are: no comparison.
+      job = (await post(`${base}/pack/plan`, { file: fileId, compare: !clean })).job;
       if (jobId !== mine) return post(`/jobs/${job}/cancel`).catch(() => {});
       jobId = job;
       const r = await followJob(job, (st) => jobId === job && (status = st));
       if (jobId !== job) return;
       plan = r;
       defaults(r);
-      // A version picked in Versions and changelogs goes straight to
-      // updating when it's a clean update.
-      if (!compareFirst && clean && !why && !alive && jobId === job) update();
     } catch (e) {
       // Another comparison took over (or the window closed): not this one's error.
       if (jobId !== mine && jobId !== job) return;
@@ -123,19 +132,13 @@
     status = null;
   }
 
-  function setCompare(on) {
-    compare = on;
-    prepare();
-  }
-
-  async function setClean(on) {
-    if (clean === on) return;
+  function setClean(on) {
+    if (clean === on || applying) return;
     clean = on;
     api('/settings/pack-switch', { method: 'PUT', body: { server: server.id, clean: on } }).catch((e) => say(e.message, true));
-    section = null;
-    // A clean update starts from the quick comparison: the server's edits all give way.
-    if (on && plan?.compared) setCompare(false);
-    else if (plan) defaults(plan);
+    updateErr = '';
+    // The other kind of update is another comparison (and starts from its own defaults).
+    prepare();
   }
 
   onMount(async () => {
@@ -151,6 +154,7 @@
     onClose();
   }
   onDestroy(() => {
+    closed = true;
     cancelJob();
   });
 
@@ -184,8 +188,9 @@
   });
   const files = $derived(plan?.files || []);
   const conflicts = $derived(files.filter((f) => f.action === 'Conflict').map((f) => f.rel));
-  const quick = $derived(plan && !plan.base_known);
-  const canCompare = $derived(plan && quick && !plan.compared && !!plan.base);
+  // Compared, but the server pack the server came from is unknown: the
+  // server's edits can't be told from the pack's, so every differing file is listed.
+  const unknown = $derived(!!plan && plan.compared && !plan.base_known);
   const written = $derived(files.filter((f) => ['Add', 'Update', 'Merge'].includes(f.action) || (f.action === 'Conflict' && take.has(f.rel))));
   const changesLabel = $derived(
     plan ? `Changes · ${plural(mods.length, 'mod')} · ${plural(written.length, 'file')}`
@@ -203,6 +208,10 @@
     if (clean) {
       take = new Set(p.clean_take || []);
       resetVersions = true;
+    } else if (!p.base_known) {
+      // Nobody knows who changed these: they stay the server's unless picked.
+      take = new Set();
+      defaultTake = new Set();
     }
   }
 
@@ -215,13 +224,12 @@
   const packOnlyN = $derived(packOnly.reduce((n, g) => n + g.rels.length, 0));
   const nameOf = (rel) => plan?.names?.[rel] || rel;
   const fileOf = (rel) => rel.slice(rel.lastIndexOf('/') + 1);
-  const folderLabel = (rel) => groups.find((g) => g.rels.includes(rel))?.label || '';
 
   /** What a pick for a section or folder gives `rel`: true takes the pack's. */
   function pickFor(rel, p) {
     if (p === 'mine') return false;
     // Without a base, the server's own settings (server.properties…) stay.
-    if (p === 'pack') return !(quick && keepLocal.has(rel));
+    if (p === 'pack') return !(unknown && keepLocal.has(rel));
     return defaultTake.has(rel);
   }
   /** The first of `picks` every file of `rels` has now; -1 while they're mixed. */
@@ -231,18 +239,16 @@
     for (const r of rels) pickFor(r, p) ? s.add(r) : s.delete(r);
     take = s;
   }
-  const settingsPicks = $derived(quick ? [['mine', "Keep the server's"], ['pack', "Pack's"]] : [['suggested', 'Suggested'], ['mine', "Keep the server's"], ['pack', "Pack's"]]);
+  const settingsPicks = $derived(unknown ? [['mine', "Server's"], ['pack', "Pack's"]] : [['suggested', 'Suggested'], ['mine', "Server's"], ['pack', "Pack's"]]);
 
   // Every row that takes a pick, in the order shown, so a pick dragged
   // down the rows reaches the folders and files alike.
   const pickRows = $derived.by(() => {
     const out = settingsRels.map((r) => ({ key: r, rels: [r] }));
-    if (quick) {
-      for (const g of groups) {
-        out.push({ key: `folder:${g.key}`, rels: g.rels });
-        if (openFolders.has(g.key)) out.push(...g.rels.map((r) => ({ key: r, rels: [r] })));
-      }
-    } else out.push(...contentRels.map((r) => ({ key: r, rels: [r] })));
+    for (const g of groups) {
+      out.push({ key: `folder:${g.key}`, rels: g.rels });
+      if (openFolders.has(g.key)) out.push(...g.rels.map((r) => ({ key: r, rels: [r] })));
+    }
     return out;
   });
   const pickIx = $derived(new Map(pickRows.map((r, i) => [r.key, i])));
@@ -258,11 +264,26 @@
   const byHand = $derived(conflicts.some((r) => take.has(r) !== defaultTake.has(r)));
 
   const afterLine = $derived.by(() => {
-    if (!plan || clean || !conflicts.length) return '';
+    if (!plan) return '';
+    if (clean) return "all the pack's · undo from History";
     const pack = conflicts.filter((r) => take.has(r)).length;
     const mine = conflicts.length - pack;
-    return [mine && `${mine} the server's`, pack && `${pack} pack's`, 'undo from History'].filter(Boolean).join(' · ');
+    if (!mine) return "all the pack's";
+    return pack ? `${mine} the server's · the rest the pack's` : "all the server's";
   });
+
+  /** "Astral Sorcery, Better Compatibility Checker and 4 more". */
+  const nameList = (names, shown = 2) => {
+    const head = names.slice(0, shown);
+    const rest = names.length - head.length;
+    if (!rest) return head.length > 1 ? `${head.slice(0, -1).join(', ')} and ${head[head.length - 1]}` : head[0] || '';
+    return `${head.join(', ')} and ${rest} more`;
+  };
+  const labelOf = (rel) => plan?.owners?.[rel]?.name || nameOf(rel);
+  /** The server's edits a clean update replaces (the files the pack's copy takes). */
+  const replacedRels = $derived(clean ? conflicts.filter((r) => take.has(r)) : []);
+  /** From the screen's versions: "8.5 → 8.7". */
+  const fromTo = $derived(shortVersions(pack.current.name, target?.name || ''));
 
   // Pressed on Mine / Pack's and dragged down the list: each file takes the same.
   function setTake(rel, theirs) {
@@ -381,51 +402,84 @@
   }
 
   // ---- updating ----
-  // Closes on Update and runs in the background, as in desktop: the server
-  // page shows how far it got and a toast says how it ended.
+  // Runs in this window: it shows how far the update got, then how it
+  // ended. A failed update keeps the comparison and the picks, so it can be
+  // tried again (the panel keeps the plan until an update with it went through).
   async function update() {
-    planErr = '';
+    updateErr = '';
     applying = { detail: 'Starting', progress: null };
     const id = server.id, name = server.name;
     const to = target?.name || plan?.server_pack || '';
+    const mode = clean ? 'clean' : 'keep';
+    // The server's edits that stay (keep changes), for the screen after it.
+    const stayed = conflicts.filter((r) => !take.has(r));
     let job;
     try {
       ({ job } = await post(`${base}/pack/apply`, { plan_id: plan.plan, take: [...take], keep: [...keep], reset_versions: resetVersions }));
     } catch (e) {
-      // The plan is used up either way: prepare it again.
       applying = null;
-      say(`${name} didn't update: ${e.message}`, true);
-      prepare();
+      updateErr = kept(e.message);
+      // The panel no longer has the comparison (it restarted): make it again.
+      if (/comparison is gone/i.test(e.message)) prepare().then(() => (updateErr = 'The comparison was made again: check your picks, then update.'));
       return;
     }
     packJobs.byId = { ...packJobs.byId, [id]: { to, detail: 'Starting', progress: null } };
-    onClose();
-    const done = () => {
+    const finish = () => {
       const { [id]: _, ...rest } = packJobs.byId;
       packJobs.byId = rest;
     };
     try {
       const r = await followJob(job, (st) => {
+        if (!closed) applying = { detail: st.detail, progress: st.progress };
         if (packJobs.byId[id]) packJobs.byId = { ...packJobs.byId, [id]: { to, detail: st.detail, progress: st.progress } };
       });
-      done();
-      say(`${r.headline || `${name} updated to ${r.version}`}. ${String(r.summary || '').replace(/\.$/, '')}.`);
+      finish();
+      applying = null;
+      result = { ...r, mode, stayed, replaced: r.replaced || [] };
       onDone();
+      // The page changed while it ran: a toast says how it ended.
+      if (closed) say(`${r.headline || `${name} updated to ${r.version}`}. ${String(r.summary || '').replace(/\.$/, '')}.`);
     } catch (e) {
-      done();
-      say(`${name} didn't update: ${e.message}`, true);
+      finish();
+      applying = null;
+      if (closed) say(`${name} didn't update: ${e.message}`, true);
+      else updateErr = kept(e.message);
     }
   }
+  /** A failed update says why, and that nothing picked is lost. */
+  const kept = (why) => `${why.replace(/\.?$/, '.')} Your picks are kept: you can try again.`;
 
-  const cleanText = $derived.by(() => {
-    if (!plan) return '';
-    const n = (k, one, many, v1, vn) => (k === 1 ? `${one} ${v1}` : `${k} ${many} ${vn}`);
-    const out = ["Every pack mod and pack file becomes the server pack's."];
-    if (take.size) out.push(`${n(take.size, 'A file that differs', 'files that differ', 'takes', 'take')} the pack's copy.`);
-    if (heldVersions.length) out.push(`${n(heldVersions.length, 'A mod on another version', 'mods on other versions', 'takes', 'take')} the pack's.`);
-    if (needed.length) out.push(`${n(needed.length, 'A mod the pack drops', 'mods the pack drops', 'goes', 'go')}, though a mod the server added needs it.`);
-    return out.join(' ');
-  });
+  // ---- after a clean update: the server's edits it replaced, to put back ----
+  const putRows = $derived(result?.replaced || []);
+  const shownPut = $derived(moreOpen ? putRows : putRows.slice(0, 2));
+  // Drag across the tick boxes to tick (or untick) several.
+  function tickDown(e, rel, ix) {
+    const on = !ticked.has(rel);
+    startPick(e, { list: 'putback', kind: 'tick', ix, on, selected: ticked, keyAt: (i) => putRows[i]?.rel ?? null, onTick: (t) => (ticked = t), label: tickLabel(on) });
+  }
+  function tickClick(rel, e) {
+    if (clickSwallowed()) return e.preventDefault();
+    const t = new Set(ticked);
+    t.has(rel) ? t.delete(rel) : t.add(rel);
+    ticked = t;
+  }
+  async function putBack() {
+    if (putting || !ticked.size) return;
+    putting = true;
+    putNote = null;
+    try {
+      const r = await post(`${base}/pack/put-back`, { stamp: result.stamp, files: putRows.filter((f) => ticked.has(f.rel)) });
+      const back = new Set(r.restored);
+      // What came back leaves the list; the rest stays, to try again or leave.
+      result = { ...result, replaced: putRows.filter((f) => !back.has(f.rel)) };
+      ticked = new Set([...ticked].filter((rel) => !back.has(rel)));
+      putNote = r;
+    } catch (e) {
+      putNote = { error: e.message };
+    } finally {
+      putting = false;
+    }
+  }
 
   const strip = $derived(
     plan
@@ -484,29 +538,60 @@
   {/if}
 {/snippet}
 
+<!-- The owning mod's icon opens its page; a file no mod owns gets a plain file icon in the same slot, so every name lines up. -->
+{#snippet ownerIcon(rel)}
+  {@const owner = plan.owners?.[rel]}
+  {#if owner && owner.project && owner.project !== '0'}
+    <button class="oi" title="Open {owner.name}" onclick={() => openPeek(owner.project)}>{#if owner.icon}<img src={owner.icon} alt="" width="20" height="20" loading="lazy" />{:else}<span class="ph"></span>{/if}</button>
+  {:else if owner}
+    <span class="oi" title={owner.name}>{#if owner.icon}<img src={owner.icon} alt="" width="20" height="20" loading="lazy" />{:else}<span class="ph"></span>{/if}</span>
+  {:else}
+    <span class="oi none" aria-hidden="true"><FileText size={14} /></span>
+  {/if}
+{/snippet}
+
+<!-- A file the update replaced or kept: its mod's icon, name and file (and its lines, while the comparison is there). -->
+{#snippet editRow(rel, lines)}
+  <div class="cf" role="presentation">
+    <div class="row row-hover fline">
+      {@render ownerIcon(rel)}
+      <span class="ell small nm" title={rel}>{labelOf(rel)}</span>
+      <span class="ell tiny muted grow" title={rel}>{fileOf(rel)}</span>
+      {#if lines}<button class="btn sm ghost" onclick={() => toggleDiff(rel)}>{diffs[rel] !== undefined ? 'Hide lines' : 'Lines'}</button>{/if}
+    </div>
+    {#if lines && diffs[rel] !== undefined}{@render diffBlock(diffs[rel])}{/if}
+  </div>
+{/snippet}
+
+<!-- A replaced file to put back: ticked to bring the server's copy back. -->
+{#snippet putRow(rel, ix)}
+  <label class="pb row row-hover" data-pick-ix={ix}>
+    <input type="checkbox" aria-label="Put back {labelOf(rel)}" checked={ticked.has(rel)} disabled={putting} onpointerdown={(e) => tickDown(e, rel, ix)} onclick={(e) => tickClick(rel, e)} />
+    {@render ownerIcon(rel)}
+    <span class="ell small nm" title={rel}>{labelOf(rel)}</span>
+    <span class="ell tiny muted grow" title={rel}>{fileOf(rel)}</span>
+  </label>
+{/snippet}
+
 <!-- One file to pick for: its mod and name (settings), or its name as words and its file or folder (pack content). -->
 {#snippet fileRow(rel, where)}
   {@const theirs = take.has(rel)}
   {@const owner = plan.owners?.[rel]}
   {@const ix = pickIx.get(rel)}
+  {@const fixed = unknown && keepLocal.has(rel)}
   <div class="cf" role="presentation" data-pick-ix={ix} onpointerenter={(e) => paintOver(e, 'conflicts', ix, paintAt)}>
     <div class="row row-hover fline">
-      <!-- The owning mod's icon opens its page; a file no mod owns gets a plain file icon in the same slot, so every name lines up. -->
-      {#if owner && owner.project && owner.project !== '0'}
-        <button class="oi" title="Open {owner.name}" onclick={() => openPeek(owner.project)}>{#if owner.icon}<img src={owner.icon} alt="" width="20" height="20" loading="lazy" />{:else}<span class="ph"></span>{/if}</button>
-      {:else if owner}
-        <span class="oi" title={owner.name}>{#if owner.icon}<img src={owner.icon} alt="" width="20" height="20" loading="lazy" />{:else}<span class="ph"></span>{/if}</span>
-      {:else}
-        <span class="oi none" aria-hidden="true"><FileText size={14} /></span>
-      {/if}
+      {@render ownerIcon(rel)}
       <span class="ell small nm" title={rel}>{where === 'settings' && owner ? owner.name : nameOf(rel)}</span>
-      <span class="ell tiny muted grow" title={rel}>{where === 'loose' ? folderLabel(rel) : fileOf(rel)}</span>
-      {#if where === 'settings' && quick && keepLocal.has(rel)}<span class="chip xs">kept by default</span>{/if}
+      <span class="ell tiny muted grow" title={rel}>{fileOf(rel)}</span>
       <button class="btn sm ghost" onclick={() => toggleDiff(rel)}>{diffs[rel] !== undefined ? 'Hide lines' : 'Lines'}</button>
-      <div class="seg xs">
-        <button class:on={!theirs} onpointerdown={(e) => paintDown(e, 'conflicts', ix, 0, paintAt)} onclick={() => setTake(rel, false)}>Server's</button>
-        <button class:on={theirs} onpointerdown={(e) => paintDown(e, 'conflicts', ix, 1, paintAt)} onclick={() => setTake(rel, true)}>Pack's</button>
-      </div>
+      {#if fixed}<span class="chip xs">Always the server's</span>
+      {:else}
+        <div class="seg xs">
+          <button class:on={!theirs} onpointerdown={(e) => paintDown(e, 'conflicts', ix, 0, paintAt)} onclick={() => setTake(rel, false)}>Server's</button>
+          <button class:on={theirs} onpointerdown={(e) => paintDown(e, 'conflicts', ix, 1, paintAt)} onclick={() => setTake(rel, true)}>Pack's</button>
+        </div>
+      {/if}
     </div>
     {#if diffs[rel] !== undefined}{@render diffBlock(diffs[rel])}{/if}
   </div>
@@ -524,34 +609,59 @@
     <div class="box popover col">
       <h3 class="row">
         {#if pack.icon}<img class="pi" src={pack.icon} alt="" width="22" height="22" />{:else}<Package size={16} />{/if}
-        <span class="ell">Update {server.name}</span><span class="sp"></span>
+        <span class="ell">{result ? `${server.name} is on ${fromTo[1]}` : `Update ${server.name}`}</span><span class="sp"></span>
         <button class="btn sm ghost icon" title="Close" disabled={!!applying} onclick={close}><X size={14} /></button>
       </h3>
       <div class="small subtle row wrap cap">
-        <!-- A Modrinth pack has no server pack to name. -->
-        <span class="ell">{plan?.base || (target?.file_name?.endsWith('.mrpack') ? pack.current.name : `${pack.current.name}'s server pack`)}  →  {plan?.server_pack || target?.file_name || target?.name}</span>
+        {#if result}<span>Updated from the server pack.{alive ? '' : ' The server is still stopped.'}</span>{:else}<span class="ell">{fromTo[0]}  →  {fromTo[1]}</span>{/if}
         {#if onOtherVersion && !result}<button class="link tiny" disabled={!!applying} onclick={onOtherVersion}>Other version…</button>{/if}
         {#if !result}
           <span class="sp"></span>
           <div class="seg" role="tablist" aria-label="How the update treats the server's changes">
             <button role="tab" aria-selected={clean} class:on={clean} disabled={!!applying} onclick={() => setClean(true)}>Clean update</button>
-            <button role="tab" aria-selected={!clean} class:on={!clean} disabled={!!applying} onclick={() => setClean(false)}>Keep the server's changes</button>
+            <button role="tab" aria-selected={!clean} class:on={!clean} disabled={!!applying} onclick={() => setClean(false)}>Keep changes</button>
           </div>
         {/if}
       </div>
 
       {#if result}
         <div class="scroll col">
-          <div class="row"><span class="chip running">Updated</span><b>{server.name} is on {result.version}</b></div>
-          <div class="small subtle">{result.summary}</div>
-          {#if result.backups}
-            <div class="small row wrap">Replaced and removed files are in <span class="mono">{result.backups}</span>
-              {#if openFiles}<button class="btn sm" onclick={() => { openFiles(result.backups); onClose(); }}><FolderOpen size={13} />Open</button>{/if}
-            </div>
+          {#if result.mode === 'clean'}
+            {#if putRows.length}
+              <div class="col g0" data-pick-list="putback">
+                <div class="row shead">
+                  <b class="small">The server's edits that were replaced</b><span class="chip xs">{putRows.length}</span>
+                  <span class="tiny muted">Tick the ones to put back</span>
+                </div>
+                {#each shownPut as f, ix (f.rel)}{@render putRow(f.rel, ix)}{/each}
+                {#if putRows.length > shownPut.length}<button class="lh small more" onclick={() => (moreOpen = true)}><Caret size={13} />{putRows.length - shownPut.length} more</button>{/if}
+              </div>
+            {:else if !putNote}
+              <div class="small row"><Check size={14} class="greent" /><span>None of the server's own files were edited, so nothing was replaced.</span></div>
+            {/if}
+            {#if putNote}
+              <div class="col g2 note">
+                {#if putNote.error}<div class="small redt row"><TriangleAlert size={14} /><span>{putNote.error}</span></div>{/if}
+                {#if putNote.restored?.length}<div class="small row"><Check size={14} class="greent" /><span>{plural(putNote.restored.length, 'file')} put back: {nameList(putNote.restored.map(labelOf), 3)}.{putNote.restart_needed ? ' Restart the server to use them.' : ''}</span></div>{/if}
+                {#if putNote.changed?.length}<div class="small row warn"><TriangleAlert size={14} /><span>{nameList(putNote.changed.map(labelOf), 3)} {putNote.changed.length === 1 ? 'was' : 'were'} edited again after the update, so {putNote.changed.length === 1 ? 'it stays' : 'they stay'} as {putNote.changed.length === 1 ? 'it is' : 'they are'}. The server's copy from before the update is in History.</span></div>{/if}
+                {#if putNote.missing?.length}<div class="small row warn"><TriangleAlert size={14} /><span>History no longer has the older copy of {nameList(putNote.missing.map(labelOf), 3)}.</span></div>{/if}
+                {#each putNote.failed || [] as f (f.rel)}<div class="small redt row"><TriangleAlert size={14} /><span>{labelOf(f.rel)} couldn't be put back: {f.error}</span></div>{/each}
+              </div>
+            {/if}
+          {:else if result.stayed.length}
+            {#snippet keptBody()}<span class="col"><span>{plural(result.stayed.length, 'file')} stayed the server's</span><span class="tiny muted">{nameList(result.stayed.map(fileOf))}</span></span>{/snippet}
+            {@render sumRow(Check, 'green', keptOpen, () => (keptOpen = !keptOpen), keptBody)}
+            {#if keptOpen}<div class="area">{#each result.stayed.slice(0, LIST_CAP) as rel (rel)}{@render editRow(rel, false)}{/each}</div>{/if}
+          {:else}
+            <div class="small row"><Check size={14} class="greent" /><span>Every file that differed is now the pack's.</span></div>
           {/if}
-          <div class="tiny muted">Players need the same pack version to join: update their instances too.</div>
+          <div class="small row players"><TriangleAlert size={14} class="goldt" /><span>Players need {fromTo[1]} to join. Friends synced in Hopper get it by themselves.</span></div>
         </div>
-        <div class="foot one"><button class="btn pri" onclick={onClose}>Close</button></div>
+        <div class="foot">
+          <span class="after small ell muted">{#if result.mode === 'clean' && putRows.length}Also in {#if openHistory}<button class="link tiny" onclick={() => { openHistory(); onClose(); }}>History</button>{:else}History{/if}, any time.{:else}Undo from {#if openHistory}<button class="link tiny" onclick={() => { openHistory(); onClose(); }}>History</button>{:else}History{/if}.{/if}</span>
+          {#if result.mode === 'clean' && putRows.length}<button class="btn" disabled={!ticked.size || putting} onclick={putBack}>{putting ? 'Putting back…' : 'Put back ticked'}</button>{/if}
+          <button class="btn pri" onclick={onClose}>Close</button>
+        </div>
       {:else}
         {#if plan?.loader || plan?.mods_note || (plan?.base_known && plan?.base_assumed)}
           <div class="col notes">
@@ -598,18 +708,24 @@
             <div class="col prep">
               <div class="small row"><span class="spinner"></span><span class="ell">{status?.detail || 'Preparing'}</span></div>
               <div class="bar" class:busy={status?.progress == null}><i style:width="{status?.progress == null ? 30 : Math.max(2, status.progress * 100)}%"></i></div>
-              <div class="tiny muted">{compare ? "The panel reads the old server pack's file list and compares it with the server's files." : 'The panel downloads the new server pack and compares it with the server.'} Nothing changes yet.</div>
+              <div class="tiny muted">{!clean ? "The panel reads the old server pack's file list and compares it with the server's files." : 'The panel downloads the new server pack and compares it with the server.'} Nothing changes yet.</div>
+            </div>
+          {:else if clean}
+            <div class="notice col">
+              <b class="small">The server takes the pack's files as they are</b>
+              <div class="small subtle">You can put your own edits back right after.</div>
+            </div>
+            <div class="col g0">
+              <div class="h">Replaced</div>
+              {#snippet replacedBody()}
+                {#if replacedRels.length}<span class="col"><span>{plural(replacedRels.length, 'file')} edited on the server</span><span class="tiny muted">{nameList(replacedRels.map(fileOf))}</span></span>
+                {:else}<span class="muted">None of the server's files are edited</span>{/if}
+              {/snippet}
+              {@render sumRow(replacedRels.length ? TriangleAlert : Check, replacedRels.length ? 'gold' : 'green', replacedRels.length ? section === 'replaced' : null, () => toggleSection('replaced'), replacedBody)}
+              {#if section === 'replaced'}<div class="area">{#each replacedRels.slice(0, LIST_CAP) as rel (rel)}{@render editRow(rel, true)}{/each}</div>{/if}
             </div>
           {:else}
-            {#if clean}
-            <div class="choice col">
-              <b class="small">Clean update, like the CurseForge app</b>
-              <div class="small">{cleanText}</div>
-              <div class="small">Stays: the server's own mods and their files, worlds, server.properties.</div>
-              <div class="tiny muted">Anything replaced can be undone from History. Pick Keep the server's changes to keep its edits.</div>
-            </div>
-            {:else}
-            <!-- Your choice: mods on the server's own versions -->
+            <!-- Keep changes: mods on the server's own versions -->
             {#if heldVersions.length}
               <div class="choice col">
                 <div class="row"><span class="chip acc xs">Your choice</span><b class="small">{heldVersions.length} mod{heldVersions.length === 1 ? '' : 's'} run the server's versions, not the pack's</b></div>
@@ -626,32 +742,24 @@
               </div>
             {/if}
 
-            <!-- Keep my changes: the files that differ, as desktop lays them out -->
-            {#if conflicts.length || plan.compared}
-              {#if quick}
-                <div class="topstrip row">
-                  <div class="col grow g2">
-                    <b class="small">{conflicts.length ? `${plural(conflicts.length, 'server file')} differ from the server pack` : "Compared with the server's changes: none clash with the pack's"}</b>
-                    {#if canCompare}<span class="tiny muted">Want only the files edited on the server? Hopper reads the old server pack's file list to compare (no full download).</span>{/if}
-                  </div>
-                  {#if canCompare}<button class="btn sm" onclick={() => setCompare(true)}><GitCompare size={13} />Compare with my changes</button>{/if}
-                </div>
-              {:else}
-                <div class="tiles">
-                  <div class="tile"><b>{conflicts.length}</b><span class="tiny muted">{conflicts.length === 1 ? 'file' : 'files'} changed on the server · you pick</span></div>
-                  <div class="tile"><b>{packOnlyN}</b><span class="tiny muted">only the pack changed · they update</span></div>
-                  <div class="tile"><b>{mods.length}</b><span class="tiny muted">{mods.length === 1 ? 'mod updates' : 'mods update'}</span></div>
-                </div>
-              {/if}
-              {#if plan.compared}<div class="row"><span class="sp"></span><button class="btn sm ghost" onclick={() => setCompare(false)}>Back to the quick update</button></div>{/if}
-              {#if plan.compared && !plan.base_known}<div class="tiny warn row"><TriangleAlert size={12} />No record of the server pack this server came from, so your edits can't be told from the pack's.</div>{/if}
+            {#if unknown}
+              <div class="infobox row"><TriangleAlert size={15} class="goldt" /><span>Hopper can't tell who changed these, so it lists all {plural(conflicts.length, 'file')} that differ. They stay the server's unless you pick the pack's.</span></div>
+            {/if}
+            <div class="tiles" class:two={unknown}>
+              <div class="tile"><b>{conflicts.length}</b><span class="tiny muted">{unknown ? 'differ from the pack · you pick' : 'changed on the server · you pick'}</span></div>
+              {#if !unknown}<div class="tile"><b>{packOnlyN}</b><span class="tiny muted">only the pack changed</span></div>{/if}
+              <div class="tile"><b>{mods.length}</b><span class="tiny muted">{mods.length === 1 ? 'mod updates' : 'mods update'}</span></div>
+            </div>
 
+            {#if !conflicts.length}
+              <div class="small row"><Check size={14} class="greent" /><span>{unknown ? "None of the server's files differ from the pack's." : "None of the server's edits clash with the pack's."}</span></div>
+            {:else}
               <div class="picks col" data-pick-list="conflicts">
                 {#if settingsRels.length}
                   {@const sel = picked(settingsRels, settingsPicks.map(([k]) => k))}
                   <div class="shead row">
-                    <b class="small">{quick ? 'Server settings' : 'Settings changed on the server'}</b><span class="chip xs">{settingsRels.length}</span>
-                    <span class="tiny muted ell grow">{quick ? "The server's and the server pack's differ" : ''}</span>
+                    <b class="small">{unknown ? "Settings that differ from the pack's" : 'Settings changed on the server'}</b><span class="chip xs">{settingsRels.length}</span>
+                    <span class="grow"></span>
                     <div class="seg xs">{#each settingsPicks as [k, label], i (k)}<button class:on={sel === i} onclick={() => pickAll(settingsRels, k)}>{label}</button>{/each}</div>
                   </div>
                   {#each settingsRels as rel (rel)}{@render fileRow(rel, 'settings')}{/each}
@@ -659,56 +767,55 @@
 
                 {#if contentRels.length}
                   <div class="shead row">
-                    <b class="small">{quick ? 'Pack content' : 'Pack content edited on the server'}</b><span class="chip xs">{contentRels.length}</span>
-                    <span class="tiny muted ell grow">{quick ? "Quests, scripts and default configs that differ from the server pack's" : 'The pack changed these too'}</span>
+                    <b class="small">{unknown ? "Pack content that differs" : groups.every((g) => ['ftbquests', 'heracles'].includes(g.key)) ? 'Quests edited on the server' : 'Pack content edited on the server'}</b><span class="chip xs">{contentRels.length}</span>
+                    <span class="tiny muted ell grow">{unknown ? "Quests, scripts and default configs" : 'The pack changed these too'}</span>
                   </div>
-                  {#if quick}
-                    {#each groups as g (g.key)}
-                      {@const open = openFolders.has(g.key)}
-                      {@const sel = picked(g.rels, ['mine', 'pack'])}
-                      {@const mine = g.rels.filter((r) => !take.has(r)).length}
-                      {@const ix = pickIx.get(`folder:${g.key}`)}
-                      {@const owner = g.key === 'other' || g.key === 'defaultconfigs' ? null : plan.owners?.[g.rels[0]]}
-                      <div class="cf row frow row-hover" role="presentation" data-pick-ix={ix} onpointerenter={(e) => paintOver(e, 'conflicts', ix, paintAt)}>
-                        <button class="fopen row grow" aria-expanded={open} onclick={() => toggleGroup(g.key)}>
-                          {#if open}<ChevronDown size={13} />{:else}<Caret size={13} />{/if}
-                          {#if owner}<span class="oi">{#if owner.icon}<img src={owner.icon} alt="" width="20" height="20" loading="lazy" />{:else}<span class="ph"></span>{/if}</span>{:else}<span class="oi none" aria-hidden="true"><Folder size={14} /></span>{/if}
-                          <span class="ell small grow">{g.label}</span>
-                        </button>
-                        <span class="tiny muted">{plural(g.rels.length, 'file')}{sel < 0 && mine ? ` · ${mine} the server's` : ''}</span>
-                        <div class="seg xs">
-                          <button class:on={sel === 0} onpointerdown={(e) => paintDown(e, 'conflicts', ix, 0, paintAt)} onclick={() => pickAll(g.rels, 'mine')}>Server's</button>
-                          <button class:on={sel === 1} onpointerdown={(e) => paintDown(e, 'conflicts', ix, 1, paintAt)} onclick={() => pickAll(g.rels, 'pack')}>Pack's</button>
-                        </div>
+                  {#each groups as g (g.key)}
+                    {@const open = openFolders.has(g.key)}
+                    {@const sel = picked(g.rels, ['mine', 'pack'])}
+                    {@const mine = g.rels.filter((r) => !take.has(r)).length}
+                    {@const ix = pickIx.get(`folder:${g.key}`)}
+                    {@const owner = g.key === 'other' || g.key === 'defaultconfigs' ? null : plan.owners?.[g.rels[0]]}
+                    <div class="cf row frow row-hover" role="presentation" data-pick-ix={ix} onpointerenter={(e) => paintOver(e, 'conflicts', ix, paintAt)}>
+                      <button class="fopen row grow" aria-expanded={open} onclick={() => toggleGroup(g.key)}>
+                        {#if open}<ChevronDown size={13} />{:else}<Caret size={13} />{/if}
+                        {#if owner}<span class="oi">{#if owner.icon}<img src={owner.icon} alt="" width="20" height="20" loading="lazy" />{:else}<span class="ph"></span>{/if}</span>{:else}<span class="oi none" aria-hidden="true"><Folder size={14} /></span>{/if}
+                        <span class="ell small grow">{g.label}</span>
+                      </button>
+                      <span class="tiny muted">{plural(g.rels.length, 'file')}{sel < 0 && mine ? ` · ${mine} the server's` : ''}</span>
+                      <div class="seg xs">
+                        <button class:on={sel === 0} onpointerdown={(e) => paintDown(e, 'conflicts', ix, 0, paintAt)} onclick={() => pickAll(g.rels, 'mine')}>Server's</button>
+                        <button class:on={sel === 1} onpointerdown={(e) => paintDown(e, 'conflicts', ix, 1, paintAt)} onclick={() => pickAll(g.rels, 'pack')}>Pack's</button>
                       </div>
-                      {#if open}<div class="ingroup col">{#each g.rels as rel (rel)}{@render fileRow(rel, 'group')}{/each}</div>{/if}
-                    {/each}
-                  {:else}
-                    {#each contentRels as rel (rel)}{@render fileRow(rel, 'loose')}{/each}
-                  {/if}
-                {/if}
-
-                {#if !quick && packOnlyN}
-                  <div class="ponly row">
-                    {#if openPackOnly}<ChevronDown size={13} />{:else}<Caret size={13} />{/if}
-                    <div class="col grow g2">
-                      <span class="small">{plural(packOnlyN, 'file')} only the pack changed</span>
-                      <span class="tiny muted">{plan.pack_only_line}. They take the server pack's copy.</span>
                     </div>
-                    <button class="btn sm ghost" onclick={() => (openPackOnly = !openPackOnly)}>{openPackOnly ? 'Hide' : 'Show'}</button>
-                  </div>
-                  {#if openPackOnly}
-                    <div class="ingroup col">
-                      {#each packOnly.flatMap((g) => g.rels) as rel (rel)}
-                        <div class="cf row"><span class="oi none" aria-hidden="true"><FileText size={14} /></span><span class="ell small nm">{nameOf(rel)}</span><span class="ell tiny muted grow" title={rel}>{rel}</span></div>
-                      {/each}
-                    </div>
-                  {/if}
+                    {#if open}<div class="ingroup col">{#each g.rels as rel (rel)}{@render fileRow(rel, 'group')}{/each}</div>{/if}
+                  {/each}
                 {/if}
               </div>
             {/if}
+
+            {#if !unknown && packOnlyN}
+              <div class="ponly row">
+                {#if openPackOnly}<ChevronDown size={13} />{:else}<Caret size={13} />{/if}
+                <div class="col grow g2">
+                  <span class="small">{plural(packOnlyN, 'file')} only the pack changed</span>
+                  <span class="tiny muted">{plan.pack_only_line}. They take the pack's copy.</span>
+                </div>
+                <button class="btn sm ghost" onclick={() => (openPackOnly = !openPackOnly)}>{openPackOnly ? 'Hide' : 'Show'}</button>
+              </div>
+              {#if openPackOnly}
+                <div class="ingroup col">
+                  {#each packOnly.flatMap((g) => g.rels) as rel (rel)}
+                    <div class="cf row"><span class="oi none" aria-hidden="true"><FileText size={14} /></span><span class="ell small nm">{nameOf(rel)}</span><span class="ell tiny muted grow" title={rel}>{rel}</span></div>
+                  {/each}
+                </div>
+              {/if}
             {/if}
 
+            <div class="infobox row"><Globe size={15} /><span>Hopper Server can't see your own pack. To bring your changes along, start the update from Hopper on your PC.</span></div>
+          {/if}
+
+          {#if plan && !why && !planErr && tab === 1}
             <!-- What changes -->
             <div class="col g0">
               <div class="h">What changes</div>
@@ -767,7 +874,7 @@
 
             <!-- What stays -->
             <div class="col g0">
-              <div class="h">What stays</div>
+              <div class="h">{clean ? 'Stays' : 'What stays'}</div>
               {#snippet stayBody()}<span class:muted={!stayText}>{stayText || "Nothing of the server's own in the pack's folders"}</span>{/snippet}
               {@render sumRow(Check, 'green', stayText ? section === 'stays' : null, () => toggleSection('stays'), stayBody)}
               {#if section === 'stays'}
@@ -812,11 +919,12 @@
           </div>
         {/if}
         {#if plan && alive}<div class="small gold">Stop the server first.</div>{/if}
+        {#if updateErr && plan}<div class="small redt row failed"><TriangleAlert size={14} /><span>{updateErr}</span></div>{/if}
         <div class="foot">
           <span class="after small ell">{#if afterLine}<b>After update</b> <span class="muted">{afterLine}</span>{/if}</span>
           <button class="btn" disabled={!!applying} onclick={close}>Cancel</button>
           <button class="btn pri" disabled={!plan || alive || !!applying} title={alive ? 'Stop the server first' : ''} onclick={update}>
-            <Download size={14} />{applying ? 'Updating…' : plan ? 'Update' : why ? 'Update' : 'Update · preparing'}
+            <ServerCog size={14} />{applying ? 'Updating…' : updateErr && plan ? 'Try again' : 'Update server'}
           </button>
         </div>
       {/if}
@@ -853,6 +961,16 @@
   .strip { display: flex; align-items: center; gap: 10px; background: var(--raise); border-radius: var(--radius-lg); padding: 8px 10px; position: sticky; bottom: 0; }
   .acct { color: var(--t-acc); flex: none; display: grid; }
   .choice { border: 1px solid #f9731655; background: #f973160a; border-radius: var(--radius-lg); padding: 10px 12px; gap: 8px; }
+  .notice { border: 1px solid var(--line2); border-radius: var(--radius-lg); padding: 10px 12px; gap: 3px; }
+  .infobox { gap: 10px; align-items: flex-start; border: 1px solid var(--line2); border-radius: var(--radius-lg); padding: 9px 12px; font-size: 12.5px; color: var(--subtle); }
+  .infobox > :global(svg) { flex: none; margin-top: 1px; }
+  .note { gap: 4px; }
+  .failed { overflow-wrap: anywhere; }
+  .pb { gap: 10px; padding: 3px 6px; border-radius: var(--radius); cursor: pointer; }
+  .pb input { flex: none; margin: 0; }
+  .more { padding-left: 32px; }
+  .players { gap: 8px; align-items: flex-start; color: var(--subtle); }
+  .players > :global(svg) { margin-top: 2px; }
   .seg { display: inline-flex; flex-wrap: wrap; background: var(--base); border-radius: var(--radius); padding: 2px; gap: 2px; align-self: flex-start; flex: none; }
   .seg button { padding: 3px 10px; font-size: 12.5px; color: var(--subtle); border-radius: var(--radius-sm); }
   .seg button.on { background: var(--raise); color: var(--text); box-shadow: 0 0 0 1px var(--line2); }
@@ -870,6 +988,7 @@
   .shead:first-child { margin-top: 0; }
   .topstrip { gap: 12px; background: var(--raise); border-radius: var(--radius-lg); padding: 10px 12px; }
   .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .tiles.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tile { display: flex; flex-direction: column; gap: 2px; background: var(--raise); border-radius: var(--radius-lg); padding: 8px 12px; min-width: 0; }
   .tile b { font-size: 18px; }
   .ponly { gap: 8px; margin-top: 10px; border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 8px 12px; }
@@ -881,7 +1000,7 @@
   .sum:disabled { opacity: 1; }
   .si { width: 20px; height: 20px; border-radius: var(--radius-sm); display: grid; place-items: center; flex: none; }
   .si.blue { background: var(--blue-dim); color: var(--t-blue); } .si.acc { background: var(--acc-dim); color: var(--t-acc); }
-  .si.red { background: var(--red-dim); color: var(--red-text); } .si.green { background: var(--green-dim); color: var(--t-green); }
+  .si.gold { background: var(--gold-dim); color: var(--t-gold); } .si.red { background: var(--red-dim); color: var(--red-text); } .si.green { background: var(--green-dim); color: var(--t-green); }
   .si.mut { background: #ffffff10; color: var(--muted); }
   .sb { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; }
   .show { display: inline-flex; align-items: center; gap: 2px; color: var(--muted); font-size: 12px; }
@@ -916,8 +1035,20 @@
   .foot { display: flex; align-items: center; gap: 10px; flex: none; }
   .foot > .btn { min-width: 130px; }
   .after { flex: 1; min-width: 0; }
-  .foot.one > .btn { flex: 1; }
   .foot .btn { justify-content: center; padding: 7px; }
   .icon { padding: 3px 5px; }
   :global(.bluet) { color: var(--t-blue); }
+  /* A phone: names get their own line, the pick sits under it, and the footer line wraps above the buttons. */
+  @media (max-width: 560px) {
+    .fline, .frow, .shead { flex-wrap: wrap; row-gap: 2px; }
+    .fline .nm { flex: 1 1 calc(100% - 32px); max-width: none; }
+    .fline .grow { margin-left: 28px; flex: 1 1 60px; }
+    .frow .fopen { flex: 1 1 100%; }
+    .shead .seg { margin-left: auto; }
+    .foot { flex-wrap: wrap; row-gap: 8px; }
+    .after { flex: 1 0 100%; white-space: normal; overflow: visible; }
+    .foot > .btn { flex: 1; min-width: 0; }
+  }
+  :global(.goldt) { color: var(--t-gold); flex: none; }
+  :global(.greent) { color: var(--t-green); flex: none; }
 </style>

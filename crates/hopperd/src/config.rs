@@ -85,9 +85,9 @@ pub struct Config {
     /// first. Off: it updates straight away, stopping only when something
     /// needs the owner's say (as in Hopper desktop's setting).
     pub compare_before_switch: bool,
-    /// Pack updates are clean by default: every pack mod and file becomes
-    /// the server pack's, like the CurseForge app (as in Hopper desktop).
-    /// Off: "Keep the server's changes", which previews first.
+    /// Pack updates are clean: every pack mod and file becomes the server
+    /// pack's, like the CurseForge app. Off (the default): "Keep changes",
+    /// which previews first.
     pub clean_pack_updates: bool,
     /// The choice per server id, once picked there (true = clean).
     pub pack_update_clean: std::collections::HashMap<String, bool>,
@@ -135,7 +135,7 @@ impl Default for Config {
             check_updates: true,
             skip_auto_up_to: None,
             compare_before_switch: false,
-            clean_pack_updates: true,
+            clean_pack_updates: false,
             pack_update_clean: Default::default(),
             backup_retention: Default::default(),
             files_changes: false,

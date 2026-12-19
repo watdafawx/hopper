@@ -37,7 +37,7 @@
   <div class="card col sw">
     <h3><GitCompare size={14} />Pack versions</h3>
     <label class="row small"><input type="checkbox" checked={clean} disabled={saving} onchange={(e) => put(e.currentTarget.checked)} /><b>Clean modpack updates</b></label>
-    <div class="small subtle">Updates and roll backs make every pack mod and pack file the server pack's, like the CurseForge app. The server's own mods, worlds and server.properties stay, and History undoes the rest. Off, they start on Keep the server's changes: a preview where you pick which edits stay. Each server can pick its own in Versions and changelogs.</div>
+    <div class="small subtle">Updates and roll backs make every pack mod and pack file the server pack's, like the CurseForge app. The server's own mods, worlds and server.properties stay, and History undoes the rest. Off, they start on Keep changes: a preview where you pick which edits stay. Each server can pick its own in Versions and changelogs.</div>
   </div>
 {/if}
 
