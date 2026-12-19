@@ -441,11 +441,29 @@ pub struct DriftRow {
     /// than the group's (an update undone outside the sync, a version put in
     /// by hand). Its file becomes everyone's.
     pub mine: Option<&'static str>,
+    /// Changed here in Hopper while someone led the group
+    /// ([`super::lead::Apart`]), not outside it: sharing it makes the group's
+    /// like it is here.
+    pub pinned: bool,
 }
 
 /// The rows of the copy's differences, in the order of the mods' keys.
 pub fn drift_rows(e: &Engine, disk: &Snapshot) -> Vec<DriftRow> {
-    e.drift(disk).into_iter().map(drift_row).collect()
+    e.drift(disk).into_iter().map(drift_row).chain(e.apart().into_iter().map(apart_row)).collect()
+}
+
+/// The row of something this PC kept for itself under a lead.
+pub fn apart_row(a: super::lead::Apart) -> DriftRow {
+    let r = drift_row(Drift { key: a.key, expected: a.group, found: a.here });
+    let (reason, share) = match (&r.drift.expected, &r.drift.found) {
+        _ if r.added => ("only on this PC", "Add for everyone"),
+        (_, Value::Gone | Value::PackRemoved) => ("removed only on this PC", "Remove for everyone"),
+        (_, Value::File { on: false, .. } | Value::PackOff) => ("turned off only on this PC", "Use mine for everyone"),
+        (e, _) if e.is_away() => ("turned on only on this PC", "Use mine for everyone"),
+        (Value::File { .. }, Value::File { .. }) => ("another version only on this PC", "Use mine for everyone"),
+        _ => ("changed only on this PC", "Use mine for everyone"),
+    };
+    DriftRow { reason: reason.to_string(), share, mine: None, pinned: true, ..r }
 }
 
 pub fn drift_row(d: Drift) -> DriftRow {
@@ -467,13 +485,25 @@ pub fn drift_row(d: Drift) -> DriftRow {
         _ => ("differs from the group's".to_string(), "differs", false),
     };
     let mine = super::local::other_file(&d).then_some("Use mine for everyone");
-    DriftRow { file, reason, short, added, put_back: if added { "Take it out" } else { "Put back" }, share: if added { "Add for everyone" } else { "Remove for everyone" }, mine, drift: d }
+    DriftRow { file, reason, short, added, put_back: if added { "Take it out" } else { "Put back" }, share: if added { "Add for everyone" } else { "Remove for everyone" }, mine, pinned: false, drift: d }
 }
 
 /// "Remove Jade for everyone" / "Add it for everyone", the row's second
 /// button once the tick is in; `name` is the mod's name.
 pub fn share_label(row: &DriftRow, name: &str) -> String {
+    if row.pinned && row.share.starts_with("Use") {
+        return row.share.to_string();
+    }
     if row.added { format!("Add {name} for everyone") } else { format!("Remove {name} for everyone") }
+}
+
+/// What the tick beside that button says.
+pub fn share_tick(row: &DriftRow) -> &'static str {
+    match row.share {
+        _ if row.added => "Everyone gets this mod.",
+        "Use mine for everyone" => "Everyone gets it as it is here.",
+        _ => "It goes from everyone's PC too.",
+    }
 }
 
 // ---- History's Why ---------------------------------------------------------------

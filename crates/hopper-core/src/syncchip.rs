@@ -153,6 +153,9 @@ pub enum SyncState {
     Offline { to_send: usize },
     /// The copy matches (`checked`: when the group was last looked at).
     InSync { checked: Option<u64> },
+    /// The same for a follower of the group's lead (their name). `here`: what
+    /// this PC has otherwise; it stays here and asks nothing.
+    Follows { lead: String, here: usize, checked: Option<u64> },
 }
 
 /// Why a copy is behind.
@@ -181,7 +184,7 @@ impl SyncState {
             SyncState::WaitingForUpdate { .. } => 4,
             SyncState::Sending { .. } | SyncState::NotSent { .. } => 5,
             SyncState::Offline { .. } => 6,
-            SyncState::InSync { .. } => 7,
+            SyncState::InSync { .. } | SyncState::Follows { .. } => 7,
         }
     }
 }
@@ -224,6 +227,9 @@ pub struct SyncIn {
     /// Sends are held for Push.
     pub push_by_hand: bool,
     pub checked: Option<u64>,
+    /// Someone else leads the group: their name, and how much is only on
+    /// this PC.
+    pub follows: Option<(String, usize)>,
 }
 
 /// The state of a copy: the first true row of the table, worst first.
@@ -236,6 +242,10 @@ pub fn sync_state(i: &SyncIn) -> SyncState {
     }
     if let Some(who) = &i.too_old {
         return SyncState::OutOfDate { who: who.clone() };
+    }
+    // Nothing of a follower's is on its way to anyone.
+    if let Some((lead, here)) = i.follows.as_ref().filter(|_| i.connected && !matches!(i.status, S::Behind(_))) {
+        return SyncState::Follows { lead: lead.clone(), here: *here, checked: i.checked };
     }
     match &i.status {
         S::Behind(n) => {
@@ -551,6 +561,25 @@ pub fn group_look(state: &SyncState, now: u64) -> GroupLook {
                 _ => "Nothing new to take in.".to_string(),
             },
             Some("Check now".to_string()),
+        ),
+        SyncState::Follows { lead, here: 0, checked } => (
+            mk(Tone::Good, Check, "In sync".to_string(), "In sync"),
+            "Same as group".to_string(),
+            match checked {
+                Some(at) if *at > 0 && now >= *at => format!("You follow {lead}. Checked {}.", crate::groupstatus::ago(now, *at)),
+                _ => format!("You follow {lead}."),
+            },
+            Some("Check now".to_string()),
+        ),
+        SyncState::Follows { lead, here, .. } => (
+            mk(Tone::Quiet, Note, format!("{} only here", changes_n(*here)), "Only here"),
+            format!("{} only on your PC", changes_n(*here)),
+            if *here == 1 {
+                format!("{lead} leads this group, so this stays on your PC. If {lead} changes it later, you get {lead}'s version. To join a server, you may need to match first.")
+            } else {
+                format!("{lead} leads this group, so these stay on your PC. What {lead} changes later, you get as {lead}'s version. To join a server, you may need to match first.")
+            },
+            Some(format!("Match {lead}")),
         ),
     };
     GroupLook { look, title, line, button }
@@ -1296,8 +1325,23 @@ mod sync_state_tests {
     use super::*;
     use crate::synccore::Status as S;
 
+    #[test]
+    fn a_follower_is_told_who_leads_and_what_is_only_here() {
+        let led = |status, here| SyncIn { follows: Some(("Alex".into(), here)), unsent: 2, ..input(status) };
+        let l = group_look(&sync_state(&led(S::InSync, 0)), 0);
+        assert_eq!((l.title.as_str(), l.line.as_str(), l.look.tone), ("Same as group", "You follow Alex.", Tone::Good));
+        // Own records from before the lead, still unread by someone: not news.
+        let l = group_look(&sync_state(&led(S::Sending(3), 2)), 0);
+        assert_eq!((l.title.as_str(), l.button.as_deref()), ("2 changes only on your PC", Some("Match Alex")));
+        assert!(!l.look.fixed && l.look.tone == Tone::Quiet);
+        // The lead's changes on their way, and no connection, are said first.
+        assert!(matches!(sync_state(&led(S::Behind(1), 1)), SyncState::Behind { .. }));
+        assert!(matches!(sync_state(&SyncIn { connected: false, ..led(S::InSync, 1) }), SyncState::Offline { to_send: 0 }));
+    }
+
     fn input(status: S) -> SyncIn {
         SyncIn {
+            follows: None,
             status,
             cards: 0,
             too_old: None,

@@ -1208,7 +1208,8 @@ impl Engine {
         if waiting > 0 {
             return Status::NeedsYou(waiting);
         }
-        let differs = self.drift(disk).len();
+        // A follower's differences stay here and ask nothing.
+        let differs = if self.follows() { 0 } else { self.drift(disk).len() + self.apart().len() };
         if differs > 0 {
             return Status::Differs(differs);
         }
