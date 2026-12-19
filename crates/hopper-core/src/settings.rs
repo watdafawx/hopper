@@ -148,13 +148,30 @@ pub struct FriendGroup {
     /// own PC.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub owner_only: bool,
+    /// The member whose changes alone count in the group's packs, set by its
+    /// maker; empty: everyone's do.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub lead: String,
+    /// The relay's number of that choice; 0: it was never made.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lead_seq: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl FriendGroup {
+    /// Whether someone else than `me` leads the group.
+    pub fn follows(&self, me: &str) -> bool {
+        !self.lead.is_empty() && self.lead != me
+    }
+
     /// The member whose changes alone this PC takes in by itself, when the
-    /// group is set so (`me`: this PC's mailbox id).
+    /// group is set so (`me`: this PC's mailbox id). Put aside while the
+    /// group has a lead, and kept for when it doesn't.
     pub fn only_from(&self, me: &str) -> Option<&str> {
-        (self.owner_only && !self.owner.is_empty() && self.owner != me).then_some(self.owner.as_str())
+        (self.lead.is_empty() && self.owner_only && !self.owner.is_empty() && self.owner != me).then_some(self.owner.as_str())
     }
 }
 
@@ -1158,6 +1175,11 @@ impl Settings {
             if let Some(old) = self.friend_groups.iter().find(|o| o.id == g.id) {
                 g.stopped = old.stopped.clone();
                 g.owner_only = old.owner_only;
+                // An answer from before the last choice, or from a relay put
+                // back to a version that doesn't say who leads.
+                if g.lead_seq < old.lead_seq {
+                    (g.lead, g.lead_seq) = (old.lead.clone(), old.lead_seq);
+                }
             }
         }
         let before = self.shared_with.len();
@@ -2157,6 +2179,18 @@ mod tests {
         assert!(s.set_friend_groups(vec![renamed]));
         assert_eq!(s.friend_groups[0].stopped, vec!["sam/id-sky".to_string()]);
         assert!(!s.set_friend_groups(s.friend_groups.clone()));
+        // With a lead, "only the maker" is put aside and kept; an answer that
+        // doesn't say who leads (an older relay) changes nothing.
+        s.friend_groups[0].owner_only = true;
+        assert_eq!(s.friend_groups[0].only_from("me"), Some("sam"));
+        let led = FriendGroup { lead: "kim".into(), lead_seq: 9, ..crew.clone() };
+        assert!(s.set_friend_groups(vec![led]));
+        assert!(s.friend_groups[0].follows("me") && !s.friend_groups[0].follows("kim"));
+        assert_eq!(s.friend_groups[0].only_from("me"), None);
+        s.set_friend_groups(vec![crew.clone()]);
+        assert_eq!(s.friend_groups[0].lead, "kim");
+        s.set_friend_groups(vec![FriendGroup { lead_seq: 12, ..crew.clone() }]);
+        assert_eq!(s.friend_groups[0].only_from("me"), Some("sam"));
         // Out of the group: its shares go.
         assert!(s.set_friend_groups(Vec::new()));
         assert!(!s.shares_with_group("id-pizza", "crew"));

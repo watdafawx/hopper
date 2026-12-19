@@ -254,6 +254,10 @@ pub struct Val {
     pub name: String,
     #[serde(skip_serializing_if = "is_zero")]
     pub at: u64,
+    /// On this PC's own unsent change: the number of the group's value it was
+    /// made over.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub over: u64,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -276,9 +280,97 @@ pub struct ModCfg {
 pub struct Configs {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub mods: BTreeMap<String, ModCfg>,
+    /// The group's state without this PC's own unsent changes, while there
+    /// are some.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<Box<Configs>>,
+    /// The times one member led the group.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub led: Vec<Led>,
+    /// The choice of a lead this state was last settled with ([`Configs::settle`]).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub era: u64,
+    /// Someone else leads the group: settings changed here stay here.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub follows: bool,
+}
+
+/// One time a member led the group (`synccore::lead`), in the relay's numbers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Led {
+    pub lead: String,
+    pub from: u64,
+    /// 0: they still do.
+    pub to: u64,
+}
+
+impl Led {
+    /// Whether `by`'s change numbered `seq` counts.
+    fn counts(&self, seq: u64, by: &str) -> bool {
+        by == self.lead || seq <= self.from || (self.to > 0 && seq > self.to)
+    }
 }
 
 impl Configs {
+    fn value(&self, m: &str, rel: &str, k: &str) -> Option<&Val> {
+        self.mods.get(m)?.set.get(rel)?.get(k)
+    }
+
+    /// Who leads the group now (`lead`, the relay's number `era` of that
+    /// choice) and the times someone did. A follower's changes not sent yet
+    /// are taken back, also when a lead came and went meanwhile: they never go
+    /// out. Returns those that stay on this PC as they are, for
+    /// [`Local::refused`]: the group's value is still the one they were made
+    /// over. Where it isn't, the lead's goes in.
+    pub fn settle(&mut self, me: &str, lead: &str, era: u64, led: Vec<Led>) -> Vec<(String, u64)> {
+        let led_here = self.led.iter().any(|l| l.to == 0 && l.lead == me);
+        let missed = lead.is_empty() && era != self.era && !led_here;
+        self.follows = !lead.is_empty() && lead != me;
+        self.era = era;
+        self.led = led;
+        if !self.follows && !missed {
+            return Vec::new();
+        }
+        let Some(base) = self.base.take() else { return Vec::new() };
+        let mut stay = Vec::new();
+        for (m, c) in &self.mods {
+            for (rel, k, v) in c.set.iter().flat_map(|(rel, keys)| keys.iter().map(move |(k, v)| (rel, k, v))) {
+                if v.seq == 0 && v.by == me && base.value(m, rel, k).is_some_and(|g| g.seq == v.over) {
+                    stay.push((fk(rel, k), v.over));
+                }
+            }
+        }
+        self.mods = base.mods;
+        stay
+    }
+
+    /// The group's state, kept before this PC's first unsent change.
+    fn fork(&mut self) {
+        if self.base.is_none() {
+            self.base = Some(Box::new(Configs { mods: self.mods.clone(), ..Default::default() }));
+        }
+    }
+
+    /// How many of each mod's settings this PC keeps another way than the
+    /// group (changed here while following, put back, or refused by the game).
+    pub fn apart(&self, local: &Local) -> Vec<(String, usize)> {
+        let mut out = Vec::new();
+        for (m, c) in self.shared().filter(|(m, _)| !local.keep.contains(*m)) {
+            let here = local.snap.get(m);
+            let n = c
+                .set
+                .iter()
+                .flat_map(|(rel, keys)| keys.iter().map(move |(k, v)| (rel, k, v)))
+                .filter(|(rel, k, v)| local.refused.get(&fk(rel, k)) == Some(&v.seq) && here.and_then(|s| s.get(*rel)?.get(*k)).is_some_and(|h| *h != v.v))
+                .count();
+            if n > 0 {
+                out.push((m.clone(), n));
+            }
+        }
+        out
+    }
+
     pub fn is_empty(&self) -> bool {
         self.mods.is_empty()
     }
@@ -306,6 +398,7 @@ impl Configs {
     /// starts from no settings: what goes out first is what [`Local::start`]
     /// counted as changed from the pack.
     pub fn turn(&mut self, m: &str, on: bool, me: &str) {
+        self.fork();
         let c = self.mods.entry(m.to_string()).or_default();
         if c.shared.on != on {
             c.set.clear();
@@ -317,12 +410,18 @@ impl Configs {
     /// with the next publish.
     pub fn own(&mut self, changes: &[Own], me: &str) {
         for o in changes {
-            let Some(c) = self.mods.get_mut(&o.m).filter(|c| c.shared.on) else { continue };
-            let file = c.set.entry(o.rel.clone()).or_default();
-            if file.get(&o.k).is_some_and(|v| v.v == o.v && (v.seq == 0 || v.by == me)) {
+            if !self.is_shared(&o.m) {
                 continue;
             }
-            file.insert(o.k.clone(), Val { v: o.v.clone(), seq: 0, by: me.to_string(), name: String::new(), at: now() });
+            let was = self.value(&o.m, &o.rel, &o.k);
+            if was.is_some_and(|v| v.v == o.v && (v.seq == 0 || v.by == me)) {
+                continue;
+            }
+            let over = was.map_or(0, |v| if v.seq == 0 && v.by == me { v.over } else { v.seq });
+            self.fork();
+            let Some(c) = self.mods.get_mut(&o.m) else { continue };
+            let val = Val { v: o.v.clone(), seq: 0, by: me.to_string(), name: String::new(), at: now(), over };
+            c.set.entry(o.rel.clone()).or_default().insert(o.k.clone(), val);
         }
     }
 
@@ -343,19 +442,30 @@ impl Configs {
                     }
                     if let Some(x) = file.get_mut(k).filter(|x| x.seq == 0 && x.v == v.v && x.by == me) {
                         x.seq = seq;
+                        x.over = 0;
                     }
                 }
             }
+        }
+        // What went out is the group's now.
+        match self.base.take() {
+            Some(mut base) if self.unsent(me) => {
+                take(&mut base, me, "", seq, now(), sent, me, |_| String::new());
+                self.base = Some(base);
+            }
+            _ => {}
         }
     }
 
     /// The mailbox lost its numbers (see `PackCopy::relay_reset`): every
     /// stamp starts over, so new changes don't look older than old ones.
     pub fn relay_reset(&mut self) {
+        (self.base, self.led, self.era, self.follows) = (None, Vec::new(), 0, false);
         for c in self.mods.values_mut() {
             c.shared.seq = 0;
             for v in c.set.values_mut().flat_map(|f| f.values_mut()) {
                 v.seq = 0;
+                v.over = 0;
             }
         }
     }
@@ -401,7 +511,7 @@ pub fn encode(c: &Configs) -> Result<String, TooBig> {
                 let keys: BTreeMap<String, Val> = keys
                     .iter()
                     .filter(|(k, v)| never_k(rel, k, &v.v).is_none())
-                    .map(|(k, v)| (k.clone(), Val { name: String::new(), at: 0, ..v.clone() }))
+                    .map(|(k, v)| (k.clone(), Val { name: String::new(), at: 0, over: 0, ..v.clone() }))
                     .collect();
                 if !keys.is_empty() {
                     out.set.insert(rel.clone(), keys);
@@ -431,7 +541,7 @@ pub fn decode(s: &str) -> Option<Configs> {
     // A small payload can't unpack into a huge one.
     flate2::read::DeflateDecoder::new(&packed[..]).take(4 << 20).read_to_end(&mut json).ok()?;
     let w: Wire = serde_json::from_slice(&json).ok()?;
-    (w.v == 1).then_some(Configs { mods: w.mods })
+    (w.v == 1).then_some(Configs { mods: w.mods, ..Default::default() })
 }
 
 // ---- taking a member's state in ---------------------------------------------------------
@@ -465,9 +575,21 @@ fn takes_in(same: bool, seq: u64, known: Option<u64>, unsent: bool) -> bool {
 /// mods, [`takes_in`]). A stamp of 0 is that recipe's own change,
 /// dated with its number. This PC's own unsent change wins (it goes out
 /// later). Never-share settings are dropped whatever the sender's Hopper
-/// thought. `name_of` names a member by id.
+/// thought, and so is what others than the lead changed while one led
+/// ([`Configs::led`]). `name_of` names a member by id.
+#[allow(clippy::too_many_arguments)]
 pub fn take(state: &mut Configs, from: &str, from_name: &str, seq: u64, at: u64, theirs: &Configs, me: &str, name_of: impl Fn(&str) -> String) -> Taken {
+    let led = state.led.clone();
+    if let Some(base) = &mut state.base {
+        take_in(base, &led, from, from_name, seq, at, theirs, me, &name_of);
+    }
+    take_in(state, &led, from, from_name, seq, at, theirs, me, &name_of)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn take_in(state: &mut Configs, led: &[Led], from: &str, from_name: &str, seq: u64, at: u64, theirs: &Configs, me: &str, name_of: &dyn Fn(&str) -> String) -> Taken {
     let mut out = Taken::default();
+    let counts = |seq: u64, by: &str| led.iter().all(|l| l.counts(seq, by));
     let who = |s: u64, by: &str| -> (u64, String, String) {
         if s == 0 || s > seq || by.is_empty() {
             (seq, from.to_string(), from_name.to_string())
@@ -482,7 +604,7 @@ pub fn take(state: &mut Configs, from: &str, from_name: &str, seq: u64, at: u64,
         let mine = state.mods.get(m).map(|c| c.shared.clone());
         let unsent = mine.as_ref().is_some_and(|t| t.seq == 0 && t.by == me && !t.by.is_empty());
         let same = mine.as_ref().map_or(!tc.shared.on, |t| t.on == tc.shared.on);
-        if takes_in(same, tseq, mine.as_ref().map(|t| t.seq), unsent) {
+        if counts(tseq, &tby) && takes_in(same, tseq, mine.as_ref().map(|t| t.seq), unsent) {
             let c = state.mods.entry(m.clone()).or_default();
             c.set.clear();
             c.shared = Turn { on: tc.shared.on, seq: tseq, by: tby.clone(), name: tname.clone(), at };
@@ -497,14 +619,14 @@ pub fn take(state: &mut Configs, from: &str, from_name: &str, seq: u64, at: u64,
                 }
                 let (vseq, vby, vname) = who(v.seq, &v.by);
                 // From before the mod was (last) shared: not the group's.
-                if vseq < since {
+                if vseq < since || !counts(vseq, &vby) {
                     continue;
                 }
                 let mine = c.set.get(rel).and_then(|f| f.get(k));
                 let unsent = mine.is_some_and(|x| x.seq == 0 && x.by == me);
                 let same = mine.is_some_and(|x| x.v == v.v);
                 if takes_in(same, vseq, mine.map(|x| x.seq), unsent) {
-                    c.set.entry(rel.clone()).or_default().insert(k.clone(), Val { v: v.v.clone(), seq: vseq, by: vby, name: vname.clone(), at });
+                    c.set.entry(rel.clone()).or_default().insert(k.clone(), Val { v: v.v.clone(), seq: vseq, by: vby, name: vname.clone(), at, over: 0 });
                     out.vals.push((m.clone(), rel.clone(), k.clone(), vname));
                 }
             }
@@ -696,6 +818,9 @@ pub fn scan(state: &Configs, local: &mut Local, mods: &BTreeMap<String, Vec<File
                 }
                 let key = fk(&f.rel, k);
                 let w = local.wrote.remove(&key);
+                // Whether the group's value was here when it changed.
+                let group = state.value(m, &f.rel, k).filter(|_| state.follows);
+                let knew = group.is_some_and(|v| *was == v.v || local.refused.get(&key) == Some(&v.seq));
                 snap.insert(k.clone(), text.clone());
                 if let Some(w) = w
                     && same_text(&e.value, &w.was)
@@ -705,6 +830,14 @@ pub fn scan(state: &Configs, local: &mut Local, mods: &BTreeMap<String, Vec<File
                     continue;
                 }
                 if local.keep_keys.contains(&key) || never(&f.rel, &e.path, &e.key, &text).is_some() {
+                    continue;
+                }
+                // It stays on this PC, until the lead changes it next. One the
+                // lead changed before this PC wrote that in goes to the lead's.
+                if state.follows {
+                    if let Some(v) = group.filter(|_| knew) {
+                        local.refused.insert(key, v.seq);
+                    }
                     continue;
                 }
                 out.own.push(Own { m: m.clone(), rel: f.rel.clone(), k: k.clone(), v: text });
@@ -896,6 +1029,8 @@ pub struct Ticked {
     pub waiting: Vec<Waiting>,
     /// A file that couldn't be written, said plainly.
     pub failed: Vec<String>,
+    /// What this PC keeps another way than the group ([`Configs::apart`]).
+    pub apart: Vec<(String, usize)>,
 }
 
 /// Reads this player's changes, then writes the group's values, in the
@@ -972,7 +1107,30 @@ pub fn tick(
     if local != before {
         local.save(root)?;
     }
+    out.apart = st.apart(&local);
     Ok(out)
+}
+
+/// Keeps the settings [`Configs::settle`] returned as they are here.
+pub fn stay(root: &Path, keys: Vec<(String, u64)>) -> anyhow::Result<()> {
+    let mut local = Local::load(root);
+    local.refused.extend(keys);
+    local.save(root)
+}
+
+/// "Match the lead": the group's values go in on the next [`tick`] where this
+/// PC kept another, mods on Keep mine left out.
+pub fn match_group(root: &Path, state: &Configs) -> anyhow::Result<()> {
+    let mut local = Local::load(root);
+    let shared: Vec<&ModCfg> = state.shared().filter(|(m, _)| !local.keep.contains(*m)).map(|(_, c)| c).collect();
+    for c in shared {
+        for (rel, keys) in &c.set {
+            for k in keys.keys() {
+                local.refused.remove(&fk(rel, k));
+            }
+        }
+    }
+    local.save(root)
 }
 
 /// Undo for settings a [`tick`] wrote: puts each one back to its value
@@ -1595,5 +1753,129 @@ mod tests {
         let mut local = Local::default();
         assert_eq!(local.start("p:1", &now, &BTreeMap::new()), 0);
         assert!(scan(&state, &mut local, &files("p:1", now)).own.is_empty());
+    }
+
+    const COLS: &str = "general/maxColumns";
+    const REL: &str = "config/m.toml";
+
+    fn cols(n: u32) -> Vec<FileNow> {
+        vec![FileNow::of(REL, &TOML.replace("maxColumns = 9", &format!("maxColumns = {n}")))]
+    }
+
+    /// A state that shares `p:1` with Alex's 9 in it, and a PC that has it.
+    fn led_by(lead: &str, me: &str) -> (Configs, Local) {
+        let mut c = st(&[("p:1", &[(REL, COLS, "9", 10, "alex")])]);
+        let mut local = Local::default();
+        local.seed("p:1", &cols(9));
+        c.settle(me, lead, 20, vec![Led { lead: lead.into(), from: 20, to: 0 }]);
+        (c, local)
+    }
+
+    /// What a member's recipe carries: their own unsent change.
+    fn says(v: &str) -> Configs {
+        st(&[("p:1", &[(REL, COLS, v, 0, "")])])
+    }
+
+    fn got(c: &mut Configs, from: &str, seq: u64, theirs: &Configs) {
+        take(c, from, from, seq, 0, theirs, "me", |id| id.to_string());
+    }
+
+    fn has(c: &Configs) -> &str {
+        &c.mods["p:1"].set[REL][COLS].v
+    }
+
+    #[test]
+    fn with_a_lead_only_their_settings_come_in() {
+        let (mut c, _) = led_by("alex", "me");
+        got(&mut c, "mia", 25, &says("11"));
+        assert_eq!(has(&c), "9");
+        got(&mut c, "alex", 26, &says("12"));
+        assert_eq!(has(&c), "12");
+        // Sent before the lead was set, and read late: it counts.
+        let (mut c, _) = led_by("alex", "me");
+        got(&mut c, "mia", 15, &says("11"));
+        assert_eq!(has(&c), "11");
+        // Passed on by someone else, it is still Mia's.
+        let mut relayed = says("13");
+        relayed.mods.get_mut("p:1").unwrap().set.get_mut(REL).unwrap().get_mut(COLS).unwrap().clone_from(&Val { v: "13".into(), seq: 25, by: "mia".into(), ..Default::default() });
+        got(&mut c, "alex", 27, &relayed);
+        assert_eq!(has(&c), "11");
+        // Everyone's again: the old one stays out, a new one counts.
+        c.settle("me", "", 30, vec![Led { lead: "alex".into(), from: 20, to: 30 }]);
+        got(&mut c, "mia", 25, &says("13"));
+        assert_eq!(has(&c), "11");
+        got(&mut c, "mia", 31, &says("14"));
+        assert_eq!(has(&c), "14");
+    }
+
+    #[test]
+    fn a_setting_a_follower_changes_stays_until_the_lead_changes_it() {
+        let (mut c, mut local) = led_by("alex", "me");
+        let s = scan(&c, &mut local, &files("p:1", cols(14)));
+        assert!(s.own.is_empty(), "nothing to send");
+        assert!(plan(&c, &local, &files("p:1", cols(14)), "me").files.is_empty(), "nothing is put back");
+        assert_eq!(c.apart(&local), [("p:1".to_string(), 1)]);
+        // Everyone's again, and as the lead themselves: still not sent.
+        for (lead, era) in [("", 30), ("me", 40)] {
+            c.settle("me", lead, era, c.led.clone());
+            assert!(scan(&c, &mut local, &files("p:1", cols(14))).own.is_empty());
+            assert!(!c.unsent("me"));
+            assert!(plan(&c, &local, &files("p:1", cols(14)), "me").files.is_empty());
+        }
+        let (mut c, _) = led_by("alex", "me");
+        got(&mut c, "alex", 26, &says("12"));
+        assert_eq!(plan(&c, &local, &files("p:1", cols(14)), "me").files[0].puts[0].new.text(), "12");
+    }
+
+    #[test]
+    fn a_follower_s_change_over_one_of_the_lead_s_not_in_yet_loses() {
+        let (mut c, mut local) = led_by("alex", "me");
+        // Alex's came while the game ran; the player changed it in the game.
+        got(&mut c, "alex", 26, &says("12"));
+        assert!(scan(&c, &mut local, &files("p:1", cols(14))).own.is_empty());
+        assert_eq!(plan(&c, &local, &files("p:1", cols(14)), "me").files.len(), 1);
+    }
+
+    #[test]
+    fn unsent_settings_from_before_a_lead_are_taken_back_and_stay_here() {
+        let mine = [Own { m: "p:1".into(), rel: REL.into(), k: COLS.into(), v: "14".into() }];
+        let led = vec![Led { lead: "alex".into(), from: 20, to: 0 }];
+        let start = || st(&[("p:1", &[(REL, COLS, "9", 10, "alex")])]);
+        let mut c = start();
+        c.own(&mine, "me");
+        let stay = c.settle("me", "alex", 20, led.clone());
+        assert!(!c.unsent("me"));
+        assert_eq!((has(&c), stay), ("9", vec![(fk(REL, COLS), 10)]));
+        // The lead changed it meanwhile: theirs goes in.
+        let mut c = start();
+        c.own(&mine, "me");
+        got(&mut c, "alex", 26, &says("12"));
+        assert_eq!(has(&c), "14");
+        assert!(c.settle("me", "alex", 20, led.clone()).is_empty());
+        assert_eq!(has(&c), "12");
+        // A lead who came and went while this PC was off.
+        let mut c = start();
+        c.own(&mine, "me");
+        assert_eq!(c.settle("me", "", 30, vec![Led { to: 30, ..led[0].clone() }]).len(), 1);
+        assert!(!c.unsent("me"));
+        // The lead's own go out, also once they stopped leading.
+        let mut c = start();
+        c.settle("me", "me", 20, vec![Led { lead: "me".into(), ..led[0].clone() }]);
+        c.own(&mine, "me");
+        c.settle("me", "", 30, vec![Led { lead: "me".into(), from: 20, to: 30 }]);
+        assert!(c.unsent("me"));
+    }
+
+    #[test]
+    fn what_went_out_is_the_group_s_when_a_later_change_is_taken_back() {
+        let own = |v: &str| [Own { m: "p:1".into(), rel: REL.into(), k: COLS.into(), v: v.into() }];
+        let mut c = st(&[("p:1", &[(REL, COLS, "9", 10, "alex")])]);
+        c.own(&own("11"), "me");
+        let sent = c.clone();
+        c.own(&own("14"), "me");
+        c.stamp(&sent, "me", 15);
+        c.settle("me", "alex", 20, vec![Led { lead: "alex".into(), from: 20, to: 0 }]);
+        assert_eq!(has(&c), "11");
+        assert!(!c.unsent("me"));
     }
 }

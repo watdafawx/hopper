@@ -37,6 +37,18 @@ pub struct Reign {
     /// The same for when it ended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end: Option<Seen>,
+    /// The number of the choice that ended it, as far as known; 0: none yet.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub until: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// The earlier of two numbers where 0 is "not known".
+fn earlier(a: u64, b: u64) -> u64 {
+    if a == 0 || b == 0 { a.max(b) } else { a.min(b) }
 }
 
 /// Something this PC has differently from the group, on purpose.
@@ -107,6 +119,9 @@ impl Engine {
             let before: BTreeSet<(Key, Dot)> = self.lands().into_iter().map(|s| (s.key, s.by)).collect();
             // A lead came and went while this PC was away.
             let missed = !self.led() && now.lead.is_empty();
+            if let Some((_, r)) = self.reigns.range_mut(..now.era).next_back() {
+                r.until = earlier(r.until, now.era);
+            }
             self.lead = now.lead.clone();
             self.era = now.era;
             if self.led() {
@@ -163,6 +178,8 @@ impl Engine {
                 moved = true;
                 Reign { lead: r.lead.clone(), ..Default::default() }
             });
+            moved |= mine.until != earlier(mine.until, r.until);
+            mine.until = earlier(mine.until, r.until);
             for (have, more) in [(&mut mine.base, &r.base), (&mut mine.end, &r.end)] {
                 if let Some(more) = more {
                     moved |= have.is_none() | join(have, more);
@@ -172,6 +189,18 @@ impl Engine {
         if moved {
             self.folded.clear();
         }
+    }
+
+    /// Who led when, in the relay's numbers, for what doesn't travel as
+    /// records (`configsync::Led`).
+    pub fn led_times(&self) -> Vec<crate::configsync::Led> {
+        self.reigns
+            .iter()
+            .map(|(era, r)| {
+                let next = self.reigns.range(era + 1..).next().map_or(0, |(n, _)| *n);
+                crate::configsync::Led { lead: r.lead.clone(), from: *era, to: earlier(r.until, next) }
+            })
+            .collect()
     }
 
     /// Whether a reign leaves `c` out: someone else's change, made while a

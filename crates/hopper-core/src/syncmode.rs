@@ -1,10 +1,13 @@
 //! Words and small helpers for two choices a player makes on this PC about
 //! how friends sync works (`design/group-sync-modes.md`). Neither changes
 //! what the relay keeps or sends: both decide only what this PC does with it.
+//! Who leads the group is not one of them: the group's maker sets that for
+//! every member (`synccore::lead`, `design/friends-sync.md`).
 //!
 //! - **Take changes from** (per group): everyone, or only the person who
 //!   made the group. Another member's changes then wait ([`Parked`]) until
-//!   the player presses "Pull from Mia".
+//!   the player presses "Pull from Mia". Hidden, and without effect, while
+//!   the group has a lead.
 //! - **Share my changes** (per PC): right away, or when the player presses
 //!   Push.
 //!
