@@ -440,10 +440,6 @@ impl AppView {
                         this.go(Page::Servers, cx);
                     }
                 }
-                StoreEvent::ShowServerHistory(root) => {
-                    this.open_sync(Some(root.clone()), cx);
-                    this.servers.update(cx, |s, cx| s.sync_history(cx));
-                }
                 StoreEvent::ShowInstance(root) => {
                     let root = root.clone();
                     this.library.update(cx, |l, cx| l.open(root, cx));

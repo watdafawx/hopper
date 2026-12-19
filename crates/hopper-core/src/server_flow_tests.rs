@@ -137,19 +137,19 @@ fn each_pick_sends_its_own_copy() {
     let (none, it, c) = (set(&[]), set(&[SETTING]), carry(&[SETTING, "config/ae2-common.toml"]));
     let on = HashMap::new();
     // Server's: not taken, and the player's copy doesn't replace it.
-    let s = picks(&p, &none, &none, true, &c);
+    let s = picks(&none, &none, true, &c);
     assert!(s.take.is_empty());
     assert!(goes_along(&p, &s, &on).is_empty(), "ae2 isn't in the pack: the server's own copy stays");
     // Mine: the pack's copy is taken, then the player's goes over it.
-    let m = picks(&p, &none, &it, true, &c);
+    let m = picks(&none, &it, true, &c);
     assert!(m.take.contains(SETTING));
     assert_eq!(goes_along(&p, &m, &on), [SETTING]);
     // It goes without the others too.
-    let only = picks(&p, &none, &it, false, &c);
+    let only = picks(&none, &it, false, &c);
     assert_eq!(only.carry.len(), 1);
     assert_eq!(goes_along(&p, &only, &on), [SETTING]);
     // Pack's: the player's copy isn't sent at all, or it would win.
-    let k = picks(&p, &it, &none, true, &c);
+    let k = picks(&it, &none, true, &c);
     assert!(k.take.contains(SETTING));
     assert!(k.carry.iter().all(|c| c.rel != SETTING));
 }
@@ -159,8 +159,40 @@ fn mine_replaces_an_edit_the_pack_left_alone() {
     let mut p = plan(&[(SETTING, FileAction::KeepYours)], true);
     p.your_edits = vec![SETTING.into()];
     let (none, c) = (set(&[]), carry(&[SETTING]));
-    assert!(goes_along(&p, &picks(&p, &none, &none, true, &c), &HashMap::new()).is_empty());
-    assert_eq!(goes_along(&p, &picks(&p, &none, &set(&[SETTING]), true, &c), &HashMap::new()), [SETTING]);
+    assert!(goes_along(&p, &picks(&none, &none, true, &c), &HashMap::new()).is_empty());
+    assert_eq!(goes_along(&p, &picks(&none, &set(&[SETTING]), true, &c), &HashMap::new()), [SETTING]);
+}
+
+/// The server's edit and the pack's fit together, and the player has a copy
+/// of their own: that one must not stay behind without a word.
+#[test]
+fn a_merged_file_the_player_kept_asks_too() {
+    let p = plan(&[(SETTING, FileAction::Merge), ("config/m.toml", FileAction::Merge)], true);
+    let (none, it, c) = (set(&[]), set(&[SETTING]), carry(&[SETTING]));
+    assert_eq!(sides(&p, SETTING, &it), [Side::Server, Side::Mine, Side::Pack]);
+    assert_eq!(asks(&p, &it).settings, [SETTING]);
+    assert_eq!(merged(&p, &it), ["config/m.toml"]);
+    assert!(suggested(&p).is_empty());
+    let on = HashMap::new();
+    assert!(goes_along(&p, &picks(&none, &none, true, &c), &on).is_empty());
+    assert_eq!(goes_along(&p, &picks(&none, &it, true, &c), &on), [SETTING]);
+    let pack = picks(&it, &none, true, &c);
+    assert!(pack.take.contains(SETTING) && pack.carry.is_empty());
+}
+
+#[test]
+fn lines_show_the_packs_copy_and_the_players() {
+    let dir = scratch("lines");
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    std::fs::write(dir.join(SETTING), "a = 1\n").unwrap();
+    let s = server_at(&dir);
+    let pack = Some("--- yours\n+++ pack\n@@ -1 +1 @@\n-a = 1\n+a = 2\n".to_string());
+    let both = lines(&s, SETTING, pack.clone(), Some("a = 3\n")).unwrap().unwrap();
+    assert!(both.starts_with("--- server's\n+++ pack's\n"), "{both}");
+    assert!(both.contains("--- server's\n+++ mine\n") && both.contains("+a = 3"), "{both}");
+    assert!(!lines(&s, SETTING, pack, None).unwrap().unwrap().contains("mine"));
+    assert_eq!(lines(&s, SETTING, None, Some("a = 1\n")).unwrap(), None);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -178,8 +210,8 @@ fn what_goes_along_skips_what_is_there_already() {
     .map(|(k, v)| (k.to_string(), v))
     .into();
     let none = set(&[]);
-    assert_eq!(goes_along(&p, &picks(&p, &none, &none, true, &c), &on), ["config/a.toml", "config/new.toml", "config/updated.toml"]);
-    assert!(picks(&p, &none, &none, false, &c).carry.is_empty(), "unticked: none go");
+    assert_eq!(goes_along(&p, &picks(&none, &none, true, &c), &on), ["config/a.toml", "config/new.toml", "config/updated.toml"]);
+    assert!(picks(&none, &none, false, &c).carry.is_empty(), "unticked: none go");
 }
 
 /// A clean update replaces the server's edits too, so each kept file that

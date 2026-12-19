@@ -1434,7 +1434,7 @@ impl UpdatePreview {
             cx.notify();
             return;
         }
-        if self.remote_diff(&rel, cx) {
+        if self.server_diff(&rel, cx) {
             return;
         }
         let d = match &self.plan {

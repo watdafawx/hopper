@@ -62,6 +62,7 @@ struct Known {
 #[derive(Default)]
 pub(super) struct Flow {
     screen: Screen,
+    scrolls: [ScrollHandle; 4],
     /// Files that take the player's own copy.
     pub mine: HashSet<String>,
     /// "Bring my changes along".
@@ -279,7 +280,7 @@ impl UpdatePreview {
         let mut p = if self.clean {
             spu::Picks { take: self.take.clone(), ..Default::default() }
         } else {
-            sf::picks(plan, &self.take, &self.flow.mine, self.flow.bring && self.paired(), self.carry())
+            sf::picks(&self.take, &self.flow.mine, self.flow.bring && self.paired(), self.carry())
         };
         p.keep = self.keep_needed.clone();
         p.reset_versions = self.reset_versions;
@@ -363,26 +364,37 @@ impl UpdatePreview {
         cx.notify();
     }
 
-    /// Asks the Hopper Server for a file's lines: its plan lives there.
-    /// Whether it took care of it.
-    pub(super) fn remote_diff(&mut self, rel: &str, cx: &mut Context<Self>) -> bool {
+    /// A file's lines: the server's copy against the pack's (a Hopper
+    /// Server's plan lives there, so it is asked) and the player's. Whether
+    /// this took care of it.
+    pub(super) fn server_diff(&mut self, rel: &str, cx: &mut Context<Self>) -> bool {
         let Some(t) = &self.server else { return false };
-        let on = t.via.as_ref().unwrap_or(&t.server);
-        let Some(r) = on.remote.clone() else { return false };
-        let rel = rel.to_string();
-        let Some(plan) = t.splan.as_ref().and_then(|p| p.plan_id.clone()) else {
-            self.diffs.insert(rel, Some("This server needs a newer Hopper Server to show the lines.".into()));
-            cx.notify();
-            return true;
+        let server = t.via.as_ref().unwrap_or(&t.server).clone();
+        let plan_id = t.splan.as_ref().and_then(|p| p.plan_id.clone());
+        let plan = match &self.plan {
+            Some(Ok(p)) if server.remote.is_none() => Some(p.clone()),
+            _ => None,
         };
+        let rel = rel.to_string();
+        let pack = self.flow.has_side(&rel, 1);
+        let mine = self.flow.has_side(&rel, 3).then(|| self.carry().iter().find(|c| c.rel == rel).map(|c| c.text.clone())).flatten();
         self.diffs.insert(rel.clone(), Some("Reading the lines…".into()));
         cx.notify();
         let r2 = rel.clone();
         cx.spawn(async move |this, cx| {
             let d = cx
-                .background_spawn(async move { hopper::hopperd::Client::for_remote(&r)?.pack_diff(&r.id, &plan, &r2) })
+                .background_spawn(async move {
+                    let pack = match (&server.remote, plan_id, plan) {
+                        _ if !pack => None,
+                        (Some(r), Some(id), _) => hopper::hopperd::Client::for_remote(r)?.pack_diff(&r.id, &id, &r2)?,
+                        (Some(_), None, _) => return Ok(Some("This server needs a newer Hopper Server to show the lines.".into())),
+                        (None, _, Some(p)) => p.diff(&server.root, &r2)?,
+                        _ => None,
+                    };
+                    sf::lines(&server, &r2, pack, mine.as_deref())
+                })
                 .await
-                .unwrap_or_else(|e| Some(format!("The lines couldn't be read: {e:#}")));
+                .unwrap_or_else(|e: anyhow::Error| Some(format!("The lines couldn't be read: {e:#}")));
             this.update(cx, |this, cx| {
                 // Closed meanwhile: it stays closed.
                 if let Some(slot) = this.diffs.get_mut(&rel) {
@@ -811,12 +823,13 @@ impl UpdatePreview {
 
     pub(super) fn render_server(&mut self, total_h: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let peek = self.peek_column(total_h, cx);
-        let (id, head, body) = match self.flow.screen {
-            Screen::Update if self.updating(cx).is_some() => ("sf-busy", None, self.busy_body(cx)),
-            Screen::Update => ("sf-update", Some(self.update_head(cx)), self.update_body(cx)),
-            Screen::ModsOnly => ("sf-mods", None, self.mods_only_body(cx)),
-            Screen::Done => ("sf-done", None, self.done_body(cx)),
+        let (ix, head, body) = match self.flow.screen {
+            Screen::Update if self.updating(cx).is_some() => (0, None, self.busy_body(cx)),
+            Screen::Update => (1, Some(self.update_head(cx)), self.update_body(cx)),
+            Screen::ModsOnly => (2, None, self.mods_only_body(cx)),
+            Screen::Done => (3, None, self.done_body(cx)),
         };
+        let scroll = &self.flow.scrolls[ix];
         let main = v_flex()
             .flex_1()
             .min_w_0()
@@ -824,7 +837,15 @@ impl UpdatePreview {
             .max_h(total_h)
             .gap_3()
             .children(head)
-            .child(div().id(id).flex_shrink_1().min_h_0().overflow_y_scrollbar().id(id).child(body));
+            // Not `overflow_y_scrollbar`: that one fills its parent, which has
+            // no height of its own here.
+            .child(
+                v_flex()
+                    .relative()
+                    .min_h_0()
+                    .child(div().id(("sf-body", ix)).min_h_0().overflow_y_scroll().track_scroll(scroll).child(body))
+                    .vertical_scrollbar(scroll),
+            );
         h_flex().items_start().gap_4().child(main).children(peek).into_any_element()
     }
 
@@ -1148,25 +1169,28 @@ impl UpdatePreview {
             let note = format!("{}. They take the pack's copy.", ps::breakdown(&only));
             rest = rest.child(self.files_fold("pack-only", IconName::FileText, muted, title, Some(note), &rels, cx));
         }
-        let removed: Vec<String> = plan.files.iter().filter(|f| f.action == FileAction::Remove).map(|f| f.rel.clone()).collect();
+        let of = |a| plan.files.iter().filter(|f| f.action == a).map(|f| f.rel.clone()).collect::<Vec<String>>();
+        // Flow's own idea of kept files: one the server has already asks nothing.
+        let mine: HashSet<String> = self.flow.sides.keys().filter(|r| self.flow.has_side(r, 3)).cloned().collect();
         for (key, icon, color, rels, what, note) in [
+            ("new", IconName::Plus, success, of(FileAction::Add), "new in the pack", "New settings, quests and scripts for the server."),
             (
                 "merged",
                 IconName::FileText,
                 info,
-                sf::merged(plan),
+                sf::merged(plan, &mine),
                 "with the server's and the pack's changes",
-                "Both changed these in different places: both stay.",
+                "Changed in different places, so both changes stay.",
             ),
             (
                 "quiet",
                 IconName::Check,
                 success,
-                sf::quiet_edits(plan, &self.carry().iter().map(|c| c.rel.clone()).collect()),
+                sf::quiet_edits(plan, &mine),
                 "changed only on the server",
-                "They stay as they are.",
+                "Kept as on the server.",
             ),
-            ("dropped", IconName::Archive, danger, removed, "the pack dropped", "Nobody edited them. They go; undo from History."),
+            ("dropped", IconName::Archive, danger, of(FileAction::Remove), "the pack dropped", "Never edited on the server, so removed. Undo from History."),
         ] {
             if !rels.is_empty() {
                 any = true;
@@ -1521,7 +1545,6 @@ impl UpdatePreview {
             let n = o.replaced.len();
             let what = if o.edits_known { "edited on the server" } else { "that differed from the pack's" };
             let text = format!("{} {what} {} replaced.", hopper::words::count(n, "file"), if n == 1 { "was" } else { "were" });
-            let root = self.server.as_ref().map(|t| t.server.root.clone()).unwrap_or_default();
             out = out.child(
                 h_flex()
                     .gap_2()
@@ -1530,8 +1553,15 @@ impl UpdatePreview {
                     .child(Icon::new(IconName::Clock).small().flex_none())
                     .child(text)
                     .child(Button::new("sf-history").link().small().label("Open History").on_click(cx.listener(move |this, _, window, cx| {
-                        window.close_dialog(cx);
-                        this.store.update(cx, |_, cx| cx.emit(crate::store::StoreEvent::ShowServerHistory(root.clone())));
+                        let Some(s) = this.server.as_ref().map(|t| t.server.clone()) else { return };
+                        let store = this.store.clone();
+                        // The server's own History: the Sync tab's has only
+                        // what a sync copied.
+                        match s.remote.map(crate::panel_tabs::Target::new) {
+                            None => crate::backups_view::open(store, s.root, window, cx),
+                            Some(Ok(t)) => crate::backups_view::open_panel(store, s.root, t, window, cx),
+                            Some(Err(e)) => window.push_notification(gpui_kit::component::notification::Notification::error(format!("{e:#}")), cx),
+                        }
                     }))),
             );
         }

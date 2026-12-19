@@ -72,6 +72,10 @@ const STATE_FILES: [&str; 5] = [
     "usercache.json",
 ];
 
+/// The folder in a History entry that holds an update's files by their
+/// place in the server folder.
+pub(crate) const HISTORY_DIR: &str = "server-pack-update";
+
 /// Whether a server pack file at `rel` is the pack's to update: not the
 /// world (`level` is the server's level-name) and not server state.
 fn updatable(rel: &str, level: &str) -> bool {
@@ -1135,8 +1139,9 @@ pub fn apply(
     let backups = root
         .join(crate::sync::BACKUP_DIR)
         .join(stamp.to_string())
-        .join("server-pack-update");
+        .join(HISTORY_DIR);
     crate::retention::schedule(root);
+    let went = std::cell::RefCell::new(Vec::new());
     let stash = |rel: &str, keep: bool| -> anyhow::Result<()> {
         let src = root.join(rel);
         if !src.is_file() {
@@ -1155,6 +1160,7 @@ pub fn apply(
             fs::rename(&src, &dest)
                 .or_else(|_| fs::copy(&src, &dest).and_then(|_| fs::remove_file(&src)))
                 .with_context(|| format!("setting aside {rel}"))?;
+            went.borrow_mut().push(rel.to_string());
         }
         Ok(())
     };
@@ -1162,8 +1168,16 @@ pub fn apply(
     let plan = &p.plan;
     let prefix = plan.prefixes.first().cloned().unwrap_or_default();
     let mut z = zip::ZipArchive::new(fs::File::open(&plan.new_zip)?)?;
+    // What wasn't there before: Undo all takes it out again.
+    let came = std::cell::RefCell::new(Vec::new());
+    let coming = |rel: &str| {
+        if !root.join(rel).exists() && !backups.join(rel).exists() {
+            came.borrow_mut().push(rel.to_string());
+        }
+    };
     // `rel` in the server pack, written to `dest_rel` in the server folder.
     let mut extract = |rel: &str, dest_rel: &str| -> anyhow::Result<()> {
+        coming(dest_rel);
         let mut e = z
             .by_name(&packdiff::entry_name(&prefix, rel))
             .with_context(|| format!("{rel} isn't in the server pack"))?;
@@ -1219,6 +1233,10 @@ pub fn apply(
             _ => false,
         };
         if write {
+            // Nobody's edit, but Undo all needs the old version's copy.
+            if f.action == FileAction::Update {
+                stash(&f.rel, true)?;
+            }
             extract(&f.rel, &f.rel)?;
             report.files += 1;
         }
@@ -1242,6 +1260,7 @@ pub fn apply(
             Carry::Same => {}
             Carry::KeepServer => report.kept_server.push(c.rel.clone()),
             Carry::Write => {
+                coming(&c.rel);
                 stash(&c.rel, true)?;
                 fs::create_dir_all(path.parent().unwrap_or(root))?;
                 fs::write(&path, &c.text).with_context(|| format!("writing {}", c.rel))?;
@@ -1266,6 +1285,8 @@ pub fn apply(
     let mark = crate::backups::PackMark {
         before: Some(before),
         file_id: p.pack.id,
+        came: came.take(),
+        went: went.take().into_iter().filter(|r| !root.join(r).exists()).collect(),
         ..crate::backups::PackMark::new(server.name.clone(), version)
     };
     crate::backups::mark_pack(root, stamp, &mark);
@@ -1854,6 +1875,83 @@ mod picks_tests {
         let mut want = files.map(|(rel, _)| rel);
         want.sort();
         assert_eq!(back, want, "Undo puts each back where it was");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Undo all on a server's update: the jars it added go, the old ones and
+    /// the old pack files are back; and undoing that undo brings the new
+    /// version back without leaving both.
+    #[test]
+    fn undo_all_takes_the_added_files_out_again() {
+        let dir = std::env::temp_dir().join(format!("hopper-spu-undo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let root = dir.join("server");
+        fs::create_dir_all(root.join("mods")).unwrap();
+        fs::create_dir_all(root.join("config")).unwrap();
+        let zip = dir.join("pack.zip");
+        let mut w = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+        for rel in ["mods/a-2.jar", "mods/new-1.jar", "config/pack.toml", "config/new.toml"] {
+            w.start_file(rel, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut w, b"8.7").unwrap();
+        }
+        w.finish().unwrap();
+        for rel in ["mods/a-1.jar", "mods/gone-1.jar", "mods/proxy-1.jar", "config/pack.toml"] {
+            fs::write(root.join(rel), "8.5").unwrap();
+        }
+        fs::write(root.join("server.properties"), "server-port=1\nlevel-name=world\n").unwrap();
+        let ch = |from: &str, to: &str, action| ModChange { from: from.into(), to: to.into(), action, ..Default::default() };
+        let mods = [ch("a-1.jar", "a-2.jar", ModAction::Update), ch("", "new-1.jar", ModAction::Add), ch("gone-1.jar", "", ModAction::Remove)];
+        let mut up = plan(&[("config/pack.toml", FileAction::Update), ("config/new.toml", FileAction::Add)], &[]);
+        up.mods = mods.to_vec();
+        (up.base_known, up.compared, up.new_zip, up.prefixes) = (true, true, zip, vec![String::new()]);
+        let sp = ServerPlan {
+            pack: cf::File { id: 87, ..up.file.clone() },
+            plan: up,
+            loader: None,
+            base: None,
+            base_assumed: false,
+            mods_note: None,
+            kept: Default::default(),
+            kept_versions: Vec::new(),
+            from_file_id: 0,
+            plan_id: None,
+        };
+        let old = Marker { project_id: 7, pack_file_id: 85, ..Default::default() };
+        record(&root, &old).unwrap();
+        let carry = vec![CarryFile { rel: "config/mine.toml".into(), text: "mine".into() }];
+        let job = crate::jobs::Jobs::default().start("test");
+        apply(&crate::server::load(&root), &sp, &Picks { carry, ..Default::default() }, "127.0.0.1", Path::new("java"), None, &job).unwrap();
+
+        let files = || {
+            let mut v: Vec<String> = ["mods", "config"]
+                .iter()
+                .flat_map(|d| fs::read_dir(root.join(d)).unwrap().flatten())
+                .map(|e| format!("{} {}", e.file_name().to_string_lossy(), fs::read_to_string(e.path()).unwrap()))
+                .collect();
+            v.sort();
+            v
+        };
+        let new = files();
+        assert_eq!(new, ["a-2.jar 8.7", "mine.toml mine", "new-1.jar 8.7", "new.toml 8.7", "pack.toml 8.7", "proxy-1.jar 8.5"]);
+        // As History's Undo all does it, here and on a Hopper Server.
+        let undo_all = || {
+            let sets = crate::backups::list(&root);
+            let mark = sets.iter().find_map(|s| s.pack.clone()).unwrap();
+            let dirs: Vec<PathBuf> = sets.iter().map(|s| s.dir.clone()).collect();
+            let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+            let mut inst = crate::instances::Instance { root: root.clone(), ..Default::default() };
+            for f in sets.iter().flat_map(|s| &s.files) {
+                crate::undo::undo(&mut inst, f).unwrap();
+            }
+            assert!(matches!(crate::undo::restore_pack(&mut inst, &mark, since).unwrap(), crate::undo::PackRestore::Restored { .. }));
+            (mark, dirs)
+        };
+        undo_all();
+        assert_eq!(files(), ["a-1.jar 8.5", "gone-1.jar 8.5", "pack.toml 8.5", "proxy-1.jar 8.5"]);
+        assert_eq!(recorded(&root), Some(old));
+        undo_all();
+        assert_eq!(files(), new);
+        assert_eq!(recorded(&root).unwrap().pack_file_id, 87);
         let _ = fs::remove_dir_all(&dir);
     }
 

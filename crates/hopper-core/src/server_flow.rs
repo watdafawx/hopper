@@ -143,7 +143,7 @@ pub enum Side {
 
 /// The files that ask for a pick: the ones the server and the pack both
 /// changed, and the ones the server and the player changed (`mine`: the
-/// files the player's own update kept).
+/// files the player's own update kept), also where the pack's fits in.
 pub fn asks(plan: &UpdatePlan, mine: &HashSet<String>) -> Sections {
     let (content, settings): (Vec<&str>, Vec<&str>) =
         plan.files.iter().filter(|f| !sides_of(plan, f, mine).is_empty()).map(|f| f.rel.as_str()).partition(|r| packdiff::pack_content(r));
@@ -160,10 +160,28 @@ fn sides_of(plan: &UpdatePlan, f: &packdiff::FileChange, mine: &HashSet<String>)
     match f.action {
         FileAction::Conflict if has => vec![Side::Server, Side::Mine, Side::Pack],
         FileAction::Conflict => vec![Side::Server, Side::Pack],
+        // Both fit together, but the player's own copy is a third one.
+        FileAction::Merge if has => vec![Side::Server, Side::Mine, Side::Pack],
         // The pack left it alone: only the server's edit or the player's.
         FileAction::KeepYours if has && plan.your_edits.contains(&f.rel) => vec![Side::Server, Side::Mine],
         _ => Vec::new(),
     }
+}
+
+/// What the Lines view shows for `rel`: the server's copy against the
+/// pack's (`pack`, as the plan words it), then against the player's
+/// (`mine`). One the server lacks or that isn't text shows only the rest.
+pub fn lines(server: &ServerInfo, rel: &str, pack: Option<String>, mine: Option<&str>) -> anyhow::Result<Option<String>> {
+    let mut out: Vec<String> = pack.map(|p| p.replacen("--- yours\n+++ pack\n", "--- server's\n+++ pack's\n", 1)).into_iter().collect();
+    if let Some(mine) = mine {
+        let have = match &server.remote {
+            Some(r) => crate::hopperd::Client::for_remote(r)?.read_text(&r.id, rel)?,
+            None => std::fs::read_to_string(server.root.join(rel))?,
+        };
+        out.push(similar::TextDiff::from_lines(have.as_str(), mine).unified_diff().context_radius(3).header("server's", "mine").to_string());
+    }
+    out.retain(|d| !d.is_empty());
+    Ok((!out.is_empty()).then(|| out.join("\n")))
 }
 
 /// The files that take the pack's copy unless picked otherwise. With the
@@ -175,11 +193,10 @@ pub fn suggested(plan: &UpdatePlan) -> HashSet<String> {
 
 /// What the update is sent: `take` (the pack's copy wins) and `mine` (the
 /// player's) as picked, and the player's other kept files when `bring`.
-pub fn picks(plan: &UpdatePlan, take: &HashSet<String>, mine: &HashSet<String>, bring: bool, carry: &[CarryFile]) -> Picks {
+pub fn picks(take: &HashSet<String>, mine: &HashSet<String>, bring: bool, carry: &[CarryFile]) -> Picks {
     // The player's copy is written after the pack's, so it must not be sent
     // for a file where the pack's was picked.
-    let pack_wins: HashSet<&String> =
-        plan.conflicts().map(|f| &f.rel).filter(|r| take.contains(*r) && !mine.contains(*r)).collect();
+    let pack_wins: HashSet<&String> = take.difference(mine).collect();
     Picks {
         take: take.union(mine).cloned().collect(),
         carry: carry.iter().filter(|c| mine.contains(&c.rel) || (bring && !pack_wins.contains(&c.rel))).cloned().collect(),
@@ -222,9 +239,10 @@ pub fn quiet_edits(plan: &UpdatePlan, mine: &HashSet<String>) -> Vec<String> {
         .collect()
 }
 
-/// Files where the server's and the pack's changes both end up in the file.
-pub fn merged(plan: &UpdatePlan) -> Vec<String> {
-    plan.files.iter().filter(|f| f.action == FileAction::Merge).map(|f| f.rel.clone()).collect()
+/// Files where the server's and the pack's changes both end up in the file
+/// without asking.
+pub fn merged(plan: &UpdatePlan, mine: &HashSet<String>) -> Vec<String> {
+    plan.files.iter().filter(|f| f.action == FileAction::Merge && !mine.contains(&f.rel)).map(|f| f.rel.clone()).collect()
 }
 
 /// The footer's "After update" line: "2 the server's · 12 yours · the rest

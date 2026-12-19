@@ -692,10 +692,6 @@ impl SyncPanel {
         cx.notify();
     }
 
-    pub fn open_history(&mut self, cx: &mut Context<Self>) {
-        self.set_section(Section::History, cx);
-    }
-
     /// The filter as it applies now.
     fn shown(&self, cx: &App) -> Show {
         self.show.unwrap_or_else(|| {

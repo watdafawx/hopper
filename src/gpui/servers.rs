@@ -1648,11 +1648,6 @@ impl ServersView {
         self.set_tab(TAB_SYNC, cx);
     }
 
-    /// The Sync tab's History.
-    pub(crate) fn sync_history(&mut self, cx: &mut Context<Self>) {
-        self.sync.update(cx, |p, cx| p.open_history(cx));
-    }
-
     /// The page went out of view: the Sync tab's polls slow down.
     pub(crate) fn hidden(&mut self, cx: &mut Context<Self>) {
         // Players' pings refresh only while the tab is on screen.

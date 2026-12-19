@@ -253,8 +253,6 @@ pub enum StoreEvent {
     /// Open a server's page (`compare`: on its Sync tab), from a menu
     /// that isn't on that page.
     ShowServer { root: PathBuf, compare: bool },
-    /// Open a server's History, on its Sync tab.
-    ShowServerHistory(PathBuf),
     /// Open an instance in the Library.
     ShowInstance(PathBuf),
     /// Open an instance's Settings tab (its Group sync block is at the top).
