@@ -3664,8 +3664,9 @@ impl Store {
     }
 
     /// Moves an instance to another version of its modpack with the given
-    /// override decisions (the safe merge when `None`), then (when enabled)
-    /// brings its paired server along while it is offline.
+    /// override decisions (the safe merge when `None`), then (when enabled,
+    /// and the version stayed) brings its paired server along while it is
+    /// offline.
     /// Updates the instance's pack to `file`, backing up every world first
     /// when `backup_worlds`.
     pub fn update_pack(
@@ -3688,6 +3689,11 @@ impl Store {
             .server_of(root)
             .cloned()
             .filter(|_| self.settings.auto_update_servers);
+        // Another version of the pack: its mods alone would sit beside the
+        // old quests, scripts and settings. The server's own update brings
+        // all of it, once the player has reviewed it.
+        let was = full.pack.as_ref().map_or(0, |p| p.file_id);
+        let (server, held) = if hopper::server_flow::auto_sync(was, file.id) { (server, None) } else { (None, server) };
         let host = self.settings.server_host.clone();
         let anyway = self.settings.sync_anyway.clone();
         let hidden = self.settings.sync_blacklist.clone();
@@ -3763,6 +3769,14 @@ impl Store {
                 let _ = tx.send(Msg::RecheckPacks);
                 return Err(e);
             }
+            let kept = match &held {
+                Some(s) => {
+                    let wait = format!("{} stays on the old version until you review its update in Server sync.", s.name);
+                    job.note(wait.clone());
+                    [kept, wait].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ")
+                }
+                None => kept,
+            };
             job.toast_body(kept, Some(full.root.clone()));
             // A new loader is installed now, not on the next Play.
             if (full.loader.clone(), full.game_version.clone()) != loader_before

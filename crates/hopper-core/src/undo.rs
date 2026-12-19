@@ -13,6 +13,7 @@ use crate::backups::{Ref, Saved};
 use crate::cf;
 use crate::instances::{Addon, Instance};
 use crate::jobs::Job;
+use anyhow::Context as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -502,6 +503,9 @@ pub fn restore_pack(inst: &mut Instance, m: &crate::backups::PackMark, since: u6
         }
         let _ = inst.save();
     }
+    if server {
+        take_out(&root, &m.came)?;
+    }
     let version = b.pack.as_ref().map(shown_version).unwrap_or_default();
     let file_id = match &b.server {
         Some(mk) => mk.pack_file_id,
@@ -510,9 +514,27 @@ pub fn restore_pack(inst: &mut Instance, m: &crate::backups::PackMark, since: u6
     crate::backups::mark_pack(
         &root,
         since,
-        &PackMark { name: m.name.clone(), version: version.clone(), before: Some(was), file_id, undone: true },
+        &PackMark { name: m.name.clone(), version: version.clone(), before: Some(was), file_id, undone: true, came: m.went.clone(), went: m.came.clone() },
     );
     Ok(PackRestore::Restored { version })
+}
+
+/// Moves the files a server's pack update added to History. One that is
+/// gone since (a later sync took it) is skipped.
+fn take_out(root: &Path, came: &[String]) -> anyhow::Result<()> {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let dir = root.join(crate::sync::BACKUP_DIR).join(stamp.to_string()).join(crate::server_pack_update::HISTORY_DIR);
+    for rel in came.iter().filter(|r| crate::configdiff::safe_rel(r)) {
+        let (from, to) = (root.join(rel), dir.join(rel));
+        if !from.is_file() {
+            continue;
+        }
+        fs::create_dir_all(to.parent().unwrap_or(&dir))?;
+        fs::rename(&from, &to)
+            .or_else(|_| fs::copy(&from, &to).and_then(|_| fs::remove_file(&from)))
+            .with_context(|| format!("taking out {rel}"))?;
+    }
+    Ok(())
 }
 
 /// After Undo all put back the mods a Minecraft change switched: puts the

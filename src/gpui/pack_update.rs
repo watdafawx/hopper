@@ -28,6 +28,11 @@ use std::path::PathBuf;
 
 use crate::widgets::{DIALOG_CHROME_FOOTER as DIALOG_CHROME, DIALOG_TOP};
 
+/// The server update's screens.
+mod server_flow;
+pub use server_flow::{open_behind, open_left, open_server, open_server_to};
+use server_flow::{Flow, PlanFail, show_server};
+
 /// Collapsible groups of the preview.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Group {
@@ -90,8 +95,9 @@ static REVIEWS: std::sync::Mutex<Option<HashMap<u64, Review>>> = std::sync::Mute
 /// compared, the result once there). The task list reopens one while it is
 /// still downloading, and the dialog follows the job instead of owning it.
 /// The pack versions, the plan, and the server it was made on (the share's
-/// server, or the same folder on its Hopper Server).
-type ServerResult = Result<(Vec<cf::File>, ServerPlan, ServerInfo), String>;
+/// server, or the same folder on its Hopper Server), and whether a clean
+/// update of it needs an uncompared plan.
+type ServerResult = Result<(Vec<cf::File>, ServerPlan, ServerInfo, bool), PlanFail>;
 type ServerReview = (ServerTarget, Option<ServerResult>);
 static SERVER_REVIEWS: std::sync::Mutex<Option<HashMap<u64, ServerReview>>> = std::sync::Mutex::new(None);
 
@@ -132,12 +138,16 @@ pub fn has_review(id: u64, done: bool) -> bool {
         || server_reviews(|m| m.contains_key(&id))
         || applying(|m| m.contains_key(&id))
         || retry_of(id).is_some()
+        || server_flow::has_outcome(id)
 }
 
 /// Opens the review job `id` made (or is making), without comparing again.
 pub fn reopen(store: Entity<Store>, id: u64, window: &mut Window, cx: &mut App) {
     if let Some(t) = applying(|m| m.get(&id).cloned()).or_else(|| retry_of(id)) {
         show_server(store, t, None, window, cx);
+        return;
+    }
+    if server_flow::reopen_outcome(&store, id, window, cx) {
         return;
     }
     if let Some((t, _)) = server_reviews(|m| m.get(&id).cloned()) {
@@ -173,14 +183,22 @@ struct ServerTarget {
     apply: Option<u64>,
     /// An update of `splan` that didn't go through: the picks it had.
     retry: Option<Retry>,
+    /// Opened for a clean update.
+    clean: bool,
+    /// A clean update needs an uncompared plan (an older Hopper Server).
+    clean_quick: bool,
+    /// Update to the instance's own pack version, without offering others.
+    to_mine: bool,
+    /// The pack version asked for has no server pack: only mods can go.
+    no_pack: bool,
 }
 
 /// The picks of a server update that failed, put back for the next try.
 #[derive(Clone)]
 struct Retry {
-    take: HashSet<String>,
-    keep_needed: HashSet<String>,
-    reset_versions: bool,
+    picks: server_flow::Saved,
+    clean: bool,
+    bring: bool,
     /// The failed job and why it failed.
     job: u64,
     error: String,
@@ -255,6 +273,8 @@ pub struct UpdatePreview {
     /// Versions whose long changelog is open (the newest is always open;
     /// see `versions::folds`).
     log_open: HashSet<String>,
+    /// Server mode: the screen shown and what goes along.
+    flow: Flow,
 }
 
 /// One version's changelog in "What's new".
@@ -324,6 +344,7 @@ impl UpdatePreview {
             tab: 0,
             log: None,
             log_open: HashSet::new(),
+            flow: Flow::default(),
         }
     }
 
@@ -400,7 +421,9 @@ impl UpdatePreview {
                     .iter()
                     .filter(|f| match f.action {
                         FileAction::Add | FileAction::Update | FileAction::Merge => true,
-                        FileAction::Conflict | FileAction::KeepYours | FileAction::KeepDropped => self.take.contains(&f.rel),
+                        FileAction::Conflict | FileAction::KeepYours | FileAction::KeepDropped => {
+                            self.take.contains(&f.rel) || self.flow.mine.contains(&f.rel)
+                        }
                         _ => false,
                     })
                     .count();
@@ -583,6 +606,9 @@ impl UpdatePreview {
         if self.clean {
             self.clean_picks(p, cx);
         }
+        if self.server.is_some() {
+            self.server_loaded(cx);
+        }
     }
 
     /// A clean update's picks: every pack file that differs takes the
@@ -600,7 +626,7 @@ impl UpdatePreview {
     }
 
     /// Switches between a clean update and keeping your changes, and
-    /// remembers it for this instance (or server).
+    /// remembers it for this instance.
     fn set_clean(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.clean == on {
             return;
@@ -616,15 +642,6 @@ impl UpdatePreview {
             )
         });
         self.section = None;
-        // A server's clean update starts from the quick comparison: its
-        // edits all give way.
-        if on && self.server.is_some() && matches!(&self.plan, Some(Ok(p)) if p.compared) {
-            self.set_compare(false, cx);
-            return;
-        }
-        if self.server.is_some() && !on && self.reset_versions {
-            self.pick_versions(false, cx);
-        }
         if let Some(Ok(p)) = self.plan.clone() {
             self.loaded(&p, cx);
         }
@@ -640,8 +657,7 @@ impl UpdatePreview {
 
     /// A clean update in one card, in place of the per-file choices.
     fn clean_card(&self, plan: &UpdatePlan, cx: &mut Context<Self>) -> AnyElement {
-        let server = self.server.is_some();
-        let to = if server { "the server pack".to_string() } else { plan.file.display_name.clone() };
+        let to = plan.file.display_name.clone();
         let replaced = self.take.len();
         // "A mod … comes" / "3 mods … come".
         let count = |n: usize, one: &str, many: &str, verb1: &str, verbn: &str| {
@@ -661,16 +677,11 @@ impl UpdatePreview {
         if !plan.updated.is_empty() {
             what.push(format!("{} the pack's version.", count(plan.updated.len(), "A mod you updated", "mods you updated", "takes", "take")));
         }
-        if let Some(n) = self.server.as_ref().and_then(|t| t.splan.as_ref()).map(|p| p.kept_versions.len()).filter(|n| *n > 0) {
-            what.push(format!("{} the pack's.", count(n, "A mod on another version", "mods on other versions", "takes", "take")));
-        }
         if !plan.needed.is_empty() {
             what.push(format!("{}, though a mod you added needs it.", count(plan.needed.len(), "A mod the pack drops", "mods the pack drops", "goes", "go")));
         }
         let yours = plan.your_mods.len();
-        let stays = if server {
-            "Stays: the server's own mods and their files, worlds, server.properties.".to_string()
-        } else if yours > 0 {
+        let stays = if yours > 0 {
             let its = if yours == 1 { "its" } else { "their" };
             format!("Stays: {} you added and {its} files, worlds, screenshots, options.txt, servers.", hopper::packdiff::added_phrase(&plan.your_mods))
         } else {
@@ -690,11 +701,7 @@ impl UpdatePreview {
             .child(div().text_sm().child(what.join(" ")))
             .child(div().text_sm().child(stays))
             .child(widgets::fine_print(
-                if server {
-                    "Anything replaced can be undone from History. Pick Keep my changes to keep the server's edits."
-                } else {
-                    "Anything replaced can be undone from History. Pick Keep my changes to keep your edits."
-                },
+                "Anything replaced can be undone from History. Pick Keep my changes to keep your edits.",
                 cx,
             ))
             .into_any_element()
@@ -707,13 +714,7 @@ impl UpdatePreview {
         self.section = None;
         self.open.clear();
         self.diffs.clear();
-        if self.server.is_some() {
-            if let Some(old) = self.server.as_mut().and_then(|t| t.job.take()) {
-                server_reviews(|m| m.remove(&old));
-                self.store.read(cx).jobs().cancel(old);
-            }
-            self.plan_server(cx);
-        } else if let Some(f) = self.file.clone() {
+        if let Some(f) = self.file.clone() {
             self.plan = None;
             self.plan(f, cx);
         }
@@ -769,11 +770,13 @@ impl UpdatePreview {
     /// the picked one's server pack with the server.
     fn plan_server(&mut self, cx: &mut Context<Self>) {
         let panels: Vec<_> = self.store.read(cx).settings().hopper_panels_on().cloned().collect();
-        let compare = self.compare;
+        let (compare, clean) = (self.compare, self.clean);
         let Some(t) = self.server.as_mut() else { return };
+        t.clean = clean;
         t.splan = None;
         t.via = None;
         t.status = None;
+        t.no_pack = false;
         // Asked for anew (another version or mode): the failed one is over.
         if t.retry.take().is_some() {
             retries(|m| m.remove(&t.server.root));
@@ -805,7 +808,8 @@ impl UpdatePreview {
                 }
                 let server = via.unwrap_or_else(|| t.server.clone());
                 let p = hopper::server_pack_update::plan(&server, &t.inst, &targets[pick], compare, &job)?;
-                Ok::<_, anyhow::Error>((targets, p, server))
+                let quick = hopper::server_pack_update::clean_needs_quick(&server);
+                Ok::<_, anyhow::Error>((targets, p, server, quick))
             })();
             job.finish(&r.as_ref().map(|_| ()).map_err(|e| anyhow::anyhow!("{e:#}")));
             match r {
@@ -815,7 +819,7 @@ impl UpdatePreview {
                 }
                 // A failed job isn't reopened; the open dialog shows why.
                 Err(e) => {
-                    server_reviews(|m| m.get_mut(&id).map(|e2| e2.1 = Some(Err(format!("{e:#}")))));
+                    server_reviews(|m| m.get_mut(&id).map(|e2| e2.1 = Some(Err(PlanFail::of(&e)))));
                 }
             }
         })
@@ -856,29 +860,12 @@ impl UpdatePreview {
         .detach();
     }
 
-    /// Server mode: the footer's close label and its "Update server"
-    /// button, which fills with the download, then the update, as they run.
-    fn server_footer(&self, cx: &App) -> (&'static str, AnyElement) {
-        let Some(t) = self.server.as_ref() else {
-            return ("Cancel", div().into_any_element());
-        };
-        let icon = IconName::ServerCog;
-        if let Some(id) = t.apply {
-            let j = self.store.read(cx).job_state(id);
-            return ("Close", job_button("supd-go", icon, j.as_ref(), "Server updated", cx));
-        }
-        if t.splan.is_some() {
-            return ("Cancel", go_button("supd-go", icon, "Update server").into_any_element());
-        }
-        let (detail, p) = t.status.clone().unwrap_or_else(|| ("Finding the server pack".into(), None));
-        ("Cancel", busy_button("supd-go", icon, widgets::job_label(&detail, p), p, cx))
-    }
-
-    /// Instance mode: the same, for "Update" (or "Reinstall").
+    /// The footer's close label and the "Update" (or "Reinstall") button,
+    /// which fills with the download while it compares.
     fn instance_footer(&self, cx: &App) -> (&'static str, AnyElement) {
         let (icon, go) = if self.reinstall {
             (IconName::RotateCcw, "Reinstall")
-        } else if self.clean_all && self.server.is_none() {
+        } else if self.clean_all {
             (IconName::Download, "Update for everyone")
         } else {
             (IconName::Download, "Update")
@@ -897,11 +884,12 @@ impl UpdatePreview {
 
     fn take_result(&mut self, id: u64, r: ServerResult) {
         match r {
-            Ok((targets, p, on)) => {
+            Ok((targets, p, on, clean_quick)) => {
                 self.from = p.base.clone().unwrap_or_else(|| "this server".into());
                 self.plan = Some(Ok(p.plan.clone()));
                 if let Some(t) = self.server.as_mut() {
                     t.targets = targets;
+                    t.clean_quick = clean_quick;
                     t.splan = Some(p);
                     t.via = (on.root != t.server.root).then_some(on);
                     t.status = None;
@@ -909,7 +897,10 @@ impl UpdatePreview {
             }
             Err(e) => {
                 server_reviews(|m| m.remove(&id));
-                self.plan = Some(Err(e));
+                if let Some(t) = self.server.as_mut() {
+                    t.no_pack = e.no_pack;
+                }
+                self.plan = Some(Err(e.text));
             }
         }
     }
@@ -927,126 +918,6 @@ impl UpdatePreview {
         }
         self.plan_server(cx);
         cx.notify();
-    }
-
-    /// Starts the update in the background and closes the dialog, as for
-    /// an instance: Tasks and a toast at the end follow it. A dialog opened
-    /// again while it runs shows its progress.
-    fn apply_server(view: &Entity<Self>, cx: &mut App) -> bool {
-        let v = view.read(cx);
-        let Some(t) = &v.server else { return false };
-        // Already started: the button only closes once it's done.
-        if let Some(id) = t.apply {
-            return v.store.read(cx).job_state(id).is_none_or(|j| j.done);
-        }
-        let Some(p) = t.splan.clone() else { return false };
-        let shown = t.clone();
-        if let Some(id) = t.job {
-            server_reviews(|m| m.remove(&id));
-        }
-        // Applied where it was compared.
-        let server = t.via.clone().unwrap_or_else(|| t.server.clone());
-        // Through the web panel's own instance there's no client to carry from.
-        let paired = t.inst.root != t.server.root;
-        let client = paired.then(|| t.inst.clone());
-        let picks = hopper::server_pack_update::Picks {
-            take: v.take.clone(),
-            keep: v.keep_needed.clone(),
-            reset_versions: v.reset_versions,
-            carry: if paired { hopper::server_pack_update::carry_for(&t.inst.root, p.pack.id) } else { Vec::new() },
-        };
-        let again = Retry {
-            take: v.take.clone(),
-            keep_needed: v.keep_needed.clone(),
-            reset_versions: v.reset_versions,
-            job: 0,
-            error: String::new(),
-        };
-        let s = v.store.read(cx);
-        let host = s.settings().server_host.clone();
-        let anyway = s.settings().sync_anyway.clone();
-        let java = hopper::launch::installer_java(std::path::Path::new(&s.settings().launcher_dir));
-        let panel = hopper::panel::for_server(s.settings(), &server);
-        let (shown_root, to_v) = (shown.server.root.clone(), hopper::undo::version_of(&p.plan.file.file_name));
-        let failed = ServerTarget { apply: None, ..shown.clone() };
-        let id = s.spawn_job_id(format!("{} → {}", server.name, p.plan.file.display_name), move |job| {
-            job.announce();
-            let to = hopper::undo::version_of(&p.plan.file.file_name);
-            job.toast(
-                hopper::jobs::pack_done_title(&server.name, &to, p.from_file_id, p.plan.file.id),
-                format!("{} didn't update", server.name),
-            );
-            let r = hopper::server_pack_update::apply(&server, &p, &picks, &host, &java, panel.as_deref(), job);
-            applying(|m| m.remove(&job.id()));
-            let r = match r {
-                Ok(r) => {
-                    retries(|m| m.remove(&failed.server.root));
-                    r
-                }
-                // The same plan and picks wait for the next try.
-                Err(e) => {
-                    let error = format!("{e:#}");
-                    let retry = Some(Retry { job: job.id(), error, ..again });
-                    retries(|m| m.insert(failed.server.root.clone(), ServerTarget { retry, ..failed }));
-                    return Err(e);
-                }
-            };
-            job.detail(r.summary());
-            job.toast_body(format!("{}.", r.summary().trim_end_matches('.')), None);
-            if let Some(b) = &r.backups {
-                job.note(format!("Replaced and removed files: {}", b.display()));
-            }
-            match r.picks_note() {
-                Some(n) => job.note(n),
-                // An older Hopper Server leaves them out.
-                None if !picks.carry.is_empty() => job.note(format!(
-                    "Your picks for the server's files weren't sent: {} needs a newer Hopper Server. Server sync › Configs can send them.",
-                    server.name
-                )),
-                None => {}
-            }
-            let Some(inst) = client else { return Ok(crate::store::Msg::ServersChanged) };
-            // Server packs can ship older jars than the pack itself.
-            if let (Ok((mine, _)), Ok(theirs)) = (hopper::rigsync::client_mods(&inst, &anyway), hopper::rigsync::server_mods_with_off(&server)) {
-                let behind = hopper::rigsync::diff_mods(&mine, &theirs).iter().filter(|d| d.status == hopper::model::DiffStatus::ClientNewer).count();
-                if let Some(n) = hopper::server_pack_update::behind_note(behind) {
-                    job.note(n);
-                }
-            }
-            // Server packs often leave out global datapacks and the
-            // configs of mods new to the pack.
-            if let Ok(jars) = hopper::rigsync::server_mods(&server) {
-                let mods: Vec<(String, String)> = jars
-                    .into_iter()
-                    .filter(|m| m.side != "client" && !m.mod_id.is_empty())
-                    .map(|m| (m.mod_id, m.mod_name))
-                    .collect();
-                let d = hopper::configdiff::drift(&inst.root, &server.root, &mods);
-                if !d.is_empty() {
-                    job.note(format!(
-                        "Still different from your instance: {}. Review them in Server sync.",
-                        d.summary()
-                    ));
-                }
-            }
-            Ok(crate::store::Msg::ServersChanged)
-        });
-        s.note_pack_job(&shown_root, id, to_v);
-        applying(|m| m.insert(id, ServerTarget { apply: Some(id), ..shown }));
-        view.update(cx, |v, cx| {
-            if let Some(t) = v.server.as_mut() {
-                t.apply = Some(id);
-            }
-            v.follow_apply(cx);
-        });
-        true
-    }
-
-    /// Server mode: redraws while the update runs.
-    fn follow_apply(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.server.as_ref().and_then(|t| t.apply) {
-            self.redraw_while(id, cx);
-        }
     }
 
     /// Redraws while job `id` runs, so the footer button shows its progress.
@@ -1068,93 +939,21 @@ impl UpdatePreview {
         .detach();
     }
 
-    /// Server mode: the version choice, loader change and caveats.
-    fn server_notes(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let t = self.server.as_ref()?;
-        let theme = cx.theme();
-        let warn = |text: String| {
-            h_flex()
-                .items_start()
-                .gap_2()
-                .text_sm()
-                .text_color(theme.warning)
-                .child(Icon::new(IconName::TriangleAlert).small().flex_none().mt_1())
-                .child(div().flex_1().min_w_0().child(text))
-        };
-        let inst_file = t.inst.pack.as_ref().map_or(0, |p| p.file_id);
-        let mut c = v_flex().gap_2();
-        if let Some(r) = &t.retry {
-            c = c.child(warn(format!(
-                "The last try didn't finish. Your picks are as you left them; Update server tries the same update again. What went wrong: {}.",
-                r.error.trim_end_matches('.')
-            )));
-        }
-        if t.targets.len() > 1 {
-            let labels: Vec<String> = t
-                .targets
-                .iter()
-                .map(|f| {
-                    let whose = if f.id == inst_file { "your instance" } else { "latest" };
-                    format!("{} ({whose})", f.display_name)
-                })
-                .collect();
-            c = c.child(
-                h_flex()
-                    .gap_3()
-                    .child(div().text_sm().child("Pack version"))
-                    .child(
-                        widgets::Segmented::new("server-target")
-                            .xsmall()
-                            .selected_index(t.pick)
-                            .children(labels.into_iter().map(|l| widgets::SegItem::new().label(l)))
-                            .on_click(cx.listener(|this, ix: &usize, _, cx| this.pick_target(*ix, cx))),
-                    ),
-            );
-        }
-        if let Some(f) = t.targets.get(t.pick).filter(|f| f.id != inst_file) {
-            c = c.child(warn(format!(
-                "Your instance is on another pack version. Players need {} to join: update the instance too.",
-                f.display_name
-            )));
-        }
-        if let Some(p) = &t.splan {
-            if let Some((from, to)) = &p.loader {
-                c = c.child(
-                    h_flex()
-                        .gap_2()
-                        .text_sm()
-                        .child(Icon::new(IconName::ServerCog).small().text_color(theme.info))
-                        .child(format!("NeoForge {from} → {to}: installed on the server, run.bat pointed at it.")),
-                );
-            }
-            if let Some(n) = &p.mods_note {
-                c = c.child(warn(n.clone()));
-            }
-            if p.plan.base_known && p.base_assumed {
-                let base = p.base.clone().unwrap_or_default();
-                c = c.child(
-                    widgets::caption(
-                        format!("No record of the server pack this server came from, so it's compared with {base} (your instance's version)."),
-                        cx,
-                    )
-                    .text_xs(),
-                );
-            }
-        }
-        Some(c.into_any_element())
-    }
-
     /// The plan's default picks for the files that differ, kept to tell
     /// "Suggested" apart from picks made by hand.
     fn set_defaults(&mut self, p: &UpdatePlan) {
-        self.take = p.default_take();
+        self.take = if self.server.is_some() { hopper::server_flow::suggested(p) } else { p.default_take() };
         self.both = p.default_both();
         self.default_take = self.take.clone();
         self.default_both = self.both.clone();
     }
 
-    /// Mine (0), the pack's (1) or both (2) for `rel`, as picked now.
+    /// Mine (0), the pack's (1) or both (2) for `rel`, as picked now. For a
+    /// server 0 is its own copy and 3 the player's.
     fn pick_of(&self, rel: &str) -> usize {
+        if self.flow.mine.contains(rel) {
+            return 3;
+        }
         if self.both.contains(rel) { 2 } else { usize::from(self.take.contains(rel)) }
     }
 
@@ -1162,6 +961,9 @@ impl UpdatePreview {
     fn pick_for(&self, quick: bool, rel: &str, p: Pick) -> usize {
         match p {
             Pick::Mine => 0,
+            // One the pack left alone has no pack's copy to pick.
+            _ if self.server.is_some() && !self.flow.has_side(rel, 1) => 0,
+            Pick::Pack if self.server.is_some() => 1,
             // Without a base, your own settings (options.txt…) stay.
             Pick::Pack => usize::from(!(quick && hopper::packdiff::keep_local(rel))),
             Pick::Suggested if self.default_both.contains(rel) => 2,
@@ -1179,8 +981,9 @@ impl UpdatePreview {
         let quick = matches!(&self.plan, Some(Ok(plan)) if !plan.base_known);
         for r in rels {
             let v = self.pick_for(quick, r, p);
-            self.set_pick(r, v);
+            self.put_pick(r, v);
         }
+        self.flow_changed();
         cx.notify();
     }
 
@@ -1193,20 +996,13 @@ impl UpdatePreview {
         let sections = Sections::of(plan);
         let content: Vec<String> = sections.content_rels().cloned().collect();
         let n = sections.settings.len() + content.len();
-        let server = self.server.is_some();
         let quick = !plan.base_known;
-        // A server with no old server pack to compare with: comparing would
-        // change nothing.
-        let has_base = self
-            .server
-            .as_ref()
-            .is_none_or(|t| t.splan.as_ref().is_some_and(|p| p.base.is_some()));
-        let can_compare = quick && !plan.compared && !self.reinstall && has_base;
+        let can_compare = quick && !plan.compared && !self.reinstall;
         if n == 0 && !plan.compared {
             return None;
         }
-        let tag = if server { "the server pack".to_string() } else { ps::version_tag(&plan.file.file_name, &plan.file.display_name) };
-        let theirs = if server { "the server pack's".to_string() } else { format!("{tag}'s") };
+        let tag = ps::version_tag(&plan.file.file_name, &plan.file.display_name);
+        let theirs = format!("{tag}'s");
         let theme = cx.theme();
         let (warning, muted, border, radius) = (theme.warning, theme.muted_foreground, theme.border, theme.radius);
         let surface = theme.muted.opacity(widgets::alpha::HOVER);
@@ -1216,20 +1012,14 @@ impl UpdatePreview {
         let top: AnyElement = if quick {
             let title = if n == 0 {
                 "Compared with your changes: none clash with the pack's".to_string()
-            } else if server {
-                format!("{n} server {} differ from the server pack", files(n))
             } else {
                 format!("{n} {} differ from {tag}", files(n))
             };
             let why = can_compare.then(|| {
-                if server {
-                    "Want only the files edited on the server? Hopper reads the old server pack's file list to compare (no full download).".to_string()
-                } else {
-                    format!(
-                        "Want only the files you edited yourself? Hopper downloads {} to compare, then can also keep your settings inside the pack's new files.",
-                        ps::version_tag(&self.from, &self.from)
-                    )
-                }
+                format!(
+                    "Want only the files you edited yourself? Hopper downloads {} to compare, then can also keep your settings inside the pack's new files.",
+                    ps::version_tag(&self.from, &self.from)
+                )
             });
             h_flex()
                 .gap_3()
@@ -1259,29 +1049,17 @@ impl UpdatePreview {
                 .into_any_element()
         } else {
             let only = plan.count(FileAction::Update);
-            let tile = |v: usize, what: String, cx: &App| {
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .px_3()
-                    .py_2()
-                    .rounded(radius)
-                    .bg(surface)
-                    .child(div().text_xl().font_bold().child(v.to_string()))
-                    .child(widgets::fine_print(what, cx))
-            };
-            let yours = if server { "changed on the server · you pick" } else { "you changed · you pick" };
             h_flex()
                 .gap_2()
                 .items_stretch()
-                .child(tile(n, format!("{} {yours}", files(n)), cx))
-                .child(tile(only, "only the pack changed · they update".into(), cx))
-                .child(tile(plan.mods.len(), if plan.mods.len() == 1 { "mod updates" } else { "mods update" }.into(), cx))
+                .child(Self::tile(n, format!("{} you changed · you pick", files(n)), cx))
+                .child(Self::tile(only, "only the pack changed · they update", cx))
+                .child(Self::tile(plan.mods.len(), if plan.mods.len() == 1 { "mod updates" } else { "mods update" }, cx))
                 .into_any_element()
         };
 
         // Game and mod settings: open, one pick for the section.
-        let mine_all = if server { "Keep the server's" } else { "Keep all mine" };
+        let mine_all = "Keep all mine";
         let picks: Vec<(Pick, &'static str)> = if quick {
             vec![(Pick::Mine, mine_all), (Pick::Pack, "Pack's")]
         } else {
@@ -1291,11 +1069,10 @@ impl UpdatePreview {
             let rels = std::rc::Rc::new(sections.settings.clone());
             let kinds: Vec<Pick> = picks.iter().map(|(p, _)| *p).collect();
             let selected = self.picked(quick, &rels, &kinds);
-            let (title, note) = match (quick, server) {
-                (true, false) => ("Game & mod settings", Some(format!("Yours and {theirs} differ"))),
-                (true, true) => ("Server settings", Some("The server's and the server pack's differ".to_string())),
-                (false, false) => ("Settings you changed", None),
-                (false, true) => ("Settings changed on the server", None),
+            let (title, note) = if quick {
+                ("Game & mod settings", Some(format!("Yours and {theirs} differ")))
+            } else {
+                ("Settings you changed", None)
             };
             let r2 = rels.clone();
             let seg = widgets::Segmented::new("settings-pick")
@@ -1335,7 +1112,7 @@ impl UpdatePreview {
                 v_flex()
                     .gap_1()
                     .child(Self::section_head(
-                        if server { "Pack content edited on the server" } else { "Pack content you edited" },
+                        "Pack content you edited",
                         content.len(),
                         Some("The pack changed these too".into()),
                         None,
@@ -1377,7 +1154,7 @@ impl UpdatePreview {
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle(Group::PackOnly, cx))),
                         ),
                 )
-                .when(open, |c| c.child(self.plain_rows(rels, cx)))
+                .when(open, |c| c.child(self.plain_rows("pack-only", rels, cx)))
         });
 
         let card = v_flex()
@@ -1401,17 +1178,27 @@ impl UpdatePreview {
                         .text_xs()
                         .text_color(warning)
                         .child(Icon::new(IconName::TriangleAlert).xsmall())
-                        .child(if server {
-                            "No record of the server pack this server came from, so your edits can't be told from the pack's."
-                        } else {
-                            "The version you have couldn't be downloaded, so your edits can't be told from the pack's."
-                        }),
+                        .child("The version you have couldn't be downloaded, so your edits can't be told from the pack's."),
                 )
             })
             .children(settings_part)
             .children(content_part)
             .children(pack_only);
         Some(card.into_any_element())
+    }
+
+    /// A number and what it counts, side by side with others at the top.
+    fn tile(v: usize, what: impl Into<SharedString>, cx: &App) -> Div {
+        let theme = cx.theme();
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .px_3()
+            .py_2()
+            .rounded(theme.radius)
+            .bg(theme.foreground.opacity(widgets::alpha::HOVER))
+            .child(div().text_xl().font_bold().child(v.to_string()))
+            .child(widgets::fine_print(what, cx))
     }
 
     /// A section's title line: name, count, a note, and its pick.
@@ -1471,7 +1258,7 @@ impl UpdatePreview {
         };
         let row_set = set.clone();
         let muted = cx.theme().muted_foreground;
-        let mine_label = if self.server.is_some() { "Server's" } else { "Mine" };
+        let mine_label = "Mine";
         let r2 = rels.clone();
         crate::drag_pick::paint_row(h_flex().id(SharedString::from(format!("folder-row:{}", g.key))), paint, "conflicts", move |v, w, cx| row_set(v, w, cx))
             .hover(|s| widgets::row_hover(s, cx))
@@ -1505,7 +1292,7 @@ impl UpdatePreview {
 
     /// Files listed without a pick (the ones only the pack changed): their
     /// name and path, built only while in view.
-    fn plain_rows(&self, rels: Vec<String>, cx: &mut Context<Self>) -> AnyElement {
+    fn plain_rows(&self, key: &'static str, rels: Vec<String>, cx: &mut Context<Self>) -> AnyElement {
         let kinds = std::rc::Rc::new(vec![0; rels.len()]);
         let rels = std::rc::Rc::new(rels);
         v_flex()
@@ -1528,13 +1315,13 @@ impl UpdatePreview {
                         })
                         .collect()
                 }),
-            ))
+            ).keyed(key))
             .into_any_element()
     }
 
     /// The footer's "After update" line: how the files that differ end up.
     fn after_update(&self) -> Option<String> {
-        if self.clean || self.server.as_ref().is_some_and(|t| t.apply.is_some()) {
+        if self.clean {
             return None;
         }
         let Some(Ok(p)) = &self.plan else { return None };
@@ -1546,7 +1333,7 @@ impl UpdatePreview {
                 _ => both += 1,
             }
         }
-        (mine + pack + both > 0).then(|| hopper::packsections::after_line(mine, pack, both, self.server.is_some()))
+        (mine + pack + both > 0).then(|| hopper::packsections::after_line(mine, pack, both, false))
     }
 
     /// Server mode: keep the mods on your versions, or put them back to the
@@ -1559,6 +1346,7 @@ impl UpdatePreview {
             shown.reset_versions();
         }
         self.plan = Some(Ok(shown.plan));
+        self.flow_mods(cx);
         cx.notify();
     }
 
@@ -1644,6 +1432,9 @@ impl UpdatePreview {
     fn toggle_diff(&mut self, rel: String, cx: &mut Context<Self>) {
         if self.diffs.remove(&rel).is_some() {
             cx.notify();
+            return;
+        }
+        if self.server_diff(&rel, cx) {
             return;
         }
         let d = match &self.plan {
@@ -2006,6 +1797,7 @@ impl UpdatePreview {
                                 if !this.keep_needed.remove(&file) {
                                     this.keep_needed.insert(file.clone());
                                 }
+                                this.flow_mods(cx);
                                 cx.notify();
                             })),
                     )
@@ -2044,12 +1836,14 @@ impl UpdatePreview {
         }
         let theme = cx.theme();
         let border = theme.border;
-        let more = rows.len().saturating_sub(LIST_CAP);
+        // A server's lists have no search box to narrow them with.
+        let cap = if self.server.is_some() { usize::MAX } else { LIST_CAP };
+        let more = rows.len().saturating_sub(cap);
         let mut rows = rows;
-        rows.truncate(LIST_CAP);
+        rows.truncate(cap);
         // Only the rows in view are built.
         let kinds = std::rc::Rc::new(vec![0; rows.len()]);
-        let (rows, id) = (std::rc::Rc::new(rows), id.to_string());
+        let (rows, id, key) = (std::rc::Rc::new(rows), id.to_string(), id.to_string());
         v_flex()
             .rounded(theme.radius)
             .border_1()
@@ -2059,7 +1853,7 @@ impl UpdatePreview {
                 cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                     rows[range].iter().map(|r| this.mod_row(&id, r, cx)).collect()
                 }),
-            ))
+            ).keyed(key))
             .when(more > 0, |c| {
                 c.child(widgets::caption(format!("…{more} more: search to narrow"), cx).text_xs().px_2().py_1())
             })
@@ -2082,6 +1876,38 @@ impl UpdatePreview {
             .child(widgets::caption(detail.clone(), cx).text_xs().flex_1().min_w_0().truncate())
             .child(widgets::chip(*color).xsmall().child(*label))
             .into_any_element()
+    }
+
+    /// The mods `plan` adds, updates and drops (all, or one kind), the ones
+    /// another mod still needs first, then by name.
+    fn change_rows(&self, plan: &UpdatePlan, want: Option<ModAction>, cx: &App) -> Vec<(hopper::packdiff::ModChange, (&'static str, Hsla), String)> {
+        let theme = cx.theme();
+        let (success, info, danger, warning) = (theme.success, theme.info, theme.danger, theme.warning);
+        let needed: HashSet<String> = plan.needed.iter().map(|n| n.file.to_lowercase()).collect();
+        let mut rows: Vec<_> = plan
+            .mods
+            .iter()
+            .filter(|m| want.is_none_or(|a| m.action == a))
+            .map(|m| {
+                let need = m.action == ModAction::Remove && needed.contains(&m.from.to_lowercase());
+                let kept = need && self.keep_needed.contains(&m.from.to_lowercase());
+                let chip = match m.action {
+                    ModAction::Add => ("Added", success),
+                    ModAction::Update => ("Updated", info),
+                    ModAction::Remove if kept => ("Kept", warning),
+                    ModAction::Remove => ("Dropped", danger),
+                };
+                let detail = match m.action {
+                    ModAction::Update => format!("{}  →  {}", m.from, m.to),
+                    ModAction::Add => m.to.clone(),
+                    ModAction::Remove if need => format!("⚠ one of yours needs it · {}", m.from),
+                    ModAction::Remove => m.from.clone(),
+                };
+                (need, (m.clone(), chip, detail))
+            })
+            .collect();
+        rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.0.name.to_lowercase().cmp(&b.1.0.name.to_lowercase())));
+        rows.into_iter().map(|r| r.1).collect()
     }
 
     /// "What changes": mods, pack files and (compared) dropped files, each
@@ -2120,36 +1946,13 @@ impl UpdatePreview {
                 })),
         );
         if open == Some(Section::Mods) {
-            let needed: HashSet<String> = plan.needed.iter().map(|n| n.file.to_lowercase()).collect();
             let want = match self.filter {
                 1 => Some(ModAction::Add),
                 2 => Some(ModAction::Update),
                 3 => Some(ModAction::Remove),
                 _ => None,
             };
-            let mut rows: Vec<_> = plan
-                .mods
-                .iter()
-                .filter(|m| want.is_none_or(|a| m.action == a))
-                .map(|m| {
-                    let need = m.action == ModAction::Remove && needed.contains(&m.from.to_lowercase());
-                    let kept = need && self.keep_needed.contains(&m.from.to_lowercase());
-                    let chip = match m.action {
-                        ModAction::Add => ("Added", success),
-                        ModAction::Update => ("Updated", info),
-                        ModAction::Remove if kept => ("Kept", warning),
-                        ModAction::Remove => ("Dropped", danger),
-                    };
-                    let detail = match m.action {
-                        ModAction::Update => format!("{}  →  {}", m.from, m.to),
-                        ModAction::Add => m.to.clone(),
-                        ModAction::Remove if need => format!("⚠ one of yours needs it · {}", m.from),
-                        ModAction::Remove => m.from.clone(),
-                    };
-                    (need, (m.clone(), chip, detail))
-                })
-                .collect();
-            rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.0.name.to_lowercase().cmp(&b.1.0.name.to_lowercase())));
+            let rows = self.change_rows(plan, want, cx);
             let tabs = vec![
                 ("All".into(), Some(total)),
                 ("Added".into(), Some(added)),
@@ -2161,7 +1964,7 @@ impl UpdatePreview {
                 widgets::expand_area(cx)
                     .children(needed_cards)
                     .child(self.list_tools("mods-filter", tabs, cx))
-                    .child(self.mod_rows("chg", rows.into_iter().map(|r| r.1).collect(), cx))
+                    .child(self.mod_rows("chg", rows, cx))
                     .when(dropped > 0, |c| c.child(widgets::caption("Dropped mods can be undone from History.", cx).text_xs())),
             );
         }
@@ -2180,7 +1983,7 @@ impl UpdatePreview {
         let new_n = written.iter().filter(|f| f.action == FileAction::Add).count();
         let merged_n = written.iter().filter(|f| f.action == FileAction::Merge).count();
         let replaced_n = written.len() - new_n;
-        let what = if self.server.is_some() { "server pack files" } else { "pack files" };
+        let what = "pack files";
         let text = if written.is_empty() {
             format!("No {what} change")
         } else if !plan.base_known {
@@ -2269,24 +2072,15 @@ impl UpdatePreview {
     fn stays(&self, plan: &UpdatePlan, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (success, warning, muted) = (theme.success, theme.warning, theme.muted_foreground);
-        let server = self.server.is_some();
         let open = self.section;
         let (m, f) = (plan.your_mods.len(), plan.your_files.len());
         let mut out = v_flex().gap_0p5().child(div().font_semibold().child("What stays"));
         let mut parts = Vec::new();
         if m > 0 {
-            parts.push(if server {
-                format!("{} not in the server pack", hopper::words::count(m, "mod"))
-            } else {
-                format!("{} you added", hopper::packdiff::added_kinds(&plan.your_mods))
-            });
+            parts.push(format!("{} you added", hopper::packdiff::added_kinds(&plan.your_mods)));
         }
         if f > 0 {
-            parts.push(if server {
-                format!("{f} of the server's own files")
-            } else {
-                format!("{f} of your own files")
-            });
+            parts.push(format!("{f} of your own files"));
         }
         let any = !parts.is_empty();
         out = out.child(
@@ -2342,17 +2136,6 @@ impl UpdatePreview {
             };
             out = out.child(widgets::expand_area(cx).child(self.list_tools("stay-tabs", tabs, cx)).child(list));
         }
-        if let Some(k) = self.server.as_ref().and_then(|t| t.splan.as_ref()).map(|p| p.kept) {
-            // Mods on your versions: the choice card at the top.
-            let mut lines = Vec::new();
-            if k.left_off > 0 {
-                lines.push(format!("{} pack mods the server doesn't have stay off.", k.left_off));
-            }
-            for l in lines {
-                out = out.child(widgets::caption(l, cx).text_xs().pl(rems(1.9)));
-            }
-        }
-
         // Compared: files you edited, kept.
         let take = &self.take;
         let edited: Vec<String> = plan
@@ -2367,11 +2150,7 @@ impl UpdatePreview {
             .collect();
         if !edited.is_empty() {
             let n = edited.len();
-            let text = if server {
-                format!("{n} pack files the server changed: kept")
-            } else {
-                format!("{n} pack files you changed: kept")
-            };
+            let text = format!("{n} pack files you changed: kept");
             out = out.child(
                 widgets::summary_row("sum-edited", IconName::Check, success, div().child(text), Some(open == Some(Section::Edited)), cx)
                     .on_click(cx.listener(|this, _, w, cx| this.toggle_section(Section::Edited, w, cx))),
@@ -2399,11 +2178,7 @@ impl UpdatePreview {
             "sum-never",
             IconName::ShieldCheck,
             muted,
-            div().text_color(muted).child(if server {
-                "The world, ops, whitelist and bans: never touched"
-            } else {
-                "Worlds, screenshots, logs, shader settings and backups: never touched"
-            }),
+            div().text_color(muted).child("Worlds, screenshots, logs, shader settings and backups: never touched"),
             None,
             cx,
         ));
@@ -2723,7 +2498,7 @@ impl UpdatePreview {
         let can_both = plan.is_some_and(|p| p.can_both(&rel));
         let settings = plan.and_then(|p| p.settings.get(&rel).cloned()).unwrap_or_default();
         let theirs = match plan {
-            _ if server => "Server pack's".to_string(),
+            _ if server => "Pack's".to_string(),
             Some(p) => format!("{}'s", ps::version_tag(&p.file.file_name, &p.file.display_name)),
             None => "Pack's".to_string(),
         };
@@ -2737,7 +2512,11 @@ impl UpdatePreview {
             std::rc::Rc::new(move |v: usize, _: &mut Window, cx: &mut App| {
                 let rel = rel.clone();
                 view.update(cx, |this, cx| {
-                    let ok = v != 2 || matches!(&this.plan, Some(Ok(p)) if p.can_both(&rel));
+                    let ok = if this.server.is_some() {
+                        this.flow.has_side(&rel, v)
+                    } else {
+                        v != 2 || matches!(&this.plan, Some(Ok(p)) if p.can_both(&rel))
+                    };
                     if ok && this.set_pick(&rel, v) {
                         cx.notify();
                     }
@@ -2763,7 +2542,12 @@ impl UpdatePreview {
             RowCtx::Loose => (ps::friendly_name(&rel), ps::folder_of(&rel).label().to_string()),
         };
         let kept = ctx == RowCtx::Settings && quick && hopper::packdiff::keep_local(&rel);
-        let mine_label = if server { "Server's" } else { "Mine" };
+        let opts: Vec<(usize, &'static str)> = if server {
+            self.flow.options(&rel)
+        } else {
+            [(0, "Mine"), (1, "Pack's"), (2, "Both")].into_iter().take(if can_both { 3 } else { 2 }).collect()
+        };
+        let mine_too = server && self.flow.has_side(&rel, 3);
         let cell = |w: f32| div().w(rems(w)).flex_none().min_w_0().truncate();
         let mono = theme.mono_font_family.clone();
         v_flex()
@@ -2782,7 +2566,8 @@ impl UpdatePreview {
                             .child(div().min_w_0().flex_shrink_0().max_w(rems(18.)).truncate().child(name))
                             .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).truncate().child(aside)),
                     )
-                    .when(kept, |d| d.child(widgets::chip(theme.muted_foreground).child("kept by default")))
+                    .when(kept && !server, |d| d.child(widgets::chip(theme.muted_foreground).child("kept by default")))
+                    .when(mine_too, |d| d.child(widgets::chip(theme.warning).child("You changed it too")))
                     .when(n_set > 0, |d| {
                         d.child(
                             Button::new(SharedString::from(format!("sets:{rel}")))
@@ -2807,18 +2592,18 @@ impl UpdatePreview {
                             .xsmall()
                             .ghost()
                             .label(if diff.is_some() { "Hide lines" } else { "Lines" })
-                            .tooltip("The lines where yours and the pack's differ")
+                            .tooltip(if server { "The lines where the server's and the pack's differ" } else { "The lines where yours and the pack's differ" })
                             .on_click(cx.listener(move |this, _, _, cx| this.toggle_diff(r1.clone(), cx))),
                     )
                     .child(
                         widgets::Segmented::new(SharedString::from(format!("pick:{rel}")))
                             .xsmall()
-                            .selected_index(pick)
-                            .child(opt(0, mine_label))
-                            .child(opt(1, "Pack's"))
-                            .when(can_both, |t| t.child(opt(2, "Both")))
+                            .when_some(opts.iter().position(|o| o.0 == pick), |s, i| s.selected_index(i))
+                            .children(opts.iter().map(|o| opt(o.0, o.1)))
                             .on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                                this.set_pick(&r2, *ix);
+                                if let Some(o) = opts.get(*ix) {
+                                    this.set_pick(&r2, o.0);
+                                }
                                 cx.notify();
                             })),
                     ),
@@ -2826,7 +2611,7 @@ impl UpdatePreview {
             .when(open_set, |c| {
                 // Setting / Yours / the pack's / After update, the last
                 // following the row's pick.
-                let yours = if server { "Server's" } else { "Yours" };
+                let yours = "Yours";
                 let foot = if can_both {
                     Some(format!("Both: {theirs} new file with the settings you changed put back."))
                 } else if quick && !compared {
@@ -2927,10 +2712,23 @@ impl UpdatePreview {
             .into_any_element()
     }
 
-    /// Mine (0), the pack's (1) or both (2) for a conflicting file. Whether it changed.
+    /// Picks `v` (see [`Self::pick_of`]) for one file. Whether it changed.
     fn set_pick(&mut self, rel: &str, v: usize) -> bool {
-        let before = (self.take.contains(rel), self.both.contains(rel));
+        let changed = self.put_pick(rel, v);
+        if changed {
+            self.flow_changed();
+        }
+        changed
+    }
+
+    fn put_pick(&mut self, rel: &str, v: usize) -> bool {
+        let before = self.pick_of(rel);
+        self.flow.mine.remove(rel);
         match v {
+            3 => {
+                self.take.remove(rel);
+                self.flow.mine.insert(rel.to_string());
+            }
             1 => {
                 self.take.insert(rel.to_string());
                 self.both.remove(rel);
@@ -2944,7 +2742,7 @@ impl UpdatePreview {
                 self.both.remove(rel);
             }
         }
-        before != (self.take.contains(rel), self.both.contains(rel))
+        before != self.pick_of(rel)
     }
 }
 
@@ -2954,43 +2752,12 @@ impl Render for UpdatePreview {
         // footer; the list takes the rest and scrolls (a max height on the
         // scroll area alone doesn't scroll).
         let total_h = (window.viewport_size().height - window.rem_size() * DIALOG_CHROME).max(window.rem_size() * 12.);
+        if self.server.is_some() {
+            return self.render_server(total_h, cx);
+        }
         let loaded = matches!(self.plan, Some(Ok(_)));
         let theme = cx.theme();
         let body: AnyElement = match &self.plan {
-            None if self.server.is_some() => {
-                let (detail, progress) = self
-                    .server
-                    .as_ref()
-                    .and_then(|t| t.status.clone())
-                    .unwrap_or_else(|| ("Finding the server pack".into(), None));
-                let id = self.server.as_ref().and_then(|t| t.job).unwrap_or(0);
-                v_flex()
-                    .gap_2()
-                    .py_3()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(Spinner::new().small())
-                            .child(div().text_sm().min_w_0().truncate().child(detail)),
-                    )
-                    .child(
-                        gpui_kit::component::progress::Progress::new(ElementId::Name(
-                            format!("server-pack-bar-{id}").into(),
-                        ))
-                        .loading(progress.is_none())
-                        .value(progress.unwrap_or(0.) * 100.),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .pt_1()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(Icon::new(IconName::Info).xsmall())
-                            .child("You can close this window: the download keeps going. Open it again from the task list (the download icon, top right), or with Server pack update."),
-                    )
-                    .into_any_element()
-            }
             None => h_flex()
                 .gap_2()
                 .py_4()
@@ -3012,44 +2779,28 @@ impl Render for UpdatePreview {
                 .child(e.clone())
                 .into_any_element(),
             Some(Ok(plan)) => {
-                let server_mode = self.server.is_some();
                 let theme = cx.theme();
                 let mc_change = self.mc_change.clone();
                 let backup = self.backup_worlds;
-                let (warning, muted, border) = (theme.warning, theme.muted_foreground, theme.border);
+                let (warning, muted) = (theme.warning, theme.muted_foreground);
                 let radius = theme.radius;
                 let clean = self.clean.then(|| self.clean_card(&plan, cx));
-                let (versions, choice, mine) = if self.clean {
-                    (None, None, None)
-                } else {
-                    (self.versions_card(cx), self.choice_card(&plan, cx), self.your_choices(&plan, cx))
-                };
+                let (choice, mine) = if self.clean { (None, None) } else { (self.choice_card(&plan, cx), self.your_choices(&plan, cx)) };
                 let changes = self.changes(&plan, cx);
                 let stays = self.stays(&plan, cx);
-                // The paired server follows: its mods at once (when set
-                // to), its files and your picks for them on its update.
-                let paired_line = (!server_mode)
-                    .then(|| {
-                        let s = self.store.read(cx);
-                        let name = s.server_of(&self.root)?.name.clone();
-                        Some(hopper::server_pack_update::paired_line(&name, s.settings().auto_update_servers))
-                    })
-                    .flatten();
+                // The paired server follows when it is synced.
+                let paired_line = self.store.read(cx).server_of(&self.root).map(|s| hopper::server_pack_update::paired_line(&s.name));
                 // Mods kept only on this PC: friends sync leaves them alone,
                 // but an update the player starts can change them.
-                let kept: Vec<String> = if server_mode {
-                    Vec::new()
-                } else {
-                    self.store.read(cx).instance(&self.root).map_or_else(Vec::new, |i| {
-                        i.only_here
-                            .iter()
-                            .map(|(k, kept)| {
-                                i.addons.iter().find(|a| hopper::groupkey::addon_key(a) == *k).map_or_else(|| kept.name.clone(), |a| a.name.clone())
-                            })
-                            .filter(|n| !n.is_empty())
-                            .collect()
-                    })
-                };
+                let kept: Vec<String> = self.store.read(cx).instance(&self.root).map_or_else(Vec::new, |i| {
+                    i.only_here
+                        .iter()
+                        .map(|(k, kept)| {
+                            i.addons.iter().find(|a| hopper::groupkey::addon_key(a) == *k).map_or_else(|| kept.name.clone(), |a| a.name.clone())
+                        })
+                        .filter(|n| !n.is_empty())
+                        .collect()
+                });
                 v_flex()
                     .gap_4()
                     .when_some(mc_change, |c, (from, to)| {
@@ -3081,7 +2832,6 @@ impl Render for UpdatePreview {
                         )
                     })
                     .children(clean)
-                    .children(versions)
                     .children(choice)
                     .children(mine)
                     .child(changes)
@@ -3112,79 +2862,34 @@ impl Render for UpdatePreview {
                                 .child(line),
                         )
                     })
-                    .when(!server_mode, |c| {
-                        c.child(
-                            h_flex()
-                                .gap_2()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(Icon::new(IconName::Layers).xsmall().flex_none())
-                                .child("Replaced mods and files can be undone from History. No snapshot is made: take one in History › Snapshots first if you want one."),
-                        )
-                    })
-                    .when(server_mode, |c| {
-                        c.child(
-                            div()
-                                .pl_3()
-                                .border_l_2()
-                                .border_color(border)
-                                .text_xs()
-                                .text_color(muted)
-                                .child("Server packs often leave out global datapacks (Paxi, OpenLoader) and configs of mods new to the pack. Server sync flags what still differs afterwards."),
-                        )
-                    })
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(Icon::new(IconName::Layers).xsmall().flex_none())
+                            .child("Replaced mods and files can be undone from History. No snapshot is made: take one in History › Snapshots first if you want one."),
+                    )
                     .into_any_element()
             }
         };
-        let notes = self.server_notes(cx);
-        let changes_label = self.changes_label();
-        let tabs = TabBar::new("update-tabs")
-            .underline()
-            .small()
-            .selected_index(self.tab)
-            .child(Tab::new().label("What's new"))
-            .child(Tab::new().label(changes_label))
-            .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                this.tab = *ix;
-                cx.notify();
-            }));
+        let tabs = self.tabs(cx);
         let body = if self.tab == 0 { self.whats_new(cx) } else { body };
         let loaded = loaded || matches!(self.log, Some(Ok(_)));
-        let peek = self.peek.clone().map(|p| {
-            // The page's saved width can be wider than this column, which
-            // pushed it out past the dialog's edge.
-            if p.read(cx).cap_dock(Some(30.)) {
-                p.update(cx, |_, cx| cx.notify());
-            }
-            v_flex()
-                .w(rems(30.))
-                .flex_none()
-                .h(total_h)
-                .gap_2()
-                .child(div().flex_1().min_h_0().child(p))
-        });
+        let peek = self.peek_column(total_h, cx);
         let main = v_flex()
             .flex_1()
             .min_w_0()
             .when(loaded, |c| c.h(total_h))
             .gap_3()
-            .children({
+            .child({
                 let caption = match (&self.plan, &self.file) {
                     (Some(Ok(p)), _) => format!("{}  →  {}", self.from, p.file.file_name),
                     (_, Some(f)) => format!("{}  →  {}", self.from, f.file_name),
                     _ => self.from.clone(),
                 };
-                // The choice is fixed once the update runs.
-                let bar = (self.server.as_ref().is_none_or(|t| t.apply.is_none()))
-                    .then(|| self.mode_bar(cx));
-                (!caption.is_empty() || bar.is_some()).then(|| {
-                    h_flex()
-                        .gap_3()
-                        .child(widgets::caption(caption, cx).flex_1().min_w_0().truncate())
-                        .children(bar)
-                })
+                h_flex().gap_3().child(widgets::caption(caption, cx).flex_1().min_w_0().truncate()).child(self.mode_bar(cx))
             })
-            .children(notes)
             .child(tabs)
             // Loaded, the list fills the window-tall dialog and scrolls;
             // before that the "comparing" line sizes itself (a flex child
@@ -3201,17 +2906,48 @@ impl Render for UpdatePreview {
                 body
             })
             .children(self.friends_line(cx));
-        h_flex().items_start().gap_4().child(main).children(peek)
+        h_flex().items_start().gap_4().child(main).children(peek).into_any_element()
     }
 }
 
 impl UpdatePreview {
+    /// "What's new | Changes · 78 mods · 947 files".
+    fn tabs(&self, cx: &mut Context<Self>) -> TabBar {
+        TabBar::new("update-tabs")
+            .underline()
+            .small()
+            .selected_index(self.tab)
+            .child(Tab::new().label("What's new"))
+            .child(Tab::new().label(self.changes_label()))
+            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                this.tab = *ix;
+                cx.notify();
+            }))
+    }
+
+    /// A mod's page beside the lists, once one was clicked.
+    fn peek_column(&self, total_h: Pixels, cx: &mut Context<Self>) -> Option<Div> {
+        self.peek.clone().map(|p| {
+            // The page's saved width can be wider than this column, which
+            // pushed it out past the dialog's edge.
+            if p.read(cx).cap_dock(Some(30.)) {
+                p.update(cx, |_, cx| cx.notify());
+            }
+            v_flex()
+                .w(rems(30.))
+                .flex_none()
+                .h(total_h)
+                .gap_2()
+                .child(div().flex_1().min_h_0().child(p))
+        })
+    }
+
     /// The line above the buttons for a copy kept in step with a group: the
     /// friends get the files this update ends with.
     fn friends_line(&self, cx: &App) -> Option<AnyElement> {
         let Some(Ok(plan)) = &self.plan else { return None };
         // A clean update here only leaves the friends' files as they are.
-        if self.server.is_some() || (self.clean && !self.clean_all) || !self.store.read(cx).is_sync_copy(&self.root) {
+        if (self.clean && !self.clean_all) || !self.store.read(cx).is_sync_copy(&self.root) {
             return None;
         }
         Some(
@@ -3441,124 +3177,6 @@ fn show(
                     .child(DialogAction::new().child(go)),
             )
             .on_ok(move |_, _, cx| UpdatePreview::apply(&v2, cx))
-    });
-}
-
-/// Previews updating `server` (which runs `inst`) from the pack's server
-/// pack, then updates it.
-pub fn open_server(store: Entity<Store>, server: ServerInfo, inst: Instance, window: &mut Window, cx: &mut App) {
-    open_server_to(store, server, inst, None, window, cx)
-}
-
-/// [`open_server`] for one pack version picked in Versions and changelogs
-/// (`None`: the newest, or the instance's).
-pub fn open_server_to(
-    store: Entity<Store>,
-    server: ServerInfo,
-    inst: Instance,
-    file: Option<cf::File>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    // A comparison for this server still running: show that one rather
-    // than downloading again. A finished one may be stale: compare anew.
-    let running = server_reviews(|m| {
-        m.iter()
-            .filter(|(_, (t, r))| t.server.root == server.root && r.is_none())
-            .max_by_key(|(id, _)| **id)
-            .map(|(id, (t, _))| (*id, t.clone()))
-    });
-    if let Some((id, t)) = running {
-        show_server(store, t, Some(id), window, cx);
-        return;
-    }
-    // An update to it still running: show its progress.
-    // An update to it that failed: the same plan and picks, to try again
-    // (unless another version was asked for).
-    let retry = retries(|m| m.get(&server.root).cloned())
-        .filter(|t| file.as_ref().is_none_or(|f| t.splan.as_ref().is_some_and(|p| p.pack.id == f.id)));
-    if let Some(t) = applying(|m| m.values().find(|t| t.server.root == server.root).cloned()).or(retry) {
-        show_server(store, t, None, window, cx);
-        return;
-    }
-    let latest = store.read(cx).pack_update(&inst).cloned();
-    let t = ServerTarget {
-        server,
-        inst,
-        latest,
-        targets: file.into_iter().collect(),
-        pick: 0,
-        splan: None,
-        via: None,
-        job: None,
-        status: None,
-        apply: None,
-        retry: None,
-    };
-    show_server(store, t, None, window, cx);
-}
-
-/// The server pack dialog for `t`: following its update when one runs,
-/// else comparison `job`, or starting one when `None`.
-fn show_server(store: Entity<Store>, t: ServerTarget, job: Option<u64>, window: &mut Window, cx: &mut App) {
-    let server = t.server.clone();
-    let title = format!("Update {} from the server pack", server.name);
-    let clean = store.read(cx).settings().clean_update(&server.root);
-    let view = cx.new(|cx| {
-        let applying = t.apply.is_some();
-        let retry = t.retry.clone().filter(|_| !applying && t.splan.is_some());
-        let job = if applying { t.job } else { job };
-        let mut v = UpdatePreview::new(store, server.root.clone(), Some(ServerTarget { job, ..t }), String::new(), window, cx);
-        v.clean = clean;
-        if applying || retry.is_some() {
-            // Shows the plan being applied, or the one that failed, without
-            // comparing again.
-            let t = v.server.as_ref().and_then(|t| {
-                let on = t.via.clone().unwrap_or_else(|| t.server.clone());
-                t.splan.clone().map(|p| (t.targets.clone(), p, on))
-            });
-            if let Some(r) = t {
-                v.take_result(0, Ok(r));
-                if let Some(Ok(p)) = v.plan.clone() {
-                    v.loaded(&p, cx);
-                }
-            }
-            match retry {
-                // The picks it had, not the plan's defaults.
-                Some(r) => {
-                    v.take = r.take;
-                    v.keep_needed = r.keep_needed;
-                    if r.reset_versions != v.reset_versions {
-                        v.pick_versions(r.reset_versions, cx);
-                    }
-                }
-                None => v.follow_apply(cx),
-            }
-        } else {
-            match job {
-                Some(_) => v.follow(cx),
-                None => v.plan_server(cx),
-            }
-        }
-        v.load_log(cx);
-        v
-    });
-    window.open_dialog(cx, move |dialog, window, cx| {
-        let v2 = view.clone();
-        let (close, go) = view.read(cx).server_footer(cx);
-        let after = after_footer(view.read(cx).after_update(), cx);
-        dialog
-            .title(title.clone())
-            .w(rems(if view.read(cx).peek.is_some() { 86. } else { 54. }).to_pixels(window.rem_size()))
-            .margin_top(rems(DIALOG_TOP).to_pixels(window.rem_size()))
-            .child(view.clone())
-            .footer(
-                DialogFooter::new()
-                    .child(after)
-                    .child(DialogClose::new().child(Button::new("supd-cancel").outline().label(close)))
-                    .child(DialogAction::new().child(go)),
-            )
-            .on_ok(move |_, _, cx| UpdatePreview::apply_server(&v2, cx))
     });
 }
 

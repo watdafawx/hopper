@@ -177,7 +177,7 @@ pub fn install_neoforge_server(
 }
 
 /// What `update_server` did.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Report {
     pub loader: Option<(String, String)>,
     pub copied: usize,
@@ -518,6 +518,27 @@ pub fn set_remote_neoforge(r: &crate::hopperd::Remote, want: &str, job: &Job) ->
     Ok(parts.join(" · "))
 }
 
+/// What [`update_server`] does to the server's mods: the pack's copied over,
+/// "Never sync" ones left alone.
+pub fn sync_diff(
+    client: &[crate::model::ModInfo],
+    server: &[crate::model::ModInfo],
+    hidden: &std::collections::HashSet<String>,
+) -> Vec<crate::model::DiffEntry> {
+    let mut diff = crate::rigsync::diff_mods(client, server);
+    // "Never sync" mods: neither copied nor removed.
+    diff.retain(|d| !crate::rigsync::is_hidden(d, hidden));
+    // Mods only the server has that keep the pack from joining go too (to
+    // the backups or Hopper Server's trash); ones turned off in the pack
+    // are turned off there.
+    for d in &mut diff {
+        if crate::rigsync::blocks_join(d, hidden) {
+            d.action = crate::model::DiffAction::DeleteFromServer;
+        }
+    }
+    diff
+}
+
 /// Brings `server` up to `inst`: loader first, then mods with the usual
 /// skip rules. Mods can change while it runs (they load on its restart);
 /// a NeoForge change can't, so that refuses while the server answers a
@@ -575,17 +596,7 @@ pub fn update_server(
     // Read by the panel when the server is on a Hopper Server. The ones
     // turned off there count: the server follows the pack's on / off too.
     let theirs = crate::rigsync::server_mods_with_off(server)?;
-    let mut diff = crate::rigsync::diff_mods(&client, &theirs);
-    // "Never sync" mods: neither copied nor removed.
-    diff.retain(|d| !crate::rigsync::is_hidden(d, hidden));
-    // Mods only the server has that keep the pack from joining go too (to
-    // the backups or Hopper Server's trash); ones turned off in the pack
-    // are turned off there.
-    for d in &mut diff {
-        if crate::rigsync::blocks_join(d, hidden) {
-            d.action = crate::model::DiffAction::DeleteFromServer;
-        }
-    }
+    let diff = sync_diff(&client, &theirs, hidden);
     let ops = crate::sync::plan(&diff, &inst.mods_dir(), &server.mods_dir());
     job.detail(format!("Syncing {}", crate::words::count(ops.len(), "file")));
     if let Some(r) = &server.remote {

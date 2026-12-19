@@ -19,6 +19,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use hopper::server_flow::{self, PackOn, Standing};
 use hopper::crashdetect::Crash as ServerCrash;
 use hopper::instances::Instance;
 use hopper::model::{DiffEntry, DiffStatus, ModInfo};
@@ -275,6 +276,10 @@ pub struct SyncPanel {
     note: Option<Annotation>,
     /// Which server pack the server was built or last updated from.
     pack_marker: Option<hopper::server_pack_update::Marker>,
+    /// The pack version its folder records, whoever wrote it.
+    pack_on: Option<PackOn>,
+    /// Its last pack update left the player's kept settings out.
+    left_out: bool,
     crash: Option<ServerCrash>,
     /// Configs of the crash's mods that differ from the pack's.
     crash_configs: Vec<hopper::crashdetect::ConfigDiff>,
@@ -493,6 +498,8 @@ impl SyncPanel {
             diff: None,
             note: None,
             pack_marker: None,
+            pack_on: None,
+            left_out: false,
             crash: None,
                     crash_configs: Vec::new(),
             drift: None,
@@ -737,6 +744,7 @@ impl SyncPanel {
             self.rescan_pending = false;
             self._rescan_debounce = None;
             self.drift = None;
+            (self.pack_on, self.left_out) = (None, false);
             self.server_nf = None;
             self.show = None;
         }
@@ -948,7 +956,7 @@ impl SyncPanel {
         }));
         self._task = Some(cx.spawn(async move |this, cx| {
             let root = server.root.clone();
-            let (diff, server_nf, marker) = cx
+            let (diff, server_nf, (marker, on, left_out)) = cx
                 .background_spawn(async move {
                     // Three independent reads (the comparison, the server's
                     // NeoForge, the pack marker): each can wait on a disk or
@@ -957,9 +965,19 @@ impl SyncPanel {
                         let (inst, server, anyway) = (&inst, &server, &anyway);
                         use hopper::synctiming::time;
                         let nf = s.spawn(move || time("NeoForge read", "", 0, || hopper::server_update::server_neoforge(&server.root)));
-                        let marker = s.spawn(move || time("pack marker read", "", 0, || hopper::server_pack_update::recorded_on(server)));
+                        let marker = s.spawn(move || {
+                            time("pack marker read", "", 0, || {
+                                let m = hopper::server_pack_update::recorded_on(server);
+                                let on = match &m {
+                                    Some(m) => Some(PackOn::of(m)),
+                                    None => server_flow::pack_on(server).ok().flatten(),
+                                };
+                                let pack = inst.pack.as_ref().map_or(0, |p| p.file_id);
+                                (m, on, hopper::server_pack_update::left_out(&inst.root, &server.root, pack))
+                            })
+                        });
                         let diff = rigsync::compare_full(inst, server, anyway);
-                        (diff, nf.join().ok().flatten(), marker.join().ok().flatten())
+                        (diff, nf.join().ok().flatten(), marker.join().unwrap_or_default())
                     })
                 })
                 .await;
@@ -987,6 +1005,7 @@ impl SyncPanel {
                 }
                 this.server_nf = server_nf;
                 this.pack_marker = marker;
+                (this.pack_on, this.left_out) = (on, left_out);
                 this.want_nf_versions(cx);
                 if this.holding() {
                     this.diff_next = Some(diff.map(|(d, n)| (d, Some(n))).map_or_else(|e| (Err(e), None), |(d, n)| (Ok(d), n)));
@@ -1083,6 +1102,7 @@ impl SyncPanel {
         self.rescan_pending = false;
         self._rescan_debounce = None;
         self.drift = None;
+        (self.pack_on, self.left_out) = (None, false);
         self.server_nf = None;
         self.show = None;
         self.seen_rev = self.compare_key(cx);
@@ -2093,10 +2113,8 @@ impl SyncPanel {
         // The server pack the server came from: its version, and whether
         // the pack has moved on since.
         let marker = self.pack_marker.clone().filter(|m| !m.server_pack.is_empty());
-        let behind = marker
-            .as_ref()
-            .zip(inst.pack.as_ref())
-            .is_some_and(|(m, p)| m.pack_file_id != 0 && p.file_id != 0 && m.pack_file_id != p.file_id);
+        let standing = server_flow::standing(inst.pack.as_ref(), self.pack_on.as_ref());
+        let behind = standing == Standing::Behind;
         let pack_version = inst.pack.as_ref().map(|p| p.version.clone()).unwrap_or_default();
         let version_line = marker.as_ref().map(|m| {
             let label = hopper::instance_ops::pack_version_label(&m.server_pack);
@@ -2122,12 +2140,13 @@ impl SyncPanel {
                             crate::pack_update::open_server(this.store.clone(), server.clone(), inst.clone(), w, cx)
                         })),
                 )
-                .child(if behind {
-                    widgets::caption(format!("The pack is on {pack_version}: the server is behind."), cx)
+                .child(match standing {
+                    Standing::Behind => widgets::caption(format!("The pack is on {pack_version}: the server is behind."), cx)
                         .text_xs()
-                        .text_color(theme.warning)
-                } else {
-                    widgets::caption("The same version as the pack.", cx).text_xs()
+                        .text_color(theme.warning),
+                    Standing::Ahead => widgets::caption(format!("The pack is on {pack_version}: the server is newer."), cx).text_xs(),
+                    Standing::Same => widgets::caption("The same version as the pack.", cx).text_xs(),
+                    Standing::Unknown => widgets::caption("Another pack than this one.", cx).text_xs(),
                 })
         });
         // The update dialog closes on Update; the button follows the update.
@@ -2152,7 +2171,8 @@ impl SyncPanel {
                 .tooltip("Uses the pack author's official server pack: its mods and config files. Shows what changes first, like a pack update.")
                 .disabled(online || self.running)
                 .on_click(cx.listener(move |this, _, w, cx| {
-                    crate::pack_update::open_server(this.store.clone(), server.clone(), inst.clone(), w, cx)
+                    let open = if behind { crate::pack_update::open_behind } else { crate::pack_update::open_server };
+                    open(this.store.clone(), server.clone(), inst.clone(), w, cx)
                 }))
         });
         let pack_card = (pack_line.is_some() || pack_btn.is_some()).then(|| {
@@ -2335,6 +2355,50 @@ impl SyncPanel {
         self.section = Section::Configs;
         self.configs.update(cx, |c, cx| c.focus(folder, filter, window, cx));
         cx.notify();
+    }
+
+    /// The server didn't follow the pack's last update, or took it without
+    /// the player's own changes: what is missing, and the way to it.
+    fn version_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (server, inst) = self.pair(cx)?;
+        let name = server.name.clone();
+        let standing = server_flow::standing(inst.pack.as_ref(), self.pack_on.as_ref());
+        if self.store.read(cx).pack_job(&server.root).is_some() || hopper::remotefs::mirror_of(&server.root).is_some() {
+            return None;
+        }
+        let (title, body, label) = match standing {
+            Standing::Behind => {
+                let pack = inst.pack.as_ref().map(server_flow::pack_label).unwrap_or_default();
+                let on = self.pack_on.as_ref().map(|o| o.label.clone()).filter(|l| !l.is_empty());
+                let sent = match &self.diff {
+                    Some(Ok(_)) if self.whole(cx).iter().any(|g| Show::Needs.has(*g)) => " Nothing was sent yet.",
+                    Some(Ok(_)) => " Its mods are on the server, the rest isn't.",
+                    _ => "",
+                };
+                let body = format!("Your pack moved to {pack}.{sent}");
+                (on.map_or(format!("{name} is on an older version"), |v| format!("{name} is still on {v}")), body, "Review server update")
+            }
+            Standing::Same if self.left_out => {
+                (format!("{name} doesn't have all your changes"), "Its last update left some of your settings or mods out.".to_string(), "Sync my changes")
+            }
+            _ => return None,
+        };
+        let behind = standing == Standing::Behind;
+        let warning = cx.theme().warning;
+        Some(
+            widgets::notice_bar(warning, IconName::Package, cx)
+                .flex_wrap()
+                .child(widgets::notice_text(
+                    v_flex().child(div().font_semibold().child(title)).child(widgets::fine_print(body, cx)),
+                ))
+                .child(
+                    Button::new("version-notice-go").small().outline().flex_none().label(label).on_click(cx.listener(move |this, _, window, cx| {
+                        let open = if behind { crate::pack_update::open_behind } else { crate::pack_update::open_left };
+                        open(this.store.clone(), server.clone(), inst.clone(), window, cx)
+                    })),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The drift notice's key: closing it hides it until something else changes.
@@ -3868,6 +3932,7 @@ impl Render for SyncPanel {
         let header = (!side).then(|| self.header(&server, &inst, cx));
         let sidebar = side.then(|| self.sidebar(&server, &inst, window, cx));
         let drift = self.drift_banner(cx);
+        let version = self.version_notice(cx);
         let drift_chip = self.drift_chip(cx);
         // The console is a section where the panel is set up (in an
         // instance; the Servers page has its own).
@@ -4049,6 +4114,7 @@ impl Render for SyncPanel {
                         .pb_4()
                         .gap_3()
                         .child(sections)
+                        .children(version)
                         .children(drift)
                         .child(v_flex().flex_1().min_h_0().child(body)),
                 )
@@ -4061,6 +4127,7 @@ impl Render for SyncPanel {
             .gap_3()
             .children(header)
             .child(sections)
+            .children(version)
             .children(drift)
             .child(v_flex().flex_1().min_h_0().child(body))
             .into_any_element()
@@ -4207,10 +4274,49 @@ fn action_line<'a>(rows: impl Iterator<Item = &'a DiffEntry>) -> String {
         .join(" · ")
 }
 
-/// Asks, then brings the server in step with the pack: its NeoForge when
-/// it differs, then the mods (the same as Sync to server). Also offered
-/// where joining failed or is about to.
+/// Servers whose pack version is being read for "Sync to server": a second
+/// click waits for the first one's dialog.
+static READING: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// "Sync to server": a server still on an older version of the pack gets
+/// the update screen, as its quests, scripts and settings have to move too;
+/// one on the same version gets the mods. Also offered where joining failed
+/// or is about to.
 pub fn confirm_update_server(store: &Entity<Store>, server: ServerInfo, inst: Instance, window: &mut Window, cx: &mut App) {
+    // Over SFTP or FTP only mods and configs can be sent.
+    if hopper::remotefs::mirror_of(&server.root).is_some() || inst.root == server.root {
+        return confirm_sync_mods(store, server, inst, None, window, cx);
+    }
+    {
+        let mut reading = READING.lock().unwrap_or_else(|e| e.into_inner());
+        if reading.contains(&server.root) {
+            return;
+        }
+        reading.push(server.root.clone());
+    }
+    let store = store.clone();
+    window
+        .spawn(cx, async move |cx| {
+            let sv = server.clone();
+            let on = cx.background_spawn(async move { server_flow::pack_on(&sv) }).await;
+            READING.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| *r != server.root);
+            cx.update(|window, cx| match on {
+                Err(e) => window.push_notification(
+                    gpui_kit::component::notification::Notification::error(format!("{} couldn't be read: {e:#}", server.name)),
+                    cx,
+                ),
+                Ok(on) => match server_flow::standing(inst.pack.as_ref(), on.as_ref()) {
+                    Standing::Behind => crate::pack_update::open_behind(store, server, inst, window, cx),
+                    s => confirm_sync_mods(&store, server, inst, Some(s), window, cx),
+                },
+            })
+            .ok();
+        })
+        .detach();
+}
+
+/// Asks, then sends the mods: its NeoForge when it differs, then the mods.
+fn confirm_sync_mods(store: &Entity<Store>, server: ServerInfo, inst: Instance, standing: Option<Standing>, window: &mut Window, cx: &mut App) {
     let server_nf = hopper::server_update::server_neoforge(&server.root);
     let pack_nf = inst.loader.strip_prefix("neoforge-").map(str::to_string);
     let remote = server.remote.is_some();
@@ -4230,6 +4336,18 @@ pub fn confirm_update_server(store: &Entity<Store>, server: ServerInfo, inst: In
         server.place(&store.read(cx).settings().hopper_panels),
         if hopper::hopperd::is_remote_root(&server.root) { "Hopper Server's trash" } else { ".hopper-backups" },
     );
+    let cf_pack = inst.pack.as_ref().is_some_and(|p| p.project_id != 0 && !hopper::modrinth::is_mr(p.project_id));
+    let more = match standing {
+        Some(Standing::Ahead) => {
+            let pack = inst.pack.as_ref().map(server_flow::pack_label).unwrap_or_default();
+            format!("\n\n{name} is on a newer version of the pack than you ({pack}), and its quests and settings stay on it. Update your own pack to match it instead.")
+        }
+        Some(Standing::Unknown) if cf_pack => {
+            format!("\n\nHopper doesn't know which version of the pack {name} is on. If your pack was updated since, use Update from server pack, which brings the quests, scripts and settings too.")
+        }
+        _ => String::new(),
+    };
+    let body = format!("{body}{more}");
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (store, server, inst) = (store.clone(), server.clone(), inst.clone());
         alert
@@ -4246,7 +4364,7 @@ pub fn confirm_update_server(store: &Entity<Store>, server: ServerInfo, inst: In
 
 /// Brings one server in step with the pack, as a job the pack's banner
 /// follows (progress, then the result).
-fn start_update(store: &Entity<Store>, server: ServerInfo, inst: Instance, cx: &mut App) {
+pub(crate) fn start_update(store: &Entity<Store>, server: ServerInfo, inst: Instance, cx: &mut App) {
     let server_root = server.root.clone();
     let s = store.read(cx);
     let host = s.settings().server_host.clone();
@@ -4275,11 +4393,58 @@ fn start_update(store: &Entity<Store>, server: ServerInfo, inst: Instance, cx: &
 
 /// Asks to bring every server paired with the pack in step with it, each
 /// on its own (its own comparison and its own update job). Servers already
-/// in step are left alone.
+/// in step are left alone, and ones on an older version of the pack wait
+/// for their own update.
 pub fn confirm_sync_all(store: &Entity<Store>, inst_root: &Path, window: &mut Window, cx: &mut App) {
     let s = store.read(cx);
     let Some(inst) = s.instance(inst_root).cloned() else { return };
     let servers: Vec<ServerInfo> = s.servers_of(inst_root).into_iter().cloned().collect();
+    let store = store.clone();
+    window
+        .spawn(cx, async move |cx| {
+            let (all, pack) = (servers.clone(), inst.pack.clone());
+            let behind = cx
+                .background_spawn(async move {
+                    // Side by side: each can wait on another PC.
+                    std::thread::scope(|s| {
+                        let reads: Vec<_> = all
+                            .iter()
+                            .map(|sv| {
+                                let pack = pack.as_ref();
+                                s.spawn(move || {
+                                    let on = server_flow::pack_on(sv).ok().flatten();
+                                    let behind = hopper::remotefs::mirror_of(&sv.root).is_none() && server_flow::standing(pack, on.as_ref()) == Standing::Behind;
+                                    behind.then(|| sv.root.clone())
+                                })
+                            })
+                            .collect();
+                        reads.into_iter().filter_map(|r| r.join().ok().flatten()).collect::<Vec<_>>()
+                    })
+                })
+                .await;
+            cx.update(|window, cx| ask_sync_all(&store, inst, servers, &behind, window, cx)).ok();
+        })
+        .detach();
+}
+
+fn ask_sync_all(
+    store: &Entity<Store>,
+    inst: Instance,
+    servers: Vec<ServerInfo>,
+    behind: &[std::path::PathBuf],
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let inst_root = inst.root.as_path();
+    let s = store.read(cx);
+    let (old, servers): (Vec<ServerInfo>, Vec<ServerInfo>) = servers.into_iter().partition(|sv| behind.contains(&sv.root));
+    if servers.is_empty() {
+        // Nothing to send mods to: the first one's update instead.
+        if let Some(sv) = old.into_iter().next() {
+            crate::pack_update::open_behind(store.clone(), sv, inst, window, cx);
+        }
+        return;
+    }
     // Each server's own comparison: in step, what differs, or not known yet
     // (that one is synced too, to be sure).
     let rows: Vec<(ServerInfo, Option<String>)> = servers
@@ -4304,6 +4469,7 @@ pub fn confirm_sync_all(store: &Entity<Store>, inst_root: &Path, window: &mut Wi
             None => format!("{}: same as the pack", sv.name),
             Some(t) => format!("{}: {t}", sv.name),
         })
+        .chain(old.iter().map(|sv| format!("{}: still on an older version of the pack, left alone. Review its update in Server sync", sv.name)))
         .collect();
     let body = format!(
         "Each server gets this pack's mods: mods turned off here are turned off there too, and mods only a server has are removed. Replaced and removed files go to each server's backups.

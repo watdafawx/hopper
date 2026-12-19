@@ -19,6 +19,11 @@ pub fn plain(raw: impl AsRef<str>) -> String {
         };
     }
     let low = raw.to_ascii_lowercase();
+    // The player's own server, so "check your internet" would mislead. A
+    // certificate problem needs pairing again and keeps its own words.
+    if low.contains("can't reach hopper server") && !low.contains("certificate") {
+        return "Hopper Server didn't answer. Check that it's running, then try again.".into();
+    }
     const OFFLINE: [&str; 8] = [
         "timed out",
         "timeout",
@@ -31,6 +36,11 @@ pub fn plain(raw: impl AsRef<str>) -> String {
     ];
     if OFFLINE.iter().any(|m| low.contains(m)) {
         return "Couldn't connect. Check your internet connection, then try again.".into();
+    }
+    // Windows' own words for it, whatever language they are in.
+    if low.contains("(os error 32)") {
+        let what = raw.rsplit_once(": ").map_or(String::new(), |(what, _)| format!("{what}: "));
+        return format!("{what}it's open in another program. Close that program, then try again.");
     }
     raw.to_string()
 }
@@ -71,6 +81,16 @@ mod tests {
         ] {
             assert!(plain(raw).starts_with("Couldn't connect"), "{raw}");
         }
+    }
+
+    #[test]
+    fn a_hopper_server_that_is_down_is_not_an_internet_problem() {
+        let raw = "can't reach Hopper Server at https://x:1: the connection didn't open after 2.0 s (io: refused (os error 10061)), tried 3 times";
+        for raw in [raw, "can't reach Hopper Server at https://x:1: timeout: global"] {
+            assert_eq!(plain(raw), "Hopper Server didn't answer. Check that it's running, then try again.");
+        }
+        let cert = "can't reach Hopper Server at https://x:1: invalid peer certificate: UnknownIssuer";
+        assert_eq!(plain(cert), cert);
     }
 
     #[test]

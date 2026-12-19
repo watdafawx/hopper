@@ -1067,6 +1067,9 @@ pub fn plan_files_by(
                 same.push(rel.clone());
                 continue;
             }
+            // There but not readable (open in another program): whose it is
+            // can't be told, so it asks instead of being written over.
+            (None, _) if root.join(rel).is_file() => FileAction::Conflict,
             (None, _) => FileAction::Add,
             (Some(c), Some(old)) => match old.get(rel) {
                 Some(oh) if c == oh => FileAction::Update,
@@ -1088,6 +1091,7 @@ pub fn plan_files_by(
             let action = match file_hash(&root.join(rel)) {
                 Some(c) if &c == oh => FileAction::Remove,
                 Some(_) => FileAction::KeepDropped,
+                None if root.join(rel).is_file() => FileAction::KeepDropped,
                 None => continue,
             };
             changes.push(FileChange {
@@ -2087,6 +2091,29 @@ mod tests {
         assert!(o.write.iter().any(|(r, t)| r == "config/edited.toml" && t == b"x = 5\n"));
         assert!(picks.dropped_stay && o.remove.is_empty(), "A's quick update left it, so B does too");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A file open in another program can't be read, which isn't the same as
+    /// missing: taken for new, the pack's copy went over the edit in it.
+    #[test]
+    fn a_file_that_cant_be_read_asks_and_is_never_new() {
+        let dir = std::env::temp_dir().join(format!("hopper-unreadable-{}", std::process::id()));
+        fs::create_dir_all(dir.join("config")).unwrap();
+        for f in ["config/locked.toml", "config/dropped.toml"] {
+            fs::write(dir.join(f), "mine").unwrap();
+        }
+        let side = |rels: &[&str]| rels.iter().map(|r| (r.to_string(), "h".to_string())).collect::<HashMap<_, _>>();
+        let old = side(&["config/locked.toml", "config/dropped.toml", "config/gone.toml"]);
+        let new = side(&["config/locked.toml", "config/new.toml"]);
+        for old in [Some(&old), None] {
+            let (files, _) = plan_files_by(old, &new, &dir, |_| None);
+            let get = |rel: &str| files.iter().find(|f| f.rel == rel).map(|f| f.action);
+            assert_eq!(get("config/locked.toml"), Some(FileAction::Conflict));
+            assert_eq!(get("config/new.toml"), Some(FileAction::Add));
+            assert_eq!(get("config/dropped.toml"), old.map(|_| FileAction::KeepDropped));
+            assert_eq!(get("config/gone.toml"), None);
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The updater kept their tags.js (Mine), took "Both" on a common config,

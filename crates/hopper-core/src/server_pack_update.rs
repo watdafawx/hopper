@@ -72,6 +72,10 @@ const STATE_FILES: [&str; 5] = [
     "usercache.json",
 ];
 
+/// The folder in a History entry that holds an update's files by their
+/// place in the server folder.
+pub(crate) const HISTORY_DIR: &str = "server-pack-update";
+
 /// Whether a server pack file at `rel` is the pack's to update: not the
 /// world (`level` is the server's level-name) and not server state.
 fn updatable(rel: &str, level: &str) -> bool {
@@ -252,6 +256,10 @@ pub const PICKS_FILE: &str = ".hopper-pack-picks.json";
 struct PickRecord {
     pack_file_id: u64,
     files: Vec<String>,
+    /// Servers updated to that version without the files: Server sync
+    /// offers to send them ([`left_out`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    left_out: Vec<String>,
 }
 
 /// Picks larger than this stay home: settings files and scripts are small.
@@ -287,27 +295,53 @@ pub fn note_picks(root: &Path, pack_file_id: u64, kept: &[String]) {
     let mut files: Vec<String> = kept.iter().filter(|r| join_relevant(r)).cloned().collect();
     files.sort();
     files.dedup();
-    let path = root.join(PICKS_FILE);
     if files.is_empty() {
-        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(root.join(PICKS_FILE));
         return;
     }
-    let r = PickRecord { pack_file_id, files };
-    if let Err(e) = serde_json::to_vec_pretty(&r).map_err(anyhow::Error::from).and_then(|b| Ok(fs::write(&path, b)?)) {
+    write_record(root, &PickRecord { pack_file_id, files, left_out: Vec::new() });
+}
+
+fn read_record(inst_root: &Path) -> Option<PickRecord> {
+    serde_json::from_slice(&fs::read(inst_root.join(PICKS_FILE)).ok()?).ok()
+}
+
+fn write_record(root: &Path, r: &PickRecord) {
+    if let Err(e) = serde_json::to_vec_pretty(r).map_err(anyhow::Error::from).and_then(|b| Ok(fs::write(root.join(PICKS_FILE), b)?)) {
         log::warn!("noting pack picks in {}: {e:#}", root.display());
     }
+}
+
+/// Whether `server` was updated to the instance's version without the
+/// player's kept files, and they weren't sent or turned down since.
+pub fn left_out(inst_root: &Path, server: &Path, pack_file_id: u64) -> bool {
+    let s = server.to_string_lossy();
+    read_record(inst_root).is_some_and(|r| r.pack_file_id == pack_file_id && r.left_out.iter().any(|l| *l == s))
+}
+
+/// Notes (`out`) or clears [`left_out`]. Nothing to note when the update to
+/// this version kept no files.
+pub fn set_left_out(inst_root: &Path, server: &Path, pack_file_id: u64, out: bool) {
+    let Some(mut r) = read_record(inst_root).filter(|r| r.pack_file_id == pack_file_id) else { return };
+    let s = server.to_string_lossy().into_owned();
+    let had = r.left_out.contains(&s);
+    if had == out {
+        return;
+    }
+    r.left_out.retain(|l| *l != s);
+    if out {
+        r.left_out.push(s);
+    }
+    write_record(inst_root, &r);
 }
 
 /// The instance's picks to carry to its server updated to `pack_file_id`:
 /// the files [`note_picks`] noted for that version, as they are now. None
 /// when the server goes to another version.
 pub fn carry_for(inst_root: &Path, pack_file_id: u64) -> Vec<CarryFile> {
-    let Some(r) = fs::read(inst_root.join(PICKS_FILE)).ok().and_then(|b| serde_json::from_slice::<PickRecord>(&b).ok()) else {
+    let Some(r) = read_record(inst_root).filter(|r| r.pack_file_id == pack_file_id) else {
         return Vec::new();
     };
-    if r.pack_file_id != pack_file_id {
-        return Vec::new();
-    }
     let mut size = 0;
     let mut out = Vec::new();
     for rel in r.files.into_iter().filter(|r| join_relevant(r)) {
@@ -325,7 +359,7 @@ pub fn carry_for(inst_root: &Path, pack_file_id: u64) -> Vec<CarryFile> {
 
 /// What a carried file does on the server after its update.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Carry {
+pub(crate) enum Carry {
     /// The server has the pack's copy (or none): the player's goes there.
     Write,
     /// Already the same.
@@ -343,19 +377,106 @@ fn carry_verdict(plan: &UpdatePlan, take: &HashSet<String>, rel: &str, server: O
     if have == mine {
         return Carry::Same;
     }
-    let servers_own = match plan.files.iter().find(|f| f.rel == rel) {
+    if servers_own(plan, take, rel) { Carry::KeepServer } else { Carry::Write }
+}
+
+/// The player's copy of a file against the server's, before the update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnServer {
+    Missing,
+    Same,
+    Differs,
+}
+
+/// How `files` compare with the server's copies now.
+pub fn on_server(server: &ServerInfo, files: &[CarryFile]) -> anyhow::Result<HashMap<String, OnServer>> {
+    if files.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rels: Vec<String> = files.iter().map(|f| f.rel.clone()).collect();
+    let have: HashMap<String, String> = match &server.remote {
+        Some(r) => crate::hopperd::Client::for_remote(r)?.hashes(&r.id, &rels)?,
+        None => rels
+            .iter()
+            .filter_map(|r| {
+                let path = server.root.join(r);
+                match fs::read(&path) {
+                    Ok(b) => Some((r.clone(), sha1(&b))),
+                    // Open in another program: there, and not known to match.
+                    Err(_) => path.is_file().then(|| (r.clone(), String::new())),
+                }
+            })
+            .collect(),
+    };
+    Ok(files
+        .iter()
+        .map(|f| {
+            let on = match have.get(&f.rel) {
+                None => OnServer::Missing,
+                Some(h) if *h == sha1(f.text.as_bytes()) => OnServer::Same,
+                Some(_) => OnServer::Differs,
+            };
+            (f.rel.clone(), on)
+        })
+        .collect())
+}
+
+fn sha1(b: &[u8]) -> String {
+    sha1_smol::Sha1::from(b).hexdigest()
+}
+
+/// [`carry_verdict`] before the update, from how the file stands now: one
+/// the update writes takes the player's copy whatever is there.
+pub(crate) fn forecast(plan: &UpdatePlan, take: &HashSet<String>, rel: &str, on: OnServer) -> Carry {
+    let rewritten = plan.files.iter().find(|f| f.rel == rel).is_some_and(|f| match f.action {
+        FileAction::Add | FileAction::Update | FileAction::Remove => true,
+        // Taken: the pack's copy, whoever edited it.
+        FileAction::Conflict | FileAction::KeepYours | FileAction::Merge | FileAction::KeepDropped => take.contains(rel),
+    });
+    match on {
+        _ if rewritten => Carry::Write,
+        OnServer::Missing => Carry::Write,
+        OnServer::Same => Carry::Same,
+        OnServer::Differs if servers_own(plan, take, rel) => Carry::KeepServer,
+        OnServer::Differs => Carry::Write,
+    }
+}
+
+/// Whether the server's copy of `rel` is its own edit, which the player's
+/// copy never replaces unless picked (`take`).
+fn servers_own(plan: &UpdatePlan, take: &HashSet<String>, rel: &str) -> bool {
+    match plan.files.iter().find(|f| f.rel == rel) {
         Some(f) => match f.action {
             // One a mod only wrote out again holds nobody's edit.
-            FileAction::KeepYours => plan.your_edits.iter().any(|e| e == rel),
-            FileAction::KeepDropped | FileAction::Merge => true,
-            FileAction::Conflict => !take.contains(rel),
+            FileAction::KeepYours => !take.contains(rel) && plan.your_edits.iter().any(|e| e == rel),
+            FileAction::KeepDropped | FileAction::Merge | FileAction::Conflict => !take.contains(rel),
             FileAction::Add | FileAction::Update | FileAction::Remove => false,
         },
         // Unchanged on both sides: the server has the pack's copy.
         None => !plan.same.iter().any(|s| s == rel),
-    };
-    if servers_own { Carry::KeepServer } else { Carry::Write }
+    }
 }
+
+/// Whether a clean update of `server` needs a plan that wasn't compared:
+/// its Hopper Server leaves the files only it edited as they are otherwise.
+pub fn clean_needs_quick(server: &ServerInfo) -> bool {
+    server.remote.as_ref().is_some_and(|r| {
+        crate::hopperd::Client::for_remote(r).is_ok_and(|c| !c.can(crate::hopperd::PACK_CLEAN_COMPARED))
+    })
+}
+
+/// The pack's author has no server pack for the version asked for: only the
+/// mods can be synced.
+#[derive(Debug)]
+pub struct NoServerPack(String);
+
+impl std::fmt::Display for NoServerPack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoServerPack {}
 
 /// The pack versions a server could be updated to: the newer one first
 /// (when `latest` is set), then the instance's. Only versions with a
@@ -378,7 +499,7 @@ pub fn targets(inst: &Instance, latest: Option<cf::File>) -> anyhow::Result<Vec<
     out.dedup_by_key(|f| f.id);
     if out.is_empty() {
         let name = if p.name.is_empty() { &inst.name } else { &p.name };
-        bail!("The author of {name} didn't publish a server pack for this version.");
+        bail!(NoServerPack(format!("The author of {name} didn't publish a server pack for this version.")));
     }
     Ok(out)
 }
@@ -907,15 +1028,8 @@ pub fn server_version(own: Option<&crate::instances::PackRef>, marker: Option<&M
 }
 
 /// The instance update dialog's line about its paired server `name`.
-/// `auto`: "Update paired servers" is on, so the mods go right after the
-/// update; the server's files (and the picks kept here) go when it is
-/// updated from its server pack.
-pub fn paired_line(name: &str, auto: bool) -> String {
-    if auto {
-        format!("{name} gets this update's mods too while it's offline, and the rest when you sync it.")
-    } else {
-        format!("{name} gets this update too when you sync it.")
-    }
+pub fn paired_line(name: &str) -> String {
+    format!("{name} gets this update too when you sync it.")
 }
 
 /// After a server pack update, when `n` mods on the server are older than
@@ -947,16 +1061,18 @@ pub struct Report {
     pub kept_server: Vec<String>,
 }
 
+/// "a.toml, b.json and c.toml", from paths: four names still read as a
+/// sentence, a long list says how many more.
+pub fn file_names(rels: &[String]) -> String {
+    let names: Vec<String> = rels.iter().map(|r| r.rsplit('/').next().unwrap_or(r).to_string()).collect();
+    if names.len() > 4 { crate::words::names(&names, 3) } else { crate::groupdeps::and_list(&names) }
+}
+
 impl Report {
     /// What happened to the instance's picks, for a note: `None` when
     /// none were sent.
     pub fn picks_note(&self) -> Option<String> {
-        let name = |rel: &String| rel.rsplit('/').next().unwrap_or(rel).to_string();
-        let list = |v: &[String]| {
-            let names: Vec<String> = v.iter().map(name).collect();
-            // Four names still read as a sentence; a long list says how many.
-            if names.len() > 4 { crate::words::names(&names, 3) } else { crate::groupdeps::and_list(&names) }
-        };
+        let list = file_names;
         let mut out = Vec::new();
         if !self.carried.is_empty() {
             out.push(format!("Your picks for {} went to the server too.", list(&self.carried)));
@@ -1033,8 +1149,9 @@ pub fn apply(
     let backups = root
         .join(crate::sync::BACKUP_DIR)
         .join(stamp.to_string())
-        .join("server-pack-update");
+        .join(HISTORY_DIR);
     crate::retention::schedule(root);
+    let went = std::cell::RefCell::new(Vec::new());
     let stash = |rel: &str, keep: bool| -> anyhow::Result<()> {
         let src = root.join(rel);
         if !src.is_file() {
@@ -1053,6 +1170,7 @@ pub fn apply(
             fs::rename(&src, &dest)
                 .or_else(|_| fs::copy(&src, &dest).and_then(|_| fs::remove_file(&src)))
                 .with_context(|| format!("setting aside {rel}"))?;
+            went.borrow_mut().push(rel.to_string());
         }
         Ok(())
     };
@@ -1060,6 +1178,13 @@ pub fn apply(
     let plan = &p.plan;
     let prefix = plan.prefixes.first().cloned().unwrap_or_default();
     let mut z = zip::ZipArchive::new(fs::File::open(&plan.new_zip)?)?;
+    // What the update adds: Undo all takes it out again. From the plan and
+    // not the folder, where a first try that failed may have put some.
+    let mut came: Vec<String> = (plan.mods.iter())
+        .filter(|m| !m.to.is_empty() && m.to != m.from)
+        .map(|m| format!("mods/{}", dest_name(m)))
+        .chain(plan.files.iter().filter(|f| f.action == FileAction::Add).map(|f| f.rel.clone()))
+        .collect();
     // `rel` in the server pack, written to `dest_rel` in the server folder.
     let mut extract = |rel: &str, dest_rel: &str| -> anyhow::Result<()> {
         let mut e = z
@@ -1117,6 +1242,10 @@ pub fn apply(
             _ => false,
         };
         if write {
+            // Nobody's edit, but Undo all needs the old version's copy.
+            if f.action == FileAction::Update {
+                stash(&f.rel, true)?;
+            }
             extract(&f.rel, &f.rel)?;
             report.files += 1;
         }
@@ -1140,6 +1269,9 @@ pub fn apply(
             Carry::Same => {}
             Carry::KeepServer => report.kept_server.push(c.rel.clone()),
             Carry::Write => {
+                if have.is_none() {
+                    came.push(c.rel.clone());
+                }
                 stash(&c.rel, true)?;
                 fs::create_dir_all(path.parent().unwrap_or(root))?;
                 fs::write(&path, &c.text).with_context(|| format!("writing {}", c.rel))?;
@@ -1164,6 +1296,8 @@ pub fn apply(
     let mark = crate::backups::PackMark {
         before: Some(before),
         file_id: p.pack.id,
+        came,
+        went: went.take().into_iter().filter(|r| !root.join(r).exists()).collect(),
         ..crate::backups::PackMark::new(server.name.clone(), version)
     };
     crate::backups::mark_pack(root, stamp, &mark);
@@ -1596,6 +1730,13 @@ mod picks_tests {
         assert_eq!(rels, ["config/ae2-common.toml", "kubejs/server_scripts/a.js"], "client settings stay home");
         assert_eq!(c[0].text, "mine = true");
         assert!(carry_for(&dir, 85).is_empty(), "another version gets none");
+        // A clean server update leaves them out until they're sent.
+        let srv = Path::new("G:/srv");
+        set_left_out(&dir, srv, 87, true);
+        assert!(left_out(&dir, srv, 87) && !left_out(&dir, Path::new("G:/other"), 87) && !left_out(&dir, srv, 88));
+        assert_eq!(carry_for(&dir, 87).len(), 2, "the files stay noted");
+        set_left_out(&dir, srv, 87, false);
+        assert!(!left_out(&dir, srv, 87));
         // An update that kept nothing clears the note.
         note_picks(&dir, 88, &[]);
         assert!(!dir.join(PICKS_FILE).exists());
@@ -1748,9 +1889,87 @@ mod picks_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Undo all on a server's update: the jars it added go, the old ones and
+    /// the old pack files are back; and undoing that undo brings the new
+    /// version back without leaving both.
+    #[test]
+    fn undo_all_takes_the_added_files_out_again() {
+        let dir = std::env::temp_dir().join(format!("hopper-spu-undo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let root = dir.join("server");
+        fs::create_dir_all(root.join("mods")).unwrap();
+        fs::create_dir_all(root.join("config")).unwrap();
+        let zip = dir.join("pack.zip");
+        let mut w = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+        for rel in ["mods/a-2.jar", "mods/new-1.jar", "config/pack.toml", "config/new.toml"] {
+            w.start_file(rel, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut w, b"8.7").unwrap();
+        }
+        w.finish().unwrap();
+        for rel in ["mods/a-1.jar", "mods/gone-1.jar", "mods/proxy-1.jar", "config/pack.toml"] {
+            fs::write(root.join(rel), "8.5").unwrap();
+        }
+        // Left by a first try that failed.
+        fs::write(root.join("mods/new-1.jar"), "8.7").unwrap();
+        fs::write(root.join("server.properties"), "server-port=1\nlevel-name=world\n").unwrap();
+        let ch = |from: &str, to: &str, action| ModChange { from: from.into(), to: to.into(), action, ..Default::default() };
+        let mods = [ch("a-1.jar", "a-2.jar", ModAction::Update), ch("", "new-1.jar", ModAction::Add), ch("gone-1.jar", "", ModAction::Remove)];
+        let mut up = plan(&[("config/pack.toml", FileAction::Update), ("config/new.toml", FileAction::Add)], &[]);
+        up.mods = mods.to_vec();
+        (up.base_known, up.compared, up.new_zip, up.prefixes) = (true, true, zip, vec![String::new()]);
+        let sp = ServerPlan {
+            pack: cf::File { id: 87, ..up.file.clone() },
+            plan: up,
+            loader: None,
+            base: None,
+            base_assumed: false,
+            mods_note: None,
+            kept: Default::default(),
+            kept_versions: Vec::new(),
+            from_file_id: 0,
+            plan_id: None,
+        };
+        let old = Marker { project_id: 7, pack_file_id: 85, ..Default::default() };
+        record(&root, &old).unwrap();
+        let carry = vec![CarryFile { rel: "config/mine.toml".into(), text: "mine".into() }];
+        let job = crate::jobs::Jobs::default().start("test");
+        apply(&crate::server::load(&root), &sp, &Picks { carry, ..Default::default() }, "127.0.0.1", Path::new("java"), None, &job).unwrap();
+
+        let files = || {
+            let mut v: Vec<String> = ["mods", "config"]
+                .iter()
+                .flat_map(|d| fs::read_dir(root.join(d)).unwrap().flatten())
+                .map(|e| format!("{} {}", e.file_name().to_string_lossy(), fs::read_to_string(e.path()).unwrap()))
+                .collect();
+            v.sort();
+            v
+        };
+        let new = files();
+        assert_eq!(new, ["a-2.jar 8.7", "mine.toml mine", "new-1.jar 8.7", "new.toml 8.7", "pack.toml 8.7", "proxy-1.jar 8.5"]);
+        // As History's Undo all does it, here and on a Hopper Server.
+        let undo_all = || {
+            let sets = crate::backups::list(&root);
+            let mark = sets.iter().find_map(|s| s.pack.clone()).unwrap();
+            let dirs: Vec<PathBuf> = sets.iter().map(|s| s.dir.clone()).collect();
+            let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+            let mut inst = crate::instances::Instance { root: root.clone(), ..Default::default() };
+            for f in sets.iter().flat_map(|s| &s.files) {
+                crate::undo::undo(&mut inst, f).unwrap();
+            }
+            assert!(matches!(crate::undo::restore_pack(&mut inst, &mark, since).unwrap(), crate::undo::PackRestore::Restored { .. }));
+            (mark, dirs)
+        };
+        undo_all();
+        assert_eq!(files(), ["a-1.jar 8.5", "gone-1.jar 8.5", "pack.toml 8.5", "proxy-1.jar 8.5"]);
+        assert_eq!(recorded(&root), Some(old));
+        undo_all();
+        assert_eq!(files(), new);
+        assert_eq!(recorded(&root).unwrap().pack_file_id, 87);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_instance_dialog_names_its_paired_server() {
-        assert_eq!(paired_line("DrunkGamblers", false), "DrunkGamblers gets this update too when you sync it.");
-        assert!(paired_line("DrunkGamblers", true).starts_with("DrunkGamblers gets this update's mods too"));
+        assert_eq!(paired_line("DrunkGamblers"), "DrunkGamblers gets this update too when you sync it.");
     }
 }
