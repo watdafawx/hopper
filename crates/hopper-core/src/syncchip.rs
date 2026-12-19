@@ -577,7 +577,7 @@ pub fn group_look(state: &SyncState, now: u64) -> GroupLook {
             if *here == 1 {
                 format!("{lead} leads this group, so this stays on your PC. If {lead} changes it later, you get {lead}'s version. To join a server, you may need to match first.")
             } else {
-                format!("{lead} leads this group, so these stay on your PC. What {lead} changes later, you get as {lead}'s version. To join a server, you may need to match first.")
+                format!("{lead} leads this group, so these stay on your PC. If {lead} changes one of them later, you get {lead}'s version. To join a server, you may need to match first.")
             },
             Some(format!("Match {lead}")),
         ),

@@ -1345,9 +1345,10 @@ impl Store {
         let drifts: Vec<_> = slot.engine.drift(&slot.snap).into_iter().filter(|d| keys.as_ref().is_none_or(|k| k.contains(&d.key))).collect();
         let batch = format!("{}:drift:{}", slot.engine.me, unix_now());
         let mut edits = if keys.is_some() { local::row_edits(&drifts, &batch) } else { local::share_edits(&drifts, &batch) };
-        // What was kept here under a lead goes out as it is here.
+        // What was kept here under a lead goes out as it is here: done in
+        // Hopper, so as the player's own change, not one made outside it.
         edits.extend(slot.engine.apart().into_iter().filter(|a| keys.as_ref().is_some_and(|k| k.contains(&a.key))).map(|a| {
-            let why = if a.key == Key::Pack { Why::PackUpdate { mode: PackMode::default(), picks: PackPicks::default() } } else { Why::SharedDrift };
+            let why = if a.key == Key::Pack { Why::PackUpdate { mode: PackMode::default(), picks: PackPicks::default() } } else { Why::Player };
             Edit { key: a.key, now: a.here, why, batch: batch.clone() }
         }));
         for e in edits {

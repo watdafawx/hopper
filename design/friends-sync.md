@@ -20,6 +20,8 @@ settings in `crates/hopper-core/src/settings.rs` (`SharedPack`,
   local instances can follow the same pack.
 - **Group**: a named set of the owner's friends. Members say yes on their
   own PC before anything reaches them.
+- **Lead**: the one member whose changes to the group's packs count, when the
+  group's maker picked one. Without a lead everyone's do (the default).
 - **Keep everyone in step**: a member's opt-in per group. A group pack any
   member follows is offered on this PC (a notice: Get opens the Follow
   dialog, Not now never asks again for that pack). Nothing downloads before
@@ -169,10 +171,12 @@ down is taken back when it's up again.
 | `POST /v1/groups/<id>/accept` | invited | gets the group's packs as recipe events |
 | `POST /v1/groups/<id>/leave` | member | not the owner (`owner_leaves`); also turns an invitation down |
 | `POST /v1/groups/<id>/in-step` | joined | `{on}` |
+| `POST /v1/groups/<id>/lead` | owner | `{lead}`: a joined member's id, or `""` for everyone |
 | `POST /v1/groups/<id>/follow` | joined | `{from, inst}`: a group pack this PC followed |
 
 A group is `{id, name, owner, me: {joined, in_step}, members: [{id, name,
-mc_id, online, last_seen, joined, in_step}], packs, follows}`. What you see
+mc_id, online, last_seen, joined, in_step}], packs, follows, lead, lead_seq}`
+(the last two for joined members only). What you see
 depends on where you stand:
 
 - **Invited, not yet joined**: the name, the owner and `members` with only
@@ -207,6 +211,8 @@ Membership changes:
   out of the queue). Packs published after the joining arrive normally.
 - **Leave or removed**: the member gets a revoke (`left_group`) for each
   group pack; the others get one for each pack the member shared into it.
+- The lead leaves or is removed: the maker leads from then on. It never goes
+  back to everyone by itself.
 - **Delete**: like everyone leaving.
 - **Follow** (`/follow`): recorded on the group; a `group_follow` event goes
   to each joined member with `in_step` on, except the one who followed and
@@ -258,6 +264,41 @@ The desktop reads the whole feed at each start (to list friends' packs) and
 remembers the newest event it acted on (`Settings::mailbox_handled`): older
 ones update the lists but show no notice and don't act again. Within one
 read, only the newest code of each pack is applied.
+
+### One lead
+
+The maker's choice "Who changes shared packs": Everyone, or One lead (the
+maker, until they pick another joined member). `/v1/health` says `lead: true`
+where the relay knows it; on an older one the choice isn't offered.
+
+The relay only keeps who leads. It numbers each choice in the same count as
+the events (`lead_seq`), and tells every joined member with a `group` event,
+the maker too. It goes on passing everybody's changes along: an older Hopper
+still sends them, and each PC leaves out what doesn't count
+(`synccore::lead`, rules in [sync-rewrite.md](sync-rewrite.md) section 3).
+
+What a member sees:
+
+- **The lead** works as before: their changes reach everyone by themselves.
+  Nothing from a follower reaches them: no cards, no "Changes to pull".
+- **A follower** gets the lead's changes with no question, and no choice of
+  whose changes to take (that per-PC choice is kept for when nobody leads).
+  The one question left is the consent for a mod from a link other than
+  GitHub: it is about this PC's safety, not about who decides.
+- A follower may still change their own copy. The chip says "2 changes only
+  here", and "Match Alex" takes them back (an ordinary History entry). When
+  the lead changes the same thing, the lead's version replaces theirs.
+- Turning a lead on or off, or handing over, changes no file anywhere. What
+  a follower changed stays theirs alone afterwards as well, also when they
+  become the lead: the chip then reads "This PC differs" and each row can be
+  sent on purpose.
+
+While the sharer follows someone, or has something only on their PC, the
+group keeps the share code it has (`PackCopy::code`), so whoever joins never
+starts from a follower's own changes; what the lead changed since then
+reaches the new member as records. Shared mod settings go out with that kept
+code. A follower can't offer a jar to the group either, and offers from
+anyone but the lead aren't shown.
 
 ## On the desktop
 

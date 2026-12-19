@@ -2251,24 +2251,29 @@ impl Store {
                 let copy = copies
                     .iter()
                     .find(|c| c.local == p.inst && c.inst == p.inst && p.groups.contains(&c.group))
-                    .map(|c| CopyOut { copy: c.clone(), member: false, home: self.stays_home(c) });
+                    .map(|c| CopyOut { copy: c.clone(), member: false, home: self.stays_home(c), kept: false });
                 Some((inst, p, copy))
             })
             .collect();
         // Someone who joins starts from the sharer's code: while another
         // member leads, or the sharer's copy has something only there, the
-        // code the group has stays (the changes since come as records). A
-        // first share goes out, and so does what a friend gets directly.
+        // code the group has stays (the changes since come as records), and
+        // shared settings go out with that code. A first share goes out, and
+        // so does what a friend gets directly.
         for (inst, p, copy) in &mut packs {
-            let Some(c) = copy.as_ref().filter(|c| c.home || self.sync_differs_on_purpose(&inst.id)) else { continue };
-            let sent = self.settings.mailbox_sent.iter().any(|s| s.inst == inst.id && s.group == c.copy.group);
-            p.groups.retain(|g| !(sent && *g == c.copy.group));
+            let Some(c) = copy.as_mut().filter(|c| c.home || self.sync_differs_on_purpose(&inst.id)) else { continue };
+            c.kept = self.settings.mailbox_sent.iter().any(|s| s.inst == inst.id && s.group == c.copy.group);
+            p.groups.retain(|g| !(c.kept && *g == c.copy.group));
+            // A code sent by a Hopper that didn't note it with the copy.
+            if c.copy.code.is_empty() {
+                c.copy.code = self.settings.pushed_codes.get(&inst.id).cloned().unwrap_or_default();
+            }
         }
         // A member's copy goes to the group under the pack's own id.
         for c in copies.iter().filter(|c| c.local != c.inst) {
             let Some(inst) = self.instances.iter().find(|i| i.id == c.local) else { continue };
             let to = PublishTo { inst: c.local.clone(), to: Vec::new(), groups: vec![c.group.clone()] };
-            packs.push((inst.clone(), to, Some(CopyOut { copy: c.clone(), member: true, home: self.stays_home(c) })));
+            packs.push((inst.clone(), to, Some(CopyOut { copy: c.clone(), member: true, home: self.stays_home(c), kept: false })));
         }
         // "Share my changes: When I press Push": a pack with changes of its
         // own stays on this PC until the player sends it. Not sending it is
@@ -2341,6 +2346,17 @@ impl Store {
             }
             for p in &done.sent {
                 st.note_sent(p);
+            }
+            // What the group has from here; a code sent before that was noted
+            // is the last one that went out.
+            for c in st.group_copies.iter_mut().filter(|c| c.local == c.inst) {
+                if let Some((code, left_out)) = done.copies.iter().find(|s| s.local == c.local).and_then(|s| s.code.clone()) {
+                    (c.code, c.left_out) = (code, left_out);
+                } else if c.code.is_empty()
+                    && let Some(code) = st.pushed_codes.get(&c.local)
+                {
+                    c.code = code.clone();
+                }
             }
             // What a held-back pack is compared with.
             for (id, code) in &done.codes {
@@ -2506,6 +2522,8 @@ struct CopyOut {
     member: bool,
     /// Its shared settings stay on this PC ([`Store::stays_home`]).
     home: bool,
+    /// The group keeps the code it has ([`PackCopy::code`]).
+    kept: bool,
 }
 
 impl CopyOut {
@@ -2522,6 +2540,9 @@ struct CopySent {
     /// The shared settings it carried (None: none, or too many to send).
     configs: Option<hopper::configsync::Configs>,
     too_big: bool,
+    /// The code the group has from now on, and the mods it leaves out
+    /// (None: as before).
+    code: Option<(String, Vec<String>)>,
 }
 
 /// One publish: shares to take back and packs to send.
@@ -2619,7 +2640,7 @@ impl PublishWork {
                     // sent" for good.
                     out.sent_ids.push(inst.id.clone());
                     if too_big {
-                        out.copies.push(CopySent { local: c.copy.local.clone(), seq: 0, configs: None, too_big });
+                        out.copies.push(CopySent { local: c.copy.local.clone(), seq: 0, configs: None, too_big, code: None });
                     }
                     continue;
                 }
@@ -2628,7 +2649,7 @@ impl PublishWork {
                     Ok(sent) => {
                         out.sent_ids.push(inst.id.clone());
                         if !sent.skipped.contains(&c.copy.group) {
-                            out.copies.push(CopySent { local: c.copy.local.clone(), seq: sent.seq, configs: carried, too_big });
+                            out.copies.push(CopySent { local: c.copy.local.clone(), seq: sent.seq, configs: carried, too_big, code: None });
                         }
                     }
                     Err(e) => {
@@ -2638,12 +2659,29 @@ impl PublishWork {
                 }
                 continue;
             }
+            let key = inst.root.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if let Some(c) = copy.as_ref().filter(|c| c.kept && !c.copy.code.is_empty()) {
+                let (configs, carried, too_big) = c.payload();
+                let seq = if configs.is_empty() {
+                    Ok(0)
+                } else {
+                    let groups = std::slice::from_ref(&c.copy.group);
+                    mb.publish_with(&[], groups, &inst.id, &key, &inst.name, &c.copy.code, &c.copy.left_out, &Default::default(), &configs).map(|s| s.seq)
+                };
+                match seq {
+                    Ok(seq) => out.copies.push(CopySent { local: c.copy.local.clone(), seq, configs: carried, too_big, code: None }),
+                    Err(e) => {
+                        log::warn!("sharing settings of {}: {e:#}", inst.name);
+                        out.failed = true;
+                        continue;
+                    }
+                }
+            }
             // Nothing of it goes out now: as good as sent.
             if plan.to.is_empty() && plan.groups.is_empty() {
                 out.sent_ids.push(inst.id.clone());
                 continue;
             }
-            let (relay_inst, key) = (inst.id.clone(), inst.root.file_name().unwrap_or_default().to_string_lossy().into_owned());
             let j = jobs.start_quiet(format!("Sharing {}", inst.name));
             let made = hopper::sharecode::make(&inst, &j);
             j.finish(&Ok::<(), anyhow::Error>(()));
@@ -2662,14 +2700,16 @@ impl PublishWork {
             // The sharer's own copy carries the group's shared mod settings
             // along, so a member who was away catches up from this recipe.
             let (configs, carried, too_big) = copy.as_ref().filter(|c| plan.groups.contains(&c.copy.group)).map(CopyOut::payload).unwrap_or_default();
-            match mb.publish_with(&plan.to, &plan.groups, &relay_inst, &key, &inst.name, &made.code, &made.left_out, &Default::default(), &configs) {
+            match mb.publish_with(&plan.to, &plan.groups, &inst.id, &key, &inst.name, &made.code, &made.left_out, &Default::default(), &configs) {
                 Ok(sent) => {
                     out.sent_ids.push(inst.id.clone());
                     out.codes.push((inst.id.clone(), made.code.clone()));
                     if let Some(c) = &copy
+                        && plan.groups.contains(&c.copy.group)
                         && !sent.skipped.contains(&c.copy.group)
                     {
-                        out.copies.push(CopySent { local: c.copy.local.clone(), seq: sent.seq, configs: carried, too_big });
+                        let code = Some((made.code.clone(), made.left_out.clone()));
+                        out.copies.push(CopySent { local: c.copy.local.clone(), seq: sent.seq, configs: carried, too_big, code });
                     }
                     plan.groups.retain(|g| !sent.skipped.contains(g));
                     out.sent.push(plan);

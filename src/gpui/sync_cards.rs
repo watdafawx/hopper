@@ -475,11 +475,12 @@ fn card_button(card: &Card, b: &Btn, ix: usize, ticked: bool, others: bool, env:
 }
 
 /// What a follower of the group's lead has another way, each with why.
-/// `settings`: the mods whose shared settings differ, with how many. Nothing
+/// `settings`: the mods whose shared settings differ (the settings' key, which
+/// is not the records' own, and the jar), with how many. Nothing
 /// here is sent to anyone, so a row's one button takes it back to the lead's;
 /// a single thing has only the popover's own "Match" button.
-pub fn apart_view(rows: Vec<DriftRow>, settings: Vec<(String, usize)>, env: Env, cx: &mut App) -> AnyElement {
-    (env.want)(rows.iter().filter_map(|r| key_text(&r.drift.key)).chain(settings.iter().map(|(m, _)| m.clone())).collect(), cx);
+pub fn apart_view(rows: Vec<DriftRow>, settings: Vec<(String, String, usize)>, env: Env, cx: &mut App) -> AnyElement {
+    (env.want)(rows.iter().filter_map(|r| key_text(&r.drift.key)).collect(), cx);
     let many = rows.len() + settings.len() > 1;
     let theme = cx.theme().clone();
     let line = |ix: usize, name: AnyElement, why: String| {
@@ -508,11 +509,11 @@ pub fn apart_view(rows: Vec<DriftRow>, settings: Vec<(String, usize)>, env: Env,
             d.child(Button::new(("apart-match", ix)).small().outline().label("Match").tooltip("Make this one the same as the group's again").on_click(move |_, w, cx| put(&row, w, cx)))
         }));
     }
-    for (ix, (m, count)) in settings.into_iter().enumerate() {
+    for (ix, (m, jar, count)) in settings.into_iter().enumerate() {
         // A file no mod owns is shared by its path.
         let name = match hopper::configsync::key_file(&m) {
             Some(rel) => div().min_w_0().truncate().child(rel.to_string()).into_any_element(),
-            None => link(&env, format!("apart-set:{ix}").into(), &mod_of(&env, "", &Key::Mod(m.clone()), cx), cx),
+            None => link(&env, format!("apart-set:{ix}").into(), &mod_of(&env, &jar, &Key::Mod(m.clone()), cx), cx),
         };
         let why = if count == 1 { "1 setting only on this PC".to_string() } else { format!("{count} settings only on this PC") };
         list = list.child(line(n + ix, name, why));

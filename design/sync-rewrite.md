@@ -88,6 +88,32 @@ Properties the scenario tests pin down:
 3. A friend who was away can never overwrite a change they hadn't seen
    without it being a clash, because their `seen` doesn't cover it.
 
+### Under a lead (`lead.rs`)
+
+When one member leads the group (friends-sync.md, "One lead"), a record first
+has to count before it is merged. Whether it does is a function of the
+records and of what the group says about each reign, never of a clock or of
+the order things arrived in:
+
+- Each choice of who leads has a number from the relay, the **era**. A record
+  carries the newest era its author knew (`Change::era`).
+- A **reign** is `{lead, base, end, until}`. `base` and `end` are what the
+  group's maker had taken in (`seen`) when they read of the choice, and
+  travel with the packets. A record inside `base` was made before the reign
+  and goes on counting. Anyone else's record outside it doesn't, then or
+  later, unless its era is newer than the reign. `end` tells an older
+  Hopper's records apart, which carry no era.
+- A lead's record replaces everything older on its key, whatever was made at
+  the same time, so there is no clash and no card.
+- A follower's own change makes **no record**, only a local `Pin` on the key:
+  there is nothing that could go out later. The pin goes when the group's
+  value moves on, when the player matches, or when they send it on purpose.
+- Own records not sent yet when a lead is set become pins as well, and so
+  does anything the rule alone would newly put on this PC's disk: a change
+  of lead moves no file.
+
+Trust and the cards below don't apply while someone leads, except New source.
+
 ## 4. Gate: what waits for the player (`gate.rs`)
 
 The register is the group's agreement. What lands on *this PC's disk* is
@@ -284,6 +310,7 @@ values; they never touch the disk, the network or the clock.
 | `mod.rs` | — | re-exports, module docs |
 | `model.rs` | pure | `Dot`, `Seen`, `Key`, `Value`, `Change`, `Edit`, `Why`, `Arrival`, `PackMode`, `ConfigMode` |
 | `register.rs` | pure | `Log`, `Register`, `merge`, `fold`, register hash |
+| `lead.rs` | pure | `Reign`, `Pin`, `Lead`, `Apart`: which records count when one member leads |
 | `gate.rs` | pure | `Limits`, `Risk`, `GateCtx`, `risks()`, `Trust` |
 | `local.rs` | pure + one hook | `Snapshot`, `Drift`, `drift()`; `note()` hook called from `actor` |
 | `plan.rs` | pure | `ApplyPlan`, `Step`, `Wait`, `PackPlan`, `FriendPlan`, `pack_plan()` |

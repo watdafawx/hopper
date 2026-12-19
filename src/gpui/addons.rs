@@ -5463,7 +5463,8 @@ Change version", a.file_name).into()
             .filter(|a| in_class(a, cf::CLASS_MODS) && hopper::modsides::side_of(a).is_some_and(|s| s.is("client")) && !hidden_copy(&self.table.extra, &a.file_name))
             .filter(|a| !marked(a))
             .collect();
-        if client.is_empty() || store.synced_with(&inst.root).is_none() {
+        // A copy that follows a lead sends nothing: there is nothing to keep back.
+        if client.is_empty() || store.synced_with(&inst.root).is_none() || store.lead_followed(&inst.root).is_some() {
             return None;
         }
         let n = client.len();

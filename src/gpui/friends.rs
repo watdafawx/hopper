@@ -1097,7 +1097,7 @@ impl FriendsPanel {
                             .min_w_0()
                             .gap_1p5()
                             .child(div().min_w_0().text_sm().font_medium().truncate().child(widgets::marked(p.name.clone(), words, cx)))
-                            .when(leads, |h| h.child(widgets::chip(theme.primary).child("Lead"))),
+                            .when(leads, |h| h.child(lead_chip(cx))),
                     )
                     .when(!sub.is_empty(), |c| c.child(widgets::caption(sub, cx).text_xs().truncate())),
             )
@@ -1115,7 +1115,7 @@ impl FriendsPanel {
         let leader = leader(s, std::slice::from_ref(&g.id))?;
         let (name, mc_id) = s.mailbox_profile();
         let head = self.head(&mc_id, &name, rems(1.75), cx);
-        let chip = widgets::chip(cx.theme().primary).child("Lead");
+        let chip = lead_chip(cx);
         let mut bits: Vec<String> = Vec::new();
         if g.owner == self.store.read(cx).mailbox_id() {
             bits.push("Made the group".into());
@@ -2780,6 +2780,12 @@ fn pack_name(e: &Event) -> String {
 fn hits(text: &str, words: &[String]) -> bool {
     let lower = text.to_lowercase();
     words.iter().all(|w| lower.contains(w.as_str()))
+}
+
+/// The chip beside the name of whoever leads. The UI font's capitals sit a
+/// little below the middle of their line, so centring alone leaves it high.
+fn lead_chip(cx: &App) -> impl IntoElement + use<> {
+    widgets::chip(cx.theme().primary).mt_0p5().child("Lead")
 }
 
 /// Who leads the first of `groups` that has one lead: `Some(None)` is the

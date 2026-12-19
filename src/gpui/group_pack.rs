@@ -371,9 +371,10 @@ fn sync_group_chip(store: &Entity<Store>, root: &Path, state: hopper::syncchip::
     let pulling = s.group_pulling(root);
     let pushing = s.pushing_at(root);
     let notes = s.sync_away_notes(root);
+    let kept = if matches!(state, SyncState::Differs { .. }) { hopper::synccore::cards::kept_line(&s.sync_drift_rows(root)) } else { None };
     let line = match s.group_pulled(root) {
         Some((t, _)) => t.to_string(),
-        None => gl.line.clone(),
+        None => kept.map_or_else(|| gl.line.clone(), str::to_string),
     };
     let mut actions: Vec<Action> = Vec::new();
     let (st, rt) = (store.clone(), root.to_path_buf());
@@ -445,7 +446,9 @@ fn sync_group_chip(store: &Entity<Store>, root: &Path, state: hopper::syncchip::
             let (st, rt) = (store.clone(), root.to_path_buf());
             Some(Rc::new(move |_, cx| {
                 let s = st.read(cx);
-                let (rows, settings) = (s.sync_drift_rows(&rt), s.settings_apart(&rt).to_vec());
+                let jar = |m: &str| s.instance(&rt).and_then(|i| i.addons.iter().find(|a| hopper::groupkey::is_addon(a, m))).map(|a| a.file_name.clone()).unwrap_or_default();
+                let rows = s.sync_drift_rows(&rt);
+                let settings = s.settings_apart(&rt).iter().map(|(m, n)| (m.clone(), jar(m), *n)).collect();
                 crate::sync_cards::apart_view(rows, settings, sync_env(&st, &rt), cx)
             }))
         }

@@ -452,6 +452,17 @@ pub fn drift_rows(e: &Engine, disk: &Snapshot) -> Vec<DriftRow> {
     e.drift(disk).into_iter().map(drift_row).chain(e.apart().into_iter().map(apart_row)).collect()
 }
 
+/// What to say above the rows when some were kept here under a lead: those
+/// changed in Hopper, not outside it. `None`: the usual words hold.
+pub fn kept_line(rows: &[DriftRow]) -> Option<&'static str> {
+    match rows.iter().filter(|r| r.pinned).count() {
+        0 => None,
+        1 if rows.len() == 1 => Some("You changed it while someone else led the group. Nobody gets it unless you send it."),
+        n if n == rows.len() => Some("You changed them while someone else led the group. Nobody gets them unless you send them."),
+        _ => Some("They are only on this PC. Only you see this."),
+    }
+}
+
 /// The row of something this PC kept for itself under a lead.
 pub fn apart_row(a: super::lead::Apart) -> DriftRow {
     let is_mod = matches!(a.key, Key::Mod(_));
@@ -903,6 +914,17 @@ mod tests {
         assert_eq!((off.short, off.file.as_str()), ("turned off", "cf:1076278"));
         let loader = drift_row(Drift { key: Key::Loader, expected: Value::Text("a".into()), found: Value::Text("b".into()) });
         assert_eq!(loader.file, "");
+    }
+
+    #[test]
+    fn what_was_kept_under_a_lead_is_not_called_a_change_outside_hopper() {
+        let outside = drift_row(Drift { key: Key::Mod("cf:1".into()), expected: file("a.jar"), found: Value::Gone });
+        let kept = DriftRow { pinned: true, ..outside.clone() };
+        assert_eq!(kept_line(&[]), None);
+        assert_eq!(kept_line(&[outside.clone()]), None);
+        assert!(kept_line(&[kept.clone()]).unwrap().starts_with("You changed it while"));
+        assert!(kept_line(&[kept.clone(), kept.clone()]).unwrap().starts_with("You changed them while"));
+        assert_eq!(kept_line(&[kept, outside]), Some("They are only on this PC. Only you see this."));
     }
 
     #[test]
