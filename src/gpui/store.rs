@@ -725,6 +725,8 @@ pub struct Store {
     /// Read the groups on the next publish tick; when they were last read.
     groups_due: bool,
     groups_at: Option<Instant>,
+    /// They are being read now.
+    groups_reading: bool,
     /// When the friend list is read again (see `friends::FriendReads`).
     friend_reads: friends::FriendReads,
     /// Open invite codes, one per purpose (plain, or following a pack).
@@ -1137,6 +1139,7 @@ impl Store {
             mailbox_groups: Vec::new(),
             groups_due: true,
             groups_at: None,
+            groups_reading: false,
             friend_reads: Default::default(),
             mailbox_invites: Vec::new(),
             mailbox_sig: 0,

@@ -856,6 +856,51 @@ impl Store {
         );
     }
 
+    /// Whether the mailbox lets a group have one lead (an older one doesn't,
+    /// and the choice stays hidden).
+    pub fn groups_can_have_lead(&self) -> bool {
+        self.mailbox.as_ref().is_some_and(|m| m.has_leads())
+    }
+
+    /// Owner only: whose changes to the group's packs count; empty: everyone's.
+    pub fn set_group_lead(&mut self, id: &str, lead: &str, cx: &mut Context<Self>) {
+        let (id, lead) = (id.to_string(), lead.to_string());
+        self.mailbox_do(
+            move |mb| {
+                mb.set_lead(&id, &lead)?;
+                Ok(String::new())
+            },
+            |_, _| {},
+            cx,
+        );
+    }
+
+    /// The group's lead, when that is someone else: their id and name.
+    pub fn group_followed(&self, id: &str) -> Option<(String, String)> {
+        let me = self.mailbox_id();
+        let g = self.settings.friend_groups.iter().find(|g| g.id == id).filter(|g| g.follows(&me))?;
+        let name = self
+            .mailbox_groups
+            .iter()
+            .find(|x| x.id == id)
+            .and_then(|x| x.members.iter().find(|m| m.id == g.lead))
+            .map(|m| m.name.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "the lead".into());
+        Some((g.lead.clone(), name))
+    }
+
+    /// The same for the group the copy at `root` is in.
+    pub fn lead_followed(&self, root: &Path) -> Option<String> {
+        self.group_followed(&self.group_copy(root)?.group).map(|(_, name)| name)
+    }
+
+    /// Who leads each group is known as of the last event read. Until then
+    /// nothing is sent to a group: it may have a lead now.
+    pub(super) fn groups_fresh(&self) -> bool {
+        self.groups_at.is_some() && !self.groups_due && !self.groups_reading
+    }
+
     // ---- The rest of the store calls these -------------------------------
 
     /// Starts the mailbox account and its feed. Safe to call often.
@@ -971,6 +1016,7 @@ impl Store {
         self.mailbox_error = None;
         self.mailbox_heard = false;
         self.friend_reads = FriendReads::default();
+        self.groups_due = true;
         self.mailbox_invites.clear();
         self._mailbox_watch = None;
         self._mailbox_publish = None;
@@ -1714,6 +1760,8 @@ impl Store {
                 // This PC's own choices: `set_friend_groups` keeps them.
                 stopped: Vec::new(),
                 owner_only: false,
+                lead: g.lead.clone(),
+                lead_seq: g.lead_seq,
             })
             .collect();
         let left: Vec<String> = self
@@ -2087,6 +2135,7 @@ impl Store {
                     groups = s.groups_due || s.groups_at.is_none_or(|t| t.elapsed() >= GROUPS_EVERY);
                     if groups {
                         s.groups_due = false;
+                        s.groups_reading = true;
                         s.groups_at = Some(now);
                     }
                 }
@@ -2104,6 +2153,7 @@ impl Store {
                         .await
                 };
                 this.update(cx, |s, cx| {
+                    s.groups_reading = false;
                     match groups {
                         Some(Ok(g)) => s.got_groups(g, cx),
                         Some(Err(e)) => {
@@ -2143,7 +2193,7 @@ impl Store {
 
     /// What to send now, if anything changed.
     fn publish_work(&mut self) -> Option<PublishWork> {
-        if self.publish_failed_at.is_some_and(|t| t.elapsed() < RETRY_AFTER) {
+        if self.publish_failed_at.is_some_and(|t| t.elapsed() < RETRY_AFTER) || !self.groups_fresh() {
             return None;
         }
         let retry = self.publish_failed_at.take().is_some();
@@ -2184,6 +2234,8 @@ impl Store {
                 let mut cfg = c.configs.clone();
                 cfg.relay_reset();
                 serde_json::to_string(&cfg).unwrap_or_default().hash(&mut h);
+                // A lead set, handed over or gone, and what is only here.
+                (c.configs.era, self.stays_home(c), self.sync_differs_on_purpose(&c.local)).hash(&mut h);
             }
             h.finish()
         };
@@ -2199,15 +2251,24 @@ impl Store {
                 let copy = copies
                     .iter()
                     .find(|c| c.local == p.inst && c.inst == p.inst && p.groups.contains(&c.group))
-                    .map(|c| CopyOut { copy: c.clone(), member: false });
+                    .map(|c| CopyOut { copy: c.clone(), member: false, home: self.stays_home(c) });
                 Some((inst, p, copy))
             })
             .collect();
+        // Someone who joins starts from the sharer's code: while another
+        // member leads, or the sharer's copy has something only there, the
+        // code the group has stays (the changes since come as records). A
+        // first share goes out, and so does what a friend gets directly.
+        for (inst, p, copy) in &mut packs {
+            let Some(c) = copy.as_ref().filter(|c| c.home || self.sync_differs_on_purpose(&inst.id)) else { continue };
+            let sent = self.settings.mailbox_sent.iter().any(|s| s.inst == inst.id && s.group == c.copy.group);
+            p.groups.retain(|g| !(sent && *g == c.copy.group));
+        }
         // A member's copy goes to the group under the pack's own id.
         for c in copies.iter().filter(|c| c.local != c.inst) {
             let Some(inst) = self.instances.iter().find(|i| i.id == c.local) else { continue };
             let to = PublishTo { inst: c.local.clone(), to: Vec::new(), groups: vec![c.group.clone()] };
-            packs.push((inst.clone(), to, Some(CopyOut { copy: c.clone(), member: true })));
+            packs.push((inst.clone(), to, Some(CopyOut { copy: c.clone(), member: true, home: self.stays_home(c) })));
         }
         // "Share my changes: When I press Push": a pack with changes of its
         // own stays on this PC until the player sends it. Not sending it is
@@ -2233,6 +2294,13 @@ impl Store {
             instances_root: PathBuf::from(&self.settings.instances_root),
             pack_sigs,
         })
+    }
+
+    /// The copy's shared settings don't go to the group: someone else leads
+    /// it, or it isn't settled yet who does ([`Store::config_tick`]).
+    fn stays_home(&self, c: &PackCopy) -> bool {
+        let me = self.mailbox_id();
+        self.settings.friend_groups.iter().find(|g| g.id == c.group).is_some_and(|g| g.follows(&me) || c.configs.era != g.lead_seq)
     }
 
     fn publish_done(&mut self, done: PublishDone, cx: &mut Context<Self>) {
@@ -2436,6 +2504,15 @@ fn waiting_line(names: &[String], down: bool, sending: bool) -> Option<String> {
 struct CopyOut {
     copy: PackCopy,
     member: bool,
+    /// Its shared settings stay on this PC ([`Store::stays_home`]).
+    home: bool,
+}
+
+impl CopyOut {
+    /// The shared settings it sends, as `config_sync::payload` gives them.
+    fn payload(&self) -> (String, Option<hopper::configsync::Configs>, bool) {
+        if self.home { Default::default() } else { super::config_sync::payload(&self.copy.configs) }
+    }
 }
 
 /// A group copy that went out: its number, and what shared settings it carried.
@@ -2535,7 +2612,7 @@ impl PublishWork {
             // what the pack and its mods do is the sync core's (`~sync:`).
             // The code only has to look like one to the mailbox.
             if let Some(c) = copy.as_ref().filter(|c| c.member) {
-                let (configs, carried, too_big) = super::config_sync::payload(&c.copy.configs);
+                let (configs, carried, too_big) = c.payload();
                 if configs.is_empty() {
                     // Nothing of the copy's to send is as good as sent: left
                     // out of `sent_ids`, the copy would read as "waiting to be
@@ -2561,6 +2638,11 @@ impl PublishWork {
                 }
                 continue;
             }
+            // Nothing of it goes out now: as good as sent.
+            if plan.to.is_empty() && plan.groups.is_empty() {
+                out.sent_ids.push(inst.id.clone());
+                continue;
+            }
             let (relay_inst, key) = (inst.id.clone(), inst.root.file_name().unwrap_or_default().to_string_lossy().into_owned());
             let j = jobs.start_quiet(format!("Sharing {}", inst.name));
             let made = hopper::sharecode::make(&inst, &j);
@@ -2579,7 +2661,7 @@ impl PublishWork {
             };
             // The sharer's own copy carries the group's shared mod settings
             // along, so a member who was away catches up from this recipe.
-            let (configs, carried, too_big) = copy.as_ref().map(|c| super::config_sync::payload(&c.copy.configs)).unwrap_or_default();
+            let (configs, carried, too_big) = copy.as_ref().filter(|c| plan.groups.contains(&c.copy.group)).map(CopyOut::payload).unwrap_or_default();
             match mb.publish_with(&plan.to, &plan.groups, &relay_inst, &key, &inst.name, &made.code, &made.left_out, &Default::default(), &configs) {
                 Ok(sent) => {
                     out.sent_ids.push(inst.id.clone());

@@ -72,7 +72,7 @@ fn sent_rows() -> Vec<SentRow> {
             last: 1,
             changes: steps
                 .into_iter()
-                .map(|s| Change { dot: s.by, key: s.key, was: s.from, now: s.to, name: s.name, lamport: 1, seen: Seen::default(), online_at: now - ago, batch: String::new(), why: s.why })
+                .map(|s| Change { dot: s.by, key: s.key, was: s.from, now: s.to, name: s.name, lamport: 1, seen: Seen::default(), online_at: now - ago, batch: String::new(), why: s.why, era: 0 })
                 .collect(),
         },
         have: have.iter().map(|n| (String::new(), n.to_string())).collect(),

@@ -84,6 +84,15 @@ impl Store {
         (!friends.is_empty() || !groups.is_empty()).then_some(SyncedWith { groups, friends })
     }
 
+    /// The same without the groups another member leads: a change made here
+    /// doesn't reach those.
+    pub fn changes_reach(&self, root: &Path) -> Option<SyncedWith> {
+        let mut with = self.synced_with(root)?;
+        let led: Vec<String> = self.mailbox_groups().iter().filter(|g| self.group_followed(&g.id).is_some()).map(|g| name_or(&g.name, "your group")).collect();
+        with.groups.retain(|g| !led.contains(g));
+        (!with.friends.is_empty() || !with.groups.is_empty()).then_some(with)
+    }
+
     /// Who losing these files reaches, for the Remove dialog: the friends and
     /// groups that keep the pack the same, unless every one of the mods is
     /// marked "Only on this PC" (that removal stays here). `None` when nobody.
@@ -93,7 +102,7 @@ impl Store {
         if !shared {
             return None;
         }
-        self.synced_with(root)
+        self.changes_reach(root)
     }
 
     /// Before turning off (`remove`: removing) these files: the locked mods
@@ -111,7 +120,7 @@ impl Store {
         if picked.is_empty() {
             return None;
         }
-        let with = self.synced_with(root)?;
+        let with = self.changes_reach(root)?;
         let keys: Vec<String> = picked.iter().map(|(k, _)| k.clone()).collect();
         hopper::onlyhere::mark_here(&mut inst, &keys);
         let kept = keys.iter().filter_map(|k| Some((k.clone(), inst.only_here.remove(k)?))).collect();

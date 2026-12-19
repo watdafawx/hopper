@@ -790,6 +790,13 @@ impl Store {
             .collect()
     }
 
+    /// The ones this PC can send a jar to: not those another member leads.
+    pub fn jar_groups_open(&self) -> Vec<JarGroup> {
+        let mut g = self.jar_groups();
+        g.retain(|g| self.group_followed(&g.id).is_none());
+        g
+    }
+
     /// Who answered the jar this PC sent to `group`, with the names the
     /// player knows. `None` when that isn't known: the service can't say (an
     /// older one), or hasn't been asked yet, or doesn't have the jar any more.
@@ -825,7 +832,7 @@ impl Store {
     /// Whether the menu offers "Share with ..." for this mod: files can be
     /// sent, the mod is a jar on no site, and a group is there to get it.
     pub fn jar_can_share(&self, a: &Addon) -> bool {
-        self.jar_sharing() && is_local_jar(a) && !self.jar_groups().is_empty()
+        self.jar_sharing() && is_local_jar(a) && !self.jar_groups_open().is_empty()
     }
 
     /// The groups this jar is shared with now (by the name it lands under).
@@ -910,6 +917,12 @@ impl Store {
     }
 
     fn jar_offer_here(&self, o: &Offer, root: &Path) -> bool {
+        // With a lead, a jar of anyone else's is no question for the others.
+        let me = self.mailbox_id();
+        let led = self.settings.friend_groups.iter().find(|g| g.id == o.group).map_or("", |g| g.lead.as_str());
+        if !led.is_empty() && o.from != led && o.from != me {
+            return false;
+        }
         self.jar_root_for(&o.group, &o.from).is_some_and(|r| r == root)
     }
 
