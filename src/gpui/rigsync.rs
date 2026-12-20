@@ -2152,8 +2152,8 @@ impl SyncPanel {
         // The update dialog closes on Update; the button follows the update.
         let pack_job = self.store.read(cx).pack_job(&server.root);
         let pack_btn = cf_pack.then(|| {
-            if let Some((to, j)) = &pack_job {
-                let line = crate::library::pack_job_line(to, j);
+            if let Some((doing, j)) = &pack_job {
+                let line = crate::library::pack_job_line(doing, j);
                 let b = Button::new("server-pack-update").small().w_full().icon(IconName::Package).label(line.clone());
                 return widgets::busy_button(b, j.progress, cx).tooltip(format!("{line}. Tasks has the details"));
             }

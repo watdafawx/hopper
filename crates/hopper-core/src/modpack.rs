@@ -2009,6 +2009,7 @@ fn apply_pack(
     });
     let (staged, pending) = sort_fetched(got, job)?;
 
+    job.detail("Putting files in place");
     // Everything is here: now change the instance. Pack mods dropped by
     // the new version go to backups; mods you added stay.
     inst.game_version = manifest.minecraft.version.clone();
@@ -2031,7 +2032,6 @@ fn apply_pack(
     // The files moved: record them before anything else can fail.
     inst.save()?;
 
-    job.detail("Copying overrides");
     let mut stash = overrides.map(|_| Stash::new(&inst.root));
     prepare_overrides(&mut stash, overrides)?;
     let n = extract_overrides(

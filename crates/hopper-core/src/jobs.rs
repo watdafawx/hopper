@@ -171,7 +171,8 @@ impl JobState {
     /// says "Downloading (37/214)" (its own detail is the file it's on),
     /// which the button's label turns into "Downloading 17% · 37/214".
     pub fn busy_detail(&self) -> String {
-        match self.count().filter(|_| !self.done) {
+        // Once the last file is here it's on to something else.
+        match self.count().filter(|o| !self.done && (o.done < o.total || self.detail.starts_with("Downloading"))) {
             Some(o) => format!("{} ({}/{})", if o.unit == Unit::Changes { "Applying" } else { "Downloading" }, o.done.min(o.total), o.total),
             None => self.detail.clone(),
         }

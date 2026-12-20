@@ -235,6 +235,26 @@ impl PackMark {
     pub fn goes_back(&self) -> bool {
         self.back.unwrap_or(self.undone)
     }
+
+    /// The same version put on again.
+    pub fn again(&self) -> bool {
+        let was = self.before.as_ref().map_or(0, |b| match &b.server {
+            Some(m) => m.pack_file_id,
+            None => b.pack.as_ref().map_or(0, |p| p.file_id),
+        });
+        was != 0 && was == self.file_id
+    }
+
+    /// The words around the pack's name and its version: ("Updated pack",
+    /// "to").
+    pub fn words(&self) -> (&'static str, &'static str) {
+        match () {
+            _ if self.again() && self.undone => ("Undid reinstall of pack", "at"),
+            _ if self.again() => ("Reinstalled pack", "at"),
+            _ if self.goes_back() => ("Rolled back pack", "to"),
+            _ => ("Updated pack", "to"),
+        }
+    }
 }
 
 /// An instance's or server's own pack record before a pack update: what
@@ -295,16 +315,17 @@ pub fn mark_pack(root: &Path, since: u64, m: &PackMark) {
     }
 }
 
-/// The update `m` was undone whole: its notes of the mods it brought go.
-/// Those that came in an older one's place show with that one ([`history`]),
+/// The update `m` was undone whole: its notes of the mods it brought or
+/// turned on or off go. Those that came in an older one's place show with that one ([`history`]),
 /// so without it they would surface as "3 added" of an update that is gone.
-pub(crate) fn forget_adds(root: &Path, m: &PackMark) {
+pub(crate) fn forget_notes(root: &Path, m: &PackMark) {
+    use crate::actor::Did;
     for d in fs::read_dir(root.join(crate::sync::BACKUP_DIR)).into_iter().flatten().flatten() {
         let dir = d.path();
         if read_pack(&dir).as_ref() != Some(m) {
             continue;
         }
-        for r in crate::actor::read_records(&dir).into_iter().filter(|r| r.did == crate::actor::Did::Added) {
+        for r in crate::actor::read_records(&dir).into_iter().filter(|r| matches!(r.did, Did::Added | Did::On | Did::Off)) {
             crate::actor::forget_record(&dir, &r.key, r.did);
         }
     }
@@ -1467,6 +1488,7 @@ impl Set {
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "when": self.when, "size": self.size(), "pack": self.pack,
+            "pack_words": self.pack.as_ref().map(PackMark::words),
             // The version it moved to ("" for no Minecraft change), as panels
             // from before "mc" sent it; "mc" is the whole change.
             "minecraft": self.minecraft.as_ref().map(|m| m.to.clone()).unwrap_or_default(), "mc": self.minecraft,
@@ -1556,12 +1578,15 @@ fn guess(path: &Path, name: &str) -> String {
     format!("{folder}/{clean}")
 }
 
-/// How many entries History holds from after `since` (a set's time, in
-/// seconds), and the newest time. A directory listing only, so it's cheap
-/// enough to poll for the History button's badge.
+/// How many entries History shows from after `since` (a set's time, in
+/// seconds), and the newest time. One pack update or bulk action spreads
+/// over many folders and counts once, as [`history`] joins them. Only the
+/// folders from after `since` are looked into, so it's cheap enough to poll
+/// for the History button's badge.
 pub fn count_since(root: &Path, since: i64) -> (usize, i64) {
     let base = root.join(crate::sync::BACKUP_DIR);
-    let (mut n, mut newest) = (0, 0);
+    let mut newest = 0;
+    let mut fresh: Vec<(i64, PathBuf)> = Vec::new();
     for e in fs::read_dir(base).into_iter().flatten().flatten() {
         let Ok(when) = e.file_name().to_string_lossy().parse::<i64>() else { continue };
         // A folder holding only its bookkeeping is not an entry.
@@ -1575,8 +1600,22 @@ pub fn count_since(root: &Path, since: i64) -> (usize, i64) {
         }
         newest = newest.max(when);
         if when > since {
-            n += 1;
+            fresh.push((when, e.path()));
         }
+    }
+    fresh.sort_by_key(|(when, _)| std::cmp::Reverse(*when));
+    let mut n = 0;
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut last: Option<PackMark> = None;
+    for (_, dir) in &fresh {
+        let pack = read_pack(dir);
+        let mut batches: Vec<String> = crate::actor::read_tags(dir).into_values().map(|t| t.batch).collect();
+        batches.extend(crate::actor::read_records(dir).into_iter().map(|r| r.batch));
+        batches.retain(|b| !b.is_empty());
+        let known = batches.iter().any(|b| seen.contains(b)) || (pack.is_some() && pack == last);
+        seen.extend(batches);
+        n += usize::from(!known);
+        last = pack;
     }
     (n, newest)
 }
@@ -3195,6 +3234,9 @@ mod tests {
         fs::remove_file(base.join("1100").join(PACK)).unwrap();
         let sets = history(&root);
         assert_eq!(sets.iter().map(|s| s.files.len()).collect::<Vec<_>>(), [1, 4, 1]);
+        // The badge counts the rows, not the folders.
+        assert_eq!(count_since(&root, 0), (3, 1100));
+        assert_eq!(count_since(&root, 1003), (2, 1100));
         assert_eq!(sets[1].when, 1009);
         assert_eq!(sets[1].pack.as_ref(), Some(&atm));
         assert!(sets[0].pack.is_none() && sets[2].pack.is_none());
@@ -3230,6 +3272,10 @@ mod tests {
         let m = PackMark { before: Some(before), file_id: 200, ..PackMark::new("ATM".into(), "1.81.0".into()) };
         mark_pack(&root, 1000, &m);
         assert_eq!(read_pack(&a), Some(m.clone()));
+        assert_eq!(m.words(), ("Updated pack", "to"));
+        let again = PackMark { file_id: 100, ..m.clone() };
+        assert_eq!(again.words(), ("Reinstalled pack", "at"));
+        assert_eq!(PackMark { undone: true, ..again }.words(), ("Undid reinstall of pack", "at"));
         // A mark an older Hopper wrote has only a name and a version.
         fs::write(b.join(PACK), br#"{"name":"ATM","version":"1.79.0"}"#).unwrap();
         let old = read_pack(&b).unwrap();

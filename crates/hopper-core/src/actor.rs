@@ -1521,8 +1521,9 @@ mod tests {
         assert_eq!(sets[0].when, 1009);
         assert_eq!(sets[0].summary(), "1 mod added, 2 turned off");
         assert_eq!(sets[0].headline().as_deref(), Some("Updated from Robin's All the Mods 10"));
-        // The badge counts them as entries.
-        assert_eq!(crate::backups::count_since(&root, 0).0, 3);
+        // The badge counts what History shows: one entry.
+        assert_eq!(crate::backups::count_since(&root, 0), (1, 1009));
+        assert_eq!(crate::backups::count_since(&root, 1009), (0, 1009));
         fs::remove_dir_all(&root).unwrap();
     }
 

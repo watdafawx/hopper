@@ -3797,6 +3797,11 @@ impl Store {
         self.pack_done.remove(root);
         let copy = self.is_sync_copy(root);
         let to = hopper::instance_ops::pack_version_label(&file.file_name);
+        let doing = match () {
+            _ if full.pack.as_ref().is_some_and(|p| p.file_id == file.id) => format!("Reinstalling {to}"),
+            _ if back => format!("Rolling back to {to}"),
+            _ => format!("Updating to {to}"),
+        };
         let server = self
             .server_of(root)
             .cloned()
@@ -3956,7 +3961,7 @@ impl Store {
             }
             Ok(Msg::Updated(full.root.clone(), Vec::new(), pages, Some(pid)))
         });
-        self.note_pack_job(root, id, to);
+        self.note_pack_job(root, id, doing);
         Some(id)
     }
 
@@ -3973,6 +3978,12 @@ impl Store {
         self.pack_ask = Some((root, Some((file, back))));
     }
 
+    /// The job of the last update of `root`, as soon as it ended (its
+    /// instance may not be read again yet).
+    pub fn pack_done_job(&self, root: &Path) -> Option<u64> {
+        self.pack_done.get(root).map(|d| d.job)
+    }
+
     /// Opens it on how the last update went.
     pub fn ask_pack_done(&mut self, root: PathBuf) {
         self.pack_ask = Some((root, None));
@@ -3983,9 +3994,9 @@ impl Store {
     }
 
     /// Notes a pack update running on the instance or server at `root`,
-    /// going to version `to`.
-    pub fn note_pack_job(&self, root: &Path, id: u64, to: String) {
-        self.pack_jobs.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf(), (id, to));
+    /// in words: "Updating to 8.8", "Reinstalling 8.8".
+    pub fn note_pack_job(&self, root: &Path, id: u64, doing: String) {
+        self.pack_jobs.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf(), (id, doing));
     }
 
     /// Each running pack update's job and whole percent.
@@ -3997,8 +4008,8 @@ impl Store {
         v
     }
 
-    /// The pack update running on `root`: the version it goes to and its
-    /// job. `None` once it ended (its toast says how).
+    /// The pack update running on `root`: what it does ("Updating to 8.8")
+    /// and its job. `None` once it ended (its toast says how).
     pub fn pack_job(&self, root: &Path) -> Option<(String, hopper::jobs::JobState)> {
         let mut m = self.pack_jobs.lock().unwrap_or_else(|e| e.into_inner());
         let (id, to) = m.get(root)?.clone();

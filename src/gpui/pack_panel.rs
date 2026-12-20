@@ -933,8 +933,7 @@ impl Render for PackPanel {
         let name = s.instance(&self.root).map(|i| i.name.clone()).unwrap_or_default();
         let running = s.pack_job(&self.root);
         let done = self.done(cx);
-        let (page, title, line, (body, foot)) = if let Some((to, j)) = running {
-            let title = if self.back { format!("Rolling back to {to}") } else { format!("Updating to {to}") };
+        let (page, title, line, (body, foot)) = if let Some((title, j)) = running {
             ("pack-run", title, "Close this any time, it keeps going".to_string(), self.running(&j, cx))
         } else if let Some(d) = done {
             let title = if d.back { format!("Rolled back to {}", d.to) } else { format!("Updated to {}", d.to) };

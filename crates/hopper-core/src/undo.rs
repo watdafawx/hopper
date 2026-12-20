@@ -432,6 +432,13 @@ pub fn put_back_as(inst: &mut Instance, f: &Saved, file: &cf::File, job: Option<
 /// Drops an entry's file (note or copy) from History once it's undone; an
 /// emptied folder goes too.
 fn forget(f: &Saved) {
+    // "Turned on" is noted twice, as the file set aside and as a record
+    // History hides behind it: both go, or the record would surface.
+    if f.change == crate::backups::Change::TurnedOn
+        && let (Some(dir), Some(a)) = (f.path.parent(), f.src.as_ref().and_then(|r| r.addon.as_ref()))
+    {
+        crate::actor::forget_record(dir, &crate::groupkey::addon_key(a), crate::actor::Did::On);
+    }
     let _ = fs::remove_file(&f.path);
     let _ = fs::remove_file(crate::backups::ref_path(&f.path));
     if let Some(dir) = f.path.parent() {
@@ -561,7 +568,7 @@ pub fn restore_pack(inst: &mut Instance, m: &crate::backups::PackMark, since: u6
             inst.save()?;
         }
     }
-    crate::backups::forget_adds(&root, m);
+    crate::backups::forget_notes(&root, m);
     let version = b.pack.as_ref().map(shown_version).unwrap_or_default();
     let file_id = match &b.server {
         Some(mk) => mk.pack_file_id,

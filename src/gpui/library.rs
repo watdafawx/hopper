@@ -1985,8 +1985,8 @@ impl LibraryView {
             sub.push_str(&format!(" · v{}", p.version));
         }
         // A pack update runs behind its closed dialog: the row says how far.
-        let pack_job = store.pack_job(root).map(|(to, j)| {
-            sub = pack_job_line(&to, &j);
+        let pack_job = store.pack_job(root).map(|(doing, j)| {
+            sub = pack_job_line(&doing, &j);
             j.progress
         });
         let name = inst.name.clone();
@@ -2554,7 +2554,7 @@ impl LibraryView {
                 None => "Update pack".to_string(),
             });
         }
-        store.pack_job(&inst.root).map(|(to, j)| pack_job_line(&to, &j))
+        store.pack_job(&inst.root).map(|(doing, j)| pack_job_line(&doing, &j))
     }
 
     /// `chip`: how much it says (`FactFold::chip`): 0 all its words,
@@ -2614,6 +2614,7 @@ impl LibraryView {
         let (_, j) = store.pack_job(&inst.root)?;
         let words = match (chip == 0, j.progress) {
             (true, _) => full.clone(),
+            (_, Some(p)) if p >= 1.0 => "Finishing".into(),
             (_, Some(p)) => format!("{}%", (p.clamp(0.0, 1.0) * 100.0).floor() as u32),
             (_, None) => "Updating".into(),
         };
@@ -2622,7 +2623,7 @@ impl LibraryView {
         // Started from the panel: back to it.
         let b = if self.pack.as_ref().is_some_and(|(r, ..)| *r == inst.root) {
             let root = inst.root.clone();
-            b.tooltip(format!("{full}{now_line}. Show the update")).on_click(cx.listener(move |this, _, _, cx| this.show_pack(&root, cx)))
+            b.disabled(false).tooltip(format!("{full}{now_line}. Show the update")).on_click(cx.listener(move |this, _, _, cx| this.show_pack(&root, cx)))
         } else {
             b.tooltip(format!("{full}{now_line}. Tasks has the details"))
         };
@@ -4427,13 +4428,13 @@ fn instance_menu(
 
 /// A running pack update in a line: "Updating to 1.80.0 · 66%", or what
 /// it waits on ("Updating to 1.80.0 · getting 2 files from CurseForge").
-pub(crate) fn pack_job_line(to: &str, j: &hopper::jobs::JobState) -> String {
-    let what = if to.is_empty() { "Updating".to_string() } else { format!("Updating to {to}") };
+pub(crate) fn pack_job_line(what: &str, j: &hopper::jobs::JobState) -> String {
     if j.detail.contains("CurseForge website") {
         return format!("{what} · getting files from CurseForge");
     }
     match j.progress {
+        Some(p) if p >= 1.0 => format!("{what} · finishing"),
         Some(p) => format!("{what} · {}%", (p.clamp(0.0, 1.0) * 100.0).floor() as u32),
-        None => what,
+        None => what.to_string(),
     }
 }

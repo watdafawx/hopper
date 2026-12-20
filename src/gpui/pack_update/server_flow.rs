@@ -516,7 +516,7 @@ impl UpdatePreview {
             });
             Ok(crate::store::Msg::ServersChanged)
         });
-        s.note_pack_job(&shown_root, id, to_v);
+        s.note_pack_job(&shown_root, id, if to_v.is_empty() { "Updating".into() } else { format!("Updating to {to_v}") });
         applying(|m| m.insert(id, ServerTarget { apply: Some(id), ..shown }));
         view.update(cx, |v, cx| {
             if let Some(t) = v.server.as_mut() {

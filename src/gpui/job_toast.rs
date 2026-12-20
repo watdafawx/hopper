@@ -23,7 +23,7 @@ pub fn ended(store: &Entity<Store>, j: &JobState, window: &mut Window, cx: &mut 
     // What an install brought in, for Undo (a failed job has none to take out).
     let undo = j.toast.as_ref().filter(|_| kind != ToastKind::Failed).and_then(|t| t.root.clone().map(|r| (r, t.undo.clone()))).filter(|(_, f)| !f.is_empty());
     // A pack update that ended with its panel closed: Show opens it again.
-    let pack = j.toast.as_ref().and_then(|t| t.root.clone()).filter(|r| store.read(cx).pack_done(r).is_some_and(|d| d.job == j.id));
+    let pack = j.toast.as_ref().and_then(|t| t.root.clone()).filter(|r| store.read(cx).pack_done_job(r) == Some(j.id));
     let with_undo = |n: Notification| match (&undo, &pack) {
         (Some((root, files)), _) => with_undo(n, store.clone(), root.clone(), files.clone()),
         (None, Some(root)) if kind == ToastKind::Done => with_show(n, store.clone(), root.clone()),
