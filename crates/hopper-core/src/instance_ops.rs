@@ -1532,11 +1532,19 @@ pub fn pack_version_label(file_name: &str) -> String {
 /// [`pack_version_label`], else the version a spaced name ends in, else the
 /// name: "1.8.3" of "Cobblemon Official Modpack [Fabric] 1.8.3.zip".
 pub fn pack_version_or_name(file_name: &str) -> String {
+    let stem = file_name.trim_end_matches(".zip").trim_end_matches(".mrpack");
+    // Already a version: "15.0.0-beta.6" isn't a pack "15.0.0" at "beta.6".
+    if let Some((v, tag)) = stem.split_once('-')
+        && v.contains('.')
+        && v.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && ["alpha", "beta", "rc", "pre"].iter().any(|t| tag.starts_with(t))
+    {
+        return stem.to_string();
+    }
     let label = pack_version_label(file_name);
     if !label.is_empty() {
         return label;
     }
-    let stem = file_name.trim_end_matches(".zip").trim_end_matches(".mrpack");
     let version = |s: &str| s.contains('.') && s.trim_start_matches('v').starts_with(|c: char| c.is_ascii_digit());
     // "14.1.2 for 26.2": the version, then the Minecraft one.
     let last = stem.split(" for ").next().and_then(|s| s.rsplit(' ').next()).unwrap_or_default();
@@ -1567,6 +1575,8 @@ mod pack_version_label_tests {
             ("Server Files - Cobblemon Modpack [Fabric] 1.8.1.zip", "1.8.1"),
             ("ATM10-8.6.zip", "8.6"),
             ("My pack.zip", "My pack"),
+            ("15.0.0-beta.6", "15.0.0-beta.6"),
+            ("1.21.11-2.1", "2.1"),
             ("14.1.2 for 26.2", "14.1.2 for 26.2"),
             ("Optimized 14.1.2 for 26.2", "14.1.2"),
             ("", ""),

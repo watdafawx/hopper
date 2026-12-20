@@ -539,6 +539,8 @@ impl PackPanel {
         let (what, color) = match m.action {
             ModAction::Add => (format!("Added {}", v(&m.to)), theme.success),
             ModAction::Remove => ("Removed".to_string(), theme.danger),
+            // Many resource packs keep one file name, with no version in it.
+            ModAction::Update if v(&m.from) == v(&m.to) => (if self.back { "Older" } else { "Updated" }.to_string(), theme.muted_foreground),
             ModAction::Update => (format!("{} → {}", v(&m.from), v(&m.to)), theme.muted_foreground),
         };
         let this = cx.weak_entity();
