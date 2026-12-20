@@ -74,6 +74,8 @@ pub struct PackDone {
     pub since: u64,
     /// It went to an older version.
     pub back: bool,
+    /// The installed version put on again.
+    pub again: bool,
     pub wiped: bool,
 }
 
@@ -3895,7 +3897,7 @@ impl Store {
                     ..hopper::backups::PackMark::new(pack_name, shown.clone())
                 };
                 hopper::backups::mark_pack(&full.root, started, &mark);
-                let done = PackDone { job: job.id(), plan: plan.clone(), to: shown.clone(), file_id: mark.file_id, since: started, back, wiped: wipe };
+                let done = PackDone { job: job.id(), plan: plan.clone(), to: shown.clone(), file_id: mark.file_id, since: started, back, again: mark.again(), wiped: wipe };
                 let _ = tx.send(Msg::PackDone(full.root.clone(), Arc::new(done)));
             }
             if let Err(e) = updated {

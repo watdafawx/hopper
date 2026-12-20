@@ -470,7 +470,12 @@ impl PackPanel {
         let n = |a| list.iter().filter(|m| m.action == a).count();
         let (up, add, gone) = (n(ModAction::Update), n(ModAction::Add), n(ModAction::Remove));
         let mods = up + add + gone;
-        let words = if self.back { ["older", "back", "removed"] } else { ["updated", "added", "removed"] };
+        let words = match () {
+            _ if self.back => ["older", "back", "removed"],
+            // Yours may well be the newer ones.
+            _ if self.again => ["to the pack's version", "back", "removed"],
+            _ => ["updated", "added", "removed"],
+        };
         let detail = [up, add, gone].into_iter().zip(words).filter(|(n, _)| *n > 0).map(|(n, w)| format!("{n} {w}")).collect::<Vec<_>>().join(", ");
         let files = p.pack_files();
         let open = self.open.contains("mods");
@@ -899,14 +904,17 @@ impl PackPanel {
                 let what = format!("{} will stop the game at loading", count(self.stops, "problem"));
                 c.child(Self::fact(IconName::CircleAlert, cx.theme().danger, what, "Fixes are at the bottom of the instance's page", cx))
             })
-            .when(none, |c| c.child(Self::fact(IconName::Check, success, "Nothing of yours was in the way", "", cx)))
+            .when(none, |c| {
+                let (what, line) = if done.again { ("Pack files are the pack's again", "The ones you had changed are in History") } else { ("Nothing of yours was in the way", "") };
+                c.child(Self::fact(IconName::Check, success, what, line, cx))
+            })
             .children(lists)
             .child(self.pack(&done.plan, done.wiped, true, cx));
         let undo = Button::new("pack-undo")
             .outline()
             .w_full()
             .icon(IconName::Undo2)
-            .label(if done.back { "Undo" } else { "Undo update" })
+            .label(if done.back || done.again { "Undo" } else { "Undo update" })
             .loading(self.undoing)
             .disabled(hold.is_some() || self.undoing)
             .when_some(hold, |b, h| b.tooltip(h))
@@ -940,7 +948,11 @@ impl Render for PackPanel {
         let (page, title, line, (body, foot)) = if let Some((title, j)) = running {
             ("pack-run", title, "Close this any time, it keeps going".to_string(), self.running(&j, cx))
         } else if let Some(d) = done {
-            let title = if d.back { format!("Rolled back to {}", d.to) } else { format!("Updated to {}", d.to) };
+            let title = match () {
+                _ if d.again => format!("Reinstalled {}", d.to),
+                _ if d.back => format!("Rolled back to {}", d.to),
+                _ => format!("Updated to {}", d.to),
+            };
             let line = if self.undoing { s.counting(&self.root).unwrap_or_else(|| "Undoing".into()) } else { name };
             ("pack-done", title, line, self.after(&d, cx))
         } else {
