@@ -575,7 +575,7 @@ impl BackupsView {
         let lead = self.set_lead(set, faces, chevron.clone(), cx);
         let muted = cx.theme().muted_foreground;
         // "Updated pack All the Mods 10 to 1.80.0" ("Rolled back pack ..."
-        // once Undo all put it back, in the muted colour of put-back rows),
+        // to an older one; muted once Undo all did it, like put-back rows),
         // the pack's name cut short first when the row is narrow.
         let title = h_flex()
             .gap_1()
@@ -585,8 +585,8 @@ impl BackupsView {
                 div()
                     .flex_none()
                     .whitespace_nowrap()
-                    .text_color(change_color(Change::Updated, !pack.undone, cx))
-                    .child(if pack.undone { "Rolled back pack" } else { "Updated pack" }),
+                    .text_color(change_color(if pack.goes_back() { Change::RolledBack } else { Change::Updated }, !pack.undone, cx))
+                    .child(if pack.goes_back() { "Rolled back pack" } else { "Updated pack" }),
             )
             .child(div().min_w_0().truncate().whitespace_nowrap().font_semibold().child(pack.name.clone()))
             .when(!pack.version.is_empty(), |r| r.child(div().flex_none().whitespace_nowrap().child(format!("to {}", pack.version))))

@@ -206,6 +206,10 @@ pub struct PackMark {
     pub file_id: u64,
     /// This entry is an update put back; its mods read as rolled back.
     pub undone: bool,
+    /// It went to an older version ([`PackMark::goes_back`]). `None` in
+    /// marks made before Hopper kept it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub back: Option<bool>,
     /// Files the update added, which Undo all takes out again: History lists
     /// only what was set aside, and a new jar left beside the old one put
     /// back stops the game.
@@ -224,6 +228,12 @@ pub struct PackMark {
 impl PackMark {
     pub fn new(name: String, version: String) -> Self {
         PackMark { name, version, ..Default::default() }
+    }
+
+    /// "Rolled back pack", not "Updated pack": undoing a rollback goes
+    /// forward again.
+    pub fn goes_back(&self) -> bool {
+        self.back.unwrap_or(self.undone)
     }
 }
 
@@ -274,6 +284,44 @@ pub fn mark_pack(root: &Path, since: u64, m: &PackMark) {
             let _ = fs::write(d.path().join(PACK), &body);
         }
     }
+}
+
+/// `rel` is about to take the pack's copy, picked after the update that
+/// started at `since`. Part of that update, so its Undo reverses this too:
+/// your file is kept in the update's folder (unless the update kept it
+/// already), and one that isn't there goes again.
+pub fn join_update(root: &Path, since: u64, rel: &str) -> anyhow::Result<()> {
+    let mut dirs: Vec<(u64, PathBuf, PackMark)> = fs::read_dir(root.join(crate::sync::BACKUP_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|d| Some((d.file_name().to_str()?.parse().ok()?, d.path())))
+        .filter(|(stamp, _)| *stamp >= since)
+        .filter_map(|(stamp, d)| read_pack(&d).filter(|m| !m.undone).map(|m| (stamp, d, m)))
+        .collect();
+    dirs.sort_by_key(|(stamp, ..)| *stamp);
+    let Some((_, newest, _)) = dirs.last() else { return Ok(()) };
+    let path = root.join(rel);
+    if path.is_file() {
+        let kept = dirs.iter().any(|(_, d, _)| {
+            fs::read(d.join(ORIGINS)).ok().and_then(|b| serde_json::from_slice::<std::collections::HashMap<String, String>>(&b).ok()).is_some_and(|m| m.values().any(|r| r.eq_ignore_ascii_case(rel)))
+        });
+        if !kept {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let dest = (1..).map(|n| newest.join(if n == 1 { name.to_string() } else { format!("{n}-{name}") })).find(|p| !exists(p)).unwrap_or_default();
+            fs::copy(&path, &dest)?;
+            record(newest, &dest, rel);
+        }
+        return Ok(());
+    }
+    // The same mark in every folder: that is what makes them one entry.
+    for (_, d, mut m) in dirs {
+        if !m.came.iter().any(|c| c.eq_ignore_ascii_case(rel)) {
+            m.came.push(rel.to_string());
+            fs::write(d.join(PACK), serde_json::to_vec(&m)?)?;
+        }
+    }
+    Ok(())
 }
 
 fn read_pack(dir: &Path) -> Option<PackMark> {
@@ -1602,7 +1650,38 @@ pub fn history(root: &Path) -> Vec<Set> {
             }
         }
     }
-    group_packs(group_batches(sets))
+    let mut sets = group_packs(group_batches(sets));
+    // One swap is one entry here too: the old file and the note of the new
+    // one can sit in folders a second apart, joined only now. Undoing both
+    // would put the old file back and then take it out as "added".
+    for s in &mut sets {
+        let aside: std::collections::HashSet<u64> = s.files.iter().filter(|f| f.record.is_none()).filter_map(|f| f.src.as_ref().map(|r| r.project_id)).filter(|&p| p != 0).collect();
+        s.files.retain(|f| !(f.change == Change::Added && f.record.is_some() && f.src.as_ref().is_some_and(|r| aside.contains(&r.project_id))));
+    }
+    for s in sets.iter_mut().filter(|s| s.pack.is_some()) {
+        oldest_copies(&mut s.files);
+    }
+    sets.retain(|s| !s.files.is_empty());
+    sets
+}
+
+/// A file a pack update set aside twice (written, then changed again in its
+/// last second) is one entry: the oldest copy, how it was before the update.
+fn oldest_copies(files: &mut Vec<Saved>) {
+    // The folder's second, then "x.toml" before "2-x.toml" (`sync::backup`).
+    let age = |f: &Saved| {
+        let stamp: i64 = f.path.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()).and_then(|n| n.parse().ok()).unwrap_or(0);
+        let name = f.path.file_name().unwrap_or_default().to_string_lossy();
+        let own = f.restore_to.rsplit('/').next().unwrap_or_default();
+        let n: u32 = if name == own { 1 } else { name.split_once('-').and_then(|(n, _)| n.parse().ok()).unwrap_or(1) };
+        (stamp, n)
+    };
+    let mut first: std::collections::HashMap<String, (i64, u32)> = std::collections::HashMap::new();
+    for f in files.iter().filter(|f| f.record.is_none()) {
+        let a = age(f);
+        first.entry(f.restore_to.to_lowercase()).and_modify(|b| *b = (*b).min(a)).or_insert(a);
+    }
+    files.retain(|f| f.record.is_some() || first.get(&f.restore_to.to_lowercase()) == Some(&age(f)));
 }
 
 /// Joins the sets one pack update left, one after another, into one: it
@@ -2739,6 +2818,79 @@ mod tests {
         let set = sets.iter().find(|s| s.dir == dir).unwrap();
         assert_eq!(set.files.len(), 1, "{:?}", set.files.iter().map(|f| (&f.name, f.change)).collect::<Vec<_>>());
         assert_eq!(set.files[0].name, old_name);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// "Use pack's" and "Bring back" after an update are part of it, so its
+    /// Undo reverses them.
+    #[test]
+    fn a_choice_after_an_update_joins_its_entry() {
+        let root = std::env::temp_dir().join(format!("hopper-join-update-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let base = root.join(crate::sync::BACKUP_DIR);
+        for (when, name) in [(900, "before.toml"), (1000, "a.toml"), (1003, "b.toml")] {
+            fs::create_dir_all(base.join(when.to_string())).unwrap();
+            fs::write(base.join(when.to_string()).join(name), "old").unwrap();
+            record(&base.join(when.to_string()), &base.join(when.to_string()).join(name), &format!("config/{name}"));
+        }
+        mark_pack(&root, 1000, &PackMark::new("ATM10".into(), "8.8".into()));
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::write(root.join("config/a.toml"), "merged").unwrap();
+        fs::write(root.join("config/mine.toml"), "mine").unwrap();
+        // The update kept the old a.toml already, it never touched mine.toml,
+        // and gone.js isn't there.
+        for rel in ["config/a.toml", "config/mine.toml", "kubejs/gone.js"] {
+            join_update(&root, 1000, rel).unwrap();
+        }
+        let sets = history(&root);
+        assert_eq!(sets.len(), 2);
+        let mut back: Vec<_> = sets[0].files.iter().map(|f| f.restore_to.as_str()).collect();
+        back.sort();
+        assert_eq!(back, ["config/a.toml", "config/b.toml", "config/mine.toml"]);
+        assert_eq!(fs::read_to_string(base.join("1003/mine.toml")).unwrap(), "mine");
+        assert_eq!(sets[0].pack.as_ref().unwrap().came, ["kubejs/gone.js"]);
+        assert!(sets[1].pack.is_none(), "what came before it is left alone");
+        // Changed once more in the update's last second: the oldest is kept.
+        fs::write(base.join("1003/2-b.toml"), "merged").unwrap();
+        record(&base.join("1003"), &base.join("1003/2-b.toml"), "config/b.toml");
+        let sets = history(&root);
+        let b: Vec<_> = sets[0].files.iter().filter(|f| f.restore_to == "config/b.toml").collect();
+        assert_eq!(b.len(), 1);
+        assert!(b[0].path.ends_with("1003/b.toml"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A pack update swaps a mod while the clock ticks over: the old jar is
+    /// in one second's folder, the note of the new one in the next's. Still
+    /// one entry, or Undo takes out the jar it just put back.
+    #[test]
+    fn a_swap_across_two_seconds_is_one_entry() {
+        let root = std::env::temp_dir().join(format!("hopper-swap-seconds-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let base = root.join(crate::sync::BACKUP_DIR);
+        let (a, b) = (base.join("1000"), base.join("1001"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let (old_name, new_name) = ("shapewright-5.0.4+neoforge-1.21.1.jar", "shapewright-5.1.0+neoforge-1.21.1.jar");
+        let old = github_addon(old_name);
+        fs::write(a.join(old_name), b"jar").unwrap();
+        note_ids(&a.join(old_name), &cand_of(&old), true);
+        let record = |name: &str, project: u64| crate::actor::Record {
+            did: crate::actor::Did::Added,
+            key: format!("k{project}"),
+            addon: crate::instances::Addon { file_name: name.into(), project_id: project, ..old.clone() },
+            who: Default::default(),
+            batch: String::new(),
+            via: String::new(),
+            note: String::new(),
+            put: false,
+        };
+        // The same mod's new file, and a mod the pack really added.
+        fs::write(b.join(crate::actor::RECORDS_FILE), serde_json::to_vec(&vec![record(new_name, old.project_id), record("brand-new-1.0.jar", 77)]).unwrap()).unwrap();
+        mark_pack(&root, 1000, &PackMark::new("ATM10".into(), "8.5".into()));
+        let sets = history(&root);
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["brand-new-1.0.jar", old_name]);
         let _ = fs::remove_dir_all(&root);
     }
 

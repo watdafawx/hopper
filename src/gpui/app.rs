@@ -1393,6 +1393,12 @@ impl AppView {
                     }
                 }
                 for j in &ended {
+                    // The update panel is in view and says it, with Undo and
+                    // Play where the toast would sit.
+                    let done = hopper::jobs::toast_of(j).is_some_and(|t| t.0 == hopper::jobs::ToastKind::Done);
+                    if done && this.page == Page::Library && this.library.read(cx).pack_tells(j.id, cx) {
+                        continue;
+                    }
                     crate::job_toast::ended(&store_e, j, window, cx);
                 }
                 for (inst, url, file) in &waits {

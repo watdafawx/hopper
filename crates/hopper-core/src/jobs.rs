@@ -471,6 +471,11 @@ impl Jobs {
             .collect()
     }
 
+    /// One job by its id, quiet ones too: whoever started it may follow it.
+    pub fn get(&self, id: u64) -> Option<JobState> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).1.iter().find(|j| j.id == id).cloned()
+    }
+
     /// Quiet jobs that ended with a toast to show (a game start that says
     /// how much memory it got): not in the task list, still in the corner.
     pub fn quiet_toasts(&self) -> Vec<JobState> {

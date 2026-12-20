@@ -466,12 +466,12 @@ impl UpdatePreview {
         let again = Retry { picks: saved, clean, bring, job: 0, error: String::new() };
         let s = v.store.read(cx);
         let needs = Needs::of(s, &server);
-        let (shown_root, to_v) = (shown.server.root.clone(), hopper::undo::version_of(&p.plan.file.file_name));
+        let (shown_root, to_v) = (shown.server.root.clone(), hopper::instance_ops::pack_version_label(&p.plan.file.file_name));
         let failed = ServerTarget { apply: None, ..shown.clone() };
         let name = shown.server.name.clone();
         let id = s.spawn_job_id(format!("{} → {}", server.name, p.plan.file.display_name), move |job| {
             job.announce();
-            let to = hopper::undo::version_of(&p.plan.file.file_name);
+            let to = hopper::instance_ops::pack_version_label(&p.plan.file.file_name);
             let done_title = hopper::jobs::pack_done_title(&name, &to, p.from_file_id, p.plan.file.id);
             job.toast(done_title, format!("{name} didn't update"));
             let inst = failed.inst.clone();

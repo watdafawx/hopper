@@ -73,8 +73,6 @@ pub struct PackDone {
     pub wiped: bool,
 }
 
-
-
 pub enum Msg {
     SelfUpdate(SelfUpdate),
     /// What the background check found; applies only if nothing newer did.
@@ -3348,7 +3346,7 @@ impl Store {
 
     /// A job's progress (0..=1, when known) and whether it ended (and how).
     pub fn job_state(&self, id: u64) -> Option<hopper::jobs::JobState> {
-        self.jobs.snapshot().into_iter().find(|j| j.id == id)
+        self.jobs.get(id)
     }
 
     fn run_job(
@@ -3774,7 +3772,7 @@ impl Store {
         self.pack_updates.remove(&pid);
         self.pack_done.remove(root);
         let copy = self.is_sync_copy(root);
-        let to = hopper::undo::version_of(&file.file_name);
+        let to = hopper::instance_ops::pack_version_label(&file.file_name);
         let server = self
             .server_of(root)
             .cloned()
@@ -3814,7 +3812,7 @@ impl Store {
             // a pack's own version field is sometimes stale (Just Create SMP
             // 0.4 calls itself 0.1.0). CurseForge file ids only grow, so a
             // lower one is an older version.
-            let shown = hopper::undo::version_of(&file.file_name);
+            let shown = hopper::instance_ops::pack_version_label(&file.file_name);
             let shown = if shown.is_empty() { file.display_name.clone() } else { shown };
             let was = full.pack.as_ref().map_or(0, |p| p.file_id);
             let back = was != file.id && hopper::file_age::Age::installed(&full, pid, was, &[]).newer_than(&file.age());
@@ -3866,6 +3864,7 @@ impl Store {
                     came: did.came.clone(),
                     went: did.went.clone(),
                     stayed: if wipe { Vec::new() } else { plan.stayed.clone() },
+                    back: Some(back),
                     ..hopper::backups::PackMark::new(pack_name, shown.clone())
                 };
                 hopper::backups::mark_pack(&full.root, started, &mark);

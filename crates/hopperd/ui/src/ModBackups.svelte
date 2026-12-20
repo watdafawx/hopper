@@ -170,6 +170,10 @@
   }
   // A fold: Ctrl / Shift click picks or lets go of its files; a drag over it picks them.
   const kidsOf = (s) => s.files.map((f) => keyOf(s, f));
+  // To an older version; entries from before Hopper Server kept it only say
+  // whether they are an update put back.
+  const packBack = (p) => p.back ?? p.undone;
+
   function headClick(e, s) {
     if (e.ctrlKey || e.metaKey || e.shiftKey) {
       const kids = kidsOf(s);
@@ -404,7 +408,7 @@
                 {:else if open.has(setKey(s))}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}
                 <span class="col grow pk">
                   <span class="row t">
-                    <span class="ch" class:blue={!s.pack.undone} class:muted={s.pack.undone}>{s.pack.undone ? 'Rolled back pack' : 'Updated pack'}</span><b class="ell">{s.pack.name}</b>{#if s.pack.version}<span class="nw">to {s.pack.version}</span>{/if}
+                    <span class="ch" class:blue={!s.pack.undone && !packBack(s.pack)} class:warn={!s.pack.undone && packBack(s.pack)} class:muted={s.pack.undone}>{packBack(s.pack) ? 'Rolled back pack' : 'Updated pack'}</span><b class="ell">{s.pack.name}</b>{#if s.pack.version}<span class="nw">to {s.pack.version}</span>{/if}
                     {#if faces}<span class="chev">{#if open.has(setKey(s))}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}</span>{/if}
                   </span>
                   <span class="row cnts">

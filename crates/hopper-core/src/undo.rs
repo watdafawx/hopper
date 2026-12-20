@@ -444,7 +444,7 @@ fn shown_version(p: &crate::instances::PackRef) -> String {
     if !p.version.is_empty() {
         p.version.clone()
     } else {
-        version_of(&p.file_name)
+        crate::instance_ops::pack_version_label(&p.file_name)
     }
 }
 
@@ -529,7 +529,7 @@ pub fn restore_pack(inst: &mut Instance, m: &crate::backups::PackMark, since: u6
     crate::backups::mark_pack(
         &root,
         since,
-        &PackMark { name: m.name.clone(), version: version.clone(), before: Some(was), file_id, undone: true, came: m.went.clone(), went: m.came.clone(), stayed: Vec::new() },
+        &PackMark { name: m.name.clone(), version: version.clone(), before: Some(was), file_id, undone: true, back: Some(!m.goes_back()), came: m.went.clone(), went: m.came.clone(), stayed: Vec::new() },
     );
     Ok(PackRestore::Restored { version })
 }
@@ -814,12 +814,15 @@ mod tests {
         // that moves the pack on again.
         let sets = crate::backups::list(&dir);
         let put = sets[0].pack.clone().unwrap();
-        assert!(put.undone);
+        assert!(put.undone && put.goes_back());
         assert_eq!((put.version.as_str(), put.file_id), ("1.80.0", 100));
         let mut inst = crate::instances::load(&dir).unwrap();
         assert_eq!(restore_pack(&mut inst, &put, 5000).unwrap(), PackRestore::Restored { version: "1.81.0".into() });
         let now = crate::instances::load(&dir).unwrap();
         assert_eq!((now.pack.unwrap().file_id, now.loader.as_str(), now.game_version.as_str()), (200, "neoforge-21.1.300", "1.21.4"));
+        // Undoing a rollback goes forward: never "Rolled back pack".
+        let redo = crate::backups::list(&dir).into_iter().filter_map(|s| s.pack).find(|p| p.file_id == 200).unwrap();
+        assert!(redo.undone && !redo.goes_back());
         let _ = fs::remove_dir_all(&dir);
     }
 

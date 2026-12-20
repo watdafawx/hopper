@@ -1009,10 +1009,12 @@ impl UpdatePlan {
     }
 
     /// After the update: the pack's side of one thing that stayed yours. Only
-    /// the listed settings change in a settings file. Yours goes to History.
-    pub fn use_packs(&self, root: &Path, s: &Stayed) -> anyhow::Result<()> {
+    /// the listed settings change in a settings file. Yours goes to History,
+    /// and undoing the update (started at `since`) reverses this too.
+    pub fn use_packs(&self, root: &Path, since: u64, s: &Stayed) -> anyhow::Result<()> {
         use crate::configedit::{self, Edit, Format};
         let pack = self.pack_file(&s.rel)?;
+        crate::backups::join_update(root, since, &s.rel)?;
         if s.why == Why::Settings
             && let Some(f) = Format::of(&s.rel)
             && configedit::editable(&s.rel)
@@ -3472,7 +3474,8 @@ mod proof {
 
     /// History's Undo all of the update made since `since`.
     fn undo(inst: &mut Instance, since: u64) {
-        let sets = crate::backups::list(&inst.root);
+        // As the app does it.
+        let sets = crate::backups::history(&inst.root);
         let mark = sets.iter().find(|s| s.when >= since as i64 && s.pack.is_some()).and_then(|s| s.pack.clone()).expect("a pack entry");
         let files: Vec<_> = sets.iter().filter(|s| s.when >= since as i64 && s.pack.is_some()).flat_map(|s| s.files.clone()).filter(|f| f.change.undoable()).collect();
         let (n, at) = (files.len(), now());
@@ -3591,6 +3594,11 @@ mod proof {
         }
         println!("   {kept} changed settings checked in rewritten files");
 
+        for s in p1.stayed.iter().filter(|s| matches!(s.why, Why::Settings | Why::File | Why::Deleted)) {
+            p1.use_packs(&root, since, s).unwrap();
+            println!("   took the pack's {}", s.rel);
+        }
+        assert!(snap(&root).contains_key(&deleted), "brought back");
         println!("== undo");
         let t = Instant::now();
         undo(&mut inst, since);
@@ -3654,15 +3662,16 @@ mod proof {
         assert_eq!(clean.get("options.txt"), before.get("options.txt"));
         // Windows keeps a file's old spelling (636C0F.snbt, 636c0f.snbt): the
         // content is what counts.
-        let clean: Snap = clean.into_iter().map(|(k, v)| (k.to_lowercase(), v)).collect();
-        let ships: Snap = zip_overrides(&p3.new_zip, &p3.prefixes).unwrap().into_iter().map(|(k, v)| (k.to_lowercase(), v)).collect();
+        let lower = |m: Snap| m.into_iter().map(|(k, v)| (k.to_lowercase(), v)).collect::<Snap>();
+        let clean = lower(clean);
+        let ships = lower(zip_overrides(&p3.new_zip, &p3.prefixes).unwrap().into_iter().collect());
         let wrong: Vec<String> = ships.iter().filter(|(r, h)| !crate::packpicks::survives_wipe(r) && clean.get(*r) != Some(*h)).map(|(r, _)| r.clone()).collect();
         top("pack files that aren't the pack's", &wrong);
         assert!(wrong.is_empty(), "the pack's files are the pack's");
         let extra: Vec<String> = clean.keys().filter(|r| !ships.contains_key(*r) && WIPED.iter().any(|d| r.starts_with(d))).cloned().collect();
         top("left in the wiped folders", &extra);
         undo(&mut inst, since);
-        let (gone, came, changed) = differ(&before, &snap(&root));
+        let (gone, came, changed) = differ(&lower(before), &lower(snap(&root)));
         top("missing", &gone);
         top("left over", &came);
         top("different", &changed);

@@ -1289,9 +1289,12 @@ pub fn apply(
         },
     )?;
     // History shows what it set aside as one pack update, like an instance's.
-    let version = crate::undo::version_of(&p.pack.file_name);
+    let version = crate::instance_ops::pack_version_label(&p.pack.file_name);
     let version = if version.is_empty() { p.pack.display_name.clone() } else { version };
+    // Only CurseForge file ids grow with time.
+    let was = before.server.as_ref().map_or(0, |m| m.pack_file_id);
     let mark = crate::backups::PackMark {
+        back: (was != 0 && !crate::modrinth::is_mr(p.pack.mod_id)).then_some(p.pack.id < was),
         before: Some(before),
         file_id: p.pack.id,
         came,

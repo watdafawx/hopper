@@ -481,6 +481,11 @@ impl LibraryView {
         cx.notify();
     }
 
+    /// The pack update panel is in view and says how job `id` went.
+    pub fn pack_tells(&self, id: u64, cx: &App) -> bool {
+        self.dock_tenant(cx) == Some(Dock::Pack) && self.pack_shown().is_some_and(|p| p.read(cx).tells(id))
+    }
+
     fn pack_event(&mut self, e: &crate::pack_panel::PackPanelEvent, cx: &mut Context<Self>) {
         use crate::pack_panel::PackPanelEvent;
         match e {
@@ -488,9 +493,6 @@ impl LibraryView {
             // The window starts it on its next draw.
             PackPanelEvent::Play => self.pending_play = self.pack.as_ref().map(|(r, ..)| r.clone()),
             PackPanelEvent::Project(id) => {
-                if self.tab.class().is_none() {
-                    self.set_tab(InstTab::Mods, cx);
-                }
                 let id = *id;
                 self.addons.update(cx, |a, cx| a.open_peek(id, cx));
             }
@@ -3925,6 +3927,10 @@ impl Render for LibraryView {
             0.0
         };
         let pack = self.pack_shown().filter(|_| pack_shown).cloned();
+        if let (Some(p), Some((root, ..))) = (&pack, &self.pack) {
+            let n = self.addons.read(cx).stops(root);
+            p.update(cx, |p, cx| p.set_stops(n, cx));
+        }
         let pack_w = pack.as_ref().map_or(0.0, |p| {
             if p.read(cx).cap_to(dock_cap) {
                 p.update(cx, |_, cx| cx.notify());
@@ -4090,7 +4096,8 @@ impl LibraryView {
     /// one is open on a tab that shows it.
     fn peek_shown(&self, cx: &App) -> Option<Entity<crate::browse::BrowseView>> {
         Some(self.addons.read(cx).peek().clone()).filter(|p| {
-            (self.tab.class().is_some() || matches!(self.tab, InstTab::Server | InstTab::Datapacks))
+            // Over the pack update on any tab: its rows open mod pages.
+            (self.tab.class().is_some() || matches!(self.tab, InstTab::Server | InstTab::Datapacks) || self.pack_shown().is_some())
                 && self.selected.is_some()
                 && p.read(cx).is_open()
         })

@@ -68,8 +68,13 @@ pub struct PackPanel {
     backup: bool,
     /// The update started here, and why it failed.
     job: Option<u64>,
+    /// The last update started here: the panel says how it went, no toast.
+    told: Option<u64>,
     failed: Option<String>,
     undoing: bool,
+    /// Problems that will stop the game at loading, as the page's own notice
+    /// counts them ([`Self::set_stops`]).
+    stops: usize,
     /// Lists opened, by name.
     open: HashSet<&'static str>,
     /// Files that took the pack's copy after the update.
@@ -95,8 +100,10 @@ impl PackPanel {
             wipe: false,
             backup: false,
             job: None,
+            told: None,
             failed: None,
             undoing: false,
+            stops: 0,
             open: HashSet::new(),
             taken: HashSet::new(),
             log: None,
@@ -113,6 +120,14 @@ impl PackPanel {
     /// The panel's width now, in rem.
     pub fn panel_width(&self, window: &Window, cx: &App) -> f32 {
         self.panel.layout(self.store.read(cx).settings(), window).width
+    }
+
+    /// The page checked the mods: how many problems stop the game.
+    pub fn set_stops(&mut self, n: usize, cx: &mut Context<Self>) {
+        if self.stops != n {
+            self.stops = n;
+            cx.notify();
+        }
     }
 
     pub fn cap_to(&self, rem: Option<f32>) -> bool {
@@ -151,7 +166,7 @@ impl PackPanel {
         self.mc = hopper::packdiff::mc_change(&inst, &self.file);
         self.from = pack.version.clone();
         if self.from.is_empty() {
-            self.from = hopper::undo::version_of(&pack.file_name);
+            self.from = hopper::instance_ops::pack_version_label(&pack.file_name);
         }
         self.to = crate::versions::version_label(&self.file);
         (self.plan, self.go, self.log) = (None, false, None);
@@ -266,7 +281,13 @@ impl PackPanel {
             cx.notify();
             id
         });
+        self.told = self.job;
         cx.notify();
+    }
+
+    /// Whether the panel itself says how job `id` went.
+    pub fn tells(&self, id: u64) -> bool {
+        self.told == Some(id)
     }
 
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -292,7 +313,7 @@ impl PackPanel {
         self.taken.insert(rel.clone());
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let r = cx.background_spawn(async move { done.plan.use_packs(&root, &s) }).await;
+            let r = cx.background_spawn(async move { done.plan.use_packs(&root, done.since, &s) }).await;
             this.update_in(cx, |this, window, cx| {
                 if let Err(e) = r {
                     this.taken.remove(&rel);
@@ -349,7 +370,7 @@ impl PackPanel {
             .items_start()
             .gap_2p5()
             .py_1p5()
-            .child(Icon::new(icon).small().text_color(color).flex_none().mt_0p5())
+            .child(Icon::new(icon).small().text_color(color).flex_none().mt_1())
             .child(
                 v_flex()
                     .flex_1()
@@ -407,7 +428,7 @@ impl PackPanel {
             rows.push(yes(format!("Pack mods as you have them: {}", mods.join(", ")), String::new()));
         }
         if y.deleted > 0 {
-            rows.push(yes(format!("{} you deleted stay out", count(y.deleted, "pack script")), String::new()));
+            rows.push(yes(format!("{} you deleted {} out", count(y.deleted, "pack script"), if y.deleted == 1 { "stays" } else { "stay" }), String::new()));
         }
         for n in &p.needed {
             let by = if n.by.is_empty() { "One of your mods" } else { n.by.as_str() };
@@ -633,8 +654,8 @@ impl PackPanel {
             Why::Refused => format!("{to} doesn't accept your value, so it has the pack's"),
             Why::File => format!("You and {to} changed the same lines"),
             Why::Merged => format!("Your lines and {to}'s are both in"),
-            Why::Script => "Yours, not touched".to_string(),
-            Why::Dropped => format!("{to} no longer has it"),
+            Why::Script => s.rel.rsplit_once('/').map_or("Yours", |(dir, _)| dir).to_string(),
+            Why::Dropped => format!("{to} doesn't have it"),
             Why::Deleted => "You deleted it, still gone".to_string(),
             Why::Quests => format!("Your quests are in {to}'s chapter"),
             Why::PackQuests => "Pack quests you changed are the pack's again".to_string(),
@@ -788,10 +809,10 @@ impl PackPanel {
             .when_some(paired, |c, l| c.child(widgets::fine_print(l, cx)))
             .child(self.whats_new(cx));
         let (icon, label) = match () {
-            _ if self.wipe && self.back => (IconName::Trash, format!("Wipe and go back to {}", self.to)),
+            _ if self.wipe && self.back => (IconName::Trash, format!("Wipe and roll back to {}", self.to)),
             _ if self.wipe && self.again => (IconName::Trash, "Wipe and reinstall".to_string()),
             _ if self.wipe => (IconName::Trash, "Wipe and update".to_string()),
-            _ if self.back => (IconName::Undo2, format!("Go back to {}", self.to)),
+            _ if self.back => (IconName::Undo2, format!("Roll back to {}", self.to)),
             _ if self.again => (IconName::RotateCcw, "Reinstall".to_string()),
             _ => (IconName::Download, "Update".to_string()),
         };
@@ -844,7 +865,7 @@ impl PackPanel {
                 self.files(done, "scripts", "Your scripts", "if a recipe breaks, look here first".into(), &[Why::Script, Why::Merged, Why::Deleted], cx),
                 self.files(done, "quests", "Your quests", String::new(), &[Why::Quests], cx),
                 self.files(done, "packs", "The pack's now", "yours is in History".into(), &[Why::Refused, Why::PackQuests], cx),
-                self.files(done, "dropped", "Kept, the pack dropped it", String::new(), &[Why::Dropped], cx),
+                self.files(done, "dropped", "Kept, not in the pack any more", String::new(), &[Why::Dropped], cx),
             ]
             .into_iter()
             .flatten()
@@ -853,6 +874,10 @@ impl PackPanel {
         let none = lists.is_empty();
         let body = v_flex()
             .gap_4()
+            .when(self.stops > 0, |c| {
+                let what = format!("{} will stop the game at loading", count(self.stops, "problem"));
+                c.child(Self::fact(IconName::CircleAlert, cx.theme().danger, what, "Fixes are at the bottom of the instance's page", cx))
+            })
             .when(none, |c| c.child(Self::fact(IconName::Check, success, "Nothing of yours was in the way", "", cx)))
             .children(lists)
             .child(self.pack(&done.plan, true, cx));
@@ -893,14 +918,14 @@ impl Render for PackPanel {
         // Of this panel's own update: one to another version starts anew.
         let done = s.pack_done(&self.root).filter(|d| d.plan.file.id == self.file.id);
         let (page, title, line, (body, foot)) = if let Some((to, j)) = running {
-            let title = if self.back { format!("Going back to {to}") } else { format!("Updating to {to}") };
+            let title = if self.back { format!("Rolling back to {to}") } else { format!("Updating to {to}") };
             ("pack-run", title, "Close this any time, it keeps going".to_string(), self.running(&j, cx))
         } else if let Some(d) = done {
-            let title = if d.back { format!("Back on {}", d.to) } else { format!("Updated to {}", d.to) };
-            ("pack-done", title, "Ready to play".to_string(), self.after(&d, cx))
+            let title = if d.back { format!("Rolled back to {}", d.to) } else { format!("Updated to {}", d.to) };
+            ("pack-done", title, name, self.after(&d, cx))
         } else {
             let title = match () {
-                _ if self.back => format!("Go back to {}", self.to),
+                _ if self.back => format!("Roll back to {}", self.to),
                 _ if self.again => format!("Reinstall {}", self.to),
                 _ => format!("Update to {}", self.to),
             };

@@ -1284,6 +1284,12 @@ impl AddonsView {
         self.missing.list.len() + self.missing.dups.iter().filter(|d| d.is_problem()).count() + self.missing.blockers.len()
     }
 
+    /// [`Self::load_problems`] that stop the game: none when it loaded fine
+    /// with them.
+    pub(crate) fn stops(&self, root: &std::path::Path) -> usize {
+        if self.missing.loaded_fine.is_some() { 0 } else { self.load_problems(root) }
+    }
+
     /// What stops play about this mod, for the marker on its row: it needs a
     /// mod that isn't installed, or the loader refuses it (or the last crash
     /// stopped at it). Only for problems the "Needs you" chip lists as
