@@ -426,7 +426,7 @@ impl PackPanel {
             rows.push(yes(format!("{added} you added"), String::new()));
         }
         if y.configs > 0 {
-            rows.push(yes(format!("{} you changed", count(y.configs, "config")), "Your settings stay, the rest of the file updates".into()));
+            rows.push(yes(format!("{} you changed", count(y.configs, "config")), format!("Your settings stay, the rest of the file {}", if self.back { "goes back" } else { "updates" })));
         }
         if y.scripts > 0 {
             rows.push(yes(format!("{} you added or changed", count(y.scripts, "script")), String::new()));
