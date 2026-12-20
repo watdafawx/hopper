@@ -1524,6 +1524,20 @@ pub fn pack_version_label(file_name: &str) -> String {
     crate::scan::short_version(&format!("{stem}.jar"))
 }
 
+/// [`pack_version_label`], else the version a spaced name ends in, else the
+/// name: "1.8.3" of "Cobblemon Official Modpack [Fabric] 1.8.3.zip".
+pub fn pack_version_or_name(file_name: &str) -> String {
+    let label = pack_version_label(file_name);
+    if !label.is_empty() {
+        return label;
+    }
+    let stem = file_name.trim_end_matches(".zip").trim_end_matches(".mrpack");
+    let version = |s: &str| s.contains('.') && s.trim_start_matches('v').starts_with(|c: char| c.is_ascii_digit());
+    // "14.1.2 for 26.2": the version, then the Minecraft one.
+    let last = stem.split(" for ").next().and_then(|s| s.rsplit(' ').next()).unwrap_or_default();
+    if !version(stem) && version(last) { last } else { stem }.to_string()
+}
+
 /// The version to name in "pack vX is out", from a Hopper Server's
 /// `/pack/check` reply: the newest one for the server's own Minecraft
 /// version (a pack for another game version is no update for its mods),
@@ -1539,7 +1553,22 @@ pub fn newer_pack_label(check: &serde_json::Value) -> Option<String> {
 
 #[cfg(test)]
 mod pack_version_label_tests {
-    use super::pack_version_label;
+    use super::{pack_version_label, pack_version_or_name};
+
+    #[test]
+    fn names_with_spaces() {
+        for (file, want) in [
+            ("Cobblemon Official Modpack [Fabric] 1.8.3.zip", "1.8.3"),
+            ("Server Files - Cobblemon Modpack [Fabric] 1.8.1.zip", "1.8.1"),
+            ("ATM10-8.6.zip", "8.6"),
+            ("My pack.zip", "My pack"),
+            ("14.1.2 for 26.2", "14.1.2 for 26.2"),
+            ("Optimized 14.1.2 for 26.2", "14.1.2"),
+            ("", ""),
+        ] {
+            assert_eq!(pack_version_or_name(file), want, "{file}");
+        }
+    }
 
     #[test]
     fn real_pack_file_names() {

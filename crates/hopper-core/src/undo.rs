@@ -501,7 +501,7 @@ impl PackRestore {
 /// The pack version a record shows to the player.
 fn shown_version(p: &crate::instances::PackRef) -> String {
     if !p.version.is_empty() {
-        p.version.clone()
+        crate::instance_ops::pack_version_or_name(&p.version)
     } else {
         crate::instance_ops::pack_version_label(&p.file_name)
     }
@@ -587,7 +587,7 @@ pub fn restore_pack(inst: &mut Instance, m: &crate::backups::PackMark, since: u6
     crate::backups::forget_notes(&root, m);
     // A server's record often names only its server pack's file.
     let version = b.pack.as_ref().map(shown_version).filter(|v| !v.is_empty());
-    let version = version.or_else(|| Some(crate::instance_ops::pack_version_label(&b.server.as_ref()?.server_pack))).unwrap_or_default();
+    let version = version.or_else(|| Some(crate::instance_ops::pack_version_or_name(&b.server.as_ref()?.server_pack))).unwrap_or_default();
     let file_id = match &b.server {
         Some(mk) => mk.pack_file_id,
         None => b.pack.as_ref().map_or(0, |p| p.file_id),
