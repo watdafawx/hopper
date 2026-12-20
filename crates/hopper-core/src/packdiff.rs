@@ -330,6 +330,59 @@ pub struct SettingDiff {
     pub changed_by_you: bool,
 }
 
+/// A line of your file beside the pack's ([`UpdatePlan::compare`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiffLine {
+    Same(String),
+    Yours(String),
+    Pack(String),
+    /// Lines both have, left out between two changes.
+    Gap(usize),
+}
+
+/// `yours` beside `theirs`, line by line, with 3 unchanged lines around each
+/// change and the rest left out as gaps.
+pub fn diff_lines(yours: &str, theirs: &str) -> Vec<DiffLine> {
+    use similar::ChangeTag;
+    let d = similar::TextDiff::from_lines(yours, theirs);
+    let mut out = Vec::new();
+    let mut at = 0;
+    let total = yours.lines().count();
+    for group in d.grouped_ops(3) {
+        let Some(start) = group.first().map(|o| o.old_range().start) else { continue };
+        if start > at {
+            out.push(DiffLine::Gap(start - at));
+        }
+        for op in &group {
+            for c in d.iter_changes(op) {
+                let t = c.value().trim_end_matches(['\n', '\r']).to_string();
+                out.push(match c.tag() {
+                    ChangeTag::Equal => DiffLine::Same(t),
+                    ChangeTag::Delete => DiffLine::Yours(t),
+                    ChangeTag::Insert => DiffLine::Pack(t),
+                });
+            }
+        }
+        at = group.last().map_or(at, |o| o.old_range().end);
+    }
+    if !out.is_empty() && total > at {
+        out.push(DiffLine::Gap(total - at));
+    }
+    out
+}
+
+/// A list setting's items on one side, each with whether only that side
+/// has it: what the pack added or you have that it doesn't.
+pub type ListSide = Vec<(String, bool)>;
+
+/// `yours` and `pack` as their list items, when both are plain lists
+/// (`["a", "b"]`), with the items only one side has marked.
+pub fn list_sides(yours: &str, pack: &str) -> Option<(ListSide, ListSide)> {
+    let (a, b) = (crate::configedit::list_items(yours)?, crate::configedit::list_items(pack)?);
+    let mark = |v: &[String], other: &[String]| v.iter().map(|i| (i.clone(), !other.contains(i))).collect();
+    Some((mark(&a, &b), mark(&b, &a)))
+}
+
 /// The settings where `yours` and `theirs` differ, and `theirs` with the
 /// settings you changed (from `base`) put back in, when `base` is known
 /// and that works. In a file whose settings the group shares (`shared`,
@@ -1052,6 +1105,58 @@ impl UpdatePlan {
         }
         fs::rename(&tmp, &path)?;
         Ok(())
+    }
+
+    /// After the update: yours again for one thing that took the pack's side
+    /// ([`Self::use_packs`]). A settings file gets your values of the listed
+    /// settings back; any other file your copy from the update's History
+    /// entry. What's there now goes to History, and undoing the update still
+    /// puts back exactly what you had.
+    pub fn use_yours(&self, root: &Path, since: u64, s: &Stayed) -> anyhow::Result<()> {
+        use crate::configedit::{self, Edit, Format};
+        if s.why == Why::Settings
+            && let Some(f) = Format::of(&s.rel)
+            && configedit::editable(&s.rel)
+        {
+            let now = fs::read_to_string(root.join(&s.rel))?;
+            let entries: Vec<configedit::Entry> = configedit::parse_as(f, &now).map_err(anyhow::Error::msg)?.into_iter().flat_map(|x| x.entries).collect();
+            let mut edits = Vec::new();
+            for d in &s.settings {
+                let Some(e) = entries.iter().find(|e| e.path == d.path && e.key == d.key) else { anyhow::bail!("{} isn't in the file any more.", d.label) };
+                edits.push(Edit { path: d.path.clone(), key: d.key.clone(), value: e.value.parse_like(&d.yours).map_err(anyhow::Error::msg)? });
+            }
+            configedit::save_edits(root, &s.rel, &now, &edits)?;
+            return Ok(());
+        }
+        let name = s.rel.rsplit('/').next().unwrap_or(&s.rel);
+        let copy = crate::backups::update_copy(root, since, &s.rel).ok_or_else(|| anyhow::anyhow!("History doesn't have your copy of {name} any more."))?;
+        crate::backups::materialize(&copy)?;
+        let path = root.join(&s.rel);
+        let tmp = path.with_extension("hopper-tmp");
+        // Copied, not moved: the update's Undo puts the same copy back.
+        fs::copy(&copy, &tmp)?;
+        if path.is_file() {
+            crate::sync::backup_into(root, &path)?;
+        }
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    /// Your copy of `s` beside the pack's, line by line with 3 lines around
+    /// each change (`None` when either isn't text). Yours is the copy from
+    /// before the update when its History entry has one, since the pack's
+    /// may have taken its place; for a merged file it's the file as merged,
+    /// so only your own lines in it show as yours.
+    pub fn compare(&self, root: &Path, since: u64, s: &Stayed) -> anyhow::Result<Option<Vec<DiffLine>>> {
+        let rel = s.rel.as_str();
+        let theirs = self.pack_file(rel)?;
+        let copy = if s.why == Why::Merged { None } else { crate::backups::update_copy(root, since, rel) };
+        let path = copy.unwrap_or_else(|| root.join(rel));
+        let yours = fs::read(path).unwrap_or_default();
+        let (Ok(a), Ok(b)) = (String::from_utf8(yours), String::from_utf8(theirs)) else {
+            return Ok(None);
+        };
+        Ok(Some(diff_lines(&a, &b)))
     }
 
     /// The pack's copy of an override file.
@@ -2492,6 +2597,111 @@ mod tests {
 
     fn result(rel: &str, bytes: &[u8]) -> crate::packpicks::Picked {
         crate::packpicks::Picked { rel: rel.into(), bytes: Some(bytes.to_vec()), pack: Vec::new() }
+    }
+
+    #[test]
+    fn list_values_mark_what_only_one_side_has() {
+        let (y, p) = list_sides(r#"["a", "b"]"#, r#"["b", "c", "d"]"#).unwrap();
+        assert_eq!(y, [("a".to_string(), true), ("b".to_string(), false)]);
+        assert_eq!(p, [("b".to_string(), false), ("c".to_string(), true), ("d".to_string(), true)]);
+        assert!(list_sides("6", "4").is_none() && list_sides("[]", "x").is_none());
+    }
+
+    #[test]
+    fn line_diff_keeps_three_lines_around_each_change() {
+        let yours = (1..=20).map(|n| if n == 10 { "mine\n".to_string() } else { format!("{n}\n") }).collect::<String>();
+        let pack = yours.replace("mine", "pack");
+        let d = diff_lines(&yours, &pack);
+        let s = |n: &str| DiffLine::Same(n.into());
+        assert_eq!(
+            d,
+            [DiffLine::Gap(6), s("7"), s("8"), s("9"), DiffLine::Yours("mine".into()), DiffLine::Pack("pack".into()), s("11"), s("12"), s("13"), DiffLine::Gap(7)]
+        );
+        assert!(diff_lines("same\n", "same\n").is_empty());
+    }
+
+    /// After an update: settings flip one by one or all at once, both ways,
+    /// and so does a whole file; Undo update still puts back exactly what
+    /// was there before it.
+    #[test]
+    fn choices_after_an_update_go_both_ways_and_undo_stays_exact() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("hopper-packdiff-both-ways-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        const CFG: &str = "config/x.toml";
+        const JS: &str = "kubejs/server_scripts/clash.js";
+        let before = "reach = 20\nmode = \"SAFE\"\nlist = [\"a\", \"b\"]\n";
+        let merged = "reach = 20\nmode = \"SAFE\"\nlist = [\"a\", \"b\"]\nnewKey = 1\n";
+        let pack = "reach = 8\nmode = \"FAST\"\nlist = [\"b\", \"c\"]\nnewKey = 1\n";
+        let w = |rel: &str, t: &str| {
+            fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+            fs::write(root.join(rel), t).unwrap();
+        };
+        // The update set your settings file aside and wrote the pack's with
+        // your values in; the script both changed stayed yours. It took a
+        // few seconds: a later folder holds a mod it updated.
+        w(&format!("{}/1000/pack-update/{CFG}", crate::sync::BACKUP_DIR), before);
+        w(&format!("{}/1003/pack-update/config/other.toml", crate::sync::BACKUP_DIR), "old");
+        // Packs keep defaults under the same names elsewhere: History must
+        // not mix those up with the files you pick for (live check: Undo
+        // put the old default over your file and left the new default).
+        const DEF: &str = "config/modpack_defaults/config/x.toml";
+        w(&format!("{}/1003/pack-update/{DEF}", crate::sync::BACKUP_DIR), "default before\n");
+        w(DEF, "default now\n");
+        w(CFG, merged);
+        w(JS, "mine\n");
+        crate::backups::mark_pack(&root, 1000, &crate::backups::PackMark::new("Pack".into(), "2".into()));
+        let zip = root.join("pack.zip");
+        let mut z = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+        for (rel, t) in [(CFG, pack), (JS, "pack\n")] {
+            z.start_file::<_, ()>(format!("overrides/{rel}"), Default::default()).unwrap();
+            z.write_all(t.as_bytes()).unwrap();
+        }
+        z.finish().unwrap();
+        let mut p = plan_of(&[]);
+        (p.new_zip, p.prefixes) = (zip, vec!["overrides".into()]);
+        let (settings, _) = setting_diffs(CFG, None, merged, pack, false).unwrap();
+        assert_eq!(settings.len(), 3);
+        let all = Stayed { rel: CFG.into(), why: Why::Settings, settings: settings.clone() };
+        let one = |key: &str| Stayed { settings: settings.iter().filter(|d| d.key == key).cloned().collect(), ..all.clone() };
+        let read = || fs::read_to_string(root.join(CFG)).unwrap();
+
+        p.use_packs(&root, 1000, &one("reach")).unwrap();
+        assert_eq!(read(), merged.replace("reach = 20", "reach = 8"));
+        p.use_packs(&root, 1000, &one("list")).unwrap();
+        p.use_yours(&root, 1000, &one("reach")).unwrap();
+        assert_eq!(read(), merged.replace(r#"["a", "b"]"#, r#"["b", "c"]"#));
+        p.use_yours(&root, 1000, &one("list")).unwrap();
+        assert_eq!(read(), merged);
+        p.use_packs(&root, 1000, &all).unwrap();
+        assert_eq!(read(), pack);
+        p.use_yours(&root, 1000, &all).unwrap();
+        assert_eq!(read(), merged);
+
+        let file = Stayed { rel: JS.into(), why: Why::File, settings: Vec::new() };
+        p.use_packs(&root, 1000, &file).unwrap();
+        assert_eq!(fs::read_to_string(root.join(JS)).unwrap(), "pack\n");
+        let lines = p.compare(&root, 1000, &file).unwrap().unwrap();
+        assert_eq!(lines, [DiffLine::Yours("mine".into()), DiffLine::Pack("pack".into())], "yours from History");
+        let merged_now = p.compare(&root, 1000, &Stayed { why: Why::Merged, ..file.clone() }).unwrap().unwrap();
+        assert!(!merged_now.iter().any(|l| matches!(l, DiffLine::Yours(_) | DiffLine::Pack(_))), "a merged file is shown as it is now: {merged_now:?}");
+        p.use_yours(&root, 1000, &file).unwrap();
+        assert_eq!(fs::read_to_string(root.join(JS)).unwrap(), "mine\n");
+        p.use_packs(&root, 1000, &file).unwrap();
+        p.use_packs(&root, 1000, &one("mode")).unwrap();
+
+        // Undo update, as the app does it.
+        let mut inst = crate::instances::Instance { root: root.clone(), ..Default::default() };
+        let sets = crate::backups::history(&root);
+        let files: Vec<_> = sets.iter().filter(|s| s.when >= 1000 && s.pack.is_some()).flat_map(|s| s.files.clone()).filter(|f| f.change.undoable()).collect();
+        assert_eq!(files.iter().filter(|f| f.restore_to == CFG).count(), 1, "one copy of the settings file: the one from before the update");
+        for f in &files {
+            crate::undo::undo(&mut inst, f).unwrap();
+        }
+        assert_eq!(read(), before);
+        assert_eq!(fs::read_to_string(root.join(DEF)).unwrap(), "default before\n");
+        assert_eq!(fs::read_to_string(root.join(JS)).unwrap(), "mine\n");
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// ATM10 8.5 to 8.8: 8 of the 10 mods on a version of the player's own

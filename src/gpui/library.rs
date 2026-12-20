@@ -669,6 +669,10 @@ impl LibraryView {
         if who == Dock::Friends && self.friends.update(cx, |f, cx| f.escape(window, cx)) {
             return true;
         }
+        // A file shown on its own goes back to the update's list first.
+        if who == Dock::Pack && self.pack_shown().cloned().is_some_and(|p| p.update(cx, |p, cx| p.back_to_list(window, cx))) {
+            return true;
+        }
         self.dismiss_dock(who, cx);
         true
     }
