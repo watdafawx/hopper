@@ -1,7 +1,7 @@
 //! Client vs server mod diff. Ported from mod-sync's `ComputeDiff`.
 
 use crate::model::{DiffAction, DiffEntry, DiffStatus, ModInfo};
-use crate::scan::{compare_versions, strip_version_suffix, version_from_file_name};
+use crate::scan::{compare_versions, strip_all_versions, strip_version_suffix, version_from_file_name};
 use std::collections::{HashMap, HashSet};
 
 /// Mods that only make sense on a client. Used only when nothing else says
@@ -174,10 +174,12 @@ pub fn known_client_only_file(file_name: &str) -> bool {
 pub fn compute_diff(client: &[ModInfo], server: &[ModInfo]) -> Vec<DiffEntry> {
     let mut by_file = HashMap::new();
     let mut by_base = HashMap::new();
+    let mut by_loose = HashMap::new();
     let mut by_id = HashMap::new();
     for (i, m) in server.iter().enumerate() {
         by_file.insert(m.file_name.to_lowercase(), i);
         by_base.insert(strip_version_suffix(&m.file_name).to_lowercase(), i);
+        by_loose.insert(strip_all_versions(&m.file_name).to_lowercase(), i);
         if !m.mod_id.is_empty() {
             by_id.insert(m.mod_id.to_lowercase(), i);
         }
@@ -191,6 +193,8 @@ pub fn compute_diff(client: &[ModInfo], server: &[ModInfo]) -> Vec<DiffEntry> {
         let matched = by_file
             .get(&cm.file_name.to_lowercase())
             .or_else(|| by_base.get(&strip_version_suffix(&cm.file_name).to_lowercase()))
+            // A word after the version ("-standalone") keeps the two above apart.
+            .or_else(|| by_loose.get(&strip_all_versions(&cm.file_name).to_lowercase()))
             .or_else(|| {
                 (!cm.mod_id.is_empty())
                     .then(|| by_id.get(&cm.mod_id.to_lowercase()))
@@ -323,6 +327,23 @@ mod tests {
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].status, DiffStatus::ClientNewer);
         assert_eq!(d[0].action, DiffAction::CopyToServer);
+    }
+
+    /// MezzConfig's "standalone" jars name no mod and end in a word after the
+    /// version: 0.7.5 on the server and 0.7.6 in the pack were two mods, one
+    /// to add and one to remove.
+    #[test]
+    fn two_builds_with_a_word_after_the_version_are_one_mod() {
+        let jar = |f: &str, size: u64| ModInfo { file_name: f.into(), mod_name: "standaloneJar".into(), file_size: size, ..Default::default() };
+        let client = [jar("mezz_config-1.21.1-neoforge-0.7.6-standalone.jar", 120)];
+        let server = [jar("mezz_config-1.21.1-neoforge-0.7.5-standalone.jar", 110)];
+        let d = compute_diff(&client, &server);
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].status, DiffStatus::ClientNewer);
+        assert_eq!(d[0].action, DiffAction::CopyToServer);
+        // Another loader's build of the same mod is another jar.
+        let other = [jar("mezz_config-1.21.1-fabric-0.7.5-standalone.jar", 110)];
+        assert_eq!(compute_diff(&client, &other).len(), 2);
     }
 
     #[test]

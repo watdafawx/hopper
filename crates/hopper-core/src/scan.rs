@@ -45,7 +45,8 @@ fn cache_path() -> Option<PathBuf> {
 }
 
 fn cache_key(m: &ModInfo) -> String {
-    format!("{}|{}|{}", m.file_name, m.file_size, m.modified)
+    // "2": jars that only wrap the real mod (jar in jar) are read through it now.
+    format!("2|{}|{}|{}", m.file_name, m.file_size, m.modified)
 }
 
 fn with_cache<T>(f: impl FnOnce(&mut HashMap<String, ModInfo>) -> T) -> T {
@@ -169,6 +170,10 @@ fn read_jar_metadata(path: &Path, m: &mut ModInfo) {
 
 /// [`read_jar_metadata`] on an open jar (name, version, side).
 pub(crate) fn read_zip_metadata<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, m: &mut ModInfo) {
+    read_zip_with(zip, m, true);
+}
+
+fn read_zip_with<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, m: &mut ModInfo, look_inside: bool) {
     for meta in METADATA_PRIORITY {
         let Some(text) = read_entry(zip, meta) else {
             continue;
@@ -182,7 +187,46 @@ pub(crate) fn read_zip_metadata<R: Read + std::io::Seek>(zip: &mut zip::ZipArchi
             break;
         }
     }
+    if m.mod_id.is_empty() && look_inside {
+        read_nested(zip, m);
+    }
     resolve_version(zip, m);
+}
+
+/// A "standalone" build holds the real mod under `META-INF/jarjar` and says
+/// nothing of its own (its manifest calls it "standaloneJar", MezzConfig's
+/// does): the first jar inside that names a mod gives the id, name, version
+/// and side. One level only.
+fn read_nested<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, m: &mut ModInfo) {
+    let names: Vec<String> = zip
+        .file_names()
+        .filter(|n| n.starts_with("META-INF/jarjar/") && n.to_ascii_lowercase().ends_with(".jar"))
+        .map(str::to_string)
+        .collect();
+    for name in names {
+        let Ok(mut entry) = zip.by_name(&name) else { continue };
+        if entry.size() > 64 << 20 {
+            continue;
+        }
+        let mut bytes = Vec::with_capacity(entry.size() as usize);
+        if entry.read_to_end(&mut bytes).is_err() {
+            continue;
+        }
+        drop(entry);
+        let Ok(mut inner) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else { continue };
+        let mut found = ModInfo { file_name: m.file_name.clone(), ..Default::default() };
+        read_zip_with(&mut inner, &mut found, false);
+        if found.mod_id.is_empty() {
+            continue;
+        }
+        m.mod_id = found.mod_id;
+        m.mod_name = found.mod_name;
+        m.version = found.version;
+        if !found.side.is_empty() {
+            m.side = found.side;
+        }
+        return;
+    }
 }
 
 fn read_entry<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name: &str) -> Option<String> {
@@ -427,6 +471,15 @@ fn beside_year_minecraft(file_name: &str) -> Option<String> {
     Some(rest[start..].iter().copied().take_while(|p| looks_like_version(p)).collect::<Vec<_>>().join("-"))
 }
 
+/// The file name without any version-like part, wherever it sits (the first
+/// part is the mod's own and stays): "mezz_config-1.21.1-neoforge-0.7.6-standalone.jar"
+/// -> "mezz_config-neoforge-standalone". Two builds of a mod whose name has a
+/// word after the version come out the same.
+pub fn strip_all_versions(file_name: &str) -> String {
+    let name = file_name.strip_suffix(".jar").unwrap_or(file_name);
+    name.split('-').enumerate().filter(|(i, p)| *i == 0 || !looks_like_version(p)).map(|(_, p)| p).collect::<Vec<_>>().join("-")
+}
+
 /// "journeymap-neoforge-1.21.1-6.0.0-beta.77.jar" -> "journeymap-neoforge".
 pub fn strip_version_suffix(file_name: &str) -> String {
     let name = file_name.strip_suffix(".jar").unwrap_or(file_name);
@@ -537,6 +590,49 @@ mod tests {
     #[test]
     fn random_versions_have_a_total_order() {
         check_total_order(compare_versions);
+    }
+
+    fn jar_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (n, b) in files {
+            z.start_file::<_, ()>(*n, Default::default()).unwrap();
+            z.write_all(b).unwrap();
+        }
+        z.finish().unwrap().into_inner()
+    }
+
+    /// MezzConfig's standalone jars: the mod sits under META-INF/jarjar.
+    #[test]
+    fn a_wrapper_jar_is_read_through_the_mod_inside() {
+        let inner = jar_zip(&[(
+            "META-INF/neoforge.mods.toml",
+            b"[[mods]]\nmodId=\"mezz_config\"\nversion=\"0.7.5\"\ndisplayName=\"MezzConfig\"\ndisplayTest=\"IGNORE_SERVER_VERSION\"\n",
+        )]);
+        let outer = jar_zip(&[
+            ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\nImplementation-Title: standaloneJar\n"),
+            ("META-INF/jarjar/mezz_config-1.21.1-neoforge-0.7.5.jar", &inner),
+        ]);
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(outer)).unwrap();
+        let mut m = ModInfo { file_name: "mezz_config-1.21.1-neoforge-0.7.5-standalone.jar".into(), ..Default::default() };
+        read_zip_metadata(&mut z, &mut m);
+        assert_eq!((m.mod_id.as_str(), m.mod_name.as_str(), m.version.as_str(), m.side.as_str()), ("mezz_config", "MezzConfig", "0.7.5", "client"));
+        // A jar with its own mod keeps its own, whatever it carries inside.
+        let own = jar_zip(&[
+            ("META-INF/neoforge.mods.toml", b"[[mods]]\nmodId=\"own\"\nversion=\"1\"\n"),
+            ("META-INF/jarjar/lib.jar", &inner),
+        ]);
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(own)).unwrap();
+        let mut m = ModInfo::default();
+        read_zip_metadata(&mut z, &mut m);
+        assert_eq!(m.mod_id, "own");
+    }
+
+    #[test]
+    fn versions_are_left_out_of_a_name_wherever_they_sit() {
+        assert_eq!(strip_all_versions("mezz_config-1.21.1-neoforge-0.7.6-standalone.jar"), "mezz_config-neoforge-standalone");
+        assert_eq!(strip_all_versions("journeymap-neoforge-1.21.1-6.0.0-beta.77.jar"), "journeymap-neoforge");
+        assert_eq!(strip_all_versions("3dskinlayers-1.0.jar"), "3dskinlayers");
     }
 
     #[test]
