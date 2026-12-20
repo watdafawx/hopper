@@ -683,7 +683,7 @@
             {@render sumRow(Check, 'green', keptOpen, () => (keptOpen = !keptOpen), keptBody)}
             {#if keptOpen}<div class="area">{#each result.stayed.slice(0, LIST_CAP) as rel (rel)}{@render editRow(rel, false)}{/each}</div>{/if}
           {:else}
-            <div class="small row"><Check size={14} class="greent" /><span>Every file that differed is now the pack's.</span></div>
+            <div class="small row"><Check size={14} class="greent" /><span>Nothing of yours was in the way.</span></div>
           {/if}
           <div class="small row players"><TriangleAlert size={14} class="goldt" /><span>Players need {fromTo[1]} to join. Friends synced in Hopper get it by themselves.</span></div>
         </div>

@@ -240,12 +240,6 @@ impl PackMark {
         self.back.unwrap_or(self.undone)
     }
 
-    /// Mods it put in where there were none, going by [`Self::swaps`].
-    fn new_mods(&self) -> usize {
-        let swapped = |rel: &String| self.swaps.iter().any(|(_, to)| rel.strip_prefix("mods/") == Some(to.as_str()));
-        self.came.iter().filter(|r| r.starts_with("mods/") && !swapped(r)).count()
-    }
-
     /// The same version put on again.
     pub fn again(&self) -> bool {
         let was = self.before.as_ref().map_or(0, |b| match &b.server {
@@ -1371,10 +1365,16 @@ impl Set {
     /// [`Self::pack_parts`]'s order: "12 updated, 2 rolled back".
     pub fn pack_counts(&self) -> Vec<(Change, usize)> {
         let mods: Vec<&Saved> = self.files.iter().filter(|f| f.is_mod()).collect();
-        // A server's update notes the mods it added only in its mark.
-        let noted = self.pack.as_ref().filter(|m| m.before.as_ref().is_some_and(|b| b.server.is_some()));
+        // A server's update and an undo note the mods they added only in
+        // the mark: the ones that took no other mod's place.
+        let noted = self.pack.as_ref().filter(|m| m.undone || m.before.as_ref().is_some_and(|b| b.server.is_some()));
+        let bare = |n: &str| n.trim_end_matches(".disabled").to_ascii_lowercase();
+        let new_mods = |m: &PackMark| {
+            let swapped: std::collections::HashSet<String> = mods.iter().filter_map(|f| f.now.as_deref()).map(bare).collect();
+            m.came.iter().filter_map(|r| r.strip_prefix("mods/")).filter(|n| !swapped.contains(&bare(n))).count()
+        };
         let count = |c: Change| match mods.iter().filter(|f| f.change == c).count() {
-            0 if c == Change::Added => noted.map_or(0, PackMark::new_mods),
+            0 if c == Change::Added => noted.map_or(0, new_mods),
             n => n,
         };
         PACK_KINDS.iter().map(|c| (*c, count(*c))).filter(|(_, n)| *n > 0).collect()
@@ -1674,12 +1674,9 @@ pub fn list(root: &Path) -> Vec<Set> {
                 let fixed = verdicts.contains_key(&f.name);
                 judge(root, inst.as_ref(), &verdicts, f);
                 if let Some((m, (_, to))) = pack.as_ref().and_then(|m| Some((m, m.swaps.iter().find(|(from, _)| f.restore_to.strip_prefix("mods/") == Some(from.as_str()))?))) {
-                    f.change = match version_order(&f.name, to) {
-                        std::cmp::Ordering::Greater => Change::Updated,
-                        std::cmp::Ordering::Less => Change::RolledBack,
-                        std::cmp::Ordering::Equal if m.goes_back() => Change::RolledBack,
-                        std::cmp::Ordering::Equal => Change::Updated,
-                    };
+                    // The pack's direction: file names alone mislead when a
+                    // mod's author changes how they're written.
+                    f.change = if m.goes_back() { Change::RolledBack } else { Change::Updated };
                     f.now = Some(to.clone());
                 }
                 if let Some(m) = &minecraft {
