@@ -352,10 +352,9 @@ pub fn join_update(root: &Path, since: u64, rel: &str) -> anyhow::Result<()> {
     let Some((_, newest, _)) = dirs.last() else { return Ok(()) };
     let path = root.join(rel);
     if path.is_file() {
-        let kept = dirs.iter().any(|(_, d, _)| {
-            fs::read(d.join(ORIGINS)).ok().and_then(|b| serde_json::from_slice::<std::collections::HashMap<String, String>>(&b).ok()).is_some_and(|m| m.values().any(|r| r.eq_ignore_ascii_case(rel)))
-        });
-        if !kept {
+        // Kept by the update (under "pack-update/") or by an earlier pick: a
+        // second copy would be a later version of your file.
+        if update_copy(root, since, rel).is_none() {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             let dest = (1..).map(|n| newest.join(if n == 1 { name.to_string() } else { format!("{n}-{name}") })).find(|p| !exists(p)).unwrap_or_default();
             fs::copy(&path, &dest)?;
@@ -1985,7 +1984,9 @@ fn walk(
             }
         };
         let rel = p.strip_prefix(base).unwrap_or(&p).to_string_lossy().replace('\\', "/");
-        let restore_to = match origins.get(&name).and_then(|v| v.as_str()) {
+        // Origins name the files set aside in the folder itself; one deeper
+        // down (a pack update's default of the same name) has its own path.
+        let restore_to = match origins.get(&name).filter(|_| !rel.contains('/')).and_then(|v| v.as_str()) {
             Some(o) => o.to_string(),
             // A pack update keeps its copies under "pack-update/", with the
             // instance's folders below that.

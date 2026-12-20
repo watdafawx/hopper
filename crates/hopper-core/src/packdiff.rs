@@ -2639,6 +2639,12 @@ mod tests {
         // few seconds: a later folder holds a mod it updated.
         w(&format!("{}/1000/pack-update/{CFG}", crate::sync::BACKUP_DIR), before);
         w(&format!("{}/1003/pack-update/config/other.toml", crate::sync::BACKUP_DIR), "old");
+        // Packs keep defaults under the same names elsewhere: History must
+        // not mix those up with the files you pick for (live check: Undo
+        // put the old default over your file and left the new default).
+        const DEF: &str = "config/modpack_defaults/config/x.toml";
+        w(&format!("{}/1003/pack-update/{DEF}", crate::sync::BACKUP_DIR), "default before\n");
+        w(DEF, "default now\n");
         w(CFG, merged);
         w(JS, "mine\n");
         crate::backups::mark_pack(&root, 1000, &crate::backups::PackMark::new("Pack".into(), "2".into()));
@@ -2688,6 +2694,7 @@ mod tests {
             crate::undo::undo(&mut inst, f).unwrap();
         }
         assert_eq!(read(), before);
+        assert_eq!(fs::read_to_string(root.join(DEF)).unwrap(), "default before\n");
         assert_eq!(fs::read_to_string(root.join(JS)).unwrap(), "mine\n");
         let _ = fs::remove_dir_all(&root);
     }
