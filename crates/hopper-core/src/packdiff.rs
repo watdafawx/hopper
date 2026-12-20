@@ -2383,8 +2383,12 @@ fn mr_mod_changes(
     let keep: HashSet<String> = files.iter().map(|f| f.file_name().to_lowercase()).collect();
     let leaving = |a: &Addon| a.from_pack && !keep.contains(&a.file_name.to_lowercase());
     let here: HashSet<String> = inst.addons.iter().map(|a| a.mr_sha1.to_ascii_lowercase()).filter(|h| !h.is_empty()).collect();
-    let changed: Vec<&modpack::MrIndexFile> =
-        files.into_iter().filter(|f| !here.contains(&f.sha1()) && !inst.root.join(&f.path).exists()).collect();
+    // A file can keep its name from version to version: its contents tell.
+    let on_disk = |f: &modpack::MrIndexFile| match (fs::read(inst.root.join(&f.path)), f.sha1()) {
+        (Ok(b), h) => h.is_empty() || crate::modrinth::sha1(&b) == h,
+        (Err(_), _) => false,
+    };
+    let changed: Vec<&modpack::MrIndexFile> = files.into_iter().filter(|f| !here.contains(&f.sha1()) && !on_disk(f)).collect();
     if changed.is_empty() && !inst.addons.iter().any(leaving) {
         return (Vec::new(), Vec::new());
     }
@@ -2404,7 +2408,10 @@ fn mr_mod_changes(
         let folder = f.path.split('/').next().unwrap_or_default();
         let have = inst.addons.iter().find(|a| id != 0 && a.project_id == id).or_else(|| {
             inst.addons.iter().find(|a| {
-                (a.project_id == 0 || id == 0) && leaving(a) && a.folder() == folder && !stem.is_empty() && crate::serverpack::jar_stem(&a.file_name) == stem
+                (a.project_id == 0 || id == 0)
+                    && a.folder() == folder
+                    && (a.file_name.eq_ignore_ascii_case(f.file_name())
+                        || (leaving(a) && !stem.is_empty() && crate::serverpack::jar_stem(&a.file_name) == stem))
             })
         });
         let known = project.and_then(|p| projects.iter().find(|k| k.id == p)).map(|p| crate::modrinth::project_to_mod(p, ""));

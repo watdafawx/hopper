@@ -285,7 +285,11 @@ pub fn undo(inst: &mut Instance, f: &Saved) -> anyhow::Result<PathBuf> {
                     // Like a mod's Undo: the old file takes the newer one's
                     // place, which goes to History.
                     let new = inst.addons[i].clone();
-                    crate::install::move_out(&inst.root, &inst.addon_path(&new), false)?;
+                    // Under the same name it already went, above.
+                    let at = inst.addon_path(&new);
+                    if !crate::install::same_path(&at, &dest) {
+                        crate::install::move_out(&inst.root, &at, false)?;
+                    }
                     crate::pack_follow::follow(&inst.root, a.folder(), &new.file_name, &a.file_name);
                     inst.addons.remove(i);
                 }
@@ -317,9 +321,10 @@ fn entry_goes_back(inst: &Instance, a: &Addon, dest: &Path) -> bool {
 
 /// The entry an update gave the newer file of `a`'s project, when `a` is a
 /// resource or shader pack whose old file just went back to its own folder.
+/// Many packs keep one file name for every version.
 fn newer_pack_entry(inst: &Instance, a: &Addon, dest: &Path) -> Option<usize> {
     let known = a.is_pack_class() && a.project_id != 0 && inst.addon_path(a) == dest;
-    let there = inst.addons.iter().any(|x| x.file_name.eq_ignore_ascii_case(&a.file_name));
+    let there = inst.addons.iter().any(|x| x.file_name.eq_ignore_ascii_case(&a.file_name) && (x.project_id != a.project_id || x.file_id == a.file_id));
     (known && !there).then(|| inst.addons.iter().position(|x| x.project_id == a.project_id))?
 }
 
@@ -1049,6 +1054,25 @@ mod tests {
         undo(&mut inst, &back).unwrap();
         assert!(newer.is_file() && !old.exists());
         assert_eq!(names(&inst), ["p-2.zip"]);
+
+        // Fabulously Optimized's packs keep one name for every version: the
+        // old one was overwritten and Undo left the newer in place.
+        let (zip, tmp) = (newer, inst.root.join("dl"));
+        let at = inst.addons.iter().position(|a| a.project_id == 5).unwrap();
+        inst.addons[at].file_id = 100;
+        inst.save().unwrap();
+        let before = fs::read(&zip).unwrap();
+        fs::write(&tmp, "newest").unwrap();
+        let old = inst.addons.remove(at);
+        crate::install::replace_addon(&mut inst, Some(old.clone()), Addon { file_id: 200, ..old }, &tmp).unwrap();
+        inst.save().unwrap();
+        assert_eq!(fs::read(&zip).unwrap(), b"newest");
+        let file_of = |inst: &Instance| inst.addons.iter().filter(|a| a.project_id == 5).map(|a| a.file_id).collect::<Vec<_>>();
+        for (bytes, id) in [(before.as_slice(), 100), (b"newest", 200)] {
+            let was = saved_for(&inst, "resourcepacks/p-2.zip");
+            undo(&mut inst, &was).unwrap();
+            assert_eq!((fs::read(&zip).unwrap().as_slice(), file_of(&inst)), (bytes, vec![id]));
+        }
 
         fs::create_dir_all(inst.root.join("config")).unwrap();
         let cfg = inst.root.join("config/p.zip.toml");

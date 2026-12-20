@@ -4347,6 +4347,20 @@ mod pack_fix_tests {
         let o = Overrides { keep_mine: mine.iter().filter(|m| !m.pack_newer).map(|m| m.project).collect(), ..Default::default() };
         run(&mut inst, &to, Some(&o)).unwrap();
         assert_eq!(mods(&inst), ["emf-1.jar", "mine-9.jar", "new-1.jar", "old-2.jar"]);
+
+        // A pack that keeps one name for every version changes too, and the
+        // copy it replaces goes to History.
+        let one = |url: &str| index(&[("resourcepacks/Helper.zip", url)], "");
+        let (v1, v2) = (one("https://cdn.modrinth.com/data/H/versions/1/Helper.zip"), one("https://cdn.modrinth.com/data/H/versions/2/Helper.zip"));
+        let mut inst = Instance { name: "P".into(), root: dir.join("packs"), ..Default::default() };
+        fs::create_dir_all(&inst.root).unwrap();
+        run(&mut inst, &v1, None).unwrap();
+        let rows = crate::packdiff::mr_changes(&inst, &v2, Some(&v1), true, &nobody_knows).0;
+        assert_eq!(rows.iter().map(|m| (m.action, m.from.as_str(), m.to.as_str())).collect::<Vec<_>>(), [(ModAction::Update, "Helper.zip", "Helper.zip")]);
+        run(&mut inst, &v2, None).unwrap();
+        let kept = crate::backups::list(&inst.root).into_iter().flat_map(|s| s.files).filter(|f| f.restore_to == "resourcepacks/Helper.zip").count();
+        assert_eq!(kept, 1);
+        assert!(crate::packdiff::mr_changes(&inst, &v2, Some(&v1), true, &nobody_knows).0.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
