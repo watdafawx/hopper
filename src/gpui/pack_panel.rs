@@ -17,7 +17,8 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hopper::cf;
-use hopper::packdiff::{ModAction, ModChange, Stayed, UpdatePlan, Why};
+use gpui_kit::component::radio::Radio;
+use hopper::packdiff::{DiffLine, ModAction, ModChange, SettingDiff, Stayed, UpdatePlan, Why};
 use hopper::words::count;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -37,6 +38,17 @@ pub enum PackPanelEvent {
 }
 
 impl EventEmitter<PackPanelEvent> for PackPanel {}
+
+/// A file of the lists after the update, shown on its own.
+struct Detail {
+    rel: String,
+    /// The list it is in, for the way back.
+    list: &'static str,
+    /// Its lines beside the pack's (not for a settings file), once read;
+    /// `Ok(None)`: it isn't text.
+    lines: Option<Result<Option<Vec<DiffLine>>, String>>,
+    scroll: ScrollHandle,
+}
 
 /// One version's changelog.
 struct Entry {
@@ -86,6 +98,19 @@ pub struct PackPanel {
     open: HashSet<&'static str>,
     /// Files that took the pack's copy after the update.
     taken: HashSet<String>,
+    /// Settings that took the pack's value after the update: the file, and
+    /// the setting's place in its list.
+    packs: HashSet<(String, usize)>,
+    /// Files being written: a next choice waits until it's done.
+    writing: HashSet<String>,
+    /// A file of the lists after the update, shown on its own.
+    detail: Option<Detail>,
+    /// Where the lists were scrolled to, kept while a file is shown.
+    list_scroll: ScrollHandle,
+    /// Holds the keyboard while a file is shown on its own: the row that was
+    /// clicked leaves the page, and with it the keyboard, so Escape would
+    /// miss the panel.
+    focus: FocusHandle,
     log: Option<Result<Vec<Entry>, String>>,
     log_open: HashSet<String>,
     _ticks: Subscription,
@@ -115,6 +140,11 @@ impl PackPanel {
             stops: 0,
             open: HashSet::new(),
             taken: HashSet::new(),
+            packs: HashSet::new(),
+            writing: HashSet::new(),
+            detail: None,
+            list_scroll: ScrollHandle::new(),
+            focus: cx.focus_handle(),
             log: None,
             log_open: HashSet::new(),
             _ticks: cx.observe(&ticks, |this, _, cx| this.tick(cx)),
@@ -180,6 +210,8 @@ impl PackPanel {
         (self.plan, self.go, self.log) = (None, false, None);
         self.open.clear();
         self.taken.clear();
+        self.packs.clear();
+        self.detail = None;
         self.load_log(&inst, pack.project_id, pack.file_id, cx);
         // Quiet: the panel shows how far it is, and it isn't a change.
         let job = self.store.read(cx).jobs().start_quiet(format!("Comparing {} with {}", inst.name, self.file.display_name));
@@ -322,16 +354,102 @@ impl PackPanel {
         cx.notify();
     }
 
-    /// One thing that stayed yours takes the pack's copy after all.
-    fn use_packs(&mut self, done: &Arc<PackDone>, s: Stayed, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows one file of the lists after the update on its own, from list
+    /// `list`; a text file with its lines beside the pack's.
+    fn open_detail(&mut self, done: &Arc<PackDone>, s: &Stayed, list: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = s.why != Why::Settings;
+        self.detail = Some(Detail { rel: s.rel.clone(), list, lines: (!text).then_some(Ok(None)), scroll: ScrollHandle::new() });
+        window.focus(&self.focus, cx);
+        cx.notify();
+        if !text {
+            return;
+        }
+        let (done, root, st, rel) = (done.clone(), self.root.clone(), s.clone(), s.rel.clone());
+        cx.spawn(async move |this, cx| {
+            let r = cx.background_spawn(async move { done.plan.compare(&root, done.since, &st) }).await.map_err(|e| hopper::plain_error::plain(format!("{e:#}")));
+            this.update(cx, |this, cx| {
+                if let Some(d) = this.detail.as_mut().filter(|d| d.rel == rel) {
+                    d.lines = Some(r);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Esc or the back arrow: from a file shown on its own back to the
+    /// lists, scrolled where they were. False when the lists are shown.
+    pub fn back_to_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let shown = self.detail.take().is_some();
+        if shown {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+        shown
+    }
+
+    /// How many settings of `s` have the pack's value now.
+    fn packs_in(&self, s: &Stayed) -> usize {
+        (0..s.settings.len()).filter(|i| self.packs.contains(&(s.rel.clone(), *i))).count()
+    }
+
+    /// Whether `s` is the pack's now, whole.
+    fn taken(&self, s: &Stayed) -> bool {
+        match s.why {
+            Why::Settings => !s.settings.is_empty() && self.packs_in(s) == s.settings.len(),
+            _ => self.taken.contains(&s.rel),
+        }
+    }
+
+    /// Settings `which` (places in `s.settings`) of a settings file take the
+    /// pack's value, or (`pack` false) yours again. A file Hopper can't edit
+    /// setting by setting switches whole.
+    fn pick(&mut self, done: &Arc<PackDone>, s: &Stayed, which: Vec<usize>, pack: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.undoing || self.writing.contains(&s.rel) {
+            return;
+        }
+        let one_by_one = hopper::configedit::editable(&s.rel) && hopper::configedit::Format::of(&s.rel).is_some();
+        let which: Vec<usize> = if one_by_one { which } else { (0..s.settings.len()).collect() };
+        let change: Vec<usize> = which.into_iter().filter(|i| self.packs.contains(&(s.rel.clone(), *i)) != pack).collect();
+        if change.is_empty() {
+            return;
+        }
+        for i in &change {
+            let key = (s.rel.clone(), *i);
+            if pack { self.packs.insert(key) } else { self.packs.remove(&key) };
+        }
+        let part = Stayed { settings: change.iter().map(|i| s.settings[*i].clone()).collect(), ..s.clone() };
+        self.write(done, part, pack, change, window, cx);
+    }
+
+    /// A whole file takes the pack's copy, or (`pack` false) yours again.
+    fn pick_file(&mut self, done: &Arc<PackDone>, s: &Stayed, pack: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.undoing || self.writing.contains(&s.rel) || self.taken.contains(&s.rel) == pack {
+            return;
+        }
+        if pack { self.taken.insert(s.rel.clone()) } else { self.taken.remove(&s.rel) };
+        self.write(done, s.clone(), pack, Vec::new(), window, cx);
+    }
+
+    /// Writes a choice made after the update; `settings`: the places it
+    /// changed, put back as they were if it fails.
+    fn write(&mut self, done: &Arc<PackDone>, s: Stayed, pack: bool, settings: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let (done, root, rel) = (done.clone(), self.root.clone(), s.rel.clone());
-        self.taken.insert(rel.clone());
+        self.writing.insert(rel.clone());
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let r = cx.background_spawn(async move { done.plan.use_packs(&root, done.since, &s) }).await;
+            let r = cx.background_spawn(async move { if pack { done.plan.use_packs(&root, done.since, &s) } else { done.plan.use_yours(&root, done.since, &s) } }).await;
             this.update_in(cx, |this, window, cx| {
+                this.writing.remove(&rel);
                 if let Err(e) = r {
-                    this.taken.remove(&rel);
+                    if settings.is_empty() {
+                        if pack { this.taken.remove(&rel) } else { this.taken.insert(rel.clone()) };
+                    }
+                    for i in settings {
+                        let key = (rel.clone(), i);
+                        if pack { this.packs.remove(&key) } else { this.packs.insert(key) };
+                    }
                     window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
                 }
                 cx.notify();
@@ -661,15 +779,19 @@ impl PackPanel {
         .detach();
     }
 
-    /// A file that stayed yours: its mod, what happened, and a button.
-    fn file_row(&self, done: &Arc<PackDone>, s: &Stayed, cx: &mut Context<Self>) -> AnyElement {
+    /// A file that stayed yours: its mod, what happened, and a button. One
+    /// with something to compare opens on its own (in list `list`).
+    fn file_row(&self, done: &Arc<PackDone>, s: &Stayed, list: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let owner = done.plan.owners.get(&s.rel).cloned();
         let name = s.rel.rsplit('/').next().unwrap_or(&s.rel).to_string();
-        let taken = self.taken.contains(&s.rel);
+        let taken = self.taken(s);
+        let packs = if s.why == Why::Settings { self.packs_in(s) } else { 0 };
         let to = &done.to;
+        let compare = matches!(s.why, Why::Settings | Why::File | Why::Merged);
         let line = match s.why {
             _ if taken && s.why == Why::Deleted => "Back, as the pack has it".to_string(),
             _ if taken => "The pack's now, yours is in History".to_string(),
+            _ if packs > 0 => format!("{} yours, {} the pack's now", s.settings.len() - packs, packs),
             Why::Settings => match s.settings.as_slice() {
                 [d] => format!("{}: yours {}, pack {}", d.label, d.yours, d.pack),
                 many => format!("{} differ: {}", count(many.len(), "setting"), many.iter().map(|d| d.label.as_str()).collect::<Vec<_>>().join(", ")),
@@ -683,20 +805,24 @@ impl PackPanel {
             Why::Quests => format!("Your quests are in {to}'s chapter"),
             Why::PackQuests => "Pack quests you changed are the pack's again".to_string(),
         };
-        let tip = match s.why {
-            Why::Settings => s.settings.iter().map(|d| format!("{}\nYours: {}\nPack: {}", d.label, cut(&d.yours), cut(&d.pack))).collect::<Vec<_>>().join("\n\n"),
-            _ => s.rel.clone(),
-        };
         let id = |p: &str| ElementId::Name(format!("{p}:{}", s.rel).into());
+        let open = {
+            let (done, s2) = (done.clone(), s.clone());
+            Rc::new(move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.open_detail(&done, &s2, list, window, cx))
+        };
         let action: AnyElement = match s.why {
             _ if taken => Icon::new(IconName::Check).small().text_color(cx.theme().success).into_any_element(),
-            Why::Settings | Why::File | Why::Deleted => {
+            _ if compare => {
+                let open = open.clone();
+                Button::new(id("pp-compare")).outline().xsmall().label("Compare").disabled(self.undoing).on_click(cx.listener(move |this, _, window, cx| open(this, window, cx))).into_any_element()
+            }
+            Why::Deleted => {
                 let (done, s2) = (done.clone(), s.clone());
                 Button::new(id("pp-take"))
                     .outline()
                     .xsmall()
-                    .label(if s.why == Why::Deleted { "Bring back" } else { "Use pack's" })
-                    .on_click(cx.listener(move |this, _, window, cx| this.use_packs(&done, s2.clone(), window, cx)))
+                    .label("Bring back")
+                    .on_click(cx.listener(move |this, _, window, cx| this.pick_file(&done, &s2, true, window, cx)))
                     .into_any_element()
             }
             // Shown, not opened: Windows would run a .js file.
@@ -735,17 +861,151 @@ impl PackPanel {
             .rounded(cx.theme().radius)
             .gap_2p5()
             .py_1()
+            .when(compare && !self.undoing, |r| r.clickable(cx).on_click(cx.listener(move |this, _, window, cx| open(this, window, cx))))
             .child(thumb)
+            .child(v_flex().flex_1().min_w_0().child(div().text_sm().truncate().child(name)).child(widgets::fine_print(line, cx).truncate()))
+            .child(div().flex_none().child(action))
+            .into_any_element()
+    }
+
+    /// A file of the lists shown on its own: the way back, its name and mod,
+    /// then its settings or its lines beside the pack's.
+    fn detail(&self, done: &Arc<PackDone>, d: &Detail, s: &Stayed, cx: &mut Context<Self>) -> (AnyElement, AnyElement) {
+        let theme = cx.theme();
+        let (primary, success, muted) = (theme.primary, theme.success, theme.muted_foreground);
+        let to = done.to.clone();
+        let name = s.rel.rsplit('/').next().unwrap_or(&s.rel).to_string();
+        let owner = done.plan.owners.get(&s.rel).cloned().map(|o| {
+            let icon = self.store.read(cx).image(&o.icon).map(|p| p.to_path_buf());
+            let this = cx.weak_entity();
+            widgets::mod_link("pp-detail-mod", o.name.clone(), icon.as_deref(), o.project, move |id, _, cx| {
+                this.update(cx, |_, cx| cx.emit(PackPanelEvent::Project(id))).ok();
+            }, cx)
+            .text_sm()
+            .text_color(muted)
+        });
+        let back = Button::new("pp-back")
+            .ghost()
+            .xsmall()
+            .icon(IconName::ChevronLeft)
+            .label(d.list)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.back_to_list(window, cx);
+            }));
+        let head = v_flex()
+            .gap_1()
+            .child(h_flex().ml(rems(-0.5)).child(back))
+            .child(div().text_base().font_semibold().child(name))
+            .children(owner.map(|o| h_flex().child(o)));
+        let busy = self.undoing || self.writing.contains(&s.rel);
+        let (body, foot): (AnyElement, AnyElement) = if s.why == Why::Settings {
+            let packs = self.packs_in(s);
+            let mine = s.settings.len() - packs;
+            let chips = h_flex()
+                .flex_wrap()
+                .gap_1p5()
+                .child(widgets::chip(primary).child(format!("{mine} stay yours")))
+                .child(widgets::chip(success).child(format!("{packs} now {to}'s")));
+            let cards: Vec<AnyElement> = s.settings.iter().enumerate().map(|(i, x)| self.setting_card(done, s, i, x, cx)).collect();
+            let side = |pack: bool, label: &'static str, on: bool, cx: &mut Context<Self>| {
+                let (done, s2) = (done.clone(), s.clone());
+                let all: Vec<usize> = (0..s.settings.len()).collect();
+                Button::new(if pack { "pp-all-pack" } else { "pp-all-mine" })
+                    .map(|b| if on { b.primary().icon(IconName::Check) } else { b.outline() })
+                    .w_full()
+                    .label(label)
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, window, cx| this.pick(&done, &s2, all.clone(), pack, window, cx)))
+            };
+            let foot = h_flex()
+                .gap_2()
+                .child(div().flex_1().child(side(false, "All mine", packs == 0, cx)))
+                .child(div().flex_1().child(side(true, "All the pack's", mine == 0, cx)));
+            (v_flex().gap_3().child(head).child(chips).child(v_flex().children(cards)).into_any_element(), foot.into_any_element())
+        } else {
+            let line = match s.why {
+                Why::Merged => format!("Your lines and {to}'s are both in. Red is yours, green is {to}'s."),
+                _ => format!("You and {to} changed the same lines. Red is yours, green is {to}'s."),
+            };
+            let lines: AnyElement = match &d.lines {
+                None => h_flex().gap_2().child(Spinner::new().small()).child(widgets::caption("Reading the file", cx)).into_any_element(),
+                Some(Err(e)) => widgets::fine_print(format!("It couldn't be compared: {e}"), cx).into_any_element(),
+                Some(Ok(None)) => widgets::fine_print("This isn't a text file, so there are no lines to show.", cx).into_any_element(),
+                Some(Ok(Some(l))) if l.is_empty() => widgets::fine_print(format!("Yours is the same as {to}'s."), cx).into_any_element(),
+                Some(Ok(Some(l))) => diff_box(l, cx),
+            };
+            let foot: AnyElement = if s.why == Why::File {
+                let taken = self.taken.contains(&s.rel);
+                let side = |pack: bool, label: &'static str, cx: &mut Context<Self>| {
+                    let (done, s2) = (done.clone(), s.clone());
+                    let on = taken == pack;
+                    Button::new(if pack { "pp-file-pack" } else { "pp-file-mine" })
+                        .map(|b| if on { b.primary().icon(IconName::Check) } else { b.outline() })
+                        .w_full()
+                        .label(label)
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, window, cx| this.pick_file(&done, &s2, pack, window, cx)))
+                };
+                h_flex().gap_2().child(div().flex_1().child(side(false, "Keep mine", cx))).child(div().flex_1().child(side(true, "Use pack's", cx))).into_any_element()
+            } else {
+                // Shown, not opened: Windows would run a .js file.
+                let path = self.root.join(&s.rel);
+                Button::new("pp-detail-show").outline().w_full().label("Show file").on_click(move |_, _, _| crate::store::reveal_path(&path)).into_any_element()
+            };
+            (v_flex().gap_3().child(head).child(widgets::fine_print(line, cx)).child(lines).into_any_element(), foot)
+        };
+        (body, foot)
+    }
+
+    /// One setting of a settings file shown on its own: its name, and yours
+    /// and the pack's value to pick from, the one in the file marked.
+    fn setting_card(&self, done: &Arc<PackDone>, s: &Stayed, i: usize, d: &SettingDiff, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (border, primary, radius, muted) = (theme.border, theme.primary, theme.radius, theme.muted_foreground);
+        let mono = theme.mono_font_family.clone();
+        let on_pack = self.packs.contains(&(s.rel.clone(), i));
+        let key: String = d.path.iter().chain(std::iter::once(&d.key)).cloned().collect::<Vec<_>>().join(".");
+        let sides = hopper::packdiff::list_sides(&d.yours, &d.pack);
+        let busy = self.undoing || self.writing.contains(&s.rel);
+        let choice = |pack: bool, cx: &mut Context<Self>| {
+            let on = on_pack == pack;
+            let who = if pack { format!("{}'s", done.to) } else { "Yours".to_string() };
+            let value: AnyElement = match &sides {
+                Some((y, p)) => list_value(if pack { p } else { y }, pack, cx),
+                None => div().whitespace_normal().child(if pack { d.pack.clone() } else { d.yours.clone() }).into_any_element(),
+            };
+            let (done, s2) = (done.clone(), s.clone());
+            Radio::new(SharedString::from(format!("pp-pick:{}:{i}:{pack}", s.rel)))
+                .checked(on)
+                .disabled(busy && !on)
+                .w_full()
+                .px_2p5()
+                .py_1p5()
+                .rounded(radius)
+                .border_1()
+                .border_color(border)
+                .map(|r| if on { widgets::card_selected_in(r, primary) } else { r.hover(|h| widgets::row_hover(h, cx)) })
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(div().text_xs().text_color(muted).child(who))
+                        .child(div().font_family(mono.clone()).text_xs().child(value)),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| this.pick(&done, &s2, vec![i], pack, window, cx)))
+        };
+        v_flex()
+            .gap_1p5()
+            .py_2p5()
+            .border_t_1()
+            .border_color(border)
             .child(
                 v_flex()
-                    .id(id("pp-what"))
-                    .flex_1()
-                    .min_w_0()
-                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-                    .child(div().text_sm().truncate().child(name))
-                    .child(widgets::fine_print(line, cx).truncate()),
+                    .child(div().text_sm().font_semibold().child(d.label.clone()))
+                    .when(key != d.label, |c| c.child(div().font_family(mono.clone()).text_xs().text_color(muted).child(key))),
             )
-            .child(div().flex_none().child(action))
+            .child(choice(false, cx))
+            .child(choice(true, cx))
             .into_any_element()
     }
 
@@ -757,7 +1017,7 @@ impl PackPanel {
         }
         let open = self.open.contains(key) || all.len() <= FEW + 1;
         let shown = if open { all.len() } else { FEW };
-        let rows: Vec<AnyElement> = all[..shown].iter().map(|s| self.file_row(done, s, cx)).collect();
+        let rows: Vec<AnyElement> = all[..shown].iter().map(|s| self.file_row(done, s, title, cx)).collect();
         Some(
             v_flex()
                 .child(Self::head(title, line, cx))
@@ -933,12 +1193,57 @@ impl PackPanel {
     }
 }
 
-/// A value for a tooltip: long lists cut short.
-fn cut(v: &str) -> String {
-    match v.char_indices().nth(160) {
-        Some((i, _)) => format!("{}…", &v[..i]),
-        None => v.to_string(),
+/// A list setting's items, wrapping: the ones only this side has marked,
+/// green + on the pack's side (`pack`), red − on yours.
+fn list_value(items: &[(String, bool)], pack: bool, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let color = if pack { theme.success } else { theme.danger };
+    let sign = if pack { "+ " } else { "− " };
+    if items.is_empty() {
+        return div().text_color(theme.muted_foreground).child("Empty").into_any_element();
     }
+    // Only a tinted item has padding: a plain one's text starts under the
+    // caption, like the other values.
+    h_flex()
+        .flex_wrap()
+        .gap_x_2()
+        .gap_y_1()
+        .children(items.iter().map(|(item, only)| {
+            div()
+                .rounded(crate::theme::radius_sm())
+                .whitespace_normal()
+                .map(|d| if *only { d.px_1().bg(color.opacity(widgets::alpha::TINT)).text_color(crate::theme::chip_ink(color)).child(format!("{sign}{item}")) } else { d.child(item.clone()) })
+        }))
+        .into_any_element()
+}
+
+/// Your file's lines beside the pack's: red yours, green the pack's, the
+/// lines around each change, and how many the same in between.
+fn diff_box(lines: &[DiffLine], cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let (danger, success, muted) = (theme.danger, theme.success, theme.muted_foreground);
+    v_flex()
+        .py_1()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+        .font_family(theme.mono_font_family.clone())
+        .text_xs()
+        .children(lines.iter().map(|l| {
+            // The sign in a column of its own: a long line wraps under its
+            // text, not under the sign.
+            let line = |sign: &'static str, t: &str| {
+                h_flex().items_start().px_2().child(div().flex_none().child(sign)).child(div().flex_1().min_w_0().whitespace_normal().child(t.replace('\t', "    ")))
+            };
+            match l {
+                DiffLine::Same(t) => line("  ", t).text_color(muted),
+                DiffLine::Yours(t) => line("− ", t).bg(danger.opacity(widgets::alpha::TINT)).text_color(crate::theme::chip_ink(danger)),
+                DiffLine::Pack(t) => line("+ ", t).bg(success.opacity(widgets::alpha::TINT)).text_color(crate::theme::chip_ink(success)),
+                DiffLine::Gap(n) => h_flex().px_2().py_0p5().text_color(muted).font_family(theme.font_family.clone()).child(format!("{} the same", count(*n, "line"))),
+            }
+        }))
+        .into_any_element()
 }
 
 impl Render for PackPanel {
@@ -947,6 +1252,9 @@ impl Render for PackPanel {
         let name = s.instance(&self.root).map(|i| i.name.clone()).unwrap_or_default();
         let running = s.pack_job(&self.root);
         let done = self.done(cx);
+        // After the update, a file shown on its own takes the lists' place;
+        // they keep their scroll for the way back.
+        let mut scroll = None;
         let (page, title, line, (body, foot)) = if let Some((title, j)) = running {
             ("pack-run", title, "Close this any time, it keeps going".to_string(), self.running(&j, cx))
         } else if let Some(d) = done {
@@ -956,7 +1264,17 @@ impl Render for PackPanel {
                 _ => format!("Updated to {}", d.to),
             };
             let line = if self.undoing { s.counting(&self.root).unwrap_or_else(|| "Undoing".into()) } else { name };
-            ("pack-done", title, line, self.after(&d, cx))
+            let shown = self.detail.as_ref().and_then(|f| Some((f, d.plan.stayed.iter().find(|s| s.rel == f.rel)?)));
+            match shown {
+                Some((f, st)) => {
+                    scroll = Some(f.scroll.clone());
+                    ("pack-detail", title, line, self.detail(&d, f, st, cx))
+                }
+                None => {
+                    scroll = Some(self.list_scroll.clone());
+                    ("pack-done", title, line, self.after(&d, cx))
+                }
+            }
         } else {
             let title = match () {
                 _ if self.back => format!("Roll back to {}", self.to),
@@ -966,10 +1284,22 @@ impl Render for PackPanel {
             ("pack-before", title, format!("{name}, now on {}", self.from), self.before(cx))
         };
         let border = cx.theme().border;
+        let inner = div().px_4().pt_2().pb_4().child(body);
+        let area = match scroll {
+            Some(h) => div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(div().id(page).size_full().overflow_y_scroll().track_scroll(&h).child(inner))
+                .vertical_scrollbar(&h)
+                .into_any_element(),
+            None => div().id(page).flex_1().min_h_0().overflow_y_scrollbar().child(inner).into_any_element(),
+        };
         let content = v_flex()
             .size_full()
+            .track_focus(&self.focus)
             .child(self.header(title, line, cx))
-            .child(div().id(page).flex_1().min_h_0().overflow_y_scrollbar().child(div().px_4().pt_2().pb_4().child(body)))
+            .child(area)
             .child(div().flex_none().px_4().py_3().border_t_1().border_color(border).child(foot));
         widgets::dock(SharedString::from(format!("pack-dock:{}", self.root.display())), &self.panel, |t: &mut Self| &mut t.panel, &self.store, content, window, cx)
     }
