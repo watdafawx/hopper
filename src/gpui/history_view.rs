@@ -1477,8 +1477,12 @@ pub(crate) fn queue_undo(
         [one] => format!("{verb} {}", one.name),
         many => format!("{verb} {}", hopper::words::count(many.len(), "file")),
     };
-    Some(s.queue_work(root, title, move |_| {
+    Some(s.queue_work(root, title, move |job| {
         crate::store::fresh(&mut inst);
+        if let Err(e) = hopper::undo::get_ready(&inst, &files, job) {
+            let errors = if job.is_cancelled() { Vec::new() } else { vec![format!("{e:#}")] };
+            return UndoDone { done: Vec::new(), gone: None, website: Vec::new(), errors, pack_said: None, mc_said: None };
+        }
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let mut done = Vec::new();
         let mut gone: Option<(Saved, Gone)> = None;

@@ -286,6 +286,21 @@ pub fn mark_pack(root: &Path, since: u64, m: &PackMark) {
     }
 }
 
+/// The update `m` was undone whole: its notes of the mods it brought go.
+/// Those that came in an older one's place show with that one ([`history`]),
+/// so without it they would surface as "3 added" of an update that is gone.
+pub(crate) fn forget_adds(root: &Path, m: &PackMark) {
+    for d in fs::read_dir(root.join(crate::sync::BACKUP_DIR)).into_iter().flatten().flatten() {
+        let dir = d.path();
+        if read_pack(&dir).as_ref() != Some(m) {
+            continue;
+        }
+        for r in crate::actor::read_records(&dir).into_iter().filter(|r| r.did == crate::actor::Did::Added) {
+            crate::actor::forget_record(&dir, &r.key, r.did);
+        }
+    }
+}
+
 /// `rel` is about to take the pack's copy, picked after the update that
 /// started at `since`. Part of that update, so its Undo reverses this too:
 /// your file is kept in the update's folder (unless the update kept it
@@ -644,6 +659,10 @@ pub fn note_before_switch(root: &Path, path: &Path) -> anyhow::Result<()> {
 /// action never has to download anything.
 const SLIM_AFTER_SECS: i64 = 10 * 60;
 
+/// The same for a pack update: a big pack alone takes minutes to load, and
+/// its Undo would download hundreds of MB again.
+const SLIM_PACK_AFTER_SECS: i64 = 24 * 60 * 60;
+
 /// Turns jar copies in `root`'s backups that CurseForge or Modrinth hands
 /// out again byte for byte into notes ([`REF_EXT`]). Asks online, so it
 /// runs in the background. Returns the bytes it saved.
@@ -660,6 +679,8 @@ fn slim_older_than(root: &Path, age: i64) -> u64 {
         let ids = dir.join(IDS);
         let Ok(b) = fs::read(&ids) else { continue };
         let stamp = d.file_name().to_str().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+        // `age` 0: the player asked for the space now.
+        let age = if age > 0 && read_pack(&dir).is_some() { age.max(SLIM_PACK_AFTER_SECS) } else { age };
         if now - stamp < age {
             continue;
         }
@@ -2269,6 +2290,69 @@ mod tests {
         assert!(!exists(&a));
         let inst = crate::instances::load(&root).unwrap();
         assert!(inst.addons.iter().any(|x| x.project_id == 5 && x.file_name == "a.jar" && x.enabled));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A pack update's jars stay a day, so its Undo is quick after the first
+    /// try at the new version; a single mod's go after minutes.
+    #[test]
+    fn a_pack_updates_jars_stay_a_day() {
+        set_test_hooks(fake_check, fake_fetch);
+        let root = instance("pack-day");
+        fs::write(root.join("mods/a.jar"), REMOTE).unwrap();
+        crate::sync::backup_into(&root, &root.join("mods/a.jar")).unwrap();
+        let base = root.join(crate::sync::BACKUP_DIR);
+        let was = fs::read_dir(&base).unwrap().flatten().next().unwrap().path();
+        let aged = |from: &Path, hours: i64| {
+            let to = base.join((crate::time::now() - hours * 3600).to_string());
+            fs::rename(from, &to).unwrap();
+            to
+        };
+        let dir = aged(&was, 1);
+        fs::write(dir.join(PACK), serde_json::to_vec(&PackMark::new("P".into(), "2".into())).unwrap()).unwrap();
+        assert_eq!(slim(&root), 0);
+        let dir = aged(&dir, 25);
+        assert!(slim(&root) > 0 && !dir.join("a.jar").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Several jars History only noted come into History first, side by side;
+    /// one that can't be had is left for its own Undo to explain.
+    #[test]
+    fn undo_gets_the_missing_jars_first() {
+        fn any(r: &Ref, dest: &Path) -> anyhow::Result<()> {
+            anyhow::ensure!(r.file_id != 3, "no connection");
+            fs::write(dest, format!("jar {}", r.file_id))?;
+            Ok(())
+        }
+        set_test_hooks(fake_check, any);
+        let root = instance("ready");
+        let dir = root.join(crate::sync::BACKUP_DIR).join("100");
+        fs::create_dir_all(&dir).unwrap();
+        let files: Vec<Saved> = (1..=4u64)
+            .map(|n| {
+                let mut f = saved_of(&format!("m{n}.jar"), "", Change::Updated);
+                f.path = dir.join(format!("m{n}.jar"));
+                f.restore_to = format!("mods/m{n}.jar");
+                f.src = f.src.map(|r| Ref { project_id: n, file_id: n, file_name: format!("m{n}.jar"), ..r });
+                f
+            })
+            .collect();
+        fs::write(&files[3].path, "kept").unwrap();
+        let inst = crate::instances::load(&root).unwrap();
+        crate::undo::get_ready(&inst, &files, &crate::jobs::Jobs::default().start("t")).unwrap();
+        let there = |i: usize| fs::read_to_string(&files[i].path).ok();
+        assert_eq!((there(0), there(1), there(2)), (Some("jar 1".into()), Some("jar 2".into()), None));
+        // A copy History has is never fetched again, and the mods stay.
+        assert_eq!(there(3).as_deref(), Some("kept"));
+        assert_eq!(fs::read_dir(root.join("mods")).unwrap().count(), 0);
+        // Cancelled: nothing more is asked for, and the undo stops here.
+        let jobs = crate::jobs::Jobs::default();
+        let job = jobs.start("t");
+        jobs.cancel(job.id());
+        fs::remove_file(&files[0].path).unwrap();
+        assert!(crate::undo::get_ready(&inst, &files, &job).is_err());
+        assert_eq!(there(0), None);
         fs::remove_dir_all(&root).unwrap();
     }
 

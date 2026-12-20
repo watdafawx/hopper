@@ -185,6 +185,42 @@ fn fetch(inst: &Instance, f: &Saved, r: &Ref, dest: &Path) -> anyhow::Result<()>
     }
 }
 
+/// Gets the jars `files` need that History only has a note of, side by side,
+/// into History: [`undo`] then puts each back from there. One after the other
+/// a whole pack update took minutes. Nothing in the instance changes, so a
+/// cancel here leaves it as it was. One that fails is asked for again by
+/// [`undo`], which says why.
+pub fn get_ready(inst: &Instance, files: &[Saved], job: &Job) -> anyhow::Result<()> {
+    use crate::modpack::{Counting, Outcome, Staging, parallel};
+    let want: Vec<(&Saved, &Ref)> = files
+        .iter()
+        .filter(|f| f.record.is_none() && !f.path.is_file() && f.restore_to.to_lowercase().trim_end_matches(".disabled").ends_with(".jar"))
+        .filter_map(|f| Some((f, f.src.as_ref()?)))
+        .collect();
+    if want.len() < 2 {
+        return Ok(());
+    }
+    let staging = Staging::new(&inst.root)?;
+    let (_, get) = crate::backups::hooks();
+    let counting = Counting {
+        unit: crate::jobs::Unit::Mods,
+        bytes: want.iter().map(|(_, r)| r.size).sum(),
+        name: &|(_, r): &(&Saved, &Ref)| r.file_name.clone(),
+        outcome: &|got: &Option<u64>| got.map_or(Outcome::Failed, Outcome::Done),
+    };
+    parallel(&want, job, counting, |i, (f, r)| {
+        if job.is_cancelled() {
+            return None;
+        }
+        let tmp = staging.path(i, &r.file_name);
+        fs::create_dir_all(tmp.parent()?).ok()?;
+        get(r, &tmp).ok()?;
+        fs::rename(&tmp, &f.path).ok()?;
+        Some(r.size)
+    });
+    job.check_cancelled()
+}
+
 /// The entry `r` had, else one made from what History knows.
 fn entry_of(r: &Ref) -> Addon {
     let mut a = r.addon.clone().unwrap_or_else(|| Addon {
@@ -521,6 +557,7 @@ pub fn restore_pack(inst: &mut Instance, m: &crate::backups::PackMark, since: u6
             inst.save()?;
         }
     }
+    crate::backups::forget_adds(&root, m);
     let version = b.pack.as_ref().map(shown_version).unwrap_or_default();
     let file_id = match &b.server {
         Some(mk) => mk.pack_file_id,

@@ -3510,6 +3510,14 @@ impl Store {
         self.lanes.busy(root)
     }
 
+    /// How the task running on `root` is doing, "Downloading 42% · 60/143",
+    /// while it counts files.
+    pub fn counting(&self, root: &Path) -> Option<String> {
+        let j = self.job_state(*self.lanes.line(root).first()?).filter(|j| !j.done)?;
+        j.count()?;
+        Some(crate::widgets::job_label(&j.busy_detail(), j.progress))
+    }
+
     /// Why the instance can't be changed right now, if it can't. Another
     /// job on it is no reason: the change waits its turn behind it.
     pub fn hold_reason(&self, root: &Path) -> Option<&'static str> {

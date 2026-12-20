@@ -257,7 +257,7 @@ impl PackPanel {
                 self.failed = j.error.clone().filter(|_| !j.cancelled).map(hopper::plain_error::plain);
             }
             cx.notify();
-        } else if self.job.is_some() || self.plan_job.is_some() {
+        } else if self.job.is_some() || self.plan_job.is_some() || self.undoing {
             cx.notify();
         }
     }
@@ -922,7 +922,8 @@ impl Render for PackPanel {
             ("pack-run", title, "Close this any time, it keeps going".to_string(), self.running(&j, cx))
         } else if let Some(d) = done {
             let title = if d.back { format!("Rolled back to {}", d.to) } else { format!("Updated to {}", d.to) };
-            ("pack-done", title, name, self.after(&d, cx))
+            let line = if self.undoing { s.counting(&self.root).unwrap_or_else(|| "Undoing".into()) } else { name };
+            ("pack-done", title, line, self.after(&d, cx))
         } else {
             let title = match () {
                 _ if self.back => format!("Roll back to {}", self.to),

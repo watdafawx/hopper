@@ -100,6 +100,8 @@ pub struct BackupsView {
     _peek_watch: Option<Subscription>,
     /// Redraws when icons arrive.
     _store_watch: Option<Subscription>,
+    /// An Undo that downloads counts its files in the busy line.
+    _tick_watch: Option<Subscription>,
 }
 
 impl BackupsView {
@@ -903,7 +905,7 @@ impl Render for BackupsView {
         let snaps_mode = self.mode == Mode::Snapshots && !server;
         let filled = if snaps_mode { n_snaps > 0 } else { !self.sets.is_empty() };
         let intro = match (&self.busy, snaps_mode) {
-            (Some(b), _) => b.clone(),
+            (Some(b), _) => self.store.read(cx).counting(&self.root).unwrap_or_else(|| b.clone()),
             (None, true) => "Mods, configs and hopper.json at one moment, made by you or on a schedule, to compare with now and put back. They stay until you delete them.".to_string(),
             (None, false) if server => {
                 "What changed in this server's files, newest first. Undo puts a mod back by downloading it again; configs come back from the text Hopper kept.".into()
@@ -1060,8 +1062,15 @@ fn open_with(store: Entity<Store>, root: PathBuf, panel: Option<crate::panel_tab
             peek: None,
             _peek_watch: None,
             _store_watch: None,
+            _tick_watch: None,
         };
         v._store_watch = Some(cx.observe(&v.store, |_, _, cx| cx.notify()));
+        let ticks = v.store.read(cx).job_ticks().clone();
+        v._tick_watch = Some(cx.observe(&ticks, |this: &mut BackupsView, _, cx| {
+            if this.busy.is_some() {
+                cx.notify();
+            }
+        }));
         v.reload_snaps(cx);
         v.reload(cx);
         v

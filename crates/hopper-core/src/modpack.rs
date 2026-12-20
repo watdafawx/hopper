@@ -1669,12 +1669,12 @@ pub fn update(
 
 /// Downloads for one pack install or update, under the instance's
 /// [`STAGING_DIR`]; the folder goes when this is dropped.
-struct Staging {
+pub(crate) struct Staging {
     dir: PathBuf,
 }
 
 impl Staging {
-    fn new(root: &Path) -> anyhow::Result<Self> {
+    pub(crate) fn new(root: &Path) -> anyhow::Result<Self> {
         let dir = root.join(STAGING_DIR);
         // Left over from a crash: only ever Hopper's own temp files.
         let _ = fs::remove_dir_all(&dir);
@@ -1683,7 +1683,7 @@ impl Staging {
     }
 
     /// Where download `i` waits (one folder each, so names never clash).
-    fn path(&self, i: usize, file_name: &str) -> PathBuf {
+    pub(crate) fn path(&self, i: usize, file_name: &str) -> PathBuf {
         self.dir.join(i.to_string()).join(file_name)
     }
 }
