@@ -1417,6 +1417,13 @@ pub fn plan_files(
     plan_files_by(old, new, root, |p| hashes.get(p).cloned().flatten())
 }
 
+/// A backup a mod made of its own config when it moved to a new format
+/// (`client-1.toml.bak`). Nobody edits it and nothing reads it, so an update
+/// neither lists it nor touches it.
+fn mod_backup(rel: &str) -> bool {
+    rel.ends_with(".bak")
+}
+
 /// [`plan_files`] with hashes of the instance's files from `file_hash`,
 /// in the same form as `old` and `new`.
 pub fn plan_files_by(
@@ -1428,6 +1435,9 @@ pub fn plan_files_by(
     let mut changes = Vec::new();
     let mut same = Vec::new();
     for (rel, nh) in new {
+        if mod_backup(rel) {
+            continue;
+        }
         let cur = file_hash(&root.join(rel));
         let action = match (&cur, old) {
             (Some(c), _) if c == nh => {
@@ -1452,7 +1462,7 @@ pub fn plan_files_by(
     }
     if let Some(old) = old {
         for (rel, oh) in old {
-            if new.contains_key(rel) {
+            if new.contains_key(rel) || mod_backup(rel) {
                 continue;
             }
             let action = match file_hash(&root.join(rel)) {
@@ -2543,6 +2553,24 @@ mod tests {
             assert_eq!(get("config/dropped.toml"), old.map(|_| FileAction::KeepDropped));
             assert_eq!(get("config/gone.toml"), None);
         }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A mod's own `.toml.bak` is no one's edit: the pack shipping, dropping
+    /// or differing from one adds nothing to the update's lists.
+    #[test]
+    fn a_mods_own_backup_files_are_left_out() {
+        let dir = std::env::temp_dir().join(format!("hopper-bak-{}", std::process::id()));
+        fs::create_dir_all(dir.join("config")).unwrap();
+        for f in ["config/a-1.toml.bak", "config/b-1.toml.bak", "config/c-1.toml.bak", "config/real.toml"] {
+            fs::write(dir.join(f), "mine").unwrap();
+        }
+        let side = |rels: &[&str]| rels.iter().map(|r| (r.to_string(), "h".to_string())).collect::<HashMap<_, _>>();
+        let old = side(&["config/a-1.toml.bak", "config/b-1.toml.bak", "config/real.toml"]);
+        let new = side(&["config/b-1.toml.bak", "config/c-1.toml.bak", "config/real.toml"]);
+        let (files, _) = plan_files_by(Some(&old), &new, &dir, |p| p.is_file().then(|| "x".to_string()));
+        assert!(files.iter().all(|f| !f.rel.ends_with(".bak")), "{files:?}");
+        assert!(files.iter().any(|f| f.rel == "config/real.toml"), "real files still count");
         fs::remove_dir_all(&dir).unwrap();
     }
 
