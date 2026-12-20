@@ -219,6 +219,10 @@ pub struct PackMark {
     /// undo takes out again.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub went: Vec<String>,
+    /// Mod files it swapped, old name and new: a server's mods have no
+    /// entries that say which jar took whose place.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub swaps: Vec<(String, String)>,
     /// What the update left yours ([`crate::packdiff::Stayed`]), for the list
     /// in the update panel and History.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -234,6 +238,12 @@ impl PackMark {
     /// forward again.
     pub fn goes_back(&self) -> bool {
         self.back.unwrap_or(self.undone)
+    }
+
+    /// Mods it put in where there were none, going by [`Self::swaps`].
+    fn new_mods(&self) -> usize {
+        let swapped = |rel: &String| self.swaps.iter().any(|(_, to)| rel.strip_prefix("mods/") == Some(to.as_str()));
+        self.came.iter().filter(|r| r.starts_with("mods/") && !swapped(r)).count()
     }
 
     /// The same version put on again.
@@ -1361,7 +1371,13 @@ impl Set {
     /// [`Self::pack_parts`]'s order: "12 updated, 2 rolled back".
     pub fn pack_counts(&self) -> Vec<(Change, usize)> {
         let mods: Vec<&Saved> = self.files.iter().filter(|f| f.is_mod()).collect();
-        PACK_KINDS.iter().map(|c| (*c, mods.iter().filter(|f| f.change == *c).count())).filter(|(_, n)| *n > 0).collect()
+        // A server's update notes the mods it added only in its mark.
+        let noted = self.pack.as_ref().filter(|m| m.before.as_ref().is_some_and(|b| b.server.is_some()));
+        let count = |c: Change| match mods.iter().filter(|f| f.change == c).count() {
+            0 if c == Change::Added => noted.map_or(0, PackMark::new_mods),
+            n => n,
+        };
+        PACK_KINDS.iter().map(|c| (*c, count(*c))).filter(|(_, n)| *n > 0).collect()
     }
 
     /// The people behind its entries, in order, each once.
@@ -1647,6 +1663,7 @@ pub fn list(root: &Path) -> Vec<Set> {
             let tags = crate::actor::read_tags(&dir);
             let verdicts = read_verdicts(&dir);
             let minecraft = read_minecraft(&dir);
+            let pack = read_pack(&dir);
             for f in &mut files {
                 f.reason = reason.clone();
                 if let Some(t) = tags.get(&f.name) {
@@ -1656,12 +1673,20 @@ pub fn list(root: &Path) -> Vec<Set> {
                 }
                 let fixed = verdicts.contains_key(&f.name);
                 judge(root, inst.as_ref(), &verdicts, f);
+                if let Some((m, (_, to))) = pack.as_ref().and_then(|m| Some((m, m.swaps.iter().find(|(from, _)| f.restore_to.strip_prefix("mods/") == Some(from.as_str()))?))) {
+                    f.change = match version_order(&f.name, to) {
+                        std::cmp::Ordering::Greater => Change::Updated,
+                        std::cmp::Ordering::Less => Change::RolledBack,
+                        std::cmp::Ordering::Equal if m.goes_back() => Change::RolledBack,
+                        std::cmp::Ordering::Equal => Change::Updated,
+                    };
+                    f.now = Some(to.clone());
+                }
                 if let Some(m) = &minecraft {
                     for_minecraft(m, fixed, f);
                 }
             }
             files.sort_by_key(|f| f.name.to_lowercase());
-            let pack = read_pack(&dir);
             (!files.is_empty()).then_some(Set { dir, when, files, pack, minecraft })
         })
         .into_iter()

@@ -2614,6 +2614,9 @@ impl LibraryView {
         let (_, j) = store.pack_job(&inst.root)?;
         let words = match (chip == 0, j.progress) {
             (true, _) => full.clone(),
+            // The last files come from the website one by one, each with a
+            // progress of its own.
+            _ if j.detail.contains("CurseForge website") => "Finishing".into(),
             (_, Some(p)) if p >= 1.0 => "Finishing".into(),
             (_, Some(p)) => format!("{}%", (p.clamp(0.0, 1.0) * 100.0).floor() as u32),
             (_, None) => "Updating".into(),

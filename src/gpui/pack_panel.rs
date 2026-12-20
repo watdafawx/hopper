@@ -854,13 +854,17 @@ impl PackPanel {
 
     fn running(&self, j: &hopper::jobs::JobState, cx: &mut Context<Self>) -> (AnyElement, AnyElement) {
         let id = j.id;
+        // The last files come one by one from CurseForge's website, whose
+        // own progress starts over: the bar stays near its end meanwhile.
+        let website = j.detail.contains("CurseForge website");
+        let (bar, line) = if website { (1., j.detail.clone()) } else { (j.progress.unwrap_or(0.), widgets::job_label(&j.busy_detail(), j.progress).to_string()) };
         let body = v_flex()
             .gap_4()
             .child(
                 v_flex()
                     .gap_2()
-                    .child(Progress::new("pack-bar").small().value(j.progress.unwrap_or(0.) * 100.))
-                    .child(widgets::caption(widgets::job_label(&j.busy_detail(), j.progress), cx)),
+                    .child(Progress::new("pack-bar").small().value(bar * 100.))
+                    .child(widgets::caption(line, cx)),
             )
             .child(self.whats_new(cx));
         let foot = Button::new("pack-cancel").outline().w_full().label("Cancel").on_click(cx.listener(move |this, _, _, cx| {

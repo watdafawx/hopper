@@ -1298,6 +1298,7 @@ pub fn apply(
         before: Some(before),
         file_id: p.pack.id,
         came,
+        swaps: plan.mods.iter().filter(|m| m.action == ModAction::Update && dest_name(m) != m.from).map(|m| (m.from.clone(), dest_name(m))).collect(),
         went: went.take().into_iter().filter(|r| !root.join(r).exists()).collect(),
         ..crate::backups::PackMark::new(server.name.clone(), version)
     };
@@ -1946,6 +1947,9 @@ mod picks_tests {
             v
         };
         let new = files();
+        use crate::backups::Change;
+        let counts = || crate::backups::history(&root)[0].pack_counts();
+        assert_eq!(counts(), [(Change::Updated, 1), (Change::Removed, 1), (Change::Added, 1)]);
         assert_eq!(new, ["a-2.jar 8.7", "mine.toml mine", "new-1.jar 8.7", "new.toml 8.7", "pack.toml 8.7", "proxy-1.jar 8.5"]);
         // As History's Undo all does it, here and on a Hopper Server.
         let undo_all = || {
@@ -1963,6 +1967,7 @@ mod picks_tests {
         undo_all();
         assert_eq!(files(), ["a-1.jar 8.5", "gone-1.jar 8.5", "pack.toml 8.5", "proxy-1.jar 8.5"]);
         assert_eq!(recorded(&root), Some(old));
+        assert_eq!(counts(), [(Change::RolledBack, 1), (Change::Removed, 1), (Change::Added, 1)]);
         undo_all();
         assert_eq!(files(), new);
         assert_eq!(recorded(&root).unwrap().pack_file_id, 87);

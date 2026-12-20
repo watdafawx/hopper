@@ -279,11 +279,20 @@ pub fn undo(inst: &mut Instance, f: &Saved) -> anyhow::Result<PathBuf> {
             }
             // A removed pack (or its Paxi copy) whose entry went with it:
             // the entry comes back too, or its row would be a nameless file.
-            if let Some(a) = f.src.as_ref().and_then(|r| r.addon.as_ref())
-                && entry_goes_back(inst, a, &dest)
-            {
-                inst.addons.push(a.clone());
-                inst.save()?;
+            if let Some(a) = f.src.as_ref().and_then(|r| r.addon.as_ref()) {
+                let newer = newer_pack_entry(inst, a, &dest);
+                if let Some(i) = newer {
+                    // Like a mod's Undo: the old file takes the newer one's
+                    // place, which goes to History.
+                    let new = inst.addons[i].clone();
+                    crate::install::move_out(&inst.root, &inst.addon_path(&new), false)?;
+                    crate::pack_follow::follow(&inst.root, a.folder(), &new.file_name, &a.file_name);
+                    inst.addons.remove(i);
+                }
+                if newer.is_some() || entry_goes_back(inst, a, &dest) {
+                    inst.addons.push(a.clone());
+                    inst.save()?;
+                }
             }
             forget(f);
             Ok(dest)
@@ -294,8 +303,7 @@ pub fn undo(inst: &mut Instance, f: &Saved) -> anyhow::Result<PathBuf> {
 /// Whether `a`, the entry History noted for a file put back at `dest`, goes
 /// back in the instance: the file is that entry's own (in its folder, or a
 /// pack's copy in another of its places, such as Paxi) and nothing in the
-/// instance stands for it now, by file or by project. An update's Undo
-/// finds the newer file's entry and leaves the list alone.
+/// instance stands for it now, by file or by project.
 fn entry_goes_back(inst: &Instance, a: &Addon, dest: &Path) -> bool {
     let name = dest.file_name().unwrap_or_default().to_string_lossy();
     let file = name.strip_suffix(".disabled").unwrap_or(&name);
@@ -305,6 +313,14 @@ fn entry_goes_back(inst: &Instance, a: &Addon, dest: &Path) -> bool {
             .addons
             .iter()
             .any(|x| x.file_name.eq_ignore_ascii_case(&a.file_name) || (a.project_id != 0 && x.project_id == a.project_id))
+}
+
+/// The entry an update gave the newer file of `a`'s project, when `a` is a
+/// resource or shader pack whose old file just went back to its own folder.
+fn newer_pack_entry(inst: &Instance, a: &Addon, dest: &Path) -> Option<usize> {
+    let known = a.is_pack_class() && a.project_id != 0 && inst.addon_path(a) == dest;
+    let there = inst.addons.iter().any(|x| x.file_name.eq_ignore_ascii_case(&a.file_name));
+    (known && !there).then(|| inst.addons.iter().position(|x| x.project_id == a.project_id))?
 }
 
 /// Undoes a record-only entry: removes a mod that was added (it goes to
@@ -569,7 +585,9 @@ pub fn restore_pack(inst: &mut Instance, m: &crate::backups::PackMark, since: u6
         }
     }
     crate::backups::forget_notes(&root, m);
-    let version = b.pack.as_ref().map(shown_version).unwrap_or_default();
+    // A server's record often names only its server pack's file.
+    let version = b.pack.as_ref().map(shown_version).filter(|v| !v.is_empty());
+    let version = version.or_else(|| Some(crate::instance_ops::pack_version_label(&b.server.as_ref()?.server_pack))).unwrap_or_default();
     let file_id = match &b.server {
         Some(mk) => mk.pack_file_id,
         None => b.pack.as_ref().map_or(0, |p| p.file_id),
@@ -577,7 +595,7 @@ pub fn restore_pack(inst: &mut Instance, m: &crate::backups::PackMark, since: u6
     crate::backups::mark_pack(
         &root,
         since,
-        &PackMark { name: m.name.clone(), version: version.clone(), before: Some(was), file_id, undone: true, back: Some(!m.goes_back()), came: m.went.clone(), went: m.came.clone(), stayed: Vec::new() },
+        &PackMark { name: m.name.clone(), version: version.clone(), before: Some(was), file_id, undone: true, back: Some(!m.goes_back()), came: m.went.clone(), went: m.came.clone(), swaps: m.swaps.iter().map(|(from, to)| (to.clone(), from.clone())).collect(), stayed: Vec::new() },
     );
     Ok(PackRestore::Restored { version })
 }
@@ -1010,8 +1028,8 @@ mod tests {
         let _ = fs::remove_dir_all(&inst.root);
     }
 
-    /// An update's Undo puts the old zip back beside the entry of the newer
-    /// one: no second entry for the project. A config never carries one.
+    /// An update's Undo puts the old zip back in place of the newer one, file
+    /// and entry, and that can be undone too. A config never carries one.
     #[test]
     fn a_pack_entry_never_doubles_and_configs_have_none() {
         let mut inst = pack_instance("updated");
@@ -1023,8 +1041,14 @@ mod tests {
         inst.save().unwrap();
         let own = saved_for(&inst, "resourcepacks/p.zip");
         undo(&mut inst, &own).unwrap();
-        assert!(old.is_file());
-        assert_eq!(inst.addons.iter().filter(|a| a.project_id == 5).map(|a| a.file_name.as_str()).collect::<Vec<_>>(), ["p-2.zip"]);
+        let names = |inst: &Instance| inst.addons.iter().filter(|a| a.project_id == 5).map(|a| a.file_name.clone()).collect::<Vec<_>>();
+        let newer = inst.root.join("resourcepacks/p-2.zip");
+        assert!(old.is_file() && !newer.exists());
+        assert_eq!(names(&inst), ["p.zip"]);
+        let back = saved_for(&inst, "resourcepacks/p-2.zip");
+        undo(&mut inst, &back).unwrap();
+        assert!(newer.is_file() && !old.exists());
+        assert_eq!(names(&inst), ["p-2.zip"]);
 
         fs::create_dir_all(inst.root.join("config")).unwrap();
         let cfg = inst.root.join("config/p.zip.toml");
