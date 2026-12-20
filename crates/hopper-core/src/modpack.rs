@@ -861,6 +861,29 @@ fn apply_pack_marks(inst: &mut Instance, found: Option<PackMods>) {
     }
 }
 
+/// The names of the pack's own override jars that nothing has named yet: a
+/// jar the pack ships next to its manifest's list (a mod that isn't on
+/// CurseForge, or a newer build) is recorded bare when the update claims it.
+fn unnamed_override_jars(inst: &Instance) -> Vec<String> {
+    inst.addons.iter().filter(|a| a.from_pack && crate::install::is_bare(a) && a.name.is_empty()).map(|a| a.file_name.clone()).collect()
+}
+
+/// Looks those jars up by fingerprint (CurseForge, then Modrinth), as for a
+/// jar added by hand. Without this, CC: Tweaked 1.122.0 in a pack's overrides
+/// (not on CurseForge, on Modrinth) showed after an update with no name and
+/// "Add a source to get updates". An answer that doesn't come leaves the
+/// jar as it was; it never fails the update.
+fn name_override_jars(inst: &mut Instance, job: &Job) {
+    let bare = unnamed_override_jars(inst);
+    if bare.is_empty() {
+        return;
+    }
+    job.detail("Looking up the mods the pack ships itself");
+    if let Err(e) = crate::install::identify_jars(inst, &bare, job) {
+        job.note(format!("Looking up the pack's own mods: {e:#}"));
+    }
+}
+
 /// The jars a pack ships in its own `overrides/mods` are the pack's, like
 /// the files its manifest lists (`from_pack`). `shipped` is the pack's
 /// override files (lower case, forward slashes: [`crate::pack_where::shipped`]).
@@ -1586,6 +1609,7 @@ pub fn install(
         // Keep the pack's own manifest beside the instance, as CurseForge does.
         fs::write(root.join("manifest.json"), pack_manifest_bytes(&zip_path)?)?;
         inst.save()?;
+        name_override_jars(&mut inst, job);
         Ok(inst)
     })
 }
@@ -1667,6 +1691,7 @@ pub fn update(
     )?;
     fs::write(inst.root.join("manifest.json"), pack_manifest_bytes(&zip_path)?)?;
     inst.save()?;
+    name_override_jars(inst, job);
     Ok(done)
 }
 
@@ -3372,7 +3397,9 @@ pub fn update_mrpack(
 ) -> anyhow::Result<Applied> {
     let zip_path = fetch_mrpack(file, job)?;
     let index = read_mr_index(&zip_path)?;
-    apply_mrpack(inst, pack, file, &zip_path, &index, overrides, job)
+    let done = apply_mrpack(inst, pack, file, &zip_path, &index, overrides, job)?;
+    name_override_jars(inst, job);
+    Ok(done)
 }
 
 /// Updates or switches whichever site the pack came from. Override files
@@ -5126,6 +5153,44 @@ mod override_jar_tests {
         let a = inst.addon_by_file("cc-tweaked-1.120.2.jar").unwrap();
         assert_eq!((a.project_id, a.shown_as, a.name.as_str()), (0, 282001, "CC: Tweaked"));
         assert!(a.from_pack);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// TNP Limitless 8 ships CC: Tweaked 1.122.0 in its overrides; after an
+    /// update it was recorded bare and nothing looked it up.
+    #[test]
+    fn only_the_packs_own_unnamed_override_jars_are_looked_up() {
+        let (root, _) = scratch("unnamed-override");
+        let inst = Instance {
+            root: root.clone(),
+            addons: vec![
+                entry("shipped-new.jar", "", 0, true),
+                entry("jade.jar", "Jade", 324717, true),
+                entry("shipped-titled.jar", "Titled", 0, true),
+                entry("mine.jar", "", 0, false),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(unnamed_override_jars(&inst), ["shipped-new.jar"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// With `HOPPER_TEST_JAR` set to the real cc-tweaked-1.21.1-forge-1.122.0.jar
+    /// (CurseForge doesn't have it, Modrinth does): the lookup names it.
+    #[test]
+    #[ignore = "network: needs HOPPER_TEST_JAR"]
+    fn a_pack_jar_only_modrinth_knows_gets_its_name_and_source() {
+        let (root, mods) = scratch("cc-1122");
+        let src = std::env::var("HOPPER_TEST_JAR").expect("HOPPER_TEST_JAR");
+        fs::copy(&src, mods.join("cc-tweaked-1.21.1-forge-1.122.0.jar")).unwrap();
+        let mut inst = Instance { root: root.clone(), addons: vec![entry("cc-tweaked-1.21.1-forge-1.122.0.jar", "", 0, true)], ..Default::default() };
+        let jobs = crate::jobs::Jobs::new(crate::waker::noop());
+        name_override_jars(&mut inst, &jobs.start("t"));
+        let a = inst.addon_by_file("cc-tweaked-1.21.1-forge-1.122.0.jar").unwrap();
+        eprintln!("RESULT name={:?} project={} mr={:?} from_pack={}", a.name, a.project_id, a.mr_project, a.from_pack);
+        assert!(a.name.contains("CC"), "{:?}", a.name);
+        assert!(a.from_pack);
+        assert!(a.project_id != 0 || !a.mr_project.is_empty(), "has a source");
         let _ = fs::remove_dir_all(&root);
     }
 
