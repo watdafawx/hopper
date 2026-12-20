@@ -1433,6 +1433,13 @@ side = "BOTH"
         assert_eq!(accepts("[1.20.2-1.5,)", "1.20.1-2.7"), Some(true));
         assert_eq!(accepts("1.21.1-1.2.10", "1.3.4"), Some(true));
         assert_eq!(accepts("10.7.19.85", "10.7.19"), None);
+        // Minecraft versions named by year: Fabulously Optimized 15.0.0's
+        // Polytone, which its Sodium only refuses up to 6.8.6.
+        assert_eq!(accepts("<=26.3-6.8.6", "26.3-6.9.1"), Some(false));
+        assert_eq!(accepts("<=26.3-6.8.6", "26.3-6.8.5"), Some(true));
+        assert_eq!(accepts(">=26.3-1.14.1", "26.3-1.14.1"), Some(true));
+        assert_eq!(accepts("<0.9", "26.3-0.9.3"), Some(false));
+        assert_eq!(accepts("[26.3,)", "26.3-6.9.1"), Some(true));
     }
 
     #[test]
