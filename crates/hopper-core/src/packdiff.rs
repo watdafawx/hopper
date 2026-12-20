@@ -1142,13 +1142,16 @@ impl UpdatePlan {
         Ok(())
     }
 
-    /// Your copy of `rel` beside the pack's, line by line with 3 lines
-    /// around each change (`None` when either isn't text). Yours is the copy
-    /// from before the update when its History entry has one, since the
-    /// pack's may have taken its place.
-    pub fn compare(&self, root: &Path, since: u64, rel: &str) -> anyhow::Result<Option<Vec<DiffLine>>> {
+    /// Your copy of `s` beside the pack's, line by line with 3 lines around
+    /// each change (`None` when either isn't text). Yours is the copy from
+    /// before the update when its History entry has one, since the pack's
+    /// may have taken its place; for a merged file it's the file as merged,
+    /// so only your own lines in it show as yours.
+    pub fn compare(&self, root: &Path, since: u64, s: &Stayed) -> anyhow::Result<Option<Vec<DiffLine>>> {
+        let rel = s.rel.as_str();
         let theirs = self.pack_file(rel)?;
-        let path = crate::backups::update_copy(root, since, rel).unwrap_or_else(|| root.join(rel));
+        let copy = if s.why == Why::Merged { None } else { crate::backups::update_copy(root, since, rel) };
+        let path = copy.unwrap_or_else(|| root.join(rel));
         let yours = fs::read(path).unwrap_or_default();
         let (Ok(a), Ok(b)) = (String::from_utf8(yours), String::from_utf8(theirs)) else {
             return Ok(None);
@@ -2678,8 +2681,10 @@ mod tests {
         let file = Stayed { rel: JS.into(), why: Why::File, settings: Vec::new() };
         p.use_packs(&root, 1000, &file).unwrap();
         assert_eq!(fs::read_to_string(root.join(JS)).unwrap(), "pack\n");
-        let lines = p.compare(&root, 1000, JS).unwrap().unwrap();
+        let lines = p.compare(&root, 1000, &file).unwrap().unwrap();
         assert_eq!(lines, [DiffLine::Yours("mine".into()), DiffLine::Pack("pack".into())], "yours from History");
+        let merged_now = p.compare(&root, 1000, &Stayed { why: Why::Merged, ..file.clone() }).unwrap().unwrap();
+        assert!(!merged_now.iter().any(|l| matches!(l, DiffLine::Yours(_) | DiffLine::Pack(_))), "a merged file is shown as it is now: {merged_now:?}");
         p.use_yours(&root, 1000, &file).unwrap();
         assert_eq!(fs::read_to_string(root.join(JS)).unwrap(), "mine\n");
         p.use_packs(&root, 1000, &file).unwrap();
