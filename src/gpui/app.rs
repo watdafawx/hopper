@@ -229,7 +229,14 @@ impl AppView {
             cx.observe(&browse, |this, _, cx| this.track(cx)),
             cx.observe(&servers, |this, _, cx| this.track(cx)),
             cx.observe(&settings, |this, _, cx| this.track(cx)),
-            cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.observe(&store, |this, store, cx| {
+                // A dialog, Tasks or Browse opened a pack update.
+                if let Some((root, file)) = store.update(cx, |s, _| s.take_pack_ask()) {
+                    this.go(Page::Library, cx);
+                    this.library.update(cx, |l, cx| l.open_pack(root, file, cx));
+                }
+                cx.notify()
+            }),
             // The hero drift stops while unfocused; a redraw starts it again.
             // Coming back also reads the friend list if it is getting old.
             {
@@ -820,7 +827,6 @@ impl AppView {
                 "put-back" => crate::sync_preview::open_put_back(window, cx),
                 // Closing with group changes the friends service hasn't taken.
                 "leave-unsent" => crate::send_before_leave::open_preview(state == "also", window, cx),
-                "pack-friends" => crate::sync_preview::open_pack_friends(window, cx),
                 // After the server comparison has had time to finish.
                 "side" => cx
                     .spawn_in(window, async move |this, cx| {
@@ -881,17 +887,6 @@ impl AppView {
                 }
                 // `--dialog relay-host-key --state first|how|changed|changed-ticked|signed-in`
                 "relay-host-key" => crate::relay_setup::open_preview(&state, window, cx),
-                // A big made-up pack update on the first instance, to check the
-                // dialog's long lists: `--state 1035` (files written) or
-                // `--state 1035:400` (and files that differ).
-                "update-sample" => {
-                    let root = this.store.read(cx).instances().first().map(|i| i.root.clone());
-                    let (files, conflicts) = state.split_once(':').unwrap_or((state.as_str(), "0"));
-                    if let Some(r) = root {
-                        let plan = hopper::packdiff::UpdatePlan::sample(files.parse().unwrap_or(1035), conflicts.parse().unwrap_or(0));
-                        crate::pack_update::open_sample(this.store.clone(), r, plan, window, cx);
-                    }
-                }
                 // Made-up versions with long changelogs, to check how the
                 // dialog scrolls: `--state 12:60` (versions : lines each), and
                 // `--state 12:60:150` adds 150 older files to "Other versions".

@@ -60,8 +60,8 @@
   }
 
   // ---- preparing the update ----
-  // Keep changes (the default) or a clean update (every pack mod and file
-  // becomes the pack's): this server's own last choice, else the default.
+  // Every update starts on Keep changes; a clean update (every pack mod and
+  // file becomes the pack's) is picked per update, never saved.
   let clean = $state(false);
   let plan = $state(null);
   let planErr = $state('');
@@ -136,16 +136,14 @@
   function setClean(on) {
     if (clean === on || applying) return;
     clean = on;
-    api('/settings/pack-switch', { method: 'PUT', body: { server: server.id, clean: on } }).catch((e) => say(e.message, true));
     updateErr = '';
     section = null;
     // The same comparison serves both kinds: only the picks start over.
     if (plan) defaults(plan);
   }
 
-  onMount(async () => {
+  onMount(() => {
     loadLog();
-    clean = await api(`/settings/pack-switch?server=${encodeURIComponent(server.id)}`).then((s) => s.clean, () => true);
     prepare();
   });
 

@@ -52,12 +52,39 @@ pub enum SelfUpdate {
     Failed(String),
 }
 
+/// A pack update the player started ([`Store::update_pack`]).
+pub struct PackGo {
+    pub plan: hopper::packdiff::UpdatePlan,
+    /// "Wipe my changes": the instance ends as a fresh install of the pack.
+    pub wipe: bool,
+    pub backup_worlds: bool,
+}
+
+/// What a pack update did, for the update panel's last page.
+pub struct PackDone {
+    pub plan: hopper::packdiff::UpdatePlan,
+    /// The version it went to, as shown.
+    pub to: String,
+    pub file_id: u64,
+    /// When it started: its History entry is the first one since.
+    pub since: u64,
+    /// It went to an older version.
+    pub back: bool,
+    pub wiped: bool,
+}
+
+
+
 pub enum Msg {
     SelfUpdate(SelfUpdate),
     /// What the background check found; applies only if nothing newer did.
     SelfUpdateRecheck(SelfUpdate),
     /// Look for pack updates again (after a failed update took the offer).
     RecheckPacks,
+    /// A pack update is about to write: how its group is told about it.
+    PackNote(PathBuf, hopper::synccore::PackMode, hopper::synccore::PackPicks),
+    /// A pack update ended well: what it did, for the update panel.
+    PackDone(PathBuf, Arc<PackDone>),
     /// An instance was deleted.
     Forget(PathBuf),
     /// The rig's servers, read off the UI thread (it's a network share).
@@ -698,6 +725,11 @@ pub struct Store {
     /// goes to). The update dialog closes on Update, so the row and header
     /// show its progress instead ([`Store::pack_job`]).
     pack_jobs: Arc<Mutex<HashMap<PathBuf, (u64, String)>>>,
+    /// The last pack update of each instance since Hopper started.
+    pack_done: HashMap<PathBuf, Arc<PackDone>>,
+    /// An update panel asked for from outside the Library (a dialog, Tasks,
+    /// Browse): the window shows it on its next look ([`Self::ask_pack`]).
+    pack_ask: Option<(PathBuf, hopper::cf::File)>,
     /// Image URLs waiting for the download workers.
     image_queue: Arc<(std::sync::Mutex<ImageQueue>, std::sync::Condvar)>,
     /// Hopper's own update, once checked.
@@ -1123,6 +1155,8 @@ impl Store {
             fetch_queue: Default::default(),
             fetching: Default::default(),
             pack_jobs: Default::default(),
+            pack_done: HashMap::new(),
+            pack_ask: None,
             pending: HashMap::new(),
             local: Arc::new(hopper::hosting::LocalPanel::new()),
             making: Default::default(),
@@ -1624,6 +1658,10 @@ impl Store {
 
     fn handle(&mut self, msg: Msg, cx: &mut Context<Self>) {
         match msg {
+            Msg::PackNote(root, mode, picks) => self.sync_note_pack_mode(&root, mode, picks),
+            Msg::PackDone(root, done) => {
+                self.pack_done.insert(root, done);
+            }
             Msg::UpdateDone(root, pid) => {
                 self.drop_offers(&root, &[pid]);
                 self.save_updates(&root);
@@ -3722,16 +3760,11 @@ impl Store {
     /// override decisions (the safe merge when `None`), then (when enabled,
     /// and the version stayed) brings its paired server along while it is
     /// offline.
-    /// Updates the instance's pack to `file`, backing up every world first
-    /// when `backup_worlds`.
-    pub fn update_pack(
-        &mut self,
-        root: &Path,
-        file: hopper::cf::File,
-        overrides: Option<hopper::modpack::Overrides>,
-        backup_worlds: bool,
-        kept: String,
-    ) -> Option<u64> {
+    /// `go.plan` is worked out again when anything in the instance changed
+    /// since: the update writes what it finds, not what it found.
+    pub fn update_pack(&mut self, root: &Path, go: PackGo) -> Option<u64> {
+        let PackGo { plan, wipe, backup_worlds } = go;
+        let file = plan.file.clone();
         let Some(full) = self.instance(root).cloned() else {
             return None;
         };
@@ -3739,6 +3772,8 @@ impl Store {
             return None;
         };
         self.pack_updates.remove(&pid);
+        self.pack_done.remove(root);
+        let copy = self.is_sync_copy(root);
         let to = hopper::undo::version_of(&file.file_name);
         let server = self
             .server_of(root)
@@ -3782,6 +3817,7 @@ impl Store {
             let shown = hopper::undo::version_of(&file.file_name);
             let shown = if shown.is_empty() { file.display_name.clone() } else { shown };
             let was = full.pack.as_ref().map_or(0, |p| p.file_id);
+            let back = was != file.id && hopper::file_age::Age::installed(&full, pid, was, &[]).newer_than(&file.age());
             let done = hopper::jobs::pack_done_title(&name, &shown, was, file.id);
             job.toast(done, failed);
             let loader_before = (full.loader.clone(), full.game_version.clone());
@@ -3792,38 +3828,62 @@ impl Store {
                     job.note(format!("{} backed up to {}", w.name, p.display()));
                 }
             }
+            let mut plan = plan;
+            if plan.stale(&full) {
+                job.detail("Checking your changes again");
+                plan = hopper::packdiff::plan(&full, &file, job)?;
+            }
+            let overrides = if wipe { plan.wipe_decisions(&full) } else { plan.keep() };
+            if copy {
+                // Read now, while a kept file is still the player's copy.
+                use hopper::synccore::{ConfigMode, PackMode};
+                let mode = PackMode { here: if wipe { ConfigMode::Clean } else { ConfigMode::Keep }, friends: ConfigMode::Keep, keep_off: true };
+                let picks = if wipe { Default::default() } else { plan.picks(&full.root, &overrides) };
+                let _ = tx.send(Msg::PackNote(full.root.clone(), mode, picks));
+                wake();
+            }
             let clean_since = overrides
-                .as_ref()
-                .is_some_and(|o| o.clean)
+                .clean
                 .then(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
             let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
             // What the instance records now, for Undo all in History to put back.
             let pack_before = hopper::backups::PackBefore::of_instance(&full);
-            let updated = hopper::modpack::update_any(&mut full, pid, &file, overrides.as_ref(), job);
+            let updated = hopper::modpack::update_any(&mut full, pid, &file, Some(&overrides), job);
             // The files kept as the player's go to the paired server too
             // when it is updated to this version.
             if updated.is_ok() {
-                let kept = overrides.as_ref().map_or(&[][..], |o| o.carry.as_slice());
-                hopper::server_pack_update::note_picks(&full.root, file.id, kept);
+                hopper::server_pack_update::note_picks(&full.root, file.id, &overrides.carry);
             }
             if let Some(since) = clean_since {
-                hopper::backups::mark_reason(&full.root, since, "Clean update");
+                hopper::backups::mark_reason(&full.root, since, "Wipe my changes");
             }
             // Everything it set aside is one History entry.
-            if updated.is_ok() {
+            if let Ok(did) = &updated {
                 let pack_name = full.pack.as_ref().map(|p| p.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| name.clone());
                 let mark = hopper::backups::PackMark {
                     before: Some(pack_before),
                     file_id: full.pack.as_ref().map_or(file.id, |p| p.file_id),
+                    came: did.came.clone(),
+                    went: did.went.clone(),
+                    stayed: if wipe { Vec::new() } else { plan.stayed.clone() },
                     ..hopper::backups::PackMark::new(pack_name, shown.clone())
                 };
                 hopper::backups::mark_pack(&full.root, started, &mark);
+                let done = PackDone { plan: plan.clone(), to: shown.clone(), file_id: mark.file_id, since: started, back, wiped: wipe };
+                let _ = tx.send(Msg::PackDone(full.root.clone(), Arc::new(done)));
             }
             if let Err(e) = updated {
                 // Offer the update again.
                 let _ = tx.send(Msg::RecheckPacks);
                 return Err(e);
             }
+            // The list itself is in the panel.
+            let kept = match plan.stayed.iter().filter(|s| s.why == hopper::packdiff::Why::Settings).map(|s| s.settings.len()).sum::<usize>() {
+                _ if wipe => String::new(),
+                0 => String::new(),
+                1 => "1 setting the pack also changed stayed yours.".to_string(),
+                n => format!("{n} settings the pack also changed stayed yours."),
+            };
             let kept = match &held {
                 Some(s) => {
                     let wait = format!("{} stays on the old version until you review its update in Server sync.", s.name);
@@ -3877,6 +3937,22 @@ impl Store {
         });
         self.note_pack_job(root, id, to);
         Some(id)
+    }
+
+    /// What the last pack update of `root` did, while the instance is still
+    /// on the version it brought.
+    pub fn pack_done(&self, root: &Path) -> Option<Arc<PackDone>> {
+        let on = self.instance(root)?.pack.as_ref()?.file_id;
+        self.pack_done.get(root).filter(|d| d.file_id == on).cloned()
+    }
+
+    /// Opens the update panel of `root` for `file`, from anywhere.
+    pub fn ask_pack(&mut self, root: PathBuf, file: hopper::cf::File) {
+        self.pack_ask = Some((root, file));
+    }
+
+    pub fn take_pack_ask(&mut self) -> Option<(PathBuf, hopper::cf::File)> {
+        self.pack_ask.take()
     }
 
     /// Notes a pack update running on the instance or server at `root`,

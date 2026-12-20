@@ -1429,14 +1429,6 @@ impl Store {
         cx.notify();
     }
 
-    /// What a pack update to `version` does on each PC, for the update dialog
-    /// (`mode`: what the player ticked).
-    pub fn sync_pack_plan(&self, root: &Path, version: &str, mode: PackMode) -> Option<synccore::PackPlan> {
-        // Nobody gets a follower's update.
-        let slot = self.sync.slots.values().find(|s| s.root == root && !s.engine.follows())?;
-        Some(slot.engine.pack_plan(version, mode))
-    }
-
     /// The "Why" line of a History row, only when Hopper made the change for
     /// someone. `file`: the jar's name in the row; `author`: the friend's id
     /// (empty is this player); `row`: what the row says happened, so an older
@@ -1536,13 +1528,6 @@ impl Store {
         Self::sync_save(slot);
         self.sync_tick(cx);
         cx.notify();
-    }
-
-    /// The player is cleaning this copy's pack update: its record says the
-    /// settings were replaced here only. Friends keep theirs unless the
-    /// player ticks "Clean for everyone" (`sync_note_pack_mode`).
-    pub fn sync_note_clean_update(&mut self, root: &Path) {
-        self.sync_note_pack_mode(root, PackMode { here: synccore::ConfigMode::Clean, friends: synccore::ConfigMode::Keep, keep_off: true }, PackPicks::default());
     }
 
     /// Sets how the next pack update of this copy is recorded: its mode and

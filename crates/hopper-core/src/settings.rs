@@ -21,8 +21,6 @@ pub struct InstanceSettings {
     pub group: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub datapack_dest: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pack_update_clean: Option<bool>,
     /// Server folders paired with it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub servers: Vec<String>,
@@ -217,14 +215,6 @@ pub struct Settings {
     /// picked one) opens the comparison first. Off: it installs straight
     /// away, only stopping to ask when your own settings clash.
     pub compare_before_switch: bool,
-    /// Pack updates and roll backs are clean by default: every pack mod and
-    /// pack file becomes the pack's, like the CurseForge app (your own mods
-    /// and settings stay; History undoes the rest). Off: "Keep my changes",
-    /// which compares first.
-    pub clean_pack_updates: bool,
-    /// The choice per instance (or server) folder, once picked there:
-    /// true = clean update, false = keep my changes.
-    pub pack_update_clean: HashMap<String, bool>,
     /// How each non-mods folder syncs, per server root.
     pub folder_rules: crate::folderrules::Rules,
     /// Peer sync with other PCs running Hopper.
@@ -760,8 +750,6 @@ impl Default for Settings {
             theme: 0,
             auto_update_servers: false,
             compare_before_switch: false,
-            clean_pack_updates: true,
-            pack_update_clean: HashMap::new(),
             folder_rules: Default::default(),
             peer_sync: false,
             mailbox_url: crate::mailbox::DEFAULT_URL.to_string(),
@@ -861,15 +849,6 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Whether pack updates of the instance (or server) at `root` are clean
-    /// updates: its own pick, else the default.
-    pub fn clean_update(&self, root: &std::path::Path) -> bool {
-        self.pack_update_clean
-            .get(&*root.to_string_lossy())
-            .copied()
-            .unwrap_or(self.clean_pack_updates)
-    }
-
     /// Whether the instance `inst` (its id) is shared with the friend
     /// `friend` (their mailbox id) directly, not through a group.
     pub fn shares_with(&self, inst: &str, friend: &str) -> bool {
@@ -1108,7 +1087,6 @@ impl Settings {
         InstanceSettings {
             group: self.groups.get(&key).cloned(),
             datapack_dest: self.datapack_dest.get(&key).cloned(),
-            pack_update_clean: self.pack_update_clean.get(&key).copied(),
             servers: {
                 let mut v: Vec<String> = self.pairings.iter().filter(|(_, i)| **i == key).map(|(s, _)| s.clone()).collect();
                 v.sort();
@@ -1129,9 +1107,6 @@ impl Settings {
         }
         if let Some(d) = &s.datapack_dest {
             self.datapack_dest.insert(key.clone(), d.clone());
-        }
-        if let Some(c) = s.pack_update_clean {
-            self.pack_update_clean.insert(key.clone(), c);
         }
         for srv in &s.servers {
             self.pairings.entry(srv.clone()).or_insert_with(|| key.clone());

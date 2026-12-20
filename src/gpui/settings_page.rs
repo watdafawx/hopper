@@ -301,7 +301,6 @@ const ENTRIES: &[Entry] = &[
     e(C::Appearance, "smooth-scroll", "Smooth scrolling", "The mouse wheel glides lists and pages instead of jumping a few lines at a time. Touchpads scroll the same either way. Off with reduced motion.", "scroll scrolling wheel mouse smooth animation motion"),
     e(C::Appearance, "zoom", "Zoom", "Ctrl + and Ctrl - change it anywhere; Ctrl 0 resets it.", "scale size font bigger smaller"),
     e(C::Updates, "self-update", "Hopper updates", "Hopper checks for new releases at start and every 30 minutes, and updates itself from them.", "version upgrade release"),
-    e(C::Updates, "clean-updates", "Clean modpack updates", "Pack updates replace every pack file, like the CurseForge app; your own mods and worlds stay. Off: you pick which edits to keep.", "modpack pack rollback roll back switch version downgrade compare review diff clean curseforge keep my changes"),
     e(C::Updates, "update-repo", "Update source", "The GitHub repository (owner/name) Hopper's releases come from.", "github repo repository"),
     e(C::Updates, "start-menu", "Start menu", "Adds this copy of Hopper to the Start menu without installing it, so you can pin it to Start.", "pin start menu shortcut taskbar portable"),
     e(C::Updates, "install", "Install", "Copies Hopper into your apps with Start menu and desktop shortcuts. No admin rights needed.", "shortcut start menu uninstall"),
@@ -3059,12 +3058,6 @@ impl SettingsPage {
                 None,
                 vec![
                     Row::new("self-update").control_any(action).below(version),
-                    Row::new("clean-updates").control(self.switch(
-                        "clean-updates",
-                        self.store.read(cx).settings().clean_pack_updates,
-                        |st, v| st.clean_pack_updates = v,
-                        cx,
-                    )),
                     Row::new("update-repo")
                         .control(div().w(rems(16.)).child(Input::new(&self.texts[&Text::UpdateRepo]).small()))
                         .note(self.note(Text::UpdateRepo, cx)),

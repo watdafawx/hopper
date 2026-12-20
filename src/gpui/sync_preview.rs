@@ -7,9 +7,7 @@ use crate::sync_cards::{Env, ModInfo, SentRow, name_of_file};
 use crate::sync_chip::{Action, Chip, Run, Section};
 use gpui_kit::assets::IconName;
 use crate::sync_put_back::Span;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
-use gpui_kit::component::{WindowExt as _, v_flex};
+use gpui_kit::component::v_flex;
 use gpui_kit::*;
 use hopper::synccore::cards::{Btn, Card, CardMod, DriftRow, UndoPlan, UndoRow, What, drift_row};
 use hopper::synccore::model::{Change, Dot, Key, Seen, Value, Why};
@@ -314,39 +312,4 @@ pub fn open_put_back(window: &mut Window, cx: &mut App) {
     });
     let env_of: Rc<dyn Fn() -> Env> = Rc::new(env);
     crate::sync_put_back::open_with("mia".into(), "Mia".into(), plan_of, env_of, Rc::new(|_, _| {}), window, cx);
-}
-
-/// `--dialog pack-friends`: the "Your friends" block of a pack update, in a
-/// stand-in dialog (the real one needs a copy kept by a live group).
-pub fn open_pack_friends(window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, window, cx| {
-        let state = window.use_keyed_state(ElementId::Name("pack-friends-clean".into()), cx, |_, _| false);
-        let clean = *state.read(cx);
-        let mia = if clean { "Mia: Their 3 changed settings files go back to the pack's. 2 mods stay off." } else { "Mia: Keeps their 3 changed settings files. 2 mods stay off." };
-        let says = vec![mia.to_string(), "Noah: Waits until their game closes.".to_string()];
-        let st = state.clone();
-        let block = crate::pack_update::friends_view(
-            says,
-            vec!["Ava".into()],
-            clean,
-            move |v: &bool, _, cx| {
-                let v = *v;
-                st.update(cx, |s, cx| {
-                    *s = v;
-                    cx.notify();
-                });
-            },
-            cx,
-        );
-        dialog
-            .title("Update Skyblock Server")
-            .w(rems(34.).to_pixels(window.rem_size()))
-            .margin_top(rems(crate::widgets::DIALOG_TOP).to_pixels(window.rem_size()))
-            .child(v_flex().w_full().gap_3().child(div().text_sm().child("Skyblock 6.0.4 replaces 6.0.3: 3 mods update.")).child(block))
-            .footer(
-                DialogFooter::new()
-                    .child(DialogClose::new().child(Button::new("pf-cancel").outline().label("Cancel")))
-                    .child(DialogAction::new().child(Button::new("pf-go").primary().label(if clean { "Update for everyone" } else { "Update" }))),
-            )
-    });
 }

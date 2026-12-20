@@ -506,6 +506,11 @@ pub fn restore_pack(inst: &mut Instance, m: &crate::backups::PackMark, since: u6
     // What the update added goes: the files put back are the old version's.
     take_out(&root, &m.came)?;
     if !server {
+        // Files the undone update still waited for would land on the old
+        // version. The ones you asked for yourself stay.
+        let kept: Vec<_> = crate::modpack::pending_downloads(inst).into_iter().filter(|p| p.addon.as_ref().is_some_and(|a| !a.from_pack)).collect();
+        crate::modpack::clear_pending(inst)?;
+        crate::modpack::add_pending(&root, &kept)?;
         let gone = |a: &crate::instances::Addon| {
             let rel = format!("{}/{}", a.folder(), a.file_name);
             m.came.iter().any(|c| c.trim_end_matches(".disabled").eq_ignore_ascii_case(&rel)) && !inst.addon_path(a).exists()

@@ -383,6 +383,12 @@ pub struct LibraryView {
     config_panel: Option<Entity<crate::configs_tab::ConfigPanel>>,
     /// A config button was pressed: the panel is made on the next draw.
     pending_config: Option<(PathBuf, String)>,
+    /// The pack update panel, and the instance it is about. Closed, it is
+    /// kept: opening it again shows what was already worked out.
+    pack: Option<(PathBuf, Entity<crate::pack_panel::PackPanel>, Subscription)>,
+    pack_open: bool,
+    /// Play was clicked in it: started on the next draw, which has the window.
+    pending_play: Option<PathBuf>,
     config_sub: Option<Subscription>,
     /// Bumped whenever the right-hand dock changes hands, so a click beside
     /// a panel that opens another one doesn't close the new one too (see
@@ -421,6 +427,9 @@ enum Dock {
     /// A mod's (or an author's) page.
     Peek,
     Friends,
+    /// The pack update. Under a config file or a mod's page it waits, and is
+    /// back when that closes (its own rows open mod pages).
+    Pack,
 }
 
 impl LibraryView {
@@ -443,9 +452,50 @@ impl LibraryView {
             Some(Dock::Peek)
         } else if self.friends_open {
             Some(Dock::Friends)
+        } else if self.pack_shown().is_some() {
+            Some(Dock::Pack)
         } else {
             None
         }
+    }
+
+    /// The pack update panel, on the instance it is about.
+    fn pack_shown(&self) -> Option<&Entity<crate::pack_panel::PackPanel>> {
+        self.pack.as_ref().filter(|(root, ..)| self.pack_open && self.selected.as_ref() == Some(root)).map(|(_, p, _)| p)
+    }
+
+    /// Opens the pack update panel of `root` for `file`.
+    pub fn open_pack(&mut self, root: PathBuf, file: hopper::cf::File, cx: &mut Context<Self>) {
+        if !self.select(root.clone(), cx) || !self.take_dock(Dock::Pack, cx) {
+            return;
+        }
+        self.pack_open = true;
+        if let Some((_, p, _)) = self.pack.as_ref().filter(|(r, ..)| *r == root) {
+            p.update(cx, |p, cx| p.show(file, cx));
+            return;
+        }
+        let store = self.store.clone();
+        let p = cx.new(|cx| crate::pack_panel::PackPanel::new(store, root.clone(), file, cx));
+        let sub = cx.subscribe(&p, |this, _, e: &crate::pack_panel::PackPanelEvent, cx| this.pack_event(e, cx));
+        self.pack = Some((root, p, sub));
+        cx.notify();
+    }
+
+    fn pack_event(&mut self, e: &crate::pack_panel::PackPanelEvent, cx: &mut Context<Self>) {
+        use crate::pack_panel::PackPanelEvent;
+        match e {
+            PackPanelEvent::Close => self.dismiss_dock(Dock::Pack, cx),
+            // The window starts it on its next draw.
+            PackPanelEvent::Play => self.pending_play = self.pack.as_ref().map(|(r, ..)| r.clone()),
+            PackPanelEvent::Project(id) => {
+                if self.tab.class().is_none() {
+                    self.set_tab(InstTab::Mods, cx);
+                }
+                let id = *id;
+                self.addons.update(cx, |a, cx| a.open_peek(id, cx));
+            }
+        }
+        cx.notify();
     }
 
     /// Makes `who` the dock's only tenant: the other two close, so nothing
@@ -464,6 +514,9 @@ impl LibraryView {
         if who != Dock::Friends && self.friends_open {
             self.friends_open = false;
             self.friends.update(cx, |f, cx| f.shown(false, cx));
+        }
+        if who == Dock::Friends {
+            self.pack_open = false;
         }
         if who != Dock::Peek {
             let peek = self.addons.read(cx).peek().clone();
@@ -521,6 +574,12 @@ impl LibraryView {
                 self.request_close_config(cx);
             }
             Dock::Friends => self.set_friends(false, cx),
+            // An update goes on: the header and Tasks show it.
+            Dock::Pack => {
+                self.dock_gen += 1;
+                self.pack_open = false;
+                cx.notify();
+            }
             Dock::Peek => {
                 let peek = self.addons.read(cx).peek().clone();
                 peek.update(cx, |p, cx| p.dismiss_peek(cx));
@@ -876,6 +935,9 @@ impl LibraryView {
             configs,
             config_panel: None,
             pending_config: None,
+            pack: None,
+            pack_open: false,
+            pending_play: None,
             config_sub: None,
             dock_gen: 0,
             dock_armed: None,
@@ -2507,8 +2569,8 @@ impl LibraryView {
                 .when(!words.is_empty(), |b| b.label(words.clone()))
                 .disabled(store.hold_reason(&inst.root).is_some())
                 .tooltip(tip)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    crate::pack_update::open(this.store.clone(), root.clone(), f.clone(), window, cx)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_pack(root.clone(), f.clone(), cx)
                 }));
             // What the update brings, without starting anything: Update
             // downloads the new pack to compare it.
@@ -3806,6 +3868,9 @@ impl Render for LibraryView {
             crate::config_pushes::send_snapshot(&root, &server);
             crate::config_pushes::check(&self.store, &root, &server, window, cx);
         }
+        if let Some(root) = self.pending_play.take() {
+            self.play(&root, window, cx);
+        }
         if let Some((root, file)) = self.pending_config.take() {
             self.make_config_panel(root, file, window, cx);
         }
@@ -3821,7 +3886,8 @@ impl Render for LibraryView {
         // share alone left the page nothing at 960 px with the dock at its
         // widest.
         let win = window.viewport_size().width / window.rem_size();
-        let docked = config_panel.is_some() || peek.is_some() || friends_shown;
+        let pack_shown = self.dock_tenant(cx) == Some(Dock::Pack);
+        let docked = config_panel.is_some() || peek.is_some() || friends_shown || pack_shown;
         // Too narrow (a small window at high zoom) for the page to stay
         // readable beside even the smallest dock: the dock floats over the
         // page's right edge instead, and the list folds only for its own sake.
@@ -3858,8 +3924,15 @@ impl Render for LibraryView {
         } else {
             0.0
         };
+        let pack = self.pack_shown().filter(|_| pack_shown).cloned();
+        let pack_w = pack.as_ref().map_or(0.0, |p| {
+            if p.read(cx).cap_to(dock_cap) {
+                p.update(cx, |_, cx| cx.notify());
+            }
+            p.read(cx).panel_width(window, cx)
+        });
         // A floating dock takes nothing from the page.
-        self.detail_w = win - side - if overlay { 0.0 } else { peek_w + config_w + friends_w };
+        self.detail_w = win - side - if overlay { 0.0 } else { peek_w + config_w + friends_w + pack_w };
         // The page's header, tabs and toolbars fit themselves to this in
         // the same frame, so they keep up with a dragged edge. After the
         // dock cap and the list fold: that's the room the page really gets.
@@ -3920,6 +3993,8 @@ impl Render for LibraryView {
             let d = self.dismissable(Dock::Config, config_w, c, cx).into_any_element();
             place(d, config_w, cx)
         });
+        // Stays open on a click beside it: the page is used meanwhile.
+        let pack = pack.map(|p| place(div().flex_none().h_full().w(rems(pack_w)).child(p).into_any_element(), pack_w, cx));
         let peek = peek.map(|p| place(p.into_any_element(), peek_w, cx));
         h_flex()
             .id("library")
@@ -3939,6 +4014,7 @@ impl Render for LibraryView {
             .child(self.sidebar(list, cx))
             .child(page)
             .children(friends_panel)
+            .children(pack)
             .children(peek)
             .children(config_panel)
             .child(self.logo_layer.clone())

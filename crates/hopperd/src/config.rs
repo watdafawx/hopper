@@ -81,18 +81,6 @@ pub struct Config {
     /// Set by rolling back: auto-update doesn't install this version or
     /// older ones again (a newer release still installs).
     pub skip_auto_up_to: Option<String>,
-    /// Switching a server to another pack version opens the comparison
-    /// first. Off: it updates straight away, stopping only when something
-    /// needs the owner's say (as in Hopper desktop's setting).
-    pub compare_before_switch: bool,
-    /// Pack updates are clean: every pack mod and file becomes the server
-    /// pack's, like the CurseForge app. Off (the default): "Keep changes",
-    /// which previews first. A new key: the old `clean_pack_updates = true`
-    /// in existing configs was only the old default (every save wrote it),
-    /// not a choice, so it is ignored (and gone after the next save).
-    pub pack_update_clean_default: bool,
-    /// The choice per server id, once picked there (true = clean).
-    pub pack_update_clean: std::collections::HashMap<String, bool>,
     /// How long each server's `.hopper-backups` keeps the files behind Undo.
     pub backup_retention: hopper_core::retention::Retention,
     /// For a mod version with no changelog from its author, show what changed
@@ -136,9 +124,6 @@ impl Default for Config {
             auto_update: true,
             check_updates: true,
             skip_auto_up_to: None,
-            compare_before_switch: false,
-            pack_update_clean_default: false,
-            pack_update_clean: Default::default(),
             backup_retention: Default::default(),
             files_changes: false,
             web_origins: Vec::new(),
@@ -294,29 +279,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Every save wrote `clean_pack_updates = true`, the old default, so an
-    /// existing install has it without ever choosing it: it opens on Keep
-    /// changes. A choice made after that is kept, and so are the per-server
-    /// ones.
+    /// Wiping the server's changes is picked per update, never saved: what an
+    /// older version saved is ignored, and gone after the next save.
     #[test]
-    fn an_old_clean_pack_updates_default_is_ignored_and_a_new_choice_survives() {
+    fn an_old_saved_clean_update_choice_is_dropped() {
         let dir = temp("clean");
-        std::fs::write(dir.join(FILE), "port = 9000\nclean_pack_updates = true\n\n[pack_update_clean]\nsrv1 = true\nsrv2 = false\n").unwrap();
-        let mut c = Config::load_or_create(&dir).unwrap();
-        assert!(!c.pack_update_clean_default, "the old saved value is not a choice");
-        assert_eq!((c.pack_update_clean.get("srv1"), c.pack_update_clean.get("srv2")), (Some(&true), Some(&false)), "per-server choices are read");
-        // Saving drops the old key.
+        std::fs::write(dir.join(FILE), "port = 9000\npack_update_clean_default = true\n\n[pack_update_clean]\nsrv1 = true\n").unwrap();
+        let c = Config::load_or_create(&dir).unwrap();
+        assert_eq!(c.port, 9000, "the rest is still read");
         c.save(&dir).unwrap();
-        let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
-        assert!(!text.contains("clean_pack_updates"), "{text}");
-        assert!(!Config::load_or_create(&dir).unwrap().pack_update_clean_default);
-        // The owner picks Clean update as the default: it stays through save and load.
-        c.pack_update_clean_default = true;
-        c.pack_update_clean.insert("srv3".into(), true);
-        c.save(&dir).unwrap();
-        let back = Config::load_or_create(&dir).unwrap();
-        assert!(back.pack_update_clean_default);
-        assert_eq!((back.pack_update_clean.get("srv1"), back.pack_update_clean.get("srv3")), (Some(&true), Some(&true)));
+        assert!(!std::fs::read_to_string(dir.join(FILE)).unwrap().contains("clean"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

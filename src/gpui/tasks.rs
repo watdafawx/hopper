@@ -191,7 +191,7 @@ impl TasksButton {
                 Icon::new(IconName::CircleCheck).small().text_color(theme.success).into_any_element()
             };
             // A finished comparison opens its review on click.
-            let review = j.error.is_none() && crate::pack_update::has_review(id, j.done);
+            let review = j.error.is_none() && crate::pack_update::has_review(id);
             let (store_r, me_s) = (store.clone(), me.clone());
             let me = me_s.clone();
             v_flex()

@@ -301,6 +301,22 @@ pub struct Stayed {
     pub settings: Vec<SettingDiff>,
 }
 
+/// How much of yours an update leaves alone, for the lines shown before it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Yours {
+    /// Settings files with values you changed.
+    pub configs: usize,
+    /// Scripts you added or changed, and pack scripts you deleted.
+    pub scripts: usize,
+    pub deleted: usize,
+    /// Quest files with quests you added.
+    pub quests: usize,
+    /// Pack mods you turned off, removed, or moved to another version.
+    pub off: usize,
+    pub removed: usize,
+    pub versions: usize,
+}
+
 /// One setting of a conflicting settings file.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SettingDiff {
@@ -956,6 +972,73 @@ impl UpdatePlan {
             notes.push(format!("Kept {}: {} needs it.", n.name, n.by));
         }
         notes
+    }
+
+    /// What the update leaves yours, counted.
+    pub fn yours(&self) -> Yours {
+        let n = |w: &[Why]| self.stayed.iter().filter(|s| w.contains(&s.why)).count();
+        let config = |r: &str| !script(r) && !quest_file(r);
+        let mut configs: HashSet<&str> = HashSet::new();
+        if self.base_known {
+            configs.extend(self.your_edits.iter().map(String::as_str).filter(|r| config(r)));
+            configs.extend(self.files.iter().filter(|f| f.action == FileAction::Merge && config(&f.rel)).map(|f| f.rel.as_str()));
+            configs.extend(self.stayed.iter().filter(|s| matches!(s.why, Why::Settings | Why::File | Why::Merged | Why::Dropped) && config(&s.rel)).map(|s| s.rel.as_str()));
+        }
+        Yours {
+            configs: configs.len(),
+            scripts: self.stayed.iter().filter(|s| s.why != Why::Deleted && script(&s.rel)).count(),
+            deleted: n(&[Why::Deleted]),
+            quests: n(&[Why::Quests]),
+            off: self.off.len() + self.still_off.len(),
+            removed: self.removed.len(),
+            versions: self.updated.len(),
+        }
+    }
+
+    /// Pack files (configs, quests, scripts) the update writes or takes out.
+    pub fn pack_files(&self) -> usize {
+        self.files.iter().filter(|f| !matches!(f.action, FileAction::KeepYours | FileAction::KeepDropped) && !(self.base_known && f.action == FileAction::Conflict)).count()
+    }
+
+    /// An everyday update: the pack moves, everything of yours stays, and so
+    /// do mods the pack drops that one of yours needs.
+    pub fn keep(&self) -> Overrides {
+        let mut o = self.keep_decisions(true);
+        o.keep_dropped = self.needed.iter().map(|n| n.file.to_lowercase()).collect();
+        o
+    }
+
+    /// After the update: the pack's side of one thing that stayed yours. Only
+    /// the listed settings change in a settings file. Yours goes to History.
+    pub fn use_packs(&self, root: &Path, s: &Stayed) -> anyhow::Result<()> {
+        use crate::configedit::{self, Edit, Format};
+        let pack = self.pack_file(&s.rel)?;
+        if s.why == Why::Settings
+            && let Some(f) = Format::of(&s.rel)
+            && configedit::editable(&s.rel)
+        {
+            let theirs = configedit::parse_as(f, std::str::from_utf8(&pack)?).map_err(anyhow::Error::msg)?;
+            let edits: Vec<Edit> = theirs
+                .into_iter()
+                .flat_map(|x| x.entries)
+                .filter(|e| s.settings.iter().any(|d| d.path == e.path && d.key == e.key))
+                .map(|e| Edit { path: e.path, key: e.key, value: e.value })
+                .collect();
+            let now = fs::read_to_string(root.join(&s.rel))?;
+            configedit::save_edits(root, &s.rel, &now, &edits)?;
+            return Ok(());
+        }
+        let path = root.join(&s.rel);
+        if let Some(d) = path.parent() {
+            fs::create_dir_all(d)?;
+        }
+        let tmp = path.with_extension("hopper-tmp");
+        fs::write(&tmp, pack)?;
+        if path.is_file() {
+            crate::sync::backup_into(root, &path)?;
+        }
+        fs::rename(&tmp, &path)?;
+        Ok(())
     }
 
     /// The pack's copy of an override file.
@@ -3327,6 +3410,263 @@ mod real {
             let d = plan.diff(&inst.root, &c.rel).unwrap();
             println!("{}", d.unwrap_or("(binary)".into()).lines().take(25).collect::<Vec<_>>().join("\n"));
         }
+    }
+}
+
+/// The whole way on a throwaway copy of a real pack instance: update,
+/// undo, update again, go back, wipe, undo. Every file is hashed between the
+/// steps. `HOPPER_PROOF=<copy>` (it is changed!), `HOPPER_PROOF_TO=<file id>`:
+/// `cargo test pack_update_proof -- --ignored --nocapture`
+#[cfg(test)]
+mod proof {
+    use super::*;
+    use std::time::Instant;
+
+    type Snap = std::collections::BTreeMap<String, String>;
+
+    fn snap(root: &Path) -> Snap {
+        let mut out = Snap::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for e in fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                if rel.starts_with(".hopper") || rel == "hopper.json" || rel == "manifest.json" {
+                    continue;
+                }
+                if p.is_dir() { stack.push(p) } else { out.insert(rel, file_hash(&p).unwrap()); }
+            }
+        }
+        out
+    }
+
+    /// Paths that differ: only in `a`, only in `b`, other content.
+    fn differ(a: &Snap, b: &Snap) -> (Vec<String>, Vec<String>, Vec<String>) {
+        (
+            a.keys().filter(|k| !b.contains_key(*k)).cloned().collect(),
+            b.keys().filter(|k| !a.contains_key(*k)).cloned().collect(),
+            a.iter().filter(|(k, v)| b.get(*k).is_some_and(|w| w != *v)).map(|(k, _)| k.clone()).collect(),
+        )
+    }
+
+    fn now() -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+    }
+
+    /// As the app does it: update, then mark the History entry.
+    fn run(inst: &mut Instance, file: &cf::File, o: &Overrides, job: &Job) -> u64 {
+        // History folders are named by the second.
+        let t = now();
+        crate::waker::noop();
+        while now() == t {
+            std::thread::yield_now();
+        }
+        let (since, before) = (now(), crate::backups::PackBefore::of_instance(inst));
+        let pid = inst.pack.as_ref().unwrap().project_id;
+        let done = modpack::update_any(inst, pid, file, Some(o), job).unwrap();
+        println!("   came {} went {}", done.came.len(), done.went.len());
+        let mark = crate::backups::PackMark { before: Some(before), file_id: inst.pack.as_ref().unwrap().file_id, came: done.came, went: done.went, ..crate::backups::PackMark::new(inst.name.clone(), file.display_name.clone()) };
+        crate::backups::mark_pack(&inst.root, since, &mark);
+        since
+    }
+
+    /// History's Undo all of the update made since `since`.
+    fn undo(inst: &mut Instance, since: u64) {
+        let sets = crate::backups::list(&inst.root);
+        let mark = sets.iter().find(|s| s.when >= since as i64 && s.pack.is_some()).and_then(|s| s.pack.clone()).expect("a pack entry");
+        let files: Vec<_> = sets.iter().filter(|s| s.when >= since as i64 && s.pack.is_some()).flat_map(|s| s.files.clone()).filter(|f| f.change.undoable()).collect();
+        let (n, at) = (files.len(), now());
+        for f in &files {
+            if let Err(e) = crate::undo::undo(inst, f) {
+                println!("   couldn't undo {}: {e:#}", f.restore_to);
+            }
+        }
+        println!("   {n} files put back, {:?}", crate::undo::restore_pack(inst, &mark, at).unwrap());
+    }
+
+    fn say(p: &UpdatePlan) {
+        println!("   mods +{} ~{} -{}", p.mod_count(ModAction::Add), p.mod_count(ModAction::Update), p.mod_count(ModAction::Remove));
+        for a in [FileAction::Add, FileAction::Update, FileAction::KeepYours, FileAction::Merge, FileAction::Conflict, FileAction::Remove, FileAction::KeepDropped] {
+            print!("   {a:?} {}", p.count(a));
+        }
+        println!("   same {} left out {} | asks: {}", p.same.len(), p.leave.len(), p.needs_say());
+        for s in &p.stayed {
+            println!("   stayed {:?} {} {}", s.why, s.rel, s.settings.iter().map(|d| format!("{}: {} / pack {}", d.key, d.yours, d.pack)).collect::<Vec<_>>().join("; "));
+        }
+    }
+
+    fn top(what: &str, v: &[String]) {
+        println!("   {what}: {} {:?}", v.len(), v.iter().take(12).collect::<Vec<_>>());
+    }
+
+    #[test]
+    #[ignore = "network, and changes the instance it is given"]
+    fn pack_update_proof() {
+        let Ok(dir) = std::env::var("HOPPER_PROOF") else { return };
+        assert!(dir.contains("proof"), "only on a throwaway copy");
+        if let Ok(e) = std::env::var("HOPPER_PROOF_ENV") {
+            crate::env::load(Path::new(&e));
+        }
+        let root = PathBuf::from(&dir);
+        let mut inst = crate::instances::load(&root).expect("instance");
+        let p = inst.pack.clone().expect("a pack");
+        let to: u64 = std::env::var("HOPPER_PROOF_TO").unwrap().parse().unwrap();
+        let (new, old) = (cf::file(p.project_id, to).unwrap(), cf::file(p.project_id, p.file_id).unwrap());
+        let jobs = crate::jobs::Jobs::new(crate::waker::noop());
+        let job = jobs.start("proof");
+
+        println!("== as it is");
+        let t = Instant::now();
+        let first = plan(&inst, &new, &job).unwrap();
+        println!("   worked out in {:.2?}", t.elapsed());
+        let t = Instant::now();
+        assert!(!first.stale(&inst));
+        println!("   checked again in {:.2?}", t.elapsed());
+        say(&first);
+
+        // What a player does: a script added, one edited, one deleted, a
+        // quest added, a mod dropped in.
+        let w = |rel: &str, t: &str| {
+            fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+            fs::write(root.join(rel), t).unwrap();
+        };
+        let in_pack: Vec<String> = first.same.iter().filter(|r| r.starts_with("kubejs/server_scripts/") && r.ends_with(".js")).cloned().collect();
+        let (edited, deleted) = (in_pack[0].clone(), in_pack[1].clone());
+        let text = fs::read_to_string(root.join(&edited)).unwrap();
+        w(&edited, &format!("{text}\n// my own line\n"));
+        fs::remove_file(root.join(&deleted)).unwrap();
+        w("kubejs/server_scripts/my_recipes.js", "// mine\n");
+        w("mods/my-own-mod.jar", "not really a jar");
+        let chapters: Vec<String> = first.files.iter().filter(|f| f.action == FileAction::Update && f.rel.contains("quests/chapters/")).map(|f| f.rel.clone()).collect();
+        let chapter = chapters.first().cloned().expect("a chapter the pack changed");
+        let t = fs::read_to_string(root.join(&chapter)).unwrap();
+        let cut = t.rfind("\t]").unwrap();
+        let at = t.find("quests: [").unwrap() + "quests: [".len();
+        assert!(cut > at);
+        w(&chapter, &format!("{}\n\t\t{{\n\t\t\tid: \"0123456789ABCDEF\"\n\t\t\tx: 99.0d\n\t\t\ty: 99.0d\n\t\t}}{}", &t[..at], &t[at..]));
+        assert!(first.stale(&inst), "the plan notices the edits");
+        let start = snap(&root);
+        let had_mods: HashMap<u64, u64> = inst.addons.iter().map(|a| (a.project_id, a.file_id)).collect();
+
+        println!("== update");
+        let t = Instant::now();
+        let p1 = plan(&inst, &new, &job).unwrap();
+        println!("   worked out in {:.2?}", t.elapsed());
+        assert!(!p1.needs_say(), "nothing to ask");
+        let why = |r: &str| p1.stayed.iter().find(|s| s.rel == r).map(|s| s.why);
+        assert_eq!((why(&edited), why(&deleted), why("kubejs/server_scripts/my_recipes.js"), why(&chapter)), (Some(Why::Script), Some(Why::Deleted), Some(Why::Script), Some(Why::Quests)));
+        let o = p1.keep_decisions(true);
+        let t = Instant::now();
+        let since = run(&mut inst, &new, &o, &job);
+        println!("   updated in {:.2?} (with downloads)", t.elapsed());
+        assert_eq!(inst.pack.as_ref().unwrap().file_id, to);
+        let after = snap(&root);
+        let (gone, came, changed) = differ(&start, &after);
+        top("gone", &gone);
+        top("came", &came);
+        top("changed", &changed);
+        assert_eq!(after.get("mods/my-own-mod.jar"), start.get("mods/my-own-mod.jar"));
+        assert_eq!(after.get(&edited), start.get(&edited));
+        assert_eq!(after.get("kubejs/server_scripts/my_recipes.js"), start.get("kubejs/server_scripts/my_recipes.js"));
+        assert!(!after.contains_key(&deleted));
+        assert!(fs::read_to_string(root.join(&chapter)).unwrap().contains("0123456789ABCDEF"));
+        assert_eq!(after.get("options.txt"), start.get("options.txt"));
+        // Every setting you had that the old pack didn't have is as it was.
+        let mut old_z = PackZip::open(&modpack::cached_pack(&p).unwrap(), vec!["overrides".into()]).unwrap();
+        let mut kept = 0;
+        for rel in start.keys().filter(|r| crate::packmerge::mergeable(r) && changed.contains(r)) {
+            let f = crate::configedit::Format::of(rel).unwrap();
+            let file = inst.root.join(crate::sync::BACKUP_DIR);
+            let saved = fs::read_dir(file).unwrap().flatten().map(|d| d.path().join("pack-update").join(rel)).find(|p| p.is_file());
+            let Some(saved) = saved else { panic!("{rel} changed with no copy in History") };
+            let read = |t: &str| -> Option<HashMap<(Vec<String>, String), crate::configedit::Value>> { Some(crate::configedit::parse_as(f, t).ok()?.into_iter().flat_map(|s| s.entries).map(|e| ((e.path, e.key), e.value)).collect()) };
+            let Some(base) = old_z.read(rel).and_then(|b| read(std::str::from_utf8(&b).ok()?)) else { continue };
+            let (Some(had), Some(has)) = (read(&fs::read_to_string(saved).unwrap()), read(&fs::read_to_string(root.join(rel)).unwrap())) else { continue };
+            for (k, v) in &had {
+                if base.get(k).is_some_and(|b| !crate::configedit::same(b, v)) && let Some(n) = has.get(k) {
+                    assert!(crate::configedit::same(n, v) || p1.stayed.iter().any(|s| s.rel == *rel && s.why == Why::Refused), "{rel} {k:?}: had {v:?}, now {n:?}");
+                    kept += 1;
+                }
+            }
+        }
+        println!("   {kept} changed settings checked in rewritten files");
+
+        println!("== undo");
+        let t = Instant::now();
+        undo(&mut inst, since);
+        println!("   undone in {:.2?}", t.elapsed());
+        assert_eq!(inst.pack.as_ref().unwrap().file_id, p.file_id);
+        let (gone, came, changed) = differ(&start, &snap(&root));
+        top("missing", &gone);
+        top("left over", &came);
+        top("different", &changed);
+        assert!(gone.is_empty() && came.is_empty() && changed.is_empty(), "undo is exact");
+
+        println!("== update again, then go back to the old version");
+        let p2 = plan(&inst, &new, &job).unwrap();
+        run(&mut inst, &new, &p2.keep_decisions(true), &job);
+        let t = Instant::now();
+        let back = plan(&inst, &old, &job).unwrap();
+        println!("   worked out in {:.2?}", t.elapsed());
+        say(&back);
+        assert!(!back.needs_say());
+        run(&mut inst, &old, &back.keep_decisions(true), &job);
+        let (gone, came, changed) = differ(&start, &snap(&root));
+        top("missing", &gone);
+        top("left over", &came);
+        top("different", &changed);
+        assert!(root.join("kubejs/server_scripts/my_recipes.js").is_file() && root.join("mods/my-own-mod.jar").is_file());
+        // Every mod the old version lists is at its version, except the ones
+        // you had moved to a version neither pack has.
+        let pins = |z: &Path| modpack::read_manifest(z).unwrap().files.iter().map(|f| (f.project_id, f.file_id)).collect::<HashMap<_, _>>();
+        let (old_pins, new_pins) = (pins(&modpack::cached_pack(&p).unwrap()), pins(&p2.new_zip));
+        let (mut at_pack, mut own) = (0, 0);
+        for (project, pin) in &old_pins {
+            let Some(a) = inst.addons.iter().find(|a| a.project_id == *project) else { continue };
+            if a.file_id == *pin {
+                at_pack += 1;
+                continue;
+            }
+            // Only on the CurseForge website: the download window brings it.
+            if modpack::pending_downloads(&inst).iter().any(|w| w.project_id == *project) {
+                println!("   {} waits for the download window", a.file_name);
+                continue;
+            }
+            assert_ne!(Some(&a.file_id), new_pins.get(project), "{} is still the newer pack's", a.file_name);
+            assert_eq!(Some(a.file_id), had_mods.get(project).copied(), "{} isn't what you had", a.file_name);
+            own += 1;
+        }
+        let was = zip_overrides(&modpack::cached_pack(&p).unwrap(), &["overrides".into()]).unwrap();
+        // Listed by the old pack, or a jar in its files.
+        let theirs: Vec<_> = inst.addons.iter().filter(|a| a.from_pack && !old_pins.contains_key(&a.project_id) && !was.contains_key(&format!("{}/{}", a.folder(), a.file_name))).map(|a| a.file_name.clone()).collect();
+        println!("   {at_pack} mods at the old pack's version, {own} at your own version");
+        assert!(theirs.is_empty(), "only the newer pack has {theirs:?}");
+        let strange: Vec<String> = came.iter().filter(|r| !was.contains_key(*r) && !in_mods(r) && !r.starts_with("shaderpacks/") && !r.starts_with("resourcepacks/")).cloned().collect();
+        assert!(strange.is_empty(), "left from the newer version: {strange:?}");
+
+        println!("== wipe, then undo");
+        let before = snap(&root);
+        let p3 = plan(&inst, &new, &job).unwrap();
+        let o = p3.wipe_decisions(&inst);
+        let since = run(&mut inst, &new, &o, &job);
+        let clean = snap(&root);
+        assert!(!clean.contains_key("kubejs/server_scripts/my_recipes.js") && !clean.contains_key("mods/my-own-mod.jar") && clean.contains_key(&deleted));
+        assert_eq!(clean.get("options.txt"), before.get("options.txt"));
+        // Windows keeps a file's old spelling (636C0F.snbt, 636c0f.snbt): the
+        // content is what counts.
+        let clean: Snap = clean.into_iter().map(|(k, v)| (k.to_lowercase(), v)).collect();
+        let ships: Snap = zip_overrides(&p3.new_zip, &p3.prefixes).unwrap().into_iter().map(|(k, v)| (k.to_lowercase(), v)).collect();
+        let wrong: Vec<String> = ships.iter().filter(|(r, h)| !crate::packpicks::survives_wipe(r) && clean.get(*r) != Some(*h)).map(|(r, _)| r.clone()).collect();
+        top("pack files that aren't the pack's", &wrong);
+        assert!(wrong.is_empty(), "the pack's files are the pack's");
+        let extra: Vec<String> = clean.keys().filter(|r| !ships.contains_key(*r) && WIPED.iter().any(|d| r.starts_with(d))).cloned().collect();
+        top("left in the wiped folders", &extra);
+        undo(&mut inst, since);
+        let (gone, came, changed) = differ(&before, &snap(&root));
+        top("missing", &gone);
+        top("left over", &came);
+        top("different", &changed);
+        assert!(gone.is_empty() && came.is_empty() && changed.is_empty(), "undoing a wipe is exact");
     }
 }
 

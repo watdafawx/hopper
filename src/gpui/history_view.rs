@@ -1532,6 +1532,70 @@ pub(crate) fn queue_undo(
     }))
 }
 
+/// "Undo update" in the update panel: Undo all on the History entry of the
+/// pack update started at `since`. `then` hears whether all of it came back.
+pub(crate) fn undo_update(
+    store: &Entity<crate::store::Store>,
+    root: &std::path::Path,
+    since: u64,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(bool, &mut App) + 'static,
+) {
+    let (store, root) = (store.clone(), root.to_path_buf());
+    window
+        .spawn(cx, async move |cx| {
+            let r2 = root.clone();
+            let sets = cx.background_spawn(async move { hopper::backups::history(&r2) }).await;
+            let set = sets.into_iter().filter(|s| s.when >= since as i64).find(|s| s.pack.as_ref().is_some_and(|p| !p.undone));
+            let slot = cx
+                .update(|window, cx| {
+                    let queued = set.and_then(|s| {
+                        let files = s.files.into_iter().filter(|f| f.change.undoable()).collect();
+                        queue_undo(store.read(cx), &root, files, s.pack, None)
+                    });
+                    if queued.is_none() {
+                        window.push_notification(Notification::error("This update isn't in History any more, so it can't be undone."), cx);
+                    }
+                    queued
+                })
+                .ok()
+                .flatten();
+            let got = match slot {
+                Some(s) => crate::store::work_done(cx.background_executor().clone(), s).await,
+                None => None,
+            };
+            cx.update(|window, cx| {
+                let Some(UndoDone { done, gone, website, errors, pack_said, .. }) = got else { return then(false, cx) };
+                undone(&store, &root, &done, cx);
+                let ok = match pack_said {
+                    Some((_, hopper::undo::PackRestore::Restored { version })) => {
+                        window.push_notification(Notification::success(format!("Back on {version}, exactly as it was.")), cx);
+                        store.read(cx).check_pack_updates();
+                        true
+                    }
+                    Some((name, hopper::undo::PackRestore::Moved { version })) => {
+                        window.push_notification(Notification::warning(format!("{name} was updated again after this; its version stays {version}.")), cx);
+                        false
+                    }
+                    _ => false,
+                };
+                for e in errors {
+                    window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
+                }
+                if let Some((f, g)) = gone {
+                    window.push_notification(Notification::error(format!("{}: {g}. Pick another version from History.", f.name)), cx);
+                }
+                for (f, w) in website {
+                    get_from_website(&store, &root, f, w, window, cx);
+                }
+                then(ok, cx);
+            })
+            .ok();
+        })
+        .detach();
+}
+
 /// After an Undo: the instance is read again and jars with no entry
 /// (unknown ones) are identified, as on any drop.
 pub(crate) fn undone(store: &Entity<crate::store::Store>, root: &std::path::Path, done: &[std::path::PathBuf], cx: &mut App) {

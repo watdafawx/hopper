@@ -1862,8 +1862,7 @@ pub fn open_server_to(store: Entity<Store>, server: ServerInfo, inst: Instance, 
     }
     let latest = store.read(cx).pack_update(&inst).cloned();
     // "Clean update" picked beside the version list counts here too.
-    let clean = file.is_some() && store.read(cx).settings().clean_update(&server.root);
-    let t = ServerTarget { clean, ..target(server, inst, latest, file.into_iter().collect(), false) };
+    let t = target(server, inst, latest, file.into_iter().collect(), false);
     show_server(store, t, None, window, cx);
 }
 
@@ -1915,7 +1914,7 @@ fn show_with(store: Entity<Store>, t: ServerTarget, job: Option<u64>, done: Opti
         let job = if applying { t.job } else { job };
         let clean = retry.as_ref().map_or(t.clean, |r| r.clean);
         let t_compared = t.splan.as_ref().is_none_or(|p| p.plan.compared);
-        let mut v = UpdatePreview::new(store.clone(), root, Some(ServerTarget { job, ..t }), String::new(), window, cx);
+        let mut v = UpdatePreview::new(store.clone(), root, Some(ServerTarget { job, ..t }), String::new());
         // Its state decides what can be pressed: redraw when it changes.
         v.flow._store = Some(cx.observe(&store, |_, _, cx| cx.notify()));
         v.tab = 1;
