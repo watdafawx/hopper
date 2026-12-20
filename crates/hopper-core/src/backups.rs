@@ -373,6 +373,17 @@ pub fn join_update(root: &Path, since: u64, rel: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Your copy of `rel` from before the pack update that started at `since`,
+/// as that update's History entry keeps it: set aside by the update, or by
+/// [`join_update`] when the pack's copy was picked after it. The oldest,
+/// which is what the update's Undo puts back.
+pub fn update_copy(root: &Path, since: u64, rel: &str) -> Option<PathBuf> {
+    let mut sets = list(root);
+    sets.retain(|s| s.when >= since as i64 && s.pack.as_ref().is_some_and(|m| !m.undone));
+    sets.sort_by_key(|s| s.when);
+    sets.into_iter().flat_map(|s| s.files).find(|f| f.restore_to.eq_ignore_ascii_case(rel) && exists(&f.path)).map(|f| f.path)
+}
+
 fn read_pack(dir: &Path) -> Option<PackMark> {
     fs::read(dir.join(PACK)).ok().and_then(|b| serde_json::from_slice(&b).ok())
 }
