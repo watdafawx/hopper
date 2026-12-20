@@ -650,7 +650,7 @@ pub fn note_switched_back(inst: &Instance, f: &crate::backups::Saved) {
 /// The mods whose file changed from `old` to `new` (an update, a roll back,
 /// another version picked): same mod by key, another file name. Pairs each
 /// with its set-aside file in History, which then says what the swap was.
-fn note_swaps(old: &[Addon], new: &[Addon], root: &Path) {
+pub(crate) fn note_swaps(old: &[Addon], new: &[Addon], root: &Path) {
     let swaps = swapped(old, new);
     for (o, n) in swaps {
         crate::backups::note_swap(root, o, n);

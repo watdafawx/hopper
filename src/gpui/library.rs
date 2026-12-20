@@ -482,6 +482,19 @@ impl LibraryView {
         cx.notify();
     }
 
+    /// Back to the update panel of `root`, as it was left: a running update
+    /// or how it went.
+    pub fn show_pack(&mut self, root: &Path, cx: &mut Context<Self>) {
+        if !self.pack.as_ref().is_some_and(|(r, ..)| r == root) {
+            let Some(d) = self.store.read(cx).pack_done(root) else { return };
+            return self.open_pack(root.to_path_buf(), d.plan.file.clone(), d.back, cx);
+        }
+        if self.select(root.to_path_buf(), cx) && self.take_dock(Dock::Pack, cx) {
+            self.pack_open = true;
+        }
+        cx.notify();
+    }
+
     /// The pack update panel is in view and says how job `id` went.
     pub fn pack_tells(&self, id: u64, cx: &App) -> bool {
         self.dock_tenant(cx) == Some(Dock::Pack) && self.pack_shown().is_some_and(|p| p.read(cx).tells(id))
@@ -2605,7 +2618,14 @@ impl LibraryView {
             (_, None) => "Updating".into(),
         };
         let b = Button::new("update-pack-busy").outline().xsmall().icon(IconName::Download).label(words.clone());
-        let b = widgets::busy_button(b, j.progress, cx).tooltip(format!("{full}{now_line}. Tasks has the details"));
+        let b = widgets::busy_button(b, j.progress, cx);
+        // Started from the panel: back to it.
+        let b = if self.pack.as_ref().is_some_and(|(r, ..)| *r == inst.root) {
+            let root = inst.root.clone();
+            b.tooltip(format!("{full}{now_line}. Show the update")).on_click(cx.listener(move |this, _, _, cx| this.show_pack(&root, cx)))
+        } else {
+            b.tooltip(format!("{full}{now_line}. Tasks has the details"))
+        };
         Some((div().flex_none().child(b).into_any_element(), words))
     }
 

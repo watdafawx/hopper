@@ -22,9 +22,12 @@ pub fn ended(store: &Entity<Store>, j: &JobState, window: &mut Window, cx: &mut 
     let Some((kind, title, body)) = hopper::jobs::toast_of(j) else { return };
     // What an install brought in, for Undo (a failed job has none to take out).
     let undo = j.toast.as_ref().filter(|_| kind != ToastKind::Failed).and_then(|t| t.root.clone().map(|r| (r, t.undo.clone()))).filter(|(_, f)| !f.is_empty());
-    let with_undo = |n: Notification| match &undo {
-        Some((root, files)) => with_undo(n, store.clone(), root.clone(), files.clone()),
-        None => n,
+    // A pack update that ended with its panel closed: Show opens it again.
+    let pack = j.toast.as_ref().and_then(|t| t.root.clone()).filter(|r| store.read(cx).pack_done(r).is_some_and(|d| d.job == j.id));
+    let with_undo = |n: Notification| match (&undo, &pack) {
+        (Some((root, files)), _) => with_undo(n, store.clone(), root.clone(), files.clone()),
+        (None, Some(root)) if kind == ToastKind::Done => with_show(n, store.clone(), root.clone()),
+        _ => n,
     };
     // With nothing more to say, the title alone is the message: a title over
     // an empty body leaves a blank line in the toast.
@@ -64,6 +67,19 @@ fn with_undo(n: Notification, store: Entity<Store>, root: PathBuf, files: Vec<St
                 }
                 note.dismiss(window, cx);
             }))
+    })
+}
+
+fn with_show(n: Notification, store: Entity<Store>, root: PathBuf) -> Notification {
+    n.action_below(move |_, _, cx| {
+        let (store, root) = (store.clone(), root.clone());
+        Button::new("job-toast-show").label("Show").small().outline().on_click(cx.listener(move |note, _, window, cx| {
+            store.update(cx, |s, cx| {
+                s.ask_pack_done(root.clone());
+                cx.notify();
+            });
+            note.dismiss(window, cx);
+        }))
     })
 }
 

@@ -3411,6 +3411,9 @@ pub fn update_any(
         update(inst, &m, file, Some(overrides), job)?
     };
     crate::configsync::after_pack_update(&inst.root, &settings_before);
+    // A read of the folder between an old jar leaving and the new one
+    // landing noted the mod as removed: it was updated.
+    crate::actor::note_swaps(&addons_before, &inst.addons, &inst.root);
     // Mods the pack dropped are the pack's change, not missing ones.
     let dropped = crate::synccore::local::dropped_by_pack(&addons_before, &inst.addons);
     crate::synccore::local::note_pack_dropped(&inst.root, dropped, crate::actor::own_batch(&inst.root).as_deref());

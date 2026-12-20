@@ -991,8 +991,19 @@ impl UpdatePlan {
             quests: n(&[Why::Quests]),
             off: self.off.len() + self.still_off.len(),
             removed: self.removed.len(),
-            versions: self.updated.len(),
+            versions: self.updated.iter().filter(|m| !m.pack_newer).count(),
         }
+    }
+
+    /// The mods the update changes: the pack's own, and the ones you moved to
+    /// another version where the pack's is newer still (all of them when
+    /// `wipe`).
+    pub fn mods_changing(&self, wipe: bool) -> Vec<ModChange> {
+        let mut v = self.mods.clone();
+        let at = v.iter().position(|m| m.action == ModAction::Remove).unwrap_or(v.len());
+        let yours = self.updated.iter().filter(|m| wipe || m.pack_newer);
+        v.splice(at..at, yours.map(|m| ModChange { name: m.name.clone(), from: m.from.clone(), to: m.to.clone(), action: ModAction::Update, project: m.project, icon: m.icon.clone(), folder: String::new() }));
+        v
     }
 
     /// Pack files (configs, quests, scripts) the update writes or takes out.
@@ -2414,6 +2425,21 @@ mod tests {
 
     fn result(rel: &str, bytes: &[u8]) -> crate::packpicks::Picked {
         crate::packpicks::Picked { rel: rel.into(), bytes: Some(bytes.to_vec()), pack: Vec::new() }
+    }
+
+    /// ATM10 8.5 to 8.8: 8 of the 10 mods on a version of the player's own
+    /// were updated (the pack's was newer still), yet counted as staying.
+    #[test]
+    fn a_mod_you_moved_changes_when_the_packs_is_newer_still() {
+        let mut p = plan_of(&[]);
+        let m = |name: &str, action| ModChange { name: name.into(), action, ..Default::default() };
+        p.mods = vec![m("New", ModAction::Add), m("Pack", ModAction::Update), m("Dropped", ModAction::Remove)];
+        let own = |name: &str, pack_newer| OffMod { name: name.into(), pack_newer, ..Default::default() };
+        p.updated = vec![own("Older", true), own("Ahead", false)];
+        assert_eq!(p.yours().versions, 1);
+        let names = |wipe| p.mods_changing(wipe).into_iter().map(|m| m.name).collect::<Vec<_>>();
+        assert_eq!(names(false), ["New", "Pack", "Older", "Dropped"]);
+        assert_eq!(names(true), ["New", "Pack", "Older", "Ahead", "Dropped"]);
     }
 
     /// Live check 2026-12-18: A's quick update took the pack's copy of files

@@ -74,6 +74,9 @@ pub struct PackPanel {
     told: Option<u64>,
     failed: Option<String>,
     undoing: bool,
+    /// An update already shown and left: asked for the same version again,
+    /// the panel offers the reinstall, not how that one went.
+    past: Option<u64>,
     /// The version an undo here just put back.
     back_on: Option<String>,
     /// Problems that will stop the game at loading, as the page's own notice
@@ -108,6 +111,7 @@ impl PackPanel {
             failed: None,
             undoing: false,
             back_on: None,
+            past: None,
             stops: 0,
             open: HashSet::new(),
             taken: HashSet::new(),
@@ -146,6 +150,7 @@ impl PackPanel {
             return;
         }
         (self.wipe, self.backup, self.failed, self.back_on) = (false, false, None, None);
+        self.past = self.store.read(cx).pack_done(&self.root).map(|d| d.since);
         let fresh = match (&self.plan, self.store.read(cx).instance(&self.root)) {
             (Some(Ok(p)), Some(i)) => !p.stale(i),
             (None, _) => self.plan_job.is_some(),
@@ -210,7 +215,7 @@ impl PackPanel {
     }
 
     fn want_icons(&self, p: &UpdatePlan, cx: &mut Context<Self>) {
-        let urls: Vec<String> = p.owners.values().map(|o| o.icon.clone()).chain(p.mods.iter().map(|m| m.icon.clone())).filter(|u| !u.is_empty()).collect();
+        let urls: Vec<String> = p.owners.values().map(|o| o.icon.clone()).chain(p.mods.iter().map(|m| m.icon.clone())).chain(p.updated.iter().map(|m| m.icon.clone())).filter(|u| !u.is_empty()).collect();
         self.store.update(cx, |s, _| s.want_images_spread(&urls));
     }
 
@@ -293,8 +298,13 @@ impl PackPanel {
         self.told == Some(id)
     }
 
+    /// How this panel's own update went: one to another version starts anew.
+    fn done(&self, cx: &App) -> Option<Arc<PackDone>> {
+        self.store.read(cx).pack_done(&self.root).filter(|d| d.plan.file.id == self.file.id && Some(d.since) != self.past)
+    }
+
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(done) = self.store.read(cx).pack_done(&self.root) else { return };
+        let Some(done) = self.done(cx) else { return };
         self.undoing = true;
         let this = cx.weak_entity();
         crate::history_view::undo_update(&self.store, &self.root, done.since, window, cx, move |back_on, cx| {
@@ -454,9 +464,10 @@ impl PackPanel {
     }
 
     /// What the pack changes; `after`: what it changed.
-    fn pack(&self, p: &UpdatePlan, after: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn pack(&self, p: &UpdatePlan, wipe: bool, after: bool, cx: &mut Context<Self>) -> AnyElement {
         let primary = cx.theme().primary;
-        let n = |a| p.mod_count(a);
+        let list = p.mods_changing(wipe);
+        let n = |a| list.iter().filter(|m| m.action == a).count();
         let (up, add, gone) = (n(ModAction::Update), n(ModAction::Add), n(ModAction::Remove));
         let mods = up + add + gone;
         let words = if self.back { ["older", "back", "removed"] } else { ["updated", "added", "removed"] };
@@ -493,14 +504,14 @@ impl PackPanel {
                         ),
                 )
             })
-            .when(open, |c| c.child(self.mod_rows(p, cx)))
+            .when(open, |c| c.child(self.mod_rows(list, cx)))
             .when(files > 0, |c| c.child(Self::fact(IconName::SlidersHorizontal, primary, what, count(files, "file"), cx)))
             .when(mods == 0 && files == 0, |c| c.child(Self::fact(IconName::Check, cx.theme().muted_foreground, "Nothing in the pack changes", "", cx)))
             .into_any_element()
     }
 
-    fn mod_rows(&self, p: &UpdatePlan, cx: &mut Context<Self>) -> AnyElement {
-        let rows = Rc::new(p.mods.clone());
+    fn mod_rows(&self, list: Vec<ModChange>, cx: &mut Context<Self>) -> AnyElement {
+        let rows = Rc::new(list);
         v_flex()
             .mb_1()
             .rounded(cx.theme().radius)
@@ -766,7 +777,7 @@ impl PackPanel {
             Some(Ok(p)) => {
                 let p = p.clone();
                 let mine = if self.wipe { self.wiped(&p, cx) } else { self.stays(&p, cx) };
-                v_flex().gap_4().child(mine).child(self.pack(&p, false, cx)).into_any_element()
+                v_flex().gap_4().child(mine).child(self.pack(&p, self.wipe, false, cx)).into_any_element()
             }
             Some(Err(e)) => v_flex()
                 .gap_2()
@@ -886,7 +897,7 @@ impl PackPanel {
             })
             .when(none, |c| c.child(Self::fact(IconName::Check, success, "Nothing of yours was in the way", "", cx)))
             .children(lists)
-            .child(self.pack(&done.plan, true, cx));
+            .child(self.pack(&done.plan, done.wiped, true, cx));
         let undo = Button::new("pack-undo")
             .outline()
             .w_full()
@@ -921,8 +932,7 @@ impl Render for PackPanel {
         let s = self.store.read(cx);
         let name = s.instance(&self.root).map(|i| i.name.clone()).unwrap_or_default();
         let running = s.pack_job(&self.root);
-        // Of this panel's own update: one to another version starts anew.
-        let done = s.pack_done(&self.root).filter(|d| d.plan.file.id == self.file.id);
+        let done = self.done(cx);
         let (page, title, line, (body, foot)) = if let Some((to, j)) = running {
             let title = if self.back { format!("Rolling back to {to}") } else { format!("Updating to {to}") };
             ("pack-run", title, "Close this any time, it keeps going".to_string(), self.running(&j, cx))

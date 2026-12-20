@@ -231,9 +231,12 @@ impl AppView {
             cx.observe(&settings, |this, _, cx| this.track(cx)),
             cx.observe(&store, |this, store, cx| {
                 // A dialog, Tasks or Browse opened a pack update.
-                if let Some((root, file, back)) = store.update(cx, |s, _| s.take_pack_ask()) {
+                if let Some((root, to)) = store.update(cx, |s, _| s.take_pack_ask()) {
                     this.go(Page::Library, cx);
-                    this.library.update(cx, |l, cx| l.open_pack(root, file, back, cx));
+                    this.library.update(cx, |l, cx| match to {
+                        Some((file, back)) => l.open_pack(root, file, back, cx),
+                        None => l.show_pack(&root, cx),
+                    });
                 }
                 cx.notify()
             }),

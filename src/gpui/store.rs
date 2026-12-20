@@ -64,6 +64,8 @@ pub struct PackGo {
 
 /// What a pack update did, for the update panel's last page.
 pub struct PackDone {
+    /// Its job, for its toast's Show.
+    pub job: u64,
     pub plan: hopper::packdiff::UpdatePlan,
     /// The version it went to, as shown.
     pub to: String,
@@ -731,7 +733,7 @@ pub struct Store {
     pack_done: HashMap<PathBuf, Arc<PackDone>>,
     /// An update panel asked for from outside the Library (a dialog, Tasks,
     /// Browse): the window shows it on its next look ([`Self::ask_pack`]).
-    pack_ask: Option<(PathBuf, hopper::cf::File, bool)>,
+    pack_ask: Option<(PathBuf, Option<(hopper::cf::File, bool)>)>,
     /// Image URLs waiting for the download workers.
     image_queue: Arc<(std::sync::Mutex<ImageQueue>, std::sync::Condvar)>,
     /// Hopper's own update, once checked.
@@ -3888,7 +3890,7 @@ impl Store {
                     ..hopper::backups::PackMark::new(pack_name, shown.clone())
                 };
                 hopper::backups::mark_pack(&full.root, started, &mark);
-                let done = PackDone { plan: plan.clone(), to: shown.clone(), file_id: mark.file_id, since: started, back, wiped: wipe };
+                let done = PackDone { job: job.id(), plan: plan.clone(), to: shown.clone(), file_id: mark.file_id, since: started, back, wiped: wipe };
                 let _ = tx.send(Msg::PackDone(full.root.clone(), Arc::new(done)));
             }
             if let Err(e) = updated {
@@ -3968,10 +3970,15 @@ impl Store {
     /// Opens the update panel of `root` for `file` (`back`: an older
     /// version), from anywhere.
     pub fn ask_pack(&mut self, root: PathBuf, file: hopper::cf::File, back: bool) {
-        self.pack_ask = Some((root, file, back));
+        self.pack_ask = Some((root, Some((file, back))));
     }
 
-    pub fn take_pack_ask(&mut self) -> Option<(PathBuf, hopper::cf::File, bool)> {
+    /// Opens it on how the last update went.
+    pub fn ask_pack_done(&mut self, root: PathBuf) {
+        self.pack_ask = Some((root, None));
+    }
+
+    pub fn take_pack_ask(&mut self) -> Option<(PathBuf, Option<(hopper::cf::File, bool)>)> {
         self.pack_ask.take()
     }
 
