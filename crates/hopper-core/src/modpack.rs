@@ -93,6 +93,9 @@ pub struct Overrides {
     pub keep_dropped: HashSet<String>,
     /// A clean update: History marks what it set aside "by Clean update".
     pub clean: bool,
+    /// "Wipe my changes": mods and packs you added leave too
+    /// ([`crate::packdiff::UpdatePlan::wipe_decisions`]).
+    pub wipe: bool,
     /// Mods kept only on this PC ([`crate::groupkey::addon_key`]), for an
     /// update a follow brings: left as they are, and kept out when removed.
     pub only_here: HashSet<String>,
@@ -1390,6 +1393,17 @@ pub(crate) fn cached_pack_zip(file_id: u64) -> Option<PathBuf> {
     (file_id != 0 && cache_hit(&p)).then_some(p)
 }
 
+/// The installed pack version's file when it's in Hopper's cache, from
+/// either site (nothing is downloaded or looked up).
+pub(crate) fn cached_pack(pack: &PackRef) -> Option<PathBuf> {
+    if !crate::modrinth::is_mr(pack.project_id) {
+        return cached_pack_zip(pack.file_id);
+    }
+    let file = cf::File { modrinth: Some(crate::modrinth::MrFile { version_id: pack.mr_version.clone(), ..Default::default() }), ..Default::default() };
+    let p = cache_dir().join(mrpack_cache_name(&file));
+    (!pack.mr_version.is_empty() && cache_hit(&p)).then_some(p)
+}
+
 /// The pack's own copy of one override file (`rel` relative to the
 /// instance, either slash), as text. `None` when the pack file isn't in
 /// Hopper's cache or doesn't ship it.
@@ -1415,6 +1429,77 @@ pub fn cached_override_text(file_id: u64, rel: &str) -> Option<String> {
     None
 }
 
+/// What an update put in and took out of an instance (paths relative to it),
+/// so History's Undo can put back exactly what was there.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Applied {
+    /// Files that weren't there before.
+    pub came: Vec<String>,
+    /// Files that left with nothing in their place.
+    pub went: Vec<String>,
+}
+
+/// Sets aside in History what an update writes over, and notes the files it
+/// adds: each once, as it was before the update touched it.
+struct Stash {
+    root: PathBuf,
+    dir: PathBuf,
+    seen: HashSet<String>,
+    done: Applied,
+}
+
+impl Stash {
+    fn new(root: &Path) -> Stash {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        crate::retention::schedule(root);
+        Stash {
+            root: root.to_path_buf(),
+            dir: root.join(crate::sync::BACKUP_DIR).join(stamp.to_string()).join("pack-update"),
+            seen: HashSet::new(),
+            done: Applied::default(),
+        }
+    }
+
+    /// `rel` is about to be written.
+    fn writing(&mut self, rel: &str) -> anyhow::Result<()> {
+        if !self.seen.insert(rel.to_lowercase()) {
+            return Ok(());
+        }
+        let src = self.root.join(rel);
+        if src.is_file() {
+            let dest = self.dir.join(rel);
+            fs::create_dir_all(dest.parent().unwrap_or(&self.dir))?;
+            fs::copy(&src, &dest).with_context(|| format!("setting aside {rel}"))?;
+        } else {
+            self.done.came.push(rel.to_string());
+        }
+        Ok(())
+    }
+
+    /// Moves every file of `rels` to History. When one can't be moved, the
+    /// ones before it go back: nothing is removed without a copy.
+    fn take_out(&mut self, rels: &[String]) -> anyhow::Result<()> {
+        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for rel in rels {
+            let (src, dest) = (self.root.join(rel), self.dir.join(rel));
+            if !src.is_file() || !self.seen.insert(rel.to_lowercase()) {
+                continue;
+            }
+            let r = fs::create_dir_all(dest.parent().unwrap_or(&self.dir))
+                .and_then(|()| fs::rename(&src, &dest).or_else(|_| fs::copy(&src, &dest).and_then(|_| fs::remove_file(&src))));
+            if let Err(e) = r {
+                for (src, dest) in moved.iter().rev() {
+                    let _ = fs::rename(dest, src);
+                }
+                return Err(e).with_context(|| format!("setting aside {rel}"));
+            }
+            moved.push((src, dest));
+            self.done.went.push(rel.clone());
+        }
+        Ok(())
+    }
+}
+
 /// Copies `overrides/` from the pack into the instance, except what
 /// `overrides` says to leave. Returns files written.
 fn extract_overrides(
@@ -1422,6 +1507,7 @@ fn extract_overrides(
     prefix: &str,
     dest: &Path,
     overrides: Option<&Overrides>,
+    stash: &mut Option<Stash>,
 ) -> anyhow::Result<usize> {
     let mut z = zip::ZipArchive::new(fs::File::open(zip_path)?)?;
     let prefix = format!("{}/", prefix.trim_end_matches('/'));
@@ -1442,11 +1528,11 @@ fn extract_overrides(
             continue;
         }
         // A mod you turned off arrives turned off.
-        let out = if overrides.is_some_and(|o| o.disable.contains(&key)) {
-            dest.join(format!("{key}.disabled"))
-        } else {
-            dest.join(rel)
-        };
+        let to = if overrides.is_some_and(|o| o.disable.contains(&key)) { format!("{key}.disabled") } else { key };
+        let out = dest.join(&to);
+        if let Some(s) = stash {
+            s.writing(&to)?;
+        }
         fs::create_dir_all(out.parent().unwrap_or(dest))?;
         let mut f = fs::File::create(&out)?;
         std::io::copy(&mut e, &mut f)?;
@@ -1563,10 +1649,10 @@ pub fn update(
     pack_file: &cf::File,
     overrides: Option<&Overrides>,
     job: &Job,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Applied> {
     let zip_path = fetch_pack_zip(pack_file, job)?;
     let manifest = read_manifest(&zip_path)?;
-    apply_pack(
+    let done = apply_pack(
         inst,
         Some((pack, pack_file)),
         &zip_path,
@@ -1575,7 +1661,8 @@ pub fn update(
         job,
     )?;
     fs::write(inst.root.join("manifest.json"), pack_manifest_bytes(&zip_path)?)?;
-    inst.save()
+    inst.save()?;
+    Ok(done)
 }
 
 // ── downloading a pack's files, then putting them in place ──────────
@@ -1803,7 +1890,7 @@ fn apply_pack(
     manifest: &PackManifest,
     overrides: Option<&Overrides>,
     job: &Job,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Applied> {
     // A new pack version may ask for more (or less): Hopper's pick follows.
     inst.settings.pack_memory_mb = manifest.minecraft.recommended_ram;
     let wanted: HashMap<u64, u64> = manifest
@@ -1933,7 +2020,7 @@ fn apply_pack(
     // own, so an update keeps their records and the files are replaced.
     let shipped = shipped_set(zip_path);
     commit(inst, staged, |a| {
-        a.from_pack
+        (a.from_pack || overrides.is_some_and(|o| o.wipe))
             && !wanted.contains_key(&a.project_id)
             && !leaves(overrides, a)
             && !shipped.contains(&format!("mods/{}", a.file_name.to_lowercase()))
@@ -1945,7 +2032,8 @@ fn apply_pack(
     inst.save()?;
 
     job.detail("Copying overrides");
-    prepare_overrides(&inst.root, overrides)?;
+    let mut stash = overrides.map(|_| Stash::new(&inst.root));
+    prepare_overrides(&mut stash, overrides)?;
     let n = extract_overrides(
         zip_path,
         if manifest.overrides.is_empty() {
@@ -1955,9 +2043,10 @@ fn apply_pack(
         },
         &inst.root,
         overrides,
+        &mut stash,
     )?;
     log::info!("{} overrides written", n);
-    write_merged(&inst.root, overrides)?;
+    write_merged(&inst.root, overrides, &mut stash)?;
     // Override jars are the pack's files, like the ones its manifest lists.
     claim_override_jars(inst, &shipped, true);
 
@@ -1979,48 +2068,25 @@ fn apply_pack(
             ..Default::default()
         }),
     };
-    Ok(())
+    Ok(stash.map(|s| s.done).unwrap_or_default())
 }
 
-/// Backs up the files an update replaces although you changed them, and
-/// moves away the ones the pack dropped. Backups keep their folders, under
+/// Moves away the files an update takes out (ones the pack dropped, or that
+/// "Wipe my changes" clears). Copies keep their folders, under
 /// `.hopper-backups/<time>/pack-update/`.
-fn prepare_overrides(root: &Path, overrides: Option<&Overrides>) -> anyhow::Result<()> {
-    let Some(o) = overrides else { return Ok(()) };
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let dir = root
-        .join(crate::sync::BACKUP_DIR)
-        .join(stamp.to_string())
-        .join("pack-update");
-    crate::retention::schedule(root);
-    for (rel, remove) in o
-        .backup
-        .iter()
-        .map(|r| (r, false))
-        .chain(o.remove.iter().map(|r| (r, true)))
-    {
-        let src = root.join(rel);
-        if !src.is_file() {
-            continue;
-        }
-        let dest = dir.join(rel);
-        fs::create_dir_all(dest.parent().unwrap_or(&dir))?;
-        if remove {
-            fs::rename(&src, &dest).or_else(|_| fs::copy(&src, &dest).and_then(|_| fs::remove_file(&src)))?;
-        } else {
-            fs::copy(&src, &dest)?;
-        }
-    }
-    Ok(())
+fn prepare_overrides(stash: &mut Option<Stash>, overrides: Option<&Overrides>) -> anyhow::Result<()> {
+    let (Some(s), Some(o)) = (stash, overrides) else { return Ok(()) };
+    s.take_out(&o.remove)
 }
 
 /// Writes merged override files.
-fn write_merged(root: &Path, overrides: Option<&Overrides>) -> anyhow::Result<()> {
+fn write_merged(root: &Path, overrides: Option<&Overrides>, stash: &mut Option<Stash>) -> anyhow::Result<()> {
     for (rel, bytes) in overrides.map(|o| o.write.as_slice()).unwrap_or_default() {
         let out = root.join(rel);
         fs::create_dir_all(out.parent().unwrap_or(root))?;
+        if let Some(s) = stash {
+            s.writing(rel)?;
+        }
         fs::write(out, bytes)?;
     }
     Ok(())
@@ -3298,7 +3364,7 @@ pub fn update_mrpack(
     file: &cf::File,
     overrides: Option<&Overrides>,
     job: &Job,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Applied> {
     let zip_path = fetch_mrpack(file, job)?;
     let index = read_mr_index(&zip_path)?;
     apply_mrpack(inst, pack, file, &zip_path, &index, overrides, job)
@@ -3315,7 +3381,7 @@ pub fn update_any(
     file: &cf::File,
     overrides: Option<&Overrides>,
     job: &Job,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Applied> {
     // Your own update is one row in History; a file that arrives later from
     // the website joins it.
     let _row = crate::actor::ensure_batch(&inst.root, crate::actor::Who::you());
@@ -3324,7 +3390,7 @@ pub fn update_any(
     let overrides = match overrides {
         Some(o) => o,
         None => {
-            let plan = crate::packdiff::plan(inst, file, true, job)?;
+            let plan = crate::packdiff::plan(inst, file, job)?;
             // Mods you turned off stay off.
             merged = plan.decisions_with(&plan.default_take(), &plan.default_choices());
             &merged
@@ -3335,11 +3401,15 @@ pub fn update_any(
     // shared settings (`configsync`) must not send them as changes of theirs.
     let settings_before = crate::configsync::before_pack_update(&inst.root);
     let addons_before = inst.addons.clone();
-    if crate::modrinth::is_mr(pack_id) {
-        update_mrpack(inst, &m, file, Some(overrides), job)?;
+    let jars = |inst: &Instance| -> HashSet<String> {
+        inst.addons.iter().filter_map(|a| inst.addon_path(a).strip_prefix(&inst.root).ok().map(|p| p.to_string_lossy().replace('\\', "/"))).collect()
+    };
+    let jars_before = jars(inst);
+    let mut done = if crate::modrinth::is_mr(pack_id) {
+        update_mrpack(inst, &m, file, Some(overrides), job)?
     } else {
-        update(inst, &m, file, Some(overrides), job)?;
-    }
+        update(inst, &m, file, Some(overrides), job)?
+    };
     crate::configsync::after_pack_update(&inst.root, &settings_before);
     // Mods the pack dropped are the pack's change, not missing ones.
     let dropped = crate::synccore::local::dropped_by_pack(&addons_before, &inst.addons);
@@ -3360,7 +3430,14 @@ pub fn update_any(
         }
         inst.save()?;
     }
-    Ok(())
+    let jars_after = jars(inst);
+    done.came.extend(jars_after.difference(&jars_before).cloned());
+    done.went.extend(jars_before.difference(&jars_after).cloned());
+    for v in [&mut done.came, &mut done.went] {
+        v.sort();
+        v.dedup();
+    }
+    Ok(done)
 }
 
 /// [`update_any`] for the pack version a followed or group pack moved to:
@@ -3368,7 +3445,7 @@ pub fn update_any(
 /// out), and mods kept only on this PC stay exactly as they are. An update
 /// the player starts goes through [`update_any`] and may change them.
 pub fn update_any_synced(inst: &mut Instance, pack_id: u64, file: &cf::File, job: &Job) -> anyhow::Result<()> {
-    let plan = crate::packdiff::plan(inst, file, true, job)?;
+    let plan = crate::packdiff::plan(inst, file, job)?;
     synced_with(inst, pack_id, file, &plan, job)
 }
 
@@ -3388,7 +3465,7 @@ pub fn update_group_pack(
     job: &Job,
 ) -> anyhow::Result<Vec<String>> {
     use crate::synccore::ConfigMode;
-    let plan = crate::packdiff::plan(inst, file, true, job)?;
+    let plan = crate::packdiff::plan(inst, file, job)?;
     // The mode is what the record stated for friends: a clean update here
     // is this PC's own and never reaches theirs unless "for everyone" was
     // ticked. A clean update settles every conflict itself.
@@ -3417,7 +3494,7 @@ pub fn update_group_pack(
 fn synced_with(inst: &mut Instance, pack_id: u64, file: &cf::File, plan: &crate::packdiff::UpdatePlan, job: &Job) -> anyhow::Result<()> {
     let mut o = plan.decisions_with(&plan.default_take(), &plan.default_choices());
     o.only_here = inst.only_here.keys().cloned().collect();
-    update_any(inst, pack_id, file, Some(&o), job)
+    update_any(inst, pack_id, file, Some(&o), job).map(|_| ())
 }
 
 /// A pack path that stays inside the instance: relative, no `..`, no
@@ -3612,7 +3689,7 @@ fn apply_mrpack(
     index: &MrIndex,
     overrides: Option<&Overrides>,
     job: &Job,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Applied> {
     apply_mrpack_with(
         inst,
         pack,
@@ -3637,7 +3714,7 @@ fn apply_mrpack_with(
     job: &Job,
     download: MrDownload,
     lookup: &dyn Fn(&[String]) -> MrLookup,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Applied> {
     let root = inst.root.clone();
     // Client files only; servers get their own.
     let mut files: Vec<MrIndexFile> = Vec::new();
@@ -3779,7 +3856,7 @@ fn apply_mrpack_with(
     // The jars its overrides ship are the pack's own, as in a CurseForge pack.
     let shipped = mr_shipped_set(zip_path, overrides);
     commit(inst, staged, |a| {
-        a.from_pack
+        (a.from_pack || overrides.is_some_and(|o| o.wipe))
             && !keep.contains(&a.file_name.to_lowercase())
             && !leaves(overrides, a)
             && !shipped.contains(&format!("mods/{}", a.file_name.to_lowercase()))
@@ -3790,11 +3867,12 @@ fn apply_mrpack_with(
     inst.save()?;
 
     // Overrides, then client overrides on top.
-    prepare_overrides(&root, overrides)?;
+    let mut stash = overrides.map(|_| Stash::new(&root));
+    prepare_overrides(&mut stash, overrides)?;
     for prefix in MR_OVERRIDES {
-        extract_overrides(zip_path, prefix, &root, overrides)?;
+        extract_overrides(zip_path, prefix, &root, overrides, &mut stash)?;
     }
-    write_merged(&root, overrides)?;
+    write_merged(&root, overrides, &mut stash)?;
     claim_override_jars(inst, &shipped, true);
 
     inst.pack = Some(PackRef {
@@ -3810,7 +3888,8 @@ fn apply_mrpack_with(
     if inst.name.is_empty() {
         inst.name = index.name.clone();
     }
-    inst.save()
+    inst.save()?;
+    Ok(stash.map(|s| s.done).unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -3894,7 +3973,7 @@ mod mrpack_import_tests {
         let before = jars_in(&inst.mods_dir());
         println!("{} jars before: {before:?}", before.len());
 
-        let plan = crate::packdiff::plan(&inst, &new, true, &jobs.start("plan")).unwrap();
+        let plan = crate::packdiff::plan(&inst, &new, &jobs.start("plan")).unwrap();
         println!("plan: {} removed by you {:?}", plan.removed.len(), plan.removed.iter().map(|m| &m.to).collect::<Vec<_>>());
         assert!(plan.removed.is_empty(), "nothing was removed by the player");
 
@@ -3963,9 +4042,10 @@ mod override_tests {
             disable: ["mods/off-2.jar".to_string()].into(),
             ..Default::default()
         };
-        prepare_overrides(&root, Some(&o)).unwrap();
-        extract_overrides(&zip_path, "overrides", &root, Some(&o)).unwrap();
-        write_merged(&root, Some(&o)).unwrap();
+        let mut stash = Some(Stash::new(&root));
+        prepare_overrides(&mut stash, Some(&o)).unwrap();
+        extract_overrides(&zip_path, "overrides", &root, Some(&o), &mut stash).unwrap();
+        write_merged(&root, Some(&o), &mut stash).unwrap();
         let read = |f: &str| fs::read_to_string(root.join(f)).ok();
         assert_eq!(read("config/keep.toml").as_deref(), Some("mine"));
         assert_eq!(read("config/take.toml").as_deref(), Some("pack"));
@@ -4072,11 +4152,11 @@ mod pack_fix_tests {
         Default::default()
     }
 
-    fn apply(inst: &mut Instance, idx: &MrIndex, zip: &Path, job: &Job) -> anyhow::Result<()> {
+    fn apply(inst: &mut Instance, idx: &MrIndex, zip: &Path, job: &Job) -> anyhow::Result<Applied> {
         apply_with(inst, idx, zip, None, job)
     }
 
-    fn apply_with(inst: &mut Instance, idx: &MrIndex, zip: &Path, o: Option<&Overrides>, job: &Job) -> anyhow::Result<()> {
+    fn apply_with(inst: &mut Instance, idx: &MrIndex, zip: &Path, o: Option<&Overrides>, job: &Job) -> anyhow::Result<Applied> {
         apply_mrpack_with(
             inst,
             &cf::Mod::default(),

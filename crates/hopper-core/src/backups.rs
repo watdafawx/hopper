@@ -206,15 +206,19 @@ pub struct PackMark {
     pub file_id: u64,
     /// This entry is an update put back; its mods read as rolled back.
     pub undone: bool,
-    /// Files a server's pack update added, which Undo all takes out again:
-    /// History lists only what was set aside, and a new jar left beside the
-    /// old one put back stops the server.
+    /// Files the update added, which Undo all takes out again: History lists
+    /// only what was set aside, and a new jar left beside the old one put
+    /// back stops the game.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub came: Vec<String>,
     /// Files it took out with nothing in their place: what undoing the
     /// undo takes out again.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub went: Vec<String>,
+    /// What the update left yours ([`crate::packdiff::Stayed`]), for the list
+    /// in the update panel and History.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stayed: Vec<crate::packdiff::Stayed>,
 }
 
 impl PackMark {

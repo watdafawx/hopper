@@ -6,8 +6,8 @@
 //!
 //! - the pack didn't change a file: left alone, edited or not;
 //! - the pack changed it and you didn't: updated;
-//! - both changed it: a conflict, yours is kept unless you take the pack's
-//!   (which is backed up first);
+//! - both changed it: merged ([`settle`]); where both changed the same
+//!   thing, yours stays and is listed ([`Stayed`]);
 //! - the pack dropped a file you never changed: moved to backups.
 
 use crate::cf;
@@ -227,10 +227,78 @@ pub struct UpdatePlan {
     /// a server's plan they are the ones a player's copy never replaces.
     #[serde(default)]
     pub(crate) your_edits: Vec<String>,
-    /// The mod each conflicting file belongs to (by path), for its icon and
-    /// page next to the file.
+    /// The mod each listed file belongs to (by path), for its icon and page
+    /// next to the file.
     #[serde(default)]
     pub owners: HashMap<String, crate::configowner::FileOwner>,
+    /// What stays yours, to list after the update.
+    #[serde(default)]
+    pub stayed: Vec<Stayed>,
+    /// Pack files that stay out: scripts you deleted, and quest texts FTB
+    /// Quests already merged into its own file.
+    #[serde(default)]
+    pub(crate) leave: Vec<String>,
+    /// The files as they were when this was worked out ([`Self::stale`]).
+    #[serde(skip)]
+    pub(crate) seen: Seen,
+}
+
+/// How an instance looked when a plan was made: size and time of every pack
+/// file, and its mods.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Seen {
+    pack: u64,
+    mods: Vec<(String, u64, bool)>,
+    files: HashMap<String, Option<(u64, std::time::SystemTime)>>,
+}
+
+impl Seen {
+    fn of<'a>(inst: &Instance, rels: impl Iterator<Item = &'a String>) -> Seen {
+        Seen {
+            pack: inst.pack.as_ref().map_or(0, |p| p.file_id),
+            mods: inst.addons.iter().map(|a| (a.file_name.clone(), a.file_id, a.enabled)).collect(),
+            files: rels.map(|r| (r.clone(), stat(&inst.root.join(r)))).collect(),
+        }
+    }
+}
+
+fn stat(p: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let m = fs::metadata(p).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+/// Why a file is on the list of what the update left yours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Why {
+    /// Settings you changed stayed; the new pack wants other values.
+    Settings,
+    /// Settings of yours the new version doesn't accept: the pack's values.
+    Refused,
+    /// You and the pack changed the same lines: yours stays.
+    File,
+    /// Your lines and the pack's are both in it.
+    Merged,
+    /// A script only you changed, or added.
+    Script,
+    /// The pack dropped it; you had changed it, so it stays.
+    Dropped,
+    /// A pack script you deleted: still gone.
+    Deleted,
+    /// Quests you added, now in the pack's new chapter.
+    Quests,
+    /// Pack quests you removed or reworded: the pack's again, your file is
+    /// in History.
+    PackQuests,
+}
+
+/// A file the update left yours, or partly yours, for the list shown after
+/// it: nothing is asked before.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Stayed {
+    pub rel: String,
+    pub why: Why,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<SettingDiff>,
 }
 
 /// One setting of a conflicting settings file.
@@ -455,7 +523,16 @@ impl UpdatePlan {
             quiet: Vec::new(),
             your_edits: Vec::new(),
             owners: HashMap::new(),
+            stayed: Vec::new(),
+            leave: Vec::new(),
+            seen: Seen::default(),
         }
+    }
+
+    /// Something this plan looked at changed since (the game wrote a config,
+    /// you edited a script, a mod was switched): it must be worked out again.
+    pub fn stale(&self, inst: &Instance) -> bool {
+        self.seen != Seen::of(inst, self.seen.files.keys())
     }
 
     pub fn count(&self, action: FileAction) -> usize {
@@ -479,17 +556,21 @@ impl UpdatePlan {
             || !self.needed.is_empty()
     }
 
-    /// Conflicts that default to the pack's copy: without a base (a quick
-    /// update or a reinstall) all but your own settings ([`keep_local`]),
-    /// like the CurseForge app; compared, the pack content folders.
+    /// Conflicts that default to the pack's copy. Compared with the installed
+    /// version none do: what's left after [`settle`] is yours. Without it (a
+    /// reinstall, or it couldn't be read) all but your own settings
+    /// ([`keep_local`]), like the CurseForge app.
     pub fn default_take(&self) -> HashSet<String> {
+        if self.base_known {
+            return HashSet::new();
+        }
         self.conflicts()
             // Settings you changed are asked about, not taken by default.
             // In a quick update nobody knows who changed pack content
             // (quests, scripts), and keeping the old copy beside the new
             // mods breaks more than it saves: it takes the pack's.
-            .filter(|f| (!self.base_known && pack_content(&f.rel)) || !self.settings.get(&f.rel).is_some_and(|d| !d.is_empty()))
-            .filter(|f| if self.base_known { pack_content(&f.rel) } else { !keep_local(&f.rel) })
+            .filter(|f| pack_content(&f.rel) || !self.settings.get(&f.rel).is_some_and(|d| !d.is_empty()))
+            .filter(|f| !keep_local(&f.rel))
             .map(|f| f.rel.clone())
             .collect()
     }
@@ -577,7 +658,7 @@ impl UpdatePlan {
     /// What to write, given the conflicts where you take the pack's file.
     pub fn decisions(&self, take_theirs: &HashSet<String>) -> Overrides {
         let mut o = Overrides::default();
-        o.skip.extend(self.same.iter().cloned());
+        o.skip.extend(self.same.iter().chain(&self.leave).cloned());
         o.backup.extend(self.quiet.iter().cloned());
         for f in &self.files {
             match f.action {
@@ -663,11 +744,37 @@ impl UpdatePlan {
             }
         }
         let mut o = self.decisions_with(&take, &choices);
+        for rel in &self.leave {
+            o.skip.remove(rel);
+        }
         o.clean = true;
         if !keep_off {
             o.enable.extend(self.still_off.iter().map(|m| m.project));
         }
         self.take_packs(&take, &mut o);
+        o
+    }
+
+    /// "Wipe my changes": the instance ends as a fresh install of the pack.
+    /// Mods, packs, scripts and settings you added go too; worlds,
+    /// screenshots, keybinds, video settings, the server list and map data
+    /// stay ([`crate::packpicks::survives_wipe`]). All of it goes to History.
+    pub fn wipe_decisions(&self, inst: &Instance) -> Overrides {
+        let mut o = self.clean_decisions();
+        o.wipe = true;
+        for f in self.files.iter().filter(|f| crate::packpicks::survives_wipe(&f.rel)) {
+            // A new file of these still arrives; one of yours isn't replaced.
+            if f.action != FileAction::Add {
+                o.backup.retain(|r| *r != f.rel);
+                o.write.retain(|(r, _)| *r != f.rel);
+                o.remove.retain(|r| *r != f.rel);
+                o.skip.insert(f.rel.clone());
+            }
+        }
+        let ships: HashSet<String> = self.same.iter().chain(&self.leave).cloned().chain(self.files.iter().filter(|f| !matches!(f.action, FileAction::Remove | FileAction::KeepDropped)).map(|f| f.rel.clone())).collect();
+        o.remove.extend(wiped_files(inst, &ships));
+        let mut once = HashSet::new();
+        o.remove.retain(|r| once.insert(r.to_lowercase()));
         o
     }
 
@@ -921,6 +1028,148 @@ newKey = 1
     }
 }
 
+/// Folders "Wipe my changes" empties of what the pack doesn't ship.
+const WIPED: [&str; 8] = ["config/", "defaultconfigs/", "kubejs/", "scripts/", "global_packs/", "datapacks/", "resourcepacks/", "shaderpacks/"];
+
+/// The player's own files a wipe removes: everything in [`WIPED`] the pack
+/// doesn't ship (`ships`), and jars in mods/ Hopper has no record of (the
+/// ones it knows leave with their entries). Never what [`survives_wipe`]
+/// holds, nor a shader's settings next to it.
+///
+/// [`survives_wipe`]: crate::packpicks::survives_wipe
+fn wiped_files(inst: &Instance, ships: &HashSet<String>) -> Vec<String> {
+    let mut out = your_files(&inst.root, WIPED.into_iter(), ships);
+    out.retain(|r| {
+        let low = r.to_ascii_lowercase();
+        !crate::packpicks::survives_wipe(r) && !(low.starts_with("shaderpacks/") && low.ends_with(".txt"))
+    });
+    out.extend(
+        hand_added(&inst.root, &inst.addons, &[], ships.iter().map(String::as_str))
+            .into_iter()
+            .filter(|s| s.folder == "mods")
+            .map(|s| format!("mods/{}", s.name)),
+    );
+    out
+}
+
+/// What [`settle`] decided for the files both sides changed.
+#[derive(Default)]
+pub(crate) struct Settled {
+    pub merged: HashMap<String, Vec<u8>>,
+    /// Files that take the pack's copy although yours differs: backed up.
+    pub quiet: Vec<String>,
+    pub stayed: Vec<Stayed>,
+}
+
+/// One copy of a pack file, for [`settle`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Copy {
+    Base,
+    Yours,
+    Theirs,
+}
+
+/// Settles the files you and the pack both changed, with the installed
+/// version known, so none has to be asked about:
+///
+/// - settings: setting by setting, yours stay ([`crate::packmerge`]);
+/// - quests: the pack's, with the ones you added put in
+///   ([`crate::questmerge`]);
+/// - anything else: line by line; where both changed the same lines yours
+///   stays whole.
+///
+/// `read` gives a file's copies; `shared`: the group shares its settings.
+/// Used for an instance's update and a server's alike.
+pub(crate) fn settle(files: &mut [FileChange], mut read: impl FnMut(Copy, &str) -> Option<Vec<u8>>, shared: impl Fn(&str) -> bool) -> Settled {
+    let mut out = Settled::default();
+    for f in files.iter_mut().filter(|f| f.action == FileAction::Conflict && !keep_local(&f.rel)) {
+        let rel = f.rel.clone();
+        let mut text = |c| read(c, &rel).and_then(|b| String::from_utf8(b).ok());
+        let (base, yours, theirs) = (text(Copy::Base), text(Copy::Yours), text(Copy::Theirs));
+        let mut say = |why, settings: Vec<SettingDiff>| out.stayed.push(Stayed { rel: rel.clone(), why, settings });
+        let (Some(yours), Some(theirs)) = (yours, theirs) else {
+            say(Why::File, Vec::new());
+            continue;
+        };
+        if quest_file(&rel)
+            && let Some(base) = &base
+        {
+            let m = if crate::questmerge::mergeable(&rel) { crate::questmerge::merge(&rel, base, &yours, &theirs) } else { Some(Default::default()) };
+            match m {
+                Some(m) if m.added > 0 => {
+                    say(Why::Quests, Vec::new());
+                    f.action = FileAction::Merge;
+                    out.merged.insert(rel, m.text.into_bytes());
+                }
+                m => {
+                    if m.is_none_or(|m| m.replaced > 0) {
+                        say(Why::PackQuests, Vec::new());
+                    }
+                    f.action = FileAction::Update;
+                    out.quiet.push(rel);
+                }
+            }
+            continue;
+        }
+        if let Some(m) = crate::packmerge::settings(&rel, base.as_deref(), &yours, &theirs, shared(&rel)) {
+            if !m.kept.is_empty() {
+                say(Why::Settings, m.kept);
+            }
+            if !m.refused.is_empty() {
+                say(Why::Refused, m.refused);
+            }
+            if m.text == theirs {
+                f.action = FileAction::Update;
+                out.quiet.push(rel);
+            } else {
+                f.action = FileAction::Merge;
+                out.merged.insert(rel, m.text.into_bytes());
+            }
+            continue;
+        }
+        match base.and_then(|b| merge3(&b, &yours, &theirs)) {
+            Some(m) => {
+                say(Why::Merged, Vec::new());
+                f.action = FileAction::Merge;
+                out.merged.insert(rel, m.into_bytes());
+            }
+            None => say(Why::File, Vec::new()),
+        }
+    }
+    out
+}
+
+/// A script of the pack (KubeJS, CraftTweaker) or its data: what breaks a
+/// recipe when it is out of step with the mods, so the list after an update
+/// names each one that isn't the pack's.
+pub fn script(rel: &str) -> bool {
+    (rel.starts_with("kubejs/") || rel.starts_with("scripts/")) && [".js", ".ts", ".zs", ".json"].iter().any(|x| rel.ends_with(x))
+}
+
+/// Pack files that were in the installed version, aren't here and stay out:
+/// scripts you deleted (returned, to list), and quest texts FTB Quests (the
+/// language splitter) took into its own file, when the pack didn't change
+/// them. They leave `files` for `leave`.
+pub(crate) fn left_out(files: &mut Vec<FileChange>, old: &HashMap<String, String>, new: &HashMap<String, String>, root: &Path, leave: &mut Vec<String>) -> Vec<Stayed> {
+    let mut out = Vec::new();
+    files.retain(|f| {
+        if f.action != FileAction::Add || !old.contains_key(&f.rel) {
+            return true;
+        }
+        let deleted = script(&f.rel);
+        let taken_in = quest_file(&f.rel) && old.get(&f.rel) == new.get(&f.rel) && root.join(format!("{}_merged", f.rel)).is_file();
+        if !deleted && !taken_in {
+            return true;
+        }
+        leave.push(f.rel.clone());
+        if deleted {
+            out.push(Stayed { rel: f.rel.clone(), why: Why::Deleted, settings: Vec::new() });
+        }
+        false
+    });
+    out
+}
+
 /// A three-way merge of text by lines: your changes and the pack's, both
 /// measured from the installed version, applied together. `None` when they
 /// touch the same lines (or not text).
@@ -968,17 +1217,29 @@ pub fn merge3(base: &str, yours: &str, theirs: &str) -> Option<String> {
     Some(out)
 }
 
-fn read_entry(zip: &Path, prefixes: &[String], rel: &str) -> Option<Vec<u8>> {
-    let mut z = zip::ZipArchive::new(fs::File::open(zip).ok()?).ok()?;
-    for p in prefixes.iter().rev() {
-        let name = entry_name(p, rel);
-        if let Ok(mut e) = z.by_name(&name) {
-            let mut b = Vec::new();
-            e.read_to_end(&mut b).ok()?;
-            return Some(b);
-        }
+/// A pack zip opened once: reading its file list again for every file took
+/// 17 of a big pack's 18 seconds of comparing.
+struct PackZip {
+    z: zip::ZipArchive<std::io::BufReader<fs::File>>,
+    prefixes: Vec<String>,
+}
+
+impl PackZip {
+    fn open(path: &Path, prefixes: Vec<String>) -> anyhow::Result<PackZip> {
+        Ok(PackZip { z: zip::ZipArchive::new(std::io::BufReader::new(fs::File::open(path)?))?, prefixes })
     }
-    None
+
+    /// The pack's copy of `rel`: the last override folder that has it.
+    fn read(&mut self, rel: &str) -> Option<Vec<u8>> {
+        for p in self.prefixes.iter().rev() {
+            if let Ok(mut e) = self.z.by_name(&entry_name(p, rel)) {
+                let mut b = Vec::with_capacity(e.size().min(64 << 20) as usize);
+                e.read_to_end(&mut b).ok()?;
+                return Some(b);
+            }
+        }
+        None
+    }
 }
 
 /// `rel` under override folder `prefix` ("" for the zip's root).
@@ -1122,10 +1383,11 @@ pub fn is_reinstall(pack: &crate::instances::PackRef, file: &cf::File) -> bool {
 }
 
 /// Downloads the new pack version and works out what updating to `file`
-/// would do. With `compare` it downloads the installed one too, to tell
-/// your edits from the pack's; without (a quick update) the pack's files
-/// simply replace yours, like the CurseForge app.
-pub fn plan(inst: &Instance, file: &cf::File, compare: bool, job: &Job) -> anyhow::Result<UpdatePlan> {
+/// would do, an older version included. It compares with the installed
+/// version (from the pack cache, else downloaded) to tell your edits from
+/// the pack's, so nothing has to be asked: what stays yours is listed
+/// ([`UpdatePlan::stayed`]).
+pub fn plan(inst: &Instance, file: &cf::File, job: &Job) -> anyhow::Result<UpdatePlan> {
     let pack = inst
         .pack
         .clone()
@@ -1138,21 +1400,27 @@ pub fn plan(inst: &Instance, file: &cf::File, compare: bool, job: &Job) -> anyho
             modpack::fetch_pack_zip(f, job)
         }
     };
-    job.detail(format!("Downloading {}", file.display_name));
+    job.detail(format!("Getting {}", file.display_name));
     let new_zip = fetch(file)?;
+    job.check_cancelled()?;
     // The installed version, to tell your edits from the pack's. Not for a
     // reinstall of that same version: with it as the base every file you
     // changed would count as yours and stay, and a reinstall is for getting
     // the pack's back. Without a base, each one is a conflict to settle.
-    let old_zip = if !compare || is_reinstall(&pack, file) {
+    let reinstall = is_reinstall(&pack, file);
+    let old_zip = if reinstall {
         None
     } else {
-        job.detail("Downloading the installed version to compare");
-        crate::source::file(pack.project_id, pack.file_id)
-            .and_then(|f| fetch(&f))
-            .inspect_err(|e| log::warn!("installed pack version: {e:#}"))
-            .ok()
+        // The cache first: no website lookup for a file that's here.
+        modpack::cached_pack(&pack).or_else(|| {
+            job.detail("Getting the installed version to compare");
+            crate::source::file(pack.project_id, pack.file_id)
+                .and_then(|f| fetch(&f))
+                .inspect_err(|e| log::warn!("installed pack version: {e:#}"))
+                .ok()
+        })
     };
+    job.check_cancelled()?;
     // A finished download's 100% isn't the comparing's.
     job.progress(0, 0);
 
@@ -1171,14 +1439,10 @@ pub fn plan(inst: &Instance, file: &cf::File, compare: bool, job: &Job) -> anyho
         };
         job.detail("Comparing mods");
         // The installed version's mods tell the ones you updated or removed
-        // from the pack's own changes. A quick update reads them from the
-        // pack cache when it's there; without them, a pack mod you updated
-        // would be put back to the pack's older file with no word.
-        let reinstall = is_reinstall(&pack, file);
+        // from the pack's own changes.
         let had: Option<HashMap<u64, u64>> = old_zip
-            .clone()
-            .or_else(|| (!reinstall).then(|| modpack::cached_pack_zip(pack.file_id)).flatten())
-            .and_then(|z| modpack::read_manifest(&z).ok())
+            .as_ref()
+            .and_then(|z| modpack::read_manifest(z).ok())
             .map(|m| m.files.iter().map(|f| (f.project_id, f.file_id)).collect());
         let (mods, removed, mine) = cf_mod_changes(inst, &manifest, had.as_ref(), !reinstall)?;
         updated = mine;
@@ -1190,108 +1454,81 @@ pub fn plan(inst: &Instance, file: &cf::File, compare: bool, job: &Job) -> anyho
     job.detail("Comparing config files");
     let new = zip_overrides(&new_zip, &prefixes)?;
     keep_shipped_jars(&mut mods, &new);
-    let old_prefixes: Option<Vec<String>> = old_zip.as_ref().map(|z| {
+    let old_prefixes = old_zip.as_ref().map(|z| {
         if mr {
-            prefixes.clone()
-        } else {
-            modpack::read_manifest(z)
-                .ok()
-                .map(|m| {
-                    vec![if m.overrides.is_empty() {
-                        "overrides".to_string()
-                    } else {
-                        m.overrides
-                    }]
-                })
-                .unwrap_or_else(|| prefixes.clone())
+            return prefixes.clone();
+        }
+        match modpack::read_manifest(z) {
+            Ok(m) if m.overrides.is_empty() => vec!["overrides".to_string()],
+            Ok(m) => vec![m.overrides],
+            Err(_) => prefixes.clone(),
         }
     });
-    let old = old_zip.as_ref().and_then(|z| {
-        let p = if mr {
-            prefixes.clone()
-        } else {
-            modpack::read_manifest(z)
-                .ok()
-                .map(|m| {
-                    vec![if m.overrides.is_empty() {
-                        "overrides".to_string()
-                    } else {
-                        m.overrides
-                    }]
-                })
-                .unwrap_or_else(|| prefixes.clone())
-        };
-        zip_overrides(z, &p).ok()
-    });
+    let old = old_zip.as_ref().zip(old_prefixes.as_ref()).and_then(|(z, p)| zip_overrides(z, p).ok());
+    let mut new_z = PackZip::open(&new_zip, prefixes.clone())?;
+    let mut old_z = old_zip.as_ref().zip(old_prefixes).and_then(|(z, p)| PackZip::open(z, p).ok());
     let (mut files, same) = plan_files(old.as_ref(), &new, &inst.root);
+    let (mut leave, mut stayed) = (Vec::new(), Vec::new());
+    if let Some(old) = &old {
+        stayed = left_out(&mut files, old, &new, &inst.root, &mut leave);
+    }
     // Files that differ from the pack's new copy but aren't your edits:
     // only spacing or comments differ, or yours is the installed version's
-    // copy. A quick update reads that copy from the pack cache when it's
-    // there (no download), so the files only the pack changed aren't
-    // offered as "Keep my edits".
-    let base_zip = old_zip.clone().or_else(|| {
-        (!mr && !is_reinstall(&pack, file)).then(|| modpack::cached_pack_zip(pack.file_id)).flatten()
-    });
-    let base_prefixes: Vec<String> = match (&old_prefixes, &base_zip) {
-        (Some(p), _) => p.clone(),
-        (None, Some(z)) => modpack::read_manifest(z)
-            .ok()
-            .map(|m| vec![if m.overrides.is_empty() { "overrides".to_string() } else { m.overrides }])
-            .unwrap_or_else(|| prefixes.clone()),
-        (None, None) => prefixes.clone(),
-    };
-    let quiet = settle_unedited(&mut files, |rel| {
-        let (Ok(yours), Some(theirs)) = (fs::read(inst.root.join(rel)), read_entry(&new_zip, &prefixes, rel)) else {
+    // copy.
+    let mut quiet = settle_unedited(&mut files, |rel| {
+        let (Ok(yours), Some(theirs)) = (fs::read(inst.root.join(rel)), new_z.read(rel)) else {
             return Edited::Yours;
         };
-        let base = base_zip.as_ref().and_then(|z| read_entry(z, &base_prefixes, rel));
+        let base = old_z.as_mut().and_then(|z| z.read(rel));
         edited(rel, base.as_deref(), &yours, &theirs)
     });
     let your_edits: Vec<String> = files
         .iter()
         .filter(|f| f.action == FileAction::KeepYours && !quest_file(&f.rel))
-        .filter(|f| match (fs::read(inst.root.join(&f.rel)), read_entry(&new_zip, &prefixes, &f.rel)) {
+        .filter(|f| match (fs::read(inst.root.join(&f.rel)), new_z.read(&f.rel)) {
             (Ok(yours), Some(pack)) => really_edited(&f.rel, &yours, &pack),
             _ => false,
         })
         .map(|f| f.rel.clone())
         .collect();
+    // Files whose settings the group shares: their values aren't yours.
+    let shared = crate::configsync::shared_files(&inst.root);
     let mut merged = HashMap::new();
-    if let Some(old_zip) = &old_zip {
-        job.detail("Merging config files you and the pack both changed");
-        let old_prefixes = old_prefixes.clone().unwrap_or_else(|| prefixes.clone());
-        for f in files.iter_mut().filter(|f| f.action == FileAction::Conflict) {
-            let m = (|| {
-                let base = String::from_utf8(read_entry(old_zip, &old_prefixes, &f.rel)?).ok()?;
-                let theirs = String::from_utf8(read_entry(&new_zip, &prefixes, &f.rel)?).ok()?;
-                let yours = fs::read_to_string(inst.root.join(&f.rel)).ok()?;
-                merge3(&base, &yours, &theirs)
-            })();
-            if let Some(m) = m {
-                f.action = FileAction::Merge;
-                merged.insert(f.rel.clone(), m.into_bytes());
+    let (mut settings, settings_merged) = (HashMap::new(), HashMap::new());
+    if let Some(old_z) = &mut old_z {
+        job.detail("Merging what you and the pack both changed");
+        let s = settle(
+            &mut files,
+            |c, rel| match c {
+                Copy::Base => old_z.read(rel),
+                Copy::Theirs => new_z.read(rel),
+                Copy::Yours => fs::read(inst.root.join(rel)).ok(),
+            },
+            |rel| shared.contains(rel),
+        );
+        merged = s.merged;
+        quiet.extend(s.quiet);
+        stayed.extend(s.stayed);
+        // Edited files the pack dropped.
+        for f in files.iter().filter(|f| f.action == FileAction::KeepDropped && !quest_file(&f.rel)) {
+            if let (Ok(yours), Some(base)) = (fs::read(inst.root.join(&f.rel)), old_z.read(&f.rel))
+                && really_edited(&f.rel, &yours, &base)
+            {
+                stayed.push(Stayed { rel: f.rel.clone(), why: Why::Dropped, settings: Vec::new() });
             }
         }
-    }
-    // Settings files still in conflict: which settings differ, and the
-    // pack's file with yours put back in.
-    let (mut settings, mut settings_merged) = (HashMap::new(), HashMap::new());
-    {
-        let old_prefixes = old_prefixes.clone().unwrap_or_else(|| prefixes.clone());
-        // Files whose settings the group shares: their values aren't yours.
-        let shared = crate::configsync::shared_files(&inst.root);
+    } else {
+        // No installed version to compare with (a reinstall): which settings
+        // differ, for the list to choose from.
         for f in files.iter().filter(|f| f.action == FileAction::Conflict && crate::configedit::Format::of(&f.rel).is_some()) {
-            let Some(theirs) = read_entry(&new_zip, &prefixes, &f.rel).and_then(|b| String::from_utf8(b).ok()) else { continue };
+            let Some(theirs) = new_z.read(&f.rel).and_then(|b| String::from_utf8(b).ok()) else { continue };
             let Ok(yours) = fs::read_to_string(inst.root.join(&f.rel)) else { continue };
-            let base = old_zip.as_ref().and_then(|z| read_entry(z, &old_prefixes, &f.rel)).and_then(|b| String::from_utf8(b).ok());
-            if let Some((d, m)) = setting_diffs(&f.rel, base.as_deref(), &yours, &theirs, shared.contains(&f.rel)) {
+            if let Some((d, _)) = setting_diffs(&f.rel, None, &yours, &theirs, shared.contains(&f.rel)) {
                 settings.insert(f.rel.clone(), d);
-                if let Some(m) = m {
-                    settings_merged.insert(f.rel.clone(), m.into_bytes());
-                }
             }
         }
     }
+    stayed.extend(your_edits.iter().filter(|r| script(r)).map(|r| Stayed { rel: r.clone(), why: Why::Script, settings: Vec::new() }));
     let (off, off_old) = off_mods(inst, &mods, &mut files);
     removed.extend(removed_files(inst, &mut files, old.as_ref()));
     removed.sort_by_key(|m| m.name.to_lowercase());
@@ -1351,7 +1588,13 @@ pub fn plan(inst: &Instance, file: &cf::File, compare: bool, job: &Job) -> anyho
     let mut listed = your_files(&inst.root, new.keys().map(String::as_str), &skip_rels);
     listed.retain(|rel| !strays.iter().any(|s| s.holds(rel)));
     let (your_files, mod_made) = split_made(listed, &your_ids);
-    let owners = crate::configowner::file_owners(inst, files.iter().filter(|f| f.action == FileAction::Conflict).map(|f| f.rel.as_str()));
+    if old.is_some() {
+        stayed.extend(your_files.iter().filter(|r| script(r)).map(|r| Stayed { rel: r.clone(), why: Why::Script, settings: Vec::new() }));
+    }
+    stayed.sort_by(|a, b| a.rel.cmp(&b.rel));
+    let listed = files.iter().filter(|f| f.action == FileAction::Conflict).map(|f| f.rel.as_str()).chain(stayed.iter().map(|s| s.rel.as_str()));
+    let owners = crate::configowner::file_owners(inst, listed.collect::<std::collections::BTreeSet<_>>().into_iter());
+    let seen = Seen::of(inst, new.keys().chain(old.iter().flat_map(|o| o.keys())));
     Ok(UpdatePlan {
         file: file.clone(),
         mods,
@@ -1363,7 +1606,7 @@ pub fn plan(inst: &Instance, file: &cf::File, compare: bool, job: &Job) -> anyho
         still_off,
         kept_mods: inst.addons.iter().filter(|a| !a.from_pack).count() + strays.len(),
         base_known: old.is_some(),
-        compared: compare,
+        compared: old.is_some(),
         needed,
         your_mods,
         your_files,
@@ -1377,6 +1620,9 @@ pub fn plan(inst: &Instance, file: &cf::File, compare: bool, job: &Job) -> anyho
         quiet,
         your_edits,
         owners,
+        stayed,
+        leave,
+        seen,
     })
 }
 
@@ -2357,6 +2603,9 @@ mod tests {
             quiet: Vec::new(),
             your_edits: Vec::new(),
             owners: HashMap::new(),
+            stayed: Vec::new(),
+            leave: Vec::new(),
+            seen: Default::default(),
         };
         // Like CurseForge: the pack's copy, except your own settings.
         let take = plan.default_take();
@@ -2647,6 +2896,9 @@ mod tests {
             quiet: Vec::new(),
             your_edits: Vec::new(),
             owners: HashMap::new(),
+            stayed: Vec::new(),
+            leave: Vec::new(),
+            seen: Default::default(),
         };
         // Keep all off.
         let o = plan.decisions_with(&HashSet::new(), &HashSet::new());
@@ -2713,6 +2965,9 @@ mod tests {
             quiet: Vec::new(),
             your_edits: Vec::new(),
             owners: HashMap::new(),
+            stayed: Vec::new(),
+            leave: Vec::new(),
+            seen: Default::default(),
         };
         let o = plan.decisions_with(&HashSet::new(), &HashSet::new());
         assert!(o.skip.contains("mods/gone-2.jar"));
@@ -2820,6 +3075,9 @@ mod tests {
             quiet,
             your_edits: Vec::new(),
             owners: HashMap::new(),
+            stayed: Vec::new(),
+            leave: Vec::new(),
+            seen: Default::default(),
         };
         // Only the real edits are asked about; the pack's copy replaces the
         // rest, each backed up first so History's undo puts it back.
@@ -2863,6 +3121,9 @@ mod tests {
             quiet: Vec::new(),
             your_edits: Vec::new(),
             owners: HashMap::new(),
+            stayed: Vec::new(),
+            leave: Vec::new(),
+            seen: Default::default(),
         };
         let o = plan.decisions(&["d".to_string()].into());
         assert!(o.skip.contains("b") && o.skip.contains("c") && o.skip.contains("s"));
@@ -2917,6 +3178,9 @@ mod tests {
             quiet: Vec::new(),
             your_edits: Vec::new(),
             owners: HashMap::new(),
+            stayed: Vec::new(),
+            leave: Vec::new(),
+            seen: Default::default(),
         };
         let o = plan.clean_decisions();
         // Your edits give way to the pack's copy, backed up first.
@@ -3038,7 +3302,7 @@ mod real {
         .unwrap();
         let file = ups.first().map(|(_, f)| f.clone()).expect("an update");
         let jobs = crate::jobs::Jobs::new(crate::waker::noop());
-        let plan = plan(&inst, &file, true, &jobs.start("plan")).unwrap();
+        let plan = plan(&inst, &file, &jobs.start("plan")).unwrap();
         println!("{} -> {} (base known: {})", p.file_name, file.file_name, plan.base_known);
         for a in [ModAction::Add, ModAction::Update, ModAction::Remove] {
             println!("mods {a:?}: {}", plan.mod_count(a));
@@ -3108,5 +3372,127 @@ mod carry_tests {
         assert!(really_edited("kubejs/server_scripts/a.js", b"a()\nmine()\n", b"a()\n"));
         assert!(!really_edited("kubejs/server_scripts/a.js", b"a()\r\n", b"a()\n"));
         assert!(quest_file("config/ftbquests/quests/chapters/aether.snbt") && !quest_file("config/a.toml"));
+    }
+
+    #[test]
+    fn both_sides_changes_settle_without_a_question() {
+        let conflict = |rel: &str| FileChange { rel: rel.into(), action: FileAction::Conflict };
+        let mut files: Vec<FileChange> = [
+            "config/a-common.toml",
+            "config/b.toml",
+            "kubejs/server_scripts/clash.js",
+            "kubejs/server_scripts/far.js",
+            "config/ftbquests/quests/chapters/c.snbt",
+            "config/ftbquests/quests/data.snbt",
+            "options.txt",
+        ]
+        .map(conflict)
+        .into();
+        let text = |c: Copy, rel: &str| -> Option<&'static str> {
+            Some(match (rel, c) {
+                ("config/a-common.toml", Copy::Base) => "x = 1\ny = 1\n",
+                ("config/a-common.toml", Copy::Yours) => "x = 5\ny = 1\n",
+                ("config/a-common.toml", Copy::Theirs) => "x = 2\ny = 2\n",
+                // Every change was the mod's own or the pack's already.
+                ("config/b.toml", Copy::Base) => "x = 1\n",
+                ("config/b.toml", Copy::Yours) => "#Default: 3\nz = 3\nx = 1\n",
+                ("config/b.toml", Copy::Theirs) => "x = 2\n",
+                ("kubejs/server_scripts/clash.js", Copy::Base) => "a\n",
+                ("kubejs/server_scripts/clash.js", Copy::Yours) => "mine\n",
+                ("kubejs/server_scripts/clash.js", Copy::Theirs) => "pack\n",
+                ("kubejs/server_scripts/far.js", Copy::Base) => "1\n2\n3\n4\n5\n",
+                ("kubejs/server_scripts/far.js", Copy::Yours) => "me\n2\n3\n4\n5\n",
+                ("kubejs/server_scripts/far.js", Copy::Theirs) => "1\n2\n3\n4\npack\n",
+                ("config/ftbquests/quests/chapters/c.snbt", Copy::Base) => "{ quests: [ { id: \"A\" } ] }",
+                ("config/ftbquests/quests/chapters/c.snbt", Copy::Yours) => "{ quests: [ { id: \"A\" } { id: \"ME\" } ] }",
+                ("config/ftbquests/quests/chapters/c.snbt", Copy::Theirs) => "{ quests: [ { id: \"A\" } { id: \"B\" } ] }",
+                ("config/ftbquests/quests/data.snbt", Copy::Base) => "{ a: 1 }",
+                ("config/ftbquests/quests/data.snbt", Copy::Yours) => "{ a: 1, b: 1 }",
+                ("config/ftbquests/quests/data.snbt", Copy::Theirs) => "{ a: 2 }",
+                _ => return None,
+            })
+        };
+        let s = settle(&mut files, |c, r| text(c, r).map(|t| t.as_bytes().to_vec()), |_| false);
+        let act = |r: &str| files.iter().find(|f| f.rel == r).unwrap().action;
+        let why = |r: &str| s.stayed.iter().find(|x| x.rel == r).map(|x| x.why);
+        let out = |r: &str| String::from_utf8(s.merged[r].clone()).unwrap();
+        assert_eq!((act("config/a-common.toml"), why("config/a-common.toml")), (FileAction::Merge, Some(Why::Settings)));
+        assert_eq!(out("config/a-common.toml"), "x = 5\ny = 2\n");
+        assert_eq!((act("config/b.toml"), why("config/b.toml")), (FileAction::Update, None));
+        assert!(s.quiet.contains(&"config/b.toml".to_string()));
+        assert_eq!((act("kubejs/server_scripts/clash.js"), why("kubejs/server_scripts/clash.js")), (FileAction::Conflict, Some(Why::File)));
+        assert_eq!((act("kubejs/server_scripts/far.js"), why("kubejs/server_scripts/far.js")), (FileAction::Merge, Some(Why::Merged)));
+        assert_eq!(out("kubejs/server_scripts/far.js"), "me\n2\n3\n4\npack\n");
+        assert_eq!((act("config/ftbquests/quests/chapters/c.snbt"), why("config/ftbquests/quests/chapters/c.snbt")), (FileAction::Merge, Some(Why::Quests)));
+        assert!(out("config/ftbquests/quests/chapters/c.snbt").contains("\"B\"") && out("config/ftbquests/quests/chapters/c.snbt").contains("\"ME\""));
+        assert_eq!((act("config/ftbquests/quests/data.snbt"), why("config/ftbquests/quests/data.snbt")), (FileAction::Update, None));
+        assert_eq!((act("options.txt"), why("options.txt")), (FileAction::Conflict, None));
+        // What's left a conflict is yours: nothing is taken by default.
+        let mut p = UpdatePlan::sample(0, 0);
+        (p.base_known, p.files) = (true, files);
+        assert!(p.default_take().is_empty() && !p.needs_say());
+    }
+
+    #[test]
+    fn deleted_scripts_and_merged_texts_stay_out() {
+        let root = std::env::temp_dir().join(format!("hopper-left-out-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let lang = "config/ftbquests/quests/lang/en_us/";
+        fs::create_dir_all(root.join(lang)).unwrap();
+        for n in ["a", "b"] {
+            fs::write(root.join(format!("{lang}{n}.snbt_merged")), "").unwrap();
+        }
+        let add = |rel: &str| FileChange { rel: rel.to_string(), action: FileAction::Add };
+        let (a, b, c) = (format!("{lang}a.snbt"), format!("{lang}b.snbt"), format!("{lang}c.snbt"));
+        let side = |v: &str| -> HashMap<String, String> {
+            [("kubejs/server_scripts/gone.js", "1"), ("config/reset.toml", "1"), (&a, "1"), (&b, v), (&c, "1")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        };
+        let (old, mut new) = (side("1"), side("2"));
+        new.insert("kubejs/server_scripts/new.js".into(), "1".into());
+        let mut files: Vec<FileChange> = ["kubejs/server_scripts/gone.js", "kubejs/server_scripts/new.js", "config/reset.toml", &a, &b, &c].map(add).into();
+        let mut leave = Vec::new();
+        let said = left_out(&mut files, &old, &new, &root, &mut leave);
+        assert_eq!(said.iter().map(|s| (s.rel.as_str(), s.why)).collect::<Vec<_>>(), [("kubejs/server_scripts/gone.js", Why::Deleted)]);
+        assert_eq!(leave, ["kubejs/server_scripts/gone.js".to_string(), a]);
+        // New scripts, a config deleted to reset it, a text the pack changed
+        // and one that was never merged all arrive.
+        assert_eq!(files.len(), 4);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_wipe_takes_what_you_added_and_leaves_your_own_things() {
+        let root = std::env::temp_dir().join(format!("hopper-wipe-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let gone = ["config/mine.toml", "kubejs/server_scripts/mine.js", "resourcepacks/mine.zip", "mods/hand.jar"];
+        let stay = [
+            "options.txt",
+            "servers.dat",
+            "saves/W/level.dat",
+            "screenshots/a.png",
+            "config/xaero/minimap/settings.txt",
+            "config/sodium-options.json",
+            "journeymap/data/x.json",
+            "shaderpacks/x.zip.txt",
+            "config/pack.toml",
+        ];
+        for rel in gone.iter().chain(&stay) {
+            fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+            fs::write(root.join(rel), "x").unwrap();
+        }
+        let inst = Instance { root: root.clone(), ..Default::default() };
+        let mut p = UpdatePlan::sample(0, 0);
+        p.base_known = true;
+        p.same = vec!["config/pack.toml".into()];
+        p.files = vec![FileChange { rel: "options.txt".into(), action: FileAction::Conflict }, FileChange { rel: "kubejs/edited.js".into(), action: FileAction::Merge }];
+        p.merged.insert("kubejs/edited.js".into(), b"both".to_vec());
+        let o = p.wipe_decisions(&inst);
+        let mut out = o.remove.clone();
+        out.sort();
+        let mut want: Vec<String> = gone.iter().map(|s| s.to_string()).collect();
+        want.sort();
+        assert_eq!(out, want);
+        assert!(o.wipe && o.write.is_empty() && o.skip.contains("options.txt") && !o.skip.contains("kubejs/edited.js"));
+        fs::remove_dir_all(&root).unwrap();
     }
 }

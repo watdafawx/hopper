@@ -101,6 +101,20 @@ pub(super) fn set(text: &str, path: &[String], key: &str, v: &Value) -> Result<S
     Ok(out)
 }
 
+pub(super) fn insert(text: &str, path: &[String], key: &str, v: &Value) -> Result<String, String> {
+    let mut doc = text.parse::<DocumentMut>().map_err(|e| first_line(&e.to_string()))?;
+    let mut t: &mut dyn toml_edit::TableLike = doc.as_table_mut();
+    for p in path {
+        t = t
+            .entry(p)
+            .or_insert_with(|| Item::Table(Table::new()))
+            .as_table_like_mut()
+            .ok_or_else(|| format!("No [{}] in the file.", path.join(".")))?;
+    }
+    t.insert(key, Item::Value(to_toml(v)?));
+    Ok(doc.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -642,36 +642,31 @@ pub fn plan(
             .collect()
     };
     let mut merged = HashMap::new();
+    let (mut leave, mut stayed) = (Vec::new(), Vec::new());
+    let mut quiet = quiet;
     if let Some(b) = file_base {
-        let conflicts: Vec<_> = files
-            .iter_mut()
-            .filter(|f| f.action == FileAction::Conflict)
-            .collect();
-        if !conflicts.is_empty() {
-            job.detail("Merging files you and the pack both changed");
-        }
-        let mut z = zip::ZipArchive::new(fs::File::open(&new_zip)?)?;
-        for f in conflicts {
-            job.check_cancelled()?;
-            let m = (|| {
-                let base_bytes = match (&base_url, b.remote.get(&f.rel)) {
-                    (Some(url), Some(e)) => serverpack::remote_zip_read(url, e).ok()?,
-                    (None, _) => read(&mut z, &packdiff::entry_name(&base_prefix, &f.rel))?,
-                    _ => return None,
-                };
-                let theirs = read(&mut z, &packdiff::entry_name(&prefix, &f.rel))?;
-                let yours = fs::read_to_string(server.root.join(&f.rel)).ok()?;
-                packdiff::merge3(
-                    &String::from_utf8(base_bytes).ok()?,
-                    &yours,
-                    &String::from_utf8(theirs).ok()?,
-                )
-            })();
-            if let Some(m) = m {
-                f.action = FileAction::Merge;
-                merged.insert(f.rel.clone(), m.into_bytes());
-            }
-        }
+        job.detail("Merging what you and the pack both changed");
+        stayed = packdiff::left_out(&mut files, &b.files, &new.files, &server.root, &mut leave);
+        let z = std::cell::RefCell::new(zip::ZipArchive::new(fs::File::open(&new_zip)?)?);
+        let s = packdiff::settle(
+            &mut files,
+            |c, rel| match c {
+                packdiff::Copy::Base => match (&base_url, b.remote.get(rel)) {
+                    (Some(url), Some(e)) => serverpack::remote_zip_read(url, e).ok(),
+                    (None, _) => read(&mut z.borrow_mut(), &packdiff::entry_name(&base_prefix, rel)),
+                    _ => None,
+                },
+                packdiff::Copy::Theirs => read(&mut z.borrow_mut(), &packdiff::entry_name(&prefix, rel)),
+                packdiff::Copy::Yours => fs::read(server.root.join(rel)).ok(),
+            },
+            |_| false,
+        );
+        job.check_cancelled()?;
+        merged = s.merged;
+        quiet.extend(s.quiet);
+        stayed.extend(s.stayed);
+        stayed.extend(your_edits.iter().filter(|r| packdiff::script(r)).map(|r| packdiff::Stayed { rel: r.clone(), why: packdiff::Why::Script, settings: Vec::new() }));
+        stayed.sort_by(|a, b| a.rel.cmp(&b.rel));
     }
 
     // Mods.
@@ -787,6 +782,9 @@ pub fn plan(
             quiet,
             your_edits,
             owners,
+            stayed,
+            leave,
+            seen: Default::default(),
         },
         pack: pack.clone(),
         loader,

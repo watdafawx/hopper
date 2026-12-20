@@ -503,8 +503,18 @@ pub fn restore_pack(inst: &mut Instance, m: &crate::backups::PackMark, since: u6
         }
         let _ = inst.save();
     }
-    if server {
-        take_out(&root, &m.came)?;
+    // What the update added goes: the files put back are the old version's.
+    take_out(&root, &m.came)?;
+    if !server {
+        let gone = |a: &crate::instances::Addon| {
+            let rel = format!("{}/{}", a.folder(), a.file_name);
+            m.came.iter().any(|c| c.trim_end_matches(".disabled").eq_ignore_ascii_case(&rel)) && !inst.addon_path(a).exists()
+        };
+        let (n, keep) = (inst.addons.len(), inst.addons.iter().filter(|a| !gone(a)).cloned().collect::<Vec<_>>());
+        if keep.len() != n {
+            inst.addons = keep;
+            inst.save()?;
+        }
     }
     let version = b.pack.as_ref().map(shown_version).unwrap_or_default();
     let file_id = match &b.server {
@@ -514,12 +524,12 @@ pub fn restore_pack(inst: &mut Instance, m: &crate::backups::PackMark, since: u6
     crate::backups::mark_pack(
         &root,
         since,
-        &PackMark { name: m.name.clone(), version: version.clone(), before: Some(was), file_id, undone: true, came: m.went.clone(), went: m.came.clone() },
+        &PackMark { name: m.name.clone(), version: version.clone(), before: Some(was), file_id, undone: true, came: m.went.clone(), went: m.came.clone(), stayed: Vec::new() },
     );
     Ok(PackRestore::Restored { version })
 }
 
-/// Moves the files a server's pack update added to History. One that is
+/// Moves the files a pack update added to History. One that is
 /// gone since (a later sync took it) is skipped.
 fn take_out(root: &Path, came: &[String]) -> anyhow::Result<()> {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
