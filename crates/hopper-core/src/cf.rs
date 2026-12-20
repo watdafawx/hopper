@@ -1561,6 +1561,11 @@ fn download_once(
     if cancelled() {
         bail!("Cancelled");
     }
+    if expect.len >= PARTS_FROM
+        && let Some(r) = download_parts(url, dest, expect, cancelled, progress, PART_SIZE)
+    {
+        return r.with_context(|| format!("download {url}"));
+    }
     let resp = download_agent()
         .get(url)
         .config()
@@ -1579,6 +1584,188 @@ fn download_once(
     let reader = resp.into_body().into_reader();
     write_checked(reader, dest, &expect, cancelled, progress)
         .with_context(|| format!("download {url}"))
+}
+
+/// Files of at least this size (a modpack, a server pack) come in parts.
+const PARTS_FROM: u64 = 64 << 20;
+const PART_SIZE: u64 = 8 << 20;
+/// CurseForge's CDN gives one connection a few hundred KB/s to a few MB/s,
+/// depending on which node answers (0.3 to 5.6 MB/s measured on one PC in
+/// one hour); four at once average that out.
+const PART_CONNECTIONS: usize = 4;
+const PART_TRIES: usize = 3;
+
+/// Fetches `url` in `part_size` parts over [`PART_CONNECTIONS`] connections
+/// into one file, then checks it against `expect` like [`write_checked`].
+/// `None` when the host won't serve ranges (the caller reads one stream).
+fn download_parts(
+    url: &str,
+    dest: &std::path::Path,
+    expect: &Expect,
+    cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(u64),
+    part_size: u64,
+) -> Option<anyhow::Result<()>> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    // edge.forgecdn.net 404s on ranged GETs; mediafilez serves the same path.
+    let url = &url.replace("://edge.forgecdn.net/", "://mediafilez.forgecdn.net/");
+    let get = |start: u64, end: u64| {
+        download_agent()
+            .get(url)
+            .header("Range", format!("bytes={start}-{end}"))
+            .config()
+            .timeout_recv_body(Some(Duration::from_secs(120)))
+            .build()
+            .call()
+    };
+    // One byte first: a 206 that names the whole length says ranges work.
+    let probe = get(0, 0).ok()?;
+    let total = probe
+        .headers()
+        .get("content-range")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit('/').next())
+        .and_then(|n| n.trim().parse::<u64>().ok());
+    if probe.status() != 206 || total != Some(expect.len) {
+        return None;
+    }
+    drop(probe);
+
+    Some((|| {
+        if let Some(p) = dest.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        let part = PartFile::of(dest);
+        let tmp = part.0.clone();
+        let r = (|| -> anyhow::Result<()> {
+            std::fs::File::create(&tmp)?.set_len(expect.len)?;
+            let parts = expect.len.div_ceil(part_size);
+            let next = AtomicU64::new(0);
+            let done = AtomicU64::new(0);
+            let stop = AtomicBool::new(false);
+            let failed: std::sync::Mutex<Option<anyhow::Error>> = std::sync::Mutex::new(None);
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            let workers = PART_CONNECTIONS.min(parts as usize).max(1);
+            std::thread::scope(|s| {
+                for _ in 0..workers {
+                    let tx = tx.clone();
+                    let (get, next, done, stop, failed, tmp) = (&get, &next, &done, &stop, &failed, &tmp);
+                    s.spawn(move || {
+                        let work = || -> anyhow::Result<()> {
+                            let mut out = std::fs::OpenOptions::new().write(true).open(tmp)?;
+                            let mut buf = vec![0u8; 256 * 1024];
+                            loop {
+                                let i = next.fetch_add(1, Relaxed);
+                                if i >= parts || stop.load(Relaxed) {
+                                    return Ok(());
+                                }
+                                let start = i * part_size;
+                                let end = (start + part_size).min(expect.len) - 1;
+                                let mut tried = 0;
+                                loop {
+                                    tried += 1;
+                                    let mut got = 0u64;
+                                    let one = (|| -> anyhow::Result<()> {
+                                        let resp = get(start, end)?;
+                                        if resp.status() != 206 {
+                                            bail!("the host stopped serving parts ({})", resp.status());
+                                        }
+                                        let mut reader = resp.into_body().into_reader();
+                                        out.seek(SeekFrom::Start(start))?;
+                                        loop {
+                                            if stop.load(Relaxed) {
+                                                bail!("Cancelled");
+                                            }
+                                            let n = match reader.read(&mut buf) {
+                                                Ok(n) => n,
+                                                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                                                Err(e) => return Err(e.into()),
+                                            };
+                                            if n == 0 {
+                                                break;
+                                            }
+                                            // Never past this part's end.
+                                            let n = n.min((end + 1 - start - got) as usize);
+                                            out.write_all(&buf[..n])?;
+                                            got += n as u64;
+                                            done.fetch_add(n as u64, Relaxed);
+                                        }
+                                        if got != end + 1 - start {
+                                            bail!("a part came short ({got} of {} bytes)", end + 1 - start);
+                                        }
+                                        Ok(())
+                                    })();
+                                    match one {
+                                        Ok(()) => break,
+                                        Err(e) => {
+                                            done.fetch_sub(got, Relaxed);
+                                            if stop.load(Relaxed) || tried >= PART_TRIES {
+                                                return Err(e);
+                                            }
+                                            log::warn!("retrying part {i} of {url}: {e:#}");
+                                            std::thread::sleep(Duration::from_secs(1));
+                                        }
+                                    }
+                                }
+                            }
+                        };
+                        if let Err(e) = work() {
+                            stop.store(true, Relaxed);
+                            failed.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(e);
+                        }
+                        let _ = tx.send(());
+                    });
+                }
+                drop(tx);
+                // The caller's progress and cancel run here, on its own thread.
+                let mut left = workers;
+                while left > 0 {
+                    match rx.recv_timeout(Duration::from_millis(200)) {
+                        Ok(()) => left -= 1,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                    progress(done.load(Relaxed));
+                    if cancelled() {
+                        stop.store(true, Relaxed);
+                    }
+                }
+            });
+            if let Some(e) = failed.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                if cancelled() {
+                    bail!("Cancelled");
+                }
+                return Err(e);
+            }
+            if cancelled() {
+                bail!("Cancelled");
+            }
+            progress(expect.len);
+            if !expect.sha1.is_empty() {
+                let mut f = std::fs::File::open(&tmp)?;
+                let mut sha = sha1_smol::Sha1::new();
+                let mut buf = vec![0u8; 1 << 20];
+                loop {
+                    let n = f.read(&mut buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    sha.update(&buf[..n]);
+                }
+                let got = sha.digest().to_string();
+                if !got.eq_ignore_ascii_case(&expect.sha1) {
+                    bail!("{} has sha1 {got}, expected {}", file_label(dest), expect.sha1);
+                }
+            }
+            std::fs::rename(&tmp, dest)?;
+            Ok(())
+        })();
+        if r.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        r
+    })())
 }
 
 /// The `.hopper-part` name a download of `dest` writes to. Two installs that
@@ -1746,6 +1933,128 @@ mod tests {
         let at = std::time::Instant::now();
         assert_eq!(list_json(&urls, Duration::from_millis(500)), Some(serde_json::json!([1])));
         assert!(at.elapsed() < Duration::from_secs(20), "{:?}", at.elapsed());
+    }
+
+    /// A file server that answers ranged GETs (or ignores them when `ranges`
+    /// is off). Returns its address and the highest number of requests it
+    /// held at once.
+    fn range_server(body: Vec<u8>, ranges: bool) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/f.zip", server.server_addr().to_ip().unwrap());
+        let (now, peak) = (std::sync::Arc::new(AtomicUsize::new(0)), std::sync::Arc::new(AtomicUsize::new(0)));
+        let seen = peak.clone();
+        let body = std::sync::Arc::new(body);
+        std::thread::spawn(move || {
+            for rq in server.incoming_requests() {
+                let (body, now, peak) = (body.clone(), now.clone(), peak.clone());
+                std::thread::spawn(move || {
+                    let at = now.fetch_add(1, SeqCst) + 1;
+                    peak.fetch_max(at, SeqCst);
+                    // Long enough for the other connections to overlap.
+                    std::thread::sleep(Duration::from_millis(30));
+                    let range = rq
+                        .headers()
+                        .iter()
+                        .find(|h| h.field.equiv("Range"))
+                        .and_then(|h| h.value.as_str().strip_prefix("bytes=").map(str::to_string));
+                    let (from, to) = range
+                        .as_deref()
+                        .and_then(|r| r.split_once('-'))
+                        .map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()))
+                        .unwrap_or((0, body.len() - 1));
+                    let to = to.min(body.len() - 1);
+                    if ranges && range.is_some() {
+                        let h = tiny_http::Header::from_bytes("Content-Range", format!("bytes {from}-{to}/{}", body.len())).unwrap();
+                        let _ = rq.respond(tiny_http::Response::from_data(body[from..=to].to_vec()).with_status_code(206).with_header(h));
+                    } else {
+                        let _ = rq.respond(tiny_http::Response::from_data(body.to_vec()));
+                    }
+                    now.fetch_sub(1, SeqCst);
+                });
+            }
+        });
+        (url, seen)
+    }
+
+    /// A fresh empty folder for one test, removed when dropped.
+    struct Scratch(std::path::PathBuf);
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("hopper-parts-{}-{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn sample(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i * 31 + i / 7) as u8).collect()
+    }
+
+    #[test]
+    fn a_big_file_comes_in_parts_over_several_connections_and_matches() {
+        let body = sample(1_000_003);
+        let (url, peak) = range_server(body.clone(), true);
+        let dir = Scratch::new("big");
+        let dest = dir.path().join("pack.zip");
+        let mut sha = sha1_smol::Sha1::new();
+        sha.update(&body);
+        let expect = Expect { len: body.len() as u64, sha1: sha.digest().to_string() };
+        let mut last = 0;
+        let r = download_parts(&url, &dest, &expect, &|| false, &mut |n| last = last.max(n), 100_000);
+        r.expect("ranges work").unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert_eq!(last, body.len() as u64);
+        assert!(peak.load(std::sync::atomic::Ordering::SeqCst) > 1, "parts should overlap");
+        assert!(!dest.with_extension("hopper-part").exists());
+    }
+
+    #[test]
+    fn a_host_without_ranges_falls_back_to_one_stream() {
+        let body = sample(300_000);
+        let (url, _) = range_server(body.clone(), false);
+        let dir = Scratch::new("fallback");
+        let dest = dir.path().join("pack.zip");
+        let expect = Expect { len: body.len() as u64, sha1: String::new() };
+        assert!(download_parts(&url, &dest, &expect, &|| false, &mut |_| {}, 100_000).is_none());
+        assert!(!dest.exists());
+        // The same file through the normal path (small, so one stream).
+        download_checked(&url, &dest, &expect, None, |_| {}).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+    }
+
+    #[test]
+    fn parts_with_the_wrong_checksum_leave_nothing_behind() {
+        let body = sample(400_000);
+        let (url, _) = range_server(body.clone(), true);
+        let dir = Scratch::new("sum");
+        let dest = dir.path().join("pack.zip");
+        let expect = Expect { len: body.len() as u64, sha1: "0".repeat(40) };
+        let r = download_parts(&url, &dest, &expect, &|| false, &mut |_| {}, 100_000).unwrap();
+        assert!(r.unwrap_err().to_string().contains("sha1"));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn cancelling_stops_the_parts_and_leaves_nothing() {
+        let body = sample(2_000_000);
+        let (url, _) = range_server(body.clone(), true);
+        let dir = Scratch::new("cancel");
+        let dest = dir.path().join("pack.zip");
+        let expect = Expect { len: body.len() as u64, sha1: String::new() };
+        let asked = std::cell::Cell::new(0);
+        let r = download_parts(&url, &dest, &expect, &|| { asked.set(asked.get() + 1); asked.get() > 2 }, &mut |_| {}, 50_000).unwrap();
+        assert_eq!(r.unwrap_err().to_string(), "Cancelled");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     /// What CurseForge really sends for a deleted project (id 100889), next
