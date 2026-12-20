@@ -55,6 +55,8 @@ pub enum SelfUpdate {
 /// A pack update the player started ([`Store::update_pack`]).
 pub struct PackGo {
     pub plan: hopper::packdiff::UpdatePlan,
+    /// To an older version.
+    pub back: bool,
     /// "Wipe my changes": the instance ends as a fresh install of the pack.
     pub wipe: bool,
     pub backup_worlds: bool,
@@ -723,11 +725,13 @@ pub struct Store {
     /// goes to). The update dialog closes on Update, so the row and header
     /// show its progress instead ([`Store::pack_job`]).
     pack_jobs: Arc<Mutex<HashMap<PathBuf, (u64, String)>>>,
+    /// How far those were, in whole percent, when pages last redrew.
+    pack_shown: Vec<(u64, Option<u32>)>,
     /// The last pack update of each instance since Hopper started.
     pack_done: HashMap<PathBuf, Arc<PackDone>>,
     /// An update panel asked for from outside the Library (a dialog, Tasks,
     /// Browse): the window shows it on its next look ([`Self::ask_pack`]).
-    pack_ask: Option<(PathBuf, hopper::cf::File)>,
+    pack_ask: Option<(PathBuf, hopper::cf::File, bool)>,
     /// Image URLs waiting for the download workers.
     image_queue: Arc<(std::sync::Mutex<ImageQueue>, std::sync::Condvar)>,
     /// Hopper's own update, once checked.
@@ -1153,6 +1157,7 @@ impl Store {
             fetch_queue: Default::default(),
             fetching: Default::default(),
             pack_jobs: Default::default(),
+            pack_shown: Vec::new(),
             pack_done: HashMap::new(),
             pack_ask: None,
             pending: HashMap::new(),
@@ -1628,7 +1633,16 @@ impl Store {
                 let msgs: Vec<Msg> = rx.try_iter().collect();
                 if msgs.is_empty() && !dirty.swap(false, Ordering::Relaxed) {
                     if ticked.swap(false, Ordering::Relaxed) {
-                        let alive = this.update(cx, |s, cx| s.job_ticks.update(cx, |_, cx| cx.notify()));
+                        let alive = this.update(cx, |s, cx| {
+                            s.job_ticks.update(cx, |_, cx| cx.notify());
+                            // The instance's row and header say a pack
+                            // update's percent: pages redraw when it changes.
+                            let now = s.pack_percents();
+                            if now != s.pack_shown {
+                                s.pack_shown = now;
+                                cx.notify();
+                            }
+                        });
                         if alive.is_err() {
                             break;
                         }
@@ -3769,7 +3783,7 @@ impl Store {
     /// `go.plan` is worked out again when anything in the instance changed
     /// since: the update writes what it finds, not what it found.
     pub fn update_pack(&mut self, root: &Path, go: PackGo) -> Option<u64> {
-        let PackGo { plan, wipe, backup_worlds } = go;
+        let PackGo { plan, back, wipe, backup_worlds } = go;
         let file = plan.file.clone();
         let Some(full) = self.instance(root).cloned() else {
             return None;
@@ -3818,13 +3832,11 @@ impl Store {
             let failed = format!("{name} didn't update");
             // Named after the file the player picked, like the progress line:
             // a pack's own version field is sometimes stale (Just Create SMP
-            // 0.4 calls itself 0.1.0). CurseForge file ids only grow, so a
-            // lower one is an older version.
+            // 0.4 calls itself 0.1.0).
             let shown = hopper::instance_ops::pack_version_label(&file.file_name);
             let shown = if shown.is_empty() { file.display_name.clone() } else { shown };
             let was = full.pack.as_ref().map_or(0, |p| p.file_id);
-            let back = was != file.id && hopper::file_age::Age::installed(&full, pid, was, &[]).newer_than(&file.age());
-            let done = hopper::jobs::pack_done_title(&name, &shown, was, file.id);
+            let done = hopper::jobs::pack_title(&name, &shown, was == file.id, back);
             job.toast(done, failed);
             let loader_before = (full.loader.clone(), full.game_version.clone());
             if backup_worlds {
@@ -3953,12 +3965,13 @@ impl Store {
         self.pack_done.get(root).filter(|d| d.file_id == on).cloned()
     }
 
-    /// Opens the update panel of `root` for `file`, from anywhere.
-    pub fn ask_pack(&mut self, root: PathBuf, file: hopper::cf::File) {
-        self.pack_ask = Some((root, file));
+    /// Opens the update panel of `root` for `file` (`back`: an older
+    /// version), from anywhere.
+    pub fn ask_pack(&mut self, root: PathBuf, file: hopper::cf::File, back: bool) {
+        self.pack_ask = Some((root, file, back));
     }
 
-    pub fn take_pack_ask(&mut self) -> Option<(PathBuf, hopper::cf::File)> {
+    pub fn take_pack_ask(&mut self) -> Option<(PathBuf, hopper::cf::File, bool)> {
         self.pack_ask.take()
     }
 
@@ -3966,6 +3979,15 @@ impl Store {
     /// going to version `to`.
     pub fn note_pack_job(&self, root: &Path, id: u64, to: String) {
         self.pack_jobs.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf(), (id, to));
+    }
+
+    /// Each running pack update's job and whole percent.
+    fn pack_percents(&self) -> Vec<(u64, Option<u32>)> {
+        let m = self.pack_jobs.lock().unwrap_or_else(|e| e.into_inner());
+        let running = m.values().filter_map(|(id, _)| self.job_state(*id).filter(|j| !j.done).map(|j| (*id, j.progress)));
+        let mut v: Vec<_> = running.map(|(id, p)| (id, p.map(|p| (p * 100.0) as u32))).collect();
+        v.sort_unstable();
+        v
     }
 
     /// The pack update running on `root`: the version it goes to and its

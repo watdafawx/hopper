@@ -385,6 +385,24 @@ pub fn short_version(file_name: &str) -> String {
     v
 }
 
+/// The version to show beside a mod that changes: [`short_version`], else a
+/// dotted number set apart some other way, else the whole name.
+/// "drippyloadingscreen_neoforge_3.1.5_MC_1.21.1.jar" -> "3.1.5",
+/// "Explorify v1.6.5.mod.jar" -> "v1.6.5".
+pub fn shown_version(file_name: &str) -> String {
+    let trim = |s: &str| s.strip_suffix(".mod").unwrap_or(s).to_string();
+    let v = short_version(file_name);
+    if !v.is_empty() {
+        return trim(&v);
+    }
+    let name = file_name.to_ascii_lowercase();
+    let stem = name.trim_end_matches(".jar");
+    stem.split(['-', '_', ' ', '+'])
+        .map(trim)
+        .find(|p| p.contains('.') && looks_like_version(p) && !looks_like_minecraft_version(p))
+        .unwrap_or_else(|| file_name.trim_end_matches(".jar").to_string())
+}
+
 /// "journeymap-neoforge-1.21.1-6.0.0-beta.77.jar" -> "journeymap-neoforge".
 pub fn strip_version_suffix(file_name: &str) -> String {
     let name = file_name.strip_suffix(".jar").unwrap_or(file_name);
@@ -548,6 +566,11 @@ displayTest=\"MATCH_VERSION\"
             "1.38.0-2266"
         );
         assert_eq!(short_version("foo-7-beta.jar"), "7-beta");
+        assert_eq!(shown_version("All the Mods 10-8.6.jar"), "8.6");
+        assert_eq!(shown_version("drippyloadingscreen_neoforge_3.1.5_MC_1.21.1.jar"), "3.1.5");
+        assert_eq!(shown_version("Explorify v1.6.5.mod.jar"), "v1.6.5");
+        assert_eq!(shown_version("Explorify-v1.6.6.mod.jar"), "v1.6.6");
+        assert_eq!(shown_version("SomeMod.jar"), "SomeMod");
         assert_eq!(
             version_from_file_name("integrateddynamics-1.21.1-neoforge-1.38.0-2266.jar"),
             "1.38.0-2266"

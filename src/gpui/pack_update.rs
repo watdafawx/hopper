@@ -1555,9 +1555,14 @@ fn job_button(id: &'static str, icon: IconName, j: Option<&hopper::jobs::JobStat
 
 /// Moves an instance's modpack to `file` (an update, or an older version) in
 /// the Library's update panel ([`crate::pack_panel`]), from anywhere.
-pub fn open(store: Entity<Store>, root: PathBuf, file: cf::File, _: &mut Window, cx: &mut App) {
+/// `listed`: the pack's files where they're at hand. Only they tell that a
+/// Modrinth version is older than the installed one.
+pub fn open(store: Entity<Store>, root: PathBuf, file: cf::File, listed: &[cf::File], _: &mut Window, cx: &mut App) {
     store.update(cx, |s, cx| {
-        s.ask_pack(root, file);
+        let back = s.instance(&root).and_then(|i| Some((i, i.pack.as_ref()?))).is_some_and(|(i, p)| {
+            p.file_id != file.id && hopper::file_age::Age::installed(i, p.project_id, p.file_id, listed).newer_than(&file.age())
+        });
+        s.ask_pack(root, file, back);
         cx.notify();
     });
 }

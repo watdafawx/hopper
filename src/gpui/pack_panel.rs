@@ -30,6 +30,8 @@ const FEW: usize = 6;
 pub enum PackPanelEvent {
     Close,
     Play,
+    /// The update was undone: back on this version.
+    Undone(String),
     /// A mod's page, in the dock over this panel.
     Project(u64),
 }
@@ -72,6 +74,8 @@ pub struct PackPanel {
     told: Option<u64>,
     failed: Option<String>,
     undoing: bool,
+    /// The version an undo here just put back.
+    back_on: Option<String>,
     /// Problems that will stop the game at loading, as the page's own notice
     /// counts them ([`Self::set_stops`]).
     stops: usize,
@@ -85,13 +89,13 @@ pub struct PackPanel {
 }
 
 impl PackPanel {
-    pub fn new(store: Entity<Store>, root: PathBuf, file: cf::File, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, root: PathBuf, file: cf::File, back: bool, cx: &mut Context<Self>) -> Self {
         let ticks = store.read(cx).job_ticks().clone();
         let mut p = PackPanel {
             panel: widgets::SidePanel::new(widgets::DOCK),
             from: String::new(),
             to: crate::versions::version_label(&file),
-            back: false,
+            back,
             again: false,
             mc: None,
             plan: None,
@@ -103,6 +107,7 @@ impl PackPanel {
             told: None,
             failed: None,
             undoing: false,
+            back_on: None,
             stops: 0,
             open: HashSet::new(),
             taken: HashSet::new(),
@@ -136,18 +141,18 @@ impl PackPanel {
 
     /// Asked for again: the same update keeps what was worked out, unless
     /// the instance changed since.
-    pub fn show(&mut self, file: cf::File, cx: &mut Context<Self>) {
+    pub fn show(&mut self, file: cf::File, back: bool, cx: &mut Context<Self>) {
         if self.store.read(cx).pack_job(&self.root).is_some() {
             return;
         }
-        (self.wipe, self.backup, self.failed) = (false, false, None);
+        (self.wipe, self.backup, self.failed, self.back_on) = (false, false, None, None);
         let fresh = match (&self.plan, self.store.read(cx).instance(&self.root)) {
             (Some(Ok(p)), Some(i)) => !p.stale(i),
             (None, _) => self.plan_job.is_some(),
             _ => false,
         };
         if file.id != self.file.id || !fresh {
-            self.file = file;
+            (self.file, self.back) = (file, back);
             self.start(cx);
         }
         cx.notify();
@@ -160,9 +165,7 @@ impl PackPanel {
         if let Some(old) = self.plan_job.take() {
             self.store.read(cx).jobs().cancel(old);
         }
-        let have = hopper::file_age::Age::installed(&inst, pack.project_id, pack.file_id, &[]);
         self.again = hopper::packdiff::is_reinstall(&pack, &self.file);
-        self.back = !self.again && have.newer_than(&self.file.age());
         self.mc = hopper::packdiff::mc_change(&inst, &self.file);
         self.from = pack.version.clone();
         if self.from.is_empty() {
@@ -274,7 +277,7 @@ impl PackPanel {
             }
         };
         self.failed = None;
-        let go = PackGo { plan: (*plan).clone(), wipe: self.wipe, backup_worlds: self.backup };
+        let go = PackGo { plan: (*plan).clone(), back: self.back, wipe: self.wipe, backup_worlds: self.backup };
         let root = self.root.clone();
         self.job = self.store.update(cx, |s, cx| {
             let id = s.update_pack(&root, go);
@@ -294,12 +297,14 @@ impl PackPanel {
         let Some(done) = self.store.read(cx).pack_done(&self.root) else { return };
         self.undoing = true;
         let this = cx.weak_entity();
-        crate::history_view::undo_update(&self.store, &self.root, done.since, window, cx, move |ok, cx| {
+        crate::history_view::undo_update(&self.store, &self.root, done.since, window, cx, move |back_on, cx| {
             this.update(cx, |this, cx| {
                 this.undoing = false;
-                if ok {
+                if let Some(v) = &back_on {
+                    cx.emit(PackPanelEvent::Undone(v.clone()));
                     this.start(cx);
                 }
+                this.back_on = back_on;
                 cx.notify();
             })
             .ok();
@@ -513,7 +518,7 @@ impl PackPanel {
 
     fn mod_row(&self, m: &ModChange, cx: &mut Context<Self>) -> AnyElement {
         let icon = self.store.read(cx).image(&m.icon).map(|p| p.to_path_buf());
-        let v = |f: &str| hopper::scan::short_version(f);
+        let v = |f: &str| hopper::scan::shown_version(f);
         let theme = cx.theme();
         let (what, color) = match m.action {
             ModAction::Add => (format!("Added {}", v(&m.to)), theme.success),
@@ -789,6 +794,7 @@ impl PackPanel {
         let body = v_flex()
             .gap_4()
             .when_some(self.failed.clone(), |c, e| c.child(div().text_sm().text_color(danger).child(format!("It didn't work, nothing changed: {e}"))))
+            .when_some(self.back_on.as_ref(), |c, v| c.child(Self::fact(IconName::Check, cx.theme().success, format!("Back on {v}, exactly as it was"), "", cx)))
             .child(summary)
             .when_some(worlds, |c, w| {
                 c.child(

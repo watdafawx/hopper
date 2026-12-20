@@ -464,18 +464,19 @@ impl LibraryView {
         self.pack.as_ref().filter(|(root, ..)| self.pack_open && self.selected.as_ref() == Some(root)).map(|(_, p, _)| p)
     }
 
-    /// Opens the pack update panel of `root` for `file`.
-    pub fn open_pack(&mut self, root: PathBuf, file: hopper::cf::File, cx: &mut Context<Self>) {
+    /// Opens the pack update panel of `root` for `file`; `back`: an older
+    /// version than the installed one.
+    pub fn open_pack(&mut self, root: PathBuf, file: hopper::cf::File, back: bool, cx: &mut Context<Self>) {
         if !self.select(root.clone(), cx) || !self.take_dock(Dock::Pack, cx) {
             return;
         }
         self.pack_open = true;
         if let Some((_, p, _)) = self.pack.as_ref().filter(|(r, ..)| *r == root) {
-            p.update(cx, |p, cx| p.show(file, cx));
+            p.update(cx, |p, cx| p.show(file, back, cx));
             return;
         }
         let store = self.store.clone();
-        let p = cx.new(|cx| crate::pack_panel::PackPanel::new(store, root.clone(), file, cx));
+        let p = cx.new(|cx| crate::pack_panel::PackPanel::new(store, root.clone(), file, back, cx));
         let sub = cx.subscribe(&p, |this, _, e: &crate::pack_panel::PackPanelEvent, cx| this.pack_event(e, cx));
         self.pack = Some((root, p, sub));
         cx.notify();
@@ -492,6 +493,12 @@ impl LibraryView {
             PackPanelEvent::Close => self.dismiss_dock(Dock::Pack, cx),
             // The window starts it on its next draw.
             PackPanelEvent::Play => self.pending_play = self.pack.as_ref().map(|(r, ..)| r.clone()),
+            // The panel says it, when it's in view.
+            PackPanelEvent::Undone(v) if self.dock_tenant(cx) != Some(Dock::Pack) || self.pack_shown().is_none() => {
+                let said = format!("Back on {v}, exactly as it was.");
+                self.store.update(cx, |_, cx| cx.emit(store::StoreEvent::Notice(said, false)));
+            }
+            PackPanelEvent::Undone(_) => {}
             PackPanelEvent::Project(id) => {
                 let id = *id;
                 self.addons.update(cx, |a, cx| a.open_peek(id, cx));
@@ -2572,7 +2579,7 @@ impl LibraryView {
                 .disabled(store.hold_reason(&inst.root).is_some())
                 .tooltip(tip)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_pack(root.clone(), f.clone(), cx)
+                    this.open_pack(root.clone(), f.clone(), false, cx)
                 }));
             // What the update brings, without starting anything: Update
             // downloads the new pack to compare it.

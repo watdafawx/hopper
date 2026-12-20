@@ -1393,7 +1393,17 @@ pub fn plan_files(
     new: &HashMap<String, String>,
     root: &Path,
 ) -> (Vec<FileChange>, Vec<String>) {
-    plan_files_by(old, new, root, file_hash)
+    // Read side by side: thousands of small files, one after another, took
+    // seconds the first time.
+    let rels: Vec<&String> = new.keys().chain(old.into_iter().flat_map(|o| o.keys()).filter(|r| !new.contains_key(*r))).collect();
+    let hashes: HashMap<PathBuf, Option<String>> = crate::configindex::par_map(&rels, |rel| {
+        let p = root.join(rel);
+        let h = file_hash(&p);
+        (p, h)
+    })
+    .into_iter()
+    .collect();
+    plan_files_by(old, new, root, |p| hashes.get(p).cloned().flatten())
 }
 
 /// [`plan_files`] with hashes of the instance's files from `file_hash`,
@@ -1724,10 +1734,6 @@ pub fn needed_by_yours(
     if present.is_empty() {
         return Vec::new();
     }
-    let before: HashSet<(String, String)> = crate::deps::missing(mods_dir)
-        .into_iter()
-        .map(|m| (m.file_name, m.needs))
-        .collect();
     let without: Vec<String> = present.iter().map(|d| d.0.clone()).collect();
     let ids: Vec<Vec<String>> = present
         .iter()
@@ -1737,6 +1743,16 @@ pub fn needed_by_yours(
             v.extend(crate::deps::provides(&p));
             v
         })
+        .collect();
+    // Almost always none of yours asks for one: told from your jars alone.
+    // Opening every jar of a big pack for the first time takes most of a
+    // minute.
+    if !crate::deps::any_asks_for(mods_dir, |jar| yours(jar).is_some(), &ids.concat()) {
+        return Vec::new();
+    }
+    let before: HashSet<(String, String)> = crate::deps::missing(mods_dir)
+        .into_iter()
+        .map(|m| (m.file_name, m.needs))
         .collect();
     let mut out: Vec<Needed> = Vec::new();
     for m in crate::deps::missing_without(mods_dir, &without) {
@@ -3433,7 +3449,7 @@ mod proof {
             for e in fs::read_dir(&d).unwrap().flatten() {
                 let p = e.path();
                 let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
-                if rel.starts_with(".hopper") || rel == "hopper.json" || rel == "manifest.json" {
+                if rel.starts_with(".hopper") || rel == "hopper.json" {
                     continue;
                 }
                 if p.is_dir() { stack.push(p) } else { out.insert(rel, file_hash(&p).unwrap()); }

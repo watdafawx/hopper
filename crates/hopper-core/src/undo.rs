@@ -529,6 +529,10 @@ pub fn restore_pack(inst: &mut Instance, m: &crate::backups::PackMark, since: u6
         crate::hosting::pack_link::write(&root, l);
     }
     if !server {
+        // Before CurseForge's file: that one takes a copy.
+        if !b.manifest.is_empty() {
+            fs::write(root.join("manifest.json"), &b.manifest)?;
+        }
         // CurseForge's own file names the new version too: told, unless
         // CurseForge is open (Settings has "Update CurseForge" for that).
         if let Err(e) = crate::cf_instance::write_pack(inst) {
@@ -738,7 +742,9 @@ mod tests {
             pack: Some(pack_ref(100, "1.80.0")),
             ..Default::default()
         };
+        fs::write(dir.join("manifest.json"), "old list").unwrap();
         let before = PackBefore::of_instance(&inst);
+        fs::write(dir.join("manifest.json"), "new list").unwrap();
         inst.pack = Some(pack_ref(200, "1.81.0"));
         inst.loader = "neoforge-21.1.300".into();
         inst.game_version = "1.21.4".into();
@@ -847,6 +853,8 @@ mod tests {
         assert_eq!((p.file_id, p.version.as_str(), p.project_id), (100, "1.80.0", 77));
         assert_eq!(now.loader, "neoforge-21.1.256");
         assert_eq!(now.game_version, "1.21.1");
+        let list = || fs::read_to_string(dir.join("manifest.json")).unwrap();
+        assert_eq!(list(), "old list");
         // What the undo set aside reads as the update put back, and undoing
         // that moves the pack on again.
         let sets = crate::backups::list(&dir);
@@ -857,6 +865,7 @@ mod tests {
         assert_eq!(restore_pack(&mut inst, &put, 5000).unwrap(), PackRestore::Restored { version: "1.81.0".into() });
         let now = crate::instances::load(&dir).unwrap();
         assert_eq!((now.pack.unwrap().file_id, now.loader.as_str(), now.game_version.as_str()), (200, "neoforge-21.1.300", "1.21.4"));
+        assert_eq!(list(), "new list");
         // Undoing a rollback goes forward: never "Rolled back pack".
         let redo = crate::backups::list(&dir).into_iter().filter_map(|s| s.pack).find(|p| p.file_id == 200).unwrap();
         assert!(redo.undone && !redo.goes_back());

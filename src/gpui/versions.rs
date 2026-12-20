@@ -329,8 +329,9 @@ impl VersionsView {
             return;
         }
         if pack {
+            let all = v.all.clone();
             window.close_dialog(cx);
-            crate::pack_update::open(store, root, file, window, cx);
+            crate::pack_update::open(store, root, file, &all, window, cx);
             return;
         } else {
             let u = Update {

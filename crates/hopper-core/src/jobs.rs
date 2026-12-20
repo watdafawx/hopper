@@ -280,9 +280,15 @@ pub enum ToastKind {
 /// reads as an update). Shared by the desktop's pack and server pack updates
 /// and Hopper Server, so all of them say it the same way.
 pub fn pack_done_title(name: &str, shown: &str, was: u64, now: u64) -> String {
-    if was != 0 && now == was {
+    pack_title(name, shown, was != 0 && now == was, was != 0 && now < was)
+}
+
+/// [`pack_done_title`] where the caller knows which it was: Modrinth's ids
+/// say nothing about age.
+pub fn pack_title(name: &str, shown: &str, again: bool, back: bool) -> String {
+    if again {
         format!("{name} reinstalled at {shown}")
-    } else if was != 0 && now < was {
+    } else if back {
         format!("{name} rolled back to {shown}")
     } else {
         format!("{name} updated to {shown}")

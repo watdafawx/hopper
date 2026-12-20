@@ -3427,7 +3427,7 @@ impl BrowseView {
                                 .tooltip(format!("Update the pack to {}", f.display_name))
                                 .on_click(move |_, window, cx| {
                                     cx.stop_propagation();
-                                    crate::pack_update::open(s1.clone(), r1.clone(), f1.clone(), window, cx)
+                                    crate::pack_update::open(s1.clone(), r1.clone(), f1.clone(), &[], window, cx)
                                 }),
                         ),
                         id("pack-changes"),

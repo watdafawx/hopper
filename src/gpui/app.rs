@@ -231,9 +231,9 @@ impl AppView {
             cx.observe(&settings, |this, _, cx| this.track(cx)),
             cx.observe(&store, |this, store, cx| {
                 // A dialog, Tasks or Browse opened a pack update.
-                if let Some((root, file)) = store.update(cx, |s, _| s.take_pack_ask()) {
+                if let Some((root, file, back)) = store.update(cx, |s, _| s.take_pack_ask()) {
                     this.go(Page::Library, cx);
-                    this.library.update(cx, |l, cx| l.open_pack(root, file, cx));
+                    this.library.update(cx, |l, cx| l.open_pack(root, file, back, cx));
                 }
                 cx.notify()
             }),
@@ -757,7 +757,7 @@ impl AppView {
                                 .filter(|i| i.name.to_lowercase().contains(&want))
                                 .find_map(|i| s.pack_update(i).map(|f| (i.root.clone(), f.clone())));
                             if let Some((root, f)) = hit {
-                                crate::pack_update::open(this.store.clone(), root, f, window, cx);
+                                crate::pack_update::open(this.store.clone(), root, f, &[], window, cx);
                                 true
                             } else {
                                 false

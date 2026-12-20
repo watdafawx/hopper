@@ -248,6 +248,9 @@ pub struct PackBefore {
     /// can change it (an instance's).
     pub loader: String,
     pub game_version: String,
+    /// An instance's `manifest.json`, the pack's own list of its mods.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub manifest: String,
     /// A server's own pack record (`.hopper-server-pack.json`).
     pub server: Option<crate::server_pack_update::Marker>,
     /// A server's pack link (`.hopper-pack.json`).
@@ -257,7 +260,13 @@ pub struct PackBefore {
 impl PackBefore {
     /// What an instance records now.
     pub fn of_instance(inst: &crate::instances::Instance) -> Self {
-        PackBefore { pack: inst.pack.clone(), loader: inst.loader.clone(), game_version: inst.game_version.clone(), ..Default::default() }
+        PackBefore {
+            pack: inst.pack.clone(),
+            loader: inst.loader.clone(),
+            game_version: inst.game_version.clone(),
+            manifest: fs::read_to_string(inst.root.join("manifest.json")).unwrap_or_default(),
+            ..Default::default()
+        }
     }
 
     /// What the server in `root` records now: its server pack record, its
