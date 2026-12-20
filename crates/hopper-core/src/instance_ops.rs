@@ -1521,7 +1521,12 @@ pub fn pack_version_label(file_name: &str) -> String {
         .or_else(|| file_name.strip_suffix(".jar"))
         .unwrap_or(file_name);
     // The TNP "8-1.78.1" fix lives in `short_version`, shared with mod jars.
-    crate::scan::short_version(&format!("{stem}.jar"))
+    let v = crate::scan::short_version(&format!("{stem}.jar"));
+    // "v15.0.0" in the file name is the "15.0.0" the pack calls itself.
+    match v.strip_prefix('v') {
+        Some(n) if n.starts_with(|c: char| c.is_ascii_digit()) => n.to_string(),
+        _ => v,
+    }
 }
 
 /// [`pack_version_label`], else the version a spaced name ends in, else the
@@ -1579,9 +1584,10 @@ mod pack_version_label_tests {
             ("ATM10-8.6.zip", "8.6"),
             ("Fabulously.Optimized-13.6.0.zip", "13.6.0"),
             ("Create-Live-1.5.zip", "1.5"),
-            ("RLCraft-v2.9.3.zip", "v2.9.3"),
+            ("RLCraft-v2.9.3.zip", "2.9.3"),
             ("Abibliophobia-3.1.0.zip", "3.1.0"),
             ("Server Optimization 1.21.11-2.1.mrpack", "2.1"),
+            ("Fabulously.Optimized-v15.0.0-beta.6.mrpack", "15.0.0-beta.6"),
         ] {
             assert_eq!(pack_version_label(file), want, "{file}");
         }

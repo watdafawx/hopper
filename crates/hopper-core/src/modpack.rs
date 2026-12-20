@@ -116,6 +116,11 @@ fn leaves(overrides: Option<&Overrides>, a: &Addon) -> bool {
     overrides.is_some_and(|o| o.leaves(a))
 }
 
+/// A pack mod you updated yourself that keeps your file.
+fn keeps_mine(overrides: Option<&Overrides>, project: u64) -> bool {
+    overrides.is_some_and(|o| o.keep_mine.contains(&project))
+}
+
 /// A pack project kept only on this PC.
 fn leaves_project(overrides: Option<&Overrides>, project: u64) -> bool {
     overrides.is_some_and(|o| o.only_here.contains(&format!("p:{project}")))
@@ -1908,7 +1913,7 @@ fn apply_pack(
         .iter()
         .filter(|(p, f)| {
             // A mod you updated yourself keeps your file, if you chose so.
-            !overrides.is_some_and(|o| o.keep_mine.contains(p))
+            !keeps_mine(overrides, **p)
                 && !leaves_project(overrides, **p)
                 && !inst
                     .addons
@@ -3527,7 +3532,7 @@ fn listed_folder(path: &str) -> Option<(u32, &str)> {
 }
 
 impl MrIndexFile {
-    fn sha1(&self) -> String {
+    pub(crate) fn sha1(&self) -> String {
         self.hashes
             .get("sha1")
             .map(|h| h.to_ascii_lowercase())
@@ -3664,7 +3669,7 @@ pub(crate) fn put_back_mr_file_online(inst: &mut Instance, f: &MrIndexFile, job:
 }
 
 /// Modrinth versions (by sha1) and their projects.
-type MrLookup = (
+pub(crate) type MrLookup = (
     HashMap<String, crate::modrinth::Version>,
     Vec<crate::modrinth::Project>,
 );
@@ -3672,7 +3677,7 @@ type MrLookup = (
 /// Downloads `url` to `dest`, checked against the expectation.
 type MrDownload<'a> = &'a (dyn Fn(&str, &Path, &cf::Expect, &Job) -> anyhow::Result<()> + Sync);
 
-fn lookup_on_modrinth(hashes: &[String]) -> MrLookup {
+pub(crate) fn lookup_on_modrinth(hashes: &[String]) -> MrLookup {
     let versions = crate::modrinth::versions_by_sha1(hashes).unwrap_or_default();
     let projects = crate::modrinth::projects(
         &versions
@@ -3735,6 +3740,10 @@ fn apply_mrpack_with(
         }
         // A pack mod you removed stays out.
         if overrides.is_some_and(|o| o.leave_out.contains(&format!("rp:{}", f.path))) {
+            continue;
+        }
+        // A mod you updated yourself keeps your file.
+        if f.project().is_some_and(|p| keeps_mine(overrides, crate::modrinth::num_id(p))) {
             continue;
         }
         // A file kept only on this PC (known by its name) stays as it is.
@@ -3861,6 +3870,7 @@ fn apply_mrpack_with(
     commit(inst, staged, |a| {
         (a.from_pack || overrides.is_some_and(|o| o.wipe))
             && !keep.contains(&a.file_name.to_lowercase())
+            && !keeps_mine(overrides, a.project_id)
             && !leaves(overrides, a)
             && !shipped.contains(&format!("mods/{}", a.file_name.to_lowercase()))
     })?;
@@ -4181,7 +4191,7 @@ mod pack_fix_tests {
     /// The player's choices for an update from `old` to `new`, as the
     /// update dialog makes them by default: mods you removed stay out.
     fn default_choices(inst: &Instance, new: &MrIndex, old: &MrIndex) -> (Vec<String>, Overrides) {
-        let (_, removed) = crate::packdiff::mr_changes(inst, new, Some(old));
+        let (_, removed, _) = crate::packdiff::mr_changes(inst, new, Some(old), true, &nobody_knows);
         let keys: Vec<String> = removed.iter().map(|m| m.key.clone()).collect();
         let o = Overrides { leave_out: keys.iter().cloned().collect(), ..Default::default() };
         (keys, o)
@@ -4277,6 +4287,67 @@ mod pack_fix_tests {
             assert!(inst.addons.iter().any(|a| a.file_name == "mine.jar" && !a.from_pack));
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+
+    /// Fabulously Optimized 15.0.0 back to beta.6: 20 mods on another
+    /// version read as 20 added and 20 removed, and a mod the player had
+    /// updated themselves went back to the pack's older file.
+    #[test]
+    fn a_mrpack_mod_on_another_version_is_one_change_and_yours_stays() {
+        use crate::packdiff::ModAction;
+        let dir = temp("rollback");
+        let zip = dir.join("pack.mrpack");
+        zip_with(&zip, &[("modrinth.index.json", b"{}")]);
+        let jobs = crate::jobs::Jobs::default();
+        let job = jobs.start("t");
+        let files = |v: &[(&str, &str)]| {
+            let l: Vec<(String, String)> = v.iter().map(|(p, f)| (format!("mods/{f}"), cdn(p, f))).collect();
+            index(&l.iter().map(|(p, u)| (p.as_str(), u.as_str())).collect::<Vec<_>>(), "")
+        };
+        let now = files(&[("EMF", "emf-2.jar"), ("MINE", "mine-1.jar"), ("OLD", "old-1.jar"), ("LEFT", "left-1.jar")]);
+        let to = files(&[("EMF", "emf-1.jar"), ("MINE", "mine-1.jar"), ("OLD", "old-2.jar"), ("NEW", "new-1.jar")]);
+        // Modrinth's answer: the project in the URL, the date by version.
+        let dates = |hashes: &[String]| -> MrLookup {
+            let mut out = MrLookup::default();
+            for f in now.files.iter().chain(&to.files).filter(|f| hashes.contains(&f.sha1())) {
+                let p = f.project().unwrap().to_string();
+                let date = if f.file_name() == "old-2.jar" { "2026-12-09T00:00:00Z" } else { "2026-12-01T00:00:00Z" };
+                out.0.insert(f.sha1(), crate::modrinth::Version { id: f.file_name().into(), project_id: p.clone(), date_published: date.into(), ..Default::default() });
+                out.1.push(crate::modrinth::Project { id: p.clone(), title: format!("The {p}"), ..Default::default() });
+            }
+            out
+        };
+        let mut inst = Instance { name: "T".into(), root: dir.join("inst"), ..Default::default() };
+        fs::create_dir_all(&inst.root).unwrap();
+        let run = |inst: &mut Instance, idx: &MrIndex, o: Option<&Overrides>| apply_mrpack_with(inst, &cf::Mod::default(), &cf::File::default(), &zip, idx, o, &job, &fake_download, &dates);
+        run(&mut inst, &now, None).unwrap();
+        // The player updates two of the pack's mods themselves.
+        for (from, name) in [("mine-1.jar", "mine-9.jar"), ("old-1.jar", "old-1.5.jar")] {
+            let a = inst.addons.iter_mut().find(|a| a.file_name == from).unwrap();
+            (a.file_name, a.mr_sha1, a.file_date) = (name.into(), sha(name.as_bytes()), "2026-12-05T00:00:00Z".into());
+            fs::remove_file(dir.join("inst/mods").join(from)).unwrap();
+            fs::write(dir.join("inst/mods").join(name), name).unwrap();
+        }
+        let (mods_, removed, mine) = crate::packdiff::mr_changes(&inst, &to, Some(&now), true, &dates);
+        let rows: Vec<_> = mods_.iter().map(|m| (m.action, m.name.as_str(), m.from.as_str(), m.to.as_str())).collect();
+        assert_eq!(
+            rows,
+            [
+                (ModAction::Add, "The NEW", "", "new-1.jar"),
+                (ModAction::Update, "The EMF", "emf-2.jar", "emf-1.jar"),
+                (ModAction::Remove, "The LEFT", "left-1.jar", ""),
+            ]
+        );
+        assert!(removed.is_empty());
+        // Newest wins: theirs over the pack's older one, not over a newer one.
+        assert_eq!(mine.iter().map(|m| (m.name.as_str(), m.pack_newer)).collect::<Vec<_>>(), [("The MINE", false), ("The OLD", true)]);
+        // A reinstall is for getting the pack's own back.
+        assert!(crate::packdiff::mr_changes(&inst, &now, None, false, &dates).2.is_empty());
+
+        let o = Overrides { keep_mine: mine.iter().filter(|m| !m.pack_newer).map(|m| m.project).collect(), ..Default::default() };
+        run(&mut inst, &to, Some(&o)).unwrap();
+        assert_eq!(mods(&inst), ["emf-1.jar", "mine-9.jar", "new-1.jar", "old-2.jar"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

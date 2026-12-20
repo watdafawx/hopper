@@ -1530,11 +1530,13 @@ pub fn plan(inst: &Instance, file: &cf::File, job: &Job) -> anyhow::Result<Updat
     // A finished download's 100% isn't the comparing's.
     job.progress(0, 0);
 
-    let mut updated = Vec::new();
+    let updated;
     let (prefixes, mut mods, mut removed) = if mr {
         let index = modpack::read_mr_index(&new_zip)?;
         let old_index = old_zip.as_ref().and_then(|z| modpack::read_mr_index(z).ok());
-        let (mods, removed) = mr_changes(inst, &index, old_index.as_ref());
+        job.detail("Comparing mods");
+        let (mods, removed, mine) = mr_changes(inst, &index, old_index.as_ref(), !reinstall, &modpack::lookup_on_modrinth);
+        updated = mine;
         (modpack::MR_OVERRIDES.iter().map(|s| s.to_string()).collect(), mods, removed)
     } else {
         let manifest = modpack::read_manifest(&new_zip)?;
@@ -2172,16 +2174,20 @@ fn removed_files(
     out
 }
 
-/// A Modrinth pack's mod changes against the instance, and (given the
-/// installed version's index) the pack mods you removed.
+/// A Modrinth pack's mod changes against the instance, the pack mods you
+/// removed (given the installed version's index) and those you updated
+/// yourself, as [`sort_pack_files`] tells them. `lookup` names the files;
+/// without its answer they go by file name.
 pub(crate) fn mr_changes(
     inst: &Instance,
     new: &modpack::MrIndex,
     old: Option<&modpack::MrIndex>,
-) -> (Vec<ModChange>, Vec<OffMod>) {
-    let mods = mr_mod_changes(inst, new);
+    no_downgrade: bool,
+    lookup: &dyn Fn(&[String]) -> modpack::MrLookup,
+) -> (Vec<ModChange>, Vec<OffMod>, Vec<OffMod>) {
+    let (mods, mine) = mr_mod_changes(inst, new, old, no_downgrade, lookup);
     let removed = old.map(|o| mr_removed(inst, new, o, &mods)).unwrap_or_default();
-    (mods, removed)
+    (mods, removed, mine)
 }
 
 /// Modrinth pack mods you removed: the new version lists them, the
@@ -2191,7 +2197,7 @@ pub(crate) fn mr_changes(
 /// file still there means the pack just moved it on.
 fn mr_removed(inst: &Instance, new: &modpack::MrIndex, old: &modpack::MrIndex, mods: &[ModChange]) -> Vec<OffMod> {
     let had: HashSet<&str> = old.files.iter().filter_map(|f| f.project()).collect();
-    let adds: HashSet<&str> = mods.iter().filter(|m| m.action == ModAction::Add).map(|m| m.to.as_str()).collect();
+    let adds: HashMap<&str, &ModChange> = mods.iter().filter(|m| m.action == ModAction::Add).map(|m| (m.to.as_str(), m)).collect();
     // Only files really on disk count: a list entry whose jar you deleted
     // outside Hopper is still removed.
     let on_disk: Vec<&crate::instances::Addon> =
@@ -2207,12 +2213,15 @@ fn mr_removed(inst: &Instance, new: &modpack::MrIndex, old: &modpack::MrIndex, m
     };
     new.files
         .iter()
-        .filter(|f| adds.contains(f.file_name()) && f.project().is_some_and(|p| had.contains(p) && !still_have(p)))
-        .map(|f| OffMod {
-            name: f.file_name().to_string(),
+        .filter(|f| f.project().is_some_and(|p| had.contains(p) && !still_have(p)))
+        .filter_map(|f| Some((f, adds.get(f.file_name())?)))
+        .map(|(f, m)| OffMod {
+            name: m.name.clone(),
             from: String::new(),
             to: f.file_name().to_string(),
             key: format!("rp:{}", f.path),
+            project: m.project,
+            icon: m.icon.clone(),
             ..Default::default()
         })
         .collect()
@@ -2352,7 +2361,15 @@ fn sort_pack_files(
     (out, removed, mine)
 }
 
-fn mr_mod_changes(inst: &Instance, index: &modpack::MrIndex) -> Vec<ModChange> {
+fn mr_mod_changes(
+    inst: &Instance,
+    index: &modpack::MrIndex,
+    old: Option<&modpack::MrIndex>,
+    no_downgrade: bool,
+    lookup: &dyn Fn(&[String]) -> modpack::MrLookup,
+) -> (Vec<ModChange>, Vec<OffMod>) {
+    use crate::instances::Addon;
+    use crate::modrinth::num_id;
     let files: Vec<&modpack::MrIndexFile> = index
         .files
         .iter()
@@ -2363,43 +2380,76 @@ fn mr_mod_changes(inst: &Instance, index: &modpack::MrIndex) -> Vec<ModChange> {
                 .is_none_or(|c| c != "unsupported")
         })
         .collect();
-    let name_of = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
-    let keep: HashSet<String> = files.iter().map(|f| name_of(&f.path).to_lowercase()).collect();
-    let have: HashSet<&str> = inst
-        .addons
-        .iter()
-        .map(|a| a.mr_sha1.as_str())
-        .filter(|h| !h.is_empty())
-        .collect();
-    let mut out: Vec<ModChange> = inst
-        .addons
-        .iter()
-        .filter(|a| a.from_pack && !keep.contains(&a.file_name.to_lowercase()))
-        .map(|a| ModChange {
-            name: a.name.clone(),
-            from: a.file_name.clone(),
-            to: String::new(),
-            action: ModAction::Remove,
-            project: a.project_id,
-            icon: a.icon.clone(),
-            ..Default::default()
-        })
-        .collect();
-    for f in files {
-        let new = f.hashes.get("sha1").is_none_or(|h| !have.contains(h.as_str()))
-            && !inst.root.join(&f.path).exists();
-        if new {
-            out.push(ModChange {
-                name: name_of(&f.path),
-                from: String::new(),
-                to: name_of(&f.path),
-                action: ModAction::Add,
-                ..Default::default()
-            });
-        }
+    let keep: HashSet<String> = files.iter().map(|f| f.file_name().to_lowercase()).collect();
+    let leaving = |a: &Addon| a.from_pack && !keep.contains(&a.file_name.to_lowercase());
+    let here: HashSet<String> = inst.addons.iter().map(|a| a.mr_sha1.to_ascii_lowercase()).filter(|h| !h.is_empty()).collect();
+    let changed: Vec<&modpack::MrIndexFile> =
+        files.into_iter().filter(|f| !here.contains(&f.sha1()) && !inst.root.join(&f.path).exists()).collect();
+    if changed.is_empty() && !inst.addons.iter().any(leaving) {
+        return (Vec::new(), Vec::new());
     }
+    let hashes: Vec<String> = changed.iter().map(|f| f.sha1()).filter(|h| !h.is_empty()).collect();
+    let (versions, projects) = if hashes.is_empty() { Default::default() } else { lookup(&hashes) };
+    let had: HashMap<&str, String> = old.iter().flat_map(|o| &o.files).filter_map(|f| Some((f.project()?, f.sha1()))).collect();
+
+    let (mut out, mut mine) = (Vec::new(), Vec::new());
+    let mut moved: HashSet<&str> = HashSet::new();
+    for f in changed {
+        let version = versions.get(&f.sha1());
+        let project = f.project().or_else(|| version.map(|v| v.project_id.as_str()));
+        let id = project.map(num_id).unwrap_or_default();
+        // Its other version: the same project, else (a file Modrinth didn't
+        // know) the same name without the version, as the install pairs them.
+        let stem = crate::serverpack::jar_stem(f.file_name());
+        let folder = f.path.split('/').next().unwrap_or_default();
+        let have = inst.addons.iter().find(|a| id != 0 && a.project_id == id).or_else(|| {
+            inst.addons.iter().find(|a| {
+                (a.project_id == 0 || id == 0) && leaving(a) && a.folder() == folder && !stem.is_empty() && crate::serverpack::jar_stem(&a.file_name) == stem
+            })
+        });
+        let known = project.and_then(|p| projects.iter().find(|k| k.id == p)).map(|p| crate::modrinth::project_to_mod(p, ""));
+        let name = known
+            .as_ref()
+            .map(|m| m.name.clone())
+            .or_else(|| have.map(|a| a.name.clone()))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| f.file_name().to_string());
+        let icon = have
+            .map(|a| a.icon.clone())
+            .filter(|i| !i.is_empty())
+            .or_else(|| known.as_ref().and_then(|m| m.icon()).map(str::to_string))
+            .unwrap_or_default();
+        let from = have.map(|a| a.file_name.clone()).unwrap_or_default();
+        let to = f.file_name().to_string();
+        if let Some(a) = have {
+            moved.insert(a.file_name.as_str());
+            let age = version.map(|v| crate::modrinth::version_to_file(v).age()).unwrap_or_default();
+            let own = crate::file_age::Age::of_addon(a);
+            // Not the installed version's file: you updated it yourself.
+            let yours = match project.and_then(|p| had.get(p)).filter(|h| !h.is_empty()) {
+                Some(h) => !a.mr_sha1.is_empty() && !a.mr_sha1.eq_ignore_ascii_case(h),
+                None => no_downgrade && version.is_some() && own.newer_than(&age),
+            };
+            if yours && a.enabled && a.project_id == id && id != 0 {
+                mine.push(OffMod { name, from, to, key: format!("u:{id}"), project: id, icon, pack_newer: version.is_some() && age.newer_than(&own) });
+                continue;
+            }
+        }
+        let action = if have.is_some() { ModAction::Update } else { ModAction::Add };
+        out.push(ModChange { name, from, to, action, project: id, icon, ..Default::default() });
+    }
+    out.extend(inst.addons.iter().filter(|a| leaving(a) && !moved.contains(a.file_name.as_str())).map(|a| ModChange {
+        name: a.name.clone(),
+        from: a.file_name.clone(),
+        to: String::new(),
+        action: ModAction::Remove,
+        project: a.project_id,
+        icon: a.icon.clone(),
+        ..Default::default()
+    }));
     out.sort_by_key(|m| (m.action as u8, m.name.to_lowercase()));
-    out
+    mine.sort_by_key(|m| m.name.to_lowercase());
+    (out, mine)
 }
 
 #[cfg(test)]
