@@ -171,7 +171,12 @@ impl JobState {
     /// says "Downloading (37/214)" (its own detail is the file it's on),
     /// which the button's label turns into "Downloading 17% · 37/214".
     pub fn busy_detail(&self) -> String {
-        match self.count().filter(|_| !self.done) {
+        // Waiting for the website: the count stands still meanwhile.
+        if self.detail.contains("from the CurseForge website") {
+            return self.detail.clone();
+        }
+        // Once the last file is here it's on to something else.
+        match self.count().filter(|o| !self.done && (o.done < o.total || self.detail.starts_with("Downloading"))) {
             Some(o) => format!("{} ({}/{})", if o.unit == Unit::Changes { "Applying" } else { "Downloading" }, o.done.min(o.total), o.total),
             None => self.detail.clone(),
         }
@@ -280,9 +285,15 @@ pub enum ToastKind {
 /// reads as an update). Shared by the desktop's pack and server pack updates
 /// and Hopper Server, so all of them say it the same way.
 pub fn pack_done_title(name: &str, shown: &str, was: u64, now: u64) -> String {
-    if was != 0 && now == was {
+    pack_title(name, shown, was != 0 && now == was, was != 0 && now < was)
+}
+
+/// [`pack_done_title`] where the caller knows which it was: Modrinth's ids
+/// say nothing about age.
+pub fn pack_title(name: &str, shown: &str, again: bool, back: bool) -> String {
+    if again {
         format!("{name} reinstalled at {shown}")
-    } else if was != 0 && now < was {
+    } else if back {
         format!("{name} rolled back to {shown}")
     } else {
         format!("{name} updated to {shown}")
@@ -469,6 +480,11 @@ impl Jobs {
             .filter(|j| !j.quiet)
             .cloned()
             .collect()
+    }
+
+    /// One job by its id, quiet ones too: whoever started it may follow it.
+    pub fn get(&self, id: u64) -> Option<JobState> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).1.iter().find(|j| j.id == id).cloned()
     }
 
     /// Quiet jobs that ended with a toast to show (a game start that says

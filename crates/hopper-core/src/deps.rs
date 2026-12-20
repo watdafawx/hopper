@@ -489,6 +489,19 @@ pub fn missing(mods_dir: &Path) -> Vec<Missing> {
     missing_without(mods_dir, &[])
 }
 
+/// Whether a turned-on jar `which` picks requires one of `ids`, however the
+/// loader reads the jar: only those jars are opened. A yes may still be no
+/// problem (another mod provides the id): [`missing_without`] tells.
+pub fn any_asks_for(mods_dir: &Path, which: impl Fn(&str) -> bool, ids: &[String]) -> bool {
+    let jars = enabled_jars(mods_dir);
+    let picked: Vec<&PathBuf> = jars.iter().filter(|p| p.file_name().is_some_and(|n| which(&n.to_string_lossy()))).collect();
+    read_all(&picked).iter().any(|(_, j)| {
+        let forge = j.forge.as_ref().map(|f| &f.0);
+        let fabric = j.fabric.as_ref().map(|f| &f.requires);
+        std::iter::once(&j.requires).chain(forge).chain(fabric).flatten().any(|(id, _)| ids.contains(id))
+    })
+}
+
 /// [`missing`] as it would be with the files named in `without` gone.
 pub fn missing_without(mods_dir: &Path, without: &[String]) -> Vec<Missing> {
     let entries: Vec<PathBuf> = std::fs::read_dir(mods_dir)
@@ -1420,6 +1433,13 @@ side = "BOTH"
         assert_eq!(accepts("[1.20.2-1.5,)", "1.20.1-2.7"), Some(true));
         assert_eq!(accepts("1.21.1-1.2.10", "1.3.4"), Some(true));
         assert_eq!(accepts("10.7.19.85", "10.7.19"), None);
+        // Minecraft versions named by year: Fabulously Optimized 15.0.0's
+        // Polytone, which its Sodium only refuses up to 6.8.6.
+        assert_eq!(accepts("<=26.3-6.8.6", "26.3-6.9.1"), Some(false));
+        assert_eq!(accepts("<=26.3-6.8.6", "26.3-6.8.5"), Some(true));
+        assert_eq!(accepts(">=26.3-1.14.1", "26.3-1.14.1"), Some(true));
+        assert_eq!(accepts("<0.9", "26.3-0.9.3"), Some(false));
+        assert_eq!(accepts("[26.3,)", "26.3-6.9.1"), Some(true));
     }
 
     #[test]

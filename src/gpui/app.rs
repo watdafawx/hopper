@@ -229,7 +229,17 @@ impl AppView {
             cx.observe(&browse, |this, _, cx| this.track(cx)),
             cx.observe(&servers, |this, _, cx| this.track(cx)),
             cx.observe(&settings, |this, _, cx| this.track(cx)),
-            cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.observe(&store, |this, store, cx| {
+                // A dialog, Tasks or Browse opened a pack update.
+                if let Some((root, to)) = store.update(cx, |s, _| s.take_pack_ask()) {
+                    this.go(Page::Library, cx);
+                    this.library.update(cx, |l, cx| match to {
+                        Some((file, back)) => l.open_pack(root, file, back, cx),
+                        None => l.show_pack(&root, cx),
+                    });
+                }
+                cx.notify()
+            }),
             // The hero drift stops while unfocused; a redraw starts it again.
             // Coming back also reads the friend list if it is getting old.
             {
@@ -750,7 +760,7 @@ impl AppView {
                                 .filter(|i| i.name.to_lowercase().contains(&want))
                                 .find_map(|i| s.pack_update(i).map(|f| (i.root.clone(), f.clone())));
                             if let Some((root, f)) = hit {
-                                crate::pack_update::open(this.store.clone(), root, f, window, cx);
+                                crate::pack_update::open(this.store.clone(), root, f, &[], window, cx);
                                 true
                             } else {
                                 false
@@ -820,7 +830,6 @@ impl AppView {
                 "put-back" => crate::sync_preview::open_put_back(window, cx),
                 // Closing with group changes the friends service hasn't taken.
                 "leave-unsent" => crate::send_before_leave::open_preview(state == "also", window, cx),
-                "pack-friends" => crate::sync_preview::open_pack_friends(window, cx),
                 // After the server comparison has had time to finish.
                 "side" => cx
                     .spawn_in(window, async move |this, cx| {
@@ -881,17 +890,6 @@ impl AppView {
                 }
                 // `--dialog relay-host-key --state first|how|changed|changed-ticked|signed-in`
                 "relay-host-key" => crate::relay_setup::open_preview(&state, window, cx),
-                // A big made-up pack update on the first instance, to check the
-                // dialog's long lists: `--state 1035` (files written) or
-                // `--state 1035:400` (and files that differ).
-                "update-sample" => {
-                    let root = this.store.read(cx).instances().first().map(|i| i.root.clone());
-                    let (files, conflicts) = state.split_once(':').unwrap_or((state.as_str(), "0"));
-                    if let Some(r) = root {
-                        let plan = hopper::packdiff::UpdatePlan::sample(files.parse().unwrap_or(1035), conflicts.parse().unwrap_or(0));
-                        crate::pack_update::open_sample(this.store.clone(), r, plan, window, cx);
-                    }
-                }
                 // Made-up versions with long changelogs, to check how the
                 // dialog scrolls: `--state 12:60` (versions : lines each), and
                 // `--state 12:60:150` adds 150 older files to "Other versions".
@@ -1398,6 +1396,12 @@ impl AppView {
                     }
                 }
                 for j in &ended {
+                    // The update panel is in view and says it, with Undo and
+                    // Play where the toast would sit.
+                    let done = hopper::jobs::toast_of(j).is_some_and(|t| t.0 == hopper::jobs::ToastKind::Done);
+                    if done && this.page == Page::Library && this.library.read(cx).pack_tells(j.id, cx) {
+                        continue;
+                    }
                     crate::job_toast::ended(&store_e, j, window, cx);
                 }
                 for (inst, url, file) in &waits {

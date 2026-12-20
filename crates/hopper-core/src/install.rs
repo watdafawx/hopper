@@ -94,8 +94,9 @@ pub(crate) fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
 
 /// Puts the new file of a project in place of the old one: `new` takes the
 /// old entry's history (including disabled), the old file goes to backups
-/// unless the new one lands on the same path, and `downloaded` moves to
-/// where `new` says (`x.jar.disabled` for a disabled mod).
+/// (under the same name too: many resource packs keep theirs), and
+/// `downloaded` moves to where `new` says (`x.jar.disabled` for a disabled
+/// mod).
 pub(crate) fn replace_addon(
     inst: &mut Instance,
     old: Option<Addon>,
@@ -113,7 +114,8 @@ pub(crate) fn replace_addon(
         new.enabled = seen_on;
         was = old_path.file_name().map(|n| n.to_string_lossy().into_owned());
         crate::locked::unqueue_rename(&inst.root, &inst.addon_path(&old));
-        if !same_path(&old_path, &inst.addon_path(&new)) && !same_path(&old_path, downloaded) {
+        let same_file = same_path(&old_path, &inst.addon_path(&new)) && same_bytes(&old_path, downloaded);
+        if !same_file && !same_path(&old_path, downloaded) {
             // A running game holding the old jar doesn't stop the update:
             // the old one leaves when the game lets go of it.
             if let Err(e) = backup_into(&inst.root, &old_path) {
@@ -147,6 +149,12 @@ pub(crate) fn replace_addon(
     inst.addons.retain(|a| !same_path(&inst_path(&inst.root, a), &path));
     inst.addons.push(new);
     Ok(())
+}
+
+/// Whether two files hold the same contents.
+fn same_bytes(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let len = |p| fs::metadata(p).map(|m| m.len()).ok();
+    len(a).is_some() && len(a) == len(b) && fs::read(a).ok() == fs::read(b).ok()
 }
 
 /// Where `a`'s jar is on disk and whether the player sees it on: a switch
@@ -427,10 +435,12 @@ fn fetch_file(
         job.detail(format!("Downloading {}", f.file_name));
     }
     // A source file lands under a holding name first: a jar that turns out
-    // not to fit never sits in the folder under a name the game loads.
-    let dest = match &f.source {
-        Some(_) => root.join(folder).join(format!("{}.hopper-download", f.file_name)),
-        None => dest,
+    // not to fit never sits in the folder under a name the game loads. So
+    // does one named like the file it replaces, which History keeps.
+    let dest = if f.source.is_some() || dest.exists() {
+        root.join(folder).join(format!("{}.hopper-download", f.file_name))
+    } else {
+        dest
     };
     if let Err(e) = cf::download_checked(&url, &dest, &f.expect(), Some(job), |n| {
         if bytes && total > 0 {

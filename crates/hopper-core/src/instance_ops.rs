@@ -1521,7 +1521,34 @@ pub fn pack_version_label(file_name: &str) -> String {
         .or_else(|| file_name.strip_suffix(".jar"))
         .unwrap_or(file_name);
     // The TNP "8-1.78.1" fix lives in `short_version`, shared with mod jars.
-    crate::scan::short_version(&format!("{stem}.jar"))
+    let v = crate::scan::short_version(&format!("{stem}.jar"));
+    // "v15.0.0" in the file name is the "15.0.0" the pack calls itself.
+    match v.strip_prefix('v') {
+        Some(n) if n.starts_with(|c: char| c.is_ascii_digit()) => n.to_string(),
+        _ => v,
+    }
+}
+
+/// [`pack_version_label`], else the version a spaced name ends in, else the
+/// name: "1.8.3" of "Cobblemon Official Modpack [Fabric] 1.8.3.zip".
+pub fn pack_version_or_name(file_name: &str) -> String {
+    let stem = file_name.trim_end_matches(".zip").trim_end_matches(".mrpack");
+    // Already a version: "15.0.0-beta.6" isn't a pack "15.0.0" at "beta.6".
+    if let Some((v, tag)) = stem.split_once('-')
+        && v.contains('.')
+        && v.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && ["alpha", "beta", "rc", "pre"].iter().any(|t| tag.starts_with(t))
+    {
+        return stem.to_string();
+    }
+    let label = pack_version_label(file_name);
+    if !label.is_empty() {
+        return label;
+    }
+    let version = |s: &str| s.contains('.') && s.trim_start_matches('v').starts_with(|c: char| c.is_ascii_digit());
+    // "14.1.2 for 26.2": the version, then the Minecraft one.
+    let last = stem.split(" for ").next().and_then(|s| s.rsplit(' ').next()).unwrap_or_default();
+    if !version(stem) && version(last) { last } else { stem }.to_string()
 }
 
 /// The version to name in "pack vX is out", from a Hopper Server's
@@ -1539,7 +1566,24 @@ pub fn newer_pack_label(check: &serde_json::Value) -> Option<String> {
 
 #[cfg(test)]
 mod pack_version_label_tests {
-    use super::pack_version_label;
+    use super::{pack_version_label, pack_version_or_name};
+
+    #[test]
+    fn names_with_spaces() {
+        for (file, want) in [
+            ("Cobblemon Official Modpack [Fabric] 1.8.3.zip", "1.8.3"),
+            ("Server Files - Cobblemon Modpack [Fabric] 1.8.1.zip", "1.8.1"),
+            ("ATM10-8.6.zip", "8.6"),
+            ("My pack.zip", "My pack"),
+            ("15.0.0-beta.6", "15.0.0-beta.6"),
+            ("1.21.11-2.1", "2.1"),
+            ("14.1.2 for 26.2", "14.1.2 for 26.2"),
+            ("Optimized 14.1.2 for 26.2", "14.1.2"),
+            ("", ""),
+        ] {
+            assert_eq!(pack_version_or_name(file), want, "{file}");
+        }
+    }
 
     #[test]
     fn real_pack_file_names() {
@@ -1550,9 +1594,10 @@ mod pack_version_label_tests {
             ("ATM10-8.6.zip", "8.6"),
             ("Fabulously.Optimized-13.6.0.zip", "13.6.0"),
             ("Create-Live-1.5.zip", "1.5"),
-            ("RLCraft-v2.9.3.zip", "v2.9.3"),
+            ("RLCraft-v2.9.3.zip", "2.9.3"),
             ("Abibliophobia-3.1.0.zip", "3.1.0"),
             ("Server Optimization 1.21.11-2.1.mrpack", "2.1"),
+            ("Fabulously.Optimized-v15.0.0-beta.6.mrpack", "15.0.0-beta.6"),
         ] {
             assert_eq!(pack_version_label(file), want, "{file}");
         }

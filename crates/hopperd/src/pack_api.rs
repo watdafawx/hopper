@@ -15,7 +15,7 @@
 //! [`LINK`] written when the panel makes a server from a pack without
 //! one, else from the server's `hopper.json`.
 
-use crate::api::{ApiError, ApiResult, bad, not_found, require, require_owner};
+use crate::api::{ApiError, ApiResult, bad, not_found, require};
 use crate::servers::Entry;
 use crate::App;
 use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
@@ -44,7 +44,6 @@ pub fn routes() -> Router<Arc<App>> {
         // pack's is megabytes, past axum's 2 MB default.
         .route("/api/v1/servers/{id}/pack/apply", post(apply).layer(DefaultBodyLimit::max(APPLY_MAX_BODY)))
         .route("/api/v1/servers/{id}/pack/put-back", post(put_back))
-        .route("/api/v1/settings/pack-switch", get(switch_setting).put(set_switch_setting))
         .route("/api/v1/pack-updates", get(all_updates))
         .route("/api/v1/jobs/{job}", get(job))
         .route("/api/v1/jobs/{job}/cancel", post(cancel))
@@ -439,76 +438,6 @@ async fn plan(
         Ok(out)
     });
     Ok(Json(json!({ "job": job })))
-}
-
-#[derive(Deserialize)]
-struct SwitchQuery {
-    #[serde(default)]
-    server: Option<String>,
-}
-
-/// How switching a server's pack version treats its changes: the default
-/// (clean or not) and, with `?server=`, that server's own choice.
-async fn switch_setting(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    method: Method,
-    Query(q): Query<SwitchQuery>,
-) -> ApiResult<Json<Value>> {
-    require(&app, &headers, &method)?;
-    let cfg = app.cfg.read().unwrap();
-    let clean = q
-        .server
-        .as_deref()
-        .and_then(|id| cfg.pack_update_clean.get(id).copied())
-        .unwrap_or(cfg.pack_update_clean_default);
-    Ok(Json(json!({ "compare": cfg.compare_before_switch, "clean_default": cfg.pack_update_clean_default, "clean": clean })))
-}
-
-#[derive(Deserialize)]
-struct SwitchBody {
-    #[serde(default)]
-    compare: Option<bool>,
-    /// The default for servers that haven't picked (owner only).
-    #[serde(default)]
-    clean_default: Option<bool>,
-    /// One server's choice: `server` with `clean`.
-    #[serde(default)]
-    server: Option<String>,
-    #[serde(default)]
-    clean: Option<bool>,
-}
-
-async fn set_switch_setting(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    method: Method,
-    Json(b): Json<SwitchBody>,
-) -> ApiResult<Json<Value>> {
-    // The defaults are the owner's; a server's own choice anyone who may
-    // update it.
-    if b.compare.is_some() || b.clean_default.is_some() {
-        require_owner(&app, &headers, &method)?;
-    } else {
-        require(&app, &headers, &method)?;
-    }
-    if let Some(id) = &b.server
-        && app.servers.get(id).is_none()
-    {
-        return Err(not_found("server"));
-    }
-    let mut cfg = app.cfg.write().unwrap();
-    if let Some(c) = b.compare {
-        cfg.compare_before_switch = c;
-    }
-    if let Some(c) = b.clean_default {
-        cfg.pack_update_clean_default = c;
-    }
-    if let (Some(id), Some(c)) = (b.server, b.clean) {
-        cfg.pack_update_clean.insert(id, c);
-    }
-    cfg.save(&app.data_dir).map_err(|e| bad(format!("{e:#}")))?;
-    Ok(Json(json!({ "ok": true })))
 }
 
 /// What the web panel shows of a plan.

@@ -463,6 +463,12 @@ pub fn set(text: &str, path: &[String], key: &str, v: &Value) -> Result<String, 
     toml_fmt::set(text, path, key, v)
 }
 
+/// TOML `text` with the setting `path`/`key` added (its tables too, when
+/// missing).
+pub(crate) fn insert_toml(text: &str, path: &[String], key: &str, v: &Value) -> Result<String, String> {
+    toml_fmt::insert(text, path, key, v)
+}
+
 /// The settings in `text`, read as `f`.
 pub fn parse_as(f: Format, text: &str) -> Result<Vec<Section>, String> {
     let mut s = match f {

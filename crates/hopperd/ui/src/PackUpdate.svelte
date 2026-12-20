@@ -60,8 +60,8 @@
   }
 
   // ---- preparing the update ----
-  // Keep changes (the default) or a clean update (every pack mod and file
-  // becomes the pack's): this server's own last choice, else the default.
+  // Every update starts on Keep changes; a clean update (every pack mod and
+  // file becomes the pack's) is picked per update, never saved.
   let clean = $state(false);
   let plan = $state(null);
   let planErr = $state('');
@@ -136,16 +136,14 @@
   function setClean(on) {
     if (clean === on || applying) return;
     clean = on;
-    api('/settings/pack-switch', { method: 'PUT', body: { server: server.id, clean: on } }).catch((e) => say(e.message, true));
     updateErr = '';
     section = null;
     // The same comparison serves both kinds: only the picks start over.
     if (plan) defaults(plan);
   }
 
-  onMount(async () => {
+  onMount(() => {
     loadLog();
-    clean = await api(`/settings/pack-switch?server=${encodeURIComponent(server.id)}`).then((s) => s.clean, () => true);
     prepare();
   });
 
@@ -685,7 +683,7 @@
             {@render sumRow(Check, 'green', keptOpen, () => (keptOpen = !keptOpen), keptBody)}
             {#if keptOpen}<div class="area">{#each result.stayed.slice(0, LIST_CAP) as rel (rel)}{@render editRow(rel, false)}{/each}</div>{/if}
           {:else}
-            <div class="small row"><Check size={14} class="greent" /><span>Every file that differed is now the pack's.</span></div>
+            <div class="small row"><Check size={14} class="greent" /><span>Nothing of yours was in the way.</span></div>
           {/if}
           <div class="small row players"><TriangleAlert size={14} class="goldt" /><span>Players need {fromTo[1]} to join. Friends synced in Hopper get it by themselves.</span></div>
         </div>

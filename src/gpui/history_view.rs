@@ -574,8 +574,9 @@ impl BackupsView {
         let chevron = gpui_kit::component::Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).small();
         let lead = self.set_lead(set, faces, chevron.clone(), cx);
         let muted = cx.theme().muted_foreground;
+        let (verb, to) = pack.words();
         // "Updated pack All the Mods 10 to 1.80.0" ("Rolled back pack ..."
-        // once Undo all put it back, in the muted colour of put-back rows),
+        // to an older one; muted once Undo all did it, like put-back rows),
         // the pack's name cut short first when the row is narrow.
         let title = h_flex()
             .gap_1()
@@ -585,11 +586,11 @@ impl BackupsView {
                 div()
                     .flex_none()
                     .whitespace_nowrap()
-                    .text_color(change_color(Change::Updated, !pack.undone, cx))
-                    .child(if pack.undone { "Rolled back pack" } else { "Updated pack" }),
+                    .text_color(change_color(if pack.goes_back() { Change::RolledBack } else { Change::Updated }, !pack.undone, cx))
+                    .child(verb),
             )
             .child(div().min_w_0().truncate().whitespace_nowrap().font_semibold().child(pack.name.clone()))
-            .when(!pack.version.is_empty(), |r| r.child(div().flex_none().whitespace_nowrap().child(format!("to {}", pack.version))))
+            .when(!pack.version.is_empty(), |r| r.child(div().flex_none().whitespace_nowrap().child(format!("{to} {}", pack.version))))
             .when(faces, |r| r.child(div().flex_none().text_color(muted).child(chevron)));
         // What it did, counted: a chip per kind, its configs last.
         let (_, rest) = set.pack_parts();
@@ -953,10 +954,14 @@ impl BackupsView {
                     cx.notify();
                     return;
                 };
-                this.after_undo(&done, roll_back, window, cx);
+                undone(&this.store, &this.root, &done, cx);
+                if !pack_back(&pack_said) {
+                    this.say_put_back(&done, false, roll_back, window, cx);
+                }
+                this.changed(cx);
                 this.store.update(cx, |s, _| s.version_went_back(&this.root, was));
                 if let Some((name, r)) = pack_said {
-                    this.say_pack(&name, &r, window, cx);
+                    this.say_pack(&name, &r, false, window, cx);
                 }
                 if let Some(r) = mc_said {
                     say_minecraft(&r, window, cx);
@@ -1040,9 +1045,11 @@ impl BackupsView {
             this.update_in(cx, |this, window, cx| {
                 this.busy = None;
                 let paths: Vec<std::path::PathBuf> = done.iter().map(std::path::PathBuf::from).collect();
-                this.say_put_back(&paths, restart, roll_back, window, cx);
+                if !pack_back(&pack_said) {
+                    this.say_put_back(&paths, restart, roll_back, window, cx);
+                }
                 if let Some((name, r)) = pack_said {
-                    this.say_pack(&name, &r, window, cx);
+                    this.say_pack(&name, &r, restart, window, cx);
                 }
                 if let Some(r) = mc_said {
                     say_minecraft(&r, window, cx);
@@ -1077,13 +1084,14 @@ impl BackupsView {
     }
 
     /// What happened to the pack's own record after Undo all on its update.
-    fn say_pack(&self, name: &str, r: &hopper::undo::PackRestore, window: &mut Window, cx: &mut Context<Self>) {
+    fn say_pack(&self, name: &str, r: &hopper::undo::PackRestore, restart: bool, window: &mut Window, cx: &mut Context<Self>) {
         use hopper::undo::PackRestore;
+        let hint = if restart { " Restart the server to load it." } else { "" };
         match r {
             PackRestore::Restored { version } if !version.is_empty() => {
-                window.push_notification(Notification::success(format!("{name} is back at {version}.")), cx)
+                window.push_notification(Notification::success(format!("{name} is back at {version}.{hint}")), cx)
             }
-            PackRestore::Restored { .. } => window.push_notification(Notification::success(format!("{name} is back at its old version.")), cx),
+            PackRestore::Restored { .. } => window.push_notification(Notification::success(format!("{name} is back at its old version.{hint}")), cx),
             PackRestore::Moved { version } if !version.is_empty() => window.push_notification(
                 Notification::warning(format!("{name} was updated again after this; its version stays {version}.")),
                 cx,
@@ -1098,13 +1106,6 @@ impl BackupsView {
         if matches!(r, PackRestore::Restored { .. }) {
             self.store.read(cx).check_pack_updates();
         }
-    }
-
-    /// Tells the store and the user what came back.
-    fn after_undo(&mut self, done: &[std::path::PathBuf], roll_back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        undone(&self.store, &self.root, done, cx);
-        self.say_put_back(done, false, roll_back, window, cx);
-        self.changed(cx);
     }
 
     /// The version this entry was is gone from its site: offers the ones it
@@ -1477,8 +1478,12 @@ pub(crate) fn queue_undo(
         [one] => format!("{verb} {}", one.name),
         many => format!("{verb} {}", hopper::words::count(many.len(), "file")),
     };
-    Some(s.queue_work(root, title, move |_| {
+    Some(s.queue_work(root, title, move |job| {
         crate::store::fresh(&mut inst);
+        if let Err(e) = hopper::undo::get_ready(&inst, &files, job) {
+            let errors = if job.is_cancelled() { Vec::new() } else { vec![format!("{e:#}")] };
+            return UndoDone { done: Vec::new(), gone: None, website: Vec::new(), errors, pack_said: None, mc_said: None };
+        }
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let mut done = Vec::new();
         let mut gone: Option<(Saved, Gone)> = None;
@@ -1530,6 +1535,70 @@ pub(crate) fn queue_undo(
         });
         UndoDone { done, gone, website, errors, pack_said, mc_said }
     }))
+}
+
+/// "Undo update" in the update panel: Undo all on the History entry of the
+/// pack update started at `since`. `then` hears the version it is back on,
+/// when all of it came back: the panel says so.
+pub(crate) fn undo_update(
+    store: &Entity<crate::store::Store>,
+    root: &std::path::Path,
+    since: u64,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(Option<String>, &mut App) + 'static,
+) {
+    let (store, root) = (store.clone(), root.to_path_buf());
+    window
+        .spawn(cx, async move |cx| {
+            let r2 = root.clone();
+            let sets = cx.background_spawn(async move { hopper::backups::history(&r2) }).await;
+            let set = sets.into_iter().filter(|s| s.when >= since as i64).find(|s| s.pack.as_ref().is_some_and(|p| !p.undone));
+            let slot = cx
+                .update(|window, cx| {
+                    let queued = set.and_then(|s| {
+                        let files = s.files.into_iter().filter(|f| f.change.undoable()).collect();
+                        queue_undo(store.read(cx), &root, files, s.pack, None)
+                    });
+                    if queued.is_none() {
+                        window.push_notification(Notification::error("This update isn't in History any more, so it can't be undone."), cx);
+                    }
+                    queued
+                })
+                .ok()
+                .flatten();
+            let got = match slot {
+                Some(s) => crate::store::work_done(cx.background_executor().clone(), s).await,
+                None => None,
+            };
+            cx.update(|window, cx| {
+                let Some(UndoDone { done, gone, website, errors, pack_said, .. }) = got else { return then(None, cx) };
+                undone(&store, &root, &done, cx);
+                let back_on = match pack_said {
+                    Some((_, hopper::undo::PackRestore::Restored { version })) => {
+                        store.read(cx).check_pack_updates();
+                        Some(version)
+                    }
+                    Some((name, hopper::undo::PackRestore::Moved { version })) => {
+                        window.push_notification(Notification::warning(format!("{name} was updated again after this; its version stays {version}.")), cx);
+                        None
+                    }
+                    _ => None,
+                };
+                for e in errors {
+                    window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx);
+                }
+                if let Some((f, g)) = gone {
+                    window.push_notification(Notification::error(format!("{}: {g}. Pick another version from History.", f.name)), cx);
+                }
+                for (f, w) in website {
+                    get_from_website(&store, &root, f, w, window, cx);
+                }
+                then(back_on, cx);
+            })
+            .ok();
+        })
+        .detach();
 }
 
 /// After an Undo: the instance is read again and jars with no entry
@@ -1628,4 +1697,10 @@ fn roll_back_row(choices: &[hopper::cf::File], i: usize, closest: usize, now: us
         .child(div().flex_1().min_w_0().truncate().child(hopper::undo::version_of(&file.file_name)))
         .child(widgets::caption([hint, date].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "), cx).text_xs());
     if i == now { widgets::row_selected(row, cx) } else { row }.into_any_element()
+}
+
+/// Whether Undo put a whole pack back: saying so is enough, no second
+/// toast counting its files.
+fn pack_back(said: &Option<(String, hopper::undo::PackRestore)>) -> bool {
+    matches!(said, Some((_, hopper::undo::PackRestore::Restored { .. })))
 }

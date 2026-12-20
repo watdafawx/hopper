@@ -466,12 +466,12 @@ impl UpdatePreview {
         let again = Retry { picks: saved, clean, bring, job: 0, error: String::new() };
         let s = v.store.read(cx);
         let needs = Needs::of(s, &server);
-        let (shown_root, to_v) = (shown.server.root.clone(), hopper::undo::version_of(&p.plan.file.file_name));
+        let (shown_root, to_v) = (shown.server.root.clone(), hopper::instance_ops::pack_version_label(&p.plan.file.file_name));
         let failed = ServerTarget { apply: None, ..shown.clone() };
         let name = shown.server.name.clone();
         let id = s.spawn_job_id(format!("{} → {}", server.name, p.plan.file.display_name), move |job| {
             job.announce();
-            let to = hopper::undo::version_of(&p.plan.file.file_name);
+            let to = hopper::instance_ops::pack_version_label(&p.plan.file.file_name);
             let done_title = hopper::jobs::pack_done_title(&name, &to, p.from_file_id, p.plan.file.id);
             job.toast(done_title, format!("{name} didn't update"));
             let inst = failed.inst.clone();
@@ -516,7 +516,7 @@ impl UpdatePreview {
             });
             Ok(crate::store::Msg::ServersChanged)
         });
-        s.note_pack_job(&shown_root, id, to_v);
+        s.note_pack_job(&shown_root, id, if to_v.is_empty() { "Updating".into() } else { format!("Updating to {to_v}") });
         applying(|m| m.insert(id, ServerTarget { apply: Some(id), ..shown }));
         view.update(cx, |v, cx| {
             if let Some(t) = v.server.as_mut() {
@@ -1862,8 +1862,7 @@ pub fn open_server_to(store: Entity<Store>, server: ServerInfo, inst: Instance, 
     }
     let latest = store.read(cx).pack_update(&inst).cloned();
     // "Clean update" picked beside the version list counts here too.
-    let clean = file.is_some() && store.read(cx).settings().clean_update(&server.root);
-    let t = ServerTarget { clean, ..target(server, inst, latest, file.into_iter().collect(), false) };
+    let t = target(server, inst, latest, file.into_iter().collect(), false);
     show_server(store, t, None, window, cx);
 }
 
@@ -1915,7 +1914,7 @@ fn show_with(store: Entity<Store>, t: ServerTarget, job: Option<u64>, done: Opti
         let job = if applying { t.job } else { job };
         let clean = retry.as_ref().map_or(t.clean, |r| r.clean);
         let t_compared = t.splan.as_ref().is_none_or(|p| p.plan.compared);
-        let mut v = UpdatePreview::new(store.clone(), root, Some(ServerTarget { job, ..t }), String::new(), window, cx);
+        let mut v = UpdatePreview::new(store.clone(), root, Some(ServerTarget { job, ..t }), String::new());
         // Its state decides what can be pressed: redraw when it changes.
         v.flow._store = Some(cx.observe(&store, |_, _, cx| cx.notify()));
         v.tab = 1;

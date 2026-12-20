@@ -383,6 +383,12 @@ pub struct LibraryView {
     config_panel: Option<Entity<crate::configs_tab::ConfigPanel>>,
     /// A config button was pressed: the panel is made on the next draw.
     pending_config: Option<(PathBuf, String)>,
+    /// The pack update panel, and the instance it is about. Closed, it is
+    /// kept: opening it again shows what was already worked out.
+    pack: Option<(PathBuf, Entity<crate::pack_panel::PackPanel>, Subscription)>,
+    pack_open: bool,
+    /// Play was clicked in it: started on the next draw, which has the window.
+    pending_play: Option<PathBuf>,
     config_sub: Option<Subscription>,
     /// Bumped whenever the right-hand dock changes hands, so a click beside
     /// a panel that opens another one doesn't close the new one too (see
@@ -421,6 +427,9 @@ enum Dock {
     /// A mod's (or an author's) page.
     Peek,
     Friends,
+    /// The pack update. Under a config file or a mod's page it waits, and is
+    /// back when that closes (its own rows open mod pages).
+    Pack,
 }
 
 impl LibraryView {
@@ -443,9 +452,72 @@ impl LibraryView {
             Some(Dock::Peek)
         } else if self.friends_open {
             Some(Dock::Friends)
+        } else if self.pack_shown().is_some() {
+            Some(Dock::Pack)
         } else {
             None
         }
+    }
+
+    /// The pack update panel, on the instance it is about.
+    fn pack_shown(&self) -> Option<&Entity<crate::pack_panel::PackPanel>> {
+        self.pack.as_ref().filter(|(root, ..)| self.pack_open && self.selected.as_ref() == Some(root)).map(|(_, p, _)| p)
+    }
+
+    /// Opens the pack update panel of `root` for `file`; `back`: an older
+    /// version than the installed one.
+    pub fn open_pack(&mut self, root: PathBuf, file: hopper::cf::File, back: bool, cx: &mut Context<Self>) {
+        if !self.select(root.clone(), cx) || !self.take_dock(Dock::Pack, cx) {
+            return;
+        }
+        self.pack_open = true;
+        if let Some((_, p, _)) = self.pack.as_ref().filter(|(r, ..)| *r == root) {
+            p.update(cx, |p, cx| p.show(file, back, cx));
+            return;
+        }
+        let store = self.store.clone();
+        let p = cx.new(|cx| crate::pack_panel::PackPanel::new(store, root.clone(), file, back, cx));
+        let sub = cx.subscribe(&p, |this, _, e: &crate::pack_panel::PackPanelEvent, cx| this.pack_event(e, cx));
+        self.pack = Some((root, p, sub));
+        cx.notify();
+    }
+
+    /// Back to the update panel of `root`, as it was left: a running update
+    /// or how it went.
+    pub fn show_pack(&mut self, root: &Path, cx: &mut Context<Self>) {
+        if !self.pack.as_ref().is_some_and(|(r, ..)| r == root) {
+            let Some(d) = self.store.read(cx).pack_done(root) else { return };
+            return self.open_pack(root.to_path_buf(), d.plan.file.clone(), d.back, cx);
+        }
+        if self.select(root.to_path_buf(), cx) && self.take_dock(Dock::Pack, cx) {
+            self.pack_open = true;
+        }
+        cx.notify();
+    }
+
+    /// The pack update panel is in view and says how job `id` went.
+    pub fn pack_tells(&self, id: u64, cx: &App) -> bool {
+        self.dock_tenant(cx) == Some(Dock::Pack) && self.pack_shown().is_some_and(|p| p.read(cx).tells(id))
+    }
+
+    fn pack_event(&mut self, e: &crate::pack_panel::PackPanelEvent, cx: &mut Context<Self>) {
+        use crate::pack_panel::PackPanelEvent;
+        match e {
+            PackPanelEvent::Close => self.dismiss_dock(Dock::Pack, cx),
+            // The window starts it on its next draw.
+            PackPanelEvent::Play => self.pending_play = self.pack.as_ref().map(|(r, ..)| r.clone()),
+            // The panel says it, when it's in view.
+            PackPanelEvent::Undone(v) if self.dock_tenant(cx) != Some(Dock::Pack) || self.pack_shown().is_none() => {
+                let said = format!("Back on {v}, exactly as it was.");
+                self.store.update(cx, |_, cx| cx.emit(store::StoreEvent::Notice(said, false)));
+            }
+            PackPanelEvent::Undone(_) => {}
+            PackPanelEvent::Project(id) => {
+                let id = *id;
+                self.addons.update(cx, |a, cx| a.open_peek(id, cx));
+            }
+        }
+        cx.notify();
     }
 
     /// Makes `who` the dock's only tenant: the other two close, so nothing
@@ -464,6 +536,9 @@ impl LibraryView {
         if who != Dock::Friends && self.friends_open {
             self.friends_open = false;
             self.friends.update(cx, |f, cx| f.shown(false, cx));
+        }
+        if who == Dock::Friends {
+            self.pack_open = false;
         }
         if who != Dock::Peek {
             let peek = self.addons.read(cx).peek().clone();
@@ -521,6 +596,12 @@ impl LibraryView {
                 self.request_close_config(cx);
             }
             Dock::Friends => self.set_friends(false, cx),
+            // An update goes on: the header and Tasks show it.
+            Dock::Pack => {
+                self.dock_gen += 1;
+                self.pack_open = false;
+                cx.notify();
+            }
             Dock::Peek => {
                 let peek = self.addons.read(cx).peek().clone();
                 peek.update(cx, |p, cx| p.dismiss_peek(cx));
@@ -876,6 +957,9 @@ impl LibraryView {
             configs,
             config_panel: None,
             pending_config: None,
+            pack: None,
+            pack_open: false,
+            pending_play: None,
             config_sub: None,
             dock_gen: 0,
             dock_armed: None,
@@ -1901,8 +1985,8 @@ impl LibraryView {
             sub.push_str(&format!(" · v{}", p.version));
         }
         // A pack update runs behind its closed dialog: the row says how far.
-        let pack_job = store.pack_job(root).map(|(to, j)| {
-            sub = pack_job_line(&to, &j);
+        let pack_job = store.pack_job(root).map(|(doing, j)| {
+            sub = pack_job_line(&doing, &j);
             j.progress
         });
         let name = inst.name.clone();
@@ -2470,7 +2554,7 @@ impl LibraryView {
                 None => "Update pack".to_string(),
             });
         }
-        store.pack_job(&inst.root).map(|(to, j)| pack_job_line(&to, &j))
+        store.pack_job(&inst.root).map(|(doing, j)| pack_job_line(&doing, &j))
     }
 
     /// `chip`: how much it says (`FactFold::chip`): 0 all its words,
@@ -2507,8 +2591,8 @@ impl LibraryView {
                 .when(!words.is_empty(), |b| b.label(words.clone()))
                 .disabled(store.hold_reason(&inst.root).is_some())
                 .tooltip(tip)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    crate::pack_update::open(this.store.clone(), root.clone(), f.clone(), window, cx)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_pack(root.clone(), f.clone(), false, cx)
                 }));
             // What the update brings, without starting anything: Update
             // downloads the new pack to compare it.
@@ -2530,11 +2614,22 @@ impl LibraryView {
         let (_, j) = store.pack_job(&inst.root)?;
         let words = match (chip == 0, j.progress) {
             (true, _) => full.clone(),
+            // The last files come from the website one by one, each with a
+            // progress of its own.
+            _ if j.detail.contains("CurseForge website") => "Finishing".into(),
+            (_, Some(p)) if p >= 1.0 => "Finishing".into(),
             (_, Some(p)) => format!("{}%", (p.clamp(0.0, 1.0) * 100.0).floor() as u32),
             (_, None) => "Updating".into(),
         };
         let b = Button::new("update-pack-busy").outline().xsmall().icon(IconName::Download).label(words.clone());
-        let b = widgets::busy_button(b, j.progress, cx).tooltip(format!("{full}{now_line}. Tasks has the details"));
+        let b = widgets::busy_button(b, j.progress, cx);
+        // Started from the panel: back to it.
+        let b = if self.pack.as_ref().is_some_and(|(r, ..)| *r == inst.root) {
+            let root = inst.root.clone();
+            b.disabled(false).tooltip(format!("{full}{now_line}. Show the update")).on_click(cx.listener(move |this, _, _, cx| this.show_pack(&root, cx)))
+        } else {
+            b.tooltip(format!("{full}{now_line}. Tasks has the details"))
+        };
         Some((div().flex_none().child(b).into_any_element(), words))
     }
 
@@ -3806,6 +3901,9 @@ impl Render for LibraryView {
             crate::config_pushes::send_snapshot(&root, &server);
             crate::config_pushes::check(&self.store, &root, &server, window, cx);
         }
+        if let Some(root) = self.pending_play.take() {
+            self.play(&root, window, cx);
+        }
         if let Some((root, file)) = self.pending_config.take() {
             self.make_config_panel(root, file, window, cx);
         }
@@ -3821,7 +3919,8 @@ impl Render for LibraryView {
         // share alone left the page nothing at 960 px with the dock at its
         // widest.
         let win = window.viewport_size().width / window.rem_size();
-        let docked = config_panel.is_some() || peek.is_some() || friends_shown;
+        let pack_shown = self.dock_tenant(cx) == Some(Dock::Pack);
+        let docked = config_panel.is_some() || peek.is_some() || friends_shown || pack_shown;
         // Too narrow (a small window at high zoom) for the page to stay
         // readable beside even the smallest dock: the dock floats over the
         // page's right edge instead, and the list folds only for its own sake.
@@ -3858,8 +3957,19 @@ impl Render for LibraryView {
         } else {
             0.0
         };
+        let pack = self.pack_shown().filter(|_| pack_shown).cloned();
+        if let (Some(p), Some((root, ..))) = (&pack, &self.pack) {
+            let n = self.addons.read(cx).stops(root);
+            p.update(cx, |p, cx| p.set_stops(n, cx));
+        }
+        let pack_w = pack.as_ref().map_or(0.0, |p| {
+            if p.read(cx).cap_to(dock_cap) {
+                p.update(cx, |_, cx| cx.notify());
+            }
+            p.read(cx).panel_width(window, cx)
+        });
         // A floating dock takes nothing from the page.
-        self.detail_w = win - side - if overlay { 0.0 } else { peek_w + config_w + friends_w };
+        self.detail_w = win - side - if overlay { 0.0 } else { peek_w + config_w + friends_w + pack_w };
         // The page's header, tabs and toolbars fit themselves to this in
         // the same frame, so they keep up with a dragged edge. After the
         // dock cap and the list fold: that's the room the page really gets.
@@ -3920,6 +4030,8 @@ impl Render for LibraryView {
             let d = self.dismissable(Dock::Config, config_w, c, cx).into_any_element();
             place(d, config_w, cx)
         });
+        // Stays open on a click beside it: the page is used meanwhile.
+        let pack = pack.map(|p| place(div().flex_none().h_full().w(rems(pack_w)).child(p).into_any_element(), pack_w, cx));
         let peek = peek.map(|p| place(p.into_any_element(), peek_w, cx));
         h_flex()
             .id("library")
@@ -3939,6 +4051,7 @@ impl Render for LibraryView {
             .child(self.sidebar(list, cx))
             .child(page)
             .children(friends_panel)
+            .children(pack)
             .children(peek)
             .children(config_panel)
             .child(self.logo_layer.clone())
@@ -4014,7 +4127,8 @@ impl LibraryView {
     /// one is open on a tab that shows it.
     fn peek_shown(&self, cx: &App) -> Option<Entity<crate::browse::BrowseView>> {
         Some(self.addons.read(cx).peek().clone()).filter(|p| {
-            (self.tab.class().is_some() || matches!(self.tab, InstTab::Server | InstTab::Datapacks))
+            // Over the pack update on any tab: its rows open mod pages.
+            (self.tab.class().is_some() || matches!(self.tab, InstTab::Server | InstTab::Datapacks) || self.pack_shown().is_some())
                 && self.selected.is_some()
                 && p.read(cx).is_open()
         })
@@ -4317,13 +4431,13 @@ fn instance_menu(
 
 /// A running pack update in a line: "Updating to 1.80.0 · 66%", or what
 /// it waits on ("Updating to 1.80.0 · getting 2 files from CurseForge").
-pub(crate) fn pack_job_line(to: &str, j: &hopper::jobs::JobState) -> String {
-    let what = if to.is_empty() { "Updating".to_string() } else { format!("Updating to {to}") };
+pub(crate) fn pack_job_line(what: &str, j: &hopper::jobs::JobState) -> String {
     if j.detail.contains("CurseForge website") {
         return format!("{what} · getting files from CurseForge");
     }
     match j.progress {
+        Some(p) if p >= 1.0 => format!("{what} · finishing"),
         Some(p) => format!("{what} · {}%", (p.clamp(0.0, 1.0) * 100.0).floor() as u32),
-        None => what,
+        None => what.to_string(),
     }
 }

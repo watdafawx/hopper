@@ -229,7 +229,7 @@ pub enum Follow {
 
 /// Settings files of client-only mods whose names don't say so: video
 /// (Sodium and its forks, shader loaders), minimaps, JEI's layout.
-const CLIENT_FILES: [&str; 10] = [
+const CLIENT_FILES: [&str; 11] = [
     "sodium-options",
     "sodium-extra-options",
     "embeddium-options",
@@ -240,6 +240,8 @@ const CLIENT_FILES: [&str; 10] = [
     "xaeroworldmap",
     "config/journeymap/",
     "config/jei/",
+    // NeoForge's own: this PC's window size.
+    "config/fml.toml",
 ];
 
 /// A file that stays each player's own in a group pack update: Minecraft's
@@ -253,6 +255,19 @@ pub fn player_own(rel: &str) -> bool {
     crate::packdiff::keep_local(&r)
         || crate::packdiff::keep_local(name)
         || crate::configindex::side_of(&r) == crate::configindex::Side::Client
+        || crate::configsync::personal_file(&r)
+        || CLIENT_FILES.iter().any(|c| low.contains(c))
+}
+
+/// What even "Wipe my changes" leaves: keybinds, video settings, the server
+/// list, minimaps and waypoints. Narrower than [`player_own`]: a mod's
+/// `-client` settings are settings, and a wipe is for those.
+pub fn survives_wipe(rel: &str) -> bool {
+    let r = rel.replace('\\', "/");
+    let name = r.rsplit('/').next().unwrap_or(&r);
+    let low = r.to_ascii_lowercase();
+    crate::packdiff::keep_local(&r)
+        || crate::packdiff::keep_local(name)
         || crate::configsync::personal_file(&r)
         || CLIENT_FILES.iter().any(|c| low.contains(c))
 }

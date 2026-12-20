@@ -385,6 +385,48 @@ pub fn short_version(file_name: &str) -> String {
     v
 }
 
+/// The version to show beside a mod that changes: [`short_version`], else a
+/// dotted number set apart some other way, else the whole name.
+/// "drippyloadingscreen_neoforge_3.1.5_MC_1.21.1.jar" -> "3.1.5",
+/// "Explorify v1.6.5.mod.jar" -> "v1.6.5".
+pub fn shown_version(file_name: &str) -> String {
+    if let Some(v) = beside_year_minecraft(file_name) {
+        return v;
+    }
+    let trim = |s: &str| s.strip_suffix(".mod").unwrap_or(s).to_string();
+    let v = short_version(file_name);
+    if !v.is_empty() {
+        return trim(&v);
+    }
+    let name = file_name.to_ascii_lowercase();
+    let stem = name.trim_end_matches(".jar");
+    stem.split(['-', '_', ' ', '+'])
+        .map(trim)
+        .find(|p| p.contains('.') && looks_like_version(p) && !looks_like_minecraft_version(p))
+        .unwrap_or_else(|| file_name.trim_end_matches(".jar").to_string())
+}
+
+/// The mod's version in a name that also has a Minecraft version named by
+/// year: "1.17.2" of "ImmediatelyFast-Fabric-1.17.2-26.3.jar". `None` when
+/// there's no such pair ("cloth-config-fabric-26.3.172.jar").
+fn beside_year_minecraft(file_name: &str) -> Option<String> {
+    let name = file_name.to_ascii_lowercase();
+    let parts: Vec<&str> = name.trim_end_matches(".jar").split(['-', '+']).collect();
+    // "26.3", "mc26.3", "26.3.0": how many numbers it has.
+    let year = |s: &str| {
+        let n: Vec<u32> = s.strip_prefix("mc").unwrap_or(s).split('.').map(|p| p.parse().ok()).collect::<Option<_>>()?;
+        (matches!(n.len(), 2 | 3) && (26..=40).contains(&n[0]) && (1..=4).contains(&n[1]) && n.get(2).is_none_or(|p| *p < 10)).then_some(n.len())
+    };
+    let tag = parts.iter().find(|p| year(p).is_some())?;
+    let rest: Vec<&str> = parts.iter().copied().filter(|p| year(p).is_none()).collect();
+    let start = rest.iter().position(|p| p.contains('.') && looks_like_version(p))?;
+    // "jei-1.21.1-26.3.1": that one is the mod's, for Minecraft 1.21.1.
+    if looks_like_minecraft_version(rest[start]) && year(tag) == Some(3) && !tag.starts_with("mc") {
+        return None;
+    }
+    Some(rest[start..].iter().copied().take_while(|p| looks_like_version(p)).collect::<Vec<_>>().join("-"))
+}
+
 /// "journeymap-neoforge-1.21.1-6.0.0-beta.77.jar" -> "journeymap-neoforge".
 pub fn strip_version_suffix(file_name: &str) -> String {
     let name = file_name.strip_suffix(".jar").unwrap_or(file_name);
@@ -548,6 +590,26 @@ displayTest=\"MATCH_VERSION\"
             "1.38.0-2266"
         );
         assert_eq!(short_version("foo-7-beta.jar"), "7-beta");
+        assert_eq!(shown_version("All the Mods 10-8.6.jar"), "8.6");
+        assert_eq!(shown_version("drippyloadingscreen_neoforge_3.1.5_MC_1.21.1.jar"), "3.1.5");
+        assert_eq!(shown_version("Explorify v1.6.5.mod.jar"), "v1.6.5");
+        assert_eq!(shown_version("Explorify-v1.6.6.mod.jar"), "v1.6.6");
+        assert_eq!(shown_version("SomeMod.jar"), "SomeMod");
+        // Minecraft 26.3 beside the mod's own version, both ways mods write it.
+        for (file, want) in [
+            ("ImmediatelyFast-Fabric-1.17.2-26.3.jar", "1.17.2"),
+            ("ImmediatelyFast-Fabric-1.17.1+26.3.jar", "1.17.1"),
+            ("entityculling-fabric-1.12.3-mc26.3.jar", "1.12.3"),
+            ("controlify-3.5.3+mc26.3-universal.jar", "3.5.3"),
+            ("dynamic-fps-3.11.10+minecraft-26.3.0-fabric.jar", "3.11.10"),
+            ("polytone-26.3-6.9.1-fabric.jar", "6.9.1"),
+            ("animatica-0.7.1-beta.1-26.3-fabric.jar", "0.7.1-beta.1"),
+            ("animatica-0.7.0+beta.3+26.3-fabric.jar", "0.7.0-beta.3"),
+            ("cloth-config-fabric-26.3.172.jar", "26.3.172"),
+            ("jei-1.21.1-neoforge-26.3.1.jar", "26.3.1"),
+        ] {
+            assert_eq!(shown_version(file), want, "{file}");
+        }
         assert_eq!(
             version_from_file_name("integrateddynamics-1.21.1-neoforge-1.38.0-2266.jar"),
             "1.38.0-2266"

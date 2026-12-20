@@ -126,7 +126,8 @@ fn mine_is_offered_only_where_the_player_changed_it_too() {
 #[test]
 fn an_unknown_origin_leaves_everything_the_servers() {
     let files = [(SETTING, FileAction::Conflict), (QUEST, FileAction::Conflict)];
-    assert_eq!(suggested(&plan(&files, true)), set(&[QUEST]), "known: quests go with the pack's mods");
+    // Known: the merge settled quests already, and what's left is the server's.
+    assert!(suggested(&plan(&files, true)).is_empty());
     assert!(suggested(&plan(&files, false)).is_empty());
 }
 

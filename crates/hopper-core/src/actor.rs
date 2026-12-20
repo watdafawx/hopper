@@ -650,7 +650,7 @@ pub fn note_switched_back(inst: &Instance, f: &crate::backups::Saved) {
 /// The mods whose file changed from `old` to `new` (an update, a roll back,
 /// another version picked): same mod by key, another file name. Pairs each
 /// with its set-aside file in History, which then says what the swap was.
-fn note_swaps(old: &[Addon], new: &[Addon], root: &Path) {
+pub(crate) fn note_swaps(old: &[Addon], new: &[Addon], root: &Path) {
     let swaps = swapped(old, new);
     for (o, n) in swaps {
         crate::backups::note_swap(root, o, n);
@@ -1521,8 +1521,9 @@ mod tests {
         assert_eq!(sets[0].when, 1009);
         assert_eq!(sets[0].summary(), "1 mod added, 2 turned off");
         assert_eq!(sets[0].headline().as_deref(), Some("Updated from Robin's All the Mods 10"));
-        // The badge counts them as entries.
-        assert_eq!(crate::backups::count_since(&root, 0).0, 3);
+        // The badge counts what History shows: one entry.
+        assert_eq!(crate::backups::count_since(&root, 0), (1, 1009));
+        assert_eq!(crate::backups::count_since(&root, 1009), (0, 1009));
         fs::remove_dir_all(&root).unwrap();
     }
 

@@ -412,6 +412,12 @@ pub fn key(v: &str) -> Option<(Vec<u64>, bool)> {
     Some((nums, pre))
 }
 
+/// Whether a version starting with `n` can be Minecraft's, named by year
+/// since 26.1.
+fn year_version(n: u64) -> bool {
+    (26..=40).contains(&n)
+}
+
 /// "1.21.1-4.4.9" → "4.4.9": a Minecraft prefix before the mod's own
 /// version.
 pub fn without_mc(v: &str) -> &str {
@@ -419,6 +425,11 @@ pub fn without_mc(v: &str) -> &str {
         // A real Minecraft version (1.7 to 1.22), not "1.0.203".
         Some((mc, rest)) if mc.matches('.').count() <= 2
             && mc.strip_prefix("1.").and_then(|m| m.split('.').next()?.parse::<u32>().ok()).is_some_and(|m| (7..=22).contains(&m))
+            && rest.chars().next().is_some_and(|c| c.is_ascii_digit()) => rest,
+        // Named by year since 26.1: "26.3-6.9.1".
+        Some((mc, rest)) if matches!(mc.matches('.').count(), 1 | 2)
+            && mc.split('.').next().and_then(|y| y.parse().ok()).is_some_and(year_version)
+            && rest.contains('.')
             && rest.chars().next().is_some_and(|c| c.is_ascii_digit()) => rest,
         _ => v,
     }
@@ -431,7 +442,7 @@ pub fn cmp(have: &str, bound: &str) -> Option<std::cmp::Ordering> {
     let a = if b != bound.trim() {
         // "1.21.1-2.4.21": both sides lose the prefix.
         without_mc(have)
-    } else if key(bound).is_some_and(|(n, _)| n.first() == Some(&1)) {
+    } else if key(bound).is_some_and(|(n, _)| n.first().is_some_and(|n| *n == 1 || year_version(*n))) {
         // "1.20.1" style bound: compare as written.
         have
     } else {

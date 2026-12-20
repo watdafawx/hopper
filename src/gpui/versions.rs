@@ -329,8 +329,9 @@ impl VersionsView {
             return;
         }
         if pack {
+            let all = v.all.clone();
             window.close_dialog(cx);
-            crate::pack_update::switch(store, root, file, window, cx);
+            crate::pack_update::open(store, root, file, &all, window, cx);
             return;
         } else {
             let u = Update {
@@ -354,15 +355,6 @@ impl VersionsView {
         } else {
             None
         }
-    }
-
-    /// The settings key for Clean update or Keep my changes: the server's
-    /// own choice in server mode.
-    fn mode_root(&self) -> Option<&Path> {
-        self.server
-            .as_ref()
-            .map(|m| m.info.root.as_path())
-            .or(self.root.as_deref())
     }
 
     /// The collapsed "Earlier versions (N)" row of a card, with the cut text
@@ -913,12 +905,9 @@ impl Render for VersionsView {
                             c.child(self.earlier_row(e.name.clone(), &t, cx))
                         })
                 }).collect::<Vec<_>>();
-                let clean = self
-                    .mode_root()
-                    .is_some_and(|r| self.store.read(cx).settings().clean_update(r));
                 // Long lists build only the cards in view; an open card
                 // (its changelog wraps) is built whole and splits the list.
-                let k = OtherCtx { installed_mode, have: have.clone(), server_mode, inst_on, clean, locked, can_install, files_shown: files_shown.clone() };
+                let k = OtherCtx { installed_mode, have: have.clone(), server_mode, inst_on, locked, can_install, files_shown: files_shown.clone() };
                 let other_cards = self.other_cards(others, k, cx);
                 let view = cx.entity();
                 // The target has no server pack yet while other versions of
@@ -929,28 +918,6 @@ impl Render for VersionsView {
                     && latest.as_ref().is_some_and(|f| !f.has_server_files())
                     && self.all.iter().any(|f| f.has_server_files());
                 let latest_has_server = latest.as_ref().is_some_and(|f| f.has_server_files());
-                // Packs: how Update and Roll back treat your changes,
-                // remembered for this instance.
-                let mode = (self.pack && installed_mode)
-                    .then(|| self.mode_root().map(|r| r.to_string_lossy().to_string()))
-                    .flatten()
-                    .map(|key| {
-                        crate::pack_update::mode_tabs("pack-mode", clean)
-                            .on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                                let key = key.clone();
-                                this.store.update(cx, |s, cx| {
-                                    s.update_settings(
-                                        |st| {
-                                            st.pack_update_clean.insert(key, *ix == 0);
-                                        },
-                                        cx,
-                                    )
-                                });
-                                cx.notify();
-                            }))
-                    });
-                let mode_note = (self.pack && installed_mode)
-                    .then(|| widgets::fine_print(crate::pack_update::mode_note_for(clean, server_mode), cx));
                 v_flex()
                     .gap_3()
                     .child(
@@ -977,7 +944,6 @@ impl Render for VersionsView {
                             .when(no_server, |r| {
                                 r.child(widgets::caption("No server files yet", cx).text_xs())
                             })
-                            .when_some(mode, |r, m| r.child(div().flex_1()).child(m))
                             .when_some(latest, |r, f| {
                                 let block = self.server_block(&f, cx);
                                 r.child(
@@ -998,7 +964,6 @@ impl Render for VersionsView {
                                 )
                             }),
                     )
-                    .children(mode_note)
                     .children(cards)
                     .when(self.all.len() > shown_len(entries), |r| {
                         r.child(widgets::caption("Other versions", cx).text_xs().pt_2())
@@ -1065,8 +1030,7 @@ fn open_link(store: &Entity<Store>, root: &Path, url: &str, window: &mut Window,
 
 /// A file's version for a button: from its file name, else its title.
 pub(crate) fn version_label(f: &cf::File) -> String {
-    // A pack's file is a .zip: "8.7", not "8.7.zip".
-    let v = hopper::scan::short_version(f.file_name.strip_suffix(".zip").unwrap_or(&f.file_name));
+    let v = hopper::instance_ops::pack_version_label(&f.file_name);
     let v = if v.is_empty() { f.display_name.clone() } else { v };
     // A long title would push the other buttons off the line.
     match v.char_indices().nth(24) {
@@ -1082,7 +1046,6 @@ struct OtherCtx {
     have: Age,
     server_mode: bool,
     inst_on: u64,
-    clean: bool,
     locked: bool,
     can_install: bool,
     files_shown: HashMap<u64, bool>,
@@ -1145,7 +1108,7 @@ impl VersionsView {
     /// One of the "Other versions": its title line with the buttons, and
     /// its changelog when open.
     fn other_card(&self, f: cf::File, k: &OtherCtx, cx: &mut Context<Self>) -> Div {
-        let OtherCtx { installed_mode, server_mode, inst_on, clean, locked, can_install, .. } = *k;
+        let OtherCtx { installed_mode, server_mode, inst_on, locked, can_install, .. } = *k;
         let (have, files_shown) = (&k.have, &k.files_shown);
         let theme = cx.theme().clone();
         let older = installed_mode && have.newer_than(&f.age());
@@ -1218,26 +1181,6 @@ impl VersionsView {
                             })),
                     )
                     .child(widgets::caption(hopper::time::relative(&f.file_date), cx).text_xs().flex_none())
-                    // A server always shows the preview first.
-                    .when(self.pack && installed_mode && clean && !server_mode && self.root.is_some(), |r| {
-                        // A clean update skips the preview; this
-                        // is the way to it for one switch.
-                        let (store, root, f3) = (self.store.clone(), self.root.clone().unwrap(), f.clone());
-                        r.child(
-                            Button::new(SharedString::from(format!("other-compare:{}", f.id)))
-                                .xsmall()
-                                .ghost()
-                                .flex_none()
-                                .icon(IconName::GitCompare)
-                                .label("Compare first")
-                                .tooltip("See what changes before switching, and which of your edits stay")
-                                .disabled(locked)
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    crate::pack_update::open(store.clone(), root.clone(), f3.clone(), window, cx)
-                                }),
-                        )
-                    })
                     .when(can_install, |r| {
                         r.child(
                             Button::new(SharedString::from(format!("other-install:{}", f.id)))

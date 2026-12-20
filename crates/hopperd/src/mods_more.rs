@@ -484,6 +484,13 @@ async fn history_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: M
         anyhow::ensure!(!files.is_empty(), "Nothing to undo.");
         // Read after the version went back: it changes hopper.json too.
         let mut inst = crate::mods_api::instance_of(&e)?;
+        // A whole pack update's mods come side by side, before anything moves.
+        if files.len() > 1 {
+            let job = a.jobs.start(format!("Undoing changes to {}", e.name));
+            let r = hopper_core::undo::get_ready(&inst, &files, &job);
+            job.finish(&r);
+            r?;
+        }
         let (mut done, mut gone, mut errors) = (Vec::new(), None, Vec::new());
         // A Minecraft change put back is one History row, however long it
         // takes, so its own Undo all takes all of it forward again.

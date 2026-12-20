@@ -40,7 +40,6 @@
   import CfKey from './CfKey.svelte';
   import SourcesSetting from './SourcesSetting.svelte';
   import FilesChangesSetting from './FilesChangesSetting.svelte';
-  import PackSwitchSetting from './PackSwitchSetting.svelte';
   import Security from './Security.svelte';
   import Users from './Users.svelte';
   import { ownerLike, session } from './lib/me.svelte.js';
@@ -102,7 +101,7 @@
         {:else if c.id === 'rules'}<Rules start={startFilter(cat)} />
         {:else if c.id === 'machines'}<Machines {hello} />
         {:else if c.id === 'backups'}<BackupTargets />
-        {:else if c.id === 'updates'}<PanelUpdate /><PackSwitchSetting />
+        {:else if c.id === 'updates'}<PanelUpdate />
         {/if}
       </div>
     </div>
