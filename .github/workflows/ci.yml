@@ -41,13 +41,14 @@ jobs:
       # ephemeral windows-latest runners need remote cache upload/download.
       - uses: Swatinem/rust-cache@v2
         if: github.event_name == 'pull_request'
+      - uses: ilammy/msvc-dev-cmd@v1
       - uses: pnpm/action-setup@v4
         with:
           version: 9
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: pnpm
+          cache: ${{ github.event_name == 'pull_request' && 'pnpm' || '' }}
           cache-dependency-path: crates/hopperd/ui/pnpm-lock.yaml
       # Before any Rust: Hopper Server embeds it.
       - name: Build Hopper Server's web UI
@@ -66,13 +67,14 @@ jobs:
       - name: Rust (from rust-toolchain.toml)
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@v2
+      - uses: ilammy/msvc-dev-cmd@v1
       - uses: pnpm/action-setup@v4
         with:
           version: 9
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: pnpm
+          cache: ${{ github.event_name == 'pull_request' && 'pnpm' || '' }}
           cache-dependency-path: crates/hopperd/ui/pnpm-lock.yaml
       - name: Build Hopper Server's web UI
         working-directory: crates/hopperd/ui
