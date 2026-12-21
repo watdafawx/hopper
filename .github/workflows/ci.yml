@@ -18,10 +18,36 @@ on:
     - cron: '0 3 * * *'
 
 jobs:
+  # Pick self-hosted `rig` for trusted main/manual/nightly runs when it's
+  # online; fall back automatically to `windows-latest` if rig is down (and
+  # always keep untrusted PRs isolated on `windows-latest`).
+  pick-runner:
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.check.outputs.runner }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ] || [ -z "$GH_TOKEN" ]; then
+            echo "runner=windows-latest" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          online=$(curl -fsSL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/runners" \
+            | jq -r '[.runners[] | select(.status == "online" and (.labels | map(.name) | index("rig")))] | length' 2>/dev/null || echo 0)
+          if [ "${online:-0}" -gt 0 ]; then
+            echo "runner=rig" >> "$GITHUB_OUTPUT"
+          else
+            echo "runner=windows-latest" >> "$GITHUB_OUTPUT"
+          fi
+
   test:
-    # Self-hosted runner on rig for trusted main/manual/nightly runs (warm NVMe
-    # target dir, 12c/24t); PRs stay on GitHub's windows-latest for isolation.
-    runs-on: ${{ github.event_name == 'pull_request' && 'windows-latest' || 'rig' }}
+    needs: pick-runner
+    runs-on: ${{ needs.pick-runner.outputs.runner }}
     env:
       # LLVM's linker (preinstalled on both runners) and file:line debug info
       # only: faster links, smaller caches.
@@ -33,23 +59,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Exclude workspace from Windows Defender
-        if: github.event_name == 'pull_request'
+        if: needs.pick-runner.outputs.runner == 'windows-latest'
         run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:CARGO_HOME
       - name: Rust (from rust-toolchain.toml)
         run: rustup show active-toolchain
-      # Rig keeps a persistent warm CARGO_TARGET_DIR on NVMe; only PRs on
-      # ephemeral windows-latest runners need remote cache upload/download.
+      # Rig keeps a persistent warm CARGO_TARGET_DIR on NVMe; only ephemeral
+      # windows-latest runs need remote cache upload/download.
       - uses: Swatinem/rust-cache@v2
-        if: github.event_name == 'pull_request'
+        if: needs.pick-runner.outputs.runner == 'windows-latest'
       - uses: ilammy/msvc-dev-cmd@v1
-        if: github.event_name == 'pull_request'
+        if: needs.pick-runner.outputs.runner == 'windows-latest'
       - uses: pnpm/action-setup@v4
         with:
           version: 9
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: ${{ github.event_name == 'pull_request' && 'pnpm' || '' }}
+          cache: ${{ needs.pick-runner.outputs.runner == 'windows-latest' && 'pnpm' || '' }}
           cache-dependency-path: crates/hopperd/ui/pnpm-lock.yaml
       # Before any Rust: Hopper Server embeds it.
       - name: Build Hopper Server's web UI
