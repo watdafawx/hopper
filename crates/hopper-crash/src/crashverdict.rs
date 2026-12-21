@@ -782,6 +782,44 @@ pub fn card_with(env: &Env, root: &Path, c: &Crash) -> Card {
             }
         }
     }
+    // When Hopper isn't sure (`Narrowed`) and none of the picked suspects
+    // changed since the last good start, promote any non-knock-on suspect from
+    // the same crash trace that *did* change (e.g. a newly updated caller mod
+    // passing null into an unchanged mixin like FerriteCore) so it isn't
+    // buried under "Were only running nearby" and `act_on` can offer it.
+    if sureness == Sureness::Narrowed && cands.iter().all(|cd| cd.changed.is_none()) {
+        for s in c.suspects.iter().filter(|s| !s.knock_on && !only_read(s)) {
+            let bare_s = s.file_name.trim_end_matches(".disabled");
+            if cands.iter().any(|cd| cd.m.file_name.trim_end_matches(".disabled") == bare_s) {
+                continue;
+            }
+            let m = mref(&s.file_name, &s.mod_id);
+            let changed_entry = changes.entries.iter_mut().find(|e| {
+                let eb = e.file_name.trim_end_matches(".disabled");
+                eb.eq_ignore_ascii_case(bare_s) || (!m.name.is_empty() && m.name.eq_ignore_ascii_case(&e.name))
+            });
+            if let Some(e) = changed_entry {
+                e.involved = true;
+                let going = vec![s.file_name.clone()];
+                let nb = needed_by(env.facts, &dir, &folder.installed(), &going).iter().map(|f| mref(f, "")).collect();
+                cands.insert(
+                    0,
+                    Candidate {
+                        m,
+                        certainty: Some(s.certainty),
+                        why: s.why.clone(),
+                        pair_of: None,
+                        add_ons: Vec::new(),
+                        needed_by: nb,
+                        changed: Some(e.clone()),
+                    },
+                );
+                if cands.len() >= 3 {
+                    break;
+                }
+            }
+        }
+    }
     let verdict = match sureness {
         Sureness::Sure => Verdict::Sure { suspect: cands.remove(0) },
         Sureness::Narrowed => {
@@ -1682,5 +1720,50 @@ mod tnp {
         assert_eq!(serde_json::to_value(Stage::Menu).unwrap(), "menu");
         let back: Verdict = serde_json::from_value(j).unwrap();
         assert_eq!(back, v);
+    }
+
+    /// When an unchanged mixin (FerriteCore) is the top frame of a Narrowed
+    /// crash, a caller mod in the same trace that *did* change since the last
+    /// good start (OBE) is promoted into the verdict's candidates with `act_on`
+    /// instead of being buried under "Were only running nearby".
+    #[test]
+    fn changed_caller_under_unchanged_mixin_is_promoted() {
+        let jars: [Jar; 2] = [
+            ("ferritecore-7.0.3-neoforge.jar", "ferritecore", "FerriteCore", NO, NO),
+            ("obe-1.21.1-neoforge-1.3.3.jar", "obe", "Optimized Block Entities", NO, NO),
+        ];
+        let report = "\
+---- Minecraft Crash Report ----
+Time: 2026-12-21 20:45:14
+Description: Encountered exception while building chunk meshes
+
+java.lang.NullPointerException: Cannot invoke \"java.util.Collection.isEmpty()\" because \"coll\" is null
+\tat java.base/java.util.List.copyOf(List.java:1191) ~[?:?] {}
+\tat TRANSFORMER/ferritecore@7.0.3/malte0811.ferritecore.impl.ModelSidesImpl.minimizeCulled(ModelSidesImpl.java:37) ~[ferritecore-7.0.3-neoforge.jar%231041!/:?] {re:mixin,re:classloading}
+\tat TRANSFORMER/minecraft@1.21.1/net.minecraft.client.resources.model.SimpleBakedModel.handler$gfe000$ferritecore$minimizeFaceLists(SimpleBakedModel.java:1034) ~[client.jar!/:?] {}
+\tat TRANSFORMER/minecraft@1.21.1/net.minecraft.client.resources.model.SimpleBakedModel.<init>(SimpleBakedModel.java:70) ~[client.jar!/:?] {}
+\tat TRANSFORMER/obe@1.3.3/fr.madu59.obe.client.model.BlockEntityStateModel.generateModel(BlockEntityStateModel.java:101) ~[obe-1.21.1-neoforge-1.3.3.jar%231247!/:?] {re:classloading,re:mixin}
+";
+        let (root, c) = read("obe-mixin", &jars, ("crash-2026-12-21_20.45.14-client.txt", report), "", "");
+        let written = modified_secs(&root.join("crash-reports/crash-2026-12-21_20.45.14-client.txt")).unwrap();
+        // Last good start was 1 hour before the crash; OBE was added/updated 10 minutes before.
+        std::fs::write(root.join(crate::crashdetect::GOOD_RUN_FILE), (written - 3600).to_string()).unwrap();
+        let added_at = written - 600;
+        let obe_env = Env {
+            added: &|_| [("obe-1.21.1-neoforge-1.3.3.jar".into(), added_at)].into_iter().collect(),
+            ..ENV
+        };
+
+        let card = card_with(&obe_env, &root, &c);
+        match &card.verdict {
+            Verdict::Narrowed { candidates, act_on } => {
+                assert_eq!(act_on.as_deref(), Some("obe-1.21.1-neoforge-1.3.3.jar"), "suspects={:?} changes={:?} cands={:?}", c.suspects, card.changes, candidates);
+                assert_eq!(candidates[0].m.file_name, "obe-1.21.1-neoforge-1.3.3.jar");
+                assert!(candidates[0].changed.is_some());
+            }
+            other => panic!("expected Narrowed with OBE promoted, got {other:?}"),
+        }
+        assert!(card.knock_ons.nearby.is_empty(), "OBE must not be in nearby: {:?}", card.knock_ons.nearby);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
