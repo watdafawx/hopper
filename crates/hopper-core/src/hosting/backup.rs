@@ -532,6 +532,88 @@ pub fn has_changes(root: &Path, scope: Scope) -> bool {
     false
 }
 
+/// Formats a short human duration for in-game backup chat notices.
+fn fmt_dur(d: Duration) -> String {
+    let s = d.as_secs();
+    if s < 60 {
+        format!("{s}s")
+    } else {
+        format!("{}m {}s", s / 60, s % 60)
+    }
+}
+
+/// Builds a `tellraw @a` command with a gold `[Hopper] ` prefix and colored
+/// text segments. Works natively on vanilla, Forge, NeoForge, Fabric & Paper.
+fn tellraw_cmd(parts: &[(&str, &str)]) -> String {
+    let mut arr = Vec::with_capacity(parts.len() + 1);
+    arr.push(serde_json::json!({ "text": "[Hopper] ", "color": "gold" }));
+    for &(text, color) in parts {
+        arr.push(serde_json::json!({ "text": text, "color": color }));
+    }
+    format!("tellraw @a {}", serde_json::Value::Array(arr))
+}
+
+/// Sends throttled, styled backup status messages to in-game server chat.
+struct BackupChat<'a> {
+    server: Option<&'a LocalServer>,
+    started: Instant,
+    last_update: Instant,
+    finished: bool,
+}
+
+impl<'a> BackupChat<'a> {
+    fn start(server: Option<&'a LocalServer>) -> Self {
+        let now = Instant::now();
+        let chat = Self { server, started: now, last_update: now, finished: false };
+        chat.send(&[("Starting backup...", "gray")]);
+        chat
+    }
+
+    fn send(&self, parts: &[(&str, &str)]) {
+        if let Some(s) = self.server {
+            let _ = s.command(&tellraw_cmd(parts));
+        }
+    }
+
+    fn progress(&mut self, done: usize, total: usize) {
+        if self.server.is_none() || total == 0 || done >= total {
+            return;
+        }
+        if self.last_update.elapsed() < Duration::from_secs(10) {
+            return;
+        }
+        self.last_update = Instant::now();
+        let pct = (done * 100 / total).min(99);
+        let pct_s = format!("{pct}%");
+        let files_s = format!(" ({done}/{total} files)");
+        self.send(&[("Backup: ", "gray"), (&pct_s, "white"), (&files_s, "dark_gray")]);
+    }
+
+    fn finish(&mut self, added: u64, warnings: &[String]) {
+        self.finished = true;
+        let dur = fmt_dur(self.started.elapsed());
+        if warnings.is_empty() {
+            let detail = if added > 0 {
+                format!("({dur} · {} added)", crate::instance_ops::human_bytes(added))
+            } else {
+                format!("({dur} · no changes)")
+            };
+            self.send(&[("Backup complete ", "green"), (&detail, "gray")]);
+        } else {
+            let detail = format!("({dur} — check Hopper panel)");
+            self.send(&[("Backup finished with warnings ", "yellow"), (&detail, "gray")]);
+        }
+    }
+}
+
+impl Drop for BackupChat<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.send(&[("Backup failed", "red")]);
+        }
+    }
+}
+
 /// Makes a backup. `server` is the running server, when it runs: its world
 /// is flushed to disk and saving paused while the backup is made (using fast
 /// delta staging when changed bytes are modest so `save-on` resumes quickly).
@@ -539,6 +621,7 @@ pub fn make(root: &Path, scope: Scope, kind: Kind, note: &str, server: Option<&L
     clean_stale_staging(root, STAGE_PREFIX);
     let mut warnings: Vec<String> = Vec::new();
     let running = server.filter(|s| s.state().is_alive());
+    let mut chat = BackupChat::start(running);
     let mut pause = match running {
         Some(s) => {
             job.detail("Saving the world");
@@ -731,6 +814,7 @@ pub fn make(root: &Path, scope: Scope, kind: Kind, note: &str, server: Option<&L
             job.counted(done, total, crate::jobs::Unit::Files);
             if done % 50 == 0 || done == total {
                 job.detail(format!("Backing up ({done}/{total} files)"));
+                chat.progress(done, total);
             }
             match res {
                 Ok(prep) => {
@@ -820,6 +904,7 @@ pub fn make(root: &Path, scope: Scope, kind: Kind, note: &str, server: Option<&L
         warnings,
     };
     edit_meta(root, |meta| meta.push(b.clone()))?;
+    chat.finish(added, &b.warnings);
     Ok(b)
 }
 
@@ -1926,5 +2011,10 @@ mod tests {
         assert!(glob_match("bluemap/", "bluemap/web/tiles/0.png"));
         assert!(glob_match("*.tmp", "world/foo.tmp"));
         assert!(!glob_match("*.tmp", "world/foo.dat"));
+        assert_eq!(fmt_dur(Duration::from_secs(12)), "12s");
+        assert_eq!(fmt_dur(Duration::from_secs(75)), "1m 15s");
+        let cmd = tellraw_cmd(&[("Backup complete ", "green"), ("(12s)", "gray")]);
+        assert!(cmd.starts_with("tellraw @a ["));
+        assert!(cmd.contains("[Hopper] ") && cmd.contains("Backup complete "));
     }
 }

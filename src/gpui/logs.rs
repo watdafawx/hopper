@@ -849,12 +849,23 @@ impl LogsView {
         let info = move |file: &str, cx: &App| -> crate::crash_card::ModInfo {
             let s = store_i.read(cx);
             let bare = file.trim_end_matches(".disabled");
-            let a = s.instance(&root_i).and_then(|i| i.addons.iter().find(|a| a.file_name.eq_ignore_ascii_case(bare)));
+            let exact = s.instance(&root_i).and_then(|i| i.addons.iter().find(|a| a.file_name.eq_ignore_ascii_case(bare)));
+            // If the mod was updated or rolled back to another jar version, keep its
+            // icon and project link when exactly one installed addon shares the jar base.
+            let a = exact.or_else(|| {
+                let base = jar_base(bare);
+                if base.len() < 2 {
+                    return None;
+                }
+                let mut matches = s.instance(&root_i)?.addons.iter().filter(|a| jar_base(&a.file_name) == base);
+                let first = matches.next()?;
+                matches.next().is_none().then_some(first)
+            });
             crate::crash_card::ModInfo {
                 name: a.map(|a| a.name.clone()).filter(|n| !n.is_empty()),
                 icon: a.and_then(|a| s.image(&a.icon)).map(Path::to_path_buf),
                 project: a.map_or(0, |a| a.project_id),
-                on: a.is_some_and(|a| a.enabled),
+                on: exact.is_some_and(|a| a.enabled),
             }
         };
         let (store_p, root_p) = (self.store.clone(), root.to_path_buf());
@@ -1124,9 +1135,28 @@ impl Lines for LogsView {
     }
 }
 
+/// Leading name stem of a mod jar before its version/loader tokens
+/// (e.g. `obe-1.21.1-neoforge-1.3.3.jar` -> `obe`), for keeping a mod's
+/// icon and link in old crash cards after updating or rolling it back.
+fn jar_base(file: &str) -> String {
+    let stem = file.trim_end_matches(".disabled").strip_suffix(".jar").unwrap_or(file);
+    let mut parts = Vec::new();
+    for seg in stem.split(['-', '_', '+']) {
+        let low = seg.to_ascii_lowercase();
+        if low.is_empty()
+            || low.starts_with(|c: char| c.is_ascii_digit())
+            || matches!(low.as_str(), "mc" | "neoforge" | "forge" | "fabric" | "quilt" | "v")
+        {
+            break;
+        }
+        parts.push(low);
+    }
+    parts.join("-")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Chunk, KEEP_LINES, LogFile, OPEN_BYTES, read_new, read_tail};
+    use super::{Chunk, KEEP_LINES, LogFile, OPEN_BYTES, jar_base, read_new, read_tail};
     use std::path::PathBuf;
     use std::io::Write;
 
@@ -1172,5 +1202,12 @@ mod tests {
         l.push(&"x\n".repeat(KEEP_LINES));
         assert!(l.lines.len() <= KEEP_LINES);
         assert!(l.problems.iter().all(|i| *i < l.lines.len()));
+    }
+
+    #[test]
+    fn jar_base_pairs_rolled_back_versions() {
+        assert_eq!(jar_base("obe-1.21.1-neoforge-1.3.3.jar"), "obe");
+        assert_eq!(jar_base("obe-1.21.1-neoforge-1.2.16-patch.1.jar"), "obe");
+        assert_eq!(jar_base("ferritecore-7.0.3-neoforge.jar.disabled"), "ferritecore");
     }
 }
