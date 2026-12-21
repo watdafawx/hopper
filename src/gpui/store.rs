@@ -1236,11 +1236,13 @@ impl Store {
         };
         // Panels turned off are refused before anything asks them.
         hopper::panel::set_off(&store.settings);
+        // Before refresh: its update checks skip mods from links while
+        // this is off.
+        hopper::sources::set_enabled(store.settings.allow_sources);
         hopper::time::timed("start-up: refresh", || store.refresh());
         // Note which instances have old backups to clean up (nothing goes
         // by itself at start).
         hopper::retention::set_policy(store.settings.backup_retention);
-        hopper::sources::set_enabled(store.settings.allow_sources);
         hopper::retention::check_all_later(store.instances.iter().map(|i| i.root.clone()).collect());
         hopper::time::timed("start-up: accounts", || store.reload_accounts());
         // The panel poll and the Downloads watch run only while something
