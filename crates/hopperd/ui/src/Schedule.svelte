@@ -19,22 +19,35 @@
   let saved = $state('');
   let info = $state(null);
   let warn = $state('');
+  let intervalVal = $state(0);
+  let intervalUnit = $state('h');
   let saving = $state(false);
 
   const base = $derived(`/servers/${encodeURIComponent(server.id)}`);
 
   // Whole numbers only: the panel stores them as such (2.5 would be refused).
   const int = (v, lo, hi) => Math.min(hi, Math.max(lo, Math.round(Number(v)) || 0));
-  const body = () => ({
-    ...s,
-    daily_restart: s.daily_restart || null,
-    // As the panel saves them: newest warning first, no repeats.
-    warn_minutes: [...new Set(warn.split(/[,\s]+/).filter(Boolean).map((n) => Math.round(Number(n))).filter((n) => n > 0 && n < 1440))].sort((a, b) => b - a),
-    max_crash_restarts: int(s.max_crash_restarts, 0, 20),
-    backup_every_hours: int(s.backup_every_hours, 0, 168),
-    backup_keep: Math.max(1, int(s.backup_keep, 1, 500)),
-    backup_skip_idle: s.backup_skip_idle !== false,
-  });
+  function setUnit(next) {
+    if (next === intervalUnit) return;
+    const v = Math.max(0, Math.round(Number(intervalVal)) || 0);
+    intervalUnit = next;
+    intervalVal = next === 'm' ? Math.min(10080, v * 60) : (v > 0 ? Math.min(168, Math.max(1, Math.round(v / 60))) : 0);
+  }
+  const body = () => {
+    const raw = Math.max(0, Math.round(Number(intervalVal)) || 0);
+    const mins = intervalUnit === 'm' ? Math.min(10080, raw) : Math.min(168, raw) * 60;
+    return {
+      ...s,
+      daily_restart: s.daily_restart || null,
+      // As the panel saves them: newest warning first, no repeats.
+      warn_minutes: [...new Set(warn.split(/[,\s]+/).filter(Boolean).map((n) => Math.round(Number(n))).filter((n) => n > 0 && n < 1440))].sort((a, b) => b - a),
+      max_crash_restarts: int(s.max_crash_restarts, 0, 20),
+      backup_every_hours: mins > 0 && mins % 60 === 0 ? mins / 60 : 0,
+      backup_every_minutes: mins,
+      backup_keep: Math.max(1, int(s.backup_keep, 1, 500)),
+      backup_skip_idle: s.backup_skip_idle !== false,
+    };
+  };
   const changed = $derived(!!s && JSON.stringify(body()) !== saved);
 
   async function load() {
@@ -42,6 +55,14 @@
       info = await api(`${base}/schedule`);
       s = info.schedule;
       warn = s.warn_minutes.join(', ');
+      const mins = s.backup_every_minutes || (s.backup_every_hours || 0) * 60;
+      if (mins > 0 && mins % 60 !== 0) {
+        intervalUnit = 'm';
+        intervalVal = mins;
+      } else {
+        intervalUnit = 'h';
+        intervalVal = mins / 60;
+      }
       saved = JSON.stringify(body());
     } catch (e) {
       say(e.message, true);
@@ -111,8 +132,14 @@
     {/if}
 
     <div class="sec lbl">Backups</div>
-    <div class="f"><div><div>Back up every</div><div class="tiny muted">Hours, while the server runs. 0: off.{info?.last_backup ? ` Last one ${fullDate(info.last_backup)}.` : ''}</div></div>
-      <div class="input w"><input type="number" min="0" max="168" bind:value={s.backup_every_hours} /></div></div>
+    <div class="f"><div><div>Back up every</div><div class="tiny muted">While the server runs. 0: off, minimum 5 min.{info?.last_backup ? ` Last one ${fullDate(info.last_backup)}.` : ''}</div></div>
+      <div class="row">
+        <div class="input iv"><input type="number" min="0" max={intervalUnit === 'm' ? 10080 : 168} bind:value={intervalVal} /></div>
+        <div class="seg">
+          <button type="button" class:on={intervalUnit === 'm'} onclick={() => setUnit('m')}>min</button>
+          <button type="button" class:on={intervalUnit === 'h'} onclick={() => setUnit('h')}>hours</button>
+        </div>
+      </div></div>
     <div class="f"><div>What they hold</div>
       <div class="seg">
         <button class:on={s.backup_scope === 'worlds'} onclick={() => (s.backup_scope = 'worlds')}>Worlds</button>
@@ -120,7 +147,7 @@
       </div></div>
     <div class="f"><div><div>When idle</div><div class="tiny muted">Avoids churning keep slots overnight when nobody is on.</div></div>
       <label class="row"><span class="switch"><input type="checkbox" bind:checked={s.backup_skip_idle} /><span></span></span><span class="small">Skip if nothing changed</span></label></div>
-    <div class="f"><div><div>Which ones are kept</div><div class="tiny muted">Set in the Backups tab: the newest {s.backup_keep}, and one a day or a week if you like.</div></div></div>
+    <div class="f"><div><div>Which ones are kept</div><div class="tiny muted">Set in the Backups tab: latest {s.backup_keep}, plus optional daily and weekly checkpoints.</div></div></div>
 
     <div class="row foot">
       <button class="btn pri" disabled={!changed || saving} onclick={save}><Save size={13} />Save</button>
@@ -136,6 +163,7 @@
   .f { display: flex; align-items: center; gap: 16px; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--line); }
   .w { width: 140px; padding: 4px 8px; }
   .n { width: 64px; padding: 4px 8px; }
+  .iv { width: 76px; padding: 4px 8px; }
   .n input:disabled { opacity: 0.5; }
   .seg { display: flex; border: 1px solid var(--line2); border-radius: var(--radius); overflow: hidden; }
   .seg button { padding: 4px 12px; font-size: 12.5px; color: var(--subtle); }

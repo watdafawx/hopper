@@ -85,7 +85,8 @@ async fn list(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, P
             .collect();
         Ok(json!({
             "backups": list, "total_size": used, "as_zips": as_zips, "zips_size": zips,
-            "keep": keep, "excludes": excludes, "every_hours": sched.backup_every_hours,
+            "keep": keep, "excludes": excludes,
+            "every_hours": sched.backup_every_hours, "every_minutes": sched.backup_interval_minutes(),
             "targets": targets, "can_edit_targets": owner,
             "key_set": offsite::has_key(&dir),
         }))

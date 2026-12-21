@@ -321,14 +321,14 @@ fn plural(n: usize, one: &str) -> String {
     hopper::words::count(n, one)
 }
 
-/// "Newest 12 · one a day for 7 days", as the panel says the keep rules.
+/// "Latest 12 · 1 a day for 7 days · 1 a week for 4 weeks", as the panel says the keep rules.
 fn keep_text(k: Keep) -> String {
-    let mut t = format!("Newest {}", k.last);
+    let mut t = format!("Latest {}", k.last);
     if k.daily_days > 0 {
-        t.push_str(&format!(" · one a day for {} days", k.daily_days));
+        t.push_str(&format!(" · 1 a day for {} days", k.daily_days));
     }
     if k.weekly_weeks > 0 {
-        t.push_str(&format!(" · one a week for {} weeks", k.weekly_weeks));
+        t.push_str(&format!(" · 1 a week for {} weeks", k.weekly_weeks));
     }
     t
 }
@@ -988,9 +988,9 @@ impl BackupsTab {
             };
             line()
                 .child("Keep")
-                .child(field("Newest", &self.keep_inputs[0], None, 1., 500.))
-                .child(field("One a day for", &self.keep_inputs[1], Some("days"), 0., 366.))
-                .child(field("One a week for", &self.keep_inputs[2], Some("weeks"), 0., 520.))
+                .child(field("Latest", &self.keep_inputs[0], None, 1., 500.))
+                .child(field("Daily", &self.keep_inputs[1], Some("days"), 0., 366.))
+                .child(field("Weekly", &self.keep_inputs[2], Some("weeks"), 0., 520.))
                 .child(
                     Button::new("keep-cancel").outline().xsmall().label("Cancel").on_click(cx.listener(|t, _, _, cx| {
                         t.keep_edit = false;
@@ -998,11 +998,16 @@ impl BackupsTab {
                     })),
                 )
                 .child(Button::new("keep-save").primary().xsmall().label("Save").on_click(cx.listener(|t, _, _, cx| t.save_keep(cx))))
+                .child(
+                    div()
+                        .w_full()
+                        .child("Daily and Weekly keep 1 backup per day/week in case a bug shows up days later (0 = off). Unchanged chunks share space; manual, safety, and pinned backups stay."),
+                )
         } else {
             // The sentence wraps inside the page (max_w_full), not past its edge.
             line()
                 .child(div().max_w_full().child(format!(
-                    "Keep: {}. Applies to scheduled backups. Manual and before-a-change ones stay until you delete them.",
+                    "Keep: {}. Only scheduled backups are thinned (unchanged chunks share space). Manual, safety, and pinned backups stay until you delete them.",
                     keep_text(d.keep)
                 )))
                 .child(link("keep-edit", "Edit").on_click(cx.listener(|t, _, w, cx| t.edit_keep(w, cx))))

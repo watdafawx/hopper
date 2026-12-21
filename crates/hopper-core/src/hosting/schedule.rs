@@ -47,7 +47,11 @@ pub struct Schedule {
     /// Start the server when Hopper starts.
     pub start_with_hopper: bool,
     /// Back up every this many hours while the server runs. 0: never.
+    /// Kept for older configs; `backup_every_minutes` takes precedence when > 0.
     pub backup_every_hours: u32,
+    /// Back up every this many minutes while the server runs (min 5). 0: fall
+    /// back to `backup_every_hours` (0 on both = off).
+    pub backup_every_minutes: u32,
     /// Scheduled backups kept; older ones are deleted.
     pub backup_keep: u32,
     /// What scheduled backups hold.
@@ -66,6 +70,7 @@ impl Default for Schedule {
             max_crash_restarts: 3,
             start_with_hopper: false,
             backup_every_hours: 0,
+            backup_every_minutes: 0,
             backup_keep: 12,
             backup_scope: super::backup::Scope::Worlds,
             backup_skip_idle: true,
@@ -97,14 +102,39 @@ impl Schedule {
         self.daily_restart.as_deref().and_then(parse_hhmm)
     }
 
+    /// Effective scheduled backup interval in minutes (0 = off).
+    /// Prefers `backup_every_minutes` when set, else converts `backup_every_hours`.
+    pub fn backup_interval_minutes(&self) -> u32 {
+        if self.backup_every_minutes > 0 {
+            self.backup_every_minutes
+        } else {
+            self.backup_every_hours.saturating_mul(60)
+        }
+    }
+
+    /// Sets the backup interval in minutes and mirrors exact whole hours into
+    /// `backup_every_hours` for older readers.
+    pub fn set_backup_interval_minutes(&mut self, minutes: u32) {
+        self.backup_every_minutes = minutes;
+        self.backup_every_hours = if minutes > 0 && minutes % 60 == 0 { minutes / 60 } else { 0 };
+    }
+
     /// What's wrong with the schedule, for the settings form.
     pub fn validate(&self) -> Result<(), String> {
         match self.daily_restart.as_deref() {
             Some(t) if !t.trim().is_empty() && parse_hhmm(t).is_none() => {
-                Err(format!("\"{t}\" isn't a time. Use HH:MM, e.g. 04:00."))
+                return Err(format!("\"{t}\" isn't a time. Use HH:MM, e.g. 04:00."));
             }
-            _ => Ok(()),
+            _ => {}
         }
+        let mins = self.backup_interval_minutes();
+        if mins > 0 && mins < 5 {
+            return Err("Backup interval must be at least 5 minutes (or 0 for off).".into());
+        }
+        if mins > 168 * 60 {
+            return Err("Backup interval can be at most 168 hours (7 days).".into());
+        }
+        Ok(())
     }
 }
 
@@ -420,11 +450,12 @@ fn tick_server(
     }
     t.gave_up = None;
 
-    // Backups, every few hours while it runs.
-    if schedule.backup_every_hours > 0 && state == ServerState::Running {
+    // Backups, on the configured interval while it runs.
+    let every_mins = schedule.backup_interval_minutes();
+    if every_mins > 0 && state == ServerState::Running {
         let unix = now.0 - local_offset();
         let last = *t.last_backup.get_or_insert_with(|| s.last_backup().unwrap_or(0));
-        if unix - last >= schedule.backup_every_hours as i64 * HOUR {
+        if unix - last >= every_mins as i64 * 60 {
             t.last_backup = Some(unix);
             match s.backup(schedule.backup_scope, schedule.backup_keep, schedule.backup_skip_idle) {
                 Ok(BackupOutcome::Created(name)) => events.push(ScheduleEvent::BackedUp { root: root.clone(), name }),
@@ -1043,5 +1074,46 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
         // The thread let go of the panel.
         assert_eq!(Arc::strong_count(&panel), 1);
+    }
+
+    #[test]
+    fn sub_hour_backup_runs_every_30_minutes_and_validates() {
+        let mut sched = Schedule::default();
+        sched.set_backup_interval_minutes(30);
+        assert_eq!(sched.backup_every_minutes, 30);
+        assert_eq!(sched.backup_every_hours, 0);
+        assert_eq!(sched.backup_interval_minutes(), 30);
+        assert!(sched.validate().is_ok());
+
+        let s = Fake::new("sub", ServerState::Running);
+        let mut core = Core::default();
+        // First tick at 10:00 triggers immediately (no prior backup).
+        let ev1 = core.tick(at("2026-10-12T10:00"), &[(&s as &dyn ScheduledServer, sched.clone())]);
+        assert!(matches!(ev1.as_slice(), [ScheduleEvent::BackedUp { .. }]), "{ev1:?}");
+        // 29 minutes later: too soon.
+        assert!(core.tick(at("2026-10-12T10:29"), &[(&s as &dyn ScheduledServer, sched.clone())]).is_empty());
+        // 30 minutes later: fires again.
+        let ev2 = core.tick(at("2026-10-12T10:30"), &[(&s as &dyn ScheduledServer, sched.clone())]);
+        assert!(matches!(ev2.as_slice(), [ScheduleEvent::BackedUp { .. }]), "{ev2:?}");
+
+        // Backward compatibility with hours-only JSON.
+        let legacy: Schedule = serde_json::from_str(r#"{"backup_every_hours": 2}"#).unwrap();
+        assert_eq!(legacy.backup_interval_minutes(), 120);
+        assert!(legacy.validate().is_ok());
+
+        // Exact hours mirror into backup_every_hours.
+        sched.set_backup_interval_minutes(120);
+        assert_eq!(sched.backup_every_hours, 2);
+        assert_eq!(sched.backup_every_minutes, 120);
+
+        // Bounds: 1..=4 min rejected, 0 and 5 accepted, > 168h rejected.
+        sched.set_backup_interval_minutes(4);
+        assert!(sched.validate().is_err());
+        sched.set_backup_interval_minutes(5);
+        assert!(sched.validate().is_ok());
+        sched.set_backup_interval_minutes(0);
+        assert!(sched.validate().is_ok());
+        sched.set_backup_interval_minutes(168 * 60 + 1);
+        assert!(sched.validate().is_err());
     }
 }

@@ -335,10 +335,11 @@ impl LocalApi {
                 let list = backup::list(root);
                 let as_zips: u64 = list.iter().map(|b| b.size).sum();
                 let zips: u64 = list.iter().filter(|b| b.is_zip()).map(|b| b.size).sum();
+                let sched = Schedule::load(root);
                 Ok(json!({
                     "backups": list, "total_size": backup::usage(root), "as_zips": as_zips, "zips_size": zips,
                     "keep": backup::keep_rules(root), "excludes": backup::excludes(root),
-                    "every_hours": Schedule::load(root).backup_every_hours,
+                    "every_hours": sched.backup_every_hours, "every_minutes": sched.backup_interval_minutes(),
                     "targets": [], "can_edit_targets": false, "key_set": false,
                     "disk_free": self.disk_free(), "folder": backup::DIR,
                 }))

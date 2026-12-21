@@ -52,6 +52,13 @@
   const isZip = (b) => b.name.endsWith('.zip');
   const onTargets = $derived((data?.targets || []).filter((t) => t.on && t.enabled));
   const saved = $derived(data && data.as_zips > data.total_size ? data.as_zips - data.total_size : 0);
+  const everyMin = $derived(data ? (data.every_minutes ?? (data.every_hours || 0) * 60) : 0);
+  function fmtEvery(mins) {
+    if (!mins) return 'off';
+    if (mins < 60) return `every ${mins} min`;
+    if (mins % 60 === 0) return `every ${mins / 60} h`;
+    return `every ${Math.floor(mins / 60)} h ${mins % 60} min`;
+  }
 
   async function load() {
     try {
@@ -641,16 +648,26 @@
       <h3><Clock size={14} />Keep<span class="sp"></span>
         {#if data && !keepEdit}<button class="btn sm ghost" disabled={viewOnly} onclick={() => (keepEdit = { ...data.keep })}>Edit</button>{/if}</h3>
       {#if keepEdit}
-        <div class="f"><span>Newest</span><div class="input w"><input type="number" min="1" max="500" bind:value={keepEdit.last} /></div></div>
-        <div class="f"><span>One a day for <small>days</small></span><div class="input w"><input type="number" min="0" max="366" bind:value={keepEdit.daily_days} /></div></div>
-        <div class="f"><span>One a week for <small>weeks</small></span><div class="input w"><input type="number" min="0" max="520" bind:value={keepEdit.weekly_weeks} /></div></div>
+        <div class="f">
+          <div class="fl"><div>Latest</div><div class="tiny muted">Every recent backup, for quick rollbacks</div></div>
+          <div class="input w"><input type="number" min="1" max="500" bind:value={keepEdit.last} /></div>
+        </div>
+        <div class="f">
+          <div class="fl"><div>Daily <small>(days)</small></div><div class="tiny muted">1 per day, if a bug shows up days later · 0 = off</div></div>
+          <div class="input w"><input type="number" min="0" max="366" bind:value={keepEdit.daily_days} /></div>
+        </div>
+        <div class="f">
+          <div class="fl"><div>Weekly <small>(weeks)</small></div><div class="tiny muted">1 per week, for older rollbacks · 0 = off</div></div>
+          <div class="input w"><input type="number" min="0" max="520" bind:value={keepEdit.weekly_weeks} /></div>
+        </div>
+        <div class="tiny muted gap">Unchanged chunks share space. Manual, safety, and pinned backups are never deleted.</div>
         <div class="row end"><button class="btn sm" onclick={() => (keepEdit = null)}>Cancel</button><button class="btn sm pri" onclick={saveKeep}>Save</button></div>
       {:else if data}
-        <div class="small subtle">Newest {data.keep.last}{data.keep.daily_days ? ` · one a day for ${data.keep.daily_days} days` : ''}{data.keep.weekly_weeks ? ` · one a week for ${data.keep.weekly_weeks} weeks` : ''}.</div>
-        <div class="tiny muted gap">Applies to scheduled backups. Manual and before-a-change ones stay until you delete them.</div>
+        <div class="small subtle">Latest {data.keep.last}{data.keep.daily_days ? ` · 1 a day for ${data.keep.daily_days} days` : ''}{data.keep.weekly_weeks ? ` · 1 a week for ${data.keep.weekly_weeks} weeks` : ''}.</div>
+        <div class="tiny muted gap">Only scheduled backups are thinned (unchanged chunks share space). Manual, safety, and pinned backups stay until you delete them.</div>
       {/if}
       {#if data}
-        <div class="tiny muted gap">Schedule: {data.every_hours ? `every ${data.every_hours} h while it runs` : 'off'} · <button class="lnk" onclick={openSchedule}>{data.every_hours ? 'change' : 'set up'}</button></div>
+        <div class="tiny muted gap">Schedule: {everyMin ? `${fmtEvery(everyMin)} while it runs` : 'off'} · <button class="lnk" onclick={openSchedule}>{everyMin ? 'change' : 'set up'}</button></div>
       {/if}
     </div>
 
@@ -745,7 +762,7 @@
   .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 12.5px; }
   .kv span:nth-child(odd) { color: var(--muted); }
   .f { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 12.5px; }
-  .f span { flex: 1; }
+  .fl { flex: 1; min-width: 0; }
   .f small { color: var(--muted); }
   .input.w { width: 72px; }
   .tck { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 12.5px; cursor: pointer; }

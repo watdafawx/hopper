@@ -46,6 +46,7 @@ pub struct ScheduleTab {
     warn_at: Entity<InputState>,
     max_crashes: Entity<InputState>,
     backup_hours: Entity<InputState>,
+    backup_unit_mins: bool,
     backup_keep: Entity<InputState>,
     saving: bool,
     error: Option<String>,
@@ -82,6 +83,7 @@ impl ScheduleTab {
             warn_at,
             max_crashes,
             backup_hours,
+            backup_unit_mins: false,
             backup_keep,
             saving: false,
             error: None,
@@ -106,7 +108,8 @@ impl ScheduleTab {
             }
             3 => {
                 if let Some(n) = n {
-                    self.sched.backup_every_hours = n;
+                    let mins = if self.backup_unit_mins { n.min(10_080) } else { n.min(168).saturating_mul(60) };
+                    self.sched.set_backup_interval_minutes(mins);
                 }
             }
             _ => {
@@ -161,11 +164,19 @@ impl ScheduleTab {
     fn fill_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let s = self.sched.clone();
         let warn = s.warn_minutes.iter().map(|m| m.to_string()).collect::<Vec<_>>().join(", ");
+        let iv_mins = s.backup_interval_minutes();
+        let iv_val = if iv_mins > 0 && iv_mins % 60 != 0 {
+            self.backup_unit_mins = true;
+            iv_mins
+        } else {
+            self.backup_unit_mins = false;
+            iv_mins / 60
+        };
         let vals = [
             s.daily_restart.clone().unwrap_or_default(),
             warn,
             s.max_crash_restarts.to_string(),
-            s.backup_every_hours.to_string(),
+            iv_val.to_string(),
             s.backup_keep.to_string(),
         ];
         for (input, v) in [&self.restart_at, &self.warn_at, &self.max_crashes, &self.backup_hours, &self.backup_keep]
@@ -174,6 +185,25 @@ impl ScheduleTab {
         {
             input.update(cx, |st, cx| st.set_value(v, window, cx));
         }
+    }
+
+    fn set_backup_unit(&mut self, mins: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.backup_unit_mins == mins {
+            return;
+        }
+        let cur = self.sched.backup_interval_minutes();
+        self.backup_unit_mins = mins;
+        let display = if mins {
+            cur.min(10_080)
+        } else if cur > 0 {
+            ((cur + 30) / 60).clamp(1, 168)
+        } else {
+            0
+        };
+        let new_mins = if mins { display } else { display.saturating_mul(60) };
+        self.sched.set_backup_interval_minutes(new_mins);
+        self.backup_hours.update(cx, |st, cx| st.set_value(display.to_string(), window, cx));
+        cx.notify();
     }
 
     fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -298,15 +328,28 @@ impl Render for ScheduleTab {
                 _ => format!("{} days ago", ago / 86400),
             }
         });
+        let iv_max = if self.backup_unit_mins { 10_080. } else { 168. };
         let backups = form()
             .child(
                 Field::new()
                     .label("Back up every")
                     .description(match last {
-                        Some(a) => format!("Hours, while the server runs. 0: off. Last scheduled backup {a}."),
-                        None => "Hours, while the server runs. 0: off.".to_string(),
+                        Some(a) => format!("While the server runs. 0: off, minimum 5 min. Last scheduled backup {a}."),
+                        None => "While the server runs. 0: off, minimum 5 min.".to_string(),
                     })
-                    .child(widgets::wheel_number(&self.backup_hours, Some(0.), Some(168.), 1., true, Input::new(&self.backup_hours).small()).w_24()),
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(widgets::wheel_number(&self.backup_hours, Some(0.), Some(iv_max), 1., true, Input::new(&self.backup_hours).small()).w_24())
+                            .child(
+                                widgets::Segmented::new("sched-backup-unit")
+                                    .selected_index(if self.backup_unit_mins { 0 } else { 1 })
+                                    .child(widgets::SegItem::new().label("min"))
+                                    .child(widgets::SegItem::new().label("hours"))
+                                    .on_click(cx.listener(|this, ix: &usize, w, cx| this.set_backup_unit(*ix == 0, w, cx))),
+                            ),
+                    ),
             )
             .child(
                 Field::new()
