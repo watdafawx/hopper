@@ -154,7 +154,7 @@ fn why_not_for(h: &Host) -> Option<String> {
         return Some("Hopper Server runs in Docker here. To update it, pull the new image and start the container again.".into());
     }
     let p = h.exe.to_string_lossy().to_lowercase().replace('\\', "/");
-    if p.contains("/target/") || p.contains("/scratchpad/") {
+    if p.contains("/target/") || p.contains("/scratchpad/") || p.contains("/debug/deps/") {
         return Some("A development build: it doesn't update itself.".into());
     }
     if !h.writable {
