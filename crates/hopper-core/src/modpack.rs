@@ -868,6 +868,20 @@ fn unnamed_override_jars(inst: &Instance) -> Vec<String> {
     inst.addons.iter().filter(|a| a.from_pack && crate::install::is_bare(a) && a.name.is_empty()).map(|a| a.file_name.clone()).collect()
 }
 
+/// [`unnamed_override_jars`] for an instance already on disk, once per pack
+/// file each run (the look-up asks CurseForge and Modrinth): an instance
+/// updated by an older Hopper still has such jars with no name.
+pub fn unnamed_override_jars_once(inst: &Instance) -> Vec<String> {
+    static DONE: Mutex<Option<HashSet<(PathBuf, u64)>>> = Mutex::new(None);
+    let Some(file_id) = inst.pack.as_ref().map(|p| p.file_id).filter(|f| *f != 0) else { return Vec::new() };
+    let bare = unnamed_override_jars(inst);
+    if bare.is_empty() {
+        return bare;
+    }
+    let mut g = DONE.lock().unwrap_or_else(|e| e.into_inner());
+    if g.get_or_insert_with(HashSet::new).insert((inst.root.clone(), file_id)) { bare } else { Vec::new() }
+}
+
 /// Looks those jars up by fingerprint (CurseForge, then Modrinth), as for a
 /// jar added by hand. Without this, CC: Tweaked 1.122.0 in a pack's overrides
 /// (not on CurseForge, on Modrinth) showed after an update with no name and
@@ -5172,6 +5186,22 @@ mod override_jar_tests {
             ..Default::default()
         };
         assert_eq!(unnamed_override_jars(&inst), ["shipped-new.jar"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// An instance an older Hopper updated: its unnamed pack jars are offered
+    /// for a look-up once per pack file, not on every check.
+    #[test]
+    fn unnamed_pack_jars_of_an_old_instance_are_offered_once() {
+        let (root, _) = scratch("unnamed-once");
+        let inst = Instance {
+            root: root.clone(),
+            pack: Some(PackRef { file_id: 9_999_001, ..Default::default() }),
+            addons: vec![entry("shipped-new.jar", "", 0, true)],
+            ..Default::default()
+        };
+        assert_eq!(unnamed_override_jars_once(&inst), ["shipped-new.jar"]);
+        assert!(unnamed_override_jars_once(&inst).is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 

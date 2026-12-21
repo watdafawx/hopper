@@ -4108,6 +4108,17 @@ impl Store {
                 }
             });
         }
+        // A jar the pack ships itself that an older Hopper left with no name
+        // gets looked up by fingerprint (once per pack file each run).
+        let bare = hopper::modpack::unnamed_override_jars_once(&inst);
+        if !bare.is_empty() {
+            let mut inst4 = inst.clone();
+            self.spawn_instance_job(&root, "Looking up the mods the pack ships itself".to_string(), move |job| {
+                fresh(&mut inst4);
+                install::identify_jars(&mut inst4, &bare, job)?;
+                Ok(Msg::InstanceChanged(inst4.root.clone()))
+            });
+        }
         // A look the player asked for (or that follows a change they made)
         // asks GitHub again; the automatic ones may use a recent answer.
         let check = if force { hopper::sources::Check::Manual } else { hopper::sources::Check::Auto };
