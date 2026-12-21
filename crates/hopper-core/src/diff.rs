@@ -237,9 +237,13 @@ pub fn compute_diff(client: &[ModInfo], server: &[ModInfo]) -> Vec<DiffEntry> {
                 (cv, sv) = (fc, fs);
             }
         }
-        let by_version = !cv.is_empty() && !sv.is_empty() && cv != sv;
+        // The same file name is the same file: the two sides may just read its
+        // version differently (the pack's from the mod inside a wrapper jar, a
+        // server's older Hopper from the name: "5.13.0" and "5.13.0-all").
+        let same_name = cm.file_name.eq_ignore_ascii_case(&sm.file_name);
+        let by_version = !same_name && !cv.is_empty() && !sv.is_empty() && cv != sv;
         let by_size = !by_version
-            && !cm.file_name.eq_ignore_ascii_case(&sm.file_name)
+            && !same_name
             && cm.file_size > 0
             && sm.file_size > 0
             && cm.file_size != sm.file_size;
@@ -344,6 +348,17 @@ mod tests {
         // Another loader's build of the same mod is another jar.
         let other = [jar("mezz_config-1.21.1-fabric-0.7.5-standalone.jar", 110)];
         assert_eq!(compute_diff(&client, &other).len(), 2);
+    }
+
+    /// Kotlin for Forge: the pack reads 5.13.0 from the mod inside, an older
+    /// Hopper Server only has 5.13.0-all from the file name. Same file.
+    #[test]
+    fn a_file_with_the_same_name_is_in_sync_whatever_version_each_side_read() {
+        let jar = |v: &str| ModInfo { file_name: "kotlinforforge-5.13.0-all.jar".into(), mod_id: "kotlinforforge".into(), version: v.into(), file_size: 100, ..Default::default() };
+        let d = compute_diff(&[jar("5.13.0")], &[jar("5.13.0-all")]);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].status, DiffStatus::Same, "{d:?}");
+        assert_eq!(d[0].action, DiffAction::Skip);
     }
 
     #[test]
