@@ -3,7 +3,13 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
   # Run on any branch by hand: gh workflow run ci.yml --ref <branch>
   workflow_dispatch:
   # The slow Linux / macOS release builds and packages run here, not on
@@ -13,9 +19,11 @@ on:
 
 jobs:
   test:
-    runs-on: windows-latest
+    # Self-hosted runner on rig for trusted main/manual/nightly runs (warm NVMe
+    # target dir, 12c/24t); PRs stay on GitHub's windows-latest for isolation.
+    runs-on: ${{ github.event_name == 'pull_request' && 'windows-latest' || 'rig' }}
     env:
-      # LLVM's linker (preinstalled on the runner) and file:line debug info
+      # LLVM's linker (preinstalled on both runners) and file:line debug info
       # only: faster links, smaller caches.
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -24,9 +32,15 @@ jobs:
       PACKAGES: -p hopper -p hopper-core -p hopper-crash -p hopperd
     steps:
       - uses: actions/checkout@v4
+      - name: Exclude workspace from Windows Defender
+        if: github.event_name == 'pull_request'
+        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:CARGO_HOME
       - name: Rust (from rust-toolchain.toml)
         run: rustup show active-toolchain
+      # Rig keeps a persistent warm CARGO_TARGET_DIR on NVMe; only PRs on
+      # ephemeral windows-latest runners need remote cache upload/download.
       - uses: Swatinem/rust-cache@v2
+        if: github.event_name == 'pull_request'
       - uses: pnpm/action-setup@v4
         with:
           version: 9
@@ -45,8 +59,6 @@ jobs:
       - name: Desktop speed budget (headless)
         shell: bash
         run: cargo test $PACKAGES --test desktop_speed -- --ignored --nocapture
-      - name: Build the app and Hopper Server
-        run: cargo build -p hopper -p hopperd
 
   # Hopper Server runs on Linux too: its tests and a build there.
   hopperd-linux:
