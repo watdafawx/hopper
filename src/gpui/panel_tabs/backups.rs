@@ -31,6 +31,21 @@ struct Backup {
     note: String,
     /// Made by an older Hopper Server: a whole zip, not sharing data.
     zip: bool,
+    pinned: bool,
+    warnings: Vec<String>,
+}
+
+/// Per-server backup exclusions.
+#[derive(Clone)]
+struct Excludes {
+    exclude_caches: bool,
+    patterns: Vec<String>,
+}
+
+impl Default for Excludes {
+    fn default() -> Self {
+        Excludes { exclude_caches: true, patterns: Vec::new() }
+    }
 }
 
 /// A place the panel copies backups to (another panel, a folder, SFTP),
@@ -66,6 +81,7 @@ struct Data {
     /// Bytes the old zips take (0: none left).
     zips: u64,
     keep: Keep,
+    excludes: Excludes,
     places: Vec<Place>,
     /// The places can be changed (owners only).
     can_edit_places: bool,
@@ -180,8 +196,8 @@ fn row_need(level: usize, p: &RowParts) -> f32 {
     if f.size_beside {
         need += GAP + p.size as f32 * CH;
     }
-    // Download and Delete, or the one ⋯ that holds both; then Restore.
-    need += if f.menu { GAP + BUTTON } else { 2. * (GAP + BUTTON) };
+    // Pin, Verify, Download and Delete, or the one ⋯ that holds them; then Restore.
+    need += if f.menu { GAP + BUTTON } else { 4. * (GAP + BUTTON) };
     need += GAP + if f.restore_word { RESTORE_WORD } else { BUTTON };
     // The list's scrollbar and a margin.
     need + 1.0
@@ -216,6 +232,10 @@ pub struct BackupsTab {
     /// Newest, days, weeks: the keep rules while they're edited.
     keep_inputs: [Entity<InputState>; 3],
     keep_edit: bool,
+    /// Custom exclude patterns input while exclusions are edited.
+    excludes_input: Entity<InputState>,
+    /// `Some(exclude_caches)` while exclusions are edited.
+    excludes_edit: Option<bool>,
     /// The places ticked while the off-site copies are edited.
     copies_edit: Option<BTreeSet<String>>,
     /// The ticked items of the open backup.
@@ -247,6 +267,8 @@ fn parse(v: &Value) -> Data {
                     kind: s(b, "kind"),
                     note: s(b, "note"),
                     zip: s(b, "name").ends_with(".zip"),
+                    pinned: b["pinned"].as_bool().unwrap_or(false),
+                    warnings: strings(b, "warnings"),
                 })
                 .collect()
         })
@@ -271,12 +293,17 @@ fn parse(v: &Value) -> Data {
         })
         .unwrap_or_default();
     let k = &v["keep"];
+    let ex = &v["excludes"];
     Data {
         backups,
         total: n(v, "total_size"),
         free: n(v, "disk_free"),
         zips: n(v, "zips_size"),
         keep: Keep { last: n(k, "last").max(1), daily_days: n(k, "daily_days"), weekly_weeks: n(k, "weekly_weeks") },
+        excludes: Excludes {
+            exclude_caches: ex["exclude_caches"].as_bool().unwrap_or(true),
+            patterns: strings(ex, "patterns"),
+        },
         places,
         can_edit_places: v["can_edit_targets"].as_bool().unwrap_or(false),
     }
@@ -372,7 +399,8 @@ fn when(at: u64) -> String {
 impl BackupsTab {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let note = cx.new(|cx| InputState::new(window, cx).placeholder("Note (optional), e.g. Before the update"));
-        let keep_inputs = ["12", "0", "0"].map(|ph| cx.new(|cx| InputState::new(window, cx).placeholder(ph)));
+        let keep_inputs = ["12", "7", "4"].map(|ph| cx.new(|cx| InputState::new(window, cx).placeholder(ph)));
+        let excludes_input = cx.new(|cx| InputState::new(window, cx).placeholder("Extra globs, comma-separated (e.g. bluemap/web/**)"));
         Self {
             store,
             list_w: Default::default(),
@@ -388,6 +416,8 @@ impl BackupsTab {
             since_all: false,
             keep_inputs,
             keep_edit: false,
+            excludes_input,
+            excludes_edit: None,
             copies_edit: None,
             picked: Selection::new(),
             sel: Selection::new(),
@@ -418,6 +448,7 @@ impl BackupsTab {
             self.busy = None;
             self.status = None;
             self.keep_edit = false;
+            self.excludes_edit = None;
             self.copies_edit = None;
         }
         self.error = None;
@@ -634,7 +665,12 @@ impl BackupsTab {
     /// One question for one backup or several, then each goes the way
     /// a single Delete does.
     fn ask_delete_all(&mut self, list: Vec<Backup>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(first) = list.first() else { return };
+        let list: Vec<Backup> = list.into_iter().filter(|b| !b.pinned).collect();
+        let Some(first) = list.first() else {
+            self.error = Some("Unpin a backup before deleting it.".into());
+            cx.notify();
+            return;
+        };
         let n = list.len();
         let title = if n == 1 { format!("Delete the backup from {}?", when(first.at)) } else { format!("Delete {n} backups?") };
         let this = cx.entity();
@@ -776,6 +812,94 @@ impl BackupsTab {
             }
             v.reload(cx);
         });
+    }
+
+    fn toggle_pin(&mut self, b: Backup, cx: &mut Context<Self>) {
+        let Some(t) = self.target.clone() else { return };
+        let next = !b.pinned;
+        let path = t.sp(&format!("/backups/{}/pin", q(&b.name)));
+        self.error = None;
+        super::call(cx, &t, move |c| c.put(&path, json!({ "pinned": next })), move |v, r, cx| {
+            match r {
+                Ok(_) => {
+                    v.status = Some(if next {
+                        "Pinned backup (protected from pruning and deletion).".into()
+                    } else {
+                        "Unpinned backup.".into()
+                    });
+                }
+                Err(e) => v.error = Some(e),
+            }
+            v.reload(cx);
+        });
+    }
+
+    fn verify(&mut self, b: Backup, cx: &mut Context<Self>) {
+        let Some(t) = self.target.clone() else { return };
+        self.busy = Some("Verifying".into());
+        self.error = None;
+        self.status = None;
+        let path = t.sp(&format!("/backups/{}/verify", q(&b.name)));
+        job(cx, &self.store.clone(), &t, "Verifying a backup", path, Value::Null, |v, r, _| {
+            v.busy = None;
+            match r {
+                Ok(j) => {
+                    let ok = j["ok"].as_bool().unwrap_or(false);
+                    let files = n(&j, "files") as usize;
+                    let chunks = n(&j, "chunks");
+                    let warns = strings(&j, "warnings");
+                    if ok && warns.is_empty() {
+                        let extra = if chunks > 0 { format!(" ({chunks} chunks)") } else { String::new() };
+                        v.status = Some(format!("Verified: {}{extra} OK.", plural(files, "file")));
+                    } else if ok {
+                        v.error = Some(format!("Verified chunks OK, with warnings: {}", warns.join(" ")));
+                    } else {
+                        let miss = strings(&j, "missing").len();
+                        let corr = strings(&j, "corrupt").len();
+                        v.error = Some(format!("Backup damaged: {miss} missing, {corr} corrupt chunks."));
+                    }
+                }
+                Err(e) => v.error = Some(e),
+            }
+        });
+        cx.notify();
+    }
+
+    fn edit_excludes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ex) = self.data.ready().map(|d| d.excludes.clone()) else { return };
+        let joined = ex.patterns.join(", ");
+        self.excludes_input.update(cx, |st, cx| st.set_value(joined, window, cx));
+        self.excludes_edit = Some(ex.exclude_caches);
+        cx.notify();
+    }
+
+    fn save_excludes(&mut self, cx: &mut Context<Self>) {
+        let (Some(t), Some(exclude_caches)) = (self.target.clone(), self.excludes_edit) else { return };
+        let patterns: Vec<String> = self
+            .excludes_input
+            .read(cx)
+            .value()
+            .split([',', '\n', '\r'])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let path = t.sp("/backups/excludes");
+        self.error = None;
+        super::call(
+            cx,
+            &t,
+            move |c| c.put(&path, json!({ "exclude_caches": exclude_caches, "patterns": patterns })),
+            |v, r, cx| {
+                match r {
+                    Ok(_) => {
+                        v.excludes_edit = None;
+                        v.status = Some("Exclusions saved. Applies to the next backup.".into());
+                    }
+                    Err(e) => v.error = Some(e),
+                }
+                v.reload(cx);
+            },
+        );
     }
 
     fn save_copies(&mut self, cx: &mut Context<Self>) {
@@ -946,12 +1070,46 @@ impl BackupsTab {
                     })
             }
         });
+        let excludes = match self.excludes_edit {
+            Some(caches) => line()
+                .child("Exclusions:")
+                .child(
+                    Checkbox::new("excl-caches")
+                        .label("Skip caches (Distant Horizons)")
+                        .checked(caches)
+                        .on_click(cx.listener(|t, v: &bool, _, cx| {
+                            t.excludes_edit = Some(*v);
+                            cx.notify();
+                        })),
+                )
+                .child(div().w_64().child(Input::new(&self.excludes_input).small()))
+                .child(
+                    Button::new("excl-cancel").outline().xsmall().label("Cancel").on_click(cx.listener(|t, _, _, cx| {
+                        t.excludes_edit = None;
+                        cx.notify();
+                    })),
+                )
+                .child(Button::new("excl-save").primary().xsmall().label("Save").on_click(cx.listener(|t, _, _, cx| t.save_excludes(cx)))),
+            None => {
+                let mut desc = if d.excludes.exclude_caches {
+                    "Skipping regenerable caches (Distant Horizons)".to_string()
+                } else {
+                    "Not skipping caches".to_string()
+                };
+                if !d.excludes.patterns.is_empty() {
+                    desc.push_str(&format!(" · {} custom", d.excludes.patterns.len()));
+                }
+                line()
+                    .child(div().max_w_full().child(format!("Exclusions: {desc}.")))
+                    .child(link("excl-edit", "Edit").on_click(cx.listener(|t, _, w, cx| t.edit_excludes(w, cx))))
+            }
+        };
         let zips = (d.zips > 0).then(|| {
             line()
                 .child(div().max_w_full().child(format!("Old zips from an older Hopper Server: {}.", bytes(d.zips))))
                 .child(link("convert-zips", "Convert").disabled(busy).on_click(cx.listener(|t, _, w, cx| t.ask_convert(w, cx))))
         });
-        Some(v_flex().gap_1().child(keep).children(copies).children(zips).into_any_element())
+        Some(v_flex().gap_1().child(keep).child(excludes).children(copies).children(zips).into_any_element())
     }
 
     fn header(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1027,12 +1185,14 @@ impl BackupsTab {
         let Some(b) = self.data.ready().and_then(|d| d.backups.get(i)) else { return div().into_any_element() };
         // Several picked show as picked; else the one open does.
         let sel = if many { self.sel.contains(&b.name) } else { open.as_deref() == Some(b.name.as_str()) };
-        let (b1, b2, b3, b4) = (b.clone(), b.clone(), b.clone(), b.clone());
+        let (b1, b2, b3, b4, b5, b6) = (b.clone(), b.clone(), b.clone(), b.clone(), b.clone(), b.clone());
         let fit = self.row_fit(b, cx);
         let copies = self.copies_chip(b, i, fit.copies_words, cx);
         let mode = if b.full { "Everything" } else { "Worlds only" };
         let kind = (!b.kind.is_empty() && b.kind != "manual").then(|| b.kind.clone());
         let size = bytes(b.size);
+        let warn_text = (!b.warnings.is_empty()).then(|| b.warnings.join("\n"));
+        let pinned = b.pinned;
         // The second line: the note (or file name); with no room for the
         // chips or the size beside the buttons, they join it here.
         let mut second = Vec::new();
@@ -1043,7 +1203,7 @@ impl BackupsTab {
             second.push(size.clone());
         }
         second.push(if b.note.is_empty() { b.name.clone() } else { b.note.clone() });
-        let (v1, v2) = (cx.entity(), cx.entity());
+        let (v1, v2, v3, v4) = (cx.entity(), cx.entity(), cx.entity(), cx.entity());
         let row = h_flex()
             .id(("backup", i))
             .gap_3()
@@ -1101,6 +1261,34 @@ impl BackupsTab {
                                         })
                                         .child(widgets::chip(theme.muted_foreground).child("zip")),
                                 )
+                            })
+                            .when_some(warn_text.clone(), |r, wt| {
+                                r.child(
+                                    div()
+                                        .id(("warn", i))
+                                        .flex_none()
+                                        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(wt.clone()).build(w, cx))
+                                        .child(
+                                            widgets::chip(theme.warning).child(
+                                                h_flex().gap_1().items_center().child(Icon::new(IconName::TriangleAlert).xsmall()).child("Warning"),
+                                            ),
+                                        ),
+                                )
+                            })
+                            .when(pinned, |r| {
+                                r.child(
+                                    div()
+                                        .id(("pinned", i))
+                                        .flex_none()
+                                        .tooltip(|w, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new("Pinned: protected from pruning and deletion").build(w, cx)
+                                        })
+                                        .child(
+                                            widgets::chip(theme.primary).child(
+                                                h_flex().gap_1().items_center().child(Icon::new(IconName::Pin).xsmall()).child("Pinned"),
+                                            ),
+                                        ),
+                                )
                             }),
                     )
                     .child(div().text_xs().truncate().text_color(theme.muted_foreground).child(second.join(" · "))),
@@ -1109,6 +1297,24 @@ impl BackupsTab {
             .when(fit.size_beside, |r| r.child(div().flex_none().text_sm().whitespace_nowrap().text_color(theme.muted_foreground).child(size)))
             .when(!fit.menu, |r| {
                 r.child(
+                    Button::new(("pin", i))
+                        .ghost()
+                        .small()
+                        .icon(IconName::Pin)
+                        .tooltip(if pinned { "Unpin" } else { "Pin (protect from pruning & deletion)" })
+                        .disabled(busy)
+                        .on_click(cx.listener(move |t, _, _, cx| t.toggle_pin(b5.clone(), cx))),
+                )
+                .child(
+                    Button::new(("verify", i))
+                        .ghost()
+                        .small()
+                        .icon(IconName::ShieldCheck)
+                        .tooltip("Verify backup integrity")
+                        .disabled(busy)
+                        .on_click(cx.listener(move |t, _, _, cx| t.verify(b6.clone(), cx))),
+                )
+                .child(
                     Button::new(("download", i))
                         .ghost()
                         .small()
@@ -1129,8 +1335,8 @@ impl BackupsTab {
             )
             .map(|r| {
                 if fit.menu {
-                    // Download and Delete, folded into one button.
-                    let (bm1, bm2) = (b.clone(), b.clone());
+                    // Pin, Verify, Download and Delete, folded into one button.
+                    let (bm1, bm2, bm3, bm4) = (b.clone(), b.clone(), b.clone(), b.clone());
                     r.child(
                         Button::new(("more", i))
                             .ghost()
@@ -1138,16 +1344,29 @@ impl BackupsTab {
                             .icon(IconName::Ellipsis)
                             .tooltip("More")
                             .dropdown_menu(move |menu, _, _| {
-                                let (v1, v2) = (v1.clone(), v2.clone());
-                                let (bm1, bm2) = (bm1.clone(), bm2.clone());
-                                menu.item(PopupMenuItem::new("Download as a zip").icon(IconName::Download).on_click(move |_, w, cx| {
-                                    let b = bm1.clone();
-                                    v1.update(cx, |t, cx| t.download(b, w, cx))
-                                }))
-                                .item(PopupMenuItem::new("Delete").icon(IconName::Trash).on_click(move |_, w, cx| {
-                                    let b = bm2.clone();
-                                    v2.update(cx, |t, cx| t.ask_delete(b, w, cx))
-                                }))
+                                let (v1, v2, v3, v4) = (v1.clone(), v2.clone(), v3.clone(), v4.clone());
+                                let (bm1, bm2, bm3, bm4) = (bm1.clone(), bm2.clone(), bm3.clone(), bm4.clone());
+                                let m = menu
+                                    .item(PopupMenuItem::new(if pinned { "Unpin" } else { "Pin (protect)" }).icon(IconName::Pin).on_click(move |_, _, cx| {
+                                        let b = bm3.clone();
+                                        v3.update(cx, |t, cx| t.toggle_pin(b, cx))
+                                    }))
+                                    .item(PopupMenuItem::new("Verify integrity").icon(IconName::ShieldCheck).on_click(move |_, _, cx| {
+                                        let b = bm4.clone();
+                                        v4.update(cx, |t, cx| t.verify(b, cx))
+                                    }))
+                                    .item(PopupMenuItem::new("Download as a zip").icon(IconName::Download).on_click(move |_, w, cx| {
+                                        let b = bm1.clone();
+                                        v1.update(cx, |t, cx| t.download(b, w, cx))
+                                    }));
+                                if pinned {
+                                    m
+                                } else {
+                                    m.item(PopupMenuItem::new("Delete").icon(IconName::Trash).on_click(move |_, w, cx| {
+                                        let b = bm2.clone();
+                                        v2.update(cx, |t, cx| t.ask_delete(b, w, cx))
+                                    }))
+                                }
                             }),
                     )
                 } else {
@@ -1156,7 +1375,8 @@ impl BackupsTab {
                             .ghost()
                             .small()
                             .icon(IconName::Trash)
-                            .tooltip("Delete")
+                            .tooltip(if pinned { "Unpin first to delete" } else { "Delete" })
+                            .disabled(busy || pinned)
                             .on_click(cx.listener(move |t, _, w, cx| t.ask_delete(b3.clone(), w, cx))),
                     )
                 }
@@ -1361,6 +1581,18 @@ impl BackupsTab {
         };
         let b2 = b.clone();
         let since = self.since_view(&b.name, cx);
+        let warn_box = (!b.warnings.is_empty()).then(|| {
+            v_flex()
+                .gap_1()
+                .p_2()
+                .rounded(theme.radius)
+                .bg(theme.warning.opacity(0.14))
+                .text_xs()
+                .text_color(theme.warning)
+                .child(h_flex().gap_1().items_center().font_semibold().child(Icon::new(IconName::TriangleAlert).xsmall()).child("Backup warnings (older backups were kept)"))
+                .children(b.warnings.iter().map(|w| div().child(format!("• {w}"))))
+                .into_any_element()
+        });
         Some(
             v_flex()
                 .map(|d| {
@@ -1391,6 +1623,7 @@ impl BackupsTab {
                                 })),
                         ),
                 )
+                .children(warn_box)
                 .children(since)
                 .child(
                     Button::new("restore-picked")

@@ -5,7 +5,7 @@
   // A server's backups: the list (each new one only stores what changed),
   // and a rail with the space they take, which ones are kept, and copies
   // somewhere else.
-  import { Archive, RotateCcw, Trash2, Download, Plus, X, HardDrive, Clock, CloudUpload, Check, RefreshCw, AlertTriangle, Undo2, ChevronRight, ChevronDown } from '@lucide/svelte';
+  import { Archive, RotateCcw, Trash2, Download, Plus, X, HardDrive, Clock, CloudUpload, Check, RefreshCw, AlertTriangle, Undo2, ChevronRight, ChevronDown, Pin, ShieldCheck, Filter } from '@lucide/svelte';
   import { api, post, del } from './lib/api.js';
   import { plainError } from './lib/plainError.js';
   import { bytes } from './lib/format.js';
@@ -31,6 +31,7 @@
   let pick = $state(new Set());
   let filter = $state('');
   let keepEdit = $state(null);
+  let excludesEdit = $state(null);
   let copiesEdit = $state(null);
   let remote = $state(null);
   /** The restore being asked about: { b, paths, changes }. */
@@ -164,7 +165,52 @@
     }
   }
 
+  async function togglePin(b) {
+    if (viewOnly || busy) return;
+    try {
+      await api(`${base}/backups/${encodeURIComponent(b.name)}/pin`, { method: 'PUT', body: { pinned: !b.pinned } });
+      say(b.pinned ? 'Unpinned backup.' : 'Pinned backup (protected from pruning and deletion).');
+      load();
+    } catch (e) {
+      say(e.message, true);
+    }
+  }
+
+  async function verifyBackup(b) {
+    if (busy) return;
+    try {
+      const { job } = await post(`${base}/backups/${encodeURIComponent(b.name)}/verify`);
+      run('Verifying', job, (r) => {
+        if (r.ok && !r.warnings?.length) {
+          say(`Verified "${title(b)}": ${plural(r.files, 'file')}${r.chunks ? ` (${r.chunks} chunks)` : ''} OK.`);
+        } else if (r.ok) {
+          say(`Verified chunks OK, with warnings: ${r.warnings.join(' ')}`, true);
+        } else {
+          say(`Backup damaged: ${r.missing?.length || 0} missing, ${r.corrupt?.length || 0} corrupt chunks.`, true);
+        }
+      });
+    } catch (e) {
+      say(e.message, true);
+    }
+  }
+
+  async function saveExcludes() {
+    try {
+      const patterns = excludesEdit.text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      await api(`${base}/backups/excludes`, { method: 'PUT', body: { exclude_caches: !!excludesEdit.exclude_caches, patterns } });
+      excludesEdit = null;
+      say('Exclusions saved. Applies to the next backup.');
+      load();
+    } catch (e) {
+      say(e.message, true);
+    }
+  }
+
   async function remove(b) {
+    if (b.pinned) {
+      say('Unpin this backup before deleting it.', true);
+      return;
+    }
     if (!(await confirmIt(`Delete "${title(b)}"?`, { body: `${whenLabel(b.at)}. It moves to the server's trash (Files › Trash) for 30 days, where you can restore it. The server itself isn't touched. Off-site copies of it go once a newer backup is copied.`, ok: 'Delete', danger: true }))) return;
     try {
       await del(`${base}/backups/${encodeURIComponent(b.name)}`);
@@ -177,8 +223,12 @@
   const order = $derived((data?.backups || []).map((b) => b.name));
   /** Deletes the backups picked (the bar, Delete): one question for all. */
   async function removePicked(names = bsel.inOrder(order)) {
-    const list = (data?.backups || []).filter((b) => names.includes(b.name));
-    if (busy || !list.length) return;
+    const list = (data?.backups || []).filter((b) => names.includes(b.name) && !b.pinned);
+    if (busy) return;
+    if (!list.length) {
+      say('Pinned backups must be unpinned before deleting.', true);
+      return;
+    }
     if (list.length === 1) return remove(list[0]);
     if (!(await confirmIt(`Delete these ${list.length} backups?`, { body: "They move to the server's trash (Files › Trash) for 30 days, where you can restore them. The server itself isn't touched. Off-site copies of them go once a newer backup is copied.", ok: `Delete ${list.length} backups`, danger: true }))) return;
     busy = `Deleting ${list.length} backups`;
@@ -427,6 +477,7 @@
             {@const c = copies(b)}
             {@const open = browsing?.name === b.name}
             {@const auto = b.kind !== 'manual'}
+            {@const warn = b.warnings?.length > 0}
             <div class="bk" class:open>
               <div class="b row-hover" class:row-sel={bsel.many && bsel.has(b.name)} role="button" tabindex="0" aria-expanded={open} aria-pressed={bsel.many ? bsel.has(b.name) : undefined} data-sel-key={b.name} onclick={(e) => !e.target.closest('button, a') && cardClick(b, e)} onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget && (e.preventDefault(), browse(b))}>
                 {#if open}<ChevronDown size={15} class="chev" />{:else}<ChevronRight size={15} class="chev" />{/if}
@@ -434,19 +485,33 @@
                   <div class="ell nm">{title(b)}{#if isZip(b)} <span class="chip" title="Made by an older Hopper Server: a full zip">zip</span>{/if}</div>
                   <div class="tiny muted ell"><span title={fullDate(b.at)}>{whenLabel(b.at)}</span> · {b.scope === 'full' ? 'Everything' : 'Worlds'}{b.files ? ` · ${plural(b.files, 'file')}` : ''} · {bytes(b.size)}{isZip(b) ? '' : b.added ? ` · ${bytes(b.added)} new` : ' · nothing new'}</div>
                 </div>
+                {#if warn}
+                  <span class="chip wait" title={b.warnings.join('\n')}><AlertTriangle size={11} />Warning</span>
+                {/if}
+                {#if b.pinned}
+                  <span class="chip acc" title="Pinned: never pruned or deleted until unpinned"><Pin size={11} />Pinned</span>
+                {/if}
                 {#if c}
                   <span class="chip" class:ok={c.done === c.of} class:wait={c.done < c.of && !c.failing} class:bad={c.failing} title={c.names}>
                     {#if c.done === c.of}<Check size={11} />{c.of === 1 ? 'Copied' : `${c.of} copies`}{:else if c.failing}<AlertTriangle size={11} />{c.done} of {c.of}{:else}<RefreshCw size={11} />{c.done} of {c.of}{/if}
                   </span>
                 {/if}
                 <span class="chip" class:acc={!auto} title={b.kind === 'scheduled' ? 'Made on the schedule; the keep rules thin these out' : b.kind === 'safety' ? 'Made before a reset, restore or update; stays until you delete it' : 'Yours; stays until you delete it'}>{auto ? 'auto' : 'manual'}</span>
+                <button class="btn sm icon ghost" class:pinned={b.pinned} title={b.pinned ? 'Unpin this backup' : 'Pin (protect from pruning & deletion)'} disabled={viewOnly || !!busy} onclick={() => togglePin(b)}><Pin size={13} /></button>
+                <button class="btn sm icon ghost" title="Verify backup integrity" disabled={!!busy} onclick={() => verifyBackup(b)}><ShieldCheck size={13} /></button>
                 <button class="btn sm icon ghost" title="Download as a zip" onclick={() => download(`/api/v1${base}/backups/${encodeURIComponent(b.name)}/download`)}><Download size={13} /></button>
                 <button class="btn sm" disabled={viewOnly || alive || !!busy} title={alive ? 'Stop the server first' : 'Put the server back to how it was then'} onclick={() => restore(b)}><Undo2 size={13} />Restore</button>
-                <button class="btn sm icon ghost" title="Delete this backup" disabled={viewOnly || !!busy} onclick={() => remove(b)}><Trash2 size={13} /></button>
+                <button class="btn sm icon ghost" title={b.pinned ? 'Unpin first to delete' : 'Delete this backup'} disabled={viewOnly || !!busy || b.pinned} onclick={() => remove(b)}><Trash2 size={13} /></button>
               </div>
               {#if open}
                 {@const sc = since[b.name]}
                 <div class="files">
+                  {#if warn}
+                    <div class="warnbox tiny">
+                      <div class="row"><AlertTriangle size={12} /><b>Backup warnings (older backups were kept)</b></div>
+                      {#each b.warnings as w (w)}<div>• {w}</div>{/each}
+                    </div>
+                  {/if}
                   {#if !sc}
                     <div class="tiny muted row"><span class="spinner"></span>Comparing with now…</div>
                   {:else if sc.error}
@@ -590,6 +655,23 @@
     </div>
 
     <div class="card">
+      <h3><Filter size={14} />Exclusions<span class="sp"></span>
+        {#if data && !excludesEdit}<button class="btn sm ghost" disabled={viewOnly} onclick={() => (excludesEdit = { exclude_caches: data.excludes?.exclude_caches !== false, text: (data.excludes?.patterns || []).join('\n') })}>Edit</button>{/if}</h3>
+      {#if excludesEdit}
+        <label class="tck"><input type="checkbox" bind:checked={excludesEdit.exclude_caches} />Skip caches (Distant Horizons)</label>
+        <div class="tiny muted">Extra patterns (one per line, e.g. <span class="mono">bluemap/web/**</span>)</div>
+        <textarea class="excl-area mono" rows="3" placeholder="bluemap/web/**" bind:value={excludesEdit.text}></textarea>
+        <div class="row end"><button class="btn sm" onclick={() => (excludesEdit = null)}>Cancel</button><button class="btn sm pri" onclick={saveExcludes}>Save</button></div>
+      {:else if data}
+        {@const ex = data.excludes || { exclude_caches: true, patterns: [] }}
+        <div class="small subtle">{ex.exclude_caches ? 'Skipping regenerable caches (Distant Horizons)' : 'Not skipping caches'}{ex.patterns?.length ? ` · ${plural(ex.patterns.length, 'custom rule')}` : ''}.</div>
+        {#if ex.patterns?.length}
+          <div class="tiny muted mono ell gap" title={ex.patterns.join('\n')}>{ex.patterns.join(', ')}</div>
+        {/if}
+      {/if}
+    </div>
+
+    <div class="card">
       <h3><CloudUpload size={14} />Copies off-site<span class="sp"></span>
         {#if data?.can_edit_targets && data.targets.length && !copiesEdit}<button class="btn sm ghost" disabled={viewOnly} onclick={() => (copiesEdit = new Set(data.targets.filter((t) => t.on).map((t) => t.id)))}>Edit</button>{/if}</h3>
       {#if copiesEdit}
@@ -677,4 +759,7 @@
   .mk { width: 10px; flex: none; font-weight: 700; text-align: center; }
   .mk.changed { color: var(--t-gold); } .mk.added { color: var(--t-green); } .mk.removed { color: var(--red-text); }
   .pickc { cursor: pointer; }
+  .btn.pinned { color: var(--t-acc); }
+  .warnbox { background: var(--gold-dim); color: var(--ink-gold); border-radius: var(--radius); padding: 7px 10px; display: flex; flex-direction: column; gap: 3px; }
+  .excl-area { width: 100%; margin-top: 4px; padding: 6px 8px; font-size: 11.5px; background: var(--base); color: var(--text); border: 1px solid var(--line2); border-radius: var(--radius); resize: vertical; }
 </style>

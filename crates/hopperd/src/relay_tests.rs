@@ -459,7 +459,12 @@ async fn a_nodes_tps_and_alerts_show_on_the_main() {
         let t = &b["tps"][&ns];
         assert!((t["tps"].as_f64().unwrap_or(0.0) - 14.56).abs() < 0.01, "{b}");
         assert_eq!(t["source"], "rcon");
-        let a = b["active"].as_array().unwrap().iter().find(|a| a["server_id"] == ns.as_str()).unwrap_or_else(|| panic!("{b}"));
+        let a = b["active"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["server_id"] == ns.as_str() && a["kind"] == "tps")
+            .unwrap_or_else(|| panic!("{b}"));
         assert_eq!((a["kind"].as_str(), a["node"].as_str(), a["dismissed"].as_bool()), (Some("tps"), Some(p.id.as_str()), Some(false)));
         assert!(b["settings"].is_object(), "the main's own settings stay");
     }
@@ -478,10 +483,10 @@ async fn dismissing_a_node_alert_hides_it_on_the_main_only() {
     let (s, _) = send(&p.main, &p.main_cookie, "POST", "/api/v1/alerts/dismiss", Some(json!({ "server_id": ns, "kind": "tps", "node": p.id }))).await;
     assert_eq!(s, StatusCode::OK);
     let (_, b) = send(&p.main, &p.main_cookie, "GET", "/api/v1/alerts", None).await;
-    let a = b["active"].as_array().unwrap().iter().find(|a| a["server_id"] == ns.as_str()).unwrap();
+    let a = b["active"].as_array().unwrap().iter().find(|a| a["server_id"] == ns.as_str() && a["kind"] == "tps").unwrap();
     assert_eq!(a["dismissed"], true, "{b}");
     let (_, b) = send(&p.node, &p.node_cookie, "GET", "/api/v1/alerts", None).await;
-    let a = b["active"].as_array().unwrap().iter().find(|a| a["server_id"] == p.node.server.as_str()).unwrap();
+    let a = b["active"].as_array().unwrap().iter().find(|a| a["server_id"] == p.node.server.as_str() && a["kind"] == "tps").unwrap();
     assert_eq!(a["dismissed"], false, "the node's own alert stays: {b}");
 }
 

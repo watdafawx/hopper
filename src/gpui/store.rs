@@ -1564,7 +1564,7 @@ impl Store {
                     let events = s.scheduler.as_ref().map(|x| x.events()).unwrap_or_default();
                     for e in events {
                         use hopper::hosting::ScheduleEvent as E;
-                        let bad = matches!(e, E::GaveUp { .. } | E::Failed { .. } | E::CrashRestarted { .. });
+                        let bad = matches!(e, E::GaveUp { .. } | E::Failed { .. } | E::CrashRestarted { .. } | E::BackupWarning { .. });
                         cx.emit(StoreEvent::Schedule(e.message(), bad));
                     }
                     let next: HashMap<_, _> = found.into_iter().collect();

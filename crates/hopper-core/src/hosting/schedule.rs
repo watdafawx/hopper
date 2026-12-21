@@ -52,6 +52,9 @@ pub struct Schedule {
     pub backup_keep: u32,
     /// What scheduled backups hold.
     pub backup_scope: super::backup::Scope,
+    /// Skip scheduled backups when no players were active and nothing changed
+    /// since the last healthy backup.
+    pub backup_skip_idle: bool,
 }
 
 impl Default for Schedule {
@@ -65,6 +68,7 @@ impl Default for Schedule {
             backup_every_hours: 0,
             backup_keep: 12,
             backup_scope: super::backup::Scope::Worlds,
+            backup_skip_idle: true,
         }
     }
 }
@@ -85,8 +89,7 @@ impl Schedule {
     }
 
     pub fn save(&self, root: &Path) -> anyhow::Result<()> {
-        std::fs::write(root.join(SCHEDULE_FILE), serde_json::to_string_pretty(self)?)?;
-        Ok(())
+        super::chunkstore::write_durable(&root.join(SCHEDULE_FILE), serde_json::to_string_pretty(self)?.as_bytes())
     }
 
     /// The daily restart as minutes after midnight, if set and valid.
@@ -182,6 +185,8 @@ pub enum ScheduleEvent {
     AutoStarted { root: PathBuf },
     /// A scheduled backup was made (its file name).
     BackedUp { root: PathBuf, name: String },
+    /// A scheduled backup finished with health warnings (older backups were not pruned).
+    BackupWarning { root: PathBuf, name: String, warnings: Vec<String> },
     /// Something the scheduler tried failed.
     Failed { root: PathBuf, error: String },
 }
@@ -195,6 +200,7 @@ impl ScheduleEvent {
             | ScheduleEvent::GaveUp { root, .. }
             | ScheduleEvent::AutoStarted { root }
             | ScheduleEvent::BackedUp { root, .. }
+            | ScheduleEvent::BackupWarning { root, .. }
             | ScheduleEvent::Failed { root, .. } => root,
         }
     }
@@ -219,6 +225,10 @@ impl ScheduleEvent {
             ),
             ScheduleEvent::AutoStarted { .. } => format!("{name} started with Hopper"),
             ScheduleEvent::BackedUp { name: file, .. } => format!("{name} backed up ({file})"),
+            ScheduleEvent::BackupWarning { name: file, warnings, .. } => format!(
+                "{name} backed up ({file}) with warnings (older backups kept): {}",
+                warnings.join(" ")
+            ),
             ScheduleEvent::Failed { error, .. } => format!("{name}: {error}"),
         }
     }
@@ -226,6 +236,14 @@ impl ScheduleEvent {
 
 fn minutes_text(m: u32) -> String {
     if m == 1 { "1 minute".into() } else { format!("{m} minutes") }
+}
+
+/// Result of a scheduled backup attempt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BackupOutcome {
+    Created(String),
+    Warning { name: String, warnings: Vec<String> },
+    Skipped,
 }
 
 /// The parts of a hosted server the scheduler uses; [`LocalServer`] in the
@@ -237,8 +255,8 @@ pub trait ScheduledServer {
     /// Asks the server to stop (saving the world); returns at once.
     fn stop(&self) -> anyhow::Result<()>;
     fn command(&self, line: &str) -> anyhow::Result<()>;
-    /// Makes a scheduled backup and drops old ones; returns its file name.
-    fn backup(&self, _scope: super::backup::Scope, _keep: u32) -> anyhow::Result<String> {
+    /// Makes a scheduled backup and drops old ones (unless warnings fired).
+    fn backup(&self, _scope: super::backup::Scope, _keep: u32, _skip_idle: bool) -> anyhow::Result<BackupOutcome> {
         anyhow::bail!("backups aren't supported here")
     }
     /// When the last scheduled backup was made (Unix seconds).
@@ -268,12 +286,25 @@ impl ScheduledServer for LocalServer {
     fn set_restarting(&self, on: bool) {
         LocalServer::set_restarting(self, on)
     }
-    fn backup(&self, scope: super::backup::Scope, keep: u32) -> anyhow::Result<String> {
+    fn backup(&self, scope: super::backup::Scope, keep: u32, skip_idle: bool) -> anyhow::Result<BackupOutcome> {
         let root = LocalServer::root(self);
+        if skip_idle {
+            let last_at = super::backup::last_scheduled(root).unwrap_or(0);
+            let player_active = self.last_player_activity().is_some_and(|t| t >= last_at);
+            if !player_active && !super::backup::has_changes(root, scope) {
+                log::info!("{}: scheduled backup skipped (no players active and nothing changed)", root.display());
+                return Ok(BackupOutcome::Skipped);
+            }
+        }
         let job = crate::jobs::Jobs::default().start("scheduled backup");
         let b = super::backup::make(root, scope, super::backup::Kind::Scheduled, "", Some(self), &job)?;
-        super::backup::prune(root, keep as usize)?;
-        Ok(b.name)
+        if b.warnings.is_empty() {
+            super::backup::prune(root, keep as usize)?;
+            Ok(BackupOutcome::Created(b.name))
+        } else {
+            log::warn!("{}: scheduled backup {} finished with warnings; skipping prune", root.display(), b.name);
+            Ok(BackupOutcome::Warning { name: b.name, warnings: b.warnings })
+        }
     }
     fn last_backup(&self) -> Option<i64> {
         super::backup::last_scheduled(LocalServer::root(self)).map(|t| t as i64)
@@ -395,10 +426,14 @@ fn tick_server(
         let last = *t.last_backup.get_or_insert_with(|| s.last_backup().unwrap_or(0));
         if unix - last >= schedule.backup_every_hours as i64 * HOUR {
             t.last_backup = Some(unix);
-            events.push(match s.backup(schedule.backup_scope, schedule.backup_keep) {
-                Ok(name) => ScheduleEvent::BackedUp { root: root.clone(), name },
-                Err(e) => ScheduleEvent::Failed { root: root.clone(), error: format!("scheduled backup failed: {e:#}") },
-            });
+            match s.backup(schedule.backup_scope, schedule.backup_keep, schedule.backup_skip_idle) {
+                Ok(BackupOutcome::Created(name)) => events.push(ScheduleEvent::BackedUp { root: root.clone(), name }),
+                Ok(BackupOutcome::Warning { name, warnings }) => {
+                    events.push(ScheduleEvent::BackupWarning { root: root.clone(), name, warnings })
+                }
+                Ok(BackupOutcome::Skipped) => {}
+                Err(e) => events.push(ScheduleEvent::Failed { root: root.clone(), error: format!("scheduled backup failed: {e:#}") }),
+            }
         }
     }
 
@@ -636,9 +671,9 @@ mod tests {
             lock(&self.log).push(line.into());
             Ok(())
         }
-        fn backup(&self, _scope: crate::hosting::backup::Scope, keep: u32) -> anyhow::Result<String> {
+        fn backup(&self, _scope: crate::hosting::backup::Scope, keep: u32, _skip_idle: bool) -> anyhow::Result<BackupOutcome> {
             lock(&self.log).push(format!("backup keep {keep}"));
-            Ok("b.zip".into())
+            Ok(BackupOutcome::Created("b.zip".into()))
         }
     }
 

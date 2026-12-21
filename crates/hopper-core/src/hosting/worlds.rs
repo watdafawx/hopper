@@ -549,9 +549,37 @@ pub fn read_level(path: &Path) -> LevelInfo {
         return LevelInfo::default();
     }
     let mut info = LevelInfo::default();
-    let mut r = Nbt { b: &buf, at: 0, path: Vec::new(), info: &mut info };
+    let mut r = Nbt { b: &buf, at: 0, path: Vec::new(), info: &mut info, saw_data: false };
     let _ = r.root();
     info
+}
+
+/// Checks that `bytes` is a valid gzipped NBT `level.dat` containing a root
+/// compound tag with a `Data` compound inside. Used by backup health gates
+/// and verification to catch power-loss truncation or corruption.
+pub fn validate_level_dat_bytes(bytes: &[u8]) -> Result<(), String> {
+    if bytes.is_empty() {
+        return Err("level.dat is empty".into());
+    }
+    let mut buf = Vec::new();
+    if flate2::read::GzDecoder::new(bytes).take(64 << 20).read_to_end(&mut buf).is_err() {
+        return Err("level.dat isn't valid gzip data".into());
+    }
+    if buf.first() != Some(&10) {
+        return Err("level.dat doesn't start with an NBT compound tag".into());
+    }
+    let mut info = LevelInfo::default();
+    let mut r = Nbt { b: &buf, at: 0, path: Vec::new(), info: &mut info, saw_data: false };
+    if r.root().is_none() || !r.saw_data {
+        return Err("level.dat is truncated or missing its Data tag".into());
+    }
+    Ok(())
+}
+
+/// Checks that a `level.dat` file on disk is readable and valid gzip+NBT.
+pub fn validate_level_dat(path: &Path) -> Result<(), String> {
+    let bytes = fs::read(path).map_err(|e| format!("couldn't read level.dat: {e}"))?;
+    validate_level_dat_bytes(&bytes)
 }
 
 /// Just enough NBT to find `Data.LastPlayed`, `Data.DayTime`, `Data.WorldGenSettings.seed`
@@ -561,6 +589,7 @@ struct Nbt<'a> {
     at: usize,
     path: Vec<String>,
     info: &'a mut LevelInfo,
+    saw_data: bool,
 }
 
 impl Nbt<'_> {
@@ -625,17 +654,22 @@ impl Nbt<'_> {
                     r?;
                 }
             }
-            10 => loop {
-                let ct = self.u8()?;
-                if ct == 0 {
-                    break;
+            10 => {
+                if self.path.as_slice() == ["Data"] {
+                    self.saw_data = true;
                 }
-                let name = self.string()?;
-                self.path.push(name);
-                let r = self.payload(ct, depth + 1);
-                self.path.pop();
-                r?;
-            },
+                loop {
+                    let ct = self.u8()?;
+                    if ct == 0 {
+                        break;
+                    }
+                    let name = self.string()?;
+                    self.path.push(name);
+                    let r = self.payload(ct, depth + 1);
+                    self.path.pop();
+                    r?;
+                }
+            }
             11 => {
                 let n = self.i32()?.max(0) as usize;
                 self.take(n.checked_mul(4)?)?;

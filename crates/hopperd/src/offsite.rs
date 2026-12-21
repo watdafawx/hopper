@@ -109,10 +109,7 @@ pub fn load_targets(dir: &Path) -> Vec<Target> {
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    chunkstore::write_durable(path, bytes)
 }
 
 pub fn save_targets(dir: &Path, t: &[Target]) -> anyhow::Result<()> {
@@ -882,7 +879,8 @@ pub fn sync_one(dir: &Path, t: &Target, server: &str, root: &Path, c: &Crypto) -
             }
             flush(b, &mut batch, &mut hashes, &mut have)?;
             let key = format!("{base}/s/{}", snap.name);
-            b.put_many(&[(key.clone(), c.seal(&key, &serde_json::to_vec(&m)?)?)])?;
+            let encoded = chunkstore::encode_manifest(&m)?;
+            b.put_many(&[(key.clone(), c.seal(&key, &encoded)?)])?;
             st.done.push(snap.name.clone());
             st.pending = st.pending.saturating_sub(1);
             st.last_ok = Some(crate::webhooks::now());
@@ -999,7 +997,7 @@ pub fn remote_snaps(dir: &Path, t: &Target, from: &str, root: &Path) -> anyhow::
     let store = backup::store(root);
     let mut out = Vec::new();
     for k in b.list(&base)? {
-        let m: Manifest = serde_json::from_slice(&c.open(&k, &b.get(&k)?)?)?;
+        let m: Manifest = chunkstore::decode_manifest(&c.open(&k, &b.get(&k)?)?)?;
         out.push(RemoteSnap { here: store.has_manifest(&m.name), name: m.name, at: m.at, size: m.size, files: m.files.len(), note: m.note, scope: m.scope, kind: m.kind });
     }
     out.sort_by_key(|s| std::cmp::Reverse(s.at));
@@ -1015,12 +1013,15 @@ pub fn bring_back(dir: &Path, t: &Target, from: &str, name: &str, root: &Path, j
     let base = remote_root(&c, from);
     let key = format!("{base}/s/{name}");
     job.detail("Reading the copy");
-    let m: Manifest = serde_json::from_slice(&c.open(&key, &b.get(&key)?)?)?;
+    let m: Manifest = chunkstore::decode_manifest(&c.open(&key, &b.get(&key)?)?)?;
     let store: Store = backup::store(root);
+    let lock = store.lock();
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut want: Vec<String> = m.files.iter().flat_map(|f| f.chunks.iter()).filter(|h| !store.has_chunk(h)).cloned().collect();
     want.sort();
     want.dedup();
     let total = want.len();
+    let mut pw = store.pack_writer()?;
     for (i, part) in want.chunks(200).enumerate() {
         job.check_cancelled()?;
         job.detail(format!("Downloading ({}/{total} pieces)", i * 200));
@@ -1033,9 +1034,11 @@ pub fn bring_back(dir: &Path, t: &Target, from: &str, name: &str, root: &Path, j
             })
             .collect();
         for ((h, k), blob) in part.iter().zip(&keys).zip(b.get_many(&keys)?) {
-            store.put_raw_chunk(h, &c.open(k, &blob)?)?;
+            pw.put_raw_verified(h, &c.open(k, &blob)?)?;
         }
     }
+    pw.finish()?;
+    drop(_held);
     backup::adopt(root, &m)
 }
 

@@ -329,6 +329,20 @@ impl Render for ScheduleTab {
                         }
                     }),
                 ))),
+            )
+            .child(
+                Field::new()
+                    .label("When idle")
+                    .description("Avoids churning keep slots overnight when nobody is on.")
+                    .child(
+                        Switch::new("sched-backup-skip-idle")
+                            .label("Skip if nobody played and nothing changed")
+                            .checked(self.sched.backup_skip_idle)
+                            .on_change(cx.listener(|this, v: &bool, _, cx| {
+                                this.sched.backup_skip_idle = *v;
+                                cx.notify();
+                            })),
+                    ),
             );
 
         // A server on this PC follows its schedule through Hopper itself.

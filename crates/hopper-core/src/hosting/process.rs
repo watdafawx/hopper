@@ -67,6 +67,8 @@ pub struct Tracker {
     pub players: BTreeSet<String>,
     /// When each online player joined, for the ones seen joining this run.
     pub joined: std::collections::HashMap<String, SystemTime>,
+    /// Last wall-clock time a player was seen online, joining, or leaving.
+    pub last_player_activity: Option<SystemTime>,
     pub done: bool,
     pub version: String,
     pub port_in_use: bool,
@@ -105,15 +107,21 @@ impl Tracker {
         match parse_line(&line) {
             Some(LogEvent::Done) => self.done = true,
             Some(LogEvent::Joined(n)) => {
-                self.joined.entry(n.clone()).or_insert_with(SystemTime::now);
+                let ts = SystemTime::now();
+                self.last_player_activity = Some(ts);
+                self.joined.entry(n.clone()).or_insert(ts);
                 self.players.insert(n);
             }
             Some(LogEvent::Left(n)) => {
+                self.last_player_activity = Some(SystemTime::now());
                 self.joined.remove(&n);
                 self.players.remove(&n);
             }
             Some(LogEvent::List(_, max, names)) => {
                 self.max_from_list = Some(max);
+                if !names.is_empty() {
+                    self.last_player_activity = Some(SystemTime::now());
+                }
                 // Old servers print names on the next line; keep ours then.
                 if line.contains(" of a max of ") {
                     self.players = names.into_iter().collect();
@@ -595,6 +603,16 @@ impl LocalServer {
     /// Players online, from joins and leaves (and `list` replies).
     pub fn players(&self) -> Vec<String> {
         self.lock().tracker.players.iter().cloned().collect()
+    }
+
+    /// Unix seconds when a player was last online or seen joining/leaving
+    /// (current time if anyone is online right now).
+    pub fn last_player_activity(&self) -> Option<u64> {
+        let g = self.lock();
+        if !g.tracker.players.is_empty() {
+            return SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs());
+        }
+        g.tracker.last_player_activity.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs())
     }
 
     /// The last TPS spark printed in the console this run, if any.

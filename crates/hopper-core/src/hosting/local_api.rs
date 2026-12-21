@@ -337,7 +337,8 @@ impl LocalApi {
                 let zips: u64 = list.iter().filter(|b| b.is_zip()).map(|b| b.size).sum();
                 Ok(json!({
                     "backups": list, "total_size": backup::usage(root), "as_zips": as_zips, "zips_size": zips,
-                    "keep": backup::keep_rules(root), "every_hours": Schedule::load(root).backup_every_hours,
+                    "keep": backup::keep_rules(root), "excludes": backup::excludes(root),
+                    "every_hours": Schedule::load(root).backup_every_hours,
                     "targets": [], "can_edit_targets": false, "key_set": false,
                     "disk_free": self.disk_free(), "folder": backup::DIR,
                 }))
@@ -363,6 +364,25 @@ impl LocalApi {
             (Method::Put, ["backups", "keep"]) => {
                 let k: backup::Keep = serde_json::from_value(body).context("reading the keep rules")?;
                 Ok(json!({ "keep": backup::set_keep(root, k)? }))
+            }
+            (Method::Put, ["backups", "excludes"]) => {
+                let ex: backup::Excludes = serde_json::from_value(body).context("reading the exclude rules")?;
+                Ok(json!({ "excludes": backup::set_excludes(root, ex)? }))
+            }
+            (Method::Put, ["backups", name, "pin"]) => {
+                let pinned = body["pinned"].as_bool().unwrap_or(true);
+                Ok(json!({ "backup": backup::set_pinned(root, name, pinned)? }))
+            }
+            (Method::Post, ["backups", name, "verify"]) => {
+                let quiet;
+                let job = match job {
+                    Some(j) => j,
+                    None => {
+                        quiet = crate::jobs::Jobs::default().start("verify");
+                        &quiet
+                    }
+                };
+                Ok(json!(backup::verify(root, name, job)?))
             }
             (Method::Post, ["backups", name, "convert"]) => {
                 let quiet;
@@ -494,7 +514,12 @@ fn zip_backup(root: &Path, name: &str, out: &Path) -> anyhow::Result<()> {
             .large_file(f.size >= u32::MAX as u64)
             .compression_method(if packed { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated });
         z.start_file(f.path.as_str(), opts)?;
-        std::io::copy(&mut st.reader(f), &mut z)?;
+        if f.codec == super::chunkstore::FileCodec::AnvilV1 {
+            let rebuilt = st.read_file_bytes(f)?;
+            std::io::Write::write_all(&mut z, &rebuilt)?;
+        } else {
+            std::io::copy(&mut st.reader(f), &mut z)?;
+        }
     }
     std::io::Write::flush(&mut z.finish()?)?;
     Ok(())

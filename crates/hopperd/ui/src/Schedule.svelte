@@ -33,6 +33,7 @@
     max_crash_restarts: int(s.max_crash_restarts, 0, 20),
     backup_every_hours: int(s.backup_every_hours, 0, 168),
     backup_keep: Math.max(1, int(s.backup_keep, 1, 500)),
+    backup_skip_idle: s.backup_skip_idle !== false,
   });
   const changed = $derived(!!s && JSON.stringify(body()) !== saved);
 
@@ -117,6 +118,8 @@
         <button class:on={s.backup_scope === 'worlds'} onclick={() => (s.backup_scope = 'worlds')}>Worlds</button>
         <button class:on={s.backup_scope === 'full'} onclick={() => (s.backup_scope = 'full')}>Everything</button>
       </div></div>
+    <div class="f"><div><div>When idle</div><div class="tiny muted">Avoids churning keep slots overnight when nobody is on.</div></div>
+      <label class="row"><span class="switch"><input type="checkbox" bind:checked={s.backup_skip_idle} /><span></span></span><span class="small">Skip if nothing changed</span></label></div>
     <div class="f"><div><div>Which ones are kept</div><div class="tiny muted">Set in the Backups tab: the newest {s.backup_keep}, and one a day or a week if you like.</div></div></div>
 
     <div class="row foot">

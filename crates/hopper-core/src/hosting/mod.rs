@@ -4,6 +4,7 @@
 //! the Servers page drives through [`LocalPanel`], like a Crafty server,
 //! and that keeps running when Hopper restarts.
 
+pub mod anvil;
 pub mod backup;
 pub mod boot;
 pub mod chunkstore;

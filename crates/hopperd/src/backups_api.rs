@@ -25,6 +25,7 @@ pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/api/v1/servers/{id}/backups", get(list).post(make))
         .route("/api/v1/servers/{id}/backups/keep", put(set_keep))
+        .route("/api/v1/servers/{id}/backups/excludes", put(set_excludes))
         .route("/api/v1/servers/{id}/backups/copies", put(set_copies))
         .route("/api/v1/servers/{id}/backups/remote", get(remote))
         .route("/api/v1/servers/{id}/backups/remote/bring", post(bring))
@@ -34,6 +35,8 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/v1/servers/{id}/backups/{name}/changes", get(changes))
         .route("/api/v1/servers/{id}/backups/{name}/download", get(download))
         .route("/api/v1/servers/{id}/backups/{name}/convert", post(convert))
+        .route("/api/v1/servers/{id}/backups/{name}/pin", put(set_pin))
+        .route("/api/v1/servers/{id}/backups/{name}/verify", post(verify))
         .route("/api/v1/backup-targets", get(targets).post(add_target))
         .route("/api/v1/backup-targets/test", post(test_target))
         .route("/api/v1/backup-targets/key", post(import_key))
@@ -69,6 +72,7 @@ async fn list(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, P
         let as_zips: u64 = list.iter().map(|b| b.size).sum();
         let zips: u64 = list.iter().filter(|b| b.is_zip()).map(|b| b.size).sum();
         let keep = backup::keep_rules(&root);
+        let excludes = backup::excludes(&root);
         let sched = hopper_core::hosting::Schedule::load(&root);
         let on: Vec<String> = offsite::load_copies(&dir).get(&sid).cloned().unwrap_or_default();
         let targets: Vec<Value> = offsite::load_targets(&dir)
@@ -81,7 +85,7 @@ async fn list(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, P
             .collect();
         Ok(json!({
             "backups": list, "total_size": used, "as_zips": as_zips, "zips_size": zips,
-            "keep": keep, "every_hours": sched.backup_every_hours,
+            "keep": keep, "excludes": excludes, "every_hours": sched.backup_every_hours,
             "targets": targets, "can_edit_targets": owner,
             "key_set": offsite::has_key(&dir),
         }))
@@ -108,9 +112,17 @@ async fn make(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, P
     let a = app.clone();
     let job = crate::pack_api::spawn(&app, format!("Backing up {}", e.name), move |job| {
         let r = backup::make(&e.root, scope, Kind::Manual, b.note.trim(), Some(&e.server), job)?;
-        let text = format!("{} backed up ({})", e.name, r.name);
-        let ev = crate::webhooks::Event { event: "backup", server_id: e.id.clone(), server: e.name.clone(), text, at: crate::webhooks::now() };
-        crate::webhooks::emit(&a, vec![ev]);
+        let mut events = Vec::new();
+        if r.warnings.is_empty() {
+            crate::alerts::clear_backup_warning(&e.id);
+            let text = format!("{} backed up ({})", e.name, r.name);
+            events.push(crate::webhooks::Event { event: "backup", server_id: e.id.clone(), server: e.name.clone(), text, at: crate::webhooks::now() });
+        } else {
+            crate::alerts::note_backup_warning(&a, &e.id, &e.name, &r.name, &r.warnings);
+            let text = format!("**{}** backed up ({}) with warnings: {}", e.name, r.name, r.warnings.join(" "));
+            events.push(crate::webhooks::Event { event: "problem", server_id: e.id.clone(), server: e.name.clone(), text, at: crate::webhooks::now() });
+        }
+        crate::webhooks::emit(&a, events);
         offsite::kick();
         Ok(r)
     });
@@ -219,7 +231,7 @@ fn diff(then: &[(String, u64)], now: &HashMap<String, Now>, extra: &[String]) ->
     for (p, size) in then {
         match now.get(p) {
             None => c.removed.push(p.clone()),
-            Some((s, same)) if s != size || *same == Some(false) => c.changed.push(p.clone()),
+            Some((s, same)) if *same == Some(false) || (*same != Some(true) && s != size) => c.changed.push(p.clone()),
             Some(_) => {}
         }
     }
@@ -247,29 +259,10 @@ fn files_under(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<Stri
     }
 }
 
-/// True when `path` holds exactly what the backup's copy of it has.
+/// True when `path` holds the same contents as the backup's copy of it
+/// (byte-exact for raw files; NBT/tile-exact for Anvil `.mca` files).
 fn same_bytes(st: &chunkstore::Store, f: &chunkstore::FileRef, path: &std::path::Path) -> anyhow::Result<bool> {
-    use std::io::Read as _;
-    let mut a = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);
-    let mut b = st.reader(f);
-    let (mut x, mut y) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
-    loop {
-        let n = a.read(&mut x)?;
-        if n == 0 {
-            return Ok(b.read(&mut y[..1])? == 0);
-        }
-        let mut got = 0;
-        while got < n {
-            let m = b.read(&mut y[got..n])?;
-            if m == 0 {
-                return Ok(false);
-            }
-            got += m;
-        }
-        if x[..n] != y[..n] {
-            return Ok(false);
-        }
-    }
+    st.same_file_contents(f, path)
 }
 
 /// What a whole restore of a backup would change, against the server now.
@@ -284,7 +277,10 @@ async fn changes(State(app): State<Arc<App>>, headers: HeaderMap, method: Method
         let files: Vec<chunkstore::FileRef> = if snap {
             st.manifest(&name)?.files
         } else {
-            backup::entries(root, &name)?.into_iter().map(|(path, size)| chunkstore::FileRef { path, size, mtime: 0, chunks: Vec::new() }).collect()
+            backup::entries(root, &name)?
+                .into_iter()
+                .map(|(path, size)| chunkstore::FileRef { path, size, mtime: 0, codec: chunkstore::FileCodec::Raw, chunks: Vec::new() })
+                .collect()
         };
         let mut now = HashMap::new();
         for f in &files {
@@ -293,13 +289,16 @@ async fn changes(State(app): State<Arc<App>>, headers: HeaderMap, method: Method
             if !m.is_file() {
                 continue;
             }
-            let mtime = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+            let mtime = chunkstore::mtime_of(&m);
             // Same size and time: unchanged (what the next backup trusts too).
-            // Same size, other time (e.g. after a restore): read and compare.
-            let same = if m.len() != f.size {
-                Some(false)
-            } else if f.mtime != 0 && f.mtime == mtime {
+            // For Anvil `.mca` files, a restored copy can differ slightly in byte
+            // size (re-zlibbed) while being 100% NBT-identical, so compare tiles.
+            let same = if m.len() == f.size && f.mtime != 0 && f.mtime == mtime {
                 Some(true)
+            } else if snap && f.codec == chunkstore::FileCodec::AnvilV1 {
+                Some(same_bytes(&st, f, &p).unwrap_or(false))
+            } else if m.len() != f.size {
+                Some(false)
             } else if snap {
                 Some(same_bytes(&st, f, &p).unwrap_or(false))
             } else {
@@ -374,7 +373,13 @@ pub(crate) async fn send_backup(e: &Entry, name: String) -> ApiResult<Response> 
                     let mut z = crate::zipstream::ZipStream::new(&mut w);
                     let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(m.at);
                     for f in &m.files {
-                        z.add_reader(&f.path, f.size, Some(at), &mut st.reader(f))?;
+                        if f.codec == chunkstore::FileCodec::AnvilV1 {
+                            let bytes = st.read_file_bytes(f).map_err(std::io::Error::other)?;
+                            let len = bytes.len() as u64;
+                            z.add_reader(&f.path, len, Some(at), &mut std::io::Cursor::new(bytes))?;
+                        } else {
+                            z.add_reader(&f.path, f.size, Some(at), &mut st.reader(f))?;
+                        }
                     }
                     z.finish()?;
                 }
@@ -405,6 +410,33 @@ async fn set_keep(State(app): State<Arc<App>>, headers: HeaderMap, method: Metho
     log::info!("{}: keep {} · {} days · {} weeks", e.name, k.last, k.daily_days, k.weekly_weeks);
     let k = blocking(move || backup::set_keep(&e.root, k)).await?;
     Ok(Json(json!({ "keep": k })))
+}
+
+async fn set_excludes(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>, Json(ex): Json<backup::Excludes>) -> ApiResult<Json<Value>> {
+    let e = entry(&app, &headers, &method, &id)?;
+    log::info!("{}: backup excludes (caches={}, {} custom)", e.name, ex.exclude_caches, ex.patterns.len());
+    let ex = blocking(move || backup::set_excludes(&e.root, ex)).await?;
+    Ok(Json(json!({ "excludes": ex })))
+}
+
+#[derive(Deserialize)]
+struct PinBody {
+    pinned: bool,
+}
+
+async fn set_pin(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path((id, name)): Path<(String, String)>, Json(b): Json<PinBody>) -> ApiResult<Json<Value>> {
+    let e = entry(&app, &headers, &method, &id)?;
+    log::info!("{}: {} backup {name}", e.name, if b.pinned { "pinning" } else { "unpinning" });
+    let updated = blocking(move || backup::set_pinned(&e.root, &name, b.pinned)).await?;
+    Ok(Json(json!({ "backup": updated })))
+}
+
+async fn verify(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path((id, name)): Path<(String, String)>) -> ApiResult<Json<Value>> {
+    let e = entry(&app, &headers, &method, &id)?;
+    backup::check(&name).map_err(bad)?;
+    log::info!("{}: verifying backup {name}", e.name);
+    let job = crate::pack_api::spawn(&app, format!("Verifying backup of {}", e.name), move |job| backup::verify(&e.root, &name, job));
+    Ok(Json(json!({ "job": job })))
 }
 
 #[derive(Deserialize)]
@@ -800,7 +832,7 @@ mod tests {
             ("b".to_string(), (6, Some(false))), // grew
             ("c".to_string(), (7, Some(false))), // same size, other bytes
             ("d".to_string(), (1, None)),        // a zip's: size only
-            ("w/x".to_string(), (2, Some(true))),
+            ("w/x".to_string(), (4, Some(true))), // Anvil re-zlibbed: different byte size, identical NBT
         ]
         .into_iter()
         .collect();

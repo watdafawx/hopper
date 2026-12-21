@@ -528,10 +528,18 @@ fn step(app: &Arc<App>, rule: &Rule, s: &Step, e: &Event, player: Option<&str>) 
             let r = backup::make(&entry.root, scope, backup::Kind::Scheduled, &format!("Automation: {}", rule.name), Some(&entry.server), &job);
             job.finish(&r);
             let b = r?;
-            // Automation backups count as scheduled ones: the Schedule's "keep" applies.
-            let _ = backup::prune(&entry.root, hopper_core::hosting::Schedule::load(&entry.root).backup_keep as usize);
-            let text = format!("{} backed up ({})", entry.name, b.name);
-            crate::webhooks::emit(app, vec![Event { event: "backup", server_id: entry.id.clone(), server: entry.name.clone(), text, at: crate::webhooks::now() }]);
+            // Automation backups count as scheduled ones: the Schedule's "keep" applies,
+            // unless health warnings fired (refuse to prune older good backups).
+            if b.warnings.is_empty() {
+                let _ = backup::prune(&entry.root, hopper_core::hosting::Schedule::load(&entry.root).backup_keep as usize);
+                crate::alerts::clear_backup_warning(&entry.id);
+                let text = format!("{} backed up ({})", entry.name, b.name);
+                crate::webhooks::emit(app, vec![Event { event: "backup", server_id: entry.id.clone(), server: entry.name.clone(), text, at: crate::webhooks::now() }]);
+            } else {
+                crate::alerts::note_backup_warning(app, &entry.id, &entry.name, &b.name, &b.warnings);
+                let text = format!("**{}** backed up ({}) with warnings: {}", entry.name, b.name, b.warnings.join(" "));
+                crate::webhooks::emit(app, vec![Event { event: "problem", server_id: entry.id.clone(), server: entry.name.clone(), text, at: crate::webhooks::now() }]);
+            }
             crate::offsite::kick();
             Ok(())
         }

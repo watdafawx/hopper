@@ -232,12 +232,21 @@ fn changes(before: &HashMap<String, Seen>, s: &crate::servers::Summary) -> Vec<E
 
 fn from_schedule(app: &App, e: &ScheduleEvent) -> Option<Event> {
     let entry = app.servers.list().into_iter().find(|x| x.root == e.root())?;
-    if let ScheduleEvent::CrashRestarted { attempt, .. } = e {
-        crate::alerts::note_crash_restart(app, &entry.id, &entry.name, *attempt);
+    match e {
+        ScheduleEvent::CrashRestarted { attempt, .. } => {
+            crate::alerts::note_crash_restart(app, &entry.id, &entry.name, *attempt);
+        }
+        ScheduleEvent::BackupWarning { name, warnings, .. } => {
+            crate::alerts::note_backup_warning(app, &entry.id, &entry.name, name, warnings);
+        }
+        ScheduleEvent::BackedUp { .. } => {
+            crate::alerts::clear_backup_warning(&entry.id);
+        }
+        _ => {}
     }
     let kind = match e {
         ScheduleEvent::BackedUp { .. } => "backup",
-        ScheduleEvent::Failed { .. } | ScheduleEvent::GaveUp { .. } => "problem",
+        ScheduleEvent::BackupWarning { .. } | ScheduleEvent::Failed { .. } | ScheduleEvent::GaveUp { .. } => "problem",
         _ => "schedule",
     };
     Some(Event { event: kind, server_id: entry.id.clone(), server: entry.name.clone(), text: e.message(), at: now() })

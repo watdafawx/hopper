@@ -186,6 +186,22 @@ pub fn note_crash_restart(app: &App, id: &str, name: &str, attempt: u32) {
     state().lock().unwrap().active.insert((id.to_string(), "restarted"), a);
 }
 
+/// Raises a panel alert when a backup finishes with health warnings (e.g.
+/// save flush timed out, invalid level.dat, unreadable files, or sharp drop).
+/// Older backups were not pruned. Stays up until dismissed, cleared by a
+/// healthy backup, or for 24 hours.
+pub fn note_backup_warning(_app: &App, id: &str, name: &str, snap_name: &str, warnings: &[String]) {
+    let text = format!("**{name}** backup ({snap_name}) had warnings (older backups kept): {}", warnings.join(" "));
+    log::warn!("alert: {text}");
+    let a = Alert { server_id: id.to_string(), server: name.to_string(), kind: "backup", text, since: now(), dismissed: false };
+    state().lock().unwrap().active.insert((id.to_string(), "backup"), a);
+}
+
+/// Clears any backup-warning alert for server `id` once a healthy backup runs.
+pub fn clear_backup_warning(id: &str) {
+    state().lock().unwrap().active.remove(&(id.to_string(), "backup"));
+}
+
 /// Players the server's log shows it turned away since the last look (mods,
 /// registries or versions that don't match the player's): the newest one
 /// becomes the server's "join" alert, until dismissed or for a day. A
@@ -496,7 +512,7 @@ fn check(app: &Arc<App>, disks: &mut sysinfo::Disks) {
     disks.refresh(true);
     let mut st = state().lock().unwrap();
     let t = now();
-    st.active.retain(|k, a| !matches!(k.1, "restarted" | "join") || t.saturating_sub(a.since) < RESTARTED_FOR);
+    st.active.retain(|k, a| !matches!(k.1, "restarted" | "join" | "backup") || t.saturating_sub(a.since) < RESTARTED_FOR);
     for e in app.servers.list() {
         turned_away(&mut st, &e.id, &e.name, &e.root);
     }
@@ -745,7 +761,7 @@ async fn from_nodes(app: &Arc<App>, who: &crate::auth::Who) -> Vec<(String, Stri
 
 /// Kinds a node's alert may have on its main: about one of its servers, or
 /// about the node's machine. Not "node" (a node's own nodes).
-const NODE_KINDS: &[&str] = &["crash", "tps", "join", "disk", "ram"];
+const NODE_KINDS: &[&str] = &["crash", "tps", "join", "disk", "ram", "backup"];
 /// Why a node's server has no TPS, as the web UI explains it.
 const NO_TPS: &[&str] = &["rcon_off", "restart", "unsupported", "slow", "spark_console"];
 
