@@ -234,7 +234,7 @@ pub struct BackupsTab {
     keep_edit: bool,
     /// Custom exclude patterns input while exclusions are edited.
     excludes_input: Entity<InputState>,
-    /// `Some(exclude_caches)` while exclusions are edited.
+    /// `Some(include_caches)` while exclusions are edited.
     excludes_edit: Option<bool>,
     /// The places ticked while the off-site copies are edited.
     copies_edit: Option<BTreeSet<String>>,
@@ -869,12 +869,12 @@ impl BackupsTab {
         let Some(ex) = self.data.ready().map(|d| d.excludes.clone()) else { return };
         let joined = ex.patterns.join(", ");
         self.excludes_input.update(cx, |st, cx| st.set_value(joined, window, cx));
-        self.excludes_edit = Some(ex.exclude_caches);
+        self.excludes_edit = Some(!ex.exclude_caches);
         cx.notify();
     }
 
     fn save_excludes(&mut self, cx: &mut Context<Self>) {
-        let (Some(t), Some(exclude_caches)) = (self.target.clone(), self.excludes_edit) else { return };
+        let (Some(t), Some(include_caches)) = (self.target.clone(), self.excludes_edit) else { return };
         let patterns: Vec<String> = self
             .excludes_input
             .read(cx)
@@ -888,12 +888,12 @@ impl BackupsTab {
         super::call(
             cx,
             &t,
-            move |c| c.put(&path, json!({ "exclude_caches": exclude_caches, "patterns": patterns })),
+            move |c| c.put(&path, json!({ "exclude_caches": !include_caches, "patterns": patterns })),
             |v, r, cx| {
                 match r {
                     Ok(_) => {
                         v.excludes_edit = None;
-                        v.status = Some("Exclusions saved. Applies to the next backup.".into());
+                        v.status = Some("Backup rules saved. Applies to the next backup.".into());
                     }
                     Err(e) => v.error = Some(e),
                 }
@@ -1076,12 +1076,12 @@ impl BackupsTab {
             }
         });
         let excludes = match self.excludes_edit {
-            Some(caches) => line()
+            Some(inc_caches) => line()
                 .child("Exclusions:")
                 .child(
                     Checkbox::new("excl-caches")
-                        .label("Skip caches (Distant Horizons)")
-                        .checked(caches)
+                        .label("Include Distant Horizons (whole world folder)")
+                        .checked(inc_caches)
                         .on_click(cx.listener(|t, v: &bool, _, cx| {
                             t.excludes_edit = Some(*v);
                             cx.notify();
@@ -1094,12 +1094,17 @@ impl BackupsTab {
                         cx.notify();
                     })),
                 )
-                .child(Button::new("excl-save").primary().xsmall().label("Save").on_click(cx.listener(|t, _, _, cx| t.save_excludes(cx)))),
+                .child(Button::new("excl-save").primary().xsmall().label("Save").on_click(cx.listener(|t, _, _, cx| t.save_excludes(cx))))
+                .child(
+                    div()
+                        .w_full()
+                        .child("Keeps LOD databases so the server doesn't have to regenerate them (only session.lock stays skipped). Extra patterns skip matching files."),
+                ),
             None => {
                 let mut desc = if d.excludes.exclude_caches {
-                    "Skipping regenerable caches (Distant Horizons)".to_string()
+                    "Skipping Distant Horizons caches in world folder".to_string()
                 } else {
-                    "Not skipping caches".to_string()
+                    "Backing up whole world folder (including Distant Horizons)".to_string()
                 };
                 if !d.excludes.patterns.is_empty() {
                     desc.push_str(&format!(" · {} custom", d.excludes.patterns.len()));

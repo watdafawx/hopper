@@ -18,7 +18,7 @@ use super::anvil;
 use anyhow::{Context as _, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -441,6 +441,140 @@ pub fn compress_file(
     })
 }
 
+/// Immutable point-in-time snapshot of a store's packfile index, shared
+/// lock-free across restore and verify worker threads.
+pub struct StoreIndex {
+    entries: HashMap<[u8; 32], PackLoc>,
+    packs_dir: PathBuf,
+    chunks_dir: PathBuf,
+}
+
+impl StoreIndex {
+    pub fn has_chunk(&self, hash: &str) -> bool {
+        let Some(hb) = parse_hash(hash) else { return false };
+        if self.entries.contains_key(&hb) {
+            return true;
+        }
+        hash.len() >= 2 && self.chunks_dir.join(&hash[..2]).join(hash).is_file()
+    }
+
+    /// Sort key `(pack_id, offset)` so restore/verify workers read packfiles
+    /// sequentially instead of random-seeking across dozens of packs.
+    pub fn sort_key(&self, hash: &str) -> Option<(&str, u64)> {
+        let hb = parse_hash(hash)?;
+        let loc = self.entries.get(&hb)?;
+        Some((loc.pack_id.as_ref(), loc.offset))
+    }
+}
+
+/// Per-worker chunk reader backed by a [`StoreIndex`] with a bounded cache of
+/// open read-only packfile handles (eliminating hundreds of thousands of
+/// `File::open` + Defender hooks during restore and verify).
+pub struct PackReader {
+    index: Arc<StoreIndex>,
+    open: HashMap<Arc<str>, File>,
+    order: VecDeque<Arc<str>>,
+}
+
+const MAX_OPEN_PACKS: usize = 32;
+
+impl PackReader {
+    pub fn new(index: Arc<StoreIndex>) -> Self {
+        Self { index, open: HashMap::new(), order: VecDeque::new() }
+    }
+
+    fn raw_chunk(&mut self, hash: &str) -> anyhow::Result<Vec<u8>> {
+        let Some(hb) = parse_hash(hash) else {
+            bail!("bad chunk name");
+        };
+        if let Some(loc) = self.index.entries.get(&hb) {
+            let pack_id = loc.pack_id.clone();
+            let offset = loc.offset;
+            let len = loc.len as usize;
+            if !self.open.contains_key(&pack_id) {
+                let p = self.index.packs_dir.join(format!("{pack_id}.pack"));
+                let f = File::open(&p).with_context(|| format!("pack {pack_id} is missing"))?;
+                if self.order.len() >= MAX_OPEN_PACKS
+                    && let Some(evict) = self.order.pop_front()
+                {
+                    self.open.remove(&evict);
+                }
+                self.order.push_back(pack_id.clone());
+                self.open.insert(pack_id.clone(), f);
+            }
+            let f = self.open.get_mut(&pack_id).unwrap();
+            f.seek(SeekFrom::Start(offset))?;
+            let mut buf = vec![0u8; len];
+            f.read_exact(&mut buf).with_context(|| format!("reading chunk {hash} from pack {pack_id}"))?;
+            return Ok(buf);
+        }
+        let loose = self.index.chunks_dir.join(&hash[..2]).join(hash);
+        fs::read(&loose).with_context(|| format!("chunk {hash} is missing from the store"))
+    }
+
+    pub fn read_chunk_verified(&mut self, hash: &str) -> anyhow::Result<Vec<u8>> {
+        let data = unpack(&self.raw_chunk(hash)?)?;
+        let actual = hex(&Sha256::digest(&data));
+        if actual != hash {
+            bail!("chunk {hash} is corrupted (checksum mismatch)");
+        }
+        Ok(data)
+    }
+
+    /// Writes a stored file out to `dest`, verifying every chunk's SHA-256 and
+    /// optionally calling `sync_all()` before closing. Assumes `dest.parent()`
+    /// was pre-created (falls back to `create_dir_all` if needed).
+    pub fn write_file_verified(&mut self, file: &FileRef, dest: &Path, sync: bool) -> anyhow::Result<()> {
+        let create = || match File::create(dest) {
+            Ok(f) => Ok(f),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(p) = dest.parent() {
+                    fs::create_dir_all(p)?;
+                }
+                File::create(dest)
+            }
+            Err(e) => Err(e),
+        };
+        match file.codec {
+            FileCodec::AnvilV1 => {
+                let mut tiles = Vec::with_capacity(file.chunks.len());
+                for h in &file.chunks {
+                    tiles.push(self.read_chunk_verified(h)?);
+                }
+                let rebuilt = anvil::rebuild_from_tiles(&tiles).with_context(|| format!("rebuilding {}", file.path))?;
+                let mut f = create().with_context(|| format!("writing {}", file.path))?;
+                f.write_all(&rebuilt)?;
+                if sync {
+                    f.sync_all()?;
+                }
+            }
+            FileCodec::Raw => {
+                let mut f = create().with_context(|| format!("writing {}", file.path))?;
+                if file.chunks.len() <= 1 {
+                    if let Some(h) = file.chunks.first() {
+                        let data = self.read_chunk_verified(h)?;
+                        f.write_all(&data)?;
+                    }
+                    if sync {
+                        f.sync_all()?;
+                    }
+                } else {
+                    let cap = (file.size as usize).clamp(4096, 1 << 20);
+                    let mut out = BufWriter::with_capacity(cap, f);
+                    for h in &file.chunks {
+                        out.write_all(&self.read_chunk_verified(h)?)?;
+                    }
+                    out.flush()?;
+                    if sync {
+                        out.into_inner()?.sync_all()?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Store {
     /// The store inside a server's backups folder.
     pub fn new(backups_dir: &Path) -> Self {
@@ -522,7 +656,7 @@ impl Store {
         g.entries.get(hash).cloned()
     }
 
-    /// Snapshot of all chunk hashes currently stored (both packfiles and
+        /// Snapshot of all chunk hashes currently stored (both packfiles and
     /// legacy loose chunks), for lock-free worker deduplication.
     pub fn known_hashes(&self) -> HashSet<[u8; 32]> {
         let mut out = {
@@ -542,6 +676,18 @@ impl Store {
             }
         }
         out
+    }
+
+    /// Lock-free snapshot of the packfile index for parallel restore / verify.
+    pub fn snapshot_index(&self) -> Arc<StoreIndex> {
+        let c = self.cache();
+        let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
+        self.refresh_index(&mut g);
+        Arc::new(StoreIndex {
+            entries: g.entries.clone(),
+            packs_dir: self.packs_dir(),
+            chunks_dir: self.dir.join(CHUNKS),
+        })
     }
 
     /// Starts a [`PackWriter`] that packs new chunks into ~32 MiB packfiles.

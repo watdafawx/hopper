@@ -294,7 +294,8 @@ pub fn set_excludes(root: &Path, mut ex: Excludes) -> anyhow::Result<Excludes> {
     Ok(ex)
 }
 
-/// Left out of every backup: other backups, Hopper's folders, logs.
+/// Left out of every backup: other backups, Hopper's folders, logs, and
+/// Minecraft's exclusive `session.lock`.
 fn skipped(rel: &str) -> bool {
     let first = rel.split('/').next().unwrap_or("");
     matches!(first, DIR | ".hopper-trash" | crate::recently_deleted::DIR | ".hopper-uploads" | ".hopper-backups" | "logs" | "crash-reports" | "debug")
@@ -495,6 +496,12 @@ impl Drop for SavePause<'_> {
 
 fn worker_count() -> usize {
     std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 8))
+}
+
+/// Restore and verify run with more parallelism (the server is stopped during
+/// restore, so we don't need to hold back half the CPU for Minecraft).
+fn restore_worker_count() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 16))
 }
 
 /// Returns true if any non-excluded file for `scope` was added, removed, or
@@ -1096,8 +1103,11 @@ pub fn verify(root: &Path, name: &str, job: &Job) -> anyhow::Result<VerifyReport
         }
     }
 
+    let idx = st.snapshot_index();
+    unique.sort_by(|a, b| idx.sort_key(a).cmp(&idx.sort_key(b)));
+
     let total = unique.len();
-    let workers = worker_count().min(total.max(1));
+    let workers = restore_worker_count().min(total.max(1));
     let next_idx = AtomicUsize::new(0);
     let mut missing = Vec::new();
     let mut corrupt = Vec::new();
@@ -1114,9 +1124,10 @@ pub fn verify(root: &Path, name: &str, job: &Job) -> anyhow::Result<VerifyReport
             let tx = tx.clone();
             let unique = &unique;
             let anvil_chunks = &anvil_chunks;
-            let st = &st;
+            let idx = idx.clone();
             let next_idx = &next_idx;
             s.spawn(move || {
+                let mut reader = chunkstore::PackReader::new(idx.clone());
                 loop {
                     if job.is_cancelled() {
                         return;
@@ -1126,10 +1137,10 @@ pub fn verify(root: &Path, name: &str, job: &Job) -> anyhow::Result<VerifyReport
                         return;
                     }
                     let h = &unique[i];
-                    let res = if !st.has_chunk(h) {
+                    let res = if !idx.has_chunk(h) {
                         ChunkCheck::Missing(h.clone())
                     } else {
-                        match st.read_chunk_verified(h) {
+                        match reader.read_chunk_verified(h) {
                             Ok(data) => {
                                 if anvil_chunks.contains(h) && anvil::validate_tile(&data).is_err() {
                                     ChunkCheck::Corrupt(h.clone())
@@ -1338,14 +1349,15 @@ fn restore_snapshot(root: &Path, name: &str, only: &[String], job: &Job) -> anyh
         let rel = Path::new(p);
         !rel.is_absolute() && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
     };
-    let files: Vec<&FileRef> = m.files.iter().filter(|f| wanted(only, &f.path) && !skipped(&f.path) && safe(&f.path)).collect();
+    let mut files: Vec<&FileRef> = m.files.iter().filter(|f| wanted(only, &f.path) && !skipped(&f.path) && safe(&f.path)).collect();
     if files.is_empty() {
         bail!("Nothing in that backup matched.");
     }
-    // Every chunk must exist before touching disk.
+    // Snapshot the pack index once for lock-free pre-check and per-worker reads.
     job.detail("Checking the backup");
+    let idx = st.snapshot_index();
     for f in &files {
-        if let Some(h) = f.chunks.iter().find(|h| !st.has_chunk(h)) {
+        if let Some(h) = f.chunks.iter().find(|h| !idx.has_chunk(h)) {
             bail!("This backup is damaged: part of {} ({h}) is missing.", f.path);
         }
     }
@@ -1356,18 +1368,39 @@ fn restore_snapshot(root: &Path, name: &str, only: &[String], job: &Job) -> anyh
     fs::create_dir_all(&stage)?;
     let _stage_guard = TempDirGuard(stage.clone());
 
+    // Pre-create all unique parent directories once instead of 48k stat calls.
+    let mut parent_dirs: HashSet<&Path> = HashSet::new();
+    for f in &files {
+        if let Some(p) = Path::new(&f.path).parent()
+            && !p.as_os_str().is_empty()
+        {
+            parent_dirs.insert(p);
+        }
+    }
+    for p in parent_dirs {
+        fs::create_dir_all(stage.join(p))?;
+    }
+
+    // Sort files by first chunk's (pack_id, offset) for sequential packfile reads.
+    files.sort_by(|a, b| {
+        let ka = a.chunks.first().and_then(|h| idx.sort_key(h));
+        let kb = b.chunks.first().and_then(|h| idx.sort_key(h));
+        ka.cmp(&kb)
+    });
+
     let total = files.len();
-    let workers = worker_count().min(total.max(1));
+    let workers = restore_worker_count().min(total.max(1));
     let next_idx = AtomicUsize::new(0);
     let stage_res: anyhow::Result<()> = std::thread::scope(|s| {
-        let (tx, rx) = mpsc::sync_channel::<anyhow::Result<()>>(workers * 4);
+        let (tx, rx) = mpsc::sync_channel::<anyhow::Result<()>>(workers * 8);
         for _ in 0..workers {
             let tx = tx.clone();
             let files = &files;
-            let st = &st;
+            let idx = idx.clone();
             let stage = &stage;
             let next_idx = &next_idx;
             s.spawn(move || {
+                let mut reader = chunkstore::PackReader::new(idx);
                 loop {
                     if job.is_cancelled() {
                         return;
@@ -1377,8 +1410,10 @@ fn restore_snapshot(root: &Path, name: &str, only: &[String], job: &Job) -> anyh
                         return;
                     }
                     let f = files[i];
-                    let critical = f.path.ends_with("/level.dat") || f.path == "level.dat" || is_mca(&f.path);
-                    let r = st.write_file_verified(f, &stage.join(&f.path), critical);
+                    // Only fsync level.dat; staging is isolated until atomic folder swap,
+                    // whereas syncing every .mca forces tens of thousands of NTFS flushes.
+                    let critical = f.path.ends_with("/level.dat") || f.path == "level.dat";
+                    let r = reader.write_file_verified(f, &stage.join(&f.path), critical);
                     if tx.send(r).is_err() {
                         return;
                     }
@@ -1562,6 +1597,13 @@ pub fn convert(root: &Path, name: &str, job: &Job) -> anyhow::Result<Backup> {
 /// When the newest scheduled backup was made.
 pub fn last_scheduled(root: &Path) -> Option<u64> {
     list(root).into_iter().find(|b| b.kind == Kind::Scheduled).map(|b| b.at)
+}
+
+/// When the newest healthy backup of any kind (manual, scheduled, or safety)
+/// was made. Used by the scheduler so a manual backup you just took doesn't
+/// immediately trigger a duplicate scheduled backup.
+pub fn last_healthy(root: &Path) -> Option<u64> {
+    list(root).into_iter().find(|b| b.is_healthy()).map(|b| b.at)
 }
 
 #[cfg(test)]
@@ -1757,6 +1799,13 @@ mod tests {
         assert_eq!(prune(&root, 1).unwrap(), 1);
         let left: Vec<String> = list(&root).into_iter().map(|b| b.name).collect();
         assert!(left.contains(&b1.name) && left.contains(&b3.name) && !left.contains(&b2.name), "{left:?}");
+
+        // Opting in includes DistantHorizons.sqlite* (the whole world folder except session.lock).
+        set_excludes(&root, Excludes { exclude_caches: false, patterns: Vec::new() }).unwrap();
+        let b_dh = make(&root, Scope::Worlds, Kind::Manual, "with dh", None, &job).unwrap();
+        let e_dh: Vec<String> = entries(&root, &b_dh.name).unwrap().into_iter().map(|e| e.0).collect();
+        assert!(e_dh.iter().any(|p| p.ends_with("DistantHorizons.sqlite")), "{e_dh:?}");
+        assert!(!e_dh.iter().any(|p| p.ends_with("session.lock")), "{e_dh:?}");
         let _ = fs::remove_dir_all(&root);
     }
 

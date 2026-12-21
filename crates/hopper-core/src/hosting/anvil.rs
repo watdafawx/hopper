@@ -27,8 +27,9 @@ const SECTOR: usize = 4096;
 /// Safety cap on a single decompressed chunk NBT blob (64 MiB).
 const MAX_CHUNK_NBT: u64 = 64 << 20;
 /// Compression level when rebuilding `.mca` files on restore (100% bit-exact
-/// NBT, fast, slightly smaller than vanilla's default level).
-const RESTORE_ZLIB_LEVEL: u32 = 4;
+/// NBT, fast level 1 so restoring tens of thousands of regions doesn't stall
+/// on CPU; oversized chunks still retry at level 9 below).
+const RESTORE_ZLIB_LEVEL: u32 = 1;
 
 #[derive(Clone)]
 struct ChunkEntry {

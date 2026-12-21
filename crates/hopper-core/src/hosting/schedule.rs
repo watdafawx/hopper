@@ -319,7 +319,7 @@ impl ScheduledServer for LocalServer {
     fn backup(&self, scope: super::backup::Scope, keep: u32, skip_idle: bool) -> anyhow::Result<BackupOutcome> {
         let root = LocalServer::root(self);
         if skip_idle {
-            let last_at = super::backup::last_scheduled(root).unwrap_or(0);
+            let last_at = super::backup::last_healthy(root).unwrap_or(0);
             let player_active = self.last_player_activity().is_some_and(|t| t >= last_at);
             if !player_active && !super::backup::has_changes(root, scope) {
                 log::info!("{}: scheduled backup skipped (no players active and nothing changed)", root.display());
@@ -337,7 +337,7 @@ impl ScheduledServer for LocalServer {
         }
     }
     fn last_backup(&self) -> Option<i64> {
-        super::backup::last_scheduled(LocalServer::root(self)).map(|t| t as i64)
+        super::backup::last_healthy(LocalServer::root(self)).map(|t| t as i64)
     }
 }
 

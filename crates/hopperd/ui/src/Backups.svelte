@@ -204,9 +204,12 @@
   async function saveExcludes() {
     try {
       const patterns = excludesEdit.text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-      await api(`${base}/backups/excludes`, { method: 'PUT', body: { exclude_caches: !!excludesEdit.exclude_caches, patterns } });
+      await api(`${base}/backups/excludes`, {
+        method: 'PUT',
+        body: { exclude_caches: !excludesEdit.include_caches, patterns },
+      });
       excludesEdit = null;
-      say('Exclusions saved. Applies to the next backup.');
+      say('Backup rules saved. Applies to the next backup.');
       load();
     } catch (e) {
       say(e.message, true);
@@ -673,15 +676,16 @@
 
     <div class="card">
       <h3><Filter size={14} />Exclusions<span class="sp"></span>
-        {#if data && !excludesEdit}<button class="btn sm ghost" disabled={viewOnly} onclick={() => (excludesEdit = { exclude_caches: data.excludes?.exclude_caches !== false, text: (data.excludes?.patterns || []).join('\n') })}>Edit</button>{/if}</h3>
+        {#if data && !excludesEdit}<button class="btn sm ghost" disabled={viewOnly} onclick={() => (excludesEdit = { include_caches: data.excludes?.exclude_caches === false, text: (data.excludes?.patterns || []).join('\n') })}>Edit</button>{/if}</h3>
       {#if excludesEdit}
-        <label class="tck"><input type="checkbox" bind:checked={excludesEdit.exclude_caches} />Skip caches (Distant Horizons)</label>
-        <div class="tiny muted">Extra patterns (one per line, e.g. <span class="mono">bluemap/web/**</span>)</div>
+        <label class="tck"><input type="checkbox" bind:checked={excludesEdit.include_caches} />Include Distant Horizons (whole world folder)</label>
+        <div class="tiny muted">Keeps LOD databases so the server doesn't have to regenerate them. Only session.lock stays skipped.</div>
+        <div class="tiny muted gap">Extra skip patterns (one per line, e.g. <span class="mono">bluemap/web/**</span>)</div>
         <textarea class="excl-area mono" rows="3" placeholder="bluemap/web/**" bind:value={excludesEdit.text}></textarea>
         <div class="row end"><button class="btn sm" onclick={() => (excludesEdit = null)}>Cancel</button><button class="btn sm pri" onclick={saveExcludes}>Save</button></div>
       {:else if data}
         {@const ex = data.excludes || { exclude_caches: true, patterns: [] }}
-        <div class="small subtle">{ex.exclude_caches ? 'Skipping regenerable caches (Distant Horizons)' : 'Not skipping caches'}{ex.patterns?.length ? ` · ${plural(ex.patterns.length, 'custom rule')}` : ''}.</div>
+        <div class="small subtle">{ex.exclude_caches !== false ? 'Skipping Distant Horizons caches in world folder' : 'Backing up whole world folder (including Distant Horizons)'}{ex.patterns?.length ? ` · ${plural(ex.patterns.length, 'custom rule')}` : ''}.</div>
         {#if ex.patterns?.length}
           <div class="tiny muted mono ell gap" title={ex.patterns.join('\n')}>{ex.patterns.join(', ')}</div>
         {/if}
