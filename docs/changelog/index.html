@@ -148,6 +148,12 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-122-2"><div class="relhead"><h2>Hopper 0.122.2</h2><span class="when">21 Dec 2026</span></div>
+<article class="cl">
+      <h3>The start-up update check includes mods from GitHub and links</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>The check when Hopper starts skipped mods from GitHub and other links. Their updates only showed after checking again.</dd><dt>After</dt><dd>They are checked at start-up like the rest.</dd></dl><ul class="files"><li>src/gpui/store.rs</li></ul>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Running test build, throwaway instance: at start-up it asked GitHub and offered the newer file (read from its log and mod list, no screenshot).</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-122-1"><div class="relhead"><h2>Hopper 0.122.1</h2><span class="when">21 Dec 2026</span></div>
 <article class="cl">
       <h3>Server sync: the same file on both sides is in sync</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>A mod could show as newer on the server although both sides had the very same file, when the server ran an older Hopper Server.</dd><dt>After</dt><dd>A file with the same name on both sides counts as the same file.</dd></dl><ul class="files"><li>crates/hopper-core/src/diff.rs</li></ul>
