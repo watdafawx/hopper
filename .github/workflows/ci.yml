@@ -54,11 +54,9 @@ jobs:
         working-directory: crates/hopperd/ui
         run: pnpm install --frozen-lockfile && pnpm build
       - name: Tests
-        shell: bash
-        run: cargo test $PACKAGES --lib --bins
+        run: cargo test -p hopper -p hopper-core -p hopper-crash -p hopperd --lib --bins
       - name: Desktop speed budget (headless)
-        shell: bash
-        run: cargo test $PACKAGES --test desktop_speed -- --ignored --nocapture
+        run: cargo test -p hopper -p hopper-core -p hopper-crash -p hopperd --test desktop_speed -- --ignored --nocapture
 
   # Hopper Server runs on Linux too: its tests and a build there.
   hopperd-linux:
