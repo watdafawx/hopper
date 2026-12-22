@@ -7,17 +7,18 @@
   import { fullDate, whenLabel, plural } from './lib/worlds.js';
 
   /** b: the backup; paths: the picked files (empty: all of it);
-   * changes: { changed, removed, added } since then (whole restores). */
+   * changes: { changed, removed, added, to_trash, kept } since then (whole restores). */
   let { b, title, paths = [], changes = null, onOk, onCancel } = $props();
   const all = $derived(!paths.length);
-  let okBtn = $state();
+  let cancelBtn = $state();
   let backupFirst = $state(false);
   let box = $state();
 
-  // Focus Restore; give focus back to what had it when closed.
+  // Focus Cancel, so Enter or Space never restores by accident; give
+  // focus back to what had it when closed.
   $effect(() => {
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    okBtn?.focus();
+    cancelBtn?.focus();
     return () => before?.isConnected && before.focus();
   });
 
@@ -70,16 +71,22 @@
           <span>Files</span><span>{plural(b.files, 'file')} · {bytes(b.size)} ({b.scope === 'full' ? 'everything' : 'the worlds'})</span>
           <span>Worlds</span><span>Replaced whole; the current ones are moved aside, not deleted</span>
         {/if}
+        {#if changes?.to_trash?.length}<span>To trash</span><span>{plural(changes.to_trash.length, 'file')} the earlier restore added (Files › Trash keeps them 30 days)</span>{/if}
+        {#if changes?.kept?.length}<span>Stays</span><span>{plural(changes.kept.length, 'file')} the earlier restore added, changed since</span>{/if}
         {#if b.scope === 'full'}<span>Other files</span><span>Files added since then outside the worlds stay</span>{/if}
       {:else}
         <span>Files</span><span class="ell" title={paths.join('\n')}>{paths.slice(0, 3).join(', ')}{paths.length > 3 ? ` and ${paths.length - 3} more` : ''}</span>
       {/if}
     </div>
     <label class="row small"><input type="checkbox" bind:checked={backupFirst} />Back up first, so this can be undone</label>
-    {#if !backupFirst}<div class="small muted">Without a backup, a restore can't be undone.</div>{/if}
+    {#if !backupFirst}
+      <div class="small muted">Without a backup, a restore can't be undone.</div>
+    {:else}
+      <div class="small muted">To undo, restore that copy. Files this restore adds then move to the trash, unless they changed by then.</div>
+    {/if}
     <div class="row end">
-      <button class="btn" onclick={onCancel}>Cancel</button>
-      <button class="btn pri" bind:this={okBtn} onclick={() => onOk(backupFirst)}><RotateCcw size={13} />Restore</button>
+      <button class="btn" bind:this={cancelBtn} onclick={onCancel}>Cancel</button>
+      <button class="btn pri" onclick={() => onOk(backupFirst)}><RotateCcw size={13} />Restore</button>
     </div>
   </div>
 </div>

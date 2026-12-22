@@ -94,11 +94,16 @@ struct Changes {
     changed: Vec<String>,
     removed: Vec<String>,
     added: Vec<String>,
+    /// Files the restore this "Before restoring" copy was made for added, not
+    /// touched since: restoring the copy moves them to the trash.
+    to_trash: Vec<String>,
+    /// Those that changed since: they stay.
+    kept: Vec<String>,
 }
 
 impl Changes {
     fn is_empty(&self) -> bool {
-        self.changed.is_empty() && self.removed.is_empty() && self.added.is_empty()
+        self.changed.is_empty() && self.removed.is_empty() && self.added.is_empty() && self.to_trash.is_empty()
     }
 }
 
@@ -314,11 +319,33 @@ fn strings(v: &Value, k: &str) -> Vec<String> {
 }
 
 fn changes(v: &Value) -> Changes {
-    Changes { changed: strings(v, "changed"), removed: strings(v, "removed"), added: strings(v, "added") }
+    Changes {
+        changed: strings(v, "changed"),
+        removed: strings(v, "removed"),
+        added: strings(v, "added"),
+        to_trash: strings(v, "to_trash"),
+        kept: strings(v, "kept"),
+    }
 }
 
 fn plural(n: usize, one: &str) -> String {
     hopper::words::count(n, one)
+}
+
+/// What a finished restore says: the files put back, what undoing it moved to
+/// the trash or left, and how to undo this one (when it made a copy first).
+fn restored_text(j: &Value) -> String {
+    let mut t = format!("Restored {}.", plural(n(j, "files") as usize, "file"));
+    if n(j, "trashed") > 0 {
+        t.push_str(&format!(" {} the earlier restore added moved to the server's trash.", plural(n(j, "trashed") as usize, "file")));
+    }
+    if n(j, "kept") > 0 {
+        t.push_str(&format!(" {} changed since stayed.", plural(n(j, "kept") as usize, "file")));
+    }
+    if let Some(s) = j["safety_note"].as_str() {
+        t.push_str(&format!(" To undo, restore \"{s}\": files this restore added then go to the trash, unless they changed."));
+    }
+    t
 }
 
 /// "Latest 12 · 1 a day for 7 days · 1 a week for 4 weeks", as the panel says the keep rules.
@@ -513,10 +540,9 @@ impl BackupsTab {
     }
 
     /// Looks again at what changed since the backup `name` (a running
-    /// server keeps changing). A server on this PC has no such comparison,
-    /// so its open backups show only their files.
+    /// server keeps changing).
     fn compare(&mut self, name: String, cx: &mut Context<Self>) {
-        let Some(t) = self.target.clone().filter(|t| t.local.is_none()) else {
+        let Some(t) = self.target.clone() else {
             self.since = None;
             return;
         };
@@ -545,8 +571,7 @@ impl BackupsTab {
                 v.busy = None;
                 match r {
                     Ok(j) => {
-                        let undo = j["safety_note"].as_str().map(|s| format!(" To undo, restore \"{s}\".")).unwrap_or_default();
-                        v.status = Some(format!("Restored {} files.{undo}", n(&j, "files")));
+                        v.status = Some(restored_text(&j));
                         v.open = None;
                         v.since = None;
                     }
@@ -578,7 +603,7 @@ impl BackupsTab {
     /// nothing differs there's nothing to ask about.
     fn ask_restore(&mut self, b: Backup, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.target.clone() else { return };
-        if !paths.is_empty() || t.local.is_some() {
+        if !paths.is_empty() {
             return self.confirm_restore(b, paths, None, window, cx);
         }
         self.busy = Some("Comparing with now…".into());
@@ -619,21 +644,37 @@ impl BackupsTab {
             if !c.removed.is_empty() {
                 out.push(format!("{} put back", c.removed.len()));
             }
-            let mut t = format!("Files: {}.", if out.is_empty() { "No changes".to_string() } else { out.join(", ") });
+            // Moving an earlier restore's files to the trash is a change too.
+            let nothing_else = out.is_empty() && !c.to_trash.is_empty();
+            let mut t = if nothing_else { String::new() } else { format!("Files: {}.", if out.is_empty() { "No changes".to_string() } else { out.join(", ") }) };
             if !c.added.is_empty() {
                 t.push_str(&format!(" {} made since in its worlds are moved aside with them.", plural(c.added.len(), "file")));
+            }
+            if !c.to_trash.is_empty() {
+                t.push_str(&format!("{}{} the earlier restore added move to the server's trash.", if t.is_empty() { "" } else { " " }, plural(c.to_trash.len(), "file")));
+            }
+            if !c.kept.is_empty() {
+                t.push_str(&format!(" {} the earlier restore added changed since, so they stay.", plural(c.kept.len(), "file")));
             }
             t
         });
         // "Back up first" is off unless ticked: backups are the player's to make.
         let first = std::rc::Rc::new(std::cell::Cell::new(false));
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        // Focus starts on the text, not on Restore, and the text takes Enter
+        // (the dialog would read it as OK): a stray Enter restores nothing.
+        let safe = cx.focus_handle();
+        let safe_here = safe.clone();
+        window.open_alert_dialog(cx, move |alert, _, cx| {
+            let safe = safe_here.clone();
             let (this, b, paths) = (this.clone(), b.clone(), paths.clone());
             let (f2, f3) = (first.clone(), first.clone());
             alert
                 .title(what.clone())
                 .description(
                     v_flex()
+                        .id("restore-text")
+                        .track_focus(&safe)
+                        .on_action(|_: &gpui_kit::component::dialog::Confirm, _, _| {})
                         .gap_2()
                         .child(body)
                         .children(what_changes.clone())
@@ -645,7 +686,13 @@ impl BackupsTab {
                                     f3.set(*v);
                                     window.refresh();
                                 }),
-                        ),
+                        )
+                        // Wraps (a caption truncates): the first line is long.
+                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if f2.get() {
+                            "To undo, restore that copy. Files this restore adds then move to the trash, unless they changed by then."
+                        } else {
+                            "Without a backup, a restore can't be undone."
+                        })),
                 )
                 .confirm()
                 .ok_text("Restore")
@@ -656,6 +703,7 @@ impl BackupsTab {
                     true
                 })
         });
+        window.defer(cx, move |window, cx| safe.focus(window, cx));
     }
 
     fn ask_delete(&mut self, b: Backup, window: &mut Window, cx: &mut Context<Self>) {
@@ -1686,6 +1734,8 @@ impl BackupsTab {
         let mut lines: Vec<(&'static str, Hsla, &str, &'static str)> = c.changed.iter().map(|p| ("~", theme.warning, p.as_str(), "changed")).collect();
         lines.extend(c.removed.iter().map(|p| ("−", theme.danger, p.as_str(), "removed")));
         lines.extend(c.added.iter().map(|p| ("+", theme.success, p.as_str(), "added")));
+        lines.extend(c.to_trash.iter().map(|p| ("−", theme.danger, p.as_str(), "moves to the trash")));
+        lines.extend(c.kept.iter().map(|p| ("=", theme.muted_foreground, p.as_str(), "stays, changed since")));
         let more = lines.len().saturating_sub(SHOWN);
         if !self.since_all {
             lines.truncate(SHOWN);
@@ -1720,7 +1770,8 @@ impl BackupsTab {
                         .child(widgets::caption("Since then:", cx).text_xs())
                         .when(!c.changed.is_empty(), |r| r.child(widgets::chip(theme.warning).child(format!("~{} changed", c.changed.len()))))
                         .when(!c.added.is_empty(), |r| r.child(widgets::chip(theme.success).child(format!("+{} added", c.added.len()))))
-                        .when(!c.removed.is_empty(), |r| r.child(widgets::chip(theme.danger).child(format!("−{} removed", c.removed.len())))),
+                        .when(!c.removed.is_empty(), |r| r.child(widgets::chip(theme.danger).child(format!("−{} removed", c.removed.len()))))
+                        .when(!c.to_trash.is_empty(), |r| r.child(widgets::chip(theme.danger).child(format!("−{} to the trash", c.to_trash.len())))),
                 )
                 // Many changes scroll here, so the files below stay in view.
                 .child(v_flex().id("since-lines").max_h(px(220.)).overflow_y_scroll().child(rows))

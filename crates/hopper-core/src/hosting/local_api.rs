@@ -362,6 +362,7 @@ impl LocalApi {
                 Ok(json!({ "ok": true }))
             }
             (Method::Get, ["backups", name, "entries"]) => Ok(json!({ "entries": backup::entries(root, name)? })),
+            (Method::Get, ["backups", name, "changes"]) => Ok(json!(backup::changes(root, name)?)),
             (Method::Put, ["backups", "keep"]) => {
                 let k: backup::Keep = serde_json::from_value(body).context("reading the keep rules")?;
                 Ok(json!({ "keep": backup::set_keep(root, k)? }))
@@ -579,6 +580,31 @@ mod tests {
         assert_eq!(dec("100%"), "100%");
         assert_eq!(dec("%zz"), "%zz");
         assert_eq!(split_query("/x?path=a%20b&q=").1.get("path").map(String::as_str), Some("a b"));
+    }
+
+    #[test]
+    fn a_server_on_this_pc_compares_and_undoes_a_restore() {
+        let root = temp("restore");
+        let api = LocalApi::new(&root, None);
+        let sp = |r: &str| Client::server_path(&LocalApi::id_of(&root), r);
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        std::fs::write(root.join("mods/a.jar"), b"jar").unwrap();
+        std::fs::write(root.join("config.toml"), "a = 1").unwrap();
+        let b = PanelApi::post(&api, &sp("/backups"), json!({})).unwrap();
+        let name = b["name"].as_str().unwrap().to_string();
+        std::fs::remove_file(root.join("mods/a.jar")).unwrap();
+        // The comparison the panel has is here too, so the dialog can say what comes back.
+        let c = PanelApi::get(&api, &sp(&format!("/backups/{name}/changes"))).unwrap();
+        assert_eq!(c["removed"], json!(["mods/a.jar"]));
+        let r = PanelApi::post(&api, &sp(&format!("/backups/{name}/restore")), json!({ "backup_first": true })).unwrap();
+        assert!(root.join("mods/a.jar").exists());
+        let safety = r["safety"].as_str().unwrap().to_string();
+        let c = PanelApi::get(&api, &sp(&format!("/backups/{safety}/changes"))).unwrap();
+        assert_eq!(c["to_trash"], json!(["mods/a.jar"]));
+        let u = PanelApi::post(&api, &sp(&format!("/backups/{safety}/restore")), json!({})).unwrap();
+        assert!(!root.join("mods/a.jar").exists());
+        assert_eq!(u["trashed"], 1);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

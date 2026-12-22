@@ -129,8 +129,10 @@
     ...c.changed.map((path) => ({ path, kind: 'changed', mark: '~', what: 'changed' })),
     ...c.removed.map((path) => ({ path, kind: 'removed', mark: '−', what: 'removed' })),
     ...c.added.map((path) => ({ path, kind: 'added', mark: '+', what: 'added' })),
+    ...(c.to_trash || []).map((path) => ({ path, kind: 'removed', mark: '−', what: 'moves to the trash' })),
+    ...(c.kept || []).map((path) => ({ path, kind: 'kept', mark: '=', what: 'stays, changed since' })),
   ];
-  const nothing = (c) => c && !c.changed.length && !c.removed.length && !c.added.length;
+  const nothing = (c) => c && !c.changed.length && !c.removed.length && !c.added.length && !c.to_trash?.length;
 
   async function restore(b, paths = []) {
     if (alive) {
@@ -159,7 +161,10 @@
     try {
       const { job } = await post(`${base}/backups/${encodeURIComponent(b.name)}/restore`, { paths, backup_first: backupFirst });
       await run('Restoring', job, (r) => {
-        say(`Restored "${title(b)}" (${plural(r.files, 'file')}).${r.safety_note ? ` To undo, restore "${r.safety_note}".` : ''}`);
+        const trashed = r.trashed ? ` ${plural(r.trashed, 'file')} the earlier restore added moved to the trash (Files › Trash).` : '';
+        const kept = r.kept ? ` ${plural(r.kept, 'file')} changed since stayed.` : '';
+        const undo = r.safety_note ? ` To undo, restore "${r.safety_note}": files this restore added then go to the trash, unless they changed.` : '';
+        say(`Restored "${title(b)}" (${plural(r.files, 'file')}).${trashed}${kept}${undo}`);
         pick = new Set();
       });
     } catch (e) {
@@ -535,6 +540,7 @@
                         {#if sc.data.changed.length}<span class="chip wait">~{sc.data.changed.length} changed</span>{/if}
                         {#if sc.data.added.length}<span class="chip ok">+{sc.data.added.length} added</span>{/if}
                         {#if sc.data.removed.length}<span class="chip bad">−{sc.data.removed.length} removed</span>{/if}
+                        {#if sc.data.to_trash?.length}<span class="chip bad">−{sc.data.to_trash.length} to the trash</span>{/if}
                       </div>
                       {#each sinceAll ? lines : lines.slice(0, SHOWN) as l (l.kind + l.path)}
                         <div class="chg tiny"><span class="mk {l.kind}">{l.mark}</span><span class="mono ell">{l.path}</span><span class="muted">{l.what}</span></div>
@@ -778,7 +784,7 @@
   .since .wrapr { margin-bottom: 2px; }
   .chg { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 6px; }
   .mk { width: 10px; flex: none; font-weight: 700; text-align: center; }
-  .mk.changed { color: var(--t-gold); } .mk.added { color: var(--t-green); } .mk.removed { color: var(--red-text); }
+  .mk.changed { color: var(--t-gold); } .mk.added { color: var(--t-green); } .mk.removed { color: var(--red-text); } .mk.kept { color: var(--muted); }
   .pickc { cursor: pointer; }
   .btn.pinned { color: var(--t-acc); }
   .warnbox { background: var(--gold-dim); color: var(--ink-gold); border-radius: var(--radius); padding: 7px 10px; display: flex; flex-direction: column; gap: 3px; }

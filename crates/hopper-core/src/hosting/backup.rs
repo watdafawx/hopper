@@ -887,6 +887,7 @@ pub fn make(root: &Path, scope: Scope, kind: Kind, note: &str, server: Option<&L
         seq: super::files::next_seq(),
         pinned: false,
         warnings: warnings.clone(),
+        restore_added: Vec::new(),
         files: out,
     };
     st.save_manifest(&m)?;
@@ -1348,18 +1349,19 @@ pub fn matching(names: &[String], only: &[String]) -> usize {
 /// nothing is restored). Answers the files put back and the safety backup.
 pub fn restore_checked(root: &Path, name: &str, paths: &[String], backup_first: bool, alive: &dyn Fn() -> bool, job: &Job) -> anyhow::Result<serde_json::Value> {
     let old = list(root).into_iter().find(|x| x.name == name).ok_or_else(|| anyhow::anyhow!("That backup is gone."))?;
+    let names: Vec<String> = entries(root, name)?.into_iter().map(|(p, _)| p).collect();
     // Picked files that aren't in it: say so before backing anything up.
-    if !paths.is_empty() {
-        let names: Vec<String> = entries(root, name)?.into_iter().map(|(p, _)| p).collect();
-        if matching(&names, paths) == 0 {
-            bail!("None of the picked files are in that backup.");
-        }
+    if !paths.is_empty() && matching(&names, paths) == 0 {
+        bail!("None of the picked files are in that backup.");
     }
+    // What the restore will add, looked at before anything is touched: the
+    // "Before restoring" copy can't hold files that aren't there yet.
+    let fresh = if backup_first { new_files(root, &names, paths) } else { Vec::new() };
     // A "Before restoring" backup only when the person ticked "Back up
     // first". It must be complete before any file is touched: an error
     // stops here.
     let safety = if backup_first {
-        let label = if old.note.trim().is_empty() { format!("the {} backup", crate::time::date(old.at as i64)) } else { format!("\"{}\"", old.note.trim()) };
+        let label = restore_label(&old);
         job.detail("Backing up first, so this can be undone");
         let scope = if paths.is_empty() { old.scope } else { Scope::Full };
         let s = make(root, scope, Kind::Manual, &format!("Before restoring {label}"), None, job)?;
@@ -1372,11 +1374,252 @@ pub fn restore_checked(root: &Path, name: &str, paths: &[String], backup_first: 
     } else {
         None
     };
-    let n = restore(root, name, paths, job).map_err(|err| match &safety {
+    let result = restore(root, name, paths, job);
+    // Written down even after a failed restore: it may have added some.
+    if let Some(s) = &safety
+        && let Err(err) = record_added(root, &s.name, &fresh)
+    {
+        log::warn!("backup: couldn't note the files restoring {name} added: {err:#}");
+    }
+    let n = result.map_err(|err| match &safety {
         Some(s) => anyhow::anyhow!("{err:#}. If some files were already put back, restore \"{}\" to undo it.", s.note),
         None => err,
     })?;
-    Ok(serde_json::json!({ "files": n, "safety": safety.as_ref().map(|s| &s.name), "safety_note": safety.as_ref().map(|s| &s.note) }))
+    // Undoing an earlier restore: what it added goes to the trash.
+    let undone = if paths.is_empty() { retire_added(root, name) } else { Retired::default() };
+    Ok(serde_json::json!({
+        "files": n,
+        "safety": safety.as_ref().map(|s| &s.name),
+        "safety_note": safety.as_ref().map(|s| &s.note),
+        "trashed": undone.trashed.len(),
+        "kept": undone.kept.len(),
+    }))
+}
+
+/// What a "Before restoring" copy calls the backup it was made for: its
+/// note, or its date. Never another "Before restoring" note, or undoing
+/// an undo would quote the label of the one before.
+fn restore_label(old: &Backup) -> String {
+    let note = old.note.trim();
+    if note.is_empty() {
+        format!("the {} backup", crate::time::date(old.at as i64))
+    } else if note.starts_with("Before restoring") {
+        format!("the {} safety copy", crate::time::date(old.at as i64))
+    } else {
+        format!("\"{note}\"")
+    }
+}
+
+/// A path that stays inside the server folder.
+fn safe_rel(p: &str) -> bool {
+    let rel = Path::new(p);
+    !rel.is_absolute() && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// The files of a backup (`names`) that restoring `only` would put on the
+/// server where nothing is now. Not the ones inside worlds a whole restore
+/// swaps: those leave with the world, which is moved aside.
+fn new_files(root: &Path, names: &[String], only: &[String]) -> Vec<String> {
+    let swapped: Vec<String> = if only.is_empty() { worlds(root).into_iter().map(|w| format!("{w}/")).collect() } else { Vec::new() };
+    names
+        .iter()
+        .filter(|n| wanted(only, n) && !skipped(n) && safe_rel(n) && !swapped.iter().any(|w| n.starts_with(w.as_str())))
+        .filter(|n| fs::symlink_metadata(root.join(n)).is_err())
+        .cloned()
+        .collect()
+}
+
+/// Notes on the "Before restoring" copy which of `fresh` the restore put
+/// there (size and time as left), so undoing it can tell them from files
+/// changed since.
+fn record_added(root: &Path, safety: &str, fresh: &[String]) -> anyhow::Result<()> {
+    let added: Vec<chunkstore::AddedFile> = fresh
+        .iter()
+        .filter_map(|p| {
+            let m = fs::metadata(root.join(p)).ok().filter(|m| m.is_file())?;
+            Some(chunkstore::AddedFile { path: p.clone(), size: m.len(), mtime: chunkstore::mtime_of(&m) })
+        })
+        .collect();
+    if added.is_empty() {
+        return Ok(());
+    }
+    let st = store(root);
+    let lock = st.lock();
+    let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut m = st.manifest(safety)?;
+    m.restore_added = added;
+    st.save_manifest(&m)
+}
+
+/// The files a backup's restore added, as they are now: `(untouched since,
+/// changed since)`. Ones that are gone are neither.
+fn added_since(root: &Path, m: &Manifest) -> (Vec<String>, Vec<String>) {
+    let held: HashSet<&str> = m.files.iter().map(|f| f.path.as_str()).collect();
+    let (mut same, mut newer) = (Vec::new(), Vec::new());
+    for a in &m.restore_added {
+        if !safe_rel(&a.path) || held.contains(a.path.as_str()) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(root.join(&a.path)) else { continue };
+        if meta.is_file() && meta.len() == a.size && chunkstore::mtime_of(&meta) == a.mtime {
+            same.push(a.path.clone());
+        } else {
+            newer.push(a.path.clone());
+        }
+    }
+    same.sort();
+    newer.sort();
+    (same, newer)
+}
+
+/// What undoing a restore did with the files it had added.
+#[derive(Default)]
+struct Retired {
+    /// Moved to the server's trash (Files › Trash), where they can be put back.
+    trashed: Vec<String>,
+    /// Left where they are: changed since, or the trash refused them.
+    kept: Vec<String>,
+}
+
+/// After restoring a "Before restoring" copy whole: the files the restore it
+/// undoes had added go to the trash if nothing has changed them since. Newer
+/// or changed files stay.
+fn retire_added(root: &Path, name: &str) -> Retired {
+    let mut out = Retired::default();
+    let Ok(m) = store(root).manifest(name) else { return out };
+    let (same, newer) = added_since(root, &m);
+    out.kept = newer;
+    for p in same {
+        match super::files::trash(root, &p) {
+            Ok(_) => out.trashed.push(p),
+            Err(err) => {
+                log::warn!("backup: couldn't move {p} to the trash: {err:#}");
+                out.kept.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// What changed on the server since a backup, as the panel's "Since then".
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct Changes {
+    /// In the backup and now, but different: a restore puts the old copy back.
+    pub changed: Vec<String>,
+    /// In the backup, gone now: a restore puts them back.
+    pub removed: Vec<String>,
+    /// New in a world the backup holds: a whole restore moves them aside
+    /// with the world.
+    pub added: Vec<String>,
+    /// Files the restore this "Before restoring" copy was made for added, not
+    /// touched since: restoring this copy moves them to the trash.
+    pub to_trash: Vec<String>,
+    /// Those the restore added that have changed since: they stay.
+    pub kept: Vec<String>,
+}
+
+impl Changes {
+    pub fn is_empty(&self) -> bool {
+        self.changed.is_empty() && self.removed.is_empty() && self.added.is_empty() && self.to_trash.is_empty()
+    }
+}
+
+/// One file as it is now: size, and whether it holds what the backup has
+/// (None: not known without reading it).
+type Now = (u64, Option<bool>);
+
+/// Sorts the backup's files (path, size) against `now` (the same paths as
+/// they are on the server) and `extra` (files now in the backup's worlds).
+fn diff(then: &[(String, u64)], now: &HashMap<String, Now>, extra: &[String]) -> Changes {
+    let mut c = Changes::default();
+    let known: HashSet<&str> = then.iter().map(|(p, _)| p.as_str()).collect();
+    for (p, size) in then {
+        match now.get(p) {
+            None => c.removed.push(p.clone()),
+            Some((s, same)) if *same == Some(false) || (*same != Some(true) && s != size) => c.changed.push(p.clone()),
+            Some(_) => {}
+        }
+    }
+    c.added = extra.iter().filter(|p| !known.contains(p.as_str()) && !p.ends_with("session.lock")).cloned().collect();
+    for l in [&mut c.changed, &mut c.removed, &mut c.added] {
+        l.sort();
+    }
+    c
+}
+
+/// Every file under `dir`, as paths from `root` with `/`.
+fn files_under(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        match e.file_type() {
+            Ok(t) if t.is_dir() => files_under(root, &p, out),
+            Ok(t) if t.is_file() => {
+                if let Ok(rel) = p.strip_prefix(root) {
+                    out.push(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// What a whole restore of a backup would change, against the server now.
+pub fn changes(root: &Path, name: &str) -> anyhow::Result<Changes> {
+    check(name)?;
+    let snap = name.ends_with(chunkstore::EXT);
+    let st = store(root);
+    // Snapshots know each file's time and chunks; old zips only sizes.
+    let (files, manifest): (Vec<FileRef>, Option<Manifest>) = if snap {
+        let m = st.manifest(name)?;
+        (m.files.clone(), Some(m))
+    } else {
+        let f = entries(root, name)?
+            .into_iter()
+            .map(|(path, size)| FileRef { path, size, mtime: 0, codec: FileCodec::Raw, chunks: Vec::new() })
+            .collect();
+        (f, None)
+    };
+    let mut now = HashMap::new();
+    for f in &files {
+        let p = root.join(&f.path);
+        let Ok(m) = fs::metadata(&p) else { continue };
+        if !m.is_file() {
+            continue;
+        }
+        let mtime = chunkstore::mtime_of(&m);
+        // Same size and time: unchanged (what the next backup trusts too).
+        // For Anvil `.mca` files, a restored copy can differ slightly in byte
+        // size (re-zlibbed) while being 100% NBT-identical, so compare tiles.
+        let same = if m.len() == f.size && f.mtime != 0 && f.mtime == mtime {
+            Some(true)
+        } else if snap && f.codec == FileCodec::AnvilV1 {
+            Some(st.same_file_contents(f, &p).unwrap_or(false))
+        } else if m.len() != f.size {
+            Some(false)
+        } else if snap {
+            Some(st.same_file_contents(f, &p).unwrap_or(false))
+        } else {
+            None
+        };
+        now.insert(f.path.clone(), (m.len(), same));
+    }
+    // The worlds it holds: a whole restore swaps them, new files too.
+    let mut extra = Vec::new();
+    for w in super::worlds::list(root) {
+        for folder in &w.folders {
+            let pre = format!("{folder}/");
+            if files.iter().any(|f| f.path.starts_with(&pre)) {
+                files_under(root, &root.join(folder), &mut extra);
+            }
+        }
+    }
+    let then: Vec<(String, u64)> = files.into_iter().map(|f| (f.path, f.size)).collect();
+    let mut c = diff(&then, &now, &extra);
+    if let Some(m) = manifest {
+        (c.to_trash, c.kept) = added_since(root, &m);
+    }
+    Ok(c)
 }
 
 /// Puts a backup back. `only` limits it to these paths (files, or folders
@@ -1430,11 +1673,7 @@ fn restore_snapshot(root: &Path, name: &str, only: &[String], job: &Job) -> anyh
     clean_stale_staging(root, RESTORE_STAGE_PREFIX);
     let st = store(root);
     let m = st.manifest(name)?;
-    let safe = |p: &str| {
-        let rel = Path::new(p);
-        !rel.is_absolute() && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
-    };
-    let mut files: Vec<&FileRef> = m.files.iter().filter(|f| wanted(only, &f.path) && !skipped(&f.path) && safe(&f.path)).collect();
+    let mut files: Vec<&FileRef> = m.files.iter().filter(|f| wanted(only, &f.path) && !skipped(&f.path) && safe_rel(&f.path)).collect();
     if files.is_empty() {
         bail!("Nothing in that backup matched.");
     }
@@ -1655,6 +1894,7 @@ pub fn convert(root: &Path, name: &str, job: &Job) -> anyhow::Result<Backup> {
         seq: 0,
         pinned: old.pinned,
         warnings: Vec::new(),
+        restore_added: Vec::new(),
         files: out,
     };
     st.save_manifest(&m)?;
@@ -2016,5 +2256,166 @@ mod tests {
         let cmd = tellraw_cmd(&[("Backup complete ", "green"), ("(12s)", "gray")]);
         assert!(cmd.starts_with("tellraw @a ["));
         assert!(cmd.contains("[Hopper] ") && cmd.contains("Backup complete "));
+    }
+
+    fn restore_whole(root: &Path, name: &str, backup_first: bool) -> serde_json::Value {
+        let job = crate::jobs::Jobs::default().start("t");
+        restore_checked(root, name, &[], backup_first, &|| false, &job).unwrap()
+    }
+
+    /// A server with a backup that holds `mods/audit.jar`, then the jar
+    /// deleted, a config edited and one added: what a restore puts back.
+    fn jar_gone(tag: &str) -> (PathBuf, Backup) {
+        let root = temp(tag);
+        server(&root);
+        fs::create_dir_all(root.join("mods")).unwrap();
+        fs::write(root.join("mods/audit.jar"), b"jar bytes").unwrap();
+        let job = crate::jobs::Jobs::default().start("t");
+        let full = make(&root, Scope::Full, Kind::Manual, "", None, &job).unwrap();
+        fs::remove_file(root.join("mods/audit.jar")).unwrap();
+        fs::write(root.join("config/extra.toml"), "made later").unwrap();
+        fs::write(root.join("config/a.toml"), "edited").unwrap();
+        (root, full)
+    }
+
+    fn trashed_paths(root: &Path) -> Vec<String> {
+        super::super::files::list_trash(root).unwrap().into_iter().map(|t| t.path).collect()
+    }
+
+    #[test]
+    fn undoing_a_restore_moves_the_file_it_added_to_the_trash() {
+        let (root, full) = jar_gone("undo-added");
+        let r = restore_whole(&root, &full.name, true);
+        assert_eq!(fs::read(root.join("mods/audit.jar")).unwrap(), b"jar bytes");
+        assert_eq!(fs::read_to_string(root.join("config/a.toml")).unwrap(), "a = 1");
+        // A file added since stays: restoring merges outside the worlds.
+        assert_eq!(fs::read_to_string(root.join("config/extra.toml")).unwrap(), "made later");
+        let safety = r["safety"].as_str().unwrap().to_string();
+
+        // The copy knows the restore added the jar, and only the jar.
+        let m = store(&root).manifest(&safety).unwrap();
+        assert_eq!(m.restore_added.iter().map(|a| a.path.as_str()).collect::<Vec<_>>(), ["mods/audit.jar"]);
+        // The preview says what undoing will do before it does it.
+        let c = changes(&root, &safety).unwrap();
+        assert_eq!((c.to_trash.as_slice(), c.kept.len()), (["mods/audit.jar".to_string()].as_slice(), 0));
+        assert!(!c.is_empty());
+
+        let u = restore_whole(&root, &safety, false);
+        assert!(!root.join("mods/audit.jar").exists(), "the restore's jar must go when it is undone");
+        assert_eq!(fs::read_to_string(root.join("config/a.toml")).unwrap(), "edited");
+        assert_eq!(fs::read_to_string(root.join("config/extra.toml")).unwrap(), "made later");
+        assert_eq!((u["trashed"].as_u64(), u["kept"].as_u64()), (Some(1), Some(0)));
+
+        // It is in the trash, not gone, and comes back from there.
+        assert_eq!(trashed_paths(&root), ["mods/audit.jar"]);
+        let t = super::super::files::list_trash(&root).unwrap();
+        super::super::files::restore(&root, &t[0].id).unwrap();
+        assert_eq!(fs::read(root.join("mods/audit.jar")).unwrap(), b"jar bytes");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn undo_keeps_a_file_that_changed_since_the_restore() {
+        let (root, full) = jar_gone("undo-newer");
+        let safety = restore_whole(&root, &full.name, true)["safety"].as_str().unwrap().to_string();
+        // Someone replaced the jar with another version after the restore.
+        fs::write(root.join("mods/audit.jar"), b"a newer, longer jar").unwrap();
+        let c = changes(&root, &safety).unwrap();
+        assert!(c.to_trash.is_empty());
+        assert_eq!(c.kept, ["mods/audit.jar"]);
+
+        let u = restore_whole(&root, &safety, false);
+        assert_eq!(fs::read(root.join("mods/audit.jar")).unwrap(), b"a newer, longer jar");
+        assert_eq!((u["trashed"].as_u64(), u["kept"].as_u64()), (Some(0), Some(1)));
+        assert!(trashed_paths(&root).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn undo_of_a_picked_file_leaves_added_files_alone() {
+        let (root, full) = jar_gone("undo-picked");
+        let safety = restore_whole(&root, &full.name, true)["safety"].as_str().unwrap().to_string();
+        let job = crate::jobs::Jobs::default().start("t");
+        restore_checked(&root, &safety, &["config/a.toml".into()], false, &|| false, &job).unwrap();
+        assert!(root.join("mods/audit.jar").exists());
+        assert_eq!(fs::read_to_string(root.join("config/a.toml")).unwrap(), "edited");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_restore_without_a_safety_copy_notes_nothing_and_a_missing_world_file_is_not_an_add() {
+        let root = temp("undo-none");
+        server(&root);
+        fs::write(root.join("world/extra.dat"), "x").unwrap();
+        let job = crate::jobs::Jobs::default().start("t");
+        let full = make(&root, Scope::Full, Kind::Manual, "", None, &job).unwrap();
+        fs::remove_file(root.join("world/extra.dat")).unwrap();
+        // A world is swapped whole, so its files are not tracked one by one.
+        let r = restore_whole(&root, &full.name, true);
+        assert!(root.join("world/extra.dat").exists());
+        let safety = r["safety"].as_str().unwrap();
+        assert!(store(&root).manifest(safety).unwrap().restore_added.is_empty());
+        // Without "Back up first" there is no copy to hold a note.
+        fs::remove_file(root.join("config/a.toml")).unwrap();
+        let r = restore_whole(&root, &full.name, false);
+        assert!(r["safety"].is_null());
+        assert_eq!(list(&root).len(), 2);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn undo_ignores_added_paths_outside_the_server_folder() {
+        let (root, full) = jar_gone("undo-escape");
+        let safety = restore_whole(&root, &full.name, true)["safety"].as_str().unwrap().to_string();
+        let outside = format!("hopper-backup-outside-{}.txt", std::process::id());
+        let outside_path = root.parent().unwrap().join(&outside);
+        fs::write(&outside_path, "mine").unwrap();
+        let st = store(&root);
+        let mut m = st.manifest(&safety).unwrap();
+        let meta = fs::metadata(&outside_path).unwrap();
+        m.restore_added.push(chunkstore::AddedFile { path: format!("../{outside}"), size: meta.len(), mtime: chunkstore::mtime_of(&meta) });
+        st.save_manifest(&m).unwrap();
+        assert_eq!(changes(&root, &safety).unwrap().to_trash, ["mods/audit.jar"]);
+        restore_whole(&root, &safety, false);
+        assert!(outside_path.exists());
+        let _ = fs::remove_file(&outside_path);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_safety_copy_of_a_safety_copy_does_not_quote_the_first() {
+        let (root, full) = jar_gone("undo-label");
+        let first = restore_whole(&root, &full.name, true);
+        assert_eq!(first["safety_note"].as_str().unwrap().matches("Before restoring").count(), 1);
+        let second = restore_whole(&root, first["safety"].as_str().unwrap(), true);
+        let note = second["safety_note"].as_str().unwrap();
+        assert_eq!(note.matches("Before restoring").count(), 1, "{note}");
+        assert!(note.contains("safety copy"), "{note}");
+        // A person's own note is still quoted.
+        let mut b = list(&root).remove(0);
+        b.note = "before the update".into();
+        assert_eq!(restore_label(&b), "\"before the update\"");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn changes_sort_into_changed_removed_and_added() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let then = vec![("a".to_string(), 3), ("b".to_string(), 5), ("c".to_string(), 7), ("d".to_string(), 1), ("w/x".to_string(), 2)];
+        let now: HashMap<String, Now> = [
+            ("a".to_string(), (3, Some(true))),   // same
+            ("b".to_string(), (6, Some(false))),  // grew
+            ("c".to_string(), (7, Some(false))),  // same size, other bytes
+            ("d".to_string(), (1, None)),         // a zip's: size only
+            ("w/x".to_string(), (4, Some(true))), // Anvil re-zlibbed: different byte size, identical NBT
+        ]
+        .into_iter()
+        .collect();
+        let extra = s(&["w/x", "w/new.dat", "w/session.lock"]);
+        let c = diff(&then, &now, &extra);
+        assert_eq!(c, Changes { changed: s(&["b", "c"]), added: s(&["w/new.dat"]), ..Changes::default() });
+        let c = diff(&then, &HashMap::new(), &[]);
+        assert_eq!(c.removed.len(), 5);
+        assert!(c.changed.is_empty() && c.added.is_empty());
     }
 }

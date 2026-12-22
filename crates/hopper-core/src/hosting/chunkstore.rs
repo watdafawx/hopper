@@ -165,6 +165,16 @@ pub struct FileRef {
     pub chunks: Vec<String>,
 }
 
+/// A file a restore put on the server that was not there before. Kept in the
+/// "Before restoring" copy so undoing the restore can move it back out, but
+/// only while it still looks the way the restore left it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddedFile {
+    pub path: String,
+    pub size: u64,
+    pub mtime: u128,
+}
+
 /// A snapshot's manifest (`store/snapshots/<name>.zst`, or legacy `.json`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Manifest {
@@ -189,6 +199,9 @@ pub struct Manifest {
     /// Health warnings recorded when this snapshot was made (empty = healthy).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Files the restore this copy was made for added (see [`AddedFile`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restore_added: Vec<AddedFile>,
     pub files: Vec<FileRef>,
 }
 
@@ -1431,6 +1444,7 @@ mod tests {
             seq: 1,
             pinned: true,
             warnings: vec![],
+            restore_added: vec![],
             files: vec![FileRef { path: "world/level.dat".into(), size: data.len() as u64, mtime: 0, codec: FileCodec::Raw, chunks: vec![hash.clone()] }],
         };
         st.save_manifest(&m).unwrap();

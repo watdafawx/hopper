@@ -208,119 +208,11 @@ impl Drop for Restoring {
     }
 }
 
-/// What changed on the server since a backup, as desktop's "Since then".
-#[derive(Debug, Default, PartialEq, Serialize)]
-struct Changes {
-    /// In the backup and now, but different: a restore puts the old copy back.
-    changed: Vec<String>,
-    /// In the backup, gone now: a restore puts them back.
-    removed: Vec<String>,
-    /// New in a world the backup holds: a whole restore moves them aside
-    /// with the world.
-    added: Vec<String>,
-}
-
-/// One file as it is now: size, and whether it holds what the backup has
-/// (None: not known without reading it).
-type Now = (u64, Option<bool>);
-
-/// Sorts the backup's files (path, size) against `now` (the same paths as
-/// they are on the server) and `extra` (files now in the backup's worlds).
-fn diff(then: &[(String, u64)], now: &HashMap<String, Now>, extra: &[String]) -> Changes {
-    let mut c = Changes::default();
-    let known: std::collections::HashSet<&str> = then.iter().map(|(p, _)| p.as_str()).collect();
-    for (p, size) in then {
-        match now.get(p) {
-            None => c.removed.push(p.clone()),
-            Some((s, same)) if *same == Some(false) || (*same != Some(true) && s != size) => c.changed.push(p.clone()),
-            Some(_) => {}
-        }
-    }
-    c.added = extra.iter().filter(|p| !known.contains(p.as_str()) && !p.ends_with("session.lock")).cloned().collect();
-    for l in [&mut c.changed, &mut c.removed, &mut c.added] {
-        l.sort();
-    }
-    c
-}
-
-/// Every file under `dir`, as paths from `root` with `/`.
-fn files_under(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        let p = e.path();
-        match e.file_type() {
-            Ok(t) if t.is_dir() => files_under(root, &p, out),
-            Ok(t) if t.is_file() => {
-                if let Ok(rel) = p.strip_prefix(root) {
-                    out.push(rel.to_string_lossy().replace('\\', "/"));
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// True when `path` holds the same contents as the backup's copy of it
-/// (byte-exact for raw files; NBT/tile-exact for Anvil `.mca` files).
-fn same_bytes(st: &chunkstore::Store, f: &chunkstore::FileRef, path: &std::path::Path) -> anyhow::Result<bool> {
-    st.same_file_contents(f, path)
-}
-
 /// What a whole restore of a backup would change, against the server now.
 async fn changes(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path((id, name)): Path<(String, String)>) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
     backup::check(&name).map_err(bad)?;
-    let c = blocking(move || {
-        let root = &e.root;
-        let snap = name.ends_with(chunkstore::EXT);
-        let st = backup::store(root);
-        // Snapshots know each file's time and chunks; old zips only sizes.
-        let files: Vec<chunkstore::FileRef> = if snap {
-            st.manifest(&name)?.files
-        } else {
-            backup::entries(root, &name)?
-                .into_iter()
-                .map(|(path, size)| chunkstore::FileRef { path, size, mtime: 0, codec: chunkstore::FileCodec::Raw, chunks: Vec::new() })
-                .collect()
-        };
-        let mut now = HashMap::new();
-        for f in &files {
-            let p = root.join(&f.path);
-            let Ok(m) = std::fs::metadata(&p) else { continue };
-            if !m.is_file() {
-                continue;
-            }
-            let mtime = chunkstore::mtime_of(&m);
-            // Same size and time: unchanged (what the next backup trusts too).
-            // For Anvil `.mca` files, a restored copy can differ slightly in byte
-            // size (re-zlibbed) while being 100% NBT-identical, so compare tiles.
-            let same = if m.len() == f.size && f.mtime != 0 && f.mtime == mtime {
-                Some(true)
-            } else if snap && f.codec == chunkstore::FileCodec::AnvilV1 {
-                Some(same_bytes(&st, f, &p).unwrap_or(false))
-            } else if m.len() != f.size {
-                Some(false)
-            } else if snap {
-                Some(same_bytes(&st, f, &p).unwrap_or(false))
-            } else {
-                None
-            };
-            now.insert(f.path.clone(), (m.len(), same));
-        }
-        // The worlds it holds: a whole restore swaps them, new files too.
-        let mut extra = Vec::new();
-        for w in hopper_core::hosting::worlds::list(root) {
-            for folder in &w.folders {
-                let pre = format!("{folder}/");
-                if files.iter().any(|f| f.path.starts_with(&pre)) {
-                    files_under(root, &root.join(folder), &mut extra);
-                }
-            }
-        }
-        let then: Vec<(String, u64)> = files.into_iter().map(|f| (f.path, f.size)).collect();
-        Ok(diff(&then, &now, &extra))
-    })
-    .await?;
+    let c = blocking(move || backup::changes(&e.root, &name)).await?;
     Ok(Json(json!(c)))
 }
 
@@ -823,26 +715,6 @@ mod tests {
         // A folder without its slash isn't a folder pick (as hopper-core).
         assert_eq!(matching(&names, &s(&["world"])), 0);
         assert_eq!(matching(&names, &s(&["gone.txt", "mods/"])), 0);
-    }
-
-    #[test]
-    fn changes_since_a_backup() {
-        let then = vec![("a".to_string(), 3), ("b".to_string(), 5), ("c".to_string(), 7), ("d".to_string(), 1), ("w/x".to_string(), 2)];
-        let now: HashMap<String, Now> = [
-            ("a".to_string(), (3, Some(true))),  // same
-            ("b".to_string(), (6, Some(false))), // grew
-            ("c".to_string(), (7, Some(false))), // same size, other bytes
-            ("d".to_string(), (1, None)),        // a zip's: size only
-            ("w/x".to_string(), (4, Some(true))), // Anvil re-zlibbed: different byte size, identical NBT
-        ]
-        .into_iter()
-        .collect();
-        let extra = s(&["w/x", "w/new.dat", "w/session.lock"]);
-        let c = diff(&then, &now, &extra);
-        assert_eq!(c, Changes { changed: s(&["b", "c"]), removed: Vec::new(), added: s(&["w/new.dat"]) });
-        let c = diff(&then, &HashMap::new(), &[]);
-        assert_eq!(c.removed.len(), 5);
-        assert!(c.changed.is_empty() && c.added.is_empty());
     }
 
     #[test]
