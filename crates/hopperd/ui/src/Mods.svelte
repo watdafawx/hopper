@@ -448,7 +448,7 @@
     updating = new Set([...updating].filter((i) => !ids.includes(i)));
     if (r) {
       const n = r.updated.length;
-      const bad = r.failed?.length ? ` ${r.failed.length} failed: ${r.failed.slice(0, 3).join(', ')}${r.failed.length > 3 ? '…' : ''}.` : '';
+      const bad = r.failed?.length ? ` ${r.failed.length} not updated: ${r.failed.slice(0, 3).join(', ')}${r.failed.length > 3 ? '…' : ''}.` : '';
       const web = r.web ? ` ${r.web} only download from CurseForge's website: get them on its page and drop them in mods/.` : '';
       say(`${n === 1 && ids.length === 1 ? `Updated ${r.updated[0]}` : `Updated ${n}`}.${bad}${web}${n && alive ? ' Restart the server to load them.' : ''}${n ? ' Undo from History.' : ''}`, !n);
       // The quiet green "Updated" mark, on the rows that did (the job

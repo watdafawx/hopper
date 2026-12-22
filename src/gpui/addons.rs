@@ -6948,7 +6948,7 @@ fn updated_text(changes: &[(String, String, String)], failed: usize, web: usize)
         }
     };
     if failed > 0 {
-        text.push_str(&format!(", {failed} failed (the task list says why)"));
+        text.push_str(&format!(", {failed} not updated (the task list says why)"));
     }
     if web > 0 {
         text.push_str(&format!(", {web} coming from the website"));
@@ -7398,8 +7398,8 @@ mod tests {
             "Updated Sodium 0.5.1 to 0.5.2 and 2 more."
         );
         assert_eq!(super::updated_text(&[c("Pack", "yours", "2026-11-02")], 0, 0), "Updated Pack to 2026-11-02.");
-        assert_eq!(super::updated_text(&[c("Iris", "", "")], 1, 2), "Updated Iris, 1 failed (the task list says why), 2 coming from the website.");
-        assert_eq!(super::updated_text(&[], 2, 0), "Updated 0 mods, 2 failed (the task list says why).");
+        assert_eq!(super::updated_text(&[c("Iris", "", "")], 1, 2), "Updated Iris, 1 not updated (the task list says why), 2 coming from the website.");
+        assert_eq!(super::updated_text(&[], 2, 0), "Updated 0 mods, 2 not updated (the task list says why).");
     }
 
 
