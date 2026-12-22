@@ -39,10 +39,44 @@ fn unique_dir(root: &Path, name: &str) -> PathBuf {
     let mut dir = root.join(&base);
     let mut n = 2;
     while dir.exists() {
+        if discard_interrupted(&dir).is_ok() {
+            break;
+        }
         dir = root.join(format!("{base} ({n})"));
         n += 1;
     }
     dir
+}
+
+const INSTALL_MARKER: &str = ".hopper-installing";
+
+/// A killed process drops its file lock but leaves the marker. Only reclaim
+/// a staging-only install. Never remove the instance directory recursively.
+fn discard_interrupted(dir: &Path) -> std::io::Result<()> {
+    let marker = dir.join(INSTALL_MARKER);
+    let mut file = fs::File::options().read(true).write(true).open(&marker)?;
+    file.try_lock()?;
+    let mut tag = [0; 16];
+    file.read_exact(&mut tag)?;
+    if &tag != b"hopper-install-1" || !dir.symlink_metadata()?.is_dir() || !marker.symlink_metadata()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let stage = dir.join(STAGING_DIR);
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path != marker && path != stage {
+            return Err(std::io::ErrorKind::DirectoryNotEmpty.into());
+        }
+    }
+    if stage.try_exists()? {
+        if !stage.symlink_metadata()?.is_dir() {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        fs::remove_dir_all(stage)?;
+    }
+    fs::remove_file(marker)?;
+    drop(file);
+    fs::remove_dir(dir)
 }
 
 /// Creates `dir` (which must not exist yet) and fills it with `f`. When
@@ -56,7 +90,16 @@ fn in_new_folder<T>(dir: &Path, f: impl FnOnce() -> anyhow::Result<T>) -> anyhow
     fs::create_dir(dir).with_context(|| format!("creating {}", dir.display()))?;
     // A new instance's first mods aren't changes for History.
     let _quiet = crate::actor::quiet(dir);
-    let r = f();
+    let marker = dir.join(INSTALL_MARKER);
+    let r = (|| {
+        let mut file = fs::File::create_new(&marker)?;
+        file.try_lock()?;
+        file.write_all(b"hopper-install-1")?;
+        f()
+    })();
+    if r.is_ok() {
+        let _ = fs::remove_file(marker);
+    }
     if r.is_err()
         && let Err(e) = fs::remove_dir_all(dir)
     {
@@ -4789,6 +4832,27 @@ mod pack_fix_tests {
         .is_err());
         assert!(taken.exists() && !instances.join("New").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retry_reclaims_only_an_abandoned_staging_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("Pack");
+        let other = root.join("Pack (2)");
+        fs::create_dir_all(dir.join(STAGING_DIR)).unwrap();
+        let marker = dir.join(INSTALL_MARKER);
+        let mut file = fs::File::create_new(&marker).unwrap();
+        file.lock().unwrap();
+        file.write_all(b"hopper-install-1").unwrap();
+        fs::write(dir.join(STAGING_DIR).join("partial"), b"bytes").unwrap();
+        assert_eq!(unique_dir(root, "Pack"), other);
+        drop(file);
+        fs::write(dir.join("notes"), b"mine").unwrap();
+        assert_eq!(unique_dir(root, "Pack"), other);
+        fs::remove_file(dir.join("notes")).unwrap();
+        assert_eq!(unique_dir(root, "Pack"), dir);
+        assert!(!dir.exists());
     }
 
     #[test]
