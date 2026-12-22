@@ -6383,6 +6383,7 @@ Change version", a.file_name).into()
             };
             let file = update.unwrap_or_else(|| cf::File {
                 id: real_fid,
+                mod_id: real_pid,
                 file_name: a.file_name.clone(),
                 display_name: a.name.clone(),
                 ..Default::default()
