@@ -647,6 +647,7 @@ pub struct Store {
     cats: Option<HashMap<String, Vec<String>>>,
     cats_pending: std::collections::HashSet<String>,
     updates: HashMap<PathBuf, Updates>,
+    pub(crate) packs: HashMap<(PathBuf, u32), crate::pack_store::PackCatalog>,
     /// Per instance, the mods each update would stop loading (see
     /// [`Store::update_breaks`]).
     breaks: HashMap<PathBuf, HashMap<u64, Vec<(String, String)>>>,
@@ -1120,6 +1121,7 @@ impl Store {
             cats: None,
             cats_pending: Default::default(),
             updates: HashMap::new(),
+            packs: HashMap::new(),
             breaks: HashMap::new(),
             breaks_gen: HashMap::new(),
             pack_offers: HashMap::new(),

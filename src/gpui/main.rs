@@ -76,6 +76,7 @@ mod sync_preview;
 mod send_before_leave;
 mod sync_put_back;
 mod pack_lookup;
+mod pack_store;
 mod pack_panel;
 mod pack_where;
 mod pack_update;

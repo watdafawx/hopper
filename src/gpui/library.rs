@@ -1201,10 +1201,11 @@ impl LibraryView {
         self.store.read(cx).watch_open(Some(root.clone()));
         self.watch_paired(true, cx);
         let key = root.to_string_lossy().to_string();
-        self.store.update(cx, |s, _| {
+        self.store.update(cx, |s, cx| {
             if s.settings().last_instance != key {
                 s.update_settings_quietly(|st| st.last_instance = key);
             }
+            s.prefetch_packs(&root, cx);
         });
         self.want_tab_images(cx);
         cx.notify();
@@ -3181,12 +3182,19 @@ impl LibraryView {
         let g = self.tab.group()?;
         let subs = GROUPS[g].tabs;
         let inst = self.store.read(cx).instance(&inst.root)?;
-        // Unique packs across all locations (instance + Paxi + worlds) so the
-        // sub-tab matches the table's "All N" count.
+        // Unique packs across all locations (instance + Paxi + worlds) from
+        // Store::packs when scanned, falling back to pack_where::list.
+        let store = self.store.read(cx);
         let count = |t: InstTab| match t.class() {
             Some(c @ (cf::CLASS_RESOURCE_PACKS | cf::CLASS_DATAPACKS)) => {
-                let locs = hopper::packs::locations(inst, c);
-                hopper::pack_where::list(inst, c, &locs).len().to_string()
+                let n = store.pack_catalog(&inst.root, c).filter(|cat| !cat.locs.is_empty()).map_or_else(
+                    || {
+                        let locs = hopper::packs::locations(inst, c);
+                        hopper::pack_where::list(inst, c, &locs).len()
+                    },
+                    |cat| cat.entries.len(),
+                );
+                n.to_string()
             }
             Some(c) => {
                 let n: usize = hopper::packs::locations(inst, c).iter().filter(|l| l.key == "instance").map(|l| l.count).sum();
@@ -3194,14 +3202,18 @@ impl LibraryView {
             }
             None => String::new(),
         };
-        // And how many have updates, so a shader or Paxi update isn't only in
-        // the header. For the open pack sub-tab, use the table's full count
-        // (which includes Paxi / untracked pack updates).
-        let ups = update_counts(self.store.read(cx), inst);
+        // And how many have updates: use Store::packs (which includes Paxi &
+        // untracked pack updates) when available, or the open table's count.
+        let ups = update_counts(store, inst);
         let active_updates = self.addons.read(cx).table.updates.len();
         let count = |t: InstTab| {
             let n = if t == self.tab && matches!(t, InstTab::ResourcePacks | InstTab::Datapacks) {
                 active_updates
+            } else if let Some(c) = t.class().filter(|c| matches!(*c, cf::CLASS_RESOURCE_PACKS | cf::CLASS_DATAPACKS))
+                && let Some(cat) = store.pack_catalog(&inst.root, c)
+                && !cat.updates.is_empty()
+            {
+                cat.updates.len()
             } else {
                 KIND_TABS.iter().position(|k| *k == t).map_or(0, |i| ups[i])
             };

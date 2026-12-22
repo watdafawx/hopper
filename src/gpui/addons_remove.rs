@@ -296,6 +296,19 @@ impl AddonsView {
     pub(crate) fn remove_picked(&mut self, files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let mut taken = Taken::default();
         let removed_files = files.clone();
+        // Optimistically hide removed packs in Store::packs and local caches so
+        // overlapping folder scans can never flicker a deleted pack back in.
+        if self.where_mode() && let Some(root) = self.root.clone() {
+            let class = self.class;
+            self.store.update(cx, |s, cx| s.mark_packs_removing(&root, class, &removed_files, cx));
+            let drop_keys: HashSet<String> = removed_files.iter().map(|f| crate::pack_store::pack_key(f)).collect();
+            if let Some((_, _, ref mut loose)) = self.loose_packs {
+                loose.retain(|p| !drop_keys.contains(&crate::pack_store::pack_file_key(p)));
+            }
+            for v in self.wh.packs.values_mut() {
+                v.retain(|p| !drop_keys.contains(&crate::pack_store::pack_file_key(p)));
+            }
+        }
         // Packs: the copies in Paxi, worlds... go to backups here; the
         // instance's own copy goes the usual way.
         let files = if self.where_mode() {
@@ -334,6 +347,10 @@ impl AddonsView {
             if after.len() != self.rp_order.len() {
                 self.write_order(after, None, window, cx);
             }
+        }
+        if self.where_mode() && let Some(root) = self.root.clone() {
+            let class = self.class;
+            self.store.update(cx, |s, cx| s.finish_packs_removing(&root, class, &removed_files, cx));
         }
         self.finish_removal(taken, window, cx);
     }

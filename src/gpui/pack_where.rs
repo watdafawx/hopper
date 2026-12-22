@@ -302,15 +302,27 @@ impl AddonsView {
             return;
         };
         // A Hopper Server's list comes from its panel.
-        let entries = if self.remote {
+        let pending_removed: HashSet<String> = self
+            .store
+            .read(cx)
+            .pack_catalog(&real.root, class)
+            .map(|c| c.pending_removed.clone())
+            .unwrap_or_default();
+        let entries: Vec<Entry> = if self.remote {
             self.wh.remote.as_ref().map(|r| r.entries.clone()).unwrap_or_default()
         } else {
             pw::list(&real, class, &self.locs)
+                .into_iter()
+                .filter(|e| !pending_removed.contains(&crate::pack_store::pack_key(&e.file)))
+                .collect()
         };
         let rp = class == cf::CLASS_RESOURCE_PACKS;
         // Resource packs: the instance's own (tracked, then the untracked
         // ones read from its folder); data packs live only in folders.
         let mut inst = if rp { real.clone() } else { real.clone_header() };
+        if !pending_removed.is_empty() {
+            inst.addons.retain(|a| !in_class(a, class) || !pending_removed.contains(&crate::pack_store::pack_key(&a.file_name)));
+        }
         // One offer per file: a copy in Paxi is its own row with its own update.
         let mut updates = if rp { self.updates(&inst, cx) } else { crate::addons::Offers::by_file(HashMap::new()) };
         let mut loose = HashSet::new();
