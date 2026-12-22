@@ -17,7 +17,11 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::routing::post;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+use hopper_core::actor::Who;
+use hopper_core::backups::Saved;
+use hopper_core::cf;
 use hopper_core::install;
+use hopper_core::instances::{Addon, Instance};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path as FsPath;
@@ -131,47 +135,13 @@ async fn upload(
         log::warn!("mod upload {name} to server {id}: not a jar ({size} bytes{})", if staged { ", sent in chunks" } else { "" });
         return Err(bad(format!("{name} isn't a jar file.")));
     }
+    let by = crate::mods_api::changer(&app, &headers, &method);
     let (e2, dest2, part2, name2) = (e.clone(), dest.clone(), part.clone(), name.clone());
     let done = tokio::task::spawn_blocking(move || -> anyhow::Result<Result<bool, Value>> {
-        let mods = dest2.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-        let new = hopper_core::scan::scan_file(&part2);
-        let new_version = if new.version.is_empty() { hopper_core::scan::version_from_file_name(&name2) } else { new.version.clone() };
-        // The same mod already on the server: by its id from the jar, not
-        // by file name (a new version usually has another name); the same
-        // file name is the same mod whatever the jar says.
-        let found: Vec<_> = hopper_core::scan::scan_folder(&mods)?
-            .into_iter()
-            .filter(|m| m.file_name.eq_ignore_ascii_case(&name2) || (!new.mod_id.is_empty() && m.mod_id == new.mod_id))
-            .collect();
-        let same_name = found.iter().any(|m| m.file_name.eq_ignore_ascii_case(&name2));
-        if !found.is_empty() {
-            if on_conflict == "ask" {
-                let old = &found[0];
-                let old_version = if old.version.is_empty() { hopper_core::scan::version_from_file_name(&old.file_name) } else { old.version.clone() };
-                let _ = std::fs::remove_file(&part2);
-                return Ok(Err(json!({
-                    "error": format!("{} is already on the server.", new.mod_name),
-                    "conflict": { "mod": new.mod_name, "old_file": old.file_name, "old_version": old_version, "new_version": new_version, "same_name": same_name },
-                })));
-            }
-            if on_conflict == "both" && same_name {
-                let _ = std::fs::remove_file(&part2);
-                anyhow::bail!("{name2} is already there under that name; both can't stay.");
-            }
-        }
-        let mut replaced = false;
-        if on_conflict == "replace" {
-            // The old jars go where a removal puts them (Backups in the Mods
-            // tab), so they can come back.
-            let mut inst = crate::mods_api::instance_of(&e2)?;
-            for m in &found {
-                let i = crate::mods_api::index_of(&mut inst, &m.file_name)?;
-                install::remove(&mut inst, i).map_err(install::explain_locked)?;
-                replaced = true;
-            }
-        }
-        std::fs::rename(&part2, &dest2)?;
-        Ok(Ok(replaced))
+        // A server whose mod list can't be read still takes the jar; History
+        // just can't note it.
+        let inst = crate::mods_api::instance_of(&e2).map_err(|x| log::warn!("mod upload {name2}: the mod list can't be read: {x:#}")).ok();
+        place(inst, &part2, &dest2, &name2, &on_conflict, by, |from, to| std::fs::rename(from, to))
     })
     .await
     .map_err(bad)?;
@@ -188,6 +158,128 @@ async fn upload(
     // TODO(server-live-sync): broadcast the mod-changed event here once
     // claude/distracted-banach-512d85 is on main.
     Ok(Json(json!({ "name": name, "size": size, "replaced": replaced, "running": e.server.state().is_alive() })).into_response())
+}
+
+/// Moves the whole jar `part` (in `mods/`) to `dest` for the upload `name`,
+/// as its `on_conflict` says, and notes it in History.
+///
+/// History's rows, so the Mods tab's History matches what happened:
+/// - a new jar is one "Added" row ([`Did::Added`]);
+/// - a replacement is one row: the old jar set aside, and the new one added
+///   (another file name) or swapped in ("Replaced", the same file name).
+///   Undo of the row takes the new jar out and puts the old one back.
+///
+/// When the jar can't be moved in after the old ones were set aside, the old
+/// ones are put back, as if nothing happened. `rename` moves the file (the
+/// tests make it fail). `inst` is None when the mod list can't be read: the
+/// jar still goes in, unnoted.
+///
+/// Returns `Ok(Err(conflict))` when the server has the mod and `on_conflict`
+/// is "ask": nothing is changed and the upload's part is removed.
+fn place(
+    inst: Option<Instance>,
+    part: &FsPath,
+    dest: &FsPath,
+    name: &str,
+    on_conflict: &str,
+    by: Who,
+    rename: impl FnOnce(&FsPath, &FsPath) -> std::io::Result<()>,
+) -> anyhow::Result<Result<bool, Value>> {
+    let mods = dest.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let new = hopper_core::scan::scan_file(part);
+    let new_version = if new.version.is_empty() { hopper_core::scan::version_from_file_name(name) } else { new.version.clone() };
+    // The same mod already on the server: by its id from the jar, not
+    // by file name (a new version usually has another name); the same
+    // file name is the same mod whatever the jar says.
+    let found: Vec<_> = hopper_core::scan::scan_folder(&mods)?
+        .into_iter()
+        .filter(|m| m.file_name.eq_ignore_ascii_case(name) || (!new.mod_id.is_empty() && m.mod_id == new.mod_id))
+        .collect();
+    let same_name = found.iter().any(|m| m.file_name.eq_ignore_ascii_case(name));
+    if !found.is_empty() {
+        if on_conflict == "ask" {
+            let old = &found[0];
+            let old_version = if old.version.is_empty() { hopper_core::scan::version_from_file_name(&old.file_name) } else { old.version.clone() };
+            let _ = std::fs::remove_file(part);
+            return Ok(Err(json!({
+                "error": format!("{} is already on the server.", new.mod_name),
+                "conflict": { "mod": new.mod_name, "old_file": old.file_name, "old_version": old_version, "new_version": new_version, "same_name": same_name },
+            })));
+        }
+        if on_conflict == "both" && same_name {
+            let _ = std::fs::remove_file(part);
+            anyhow::bail!("{name} is already there under that name; both can't stay.");
+        }
+    }
+    let replacing = on_conflict == "replace" && !found.is_empty();
+    if replacing && inst.is_none() {
+        let _ = std::fs::remove_file(part);
+        anyhow::bail!("The server's mod list can't be read, so {name} can't replace what is there.");
+    }
+    let Some(mut inst) = inst else {
+        rename(part, dest)?;
+        return Ok(Ok(false));
+    };
+    // One row in History for all of it, in the name of whoever dropped it.
+    let _row = hopper_core::actor::batch(&inst.root, by);
+    // The jars set aside, as History holds them.
+    let mut set_aside: Vec<Saved> = Vec::new();
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    if replacing {
+        // The old jars go where a removal puts them (the Mods tab's History),
+        // so they can come back.
+        for m in &found {
+            let gone = crate::mods_api::index_of(&mut inst, &m.file_name).and_then(|i| install::remove(&mut inst, i).map_err(install::explain_locked));
+            let kept = hopper_core::backups::newest_aside(&inst.root, &format!("mods/{}", m.file_name), since);
+            match gone {
+                // A jar the game holds is only queued for removal (nothing
+                // set aside yet): it goes once the game lets go.
+                Ok(()) => set_aside.extend(kept),
+                Err(x) => {
+                    put_back(&mut inst, &set_aside);
+                    let _ = std::fs::remove_file(part);
+                    return Err(x);
+                }
+            }
+        }
+    }
+    if let Err(x) = rename(part, dest) {
+        put_back(&mut inst, &set_aside);
+        let _ = std::fs::remove_file(part);
+        return Err(anyhow::Error::from(x).context(format!("moving {name} into mods")));
+    }
+    // The same file name swapped in is the old file's replacement: one
+    // "Replaced" row and no second "Added" one for the same file.
+    let same = set_aside.iter().find(|f| f.restore_to.trim_end_matches(".disabled").eq_ignore_ascii_case(&format!("mods/{name}")));
+    let swapped = same.is_some();
+    if let Some(old) = same {
+        hopper_core::backups::note_replaced(old, name);
+    }
+    inst.addons.retain(|a| !(a.folder() == "mods" && a.file_name.eq_ignore_ascii_case(name)));
+    inst.addons.push(Addon {
+        file_name: name.to_string(),
+        name: if new.mod_name.is_empty() { name.to_string() } else { new.mod_name.clone() },
+        enabled: true,
+        class_id: cf::CLASS_MODS,
+        // Only a named jar that is there: nothing to add to History a second time.
+        found: swapped,
+        ..Default::default()
+    });
+    if let Err(x) = inst.save() {
+        // The jar is in; only the note is missing.
+        log::warn!("mod upload {name}: History couldn't note it: {x:#}");
+    }
+    Ok(Ok(!set_aside.is_empty()))
+}
+
+/// Puts jars an upload set aside back where they were (the upload didn't
+/// happen): History's own Undo, which also drops their entries from it.
+fn put_back(inst: &mut Instance, set_aside: &[Saved]) {
+    for f in set_aside.iter().rev() {
+        if let Err(x) = hopper_core::undo::undo(inst, f) {
+            log::warn!("mod upload: putting {} back: {x:#}", f.name);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -227,5 +319,234 @@ mod tests {
             assert_eq!(d.parent(), Some(mods));
         }
         assert!(dest_in(mods, "../../x.txt").is_err());
+    }
+
+    // ---- History for uploads ----
+
+    use hopper_core::backups::{self, Change};
+
+    /// A throwaway server folder with a `mods/` folder.
+    fn server(tag: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("hopperd-upload-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        std::fs::write(root.join("server.properties"), "motd=test\n").unwrap();
+        root
+    }
+
+    /// A jar of the Fabric mod `id`; `salt` makes the bytes differ.
+    fn jar(id: &str, salt: &str) -> Vec<u8> {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        z.start_file::<_, ()>("fabric.mod.json", Default::default()).unwrap();
+        z.write_all(format!("{{\"id\":\"{id}\",\"name\":\"{id}\",\"version\":\"1.0\"}}").as_bytes()).unwrap();
+        z.start_file::<_, ()>("salt.txt", Default::default()).unwrap();
+        z.write_all(salt.as_bytes()).unwrap();
+        z.finish().unwrap().into_inner()
+    }
+
+    fn inst(root: &FsPath) -> Instance {
+        hopper_core::server_mods::load(root, "Test", "1.21.1").unwrap().0
+    }
+
+    /// One upload as the route does it, the jar already written beside its
+    /// target (ordinary and chunked uploads both arrive like this).
+    fn upload_with(
+        root: &FsPath,
+        name: &str,
+        bytes: &[u8],
+        conflict: &str,
+        who: Who,
+        rename: impl FnOnce(&FsPath, &FsPath) -> std::io::Result<()>,
+    ) -> anyhow::Result<Result<bool, Value>> {
+        let part = root.join("mods").join(format!(".{name}.upload"));
+        std::fs::write(&part, bytes).unwrap();
+        place(Some(inst(root)), &part, &root.join("mods").join(name), name, conflict, who, rename)
+    }
+
+    fn upload(root: &FsPath, name: &str, bytes: &[u8], conflict: &str) -> anyhow::Result<Result<bool, Value>> {
+        upload_with(root, name, bytes, conflict, Who::you(), |a, b| std::fs::rename(a, b))
+    }
+
+    /// What History lists for the server, newest first.
+    fn rows(root: &FsPath) -> Vec<Saved> {
+        backups::history(root).into_iter().flat_map(|s| s.files).collect()
+    }
+
+    fn remove_as_the_route_does(root: &FsPath, file: &str) {
+        let _by = hopper_core::actor::batch(root, Who::you());
+        let mut i = inst(root);
+        let at = crate::mods_api::index_of(&mut i, file).unwrap();
+        install::remove(&mut i, at).unwrap();
+    }
+
+    fn mod_bytes(root: &FsPath, file: &str) -> Option<Vec<u8>> {
+        std::fs::read(root.join("mods").join(file)).ok()
+    }
+
+    #[test]
+    fn a_new_jar_is_noted_once_as_added_by_who_dropped_it() {
+        let root = server("add");
+        let a = jar("ferritecore", "a");
+        assert_eq!(upload_with(&root, "ferritecore-1.jar", &a, "ask", Who::panel("Mia"), |x, y| std::fs::rename(x, y)).unwrap().unwrap(), false);
+        assert_eq!(mod_bytes(&root, "ferritecore-1.jar"), Some(a.clone()));
+        let got = rows(&root);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!((got[0].change, got[0].name.as_str(), got[0].who.as_ref().map(Who::label)), (Change::Added, "ferritecore-1.jar", Some("Mia".into())));
+        // The same jar dropped again: asked, then cancelled. Nothing changes.
+        let conflict = upload(&root, "ferritecore-1.jar", &a, "ask").unwrap().unwrap_err();
+        assert_eq!(conflict["conflict"]["same_name"], true);
+        assert_eq!(rows(&root).len(), 1);
+        assert_eq!(mod_bytes(&root, "ferritecore-1.jar"), Some(a));
+        assert!(!root.join("mods/.ferritecore-1.jar.upload").exists(), "the cancelled copy is gone");
+        // A reload (or the other session) reads the same note from disk.
+        assert_eq!(inst(&root).addons.len(), 1);
+        assert_eq!(rows(&root).len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn undo_of_an_upload_takes_it_out_and_it_can_come_back() {
+        let root = server("undo-add");
+        let a = jar("ferritecore", "a");
+        upload(&root, "ferritecore-1.jar", &a, "ask").unwrap().unwrap();
+        let added = rows(&root).remove(0);
+        hopper_core::undo::undo(&mut inst(&root), &added).unwrap();
+        assert!(mod_bytes(&root, "ferritecore-1.jar").is_none());
+        let after = rows(&root);
+        assert_eq!(after.len(), 1, "the add is gone, the jar is kept as a removal: {after:?}");
+        assert_eq!(after[0].change, Change::Removed);
+        hopper_core::undo::undo(&mut inst(&root), &after[0]).unwrap();
+        assert_eq!(mod_bytes(&root, "ferritecore-1.jar"), Some(a));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_old_removal_does_not_overwrite_or_repeat_a_newer_upload() {
+        let root = server("stale");
+        let a = jar("ferritecore", "a");
+        upload(&root, "ferritecore.jar", &a, "ask").unwrap().unwrap();
+        remove_as_the_route_does(&root, "ferritecore.jar");
+        // Uploaded again, byte for byte: the old removal has nothing to do.
+        upload(&root, "ferritecore.jar", &a, "ask").unwrap().unwrap();
+        let old = rows(&root).into_iter().find(|f| f.record.is_none()).expect("the removal");
+        let e = hopper_core::undo::undo(&mut inst(&root), &old).unwrap_err();
+        assert!(e.is::<hopper_core::undo::AlreadyThere>(), "{e:#}");
+        assert_eq!(mod_bytes(&root, "ferritecore.jar"), Some(a));
+        assert!(rows(&root).iter().all(|f| f.record.is_some()), "the stale removal is dropped");
+        // Removed once more, then a different jar under that name: the second
+        // removal's Undo must not put its bytes over the newer jar.
+        remove_as_the_route_does(&root, "ferritecore.jar");
+        let b = jar("ferritecore", "b");
+        upload(&root, "ferritecore.jar", &b, "ask").unwrap().unwrap();
+        let old = rows(&root).into_iter().find(|f| f.record.is_none()).expect("the removal");
+        let e = hopper_core::undo::undo(&mut inst(&root), &old).unwrap_err();
+        assert!(e.to_string().contains("different ferritecore.jar"), "{e:#}");
+        assert_eq!(mod_bytes(&root, "ferritecore.jar"), Some(b));
+        assert!(rows(&root).iter().any(|f| f.record.is_none()), "the removal stays, to undo later");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn replacing_under_the_same_name_is_one_row_that_undo_swaps_back() {
+        let root = server("same-name");
+        let (a, b) = (jar("ferritecore", "a"), jar("ferritecore", "b"));
+        upload(&root, "ferritecore.jar", &a, "ask").unwrap().unwrap();
+        assert_eq!(upload(&root, "ferritecore.jar", &b, "replace").unwrap().unwrap(), true);
+        assert_eq!(mod_bytes(&root, "ferritecore.jar"), Some(b.clone()));
+        let got = rows(&root);
+        let swaps: Vec<_> = got.iter().filter(|f| f.record.is_none()).collect();
+        assert_eq!(swaps.len(), 1, "{got:?}");
+        assert_eq!(swaps[0].change, Change::Replaced);
+        // The first upload's add is the one other row; the replacement adds none.
+        assert_eq!(got.iter().filter(|f| f.change == Change::Added).count(), 1, "{got:?}");
+        // Undo of the replacement: the old jar is back, the new one is History's.
+        hopper_core::undo::undo(&mut inst(&root), swaps[0]).unwrap();
+        assert_eq!(mod_bytes(&root, "ferritecore.jar"), Some(a));
+        let kept: Vec<_> = rows(&root).into_iter().filter(|f| f.record.is_none()).map(|f| std::fs::read(f.path).unwrap()).collect();
+        assert_eq!(kept, vec![b]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Replaced twice in one second (History numbers the copies "x.jar" and
+    /// "2-x.jar"): each is marked as its own replacement, so Undo of the
+    /// newest swaps back to the jar before it, not a refusal.
+    #[test]
+    fn two_replacements_in_one_second_each_undo() {
+        let root = server("twice");
+        let (a, b, c) = (jar("ferritecore", "a"), jar("ferritecore", "b"), jar("ferritecore", "c"));
+        upload(&root, "ferritecore.jar", &a, "ask").unwrap().unwrap();
+        upload(&root, "ferritecore.jar", &b, "replace").unwrap().unwrap();
+        upload(&root, "ferritecore.jar", &c, "replace").unwrap().unwrap();
+        let newest = backups::newest_aside(&root, "mods/ferritecore.jar", 0).unwrap();
+        assert_eq!((newest.change, newest.now.as_deref()), (Change::Replaced, Some("ferritecore.jar")));
+        hopper_core::undo::undo(&mut inst(&root), &newest).unwrap();
+        assert_eq!(mod_bytes(&root, "ferritecore.jar"), Some(b));
+        // The jar before them, set aside by the first replacement, is its own entry.
+        let next = rows(&root).into_iter().find(|f| f.record.is_none() && std::fs::read(&f.path).ok().as_ref() == Some(&a)).expect("the first jar's entry");
+        assert_eq!((next.change, next.now.as_deref()), (Change::Replaced, Some("ferritecore.jar")));
+        hopper_core::undo::undo(&mut inst(&root), &next).unwrap();
+        assert_eq!(mod_bytes(&root, "ferritecore.jar"), Some(a));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn replacing_with_a_new_version_groups_the_removal_and_the_add() {
+        let root = server("new-name");
+        let (a, b) = (jar("ferritecore", "a"), jar("ferritecore", "b"));
+        upload(&root, "ferritecore-1.jar", &a, "ask").unwrap().unwrap();
+        // The asked question names the old jar; the answer replaces it.
+        let c = upload(&root, "ferritecore-2.jar", &b, "ask").unwrap().unwrap_err();
+        assert_eq!(c["conflict"]["old_file"], "ferritecore-1.jar");
+        upload_with(&root, "ferritecore-2.jar", &b, "replace", Who::panel("Mia"), |x, y| std::fs::rename(x, y)).unwrap().unwrap();
+        assert!(mod_bytes(&root, "ferritecore-1.jar").is_none() && mod_bytes(&root, "ferritecore-2.jar") == Some(b.clone()));
+        let row: Vec<_> = rows(&root).into_iter().filter(|f| f.who.as_ref().is_some_and(|w| w.name == "Mia")).collect();
+        assert_eq!(row.len(), 2, "{row:?}");
+        assert_eq!(row[0].batch, row[1].batch, "one row for the replacement");
+        assert!(!row[0].batch.is_empty());
+        let (added, removed) = (row.iter().find(|f| f.change == Change::Added).unwrap(), row.iter().find(|f| f.record.is_none()).unwrap());
+        assert_eq!((added.name.as_str(), removed.name.as_str()), ("ferritecore-2.jar", "ferritecore-1.jar"));
+        // Undo of both, either order: the old version is back and the new one out.
+        hopper_core::undo::undo(&mut inst(&root), removed).unwrap();
+        let added = rows(&root).into_iter().find(|f| f.change == Change::Added).unwrap();
+        hopper_core::undo::undo(&mut inst(&root), &added).unwrap();
+        assert_eq!((mod_bytes(&root, "ferritecore-1.jar"), mod_bytes(&root, "ferritecore-2.jar")), (Some(a), None));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_move_puts_the_replaced_jars_back_and_notes_nothing() {
+        let root = server("fail");
+        let (a, b) = (jar("ferritecore", "a"), jar("ferritecore", "b"));
+        upload(&root, "ferritecore-1.jar", &a, "ask").unwrap().unwrap();
+        let before = rows(&root).len();
+        let e = upload_with(&root, "ferritecore-2.jar", &b, "replace", Who::you(), |_, _| Err(std::io::Error::other("disk full"))).unwrap_err();
+        assert!(format!("{e:#}").contains("disk full"), "{e:#}");
+        assert_eq!(mod_bytes(&root, "ferritecore-1.jar"), Some(a), "the old jar is back");
+        assert!(mod_bytes(&root, "ferritecore-2.jar").is_none());
+        assert!(!root.join("mods/.ferritecore-2.jar.upload").exists());
+        let got = rows(&root);
+        assert_eq!(got.len(), before, "History is as it was: {got:?}");
+        assert!(got.iter().all(|f| f.record.is_some()));
+        // A fresh upload that fails notes nothing either.
+        let e = upload_with(&root, "other.jar", &jar("other", "x"), "ask", Who::you(), |_, _| Err(std::io::Error::other("nope"))).unwrap_err();
+        assert!(format!("{e:#}").contains("nope"));
+        assert_eq!(rows(&root).len(), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_unreadable_mod_list_still_takes_the_jar() {
+        let root = server("unreadable");
+        let part = root.join("mods/.x.jar.upload");
+        std::fs::write(&part, jar("x", "a")).unwrap();
+        assert_eq!(place(None, &part, &root.join("mods/x.jar"), "x.jar", "ask", Who::you(), |a, b| std::fs::rename(a, b)).unwrap().unwrap(), false);
+        assert!(root.join("mods/x.jar").is_file());
+        // Replacing needs the list: it refuses, and the old jar stays.
+        std::fs::write(&part, jar("x", "b")).unwrap();
+        let e = place(None, &part, &root.join("mods/x.jar"), "x.jar", "replace", Who::you(), |a, b| std::fs::rename(a, b)).unwrap_err();
+        assert!(e.to_string().contains("can't be read"), "{e:#}");
+        assert_eq!(mod_bytes(&root, "x.jar"), Some(jar("x", "a")));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

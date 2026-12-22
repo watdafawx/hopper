@@ -41,6 +41,75 @@ impl std::fmt::Display for Gone {
 
 impl std::error::Error for Gone {}
 
+/// Undo of a removed jar found the very same file already in place (it was
+/// added again since). Nothing is put back and the stale entry is dropped
+/// from History: its copy is no longer needed.
+#[derive(Debug, Clone)]
+pub struct AlreadyThere {
+    pub name: String,
+}
+
+impl std::fmt::Display for AlreadyThere {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} is already there, so there is nothing to put back.", self.name)
+    }
+}
+
+impl std::error::Error for AlreadyThere {}
+
+/// The jar that stands where History would put `restore_to` back: that name,
+/// on or off.
+fn standing(root: &Path, restore_to: &str) -> Option<PathBuf> {
+    let on = restore_to.trim_end_matches(".disabled");
+    [on.to_string(), format!("{on}.disabled")].into_iter().map(|r| root.join(r)).find(|p| p.is_file())
+}
+
+/// Whether two files hold the same bytes (sizes first, so most differing
+/// jars never get read).
+fn same_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::io::Read as _;
+    if fs::metadata(a)?.len() != fs::metadata(b)?.len() {
+        return Ok(false);
+    }
+    let (mut a, mut b) = (std::io::BufReader::new(fs::File::open(a)?), std::io::BufReader::new(fs::File::open(b)?));
+    let (mut x, mut y) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+    loop {
+        let n = a.read(&mut x)?;
+        if n == 0 {
+            return Ok(true);
+        }
+        b.read_exact(&mut y[..n])?;
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+    }
+}
+
+/// Before a removed jar goes back: a jar that took its place since must not
+/// be overwritten without being asked. The same bytes mean there is nothing
+/// to do ([`AlreadyThere`]); other bytes stop the undo with nothing changed.
+/// An entry that is an update, a switch or a replacement (`now` names what
+/// stands there because of it) is meant to swap the file and is left alone.
+fn guard_standing(inst: &Instance, f: &Saved) -> anyhow::Result<()> {
+    let jar = f.restore_to.to_lowercase().trim_end_matches(".disabled").ends_with(".jar");
+    let removal = matches!(f.change, crate::backups::Change::Removed | crate::backups::Change::Replaced) && f.now.is_none();
+    if !jar || !removal || !f.path.is_file() {
+        return Ok(());
+    }
+    let Some(there) = standing(&inst.root, &f.restore_to) else { return Ok(()) };
+    if same_bytes(&there, &f.path)? {
+        forget(f);
+        return Err(AlreadyThere { name: leaf(f) }.into());
+    }
+    anyhow::bail!("A different {} is on the server now. Remove or rename it first, then undo this.", leaf(f))
+}
+
+/// The name the file has where it goes back to ("a.jar"), not the numbered
+/// name History may keep it under ("2-a.jar").
+fn leaf(f: &Saved) -> String {
+    f.restore_to.rsplit('/').next().unwrap_or(&f.restore_to).trim_end_matches(".disabled").to_string()
+}
+
 /// What Undo says when the file only the CurseForge website hands out
 /// ([`cf::WebsiteOnly`]) has to be downloaded by hand. `picks_up`: Hopper
 /// opens the download window and puts it back itself (the desktop app);
@@ -244,6 +313,7 @@ pub fn undo(inst: &mut Instance, f: &Saved) -> anyhow::Result<PathBuf> {
     if let Some((did, key)) = &f.record {
         return undo_record(inst, f, *did, key);
     }
+    guard_standing(inst, f)?;
     // Putting it back isn't a new change for History to note.
     let _quiet = crate::actor::undoing(&inst.root);
     let dest = inst.root.join(&f.restore_to);
@@ -744,6 +814,73 @@ mod tests {
         assert!(dir.join("mods/x-1.jar.disabled").is_file());
         assert_eq!(inst.addons.len(), 1);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A server folder whose `mods/a.jar` ("old") was removed to History.
+    fn removed_jar(tag: &str) -> (Instance, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("hopper-undo-standing-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("mods")).unwrap();
+        let jar = dir.join("mods/a.jar");
+        fs::write(&jar, "old").unwrap();
+        crate::sync::backup_into(&dir, &jar).unwrap().unwrap();
+        (Instance { name: "s".into(), root: dir.clone(), ..Default::default() }, jar)
+    }
+
+    fn first(inst: &Instance) -> Saved {
+        crate::backups::list(&inst.root).remove(0).files.remove(0)
+    }
+
+    /// A jar removed and then uploaded again as the very same file: Undo
+    /// has nothing to put back and says so; the stale entry goes.
+    #[test]
+    fn undo_of_a_removal_finds_the_same_jar_already_there() {
+        let (mut inst, jar) = removed_jar("same");
+        fs::write(&jar, "old").unwrap();
+        let f = first(&inst);
+        let e = undo(&mut inst, &f).unwrap_err();
+        assert_eq!(e.downcast_ref::<AlreadyThere>().map(|a| a.name.as_str()), Some("a.jar"));
+        assert_eq!(fs::read_to_string(&jar).unwrap(), "old");
+        assert!(crate::backups::list(&inst.root).is_empty(), "the stale entry is dropped");
+        let _ = fs::remove_dir_all(&inst.root);
+    }
+
+    /// A different jar of that name took its place: it is not overwritten,
+    /// nothing is set aside, and the entry stays for later.
+    #[test]
+    fn undo_of_a_removal_never_overwrites_a_different_jar() {
+        let (mut inst, jar) = removed_jar("different");
+        fs::write(&jar, "newer bytes").unwrap();
+        let f = first(&inst);
+        let e = undo(&mut inst, &f).unwrap_err();
+        assert!(e.downcast_ref::<AlreadyThere>().is_none());
+        assert!(e.to_string().contains("different a.jar"), "{e}");
+        assert_eq!(fs::read_to_string(&jar).unwrap(), "newer bytes");
+        assert_eq!(crate::backups::list(&inst.root).len(), 1);
+        assert_eq!(fs::read_dir(inst.root.join(crate::sync::BACKUP_DIR)).unwrap().count(), 1, "nothing new set aside");
+        // The twin that is turned off counts as standing there too.
+        fs::rename(&jar, inst.root.join("mods/a.jar.disabled")).unwrap();
+        let f = first(&inst);
+        let e = undo(&mut inst, &f).unwrap_err();
+        assert!(e.to_string().contains("different a.jar"), "{e}");
+        assert!(!jar.exists());
+        let _ = fs::remove_dir_all(&inst.root);
+    }
+
+    /// A replacement under the same name is meant to swap the file: its Undo
+    /// puts the old jar back and sets the new one aside.
+    #[test]
+    fn undo_of_a_replacement_swaps_the_jar_back() {
+        let (mut inst, jar) = removed_jar("replaced");
+        fs::write(&jar, "new").unwrap();
+        crate::backups::note_replaced(&first(&inst), "a.jar");
+        let f = first(&inst);
+        assert_eq!((f.change, f.now.as_deref()), (crate::backups::Change::Replaced, Some("a.jar")));
+        undo(&mut inst, &f).unwrap();
+        assert_eq!(fs::read_to_string(&jar).unwrap(), "old");
+        let kept: Vec<String> = crate::backups::list(&inst.root).into_iter().flat_map(|s| s.files).map(|f| fs::read_to_string(f.path).unwrap()).collect();
+        assert_eq!(kept, ["new"], "the jar that was swapped out is in History");
+        let _ = fs::remove_dir_all(&inst.root);
     }
 
     fn file(id: u64, date: &str) -> cf::File {

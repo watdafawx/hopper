@@ -74,7 +74,7 @@
     <!-- Older panels don't send `rcon`: no notice for them. -->
     <Notice id="rcon-off-{id}" tier="info" icon={Terminal} title="Console commands and live player info need RCON" subject="Applies on restart">
       {#snippet primary(fit)}
-        <button class={mainClass(fit)} disabled={turning} onclick={rcon} title="Gives it its own port and a random password. Never restarts the server.">{turning ? 'Turning on…' : 'Turn on'}</button>
+        <button class={mainClass(fit)} disabled={turning} onclick={rcon} title="Gives it its own port and a random password. Never restarts the server.">{turning ? 'Enabling…' : 'Enable RCON'}</button>
       {/snippet}
     </Notice>
   {/if}

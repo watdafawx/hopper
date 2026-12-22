@@ -451,7 +451,7 @@ async fn history_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: M
     }
     let a = app.clone();
     let by = crate::mods_api::changer(&app, &headers, &method);
-    let (done, gone, errors, pack, minecraft) = blocking(move || {
+    let (done, gone, errors, pack, minecraft, already) = blocking(move || {
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let sets: Vec<_> = backups::history(&e.root).into_iter().filter(|s| s.when == b.when).collect();
         anyhow::ensure!(!sets.is_empty(), "That History entry is gone.");
@@ -491,7 +491,7 @@ async fn history_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: M
             job.finish(&r);
             r?;
         }
-        let (mut done, mut gone, mut errors) = (Vec::new(), None, Vec::new());
+        let (mut done, mut gone, mut errors, mut already) = (Vec::new(), None, Vec::new(), Vec::new());
         // A Minecraft change put back is one History row, however long it
         // takes, so its own Undo all takes all of it forward again.
         let _row = minecraft.as_ref().map(|_| hopper_core::actor::batch(&e.root, by));
@@ -503,6 +503,8 @@ async fn history_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: M
                     }
                     done.push(p.file_name().unwrap_or_default().to_string_lossy().into_owned())
                 }
+                // The same file was put there again since: nothing to do.
+                Err(err) if err.is::<hopper_core::undo::AlreadyThere>() => already.push(f.name.trim_end_matches(".disabled").to_string()),
                 Err(err) => match err.downcast::<hopper_core::undo::Gone>() {
                     Ok(g) if gone.is_none() => {
                         gone = Some(json!({
@@ -538,13 +540,13 @@ async fn history_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: M
             }
             r.to_json()
         });
-        Ok((done, gone, errors, pack, minecraft))
+        Ok((done, gone, errors, pack, minecraft, already))
     })
     .await?;
     crate::mods_api::forget_updates(&id);
     crate::pack_api::forget(&id);
     Sizes::forget(&root);
-    Ok(Json(json!({ "restored": done, "gone": gone, "errors": errors, "restart_needed": running, "pack": pack, "minecraft": minecraft })))
+    Ok(Json(json!({ "restored": done, "already": already, "gone": gone, "errors": errors, "restart_needed": running, "pack": pack, "minecraft": minecraft })))
 }
 
 #[derive(Deserialize)]

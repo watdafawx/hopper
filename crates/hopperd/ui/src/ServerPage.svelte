@@ -343,7 +343,7 @@
     <div class="ttl" bind:clientWidth={ttlW}>
       <div class="row chips">
         <h2 title={s.path}>{s.name}</h2>
-        <span class="chip {stateKey(s)}" title={stateTip(s)}><span class="dot {stateKey(s)}"></span>{stateText(s)}{s.boot && !s.progress ? ` · ${s.boot.label}` : ''}{alive && !s.progress ? ` · ${uptime(s.uptime_secs)}` : ''}{s.exit_code != null ? ` · exit ${s.exit_code}` : ''}</span>
+        <span class="chip state {stateKey(s)}" title={stateTip(s)}><span class="dot {stateKey(s)}"></span>{stateText(s)}{s.boot && !s.progress ? ` · ${s.boot.label}` : ''}{alive && !s.progress ? ` · ${uptime(s.uptime_secs)}` : ''}{s.exit_code != null ? ` · exit ${s.exit_code}` : ''}</span>
         {#if s.managed_by}<span class="chip" title="{s.managed_by} also has this folder. It runs here in place; don't start it in both at once.">Also in {s.managed_by}</span>{/if}{#if outside(s)}<span class="chip" title="It runs where it is, outside the panel folder ({session.home})">Outside the panel folder</span>{/if}<ServerAlerts server={s} part="chip" />{#if s.sending}<button class="chip warn" title="Its files are being sent to another panel. It can't start until that's done. Click to see how far it got." onclick={() => openMove(s)}>Sending</button>{/if}
         {#if panel}<span class="chip lan" title="This server is on {panel.name} ({panel.url})">On {panel.name}</span>{#if panel.role}<span class="chip">{roleLabel(panel.role)}</span>{/if}{/if}
         {#if packJobs.byId[s.id]}{@const pj = packJobs.byId[s.id]}<span class="chip acc packup" title="{pj.detail || 'Updating'}. Its toast says how it ended."><span class="spinner"></span>Updating{pj.to ? ` to ${shortVersions(packCheck?.pack?.current?.name || '', pj.to)[1]}` : ''}{pj.progress != null ? ` · ${Math.floor(pj.progress * 100)}%` : ''}</span>{:else if packShort}<button class="chip acc packup" title="{packCheck.pack.name}: {packNewer.length} newer version{packNewer.length === 1 ? '' : 's'}. Review the changelog and update." onclick={() => openUpdate()}><PackagePlus size={12} />Pack update {packShort[0]} → {packShort[1]}</button>{/if}
@@ -542,6 +542,12 @@
   .chips > :global(.chip) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   @container shead (max-width: 620px) {
     .acts .lb { display: none; }
+    /* Narrow: what the server is doing is never cut. The name keeps the first
+       line (ellipsized when it alone is too long) and the state drops under it
+       whole, wrapping its own words if they are still too long. */
+    .chips { flex-wrap: wrap; gap: 2px 8px; }
+    .chips h2 { max-width: 100%; }
+    .chips > .chip.state { flex: none; max-width: 100%; overflow: visible; white-space: normal; }
   }
   .wrap { flex-wrap: wrap; }
   h2 { font-size: 17px; font-weight: 700; }

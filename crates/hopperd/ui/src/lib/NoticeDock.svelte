@@ -80,7 +80,7 @@
       <div class="nstrip {n.tier}" data-notice={n.id}>
         <div class="nshead">
           <div class="nsmain">
-            <span class="nsline" title={tip(n)}><b>{n.title}</b>{#if n.subject && !narrow}<span class="muted">{n.subject}</span>{/if}</span>
+            <span class="nsline" class:wrap={narrow} title={tip(n)}><b>{n.title}</b>{#if n.subject}<span class="muted">{n.subject}</span>{/if}</span>
             {#if n.primary}<span class="nacts">{@render n.primary(fit)}</span>{/if}
           </div>
           {#if more(n)}<button class="btn sm ghost icon" title={open[n.id] ? 'Hide details' : 'Details'} aria-expanded={!!open[n.id]} onclick={() => toggle(n.id)}>{#if open[n.id]}<ChevronDown size={13} />{:else}<ChevronUp size={13} />{/if}</button>{/if}
@@ -113,6 +113,10 @@
   .nsline { flex: 1; min-width: 12rem; height: 28px; display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; font-size: 13px; }
   .nsline > * { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .nsline > .muted { flex: 1; }
+  /* Narrow: the sentence and what it applies to wrap in full, one under the other, instead of being cut. */
+  .nsline.wrap { height: auto; min-height: 28px; flex-wrap: wrap; gap: 0 6px; padding: 4px 0; white-space: normal; overflow: visible; }
+  .nsline.wrap > * { overflow: visible; text-overflow: clip; }
+  .nsline.wrap > .muted { flex: 1 0 100%; }
   .nmore { align-self: flex-start; }
   .nsdetails { display: flex; flex-direction: column; gap: 8px; padding: 0 6px 4px 0; font-size: 12.5px; }
 </style>

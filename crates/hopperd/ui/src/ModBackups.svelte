@@ -46,6 +46,12 @@
   const rollsBack = (files) =>
     files.some((f) => f.verb === 'updated') && files.every((f) => f.verb === 'updated' || f.verb === 'changed');
 
+  // A removal whose very same file was added again since: nothing to put
+  // back, and History drops the stale entry.
+  const sayAlready = (r) => {
+    if (r.already?.length) say(`${r.already.join(', ')} ${r.already.length === 1 ? 'is' : 'are'} already on the server, so there is nothing to put back.`);
+  };
+
   async function undo(set, file = null) {
     busy = true;
     try {
@@ -54,6 +60,7 @@
       // A whole pack update is hundreds of files: counted, not listed.
       const what = r.restored.length > 3 ? `${r.restored.length} files` : r.restored.join(', ');
       if (r.restored.length && r.pack?.state !== 'restored') say(`${rollsBack(undone) ? 'Rolled back' : 'Put back'} ${what}.${r.restart_needed ? ' Restart the server to load it.' : ''}`);
+      sayAlready(r);
       for (const e of r.errors) say(e, true);
       // A whole pack update put back also puts back the pack's own record.
       if (r.pack?.state === 'restored') say(`${set.pack.name} is back at ${r.pack.version || 'its old version'}.${r.restart_needed ? ' Restart the server to load it.' : ''}`);
@@ -236,6 +243,7 @@
         const r = await post(`${base}/mod-backups/undo`, { when: s.when, name: f.name });
         restored.push(...r.restored);
         restart ||= r.restart_needed;
+        sayAlready(r);
         for (const e of r.errors) say(e, true);
         if (r.gone) {
           if (!r.gone.choices.length) say(`${r.gone.title}: ${r.gone.message}. It has no other version for this Minecraft and loader, so it can't be rolled back.`, true);

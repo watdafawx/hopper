@@ -1245,6 +1245,41 @@ pub(crate) fn note_removed(root: &Path, old: &crate::instances::Addon) {
     note_verdict(root, base, Verdict { change: Change::Removed.label().to_string(), ..Default::default() }, false);
 }
 
+/// When a set-aside file was set aside, for ordering copies of one file: the
+/// folder's second, then "x.jar" before "2-x.jar" (`sync::backup`).
+fn aside_age(f: &Saved) -> (i64, u32) {
+    let stamp: i64 = f.path.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()).and_then(|n| n.parse().ok()).unwrap_or(0);
+    let name = f.path.file_name().unwrap_or_default().to_string_lossy();
+    let own = f.restore_to.rsplit('/').next().unwrap_or_default();
+    let n: u32 = if name == own { 1 } else { name.split_once('-').and_then(|(n, _)| n.parse().ok()).unwrap_or(1) };
+    (stamp, n)
+}
+
+/// The copy History kept most recently of the file that stood at
+/// `restore_to` (on or off), as an entry that set something aside (not a
+/// record), set aside at `since` (unix seconds) or later.
+pub fn newest_aside(root: &Path, restore_to: &str, since: i64) -> Option<Saved> {
+    let bare = |s: &str| s.trim_end_matches(".disabled").to_ascii_lowercase();
+    let want = bare(restore_to);
+    list(root).into_iter().flat_map(|s| s.files).filter(|f| f.record.is_none() && bare(&f.restore_to) == want && aside_age(f).0 >= since).max_by_key(aside_age)
+}
+
+/// Notes in History that `old`, a file just set aside, was replaced by `now`,
+/// a different jar under the same name. Without this, a removal of a jar
+/// Hopper doesn't track reads as "replaced" only by chance, whenever
+/// something of that name happens to be there, and Undo couldn't tell a
+/// replacement from a removal followed by a fresh upload.
+pub fn note_replaced(old: &Saved, now: &str) {
+    let Some(dir) = old.path.parent() else { return };
+    let base = old.name.trim_end_matches(".disabled");
+    let v = Verdict { change: Change::Replaced.label().to_string(), now: now.to_string(), ..Default::default() };
+    let mut all = read_verdicts(dir);
+    // Whichever of the two names the entry has.
+    all.insert(base.to_string(), v.clone());
+    all.insert(format!("{base}.disabled"), v);
+    let _ = fs::write(dir.join(VERDICTS), serde_json::to_vec_pretty(&all).unwrap_or_default());
+}
+
 /// Writes `v` for the file `base` (on or off) in the newest History folder
 /// of the last ten minutes that holds it; nothing when none does.
 /// `replace`: over a note already there.
@@ -1769,14 +1804,7 @@ pub fn history(root: &Path) -> Vec<Set> {
 /// A file a pack update set aside twice (written, then changed again in its
 /// last second) is one entry: the oldest copy, how it was before the update.
 fn oldest_copies(files: &mut Vec<Saved>) {
-    // The folder's second, then "x.toml" before "2-x.toml" (`sync::backup`).
-    let age = |f: &Saved| {
-        let stamp: i64 = f.path.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()).and_then(|n| n.parse().ok()).unwrap_or(0);
-        let name = f.path.file_name().unwrap_or_default().to_string_lossy();
-        let own = f.restore_to.rsplit('/').next().unwrap_or_default();
-        let n: u32 = if name == own { 1 } else { name.split_once('-').and_then(|(n, _)| n.parse().ok()).unwrap_or(1) };
-        (stamp, n)
-    };
+    let age = aside_age;
     let mut first: std::collections::HashMap<String, (i64, u32)> = std::collections::HashMap::new();
     for f in files.iter().filter(|f| f.record.is_none()) {
         let a = age(f);
