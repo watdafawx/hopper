@@ -1048,6 +1048,8 @@ pub struct AddonsView {
     /// Paxi folder beside its folder list): the action column shrinks to
     /// icon buttons and leaves the name its room.
     pub(crate) compact: bool,
+    /// The list has a beta to flag: the action column is 2 rem wider (see [`col_action`]).
+    beta_room: bool,
     /// Narrower still (a global or Paxi folder with the project panel
     /// open): the Added column goes, and the changelog column unless a row
     /// has an update (the open panel lists the files and their changelogs).
@@ -1201,6 +1203,7 @@ impl AddonsView {
             list_open: false,
             hint_gone: false,
             compact: false,
+            beta_room: false,
             tight: false,
             recent: HashMap::new(),
             settle: Default::default(),
@@ -6280,6 +6283,7 @@ Change version", a.file_name).into()
     /// shrinks to its icon. Wide, the name stops at NAME_MAX. Only from
     /// widths known before layout, so it never flips back and forth.
     fn fit_columns(&mut self, window: &Window, cx: &App) {
+        self.beta_room = self.root.as_ref().is_some_and(|r| self.store.read(cx).has_betas(r));
         let room = self.room.unwrap_or_else(|| window.viewport_size().width / window.rem_size());
         let settings = self.store.read(cx).settings();
         let (no_author, no_side, no_date) =
@@ -6340,7 +6344,7 @@ Change version", a.file_name).into()
         for (on, w) in [
             (self.order_mode() && !self.where_mode(), 5.75),
             (self.where_mode(), pill - 4.75),
-            (self.action_fits() && c.action, if compact { widgets::SPLIT_W_COMPACT + 0.25 } else { 9.5 }),
+            (self.action_fits() && c.action, (if compact { widgets::SPLIT_W_COMPACT + 0.25 } else { 9.5 }) + if self.beta_room { 2. } else { 0. }),
             (c.author, 10.0),
             (c.side, 3.0),
             (c.date, 6.0),
