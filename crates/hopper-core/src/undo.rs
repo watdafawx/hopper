@@ -101,7 +101,7 @@ fn guard_standing(inst: &Instance, f: &Saved) -> anyhow::Result<()> {
         forget(f);
         return Err(AlreadyThere { name: leaf(f) }.into());
     }
-    anyhow::bail!("A different {} is on the server now. Remove or rename it first, then undo this.", leaf(f))
+    anyhow::bail!("A different {} is there now. Remove or rename it first, then undo this.", leaf(f))
 }
 
 /// The name the file has where it goes back to ("a.jar"), not the numbered
