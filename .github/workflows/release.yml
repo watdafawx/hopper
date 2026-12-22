@@ -13,17 +13,47 @@ permissions:
   contents: write
 
 jobs:
+  # Prefer self-hosted `rig` when online; fall back to `windows-latest` if down.
+  pick-runner:
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.check.outputs.runner }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "runner=windows-latest" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          online=$(curl -fsSL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/runners" \
+            | jq -r '[.runners[] | select(.status == "online" and (.labels | map(.name) | index("rig")))] | length' 2>/dev/null || echo 0)
+          if [ "${online:-0}" -gt 0 ]; then
+            echo "runner=rig" >> "$GITHUB_OUTPUT"
+          else
+            echo "runner=windows-latest" >> "$GITHUB_OUTPUT"
+          fi
+
   release:
-    runs-on: windows-latest
+    needs: pick-runner
+    runs-on: ${{ needs.pick-runner.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
         # Full history: build.rs builds the release notes into the exe for
         # What's new from the "Hopper x.y.z" commits.
         with:
           fetch-depth: 0
+      - name: Exclude workspace from Windows Defender
+        if: needs.pick-runner.outputs.runner == 'windows-latest'
+        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:CARGO_HOME
       - name: Rust (from rust-toolchain.toml)
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@v2
+        if: needs.pick-runner.outputs.runner == 'windows-latest'
       - name: Check the tag matches Cargo.toml
         shell: pwsh
         run: |
@@ -41,7 +71,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target\release\hopper.exe dist\hopper.exe
+          $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
+          Copy-Item "$targetDir\release\hopper.exe" dist\hopper.exe
           $v = "${{ github.ref_name }}".TrimStart('v')
           Compress-Archive -Path dist\hopper.exe -DestinationPath "dist\hopper-$v-win64.zip"
       - name: Publish
