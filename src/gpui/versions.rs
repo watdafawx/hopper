@@ -91,6 +91,8 @@ const MAX_FETCHES: usize = 4;
 /// How wide the dialog is, and a row of its list of versions how tall, in rem.
 const DIALOG_W: f32 = 56.;
 const ROW_H: f32 = 3.25;
+/// The space between a version's notes and the next version's line, in rem.
+const GAP: f32 = 1.75;
 
 /// A server whose pack's versions are shown. `installed_file` is then the
 /// pack version the server is on.
@@ -117,9 +119,9 @@ fn panes(width: f32) -> (Option<f32>, bool) {
 }
 
 /// How far the version's line at the top is pushed up by the next one, whose
-/// top is `next` below the pane's: the two never overlap.
-fn pushed(next: Option<Pixels>, head: Pixels) -> Pixels {
-    next.map_or(px(0.), |n| (n - head).min(px(0.)))
+/// top is `next` below the pane's: `gap` stays between the two.
+fn pushed(next: Option<Pixels>, head: Pixels, gap: Pixels) -> Pixels {
+    next.map_or(px(0.), |n| (n - gap - head).min(px(0.)))
 }
 
 impl VersionsView {
@@ -472,7 +474,9 @@ impl VersionsView {
     }
 
     /// A version's line, which stays at the top while its notes are on
-    /// screen: name, chip, date and its own button.
+    /// screen: name, chip, date and its own button. A band with a fill and a
+    /// strong top edge, so a heading in the notes never passes for one; a
+    /// beta's or alpha's is tinted and barred in its colour.
     fn section_head(&self, ix: usize, h: Pixels, two_lines: bool, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
         let f = &self.files[ix];
@@ -485,29 +489,36 @@ impl VersionsView {
                     .id(ElementId::Name(format!("ver:{}", f.id).into()))
                     .min_w_0()
                     .truncate()
+                    .text_lg()
                     .font_semibold()
                     .child(self.titles[ix].clone())
                     .when(full != self.titles[ix] && !full.is_empty(), |d| {
                         d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(w, cx))
                     }),
             )
-            .child(release_chip(f, cx));
-        let date = version_date(&f.file_date, cx);
+            .child(release_chip(f, true, cx));
+        // Muted grey is faint on the band.
+        let quiet = theme.foreground.opacity(0.8);
+        let date = version_date(&f.file_date, cx).text_color(quiet);
         let action = if f.id == self.installed_file {
-            Some(widgets::caption(self.installed_word(), cx).text_sm().flex_none().into_any_element())
+            Some(widgets::caption(self.installed_word(), cx).text_sm().text_color(quiet).flex_none().into_any_element())
         } else {
             self.action(f, cx)
         };
+        let band = crate::theme::over(theme.background, theme.foreground.opacity(0.1));
+        let test = test_color(f, cx).map(|c| crate::theme::solid(c).0);
         let base = v_flex()
+            .relative()
             .h(h)
             .flex_none()
             .w_full()
             .px_5()
             .gap_1()
             .justify_center()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.tokens.background);
+            .border_t_2()
+            .border_color(crate::theme::over(theme.background, theme.foreground.opacity(0.4)))
+            .bg(test.map_or(band, |c| crate::theme::over(band, c.opacity(0.18))))
+            .when_some(test, |d, c| d.child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(c)));
         if two_lines {
             base.child(name).child(h_flex().gap_2().child(date).child(div().flex_1()).children(action))
         } else {
@@ -582,7 +593,7 @@ impl VersionsView {
                 v_flex()
                     .px_5()
                     .pt_3()
-                    .pb_5()
+                    .pb(rems(GAP))
                     .gap_2()
                     .children(self.facts(&f, cx))
                     // One file listed for many Minecraft versions says so.
@@ -699,7 +710,7 @@ impl VersionsView {
                     .w_full()
                     .gap_1p5()
                     .child(div().min_w_0().truncate().text_sm().font_medium().child(self.titles[ix].clone()))
-                    .child(release_chip(f, cx))
+                    .child(release_chip(f, false, cx))
                     .when(self.pack && f.has_server_files(), |r| {
                         r.child(div().flex_1()).child(Icon::new(IconName::Server).xsmall().flex_none().text_color(theme.muted_foreground))
                     }),
@@ -820,7 +831,7 @@ impl VersionsView {
                         .id("versions-head")
                         .absolute()
                         .left_0()
-                        .top(pushed(next, head))
+                        .top(pushed(next, head, rem * GAP))
                         // Clicks stay on it, the wheel goes to the notes under it.
                         .block_mouse_except_scroll(),
                 )
@@ -840,16 +851,31 @@ impl VersionsView {
     }
 }
 
-/// A version's Release / Beta / Alpha chip: a test version stands out.
-fn release_chip(f: &cf::File, cx: &App) -> gpui_kit::component::tag::Tag {
-    let theme = cx.theme();
-    widgets::chip(match f.release_type {
-        1 => theme.success,
-        2 => theme.magenta,
-        3 => theme.warning,
-        _ => theme.muted_foreground,
-    })
-    .child(f.release_name())
+/// The colour of a test version (a beta or an alpha).
+fn test_color(f: &cf::File, cx: &App) -> Option<Hsla> {
+    match f.release_type {
+        2 => Some(cx.theme().magenta),
+        3 => Some(cx.theme().warning),
+        _ => None,
+    }
+}
+
+/// A version's Release / Beta / Alpha chip: a release stays quiet, a test
+/// version is a solid block in capitals, larger in a version's own line.
+fn release_chip(f: &cf::File, large: bool, cx: &App) -> gpui_kit::component::tag::Tag {
+    let Some(color) = test_color(f, cx) else {
+        return widgets::chip(if f.release_type == 1 { cx.theme().success } else { cx.theme().muted_foreground }).child(f.release_name());
+    };
+    let (fill, ink) = crate::theme::solid(color);
+    gpui_kit::component::tag::Tag::custom(fill, ink, gpui_kit::transparent_black())
+        .xsmall()
+        .when(large, |t| t.text_sm().px_2())
+        .flex_none()
+        .whitespace_nowrap()
+        .rounded(crate::theme::radius_sm())
+        .map(widgets::chip_pad)
+        .font_bold()
+        .child(f.release_name().to_uppercase())
 }
 
 /// How a card in a list of versions shows its changelog. Every line of every
@@ -1549,9 +1575,11 @@ mod tests {
     #[test]
     fn the_next_versions_line_pushes_this_one_up() {
         let head = px(50.);
-        assert_eq!(pushed(None, head), px(0.));
-        assert_eq!(pushed(Some(px(300.)), head), px(0.));
-        assert_eq!(pushed(Some(px(50.)), head), px(0.));
-        assert_eq!(pushed(Some(px(20.)), head), px(-30.));
+        let gap = px(10.);
+        assert_eq!(pushed(None, head, gap), px(0.));
+        assert_eq!(pushed(Some(px(300.)), head, gap), px(0.));
+        assert_eq!(pushed(Some(px(60.)), head, gap), px(0.));
+        // The gap stays between the two.
+        assert_eq!(pushed(Some(px(20.)), head, gap), px(-40.));
     }
 }

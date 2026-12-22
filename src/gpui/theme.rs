@@ -531,6 +531,17 @@ pub fn chip_ink(c: Hsla) -> Hsla {
     if LIGHT_PAGE.load(Ordering::Relaxed) == 0 { c } else { half_black(c) }
 }
 
+/// A solid fill of `c` and the text on it. A light theme darkens the colour
+/// just until white reads on it; a dark one takes it as it is under black.
+/// Hopper Server's web UI follows the same idea (`--solid-*`).
+pub fn solid(c: Hsla) -> (Hsla, Hsla) {
+    if LIGHT_PAGE.load(Ordering::Relaxed) == 0 {
+        (c, gpui_kit::black())
+    } else {
+        (ink_over(c, gpui_kit::white()), gpui_kit::white())
+    }
+}
+
 /// `c` mixed 50% with black in sRGB, like CSS `color-mix(in srgb, c 50%, #000)`.
 fn half_black(c: Hsla) -> Hsla {
     let o = gpui_kit::Rgba::from(c);

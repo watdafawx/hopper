@@ -4,7 +4,7 @@
   // its own button) staying at the top while its notes are on screen. In the
   // dialog a list on the left jumps to a version and marks the one being
   // read; the side panel shows the scroll alone.
-  import { untrack } from 'svelte';
+  import { untrack, tick } from 'svelte';
   import { X, Download, RotateCcw, Undo2, Settings2, Lock, LockOpen, ChevronRight, ChevronDown, Layers } from '@lucide/svelte';
   import { api } from './lib/api.js';
   import { ago } from './lib/browse.js';
@@ -33,7 +33,7 @@
   // Most changelogs to fetch, and versions to compare the files of, at once.
   const MAX_FETCHES = 4;
   const MAX_SCANS = 5;
-  const CHIP = { Release: 'running', Beta: 'ts', Alpha: 'warn' };
+  const TEST = { Beta: 'beta', Alpha: 'alpha' };
 
   const base = $derived(`/servers/${encodeURIComponent(server.id)}`);
   const alive = $derived(['running', 'starting', 'stopping'].includes(server.state));
@@ -89,7 +89,12 @@
       n = { error: e.message };
     }
     loading--;
-    if (of === info) keep(id, n);
+    if (of === info) {
+      keep(id, n);
+      // Notes that grow move what is under the top without a scroll event.
+      await tick();
+      if (dialog && logBox) follow();
+    }
     pump();
   }
   function retry(id) {
@@ -156,15 +161,15 @@
   });
 </script>
 
-{#snippet chip(v)}<span class="chip {CHIP[v.release] || ''}">{v.release}</span>{/snippet}
+{#snippet chip(v)}<span class="chip {TEST[v.release] || (v.release === 'Release' ? 'running' : '')}" class:test={TEST[v.release]}>{v.release}</span>{/snippet}
 
 {#snippet section(v)}
   {@const n = notes[v.file_id]}
   <section data-id={v.file_id}>
-    <div class="line">
-      <b class="ell" title={v.name}>{v.title}</b>{@render chip(v)}<span class="small muted nowrap" title={v.date ? new Date(v.date).toLocaleString() : ''}>{when(v.date)}</span>
+    <div class="line {TEST[v.release] || ''}">
+      <b class="ell" title={v.name}>{v.title}</b>{@render chip(v)}<span class="small quiet nowrap" title={v.date ? new Date(v.date).toLocaleString() : ''}>{when(v.date)}</span>
       <span class="sp"></span>
-      {#if v.installed}<span class="small muted nowrap">Installed</span>
+      {#if v.installed}<span class="small quiet nowrap">Installed</span>
       {:else}<button class="btn sm act" class:pri={v.file_id === info.offer} disabled={info.locked || !!busy} onclick={() => install(v, v.older ? 'Rolling back' : 'Updating')}>{#if v.older}<Undo2 size={13} />{:else}<Download size={13} />{/if}<span class="ell">{v.older ? 'Roll back to' : 'Update to'} {v.version}</span></button>{/if}
     </div>
     <div class="body col">
@@ -253,16 +258,25 @@
   .index { width: 210px; flex: none; overflow: auto; border-right: 1px solid var(--line); }
   .jump { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 14px; text-align: left; border-bottom: 1px solid var(--line); }
   .jump .row { gap: 6px; }
-  .log { flex: 1; min-width: 0; overflow: auto; position: relative; }
+  .log { --under: var(--popover); flex: 1; min-width: 0; overflow: auto; position: relative; }
   .log:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--acc); }
   /* So the last version can scroll up to the top too. */
   .log > section:last-child { min-height: 100%; }
-  .line { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; min-height: 45px; padding: 8px 18px; background: var(--popover); border-bottom: 1px solid var(--line); }
-  .line b { font-size: 14px; }
-  .body { padding: 10px 18px 20px; }
-  .inl { margin: 0 -14px; border-top: 1px solid var(--line); }
-  .inl .line { background: var(--surface); padding: 8px 14px; }
-  .inl .body { padding: 8px 14px 16px; }
+  .line { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 8px 18px; border-top: 2px solid color-mix(in srgb, var(--text) 40%, var(--under)); background: var(--band); --band: color-mix(in srgb, var(--text) 10%, var(--under)); }
+  .line b { font-size: 16px; }
+  .quiet { color: color-mix(in srgb, var(--text) 80%, var(--under)); }
+  /* A beta or alpha: a solid chip here and in the list, and its version's band tinted and barred in the same colour. */
+  .beta { --test: var(--solid-violet); }
+  .alpha { --test: var(--solid-gold); }
+  .chip.test { background: var(--test); color: var(--solid-ink); font-weight: 700; text-transform: uppercase; }
+  .line .chip.test { height: 23px; font-size: 13px; }
+  .line:is(.beta, .alpha) { background: color-mix(in srgb, var(--test) 18%, var(--band)); box-shadow: inset 3px 0 var(--test); }
+  /* The space under the notes is the section's own, so a line pushed out by the next one keeps it too. */
+  section { padding-bottom: 24px; }
+  .body { padding: 10px 18px 0; }
+  .inl { --under: var(--surface); margin: 0 -14px; }
+  .inl .line { padding: 8px 14px; }
+  .inl .body { padding: 8px 14px 0; }
   .grow { flex: 1; min-width: 0; }
   .wrap { flex-wrap: wrap; }
   .chip { flex: none; }

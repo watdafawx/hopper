@@ -38,6 +38,11 @@
   --t-blue: light-dark(color-mix(in srgb, var(--blue) 65%, #000), var(--blue));
   --t-acc: light-dark(color-mix(in srgb, var(--acc) 65%, #000), var(--acc));
   --t-gold: var(--ink-gold);
+  /* A solid block of a colour (a beta's or alpha's chip) with --solid-ink on it, as desktop's theme::solid:
+     a light theme caps the lightness where white text reads (>= 4.5:1). */
+  --solid-violet: light-dark(oklch(from var(--violet) min(l, .52) c h), var(--violet));
+  --solid-gold: light-dark(oklch(from var(--gold) min(l, .52) c h), var(--gold));
+  --solid-ink: light-dark(#fff, #000);
   /* input.border, and the title bar / side bar edge (title_bar.border). */
   --input-line: #64646e; --side-line: #202024;
   /* widgets::alpha: hovered rows (foreground at 6%), selected rows (primary at 12%). */
