@@ -43,10 +43,10 @@ jobs:
     runs-on: ${{ needs.pick-runner.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
-        # Full history: build.rs builds the release notes into the exe for
-        # What's new from the "Hopper x.y.z" commits.
+        # Recent history for build.rs ("What's new") and release-notes.ps1
+        # without re-cloning the entire repo history on self-hosted runners.
         with:
-          fetch-depth: 0
+          fetch-depth: 50
       - name: Exclude workspace from Windows Defender
         if: needs.pick-runner.outputs.runner == 'windows-latest'
         run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:CARGO_HOME
