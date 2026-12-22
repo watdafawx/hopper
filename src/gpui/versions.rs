@@ -476,7 +476,8 @@ impl VersionsView {
     /// A version's line, which stays at the top while its notes are on
     /// screen: name, chip, date and its own button. A band with a fill and a
     /// strong top edge, so a heading in the notes never passes for one; a
-    /// beta's or alpha's is tinted and barred in its colour.
+    /// beta's or alpha's is tinted and barred in its colour, the installed
+    /// release's in green.
     fn section_head(&self, ix: usize, h: Pixels, two_lines: bool, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
         let f = &self.files[ix];
@@ -500,13 +501,15 @@ impl VersionsView {
         // Muted grey is faint on the band.
         let quiet = theme.foreground.opacity(0.8);
         let date = version_date(&f.file_date, cx).text_color(quiet);
-        let action = if f.id == self.installed_file {
-            Some(widgets::caption(self.installed_word(), cx).text_sm().text_color(quiet).flex_none().into_any_element())
+        let installed = f.id == self.installed_file;
+        let action = if installed {
+            Some(installed_chip(self.installed_word(), true, cx).into_any_element())
         } else {
             self.action(f, cx)
         };
         let band = crate::theme::over(theme.background, theme.foreground.opacity(0.1));
-        let test = test_color(f, cx).map(|c| crate::theme::solid(c).0);
+        // A beta or alpha keeps its own colour when it is the installed one.
+        let tint = test_color(f, cx).or(installed.then_some(theme.success)).map(|c| crate::theme::solid(c).0);
         let base = v_flex()
             .relative()
             .h(h)
@@ -517,8 +520,8 @@ impl VersionsView {
             .justify_center()
             .border_t_2()
             .border_color(crate::theme::over(theme.background, theme.foreground.opacity(0.4)))
-            .bg(test.map_or(band, |c| crate::theme::over(band, c.opacity(0.18))))
-            .when_some(test, |d, c| d.child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(c)));
+            .bg(tint.map_or(band, |c| crate::theme::over(band, c.opacity(0.18))))
+            .when_some(tint, |d, c| d.child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(c)));
         if two_lines {
             base.child(name).child(h_flex().gap_2().child(date).child(div().flex_1()).children(action))
         } else {
@@ -686,14 +689,11 @@ impl VersionsView {
         let full: SharedString = f.display_name.clone().into();
         let mut line = hopper::time::relative(&f.file_date);
         let on_inst = self.server.as_ref().is_some_and(|m| inst_file(&m.inst) == f.id);
-        let word = if f.id == self.installed_file {
-            Some(self.installed_word().to_lowercase())
-        } else {
-            on_inst.then(|| "your instance".to_string())
-        };
-        if let Some(w) = word {
-            line = if line.is_empty() { w } else { format!("{line} · {w}") };
+        let installed = f.id == self.installed_file;
+        if on_inst && !installed {
+            line = if line.is_empty() { "your instance".into() } else { format!("{line} · your instance") };
         }
+        let green = crate::theme::solid(theme.success).0;
         v_flex()
             .id(ElementId::Name(format!("jump:{}", f.id).into()))
             .h(rems(ROW_H))
@@ -704,7 +704,14 @@ impl VersionsView {
             .border_b_1()
             .border_color(theme.border)
             .clickable(cx)
-            .map(|r| if ix == reading { widgets::row_selected(r, cx) } else { r.hover(|s| widgets::row_hover(s, cx)) })
+            .map(|r| {
+                if ix == reading {
+                    return widgets::row_selected(r, cx);
+                }
+                // The installed one stands out wherever the list is scrolled.
+                let r = if installed { widgets::row_selected_in(r, green) } else { r };
+                r.hover(|s| widgets::row_hover(s, cx))
+            })
             .child(
                 h_flex()
                     .w_full()
@@ -715,7 +722,13 @@ impl VersionsView {
                         r.child(div().flex_1()).child(Icon::new(IconName::Server).xsmall().flex_none().text_color(theme.muted_foreground))
                     }),
             )
-            .child(widgets::caption(line, cx).text_xs().truncate())
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_1p5()
+                    .child(widgets::caption(line, cx).min_w_0().text_xs().truncate())
+                    .when(installed, |r| r.child(installed_chip(self.installed_word(), false, cx))),
+            )
             .when(full != self.titles[ix] && !full.is_empty(), |d| {
                 d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(w, cx))
             })
@@ -866,6 +879,15 @@ fn release_chip(f: &cf::File, large: bool, cx: &App) -> gpui_kit::component::tag
     let Some(color) = test_color(f, cx) else {
         return widgets::chip(if f.release_type == 1 { cx.theme().success } else { cx.theme().muted_foreground }).child(f.release_name());
     };
+    solid_chip(color, large).child(f.release_name().to_uppercase())
+}
+
+/// The green chip on the installed version, the same block as a beta's.
+fn installed_chip(word: &str, large: bool, cx: &App) -> gpui_kit::component::tag::Tag {
+    solid_chip(cx.theme().success, large).gap_1().child(Icon::new(IconName::Check).xsmall().flex_none()).child(word.to_uppercase())
+}
+
+fn solid_chip(color: Hsla, large: bool) -> gpui_kit::component::tag::Tag {
     let (fill, ink) = crate::theme::solid(color);
     gpui_kit::component::tag::Tag::custom(fill, ink, gpui_kit::transparent_black())
         .xsmall()
@@ -875,7 +897,6 @@ fn release_chip(f: &cf::File, large: bool, cx: &App) -> gpui_kit::component::tag
         .rounded(crate::theme::radius_sm())
         .map(widgets::chip_pad)
         .font_bold()
-        .child(f.release_name().to_uppercase())
 }
 
 /// How a card in a list of versions shows its changelog. Every line of every

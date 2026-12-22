@@ -5,7 +5,7 @@
   // dialog a list on the left jumps to a version and marks the one being
   // read; the side panel shows the scroll alone.
   import { untrack, tick } from 'svelte';
-  import { X, Download, RotateCcw, Undo2, Settings2, Lock, LockOpen, ChevronRight, ChevronDown, Layers } from '@lucide/svelte';
+  import { X, Check, Download, RotateCcw, Undo2, Settings2, Lock, LockOpen, ChevronRight, ChevronDown, Layers } from '@lucide/svelte';
   import { api } from './lib/api.js';
   import { ago } from './lib/browse.js';
   import Changelog from './lib/Changelog.svelte';
@@ -163,13 +163,15 @@
 
 {#snippet chip(v)}<span class="chip {TEST[v.release] || (v.release === 'Release' ? 'running' : '')}" class:test={TEST[v.release]}>{v.release}</span>{/snippet}
 
+{#snippet mine()}<span class="chip test inst"><Check size={12} strokeWidth={3} />Installed</span>{/snippet}
+
 {#snippet section(v)}
   {@const n = notes[v.file_id]}
   <section data-id={v.file_id}>
-    <div class="line {TEST[v.release] || ''}">
+    <div class="line {TEST[v.release] || ''}" class:inst={v.installed}>
       <b class="ell" title={v.name}>{v.title}</b>{@render chip(v)}<span class="small quiet nowrap" title={v.date ? new Date(v.date).toLocaleString() : ''}>{when(v.date)}</span>
       <span class="sp"></span>
-      {#if v.installed}<span class="small quiet nowrap">Installed</span>
+      {#if v.installed}{@render mine()}
       {:else}<button class="btn sm act" class:pri={v.file_id === info.offer} disabled={info.locked || !!busy} onclick={() => install(v, v.older ? 'Rolling back' : 'Updating')}>{#if v.older}<Undo2 size={13} />{:else}<Download size={13} />{/if}<span class="ell">{v.older ? 'Roll back to' : 'Update to'} {v.version}</span></button>{/if}
     </div>
     <div class="body col">
@@ -226,9 +228,9 @@
         <div class="panes">
           <nav class="index" bind:this={indexBox} aria-label="Versions">
             {#each info.versions as v, i (v.file_id)}
-              <button class="jump" class:row-sel={i === reading} class:row-hover={i !== reading} aria-current={i === reading} title={v.name} onclick={() => jump(i)}>
+              <button class="jump" class:row-sel={i === reading} class:row-hover={i !== reading} class:inst-row={v.installed && i !== reading} aria-current={i === reading} title={v.name} onclick={() => jump(i)}>
                 <span class="row"><b class="ell">{v.title}</b>{@render chip(v)}</span>
-                <span class="small muted ell">{when(v.date)}{v.installed ? ' · installed' : ''}</span>
+                <span class="row"><span class="small muted ell">{when(v.date)}</span>{#if v.installed}{@render mine()}{/if}</span>
               </button>
             {/each}
           </nav>
@@ -265,12 +267,16 @@
   .line { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 8px 18px; border-top: 2px solid color-mix(in srgb, var(--text) 40%, var(--under)); background: var(--band); --band: color-mix(in srgb, var(--text) 10%, var(--under)); }
   .line b { font-size: 16px; }
   .quiet { color: color-mix(in srgb, var(--text) 80%, var(--under)); }
+  /* The installed version: a green chip, row and band. A beta or alpha keeps its own colour on the band. */
+  .inst { --test: var(--solid-green); }
+  .jump.inst-row { background-color: color-mix(in srgb, var(--solid-green) 12%, transparent); background-image: linear-gradient(var(--solid-green), var(--solid-green)); background-size: 3px calc(100% - 8px); background-position: 0 50%; background-repeat: no-repeat; }
+  .jump.inst-row:hover { background-color: var(--hover); }
   /* A beta or alpha: a solid chip here and in the list, and its version's band tinted and barred in the same colour. */
   .beta { --test: var(--solid-violet); }
   .alpha { --test: var(--solid-gold); }
   .chip.test { background: var(--test); color: var(--solid-ink); font-weight: 700; text-transform: uppercase; }
   .line .chip.test { height: 23px; font-size: 13px; }
-  .line:is(.beta, .alpha) { background: color-mix(in srgb, var(--test) 18%, var(--band)); box-shadow: inset 3px 0 var(--test); }
+  .line:is(.beta, .alpha, .inst) { background: color-mix(in srgb, var(--test) 18%, var(--band)); box-shadow: inset 3px 0 var(--test); }
   /* The space under the notes is the section's own, so a line pushed out by the next one keeps it too. */
   section { padding-bottom: 24px; }
   .body { padding: 10px 18px 0; }
