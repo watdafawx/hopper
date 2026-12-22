@@ -1466,7 +1466,8 @@ fn site_updates(inst: &Instance) -> anyhow::Result<Vec<Update>> {
             let is_mod = a.class_id == 0 || a.class_id == cf::CLASS_MODS;
             let l = if is_mod { loader_of(inst) } else { Loader::Any };
             let list = crate::source::files(a.project_id, &inst.game_version, l).ok()?;
-            let max = inst.settings.release_channel.max(a.release_type).max(1);
+            let channel = inst.settings.release_channel.max(1);
+            let max = update_max(channel, a.release_type, list.iter().any(|f| f.release_type <= channel));
             let list: Vec<_> = list.into_iter().filter(|f| f.id > a.file_id && f.release_type <= max).collect();
             let picked = pick_update(&list, &inst.game_version, max, a.file_id)?;
             checked_pick(&list, picked, inst, max, |f| mixed_era_refusal(inst, f)).ok()?.clone()
@@ -1500,8 +1501,7 @@ pub fn check_betas(inst: &Instance, offers: &[Update]) -> anyhow::Result<Vec<Upd
     if inst.settings.release_channel > 1 {
         return Ok(Vec::new());
     }
-    // A mod that is already on a test version gets the next ones as updates.
-    let wants: Vec<&Addon> = inst.addons.iter().filter(|a| !a.locked && a.release_type <= 1).collect();
+    let wants: Vec<&Addon> = inst.addons.iter().filter(|a| !a.locked).collect();
     let offer = |a: &Addon| offers.iter().find(|u| u.project_id == a.project_id).map(|u| &u.file);
     let worth = |a: &Addon, f: &cf::File| {
         worth_flagging(f, &crate::file_age::Age::of_addon(a), offer(a), &inst.game_version)
@@ -1588,20 +1588,26 @@ pub fn archived_in(addons: &[Addon], files: &[cf::File]) -> HashSet<u64> {
 }
 
 /// The newest CurseForge file of `m` for this instance, from its file
-/// index: right Minecraft version and loader, as stable as the channel
-/// allows (or as the file already installed). Bigger than `a.file_id`
-/// means an update.
+/// index: right Minecraft version and loader, within [`update_max`].
+/// Bigger than `a.file_id` means an update.
 pub fn newer_file_id(inst: &Instance, a: &Addon, m: &cf::Mod, loader: Option<u32>) -> Option<u64> {
     let mod_class = m.class_id.unwrap_or(cf::CLASS_MODS) == cf::CLASS_MODS;
-    m.latest_files_indexes
-        .iter()
-        .filter(|ix| ix.game_version == inst.game_version)
-        .filter(|ix| {
-            !mod_class || loader.is_none() || ix.mod_loader.is_none() || ix.mod_loader == loader
-        })
-        .filter(|ix| ix.release_type <= inst.settings.release_channel.max(a.release_type).max(1))
-        .map(|ix| ix.file_id)
-        .max()
+    let fits = || {
+        m.latest_files_indexes
+            .iter()
+            .filter(|ix| ix.game_version == inst.game_version)
+            .filter(|ix| !mod_class || loader.is_none() || ix.mod_loader.is_none() || ix.mod_loader == loader)
+    };
+    let channel = inst.settings.release_channel.max(1);
+    let max = update_max(channel, a.release_type, fits().any(|ix| ix.release_type <= channel));
+    fits().filter(|ix| ix.release_type <= max).map(|ix| ix.file_id).max()
+}
+
+/// The least stable file an update may be: the instance's channel. A mod on a
+/// test version waits for a release from there; only a mod with nothing on the
+/// channel at all (`on_channel`) goes on getting test versions.
+fn update_max(channel: u32, installed: u32, on_channel: bool) -> u32 {
+    if on_channel { channel } else { channel.max(installed) }
 }
 
 /// Newer Modrinth versions for Modrinth-sourced files, by file hash.
@@ -1614,23 +1620,30 @@ fn modrinth_updates(inst: &Instance) -> anyhow::Result<Vec<Update>> {
     if mr.is_empty() {
         return Ok(Vec::new());
     }
-    let channel = inst.settings.release_channel;
-    // A mod's own channel is looser when a test version is installed, so
-    // each channel in use is asked for once.
-    let max_of = |a: &Addon| channel.max(a.release_type).clamp(1, 3);
-    let mut latest = HashMap::new();
-    for max in 1..=3 {
-        let hashes: Vec<String> = mr.iter().filter(|a| max_of(a) == max).map(|a| a.mr_sha1.clone()).collect();
-        let ask = || crate::modrinth::latest_by_sha1(&hashes, &inst.game_version, loader_of(inst), max);
+    let channel = inst.settings.release_channel.clamp(1, 3);
+    let ask = |mods: &[&Addon], max: u32| {
+        let hashes: Vec<String> = mods.iter().map(|a| a.mr_sha1.clone()).collect();
+        let once = || crate::modrinth::latest_by_sha1(&hashes, &inst.game_version, loader_of(inst), max);
         // One retry: a connection that times out once usually goes through.
-        latest.extend(ask().or_else(|_| ask())?);
+        once().or_else(|_| once())
+    };
+    let mut latest = ask(&mr, channel)?;
+    // Nothing on the channel for a mod that is on a test version: ask again
+    // on its own, once per channel in use.
+    for max in channel + 1..=3 {
+        let left: Vec<&Addon> = mr.iter().copied().filter(|a| a.release_type == max && !latest.contains_key(&a.mr_sha1)).collect();
+        if !left.is_empty() {
+            latest.extend(ask(&left, max)?);
+        }
     }
     Ok(mr
         .into_iter()
         .filter_map(|a| {
             let v = latest.get(&a.mr_sha1)?;
             let mut f = crate::modrinth::version_to_file(v);
-            let max = max_of(a);
+            // The newest on the channel asked: the channel, or the installed
+            // file's where the mod has nothing on it.
+            let max = channel.max(f.release_type);
             // Recheck the newest-first list for jars tagged across eras,
             // keeping the installed file's release-channel limit.
             if f.mixed_era(&inst.game_version) {
@@ -2460,8 +2473,9 @@ pub fn offer_from_list(
     listed: &[cf::File],
 ) -> Option<cf::File> {
     let kept = offer.cloned();
+    let channel = inst.settings.release_channel.max(1);
     let (have, max) = if is_pack {
-        (crate::file_age::Age::installed(inst, project_id, installed_file, listed), inst.settings.release_channel.max(1))
+        (crate::file_age::Age::installed(inst, project_id, installed_file, listed), channel)
     } else {
         let Some(a) = inst.addons.iter().find(|a| a.project_id == project_id && !a.locked) else {
             return kept;
@@ -2470,7 +2484,7 @@ pub fn offer_from_list(
         if !have.id_orders() {
             return kept;
         }
-        (have, inst.settings.release_channel.max(a.release_type).max(1))
+        (have, update_max(channel, a.release_type, listed.iter().any(|f| f.release_type <= channel)))
     };
     newest_offer(listed, &have, max, &inst.game_version, kept)
 }
@@ -4639,5 +4653,13 @@ mod beta_flag_tests {
         assert!(!flag(file(11, 1), None), "a release is an update, not a flag");
         assert!(flag(dated(13, 2), Some(dated(12, 1))));
         assert!(!flag(dated(11, 2), Some(dated(12, 1))), "the release on offer is newer");
+    }
+
+    #[test]
+    fn an_installed_beta_waits_for_a_release_unless_the_mod_has_none() {
+        assert_eq!(super::update_max(1, 2, true), 1, "releases only until one newer is out");
+        assert_eq!(super::update_max(1, 2, false), 2, "a beta-only mod keeps updating");
+        assert_eq!(super::update_max(2, 3, true), 2);
+        assert_eq!(super::update_max(3, 1, false), 3);
     }
 }
