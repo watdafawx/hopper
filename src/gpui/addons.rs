@@ -6251,23 +6251,22 @@ Change version", a.file_name).into()
         self.col_order = col_order(settings);
         let has_side = self.class != cf::CLASS_DATAPACKS && self.table.has_side && !no_side;
         let mut c = Cols { date: !self.tight && !no_date, author: !no_author, side: has_side, side_inline: false, cap: false, rm: true, action: true, pill_short: false, slim: false };
-        let mut compact = self.compact;
+        // Keep the Update button full & consistent across all widths; drop
+        // lower-priority columns (Added -> Side -> Author) before touching it.
+        let compact = false;
         if self.name_room(room, &c, compact) < NAME_MIN {
             c.date = false;
         }
-        // Packs: the Where pill narrows (short labels) before the author goes.
+        // Packs: the Where pill narrows (short labels) before Side/Author go.
         if self.where_mode() && self.name_room(room, &c, compact) < NAME_MIN {
             c.pill_short = true;
-        }
-        if self.name_room(room, &c, compact) < NAME_MIN {
-            c.author = false;
         }
         if has_side && self.name_room(room, &c, compact) < NAME_MIN {
             c.side = false;
             c.side_inline = true;
         }
         if self.name_room(room, &c, compact) < NAME_MIN {
-            compact = true;
+            c.author = false;
         }
         // Remove goes before the name gives way: it's in the ⋯ menu too.
         if self.name_room(room, &c, compact) < NAME_MIN {
@@ -7235,7 +7234,7 @@ impl Render for AddonsView {
         // The rows' logos are marked again as they lay out.
         self.logos.clear(cx.entity_id());
         let peek_open = self.peek.read(cx).is_open();
-        self.compact = peek_open;
+        self.compact = false;
         self.tight = peek_open && self.global_dir().is_some();
         // Which mods have config files, for their config buttons.
         self.cfg_index = match (&self.root, self.class == cf::CLASS_MODS) {
