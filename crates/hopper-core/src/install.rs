@@ -1638,10 +1638,14 @@ pub fn apply_updates_with(
             Err(_) => crate::modpack::Outcome::Failed,
         },
     };
-    let got = crate::modpack::parallel(&todo, job, counting, |_, (m, u, from_pack)| {
+    // Never put a downloadable jar on the game's classpath before validating the batch.
+    let stage = tempfile::Builder::new().prefix(".hopper-update-").tempdir_in(&root)?;
+    let got = crate::modpack::parallel(&todo, job, counting, |i, (m, u, from_pack)| {
         let total = u.file.file_length.max(1) as f32;
         on(u.project_id, Some(0.0));
-        let r = fetch_file(&root, m, &u.file, *from_pack, job, one, &|n| {
+        let name = &u.file.file_name;
+        anyhow::ensure!(std::path::Path::new(name).file_name() == Some(name.as_ref()) && !name.contains(['/', '\\', ':']), "Invalid update filename");
+        let r = fetch_file(&stage.path().join(i.to_string()), m, &u.file, *from_pack, job, one, &|n| {
             on(u.project_id, Some((n as f32 / total).min(1.0)))
         });
         // A website-only file is on the task's list the moment it's found;
@@ -1709,6 +1713,27 @@ fn place_fetched(
 ) -> anyhow::Result<Vec<String>> {
     let _edit = crate::instances::edit_lock(&inst.root);
     crate::instances::reload(inst);
+    job.check_cancelled()?;
+    let mut removed = HashSet::new();
+    let mut added = Vec::new();
+    for (m, u, from_pack, result) in &fetched {
+        let Ok(Fetched::File(dest)) = result else { continue };
+        if moved_on(inst, u).is_some() || m.class_id != Some(cf::CLASS_MODS) {
+            continue;
+        }
+        check_mixed_era(inst, &u.file, *from_pack, dest)?;
+        let mut enabled = false;
+        for old in inst.addons.iter().filter(|a| a.project_id == u.project_id) {
+            let (path, on) = seen_state(inst, old);
+            removed.insert(path);
+            enabled |= on;
+        }
+        if enabled {
+            added.push(dest.clone());
+        }
+    }
+    crate::deps::check_updates(inst, &removed, &added)?;
+    job.check_cancelled()?;
     let mut pages = Vec::new();
     for (m, u, from_pack, r) in fetched {
         // A disabled mod stays disabled (see `keep_history`).
@@ -1737,7 +1762,6 @@ fn place_fetched(
             }
         }
     }
-    // Keep what was done before a cancel.
     inst.save()?;
     Ok(pages)
 }
@@ -3057,6 +3081,44 @@ mod batch_tests {
         let inst = Instance { name: "t".into(), root: dir, game_version: "1.21.1".into(), addons, ..Default::default() };
         inst.save().unwrap();
         inst
+    }
+
+    #[test]
+    fn an_invalid_or_cancelled_batch_leaves_every_live_jar_in_place() {
+        use std::io::Write;
+        let mut inst = pack("preflight", 2);
+        let stage = tempfile::tempdir_in(&inst.root).unwrap();
+        let updates = [100, 101].map(|id| super::Update {
+            project_id: id,
+            name: format!("M{id}"),
+            from: format!("m{}.jar", id - 100),
+            file: crate::cf::File { file_name: format!("new{id}.jar"), mod_id: id, id: 2, ..Default::default() },
+        });
+        for u in &updates {
+            let mut z = zip::ZipWriter::new(fs::File::create(stage.path().join(&u.file.file_name)).unwrap());
+            z.start_file::<_, ()>("fabric.mod.json", Default::default()).unwrap();
+            let deps = if u.project_id == 101 { r#"{"absent_api":"*"}"# } else { "{}" };
+            write!(z, r#"{{"schemaVersion":1,"id":"mod{}","version":"2","depends":{deps}}}"#, u.project_id).unwrap();
+            z.finish().unwrap();
+        }
+        let jobs = crate::jobs::Jobs::default();
+        for cancelled in [false, true] {
+            let job = jobs.start("test");
+            if cancelled {
+                job.cancel();
+            }
+            let fetched = updates.iter().zip(&inst.addons).map(|(u, a)| {
+                (super::addon_as_mod(a), u, false, Ok(super::Fetched::File(stage.path().join(&u.file.file_name))))
+            }).collect();
+            let err = super::place_fetched(&mut inst, fetched, &job, &|_, _| panic!("unexpected placement")).unwrap_err();
+            assert_eq!(err.to_string().contains("absent_api"), !cancelled, "{err}");
+            assert_eq!(fs::read_dir(inst.mods_dir()).unwrap().count(), 2);
+            for u in &updates {
+                assert_eq!(fs::read(inst.mods_dir().join(&u.from)).unwrap(), b"x");
+            }
+        }
+        drop(stage);
+        fs::remove_dir_all(inst.root).unwrap();
     }
 
     #[test]

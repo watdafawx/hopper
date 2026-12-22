@@ -4545,6 +4545,7 @@ dependencies = [
  "similar",
  "suppaftp",
  "sysinfo 0.37.2",
+ "tempfile",
  "tiny_http",
  "tokenizers",
  "tokio",

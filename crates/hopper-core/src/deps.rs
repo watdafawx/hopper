@@ -517,8 +517,12 @@ pub fn missing_without(mods_dir: &Path, without: &[String]) -> Vec<Missing> {
     let is = |p: &Path, ext: &str| p.to_string_lossy().to_lowercase().ends_with(ext);
     let enabled: Vec<&PathBuf> = entries.iter().filter(|p| is(p, ".jar")).collect();
     let disabled: Vec<&PathBuf> = entries.iter().filter(|p| is(p, ".jar.disabled")).collect();
-    let on = read_all(&enabled);
-    let off = read_all(&disabled);
+    missing_in(mods_dir, &enabled, &disabled)
+}
+
+fn missing_in(mods_dir: &Path, enabled: &[&PathBuf], disabled: &[&PathBuf]) -> Vec<Missing> {
+    let on = read_all(enabled);
+    let off = read_all(disabled);
     let v = view(&on);
     let provided = provided_ids(&on, v);
     // Which jar provides each id, and at what version.
@@ -790,7 +794,39 @@ pub fn too_old(range: &str, have: &str) -> bool {
 /// that refuse each other, and jars the loader can't read. Missing mods
 /// are [`missing`]'s.
 pub fn blockers(mods_dir: &Path, loader: &str, game: &str) -> Vec<Blocker> {
-    let paths = enabled_jars(mods_dir);
+    blockers_in(mods_dir, loader, game, &enabled_jars(mods_dir), false)
+}
+
+/// Evaluate the files that will load together, including updates to dependents.
+/// Existing unrelated problems must not prevent a player fixing another mod.
+pub(crate) fn check_updates(inst: &crate::instances::Instance, removed: &HashSet<PathBuf>, added: &[PathBuf]) -> anyhow::Result<()> {
+    if added.is_empty() {
+        return Ok(());
+    }
+    let dir = inst.mods_dir();
+    let before = enabled_jars(&dir);
+    let mut after: Vec<_> = before.iter().filter(|p| !removed.contains(*p)).cloned().collect();
+    after.extend_from_slice(added);
+    let issues = |paths: &[PathBuf]| blockers_in(&dir, &inst.loader, &inst.game_version, paths, true);
+    let issues_after = issues(&after);
+    if !issues_after.is_empty() {
+        let prior = issues(&before);
+        if let Some(b) = issues_after.iter().find(|b| !prior.contains(b)) {
+            anyhow::bail!("Updates paused. {} {}. Check which versions you are updating together.", b.mod_name, b.text());
+        }
+    }
+    let missing = |paths: &[PathBuf]| missing_in(&dir, &paths.iter().collect::<Vec<_>>(), &[]);
+    let missing_after = missing(&after);
+    if !missing_after.is_empty() {
+        let prior = missing(&before);
+        if let Some(m) = missing_after.iter().find(|m| !prior.iter().any(|p| p.mod_name == m.mod_name && p.needs == m.needs && p.versions == m.versions)) {
+            anyhow::bail!("Updates paused. {} needs {} {}.", m.mod_name, m.needs, m.versions);
+        }
+    }
+    Ok(())
+}
+
+fn blockers_in(mods_dir: &Path, loader: &str, game: &str, paths: &[PathBuf], updating: bool) -> Vec<Blocker> {
     let refs: Vec<&PathBuf> = paths.iter().collect();
     let on = read_all(&refs);
     let name_of = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -830,7 +866,7 @@ pub fn blockers(mods_dir: &Path, loader: &str, game: &str) -> Vec<Blocker> {
     // them; older loaders pass over them.
     if neoforge && mc_at_least(game, (20, 5)) {
         let connector = has_connector(&on);
-        for p in &paths {
+        for p in paths {
             let Some((_, j)) = on.iter().find(|(q, _)| q == p) else {
                 out.push(Blocker {
                     file_name: name_of(p),
@@ -917,7 +953,8 @@ pub fn blockers(mods_dir: &Path, loader: &str, game: &str) -> Vec<Blocker> {
             }
             if let Some((by, have)) = versions.get(id.as_str())
                 && *by != path
-                && too_old(range, have)
+                && (too_old(range, have)
+                    || (updating && fabric && range.starts_with('=') && accepts(range, have) == Some(false)))
             {
                 out.push(Blocker {
                     file_name: name_of(path),
@@ -1138,6 +1175,40 @@ mod tests {
     fn jar(path: &Path, files: &[(&str, &str)]) {
         let raw: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (*n, b.as_bytes())).collect();
         std::fs::write(path, jar_bytes(&raw)).unwrap();
+    }
+
+    #[test]
+    fn batch_checks_new_dependents_against_the_selected_provider() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inst = crate::instances::Instance {
+            root: tmp.path().to_owned(),
+            loader: "fabric-0.20.1".into(),
+            game_version: "26.3".into(),
+            ..Default::default()
+        };
+        let mods = inst.mods_dir();
+        std::fs::create_dir_all(&mods).unwrap();
+        let make = |dir: &Path, id: &str, version: &str, needs: &str| {
+            let path = dir.join(format!("{id}.jar"));
+            let json = serde_json::json!({
+                "schemaVersion": 1, "id": id, "name": id, "version": version,
+                "depends": if needs.is_empty() { serde_json::json!({}) } else { serde_json::json!({"sodium":needs}) }
+            });
+            jar(&path, &[("fabric.mod.json", &json.to_string())]);
+            path
+        };
+        let sodium = make(&mods, "sodium", "0.9.3+mc26.3", "");
+        let options = make(&mods, "options", "2.2.6", "=0.9.3+mc26.3");
+        let extra = make(&mods, "extra", "0.9.6", "0.9.3+mc26.3");
+        let next = make(tmp.path(), "sodium", "0.9.4+mc26.3", "");
+        let a = make(tmp.path(), "options", "2.2.9", "=0.9.4+mc26.3");
+        let b = make(tmp.path(), "extra", "0.9.7", "0.9.4+mc26.3");
+        let mut removed = HashSet::from([options, extra]);
+        assert!(check_updates(&inst, &removed, &[a.clone(), b.clone()]).is_err());
+        assert!(check_updates(&inst, &HashSet::from([sodium.clone()]), std::slice::from_ref(&next)).is_err());
+        removed.insert(sodium);
+        assert!(check_updates(&inst, &removed, &[a.clone(), b.clone()]).is_err());
+        check_updates(&inst, &removed, &[next, a, b]).unwrap();
     }
 
     fn jar_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {

@@ -75,7 +75,7 @@
     <div class="row wrap small">
       {#each groups as g (g.k)}<span class="row gap4"><span class="chip {g.tint}">{g.label}</span><span class="muted">{g.rows.filter((u) => picked.has(u.project_id)).length} of {g.rows.length}</span></span>{/each}
     </div>
-    {#if bad}<div class="row small redt"><TriangleAlert size={14} />{bad} would stop the server loading: left unticked</div>{/if}
+    {#if bad}<div class="row small redt"><TriangleAlert size={14} />Some updates conflict with installed versions. Hopper checks your selection after downloading.</div>{/if}
     <div class="list">
       {#each groups as g (g.k)}
         {@const all = g.rows.every((u) => picked.has(u.project_id))}

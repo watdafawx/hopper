@@ -6659,11 +6659,7 @@ impl Render for UpdateReview {
                 .text_color(theme.danger)
                 .child(Icon::new(IconName::TriangleAlert).small().flex_none())
                 .child(
-                    div().min_w_0().child(if n_bad == 1 {
-                        "1 would stop the game loading: left unticked".to_string()
-                    } else {
-                        format!("{n_bad} would stop the game loading: left unticked")
-                    }),
+                    div().min_w_0().child("Some updates conflict with installed versions. Hopper checks your selection after downloading."),
                 )
         });
         v_flex()
