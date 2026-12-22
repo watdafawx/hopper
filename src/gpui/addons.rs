@@ -6374,7 +6374,7 @@ Change version", a.file_name).into()
     }
 
     pub(crate) fn action_fits(&self) -> bool {
-        !self.tight || !self.table.updates.is_empty()
+        !self.tight || !self.table.updates.is_empty() || self.beta_room
     }
 
     /// Whether the rows draw the Update / Changelog column this frame.
