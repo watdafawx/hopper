@@ -17,7 +17,12 @@ $ErrorActionPreference = 'Stop'
 $server = $Tag.StartsWith('hopperd-v')
 $match = if ($server) { 'hopperd-v*' } else { 'v[0-9]*' }
 
-$body = @(git log -1 --format=%b "$Tag^{commit}" | Where-Object { $_ -notmatch '^Co-Authored-By:' })
+# The tag may sit on a later commit (a CI fix after the version bump), so the
+# release commit is found by its subject.
+$name = if ($server) { 'Hopper Server ' + $Tag.Substring('hopperd-v'.Length) } else { 'Hopper ' + $Tag.Substring(1) }
+$release = git log -1 --format=%H --grep ('^' + $name.Replace('.', '\.') + '$') "$Tag^{commit}"
+if (-not $release) { $release = "$Tag^{commit}" }
+$body = @(git log -1 --format=%b $release | Where-Object { $_ -notmatch '^Co-Authored-By:' })
 $notes = ($body -join "`n").Trim()
 $prev = git describe --tags --abbrev=0 --match $match "$Tag^" 2>$null
 if ($LASTEXITCODE -ne 0) { $prev = $null }
