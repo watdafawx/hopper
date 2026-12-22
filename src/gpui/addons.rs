@@ -4975,7 +4975,9 @@ It stays disabled after updating: turn it on in the On column.")
             )
         });
 
-        let action = action.when_some(beta_flag, |c, b| c.flex().items_center().gap_1().child(b));
+        // Every row of a list with a beta lays out the same: a block row would
+        // stretch its pill over the flask's room.
+        let action = action.when(beta_room, |c| c.flex().items_center().gap_1()).when_some(beta_flag, |c, b| c.child(b));
 
         let view = cx.entity();
         // Copy to / Move to: the other places packs of this kind can be.
