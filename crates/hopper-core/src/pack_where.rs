@@ -351,9 +351,15 @@ pub fn list(inst: &Instance, class: u32, locs: &[Location]) -> Vec<Entry> {
                 _ => None,
             };
         }
+        let manifest_pack = |file: &str| {
+            inst.addons.iter().any(|a| a.from_pack && canon(&a.file_name).eq_ignore_ascii_case(file))
+        };
         e.from_pack = match &shipped {
             _ if inst.pack.is_none() => false,
-            Some(set) => e.copies.iter().any(|c| is_loader(&c.key) && copy_shipped(&inst.root, c, set)),
+            Some(set) => {
+                e.copies.iter().any(|c| is_loader(&c.key) && copy_shipped(&inst.root, c, set))
+                    || (e.copies.iter().any(|c| is_loader(&c.key)) && manifest_pack(&e.file))
+            }
             // Nothing says which: a loader's copy is taken to be the pack's.
             None => e.copies.iter().any(|c| is_loader(&c.key)),
         };
@@ -428,7 +434,7 @@ pub fn plan(e: &Entry, class: u32, to: &Target, locs: &[Location]) -> Vec<Step> 
         match to {
             Target::Off | Target::Worlds(_) => {
                 loaders_on.iter().for_each(|c| enable(c, false, &mut off));
-                if in_game {
+                if in_game || own.is_some() {
                     off.push(Step::OrderRemove { file: e.file.clone() });
                 }
             }
@@ -463,7 +469,7 @@ pub fn plan(e: &Entry, class: u32, to: &Target, locs: &[Location]) -> Vec<Step> 
                     }
                 }
                 loaders_on.iter().filter(|c| c.key != *k).for_each(|c| enable(c, false, &mut off));
-                if in_game {
+                if in_game || own.is_some() {
                     off.push(Step::OrderRemove { file: e.file.clone() });
                 }
             }
@@ -565,7 +571,10 @@ pub fn apply(inst: &Instance, steps: &[Step]) -> anyhow::Result<()> {
     run_files(&inst.root, steps)?;
     if steps.iter().any(|s| matches!(s, Step::OrderAdd { .. } | Step::OrderRemove { .. })) {
         let now = packs::resourcepack_order(inst);
-        packs::set_resourcepack_order(inst, &order_after(&now, steps))?;
+        let after = order_after(&now, steps);
+        if after != now {
+            packs::set_resourcepack_order(inst, &after)?;
+        }
     }
     Ok(())
 }
@@ -941,6 +950,51 @@ mod tests {
         // A folder that climbs out of the server's is dropped.
         let bad = serde_json::json!({ "entries": [], "locations": [{ "key": "paxi", "label": "Paxi", "world": false, "dir": "../x" }] });
         assert!(from_panel(stand_in, &bad).unwrap().1.is_empty());
+        let _ = fs::remove_dir_all(&i.root);
+    }
+
+    #[test]
+    fn turning_off_dual_copy_in_options_txt_stays_off() {
+        let i = tmp("dual-off");
+        touch(&i.root.join("resourcepacks/Both.zip"));
+        touch(&i.root.join("config/paxi/resourcepacks/Both.zip"));
+        packs::set_resourcepack_order(&i, &["Both.zip".into()]).unwrap();
+        let locs = packs::locations(&i, CLASS_RESOURCE_PACKS);
+        let e = list(&i, CLASS_RESOURCE_PACKS, &locs).into_iter().find(|e| e.file == "Both.zip").unwrap();
+        assert_eq!(e.group, Group::Global(PAXI.into()));
+        apply(&i, &plan(&e, CLASS_RESOURCE_PACKS, &Target::Off, &locs)).unwrap();
+        let after = list(&i, CLASS_RESOURCE_PACKS, &locs).into_iter().find(|e| e.file == "Both.zip").unwrap();
+        assert_eq!(after.group, Group::Off);
+        assert!(packs::resourcepack_order(&i).is_empty());
+        assert!(i.root.join("config/paxi/resourcepacks/Both.zip.disabled").exists());
+        let _ = fs::remove_dir_all(&i.root);
+    }
+
+    #[test]
+    fn manifest_addon_in_paxi_is_from_pack() {
+        let mut i = tmp("manifest-paxi");
+        i.pack = Some(crate::instances::PackRef {
+            name: "Pack".into(),
+            version: "1.0".into(),
+            project_id: 1,
+            file_id: 2,
+            file_name: "pack.zip".into(),
+            ..Default::default()
+        });
+        fs::write(i.root.join("minecraftinstance.json"), r#"{"modpackOverrides":[]}"#).unwrap();
+        i.addons.push(crate::instances::Addon {
+            file_name: "ModpackRP.zip".into(),
+            from_pack: true,
+            ..Default::default()
+        });
+        touch(&i.root.join("config/paxi/resourcepacks/ModpackRP.zip"));
+        touch(&i.root.join("config/paxi/resourcepacks/UserRP.zip"));
+        let locs = packs::locations(&i, CLASS_RESOURCE_PACKS);
+        let v = list(&i, CLASS_RESOURCE_PACKS, &locs);
+        let mp = v.iter().find(|e| e.file == "ModpackRP.zip").unwrap();
+        let usr = v.iter().find(|e| e.file == "UserRP.zip").unwrap();
+        assert!(mp.from_pack);
+        assert!(!usr.from_pack);
         let _ = fs::remove_dir_all(&i.root);
     }
 }

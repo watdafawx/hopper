@@ -100,7 +100,15 @@ pub fn look_up(packs: &[PackFile], class: u32, on_batch: &(dyn Fn(Vec<String>) +
     let (mine, others): (Vec<&PackFile>, Vec<&PackFile>) = {
         let Ok(mut c) = CHECKING.lock() else { return };
         let c = c.get_or_insert_with(HashSet::new);
-        let want: Vec<&PackFile> = packs.iter().filter(|p| found(p).is_none()).collect();
+        // Folder packs can't be hashed on CurseForge/Modrinth; mark them
+        // answered immediately so they never stick on "Checking source...".
+        if let Ok(mut g) = FOUND.lock() {
+            let map = g.get_or_insert_with(HashMap::new);
+            for p in packs.iter().filter(|p| p.path.is_dir()) {
+                map.entry(key(p)).or_insert(None);
+            }
+        }
+        let want: Vec<&PackFile> = packs.iter().filter(|p| !p.path.is_dir() && found(p).is_none()).collect();
         let (others, mine): (Vec<&PackFile>, Vec<&PackFile>) = want.into_iter().partition(|p| c.contains(&key(p)));
         c.extend(mine.iter().map(|p| key(p)));
         (mine, others)

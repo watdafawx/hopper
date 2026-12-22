@@ -1339,11 +1339,10 @@ impl AddonsView {
                     Err(err) => window.push_notification(Notification::error(format!("{f}: {err:#}")), cx),
                 }
             }
-            if any {
-                taken.names.push((self.describe_packs(std::slice::from_ref(f)), Noun::Pack));
-            }
             if e.copy_in(pw::INSTANCE).is_some() {
                 rest.push(f.clone());
+            } else if any {
+                taken.names.push((self.describe_packs(std::slice::from_ref(f)), Noun::Pack));
             }
         }
         // Nothing moved (only the instance's own copies, removed after this):

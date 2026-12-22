@@ -3181,20 +3181,30 @@ impl LibraryView {
         let g = self.tab.group()?;
         let subs = GROUPS[g].tabs;
         let inst = self.store.read(cx).instance(&inst.root)?;
-        // What's in the folder (hand-added packs too). Data packs live in
-        // several places: no one count.
-        let count = |t: InstTab| match t.class().filter(|c| *c != cf::CLASS_DATAPACKS) {
+        // Unique packs across all locations (instance + Paxi + worlds) so the
+        // sub-tab matches the table's "All N" count.
+        let count = |t: InstTab| match t.class() {
+            Some(c @ (cf::CLASS_RESOURCE_PACKS | cf::CLASS_DATAPACKS)) => {
+                let locs = hopper::packs::locations(inst, c);
+                hopper::pack_where::list(inst, c, &locs).len().to_string()
+            }
             Some(c) => {
                 let n: usize = hopper::packs::locations(inst, c).iter().filter(|l| l.key == "instance").map(|l| l.count).sum();
                 n.to_string()
             }
             None => String::new(),
         };
-        // And how many have updates, so a shader update isn't only in the
-        // header.
+        // And how many have updates, so a shader or Paxi update isn't only in
+        // the header. For the open pack sub-tab, use the table's full count
+        // (which includes Paxi / untracked pack updates).
         let ups = update_counts(self.store.read(cx), inst);
+        let active_updates = self.addons.read(cx).table.updates.len();
         let count = |t: InstTab| {
-            let n = KIND_TABS.iter().position(|k| *k == t).map_or(0, |i| ups[i]);
+            let n = if t == self.tab && matches!(t, InstTab::ResourcePacks | InstTab::Datapacks) {
+                active_updates
+            } else {
+                KIND_TABS.iter().position(|k| *k == t).map_or(0, |i| ups[i])
+            };
             let more = match n {
                 0 => String::new(),
                 1 => "· 1 update".to_string(),

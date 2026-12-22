@@ -512,6 +512,10 @@ impl Offers {
         self.by_file.as_ref().map_or(self.by_pid.is_empty(), HashMap::is_empty)
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.by_file.as_ref().map_or(self.by_pid.len(), HashMap::len)
+    }
+
     /// Adds one offer: by the file it replaces, or by project for mods.
     pub(crate) fn add(&mut self, u: Update) {
         match &mut self.by_file {

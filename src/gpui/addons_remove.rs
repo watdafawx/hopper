@@ -295,6 +295,7 @@ impl AddonsView {
     /// in Paxi, in a world, on a server). No question: one toast says so.
     pub(crate) fn remove_picked(&mut self, files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let mut taken = Taken::default();
+        let removed_files = files.clone();
         // Packs: the copies in Paxi, worlds... go to backups here; the
         // instance's own copy goes the usual way.
         let files = if self.where_mode() {
@@ -317,6 +318,22 @@ impl AddonsView {
         }
         if !files.is_empty() {
             taken.append(self.remove(files, window, cx));
+        }
+        // Removing an active resource pack also drops its stale entry from options.txt.
+        if self.class == hopper::cf::CLASS_RESOURCE_PACKS && !self.where_running(cx) && !self.rp_order.is_empty() {
+            let drop_set: HashSet<String> = removed_files
+                .iter()
+                .map(|f| f.trim_end_matches(".disabled").to_lowercase())
+                .collect();
+            let after: Vec<String> = self
+                .rp_order
+                .iter()
+                .filter(|e| !drop_set.contains(&e.to_lowercase()))
+                .cloned()
+                .collect();
+            if after.len() != self.rp_order.len() {
+                self.write_order(after, None, window, cx);
+            }
         }
         self.finish_removal(taken, window, cx);
     }
