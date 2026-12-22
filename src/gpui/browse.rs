@@ -5779,14 +5779,19 @@ impl BrowseView {
     fn newest_update(&self, m: &cf::Mod, t: &Instance) -> Option<&cf::File> {
         let a = t.addons.iter().find(|a| a.project_id == m.id)?;
         let Some(Load::Ready(files)) = self.file_lists.get(&m.id) else { return None };
-        files
-            .iter()
-            .filter(|f| {
-                f.id != a.file_id
-                    && file_age(f, a) == std::cmp::Ordering::Greater
-                    && f.fits(&t.game_version, hopper::install::loader_of(t))
+        let fits = || {
+            files.iter().filter(|f| {
+                f.fits(&t.game_version, hopper::install::loader_of(t))
                     // Only the update check reads such a jar before offering it.
                     && !f.mixed_era(&t.game_version)
+            })
+        };
+        // A beta is no update on releases only (the list flags it instead).
+        let channel = t.settings.release_channel.max(1);
+        let max = hopper::install::update_max(channel, a.release_type, fits().any(|f| f.release_type <= channel));
+        fits()
+            .filter(|f| {
+                f.id != a.file_id && f.release_type <= max && file_age(f, a) == std::cmp::Ordering::Greater
             })
             .max_by(|x, y| x.file_date.cmp(&y.file_date).then(x.id.cmp(&y.id)))
     }

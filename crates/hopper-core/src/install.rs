@@ -1606,7 +1606,7 @@ pub fn newer_file_id(inst: &Instance, a: &Addon, m: &cf::Mod, loader: Option<u32
 /// The least stable file an update may be: the instance's channel. A mod on a
 /// test version waits for a release from there; only a mod with nothing on the
 /// channel at all (`on_channel`) goes on getting test versions.
-fn update_max(channel: u32, installed: u32, on_channel: bool) -> u32 {
+pub fn update_max(channel: u32, installed: u32, on_channel: bool) -> u32 {
     if on_channel { channel } else { channel.max(installed) }
 }
 
