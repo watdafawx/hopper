@@ -148,6 +148,24 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-124-0"><div class="relhead"><h2>Hopper 0.124.0 · Hopper Server 0.100.0</h2><span class="when">22 Dec 2026</span></div>
+<article class="cl">
+      <h3>A newer beta is flagged, without counting as an update</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>If you take releases only, a beta that might fix a broken mod was invisible unless you went looking through its versions.</dd><dt>After</dt><dd>The Mods list shows <strong>Beta available</strong> on a mod with no update waiting. Update all leaves it alone. A beta you install stays until a newer release is out. The project panel in Browse no longer offers a beta as an update.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Seen on screen on desktop and in Hopper Server&rsquo;s panel. The last change (no flag while an update is waiting) was seen on desktop only.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>One bad update no longer holds up the rest</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>A batch of updates could be turned down as a whole, or leave mods that stop the game loading.</dd><dt>After</dt><dd>Only the update that would stop the game loading is left as it was, and you&rsquo;re told why. A newer beta on Modrinth no longer hides a newer release.</dd></dl>
+      <div><span class="tag ok">seen on screen</span><ul class="tested"><li>Run on desktop with a throwaway instance: update, leave one out, and undo. The game itself was not started.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Smoother scrolling in Browse</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>Scrolling search results dropped frames.</dd><dt>After</dt><dd>Fewer slow frames: in a timed scroll test, frames over 8 ms roughly halved.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Timed before and after on a test PC. It measures the app&rsquo;s own drawing time, not the screen.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Undoing a restore, and History</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>Undoing a backup restore left behind the files the restore had added. Mods dropped onto a server could be missing from History.</dd><dt>After</dt><dd>Undoing a restore moves those files to the trash. Dropped mods are noted, Undo won&rsquo;t overwrite a different file that took their place, and server status is no longer cut off on phones.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Full test suite passed; restore undo was run in both apps. Restoring a zip backup was not tried.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-123-4"><div class="relhead"><h2>Hopper 0.123.4</h2><span class="when">21 Dec 2026</span></div>
 <article class="cl">
       <h3>Crash cards highlight a changed caller mod when the top suspect didn&rsquo;t change</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop (the crash rules are shared with Hopper Server, which is not re-released for this).</dd><dt>Before</dt><dd>When an unchanged mixin threw an error on bad input from a newly updated mod right below it in the stack trace, Hopper listed only the unchanged mod as &ldquo;Most likely&rdquo; and buried the changed mod under &ldquo;Were only running nearby&rdquo;.</dd><dt>After</dt><dd>When Hopper isn&rsquo;t sure and the top suspect didn&rsquo;t change since the last good start, a mod in the same stack trace that did change is promoted into the verdict so Hopper highlights it and offers the fix for it.</dd></dl><ul class="files"><li>crates/hopper-crash/src/crashverdict.rs</li></ul>
