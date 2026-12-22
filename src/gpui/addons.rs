@@ -164,10 +164,9 @@ pub(crate) fn col_check() -> Div {
 }
 /// The Update / Changelog column: wide enough for "Updating 100%" and the
 /// changelog half, or with `compact` the icon-only pill.
-/// `beta`: the list has a beta to flag, whose flask sits after the button.
-pub(crate) fn col_action(compact: bool, beta: bool) -> Div {
+pub(crate) fn col_action(compact: bool) -> Div {
     div()
-        .w(rems(if compact { widgets::SPLIT_W_COMPACT + 0.25 } else { 9.5 } + if beta { 2. } else { 0. }))
+        .w(rems(if compact { widgets::SPLIT_W_COMPACT + 0.25 } else { 9.5 }))
         .flex_none()
 }
 pub(crate) fn col_author() -> Div {
@@ -1048,8 +1047,8 @@ pub struct AddonsView {
     /// Paxi folder beside its folder list): the action column shrinks to
     /// icon buttons and leaves the name its room.
     pub(crate) compact: bool,
-    /// The list has a beta to flag: the action column is 2 rem wider (see [`col_action`]).
-    beta_room: bool,
+    /// The list has a beta to flag: the action column stays for it.
+    has_beta: bool,
     /// Narrower still (a global or Paxi folder with the project panel
     /// open): the Added column goes, and the changelog column unless a row
     /// has an update (the open panel lists the files and their changelogs).
@@ -1203,7 +1202,7 @@ impl AddonsView {
             list_open: false,
             hint_gone: false,
             compact: false,
-            beta_room: false,
+            has_beta: false,
             tight: false,
             recent: HashMap::new(),
             settle: Default::default(),
@@ -3559,7 +3558,7 @@ impl AddonsView {
             } else {
                 head(SortCol::Name, "Name", self.name_cell()).into_any_element()
             })
-            .when(self.show_action(), |r| r.child(col_action(self.compact, self.root.as_ref().is_some_and(|x| self.store.read(cx).has_betas(x)))))
+            .when(self.show_action(), |r| r.child(col_action(self.compact)))
             .children(self.spacer())
             .children(in_col_order(&self.col_order, {
                 let mut cells = Vec::new();
@@ -4082,7 +4081,7 @@ impl AddonsView {
                         })
                         // The columns of the header, empty, so Remove sits
                         // under its own header like on the tracked rows.
-                        .when(self.show_action(), |r| r.child(col_action(self.compact, self.root.as_ref().is_some_and(|x| self.store.read(cx).has_betas(x)))))
+                        .when(self.show_action(), |r| r.child(col_action(self.compact)))
                         .children(self.spacer())
                         .children(in_col_order(&self.col_order, {
                             let dash = |c: Div| c.text_sm().text_color(cx.theme().muted_foreground).child("—").into_any_element();
@@ -4736,20 +4735,20 @@ Details").into()),
         let archived = self.table.archived.contains(&a.project_id) && !done;
         // A newer beta of a mod that takes releases only: flagged here, not
         // counted as an update. Clicking shows its notes, with the button
-        // that installs it.
-        let beta = (!done)
+        // that installs it. Nothing while an update waits: the row stays
+        // quiet, and a beta still newer shows once it's in.
+        let beta = (!done && update.is_none() && fetch.is_none())
             .then(|| self.root.as_ref().and_then(|r| store.beta(r, a.project_id, &a.file_name)).map(|u| u.file.clone()))
             .flatten();
         let beta_flag = beta.map(|f| {
             let (pid, view) = (a.project_id, cx.entity());
             let tip: SharedString = format!("A beta is out: {}\nClick to see what changed.", f.file_name).into();
-            let alone = update.is_none() && fetch.is_none();
             let color = cx.theme().magenta;
             Button::new(id("beta"))
                 .small()
                 .ghost()
                 .icon(Icon::new(IconName::FlaskConical).text_color(color))
-                .when(alone && !compact, |b| b.min_w(pill_w).child(div().text_color(color).child("Beta available")))
+                .when(!compact, |b| b.min_w(pill_w).child(div().text_color(color).child("Beta available")))
                 .tooltip(tip)
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
@@ -4757,8 +4756,7 @@ Details").into()),
                 })
         });
         let has_beta = beta_flag.is_some();
-        let beta_room = self.root.as_ref().is_some_and(|r| store.has_betas(r));
-        let action = col_action(compact, beta_room).when(done, |c| {
+        let action = col_action(compact).when(done, |c| {
             // Updated: a quiet green mark where the button was, until the
             // row goes.
             c.child(widgets::done_mark(id("updated"), "Updated", false, cx))
@@ -4978,9 +4976,8 @@ It stays disabled after updating: turn it on in the On column.")
             )
         });
 
-        // Every row of a list with a beta lays out the same: a block row would
-        // stretch its pill over the flask's room.
-        let action = action.when(beta_room, |c| c.flex().items_center().gap_1()).when_some(beta_flag, |c, b| c.child(b));
+        // Beside an "Archived" chip when there is one.
+        let action = action.when_some(beta_flag, |c, b| c.flex().items_center().gap_1().child(b));
 
         let view = cx.entity();
         // Copy to / Move to: the other places packs of this kind can be.
@@ -6283,7 +6280,7 @@ Change version", a.file_name).into()
     /// shrinks to its icon. Wide, the name stops at NAME_MAX. Only from
     /// widths known before layout, so it never flips back and forth.
     fn fit_columns(&mut self, window: &Window, cx: &App) {
-        self.beta_room = self.root.as_ref().is_some_and(|r| self.store.read(cx).has_betas(r));
+        self.has_beta = self.root.as_ref().is_some_and(|r| self.store.read(cx).has_betas(r));
         let room = self.room.unwrap_or_else(|| window.viewport_size().width / window.rem_size());
         let settings = self.store.read(cx).settings();
         let (no_author, no_side, no_date) =
@@ -6344,7 +6341,7 @@ Change version", a.file_name).into()
         for (on, w) in [
             (self.order_mode() && !self.where_mode(), 5.75),
             (self.where_mode(), pill - 4.75),
-            (self.action_fits() && c.action, (if compact { widgets::SPLIT_W_COMPACT + 0.25 } else { 9.5 }) + if self.beta_room { 2. } else { 0. }),
+            (self.action_fits() && c.action, (if compact { widgets::SPLIT_W_COMPACT + 0.25 } else { 9.5 })),
             (c.author, 10.0),
             (c.side, 3.0),
             (c.date, 6.0),
@@ -6374,7 +6371,7 @@ Change version", a.file_name).into()
     }
 
     pub(crate) fn action_fits(&self) -> bool {
-        !self.tight || !self.table.updates.is_empty() || self.beta_room
+        !self.tight || !self.table.updates.is_empty() || self.has_beta
     }
 
     /// Whether the rows draw the Update / Changelog column this frame.

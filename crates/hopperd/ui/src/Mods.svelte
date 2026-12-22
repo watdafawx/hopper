@@ -297,8 +297,7 @@
   // As the row narrows, as desktop's: Remove moves into the ⋯ menu first, then
   // (the name keeps about 12 characters) the Update column goes in as "Update to X".
   const NAME_MIN = 100;
-  // With a beta flask beside the button (25 px and a 6 px gap) the full column grows to fit it.
-  const actW = $derived(narrow ? 110 : 190 + (betas.length ? 31 : 0));
+  const actW = $derived(narrow ? 110 : 190);
   const colsW = $derived(cols.reduce((s, c) => s + parseInt(COL_W[c], 10), 0));
   // Room the name gets with an action column of `a` px and an end column of `e` px (16 padding, 10 gaps).
   const nameRoom = (a, e) => listW - 16 - 22 - 30 - a - colsW - e - 10 * (4 + cols.length);
@@ -1036,7 +1035,6 @@ Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><spa
                     onpointerdown={(e) => sweepable(m) && updateDown(e, m, ix)} onclick={(e) => updateOne(m, e)}>{#if updating.has(m.project_id)}<span class="spinner"></span>Updating{:else}{#if vl}<Lock size={12} />{:else if breaking}<TriangleAlert size={12} />{:else}<Download size={12} />{/if}Update{/if}</button>
                   <button onclick={() => (versionsFor = m)}>What changed</button>
                 </div>
-                {#if betaOf(m)}{@const b = betaOf(m)}<button class="btn sm ghost betab icon" aria-label="Beta {b.to} is out" title="A beta is out: {b.file}&#10;Click to see what changed." onclick={() => showBeta(m, b)}><FlaskConical size={13} /></button>{/if}
               {:else if m.source}
                 {#if isArchived(m)}<span class="chip tag warnc" title="The author archived this version. No newer version on CurseForge.">Archived</span>{/if}
                 {#if betaOf(m)}{@const b = betaOf(m)}<button class="btn sm ghost betab" title="A beta is out: {b.file}&#10;Click to see what changed." onclick={() => showBeta(m, b)}><FlaskConical size={13} /><span class="betal">Beta available</span></button>

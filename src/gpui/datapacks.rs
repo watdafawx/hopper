@@ -1049,7 +1049,7 @@ impl AddonsView {
                     .child(div().text_sm().font_medium().child("Off"))
                     .child(widgets::caption("Vanilla look, best FPS", cx).text_xs()),
             )
-            .when(self.show_action(), |r| r.child(col_action(self.compact, false)))
+            .when(self.show_action(), |r| r.child(col_action(self.compact)))
             .children(self.spacer())
             .children(crate::addons::in_col_order(&self.col_order, {
                 use crate::addons::Col;
