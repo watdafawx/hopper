@@ -2391,6 +2391,7 @@ pub(crate) fn put_identified(inst: &mut Instance, mut a: Addon) {
 /// One version's changelog.
 #[derive(Clone, Debug)]
 pub struct ChangelogEntry {
+    pub file: cf::File,
     pub name: String,
     pub date: String,
     pub release: &'static str,
@@ -2591,6 +2592,7 @@ fn changelogs_in(
                 blocks = crate::richtext::parse(&format!("<p><i>{}</i></p>", crate::changelog_trim::NO_CHANGELOG));
             }
             ChangelogEntry {
+                file: f.clone(),
                 name: f.display_name.clone(),
                 date: f.file_date.clone(),
                 release: f.release_name(),

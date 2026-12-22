@@ -11,10 +11,10 @@ use axum::http::{HeaderMap, Method};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use hopper_core::instances::Instance;
-use hopper_core::{install, richtext, source};
+use hopper_core::{install, richtext, source, version_list};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -79,9 +79,11 @@ pub fn categories(inst: &Instance) -> (HashMap<String, Vec<String>>, bool) {
 
 // ---- versions and changelogs ------------------------------------------------
 
-/// Every version after the installed one up to the update on offer, each
-/// with its changelog (newest first, the installed one last), and the
-/// other versions for this Minecraft and loader, to update or roll back to.
+/// Every version of a mod for this Minecraft and loader, newest first. The
+/// ones after the installed one up to the update on offer, and the installed
+/// one, come with their changelog (`notes`); the page asks for an older one's
+/// (`/mods/changelog`) once it scrolls into view. `to`: a file the list was
+/// opened on (the beta flag), listed even when the source leaves it out.
 async fn changelogs(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -104,13 +106,10 @@ async fn changelogs(
             .ok_or_else(|| anyhow::anyhow!("Hopper doesn't know where {file} is from yet. Identify it first."))?;
         anyhow::ensure!(a.project_id != 0, "Hopper doesn't know where {file} is from yet. Identify it first.");
         // The update on offer, from the last check.
-        // `to`: the list was opened on a given file (the beta flag).
-        let offer: Option<u64> = to.or_else(|| {
-            crate::mods_api::cached_updates(&sid).and_then(|ups| {
-                ups.iter()
-                    .find(|u| u["project_id"].as_str() == Some(a.project_id.to_string().as_str()))
-                    .and_then(|u| u["file_id"].as_str()?.parse().ok())
-            })
+        let offer: Option<u64> = crate::mods_api::cached_updates(&sid).and_then(|ups| {
+            ups.iter()
+                .find(|u| u["project_id"].as_str() == Some(a.project_id.to_string().as_str()))
+                .and_then(|u| u["file_id"].as_str()?.parse().ok())
         });
         let update = offer.and_then(|f| source::file(a.project_id, f).ok());
         // The last check can lag a fresh file: the newest fitting one wins.
@@ -119,66 +118,50 @@ async fn changelogs(
         // A newer file than the list names goes into it: the table, the
         // count and Update then agree with this view.
         let list_changed = crate::mods_api::note_offer(&sid, &inst, a.project_id, &all);
+        let asked = to.filter(|t| !all.iter().any(|f| f.id == *t)).and_then(|t| source::file(a.project_id, t).ok());
+        let files = version_list::with_missing(all, entries.iter().map(|e| e.file.clone()).chain(asked));
         // File ids only order CurseForge files: GitHub and Modrinth files
         // are told apart by release tag and date (hopper_core::file_age).
-        let have = hopper_core::file_age::Age::installed(&inst, a.project_id, a.file_id, &all);
-        let newer_than_installed = |f: &hopper_core::cf::File| f.age().newer_than(&have);
-        let shown: HashSet<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        let have = hopper_core::file_age::Age::installed(&inst, a.project_id, a.file_id, &files);
         let mut md_seen: Vec<(String, String)> = Vec::new();
-        let rows: Vec<Value> = entries
-            .iter()
-            .map(|en| {
-                let md = richtext::to_markdown(&en.blocks);
-                // The same text as a newer card: say so, don't repeat it.
-                let same = hopper_core::changelog_trim::same_notes(&md, md_seen.iter().map(|(n, m)| (n.as_str(), m.as_str())));
-                // Nothing to read (the "No changelog" placeholder, blank markup): send none, the card says so.
-                let md = if hopper_core::changelog_trim::has_visible_text(&md) { md } else { String::new() };
-                md_seen.push((en.name.clone(), md.clone()));
-                let f = all.iter().find(|f| f.display_name == en.name);
+        let mut notes: HashMap<u64, Value> = HashMap::new();
+        for en in &entries {
+            let md = richtext::to_markdown(&en.blocks);
+            // The same text as a newer version: say so, don't repeat it.
+            let same = hopper_core::changelog_trim::same_notes(&md, md_seen.iter().map(|(n, m)| (n.as_str(), m.as_str())));
+            // Nothing to read (the "No changelog" placeholder, blank markup): send none, the page says so.
+            let md = if hopper_core::changelog_trim::has_visible_text(&md) { md } else { String::new() };
+            md_seen.push((en.name.clone(), md.clone()));
+            notes.insert(
+                en.file.id,
                 json!({
-                    "name": en.name, "date": en.date, "release": en.release, "installed": en.installed,
                     "markdown": if same.is_some() { String::new() } else { md }, "same_as": same,
                     // The part the installed version already had, cut from `markdown`.
-                    "earlier": if same.is_some() { "" } else { en.earlier.as_str() }, "earlier_count": en.earlier_count,
-                    "file_id": f.map(|f| f.id.to_string()),
-                    "version": f.map(|f| hopper_core::scan::short_version(&f.file_name)),
-                })
-            })
-            .collect();
-        let others: Vec<Value> = all
+                    "earlier": if same.is_some() { "" } else { en.earlier.as_str() },
+                    "earlier_count": if same.is_some() { 0 } else { en.earlier_count },
+                }),
+            );
+        }
+        let versions: Vec<Value> = files
             .iter()
-            .filter(|f| !shown.contains(f.display_name.as_str()))
-            .take(60)
-            .map(|f| {
+            .zip(version_list::titles(&files))
+            .map(|(f, title)| {
                 json!({
-                    "file_id": f.id.to_string(), "name": f.display_name, "date": f.file_date, "release": f.release_name(),
-                    "version": hopper_core::scan::short_version(&f.file_name),
-                    "many_versions": f.many_versions_text(),
-                    "older": have.newer_than(&f.age()),
+                    "file_id": f.id.to_string(), "title": title, "name": f.display_name, "version": version_list::label(f),
+                    "date": f.file_date, "release": f.release_name(), "many_versions": f.many_versions_text(),
+                    "installed": f.id == a.file_id, "older": have.newer_than(&f.age()), "notes": notes.remove(&f.id),
                 })
             })
             .collect();
-        let behind = entries.iter().filter(|e| !e.installed).count()
-            + all
-                .iter()
-                .filter(|f| !shown.contains(f.display_name.as_str()) && newer_than_installed(f))
-                .count();
-        let latest = update
-            .as_ref()
-            .map(|f| (f.id, hopper_core::scan::short_version(&f.file_name)))
-            .or_else(|| {
-                hopper_core::file_age::newest(all.iter().filter(|f| newer_than_installed(f)))
-                    .map(|f| (f.id, hopper_core::scan::short_version(&f.file_name)))
-            });
+        let behind = version_list::behind(&inst, a.project_id, a.file_id, false, &files);
         Ok(json!({
-            "project_id": a.project_id.to_string(), "name": a.name, "icon": crate::mods_api::icon_url(&a.icon), "page": a.page,
-            "locked": a.locked, "from": a.file_name,
-            "to": update.as_ref().map(|f| f.file_name.clone()),
-            "behind": behind,
+            "project_id": a.project_id.to_string(), "locked": a.locked,
+            "behind": version_list::behind_text(behind),
             "list_changed": list_changed,
             "files_changes": files_on,
-            "latest": latest.map(|(id, v)| json!({ "file_id": id.to_string(), "version": v })),
-            "entries": rows, "others": others,
+            // The update on offer: the one filled button.
+            "offer": update.map(|f| f.id.to_string()),
+            "versions": versions,
         }))
     })
     .await?;

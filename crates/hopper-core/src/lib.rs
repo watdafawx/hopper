@@ -171,6 +171,7 @@ pub mod translate;
 pub mod undo;
 pub mod update_list;
 pub mod updmirror;
+pub mod version_list;
 pub mod waker;
 pub mod webfetch;
 pub mod words;

@@ -4752,7 +4752,7 @@ Details").into()),
                 .tooltip(tip)
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    view.update(cx, |this, cx| this.versions(pid, Some(f.clone()), window, cx))
+                    view.update(cx, |this, cx| this.versions_at(pid, None, Some(f.clone()), window, cx))
                 })
         });
         let has_beta = beta_flag.is_some();
@@ -6379,10 +6379,16 @@ Change version", a.file_name).into()
         self.action_fits() && self.cols.action
     }
 
-    fn versions(
+    fn versions(&mut self, pid: u64, update: Option<cf::File>, window: &mut Window, cx: &mut Context<Self>) {
+        self.versions_at(pid, update, None, window, cx)
+    }
+
+    /// Versions and changelogs, scrolled to `focus` when given.
+    fn versions_at(
         &mut self,
         pid: u64,
-        update: Option<hopper::cf::File>,
+        update: Option<cf::File>,
+        focus: Option<cf::File>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -6418,7 +6424,7 @@ Change version", a.file_name).into()
                 logo: (!a.icon.is_empty()).then(|| cf::Logo { url: a.icon.clone(), thumbnail_url: a.icon.clone() }),
                 ..Default::default()
             };
-            let file = update.unwrap_or_else(|| cf::File {
+            let file = focus.or(update).unwrap_or_else(|| cf::File {
                 id: real_fid,
                 mod_id: real_pid,
                 file_name: a.file_name.clone(),
@@ -6430,6 +6436,7 @@ Change version", a.file_name).into()
                 root,
                 &m,
                 file,
+                None,
                 Vec::new(),
                 self.class,
                 false,
@@ -6440,7 +6447,10 @@ Change version", a.file_name).into()
             return;
         }
         if let Some(root) = self.root.clone() {
-            crate::versions::open(self.store.clone(), root, pid, false, update, window, cx);
+            match focus {
+                Some(f) => crate::versions::open_for_file(self.store.clone(), root, pid, false, update, f, window, cx),
+                None => crate::versions::open(self.store.clone(), root, pid, false, update, window, cx),
+            }
         }
     }
 

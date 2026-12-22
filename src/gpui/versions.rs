@@ -19,9 +19,10 @@ use hopper::file_age::Age;
 use hopper::install::{ChangelogEntry, Update};
 use hopper::instances::Instance;
 use hopper::server::ServerInfo;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use crate::widgets::{DIALOG_TOP, dialog_room};
+use std::sync::Arc;
+use crate::widgets::DIALOG_TOP;
 
 pub struct VersionsView {
     store: Entity<Store>,
@@ -33,75 +34,63 @@ pub struct VersionsView {
     name: String,
     icon: String,
     from: String,
+    /// 0 when it isn't installed (opened from Browse).
     installed_file: u64,
     /// A locked mod: its version can't be changed until it's unlocked.
     locked: bool,
-    /// The pending update's file name.
-    to: Option<String>,
-    /// A specific file the user clicked Changelog on (e.g. in Mod Peek's Files
-    /// tab): expanded automatically if it's in "Other versions".
+    /// The file the caller asked for (a beta, a row of the Files tab): the
+    /// dialog opens scrolled to it.
     focus: Option<cf::File>,
+    /// The update on offer: the one filled button. Scrolling never changes it.
+    recommended: Option<u64>,
     /// Custom install handler for uninstalled browse items (resolves deps,
     /// handles modpacks, etc.).
-    on_install: Option<std::sync::Arc<dyn Fn(cf::File, &mut Window, &mut App) + Send + Sync>>,
-    entries: Option<Result<Vec<(ChangelogEntry, SharedString)>, String>>,
-    all: Vec<cf::File>,
-    /// Changelogs of other versions, opened on demand.
-    others: HashMap<u64, Option<Result<hopper::changelog_trim::Trimmed, String>>>,
-    /// Cards whose "Earlier versions" row is open, by file name.
-    earlier_open: std::collections::HashSet<String>,
-    /// Cards whose long changelog is open, by file name. Only the newest
-    /// card's is open at first: a long changelog is built, laid out and
-    /// painted on every frame of a scroll, so a dozen of them lagged.
-    cl_open: std::collections::HashSet<String>,
-    /// What each card's text works out to (visible, same as a newer card, how
-    /// it shows). Reading a changelog this way costs a pass over its text per
-    /// card, so it's done once per set of entries, not on every frame.
-    card_info: Vec<CardInfo>,
+    on_install: Option<Arc<dyn Fn(cf::File, &mut Window, &mut App) + Send + Sync>>,
+    /// Whether the versions are here, or why they aren't.
+    loaded: Option<Result<(), String>>,
+    /// Every version, newest first, and what each is called.
+    files: Arc<Vec<cf::File>>,
+    titles: Vec<SharedString>,
+    /// How old the installed file is, and how many versions behind.
+    have: Age,
+    behind: usize,
+    /// Changelogs by file id; `None` while one loads. The ones up to the
+    /// update come with the list, older ones as they scroll into view.
+    notes: HashMap<u64, Option<Result<Notes, String>>>,
+    /// Versions whose "Earlier versions" row is open.
+    earlier_open: HashSet<u64>,
+    /// The changelogs, one item per version, and the list that jumps to them.
+    log: ListState,
+    index: ScrollHandle,
+    /// The version the index last scrolled to.
+    reading: Option<usize>,
+    /// Versions with no changelog whose files this dialog compared, and the
+    /// one that offers to.
+    files_used: usize,
+    files_offer: Option<u64>,
     /// Server mode: the pack's versions for a server paired with it, which
     /// updates from the pack's server packs.
     server: Option<ServerMode>,
 }
 
-/// The facts about one card's changelog that need a pass over its text.
-#[derive(Clone)]
-struct CardInfo {
-    /// Which entry this was read from (name and text length), to see when
-    /// the entries changed under it.
-    name: String,
-    md_len: usize,
-    /// The text has something to read.
-    visible: bool,
-    /// The name of a newer card with the same notes.
+/// One version's changelog.
+#[derive(Default)]
+struct Notes {
+    md: SharedString,
+    /// The newer version with the same notes, named instead of repeating them.
     same: Option<String>,
-    mode: Shown,
-    lines: usize,
+    /// The older releases its text repeats, behind a row.
+    earlier: SharedString,
+    earlier_count: usize,
 }
 
-impl CardInfo {
-    fn read(entries: &[(ChangelogEntry, SharedString)]) -> Vec<CardInfo> {
-        use hopper::changelog_trim as t;
-        entries
-            .iter()
-            .enumerate()
-            .map(|(i, (e, md))| {
-                let same = t::same_notes(md, entries[..i].iter().map(|(n, m)| (n.name.as_str(), m.as_ref())));
-                CardInfo {
-                    name: e.name.clone(),
-                    md_len: md.len(),
-                    visible: t::has_visible_text(md),
-                    mode: if same.is_some() { Shown::Whole } else { Shown::of(i == 0, md) },
-                    same,
-                    lines: t::text_lines(md),
-                }
-            })
-            .collect()
-    }
+/// Most changelogs to fetch at once: a drag through a long list asks only
+/// for the versions it stops at.
+const MAX_FETCHES: usize = 4;
 
-    fn matches(info: &[CardInfo], entries: &[(ChangelogEntry, SharedString)]) -> bool {
-        info.len() == entries.len() && info.iter().zip(entries).all(|(i, (e, md))| i.name == e.name && i.md_len == md.len())
-    }
-}
+/// How wide the dialog is, and a row of its list of versions how tall, in rem.
+const DIALOG_W: f32 = 56.;
+const ROW_H: f32 = 3.25;
 
 /// A server whose pack's versions are shown. `installed_file` is then the
 /// pack version the server is on.
@@ -115,7 +104,89 @@ struct ServerMode {
     known: bool,
 }
 
+/// How the two panes share a dialog `width` rem wide inside: the list's
+/// width beside the changelogs (`None`: above them), and whether a version's
+/// line has room for its button after its name or needs a second line.
+fn panes(width: f32) -> (Option<f32>, bool) {
+    let list = match width {
+        w if w >= 44. => Some(14.),
+        w if w >= 32. => Some(11.),
+        _ => None,
+    };
+    (list, width - list.unwrap_or(0.) < 30.)
+}
+
+/// How far the version's line at the top is pushed up by the next one, whose
+/// top is `next` below the pane's: the two never overlap.
+fn pushed(next: Option<Pixels>, head: Pixels) -> Pixels {
+    next.map_or(px(0.), |n| (n - head).min(px(0.)))
+}
+
 impl VersionsView {
+    #[allow(clippy::too_many_arguments)]
+    fn new(store: Entity<Store>, root: Option<PathBuf>, project_id: u64, pack: bool, name: String, icon: String, from: String, installed_file: u64) -> Self {
+        VersionsView {
+            store,
+            root,
+            project_id,
+            pack,
+            name,
+            icon,
+            from,
+            installed_file,
+            locked: false,
+            focus: None,
+            recommended: None,
+            on_install: None,
+            loaded: None,
+            files: Default::default(),
+            titles: Vec::new(),
+            have: Age::of_id(installed_file),
+            behind: 0,
+            notes: HashMap::new(),
+            earlier_open: HashSet::new(),
+            log: ListState::new(0, ListAlignment::Top, px(300.)),
+            index: ScrollHandle::new(),
+            reading: None,
+            files_used: 0,
+            files_offer: None,
+            server: None,
+        }
+    }
+
+    /// Shows `files`, at the one the caller asked for, else the update on
+    /// offer, else the installed one.
+    fn set_files(&mut self, files: Vec<cf::File>, cx: &App) {
+        let files = hopper::version_list::with_missing(files, self.focus.clone());
+        self.titles = hopper::version_list::titles(&files).into_iter().map(Into::into).collect();
+        if self.installed_file != 0
+            && let Some(inst) = self.root.as_ref().and_then(|r| self.store.read(cx).instance(r))
+        {
+            self.have = Age::installed(inst, self.project_id, self.installed_file, &files);
+            self.behind = hopper::version_list::behind(inst, self.project_id, self.installed_file, self.pack, &files);
+        }
+        let at = [self.focus.as_ref().map(|f| f.id), self.recommended, Some(self.installed_file)]
+            .into_iter()
+            .flatten()
+            .find_map(|id| files.iter().position(|f| f.id == id))
+            .unwrap_or(0);
+        self.log.reset(files.len());
+        self.log.scroll_to(ListOffset { item_ix: at, offset_in_item: px(0.) });
+        self.files = Arc::new(files);
+        self.loaded = Some(Ok(()));
+    }
+
+    /// The changelogs that came with the list.
+    fn set_entries(&mut self, entries: Vec<ChangelogEntry>) {
+        let mut newer: Vec<(String, SharedString)> = Vec::new();
+        for e in entries {
+            let md: SharedString = hopper::richtext::to_markdown(&e.blocks).into();
+            let same = hopper::changelog_trim::same_notes(&md, newer.iter().map(|(n, m)| (n.as_str(), m.as_ref())));
+            newer.push((e.name, md.clone()));
+            self.notes.insert(e.file.id, Some(Ok(Notes { md, same, earlier: e.earlier.into(), earlier_count: e.earlier_count })));
+        }
+    }
+
     fn load(&mut self, update: Option<cf::File>, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
             return;
@@ -146,138 +217,41 @@ impl VersionsView {
                     }
                     let update = update.filter(|u| !have.id_orders() || u.age().newer_than(&have));
                     hopper::install::changelogs_for_offer(&inst, pid, installed, update.as_ref(), pack)
-                        .map(|(entries, all, offer)| ((entries, all), installed, on != 0, offer))
+                        .map(|(entries, all, offer)| (entries, all, installed, on != 0, offer))
                 })
                 .await;
             this.update(cx, |this, cx| {
-                let r = r.map(|(r, installed, known, offer)| {
-                    if let Some(m) = this.server.as_mut() {
-                        m.known = known;
-                        this.installed_file = installed;
-                        if let Some(f) = r.1.iter().find(|f| f.id == installed) {
-                            this.from = f.display_name.clone();
+                match r {
+                    Ok((entries, mut all, installed, known, offer)) => {
+                        if let Some(m) = this.server.as_mut() {
+                            m.known = known;
+                            this.installed_file = installed;
+                            if let Some(f) = all.iter().find(|f| f.id == installed) {
+                                this.from = f.display_name.clone();
+                            }
                         }
-                    }
-                    // The header button, the target card and the instance's
-                    // other update labels all name the newest fitting file,
-                    // not the one a stale check kept.
-                    this.to = offer.as_ref().map(|f| f.file_name.clone());
-                    if let (Some(f), Some(root)) = (offer, this.root.clone())
-                        && pack
-                    {
+                        // Server packs are separate downloads, not versions.
+                        all.retain(|f| f.is_server_pack != Some(true));
+                        // The filled button and the instance's other update
+                        // labels all name the newest fitting file, not the
+                        // one a stale check kept.
+                        this.recommended = offer.as_ref().map(|f| f.id);
                         this.store.update(cx, |s, cx| {
-                            if s.note_pack_update(&root, &f) {
+                            let changed = if pack {
+                                offer.is_some_and(|f| s.note_pack_update(&root, &f))
+                            } else {
+                                s.note_update(&root, &all, pid)
+                            };
+                            if changed {
                                 cx.notify();
                             }
                         });
+                        let all = hopper::version_list::with_missing(all, entries.iter().map(|e| e.file.clone()));
+                        this.set_entries(entries);
+                        this.set_files(all, cx);
                     }
-                    r
-                });
-                let mut open_focus: Option<cf::File> = None;
-                this.entries = Some(match r {
-                    Ok((entries, mut all)) => {
-                        // Server packs are separate downloads, not versions.
-                        all.retain(|f| f.is_server_pack != Some(true));
-                        if !pack
-                            && let Some(root) = this.root.clone()
-                        {
-                            let files = all.clone();
-                            this.store.update(cx, |s, cx| {
-                                if s.note_update(&root, &files, pid) {
-                                    cx.notify();
-                                }
-                            });
-                        }
-                        if let Some(focus) = this.focus.take() {
-                            let in_entries = entries.iter().any(|e| e.name == focus.display_name);
-                            if in_entries {
-                                // The one they asked for opens, long or not.
-                                this.cl_open.insert(focus.display_name.clone());
-                            } else {
-                                let target = match all.iter().find(|f| f.id == focus.id) {
-                                    Some(f) => f.clone(),
-                                    None => {
-                                        all.push(focus.clone());
-                                        focus
-                                    }
-                                };
-                                open_focus = Some(target);
-                            }
-                        }
-                        this.all = all;
-                        Ok(entries
-                            .into_iter()
-                            .map(|e| {
-                                let md = hopper::richtext::to_markdown(&e.blocks).into();
-                                (e, md)
-                            })
-                            .collect())
-                    }
-                    Err(e) => Err(format!("{e:#}")),
-                });
-                if let Some(f) = open_focus {
-                    this.open_other(f, cx);
-                } else {
-                    cx.notify();
+                    Err(e) => this.loaded = Some(Err(format!("{e:#}"))),
                 }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Loads one focused file's changelog and the project's version list for a
-    /// mod or pack that isn't installed in an instance.
-    fn load_browse(&mut self, file: cf::File, all_files: Vec<cf::File>, class: u32, cx: &mut Context<Self>) {
-        let inst = self.root.as_ref().and_then(|r| self.store.read(cx).instance(r).cloned());
-        let (pid, pack) = (self.project_id, self.pack);
-        cx.spawn(async move |this, cx| {
-            let r = cx
-                .background_spawn(async move {
-                    let blocks = hopper::source::changelog(&file)?;
-                    let mut all = if !all_files.is_empty() {
-                        all_files
-                    } else if let Some(inst) = &inst {
-                        let loader = if !pack && class == cf::CLASS_MODS {
-                            hopper::install::loader_of(inst)
-                        } else {
-                            cf::Loader::Any
-                        };
-                        hopper::source::files_checked(pid, &inst.game_version, loader, hopper::sources::Check::Manual)
-                            .unwrap_or_default()
-                    } else {
-                        Vec::new()
-                    };
-                    all.retain(|f| f.is_server_pack != Some(true));
-                    if !all.iter().any(|f| f.id == file.id) {
-                        all.insert(0, file.clone());
-                    }
-                    let entry = ChangelogEntry {
-                        name: file.display_name.clone(),
-                        date: file.file_date.clone(),
-                        release: file.release_name(),
-                        blocks,
-                        earlier: String::new(),
-                        earlier_count: 0,
-                        installed: false,
-                    };
-                    anyhow::Ok((vec![entry], all))
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                this.entries = Some(match r {
-                    Ok((entries, all)) => {
-                        this.all = all;
-                        Ok(entries
-                            .into_iter()
-                            .map(|e| {
-                                let md = hopper::richtext::to_markdown(&e.blocks).into();
-                                (e, md)
-                            })
-                            .collect())
-                    }
-                    Err(e) => Err(format!("{e:#}")),
-                });
                 cx.notify();
             })
             .ok();
@@ -285,30 +259,66 @@ impl VersionsView {
         .detach();
     }
 
-    fn open_other(&mut self, f: cf::File, cx: &mut Context<Self>) {
-        if self.others.contains_key(&f.id) {
-            self.others.remove(&f.id);
-            cx.notify();
+    /// Loads the version list of a mod or pack that isn't installed in an
+    /// instance, unless the caller has it (`all_files`).
+    fn load_browse(&mut self, all_files: Vec<cf::File>, class: u32, cx: &mut Context<Self>) {
+        let inst = self.root.as_ref().and_then(|r| self.store.read(cx).instance(r).cloned());
+        let Some(inst) = inst.filter(|_| all_files.is_empty()) else {
+            self.set_files(all_files, cx);
             return;
-        }
-        self.others.insert(f.id, None);
+        };
+        let (pid, pack) = (self.project_id, self.pack);
         cx.spawn(async move |this, cx| {
-            let id = f.id;
+            let all = cx
+                .background_spawn(async move {
+                    let loader = if !pack && class == cf::CLASS_MODS {
+                        hopper::install::loader_of(&inst)
+                    } else {
+                        cf::Loader::Any
+                    };
+                    hopper::source::files_checked(pid, &inst.game_version, loader, hopper::sources::Check::Manual).unwrap_or_default()
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.set_files(all, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Fetches the changelog of version `ix`.
+    fn fetch(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let f = self.files[ix].clone();
+        let id = f.id;
+        self.notes.insert(id, None);
+        cx.spawn(async move |this, cx| {
             let r = cx
                 .background_spawn(async move {
                     let md = hopper::richtext::to_markdown(&hopper::source::changelog(&f)?);
                     // Only its own version's notes; the repeats go behind "Earlier versions".
-                    anyhow::Ok(hopper::changelog_trim::trim_file(&md, &f))
+                    let t = hopper::changelog_trim::trim_file(&md, &f);
+                    anyhow::Ok(Notes { md: t.newer.into(), same: None, earlier: t.earlier.into(), earlier_count: t.earlier_count })
                 })
                 .await
                 .map_err(|e| format!("{e:#}"));
             this.update(cx, |this, cx| {
-                this.others.insert(id, Some(r));
+                this.notes.insert(id, Some(r));
+                // Measured while it was a spinner.
+                if this.files.get(ix).is_some_and(|f| f.id == id) {
+                    this.log.remeasure_items(ix..ix + 1);
+                }
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Scrolls the changelogs to version `ix`.
+    fn jump(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.log.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.) });
         cx.notify();
     }
 
@@ -329,7 +339,7 @@ impl VersionsView {
             return;
         }
         if pack {
-            let all = v.all.clone();
+            let all = v.files.clone();
             window.close_dialog(cx);
             crate::pack_update::open(store, root, file, &all, window, cx);
             return;
@@ -357,17 +367,16 @@ impl VersionsView {
         }
     }
 
-    /// The collapsed "Earlier versions (N)" row of a card, with the cut text
-    /// under it when open. `key` names the card.
-    fn earlier_row(&self, key: String, t: &hopper::changelog_trim::Trimmed, cx: &Context<Self>) -> AnyElement {
+    /// The collapsed "Earlier versions (N)" row of version `id`, with the
+    /// cut text under it when open.
+    fn earlier_row(&self, id: u64, n: &Notes, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let open = self.earlier_open.contains(&key);
-        let k2 = key.clone();
+        let open = self.earlier_open.contains(&id);
         v_flex()
             .gap_2()
             .child(
                 h_flex()
-                    .id(ElementId::Name(format!("earlier:{key}").into()))
+                    .id(ElementId::Name(format!("earlier:{id}").into()))
                     .gap_1()
                     .clickable(cx)
                     .child(
@@ -375,26 +384,19 @@ impl VersionsView {
                             .small()
                             .text_color(theme.muted_foreground),
                     )
-                    .child(widgets::caption(format!("Earlier versions ({})", t.earlier_count), cx))
+                    .child(widgets::caption(format!("Earlier versions ({})", n.earlier_count), cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.earlier_open.remove(&k2) {
-                            this.earlier_open.insert(k2.clone());
+                        if !this.earlier_open.remove(&id) {
+                            this.earlier_open.insert(id);
                         }
                         cx.notify();
                     })),
             )
-            .when(open, |c| {
-                c.child(self.changelog(
-                    ElementId::Name(format!("earlier-cl:{key}").into()),
-                    t.earlier.clone().into(),
-                    None,
-                    cx,
-                ))
-            })
+            .when(open, |c| c.child(self.changelog(format!("earlier-cl:{id}"), n.earlier.clone(), cx)))
             .into_any_element()
     }
 
-    /// What a card with no changelog needs to compare its version's files.
+    /// What a version with no changelog needs to compare its files.
     fn files_ctx(&self, f: &cf::File, cx: &App) -> files_changes::Ctx {
         let installed = self.root.as_ref().and_then(|root| {
             let inst = self.store.read(cx).instance(root)?;
@@ -407,28 +409,18 @@ impl VersionsView {
             store: self.store.clone(),
             project_id: self.project_id,
             file: f.clone(),
-            all: self.all.clone(),
+            all: self.files.clone(),
             root: self.root.clone(),
             installed,
         }
     }
 
-    /// A version's changelog; with none (a mod's version), the notice or the
-    /// files' changes in its place.
-    fn changelog_for(&self, id: ElementId, md: SharedString, file: Option<&cf::File>, shown: &HashMap<u64, bool>, cut: Option<usize>, cx: &App) -> AnyElement {
-        if let Some(f) = file.filter(|_| !self.pack && !hopper::changelog_trim::has_visible_text(&md)) {
-            let ctx = self.files_ctx(f, cx);
-            return files_changes::card(&ctx, shown.get(&f.id).copied().unwrap_or(false), id, cx);
-        }
-        self.changelog(id, md, cut, cx)
-    }
-
-    fn changelog(&self, id: ElementId, md: SharedString, cut: Option<usize>, cx: &App) -> AnyElement {
+    fn changelog(&self, id: String, md: SharedString, cx: &App) -> AnyElement {
         let (store, root) = (self.store.clone(), self.root.clone());
         changelog_view_cut(
-            id,
+            ElementId::Name(id.into()),
             md,
-            cut,
+            None,
             &self.store,
             move |url, window, cx| match &root {
                 Some(root) => open_link(&store, root, url, window, cx),
@@ -437,6 +429,427 @@ impl VersionsView {
             cx,
         )
     }
+
+    /// The button of a version that isn't installed: filled for the update
+    /// on offer only.
+    fn action(&self, f: &cf::File, cx: &Context<Self>) -> Option<AnyElement> {
+        let installed_mode = self.installed_file != 0;
+        if !installed_mode && self.on_install.is_none() {
+            return None;
+        }
+        let older = installed_mode && self.have.newer_than(&f.age());
+        let verb = if !installed_mode {
+            "Install"
+        } else if older {
+            "Roll back to"
+        } else {
+            "Update to"
+        };
+        let block = self.server_block(f, cx);
+        let (view, file) = (cx.entity(), f.clone());
+        Some(
+            Button::new(SharedString::from(format!("install:{}", f.id)))
+                .small()
+                .flex_none()
+                .map(|b| if self.recommended == Some(f.id) { b.primary() } else { b.outline() })
+                .icon(if older { IconName::Undo2 } else { IconName::Download })
+                .label(format!("{verb} {}", version_label(f)))
+                .disabled(self.locked || block.is_some())
+                .when_some(block, |b, t| b.tooltip(t))
+                .on_click(move |_, window, cx| VersionsView::install(&view, file.clone(), window, cx))
+                .into_any_element(),
+        )
+    }
+
+    /// What the installed version is called: the server's own only when
+    /// Hopper recorded it.
+    fn installed_word(&self) -> &'static str {
+        match &self.server {
+            None => "Installed",
+            Some(m) if m.known => "On the server",
+            Some(_) => "Your instance",
+        }
+    }
+
+    /// A version's line, which stays at the top while its notes are on
+    /// screen: name, chip, date and its own button.
+    fn section_head(&self, ix: usize, h: Pixels, two_lines: bool, cx: &Context<Self>) -> Div {
+        let theme = cx.theme();
+        let f = &self.files[ix];
+        let full: SharedString = f.display_name.clone().into();
+        let name = h_flex()
+            .min_w_0()
+            .gap_2()
+            .child(
+                div()
+                    .id(ElementId::Name(format!("ver:{}", f.id).into()))
+                    .min_w_0()
+                    .truncate()
+                    .font_semibold()
+                    .child(self.titles[ix].clone())
+                    .when(full != self.titles[ix] && !full.is_empty(), |d| {
+                        d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(w, cx))
+                    }),
+            )
+            .child(release_chip(f, cx));
+        let date = version_date(&f.file_date, cx);
+        let action = if f.id == self.installed_file {
+            Some(widgets::caption(self.installed_word(), cx).text_sm().flex_none().into_any_element())
+        } else {
+            self.action(f, cx)
+        };
+        let base = v_flex()
+            .h(h)
+            .flex_none()
+            .w_full()
+            .px_5()
+            .gap_1()
+            .justify_center()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.tokens.background);
+        if two_lines {
+            base.child(name).child(h_flex().gap_2().child(date).child(div().flex_1()).children(action))
+        } else {
+            base.child(h_flex().gap_2().child(name).child(date).child(div().flex_1()).children(action))
+        }
+    }
+
+    /// Version `ix` in the scroll of changelogs: its line (left empty for the
+    /// one being read, whose line is drawn over the top) and its notes. The
+    /// list calls this while it lays out, when its own state can't be read.
+    fn section(&mut self, ix: usize, reading: usize, head: Pixels, two_lines: bool, room: Pixels, cx: &mut Context<Self>) -> AnyElement {
+        let Some(f) = self.files.get(ix).cloned() else {
+            return div().into_any_element();
+        };
+        if !self.notes.contains_key(&f.id) && self.notes.values().filter(|n| n.is_none()).count() < MAX_FETCHES {
+            self.fetch(ix, cx);
+        }
+        // A version with no changelog: its files compared when the setting is
+        // on (a few per dialog), else one version offers to.
+        let blank = !self.pack && matches!(self.notes.get(&f.id), Some(Some(Ok(n))) if !hopper::changelog_trim::has_visible_text(&n.md));
+        let files = blank.then(|| {
+            let ctx = self.files_ctx(&f, cx);
+            let shown = if self.store.read(cx).settings().files_changes {
+                files_changes::ensure(&ctx, &mut self.files_used, cx)
+            } else {
+                *self.files_offer.get_or_insert(f.id) == f.id
+            };
+            files_changes::card(&ctx, shown, ElementId::Name(format!("cl:{}", f.id).into()), cx)
+        });
+        let theme = cx.theme().clone();
+        let body: AnyElement = match self.notes.get(&f.id) {
+            _ if files.is_some() => files.unwrap(),
+            None | Some(None) => h_flex()
+                .gap_2()
+                .child(Spinner::new().xsmall())
+                .child(widgets::caption("Loading the changelog", cx))
+                .into_any_element(),
+            Some(Some(Ok(n))) => match &n.same {
+                Some(newer) => widgets::caption(format!("Same notes as {newer}"), cx).italic().into_any_element(),
+                None => self.changelog(format!("cl:{}", f.id), n.md.clone(), cx),
+            },
+            Some(Some(Err(e))) => {
+                let id = f.id;
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().text_sm().text_color(theme.danger).child(e.clone()))
+                    .child(
+                        Button::new(SharedString::from(format!("retry:{id}")))
+                            .xsmall()
+                            .outline()
+                            .flex_none()
+                            .label("Try again")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.notes.remove(&id);
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            }
+        };
+        let earlier = match self.notes.get(&f.id) {
+            Some(Some(Ok(n))) if n.earlier_count > 0 && n.same.is_none() => Some(self.earlier_row(f.id, n, cx)),
+            _ => None,
+        };
+        let last = ix + 1 == self.files.len();
+        v_flex()
+            .w_full()
+            // So the last version can scroll up to the top too.
+            .when(last, |c| c.min_h(room))
+            .child(if ix == reading { div().h(head).flex_none() } else { self.section_head(ix, head, two_lines, cx) })
+            .child(
+                v_flex()
+                    .px_5()
+                    .pt_3()
+                    .pb_5()
+                    .gap_2()
+                    .children(self.facts(&f, cx))
+                    // One file listed for many Minecraft versions says so.
+                    .when_some(f.many_versions_text(), |c, text| c.child(widgets::many_versions_line(text, cx)))
+                    .child(body)
+                    .children(earlier),
+            )
+            .into_any_element()
+    }
+
+    /// The row between a version's line and its notes: which server files it
+    /// has, and for the installed one what else can be done with it.
+    fn facts(&self, f: &cf::File, cx: &Context<Self>) -> Option<Div> {
+        let mut out: Vec<AnyElement> = Vec::new();
+        let muted = cx.theme().muted_foreground;
+        if self.pack && f.has_server_files() {
+            out.push(widgets::server_files_chip(format!("srv:{}", f.id), cx));
+        } else if self.server.is_some() {
+            out.push(no_server_chip(format!("nosrv:{}", f.id), cx));
+        } else if self.pack && self.recommended == Some(f.id) && self.files.iter().any(|f| f.has_server_files()) {
+            // Other versions of this pack have a server pack: someone hosting
+            // from it should know before updating.
+            out.push(widgets::caption("No server files yet", cx).text_xs().into_any_element());
+        }
+        let on_inst = self.server.as_ref().map(|m| inst_file(&m.inst));
+        let installed = f.id == self.installed_file;
+        if on_inst == Some(f.id) && !(installed && self.installed_word() == "Your instance") {
+            out.push(widgets::chip(muted).child("Your instance").into_any_element());
+        }
+        if installed {
+            out.extend(self.installed_actions(f, cx));
+        }
+        (!out.is_empty()).then(|| h_flex().flex_wrap().gap_2().children(out))
+    }
+
+    /// The installed version's own buttons: the same file again, to get back
+    /// what it ships (a pack's configs, a mod's jar), and the mod's config.
+    fn installed_actions(&self, f: &cf::File, cx: &Context<Self>) -> Vec<AnyElement> {
+        let block = self.server_block(f, cx);
+        let (view, file) = (cx.entity(), f.clone());
+        let mut out = vec![
+            Button::new("reinstall")
+                .small()
+                .outline()
+                .icon(IconName::RotateCcw)
+                .label("Reinstall")
+                .tooltip(if self.server.is_some() {
+                    "Install this server pack again: shows every file on the server that differs from it"
+                } else if self.pack {
+                    "Install this version again: lists every config that differs from the pack's so you can reset it, and puts back missing files"
+                } else {
+                    "Download this version again in place of the installed file"
+                })
+                .disabled(self.locked || block.is_some())
+                .when_some(block, |b, t| b.tooltip(t))
+                .on_click(move |_, window, cx| VersionsView::install(&view, file.clone(), window, cx))
+                .into_any_element(),
+        ];
+        if let Some(root) = self.root.clone().filter(|_| !self.pack) {
+            let (store, pid, from) = (self.store.clone(), self.project_id, self.from.clone());
+            let (s2, r2, f2) = (store.clone(), root.clone(), from.clone());
+            out.push(
+                Button::new("edit-config")
+                    .small()
+                    .ghost()
+                    .icon(IconName::Pencil)
+                    .label("Edit config")
+                    .tooltip("Edit this mod's config: its settings, or the file as text")
+                    .on_click(move |_, window, cx| crate::config_editor::open_for_mod(s2.clone(), r2.clone(), pid, f2.clone(), window, cx))
+                    .into_any_element(),
+            );
+            out.push(
+                Button::new("reset-config")
+                    .small()
+                    .ghost()
+                    .icon(IconName::Settings2)
+                    .label("Reset config")
+                    .tooltip("Reset config: remove this mod's config files so it writes fresh defaults (undo from History)")
+                    .on_click(move |_, window, cx| open_reset_config(store.clone(), root.clone(), pid, from.clone(), window, cx))
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    /// Version `ix` in the list on the left: a click scrolls to its notes.
+    fn index_row(&self, ix: usize, reading: usize, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let f = &self.files[ix];
+        let full: SharedString = f.display_name.clone().into();
+        let mut line = hopper::time::relative(&f.file_date);
+        let on_inst = self.server.as_ref().is_some_and(|m| inst_file(&m.inst) == f.id);
+        let word = if f.id == self.installed_file {
+            Some(self.installed_word().to_lowercase())
+        } else {
+            on_inst.then(|| "your instance".to_string())
+        };
+        if let Some(w) = word {
+            line = if line.is_empty() { w } else { format!("{line} · {w}") };
+        }
+        v_flex()
+            .id(ElementId::Name(format!("jump:{}", f.id).into()))
+            .h(rems(ROW_H))
+            .w_full()
+            .flex_none()
+            .justify_center()
+            .px_4()
+            .border_b_1()
+            .border_color(theme.border)
+            .clickable(cx)
+            .map(|r| if ix == reading { widgets::row_selected(r, cx) } else { r.hover(|s| widgets::row_hover(s, cx)) })
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_1p5()
+                    .child(div().min_w_0().truncate().text_sm().font_medium().child(self.titles[ix].clone()))
+                    .child(release_chip(f, cx))
+                    .when(self.pack && f.has_server_files(), |r| {
+                        r.child(div().flex_1()).child(Icon::new(IconName::Server).xsmall().flex_none().text_color(theme.muted_foreground))
+                    }),
+            )
+            .child(widgets::caption(line, cx).text_xs().truncate())
+            .when(full != self.titles[ix] && !full.is_empty(), |d| {
+                d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(w, cx))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.jump(ix, cx)))
+            .into_any_element()
+    }
+
+    /// The small line under the name.
+    fn status_line(&self) -> String {
+        let label = hopper::instance_ops::pack_version_label(&self.from);
+        let from = if label.is_empty() { self.from.clone() } else { label };
+        let ready = matches!(self.loaded, Some(Ok(())));
+        let behind = if ready { format!(" · {}", hopper::version_list::behind_text(self.behind)) } else { String::new() };
+        match &self.server {
+            Some(_) if self.loaded.is_none() => "Reading the server's version".to_string(),
+            Some(m) if !m.known => format!("Your instance: {from} · the server's version isn't recorded"),
+            Some(_) => format!("On the server: {from}{behind}"),
+            None if self.installed_file != 0 => format!("Installed {from}{behind}"),
+            None if ready => hopper::words::count(self.files.len(), "version"),
+            None => String::new(),
+        }
+    }
+
+    fn lock_note(&self, cx: &Context<Self>) -> Option<Div> {
+        let root = self.root.clone().filter(|_| self.locked)?;
+        let (store, file) = (self.store.clone(), self.from.clone());
+        let theme = cx.theme();
+        Some(
+            h_flex()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .rounded(theme.radius_lg)
+                .bg(theme.muted)
+                .child(Icon::new(IconName::Lock).small().text_color(theme.muted_foreground))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .child("Locked: Hopper and CurseForge keep this version. Unlock it to update or switch."),
+                )
+                .child(
+                    Button::new("unlock")
+                        .small()
+                        .outline()
+                        .icon(IconName::LockOpen)
+                        .label("Unlock")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            crate::addons::set_locks(&store, root.clone(), vec![file.clone()], false, window, cx);
+                            this.locked = false;
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+
+    /// The two panes: the versions, and every changelog in one scroll.
+    fn panes(&mut self, total_h: Pixels, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let rem = window.rem_size();
+        let (beside, two_lines) = panes(widgets::dialog_width(window, cx, DIALOG_W) / rem);
+        let n = self.files.len();
+        let reading = self.log.logical_scroll_top().item_ix.min(n.saturating_sub(1));
+        // The version being read stays in sight in the list too.
+        if self.reading != Some(reading) {
+            let (row, top) = (rem * ROW_H, -self.index.offset().y);
+            let (at, view) = (row * reading as f32, self.index.bounds().size.height);
+            if view == px(0.) || at < top {
+                self.index.set_offset(point(px(0.), -(at - row).max(px(0.))));
+            } else if at + row * 2. > top + view {
+                self.index.set_offset(point(px(0.), view - at - row * 2.));
+            }
+            self.reading = Some(reading);
+        }
+        let border = cx.theme().border;
+        let rows = crate::lazy_rows::lazy_rows(
+            std::rc::Rc::new(vec![0; n]),
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| range.map(|ix| this.index_row(ix, reading, cx)).collect()),
+        );
+        let index = div()
+            .relative()
+            .flex_none()
+            .border_color(border)
+            .map(|d| match beside {
+                Some(w) => d.w(rems(w)).h_full().border_r_1(),
+                None => d.w_full().h((total_h * 0.28).max(rem * (ROW_H + 0.5))).border_b_1(),
+            })
+            .child(
+                div()
+                    .id("versions-index")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.index)
+                    // The rows run to the edges: no room at the top for rounded focus rings.
+                    .child(div().mt(px(-crate::lazy_rows::END_PAD)).child(rows)),
+            )
+            .vertical_scrollbar(&self.index);
+
+        let head = rem * if two_lines { 4.5 } else { 3.25 };
+        let seen = self.log.viewport_bounds();
+        let room = if seen.size.height > px(0.) { seen.size.height } else { total_h };
+        let next = self.log.bounds_for_item(reading + 1).map(|b| b.top() - seen.top());
+        let log = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(list(self.log.clone(), cx.processor(move |this, ix: usize, _, cx| this.section(ix, reading, head, two_lines, room, cx))).size_full())
+            .when(n > 0, |d| {
+                d.child(
+                    self.section_head(reading, head, two_lines, cx)
+                        .id("versions-head")
+                        .absolute()
+                        .left_0()
+                        .top(pushed(next, head))
+                        // Clicks stay on it, the wheel goes to the notes under it.
+                        .block_mouse_except_scroll(),
+                )
+            })
+            .vertical_scrollbar(&self.log);
+        div()
+            .flex()
+            .when(beside.is_none(), |d| d.flex_col())
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .border_t_1()
+            .border_color(border)
+            .child(index)
+            .child(log)
+            .into_any_element()
+    }
+}
+
+/// A version's Release / Beta / Alpha chip: a test version stands out.
+fn release_chip(f: &cf::File, cx: &App) -> gpui_kit::component::tag::Tag {
+    let theme = cx.theme();
+    widgets::chip(match f.release_type {
+        1 => theme.success,
+        2 => theme.magenta,
+        3 => theme.warning,
+        _ => theme.muted_foreground,
+    })
+    .child(f.release_name())
 }
 
 /// How a card in a list of versions shows its changelog. Every line of every
@@ -582,410 +995,56 @@ pub(crate) fn changelog_view_cut(
     };
     // The list around it scrolls; the text must not catch the wheel.
     widgets::changelog_text(id, &md, cx)
-        .on_link_click(widgets::link_handler(std::sync::Arc::new(on_link), true))
+        .on_link_click(widgets::link_handler(Arc::new(on_link), true))
         .into_any_element()
 }
 
 impl Render for VersionsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Versions with no changelog: compare their files when the setting is
-        // on (a few per open dialog), else the card offers to.
-        let mut files_shown: HashMap<u64, bool> = HashMap::new();
-        if let Some(Ok(entries)) = &self.entries
-            && !CardInfo::matches(&self.card_info, entries)
-        {
-            self.card_info = CardInfo::read(entries);
-        }
-        if !self.pack {
-            let mut used = 0;
-            let mut want: Vec<cf::File> = Vec::new();
-            if let Some(Ok(entries)) = &self.entries {
-                for (i, (e, _)) in entries.iter().enumerate() {
-                    if !self.card_info[i].visible
-                        && let Some(f) = self.all.iter().find(|f| f.display_name == e.name)
-                    {
-                        want.push(f.clone());
-                    }
-                }
-            }
-            for f in self.all.iter() {
-                if let Some(Some(Ok(t))) = self.others.get(&f.id)
-                    && !hopper::changelog_trim::has_visible_text(&t.newer)
-                {
-                    want.push(f.clone());
-                }
-            }
-            for f in want {
-                let ctx = self.files_ctx(&f, cx);
-                files_shown.insert(f.id, files_changes::ensure(&ctx, &mut used, cx));
-            }
-        }
-        // The list scrolls inside what's left of the window under the
-        // dialog's title and this header, so every version can be reached.
-        let total_h = dialog_room(window).max(window.rem_size() * 16.);
-        let store = self.store.read(cx);
-        let theme = &cx.theme().clone();
-        let icon = store.image(&self.icon).map(Path::to_path_buf);
-        let installed_mode = self.installed_file != 0;
-        let line = match (&self.server, &self.to) {
-            (Some(_), _) if self.entries.is_none() => "Reading the server's version".to_string(),
-            (Some(m), _) if !m.known => format!("Your instance: {} · the server's version isn't recorded", self.from),
-            (Some(_), Some(to)) => format!("On the server: {}  →  {to}", self.from),
-            (Some(_), None) => format!("On the server: {}", self.from),
-            (None, _) if !installed_mode => self.from.clone(),
-            (None, Some(to)) => format!("{}  →  {to}", self.from),
-            (None, None) => format!("Installed: {}", self.from),
-        };
-        // The name wraps rather than cut off; the file line may truncate.
-        let header = mod_header(icon.as_deref(), self.name.clone(), line, cx);
-        let lock_note = (self.locked && self.root.is_some()).then(|| {
-            let (store, root, file) = (self.store.clone(), self.root.clone().unwrap(), self.from.clone());
-            h_flex()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .rounded(theme.radius_lg)
-                .bg(theme.muted)
-                .child(Icon::new(IconName::Lock).small().text_color(theme.muted_foreground))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_sm()
-                        .child("Locked: Hopper and CurseForge keep this version. Unlock it to update or switch."),
-                )
-                .child(
-                    Button::new("unlock")
-                        .small()
-                        .outline()
-                        .icon(IconName::LockOpen)
-                        .label("Unlock")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            crate::addons::set_locks(&store, root.clone(), vec![file.clone()], false, window, cx);
-                            this.locked = false;
-                            cx.notify();
-                        })),
-                )
-        });
-        let locked = self.locked;
-        let server_mode = self.server.is_some();
-        // The server's own version, when Hopper recorded it.
-        let server_known = self.server.as_ref().is_some_and(|m| m.known);
-        let inst_on = self.server.as_ref().map_or(0, |m| inst_file(&m.inst));
-        let body: AnyElement = match &self.entries {
+        let rem = window.rem_size();
+        // What the window leaves under the dialog's top, its own padding and
+        // a margin; past that, no taller than reads well.
+        let total_h = (window.viewport_size().height - rem * (DIALOG_TOP + 1.5) - px(16.)).min(rem * 48.).max(rem * 12.);
+        let icon = self.store.read(cx).image(&self.icon).map(Path::to_path_buf);
+        // Clear of the dialog's close button.
+        let header = mod_header(icon.as_deref(), self.name.clone(), self.status_line(), cx).pl_5().pr_12().pb_4();
+        // The translate bar covers every changelog read so far.
+        let texts: Vec<SharedString> = self.notes.values().filter_map(|n| n.as_ref()?.as_ref().ok().map(|n| n.md.clone())).collect();
+        let bar = widgets::translate_bar("versions-tr", "This changelog", texts, &self.store, cx);
+        let notices: Vec<AnyElement> = self.lock_note(cx).map(IntoElement::into_any_element).into_iter().chain(bar).collect();
+        let ready = matches!(self.loaded, Some(Ok(())));
+        let body: AnyElement = match &self.loaded {
             None => h_flex()
+                .px_5()
+                .pb_5()
                 .gap_2()
                 .child(Spinner::new().small())
                 .child(widgets::caption("Fetching versions", cx))
                 .into_any_element(),
-            Some(Err(e)) => div()
-                .text_sm()
-                .text_color(theme.danger)
-                .child(e.clone())
-                .into_any_element(),
-            Some(Ok(entries)) => {
-                let shown: std::collections::HashSet<&str> =
-                    entries.iter().map(|(e, _)| e.name.as_str()).collect();
-                // Without an update offer (a locked mod has none) newer files
-                // are only in "Other versions"; count them too.
-                // Which files are newer: not by file id, which only orders
-                // CurseForge files (a GitHub file's id is a hash).
-                let have = if installed_mode {
-                    match self.root.as_ref().and_then(|r| self.store.read(cx).instance(r)) {
-                        Some(inst) => Age::installed(inst, self.project_id, self.installed_file, &self.all),
-                        None => Age::of_id_in(self.installed_file, &self.all),
-                    }
-                } else {
-                    Age::of_id(0)
-                };
-                let newer_others: Vec<&cf::File> = if installed_mode {
-                    self.all
-                        .iter()
-                        .filter(|f| f.age().newer_than(&have) && !shown.contains(f.display_name.as_str()))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                let behind = if installed_mode {
-                    entries.iter().filter(|(e, _)| !e.installed).count() + newer_others.len()
-                } else {
-                    0
-                };
-                let status = if !installed_mode {
-                    match self.all.len() {
-                        1 => "1 version".to_string(),
-                        n => format!("{n} versions"),
-                    }
-                } else {
-                    match behind {
-                        0 => "Up to date".to_string(),
-                        1 => "1 version behind".to_string(),
-                        n => format!("{n} versions behind · newest first"),
-                    }
-                };
-                let can_install = installed_mode || self.on_install.is_some();
-                let latest = if installed_mode {
-                    self.all
-                        .iter()
-                        .find(|f| Some(&f.file_name) == self.to.as_ref())
-                        .or_else(|| hopper::file_age::newest(newer_others.iter().copied()))
-                        .cloned()
-                } else if self.on_install.is_some() {
-                    entries
-                        .first()
-                        .and_then(|(e, _)| self.all.iter().find(|f| f.display_name == e.name))
-                        .cloned()
-                } else {
-                    None
-                };
-                let others: Vec<cf::File> = self
-                    .all
-                    .iter()
-                    .filter(|f| !shown.contains(f.display_name.as_str()))
-                    .cloned()
-                    .collect();
-                let cards = entries.iter().enumerate().map(|(i, (e, md))| {
-                    let target = i == 0 && !e.installed;
-                    // The same text as a newer card: say so, don't repeat it.
-                    // A long changelog folds, or previews if it is the newest,
-                    // until opened (or it is the one asked for).
-                    let CardInfo { same, mode, lines, .. } = self.card_info[i].clone();
-                    let is_same = same.is_some();
-                    let open = self.cl_open.contains(&e.name);
-                    let toggle = |cx: &Context<Self>| {
-                        let key = e.name.clone();
-                        fold_row(
-                            e.name.clone(),
-                            mode,
-                            open,
-                            lines,
-                            cx.listener(move |this, _, _, cx| {
-                                if !this.cl_open.remove(&key) {
-                                    this.cl_open.insert(key.clone());
-                                }
-                                cx.notify();
-                            }),
-                            cx,
-                        )
-                    };
-                    let file =self.all.iter().find(|f| f.display_name == e.name).cloned();
-                    let view = cx.entity();
-                    // The installed one: the same file again, to get back
-                    // what it ships (a pack's configs, a mod's jar).
-                    let pack = self.pack;
-                    let block = file.as_ref().and_then(|f| self.server_block(f, cx));
-                    let reinstall = file.clone().filter(|_| e.installed).map(|f| {
-                        let view = view.clone();
-                        Button::new(SharedString::from(format!("reinstall:{}", f.id)))
-                            .small()
-                            .outline()
-                            .icon(IconName::RotateCcw)
-                            .label("Reinstall")
-                            .tooltip(if server_mode {
-                                "Install this server pack again: shows every file on the server that differs from it"
-                            } else if pack {
-                                "Install this version again: lists every config that differs from the pack's so you can reset it, and puts back missing files"
-                            } else {
-                                "Download this version again in place of the installed file"
-                            })
-                            .disabled(locked || block.is_some())
-                            .when_some(block, |b, t| b.tooltip(t))
-                            .on_click(move |_, window, cx| VersionsView::install(&view, f.clone(), window, cx))
-                    });
-                    // Named by what it does: newer than installed updates;
-                    // uninstalled browse installs.
-                    let action = file.clone().filter(|_| !e.installed && can_install).map(|f| {
-                        let b = Button::new(SharedString::from(format!("install:{}", f.id)))
-                            .small()
-                            .icon(IconName::Download)
-                            .label(if installed_mode {
-                                format!("Update to {}", version_label(&f))
-                            } else {
-                                format!("Install {}", version_label(&f))
-                            });
-                        // The one filled button is the header's "Update to" / "Install".
-                        b.outline()
-                            .disabled(locked || block.is_some())
-                            .when_some(block, |b, t| b.tooltip(t))
-                            .on_click(move |_, window, cx| VersionsView::install(&view, f.clone(), window, cx))
-                    });
-                    // Two lines: the version's name and tags (wrapping, never
-                    // cut off), then its date and buttons.
-                    version_card(target, e.installed, cx)
-                        .child(
-                            version_title(e.name.clone(), e.release, cx)
-                                .when(e.installed && (!server_mode || server_known), |r| {
-                                    r.child(widgets::chip(theme.success).child(if server_mode { "On the server" } else { "Installed" }))
-                                })
-                                .when(server_mode && file.as_ref().is_some_and(|f| f.id == inst_on), |r| {
-                                    r.child(widgets::chip(theme.muted_foreground).child("Your instance"))
-                                })
-                                .when(pack && file.as_ref().is_some_and(|f| f.has_server_files()), |r| {
-                                    r.child(widgets::server_files_chip(format!("srv-card-{i}"), cx))
-                                })
-                                .when(server_mode && file.as_ref().is_some_and(|f| !f.has_server_files()), |r| {
-                                    r.child(no_server_chip(format!("nosrv-card-{i}"), cx))
-                                }),
-                        )
-                        .child(
-                            h_flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(version_date(&e.date, cx))
-                                .child(div().flex_1())
-                                .children(action)
-                                .children(reinstall)
-                                .when(e.installed && !pack && self.root.is_some(), |r| {
-                                    let (store, root, pid, from) = (
-                                        self.store.clone(),
-                                        self.root.clone().unwrap(),
-                                        self.project_id,
-                                        self.from.clone(),
-                                    );
-                                    let (s2, r2, f2) = (store.clone(), root.clone(), from.clone());
-                                    r.child(
-                                        Button::new("edit-config")
-                                            .small()
-                                            .ghost()
-                                            .icon(IconName::Pencil)
-                                            .label("Edit config")
-                                            .tooltip("Edit this mod's config: its settings, or the file as text")
-                                            .on_click(move |_, window, cx| {
-                                                crate::config_editor::open_for_mod(s2.clone(), r2.clone(), pid, f2.clone(), window, cx)
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("reset-config")
-                                            .small()
-                                            .ghost()
-                                            .icon(IconName::Settings2)
-                                            .label("Reset config")
-                                            .tooltip("Reset config: remove this mod's config files so it writes fresh defaults (undo from History)")
-                                            .on_click(move |_, window, cx| {
-                                                open_reset_config(store.clone(), root.clone(), pid, from.clone(), window, cx)
-                                            }),
-                                    )
-                                }),
-                        )
-                        .when(mode == Shown::Folded, |c| c.child(toggle(cx)))
-                        .when(mode.builds(open), |c| {
-                            c.child(match same {
-                                Some(n) => widgets::caption(format!("Same notes as {n}"), cx)
-                                    .italic()
-                                    .into_any_element(),
-                                None => self.changelog_for(
-                                    ElementId::Name(format!("cl:{}", e.name).into()),
-                                    md.clone(),
-                                    file.as_ref(),
-                                    &files_shown,
-                                    mode.cut(open),
-                                    cx,
-                                ),
-                            })
-                        })
-                        .when(mode == Shown::Preview, |c| c.child(toggle(cx)))
-                        // What the installed version already had, cut from
-                        // this card; still there behind a click.
-                        .when(e.earlier_count > 0 && !is_same && mode.builds(open), |c| {
-                            let t = hopper::changelog_trim::Trimmed {
-                                earlier: e.earlier.clone(),
-                                earlier_count: e.earlier_count,
-                                ..Default::default()
-                            };
-                            c.child(self.earlier_row(e.name.clone(), &t, cx))
-                        })
-                }).collect::<Vec<_>>();
-                // Long lists build only the cards in view; an open card
-                // (its changelog wraps) is built whole and splits the list.
-                let k = OtherCtx { installed_mode, have: have.clone(), server_mode, inst_on, locked, can_install, files_shown: files_shown.clone() };
-                let other_cards = self.other_cards(others, k, cx);
-                let view = cx.entity();
-                // The target has no server pack yet while other versions of
-                // this pack do: someone hosting from it should know before
-                // updating.
-                let no_server = self.pack
-                    && behind > 0
-                    && latest.as_ref().is_some_and(|f| !f.has_server_files())
-                    && self.all.iter().any(|f| f.has_server_files());
-                let latest_has_server = latest.as_ref().is_some_and(|f| f.has_server_files());
-                v_flex()
-                    .gap_3()
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_x_3()
-                            .gap_y_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_medium()
-                                    .text_color(if !installed_mode {
-                                        theme.muted_foreground
-                                    } else if behind == 0 {
-                                        theme.success
-                                    } else {
-                                        crate::theme::ink(theme.primary)
-                                    })
-                                    .child(status),
-                            )
-                            .when(self.pack && behind > 0 && latest_has_server, |r| {
-                                r.child(widgets::server_files_chip("srv-target", cx))
-                            })
-                            .when(no_server, |r| {
-                                r.child(widgets::caption("No server files yet", cx).text_xs())
-                            })
-                            .when_some(latest, |r, f| {
-                                let block = self.server_block(&f, cx);
-                                r.child(
-                                    Button::new("update-latest")
-                                        .small()
-                                        .primary()
-                                        .icon(IconName::Download)
-                                        .label(if installed_mode {
-                                            format!("Update to {}", version_label(&f))
-                                        } else {
-                                            format!("Install {}", version_label(&f))
-                                        })
-                                        .disabled(locked || block.is_some())
-                                        .when_some(block, |b, t| b.tooltip(t))
-                                        .on_click(move |_, window, cx| {
-                                            VersionsView::install(&view, f.clone(), window, cx)
-                                        }),
-                                )
-                            }),
-                    )
-                    .children(cards)
-                    .when(self.all.len() > shown_len(entries), |r| {
-                        r.child(widgets::caption("Other versions", cx).text_xs().pt_2())
-                    })
-                    .children(other_cards)
-                    .into_any_element()
-            }
+            Some(Err(e)) => div().px_5().pb_5().text_sm().text_color(cx.theme().danger).child(e.clone()).into_any_element(),
+            Some(Ok(())) if self.files.is_empty() => widgets::caption("No versions to show.", cx).px_5().pb_5().into_any_element(),
+            Some(Ok(())) => self.panes(total_h, window, cx),
         };
-        // Once loaded, a column the window's height whose list takes the
-        // rest and scrolls (a max height on the scroll area doesn't scroll).
-        let loaded = matches!(self.entries, Some(Ok(_)));
-        let mut texts: Vec<SharedString> = match &self.entries {
-            Some(Ok(entries)) => entries.iter().map(|(_, md)| md.clone()).collect(),
-            _ => Vec::new(),
-        };
-        texts.extend(self.others.values().filter_map(|o| o.as_ref()?.as_ref().ok().map(|t| SharedString::from(t.newer.clone()))));
-        let bar = widgets::translate_bar("versions-tr", "This changelog", texts, &self.store, cx);
         v_flex()
-            .when(loaded, |c| c.h(total_h))
-            .gap_4()
+            .when(ready && !self.files.is_empty(), |c| c.h(total_h))
             .child(header)
-            .children(lock_note)
-            .children(bar)
-            .child(
-                // Until then the column has no height, and a flex_1 body
-                // would shrink to nothing and hide the spinner or error.
-                div()
-                    .id("versions-body")
-                    .when(loaded, |d| d.flex_1().min_h_0())
-                    .overflow_y_scrollbar()
-                    .child(body),
-            )
+            .when(!notices.is_empty(), |c| c.child(v_flex().gap_2().px_5().pb_4().children(notices)))
+            .child(body)
     }
+}
+
+/// The dialog around a [`VersionsView`]: its header names the mod, so there
+/// is no title, and the panes run to the edges.
+fn open_view(view: Entity<VersionsView>, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, window, _| {
+        dialog
+            .pl_0()
+            .pr_0()
+            .pb_0()
+            .w(rems(DIALOG_W).to_pixels(window.rem_size()))
+            .margin_top(rems(DIALOG_TOP).to_pixels(window.rem_size()))
+            .child(view.clone())
+    });
 }
 
 /// A link in a changelog: a CurseForge or Modrinth project opens its page
@@ -1019,186 +1078,12 @@ fn open_link(store: &Entity<Store>, root: &Path, url: &str, window: &mut Window,
 
 /// A file's version for a button: from its file name, else its title.
 pub(crate) fn version_label(f: &cf::File) -> String {
-    let v = hopper::instance_ops::pack_version_label(&f.file_name);
-    let v = if v.is_empty() { f.display_name.clone() } else { v };
+    let v = hopper::version_list::label(f);
     // A long title would push the other buttons off the line.
     match v.char_indices().nth(24) {
         Some((i, _)) => format!("{}…", &v[..i]),
         None => v,
     }
-}
-
-/// What the "Other versions" cards share with the list around them.
-#[derive(Clone)]
-struct OtherCtx {
-    installed_mode: bool,
-    have: Age,
-    server_mode: bool,
-    inst_on: u64,
-    locked: bool,
-    can_install: bool,
-    files_shown: HashMap<u64, bool>,
-}
-
-impl VersionsView {
-    /// The "Other versions" cards, as children of the list's column. A
-    /// run of closed cards is built lazily when long (a pack has hundreds);
-    /// an open one has a changelog that wraps, so it is built whole and
-    /// splits the runs around it.
-    fn other_cards(&self, others: Vec<cf::File>, k: OtherCtx, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut out = Vec::new();
-        let mut run: Vec<cf::File> = Vec::new();
-        for f in others {
-            if self.others.contains_key(&f.id) {
-                if !run.is_empty() {
-                    out.push(self.other_run(std::mem::take(&mut run), &k, cx));
-                }
-                out.push(self.other_card(f, &k, cx).into_any_element());
-            } else {
-                run.push(f);
-            }
-        }
-        if !run.is_empty() {
-            out.push(self.other_run(run, &k, cx));
-        }
-        out
-    }
-
-    /// Closed cards one under another, with the list's gap between them.
-    fn other_run(&self, run: Vec<cf::File>, k: &OtherCtx, cx: &mut Context<Self>) -> AnyElement {
-        if !crate::lazy_rows::is_long(run.len()) {
-            return v_flex().gap_3().children(run.into_iter().map(|f| self.other_card(f, k, cx))).into_any_element();
-        }
-        // Cards differ in height by the chips on their title line.
-        let pack = self.pack;
-        let kinds = crate::lazy_rows::gap_kinds(run.len(), |i| {
-            let f = &run[i];
-            crate::lazy_rows::Kind::from(pack && f.has_server_files())
-                | crate::lazy_rows::Kind::from(k.server_mode && f.id == k.inst_on) << 1
-                | crate::lazy_rows::Kind::from(k.server_mode && !f.has_server_files()) << 2
-        });
-        let last = run.len() - 1;
-        let (run, k) = (std::rc::Rc::new(run), k.clone());
-        crate::lazy_rows::lazy_rows(
-            std::rc::Rc::new(kinds),
-            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                range
-                    .map(|i| {
-                        // The column's gap, as room under each card (outside its background).
-                        let card = this.other_card(run[i].clone(), &k, cx);
-                        if i < last { div().pb_3().child(card) } else { div().child(card) }.into_any_element()
-                    })
-                    .collect()
-            }),
-        )
-        .into_any_element()
-    }
-
-    /// One of the "Other versions": its title line with the buttons, and
-    /// its changelog when open.
-    fn other_card(&self, f: cf::File, k: &OtherCtx, cx: &mut Context<Self>) -> Div {
-        let OtherCtx { installed_mode, server_mode, inst_on, locked, can_install, .. } = *k;
-        let (have, files_shown) = (&k.have, &k.files_shown);
-        let theme = cx.theme().clone();
-        let older = installed_mode && have.newer_than(&f.age());
-        let open = self.others.get(&f.id);
-        let view = cx.entity();
-        let block = self.server_block(&f, cx);
-        let (f1, f2) = (f.clone(), f.clone());
-        let body: Option<AnyElement> = open.map(|r| match r {
-            None => h_flex()
-                .gap_2()
-                .child(Spinner::new().xsmall())
-                .child(widgets::caption("Loading the changelog", cx))
-                .into_any_element(),
-            Some(Ok(t)) => v_flex()
-                .gap_2()
-                .child(self.changelog_for(
-                    ElementId::Name(format!("other-cl:{}", f.id).into()),
-                    t.newer.clone().into(),
-                    Some(&f),
-                    &files_shown,
-                    None,
-                    cx,
-                ))
-                .when(t.earlier_count > 0, |c| c.child(self.earlier_row(format!("other:{}", f.id), t, cx)))
-                .into_any_element(),
-            Some(Err(e)) => div()
-                .text_sm()
-                .text_color(theme.danger)
-                .child(e.clone())
-                .into_any_element(),
-        });
-        v_flex()
-            .gap_2()
-            .px_4()
-            .py_3()
-            .rounded(theme.radius_lg)
-            .bg(theme.muted)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        h_flex()
-                            .id(ElementId::Name(format!("other:{}", f.id).into()))
-                            .flex_1()
-                            .min_w_0()
-                            .gap_2()
-                            .clickable(cx)
-                            .child(
-                                Icon::new(if open.is_some() {
-                                    IconName::ChevronDown
-                                } else {
-                                    IconName::ChevronRight
-                                })
-                                .small()
-                                .text_color(theme.muted_foreground),
-                            )
-                            .child(div().text_sm().font_medium().truncate().child(f.display_name.clone()))
-                            .child(widgets::chip(theme.muted_foreground).child(f.release_name()))
-                            .when(self.pack && f.has_server_files(), |r| {
-                                r.child(widgets::server_files_chip(format!("srv-other-{}", f.id), cx))
-                            })
-                            .when(server_mode && f.id == inst_on, |r| {
-                                r.child(widgets::chip(theme.muted_foreground).child("Your instance"))
-                            })
-                            .when(server_mode && !f.has_server_files(), |r| {
-                                r.child(no_server_chip(format!("nosrv-other-{}", f.id), cx))
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_other(f1.clone(), cx)
-                            })),
-                    )
-                    .child(widgets::caption(hopper::time::relative(&f.file_date), cx).text_xs().flex_none())
-                    .when(can_install, |r| {
-                        r.child(
-                            Button::new(SharedString::from(format!("other-install:{}", f.id)))
-                                .xsmall()
-                                .outline()
-                                .flex_none()
-                                .label(if !installed_mode {
-                                    format!("Install {}", version_label(&f))
-                                } else if older {
-                                    format!("Roll back to {}", version_label(&f))
-                                } else {
-                                    format!("Update to {}", version_label(&f))
-                                })
-                                .disabled(locked || block.is_some())
-                                .when_some(block, |b, t| b.tooltip(t))
-                                .on_click(move |_, window, cx| {
-                                    VersionsView::install(&view, f2.clone(), window, cx)
-                                }),
-                        )
-                    }),
-            )
-            // One file listed for many Minecraft versions says so.
-            .when_some(f.many_versions_text(), |c, text| c.child(widgets::many_versions_line(text, cx)))
-            .children(body)
-    }
-}
-
-fn shown_len(entries: &[(ChangelogEntry, SharedString)]) -> usize {
-    entries.len()
 }
 
 /// Opens versions and changelogs for a project in an instance (its modpack
@@ -1215,8 +1100,8 @@ pub fn open(
     show(store, root, project_id, pack, update, None, None, window, cx)
 }
 
-/// Opens versions and changelogs for an installed project, auto-expanding
-/// `focus` if it's an older version in "Other versions".
+/// Opens versions and changelogs for an installed project, scrolled to
+/// `focus`.
 #[allow(clippy::too_many_arguments)]
 pub fn open_for_file(
     store: Entity<Store>,
@@ -1232,60 +1117,35 @@ pub fn open_for_file(
 }
 
 /// Opens versions and changelogs for a mod or pack that isn't installed in an
-/// instance (from Browse or Mod Peek), showing `file` expanded at the top and
-/// the rest of the project's versions under "Other versions".
+/// instance (from Browse or Mod Peek), scrolled to `file`. `recommended` is
+/// the file its Install button takes.
 #[allow(clippy::too_many_arguments)]
 pub fn open_browse(
     store: Entity<Store>,
     root: Option<PathBuf>,
     m: &cf::Mod,
     file: cf::File,
+    recommended: Option<u64>,
     all_files: Vec<cf::File>,
     class: u32,
     pack: bool,
-    on_install: Option<std::sync::Arc<dyn Fn(cf::File, &mut Window, &mut App) + Send + Sync>>,
+    on_install: Option<Arc<dyn Fn(cf::File, &mut Window, &mut App) + Send + Sync>>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let icon = m.icon().unwrap_or_default().to_string();
     store.update(cx, |s, _| s.want_image(&icon));
-    let name = m.name.clone();
-    let project_id = m.id;
-    let from = file.file_name.clone();
     let tick = store.read(cx).tr_tick().clone();
     let view = cx.new(|cx| {
         cx.observe(&tick, |_, _, cx| cx.notify()).detach();
-        let mut v = VersionsView {
-            store,
-            root,
-            project_id,
-            pack,
-            name,
-            icon,
-            from,
-            installed_file: 0,
-            locked: false,
-            to: None,
-            focus: None,
-            on_install,
-            entries: None,
-            all: Vec::new(),
-            others: HashMap::new(),
-            earlier_open: Default::default(),
-            cl_open: Default::default(),
-            card_info: Vec::new(),
-            server: None,
-        };
-        v.load_browse(file, all_files, class, cx);
+        let mut v = VersionsView::new(store, root, m.id, pack, m.name.clone(), icon, file.file_name.clone(), 0);
+        v.recommended = recommended;
+        v.on_install = on_install;
+        v.focus = Some(file);
+        v.load_browse(all_files, class, cx);
         v
     });
-    window.open_dialog(cx, move |dialog, window, _| {
-        dialog
-            .title("Versions and changelogs")
-            .w(rems(46.).to_pixels(window.rem_size()))
-            .margin_top(rems(DIALOG_TOP).to_pixels(window.rem_size()))
-            .child(view.clone())
-    });
+    open_view(view, window, cx);
 }
 
 /// Opens the versions and changelogs of the modpack `server` is paired
@@ -1337,8 +1197,6 @@ fn show(
         (a.name.clone(), a.icon.clone(), a.file_name.clone(), a.file_id, a.locked)
     };
     store.update(cx, |s, _| s.want_image(&icon));
-    let to = update.as_ref().map(|f| f.file_name.clone());
-    let title = "Versions and changelogs";
     let tick = store.read(cx).tr_tick().clone();
     let view = cx.new(|cx| {
         cx.observe(&tick, |_, _, cx| cx.notify()).detach();
@@ -1346,37 +1204,14 @@ fn show(
         if server.is_some() {
             cx.observe(&store, |_, _, cx| cx.notify()).detach();
         }
-        let mut v = VersionsView {
-            store,
-            root: Some(root),
-            project_id,
-            pack,
-            name,
-            icon,
-            from,
-            installed_file,
-            locked,
-            to,
-            focus,
-            on_install: None,
-            entries: None,
-            all: Vec::new(),
-            others: HashMap::new(),
-            earlier_open: Default::default(),
-            cl_open: Default::default(),
-            card_info: Vec::new(),
-            server,
-        };
+        let mut v = VersionsView::new(store, Some(root), project_id, pack, name, icon, from, installed_file);
+        v.locked = locked;
+        v.focus = focus;
+        v.server = server;
         v.load(update, cx);
         v
     });
-    window.open_dialog(cx, move |dialog, window, _| {
-        dialog
-            .title(title)
-            .w(rems(46.).to_pixels(window.rem_size()))
-            .margin_top(rems(DIALOG_TOP).to_pixels(window.rem_size()))
-            .child(view.clone())
-    });
+    open_view(view, window, cx);
 }
 
 /// A made-up changelog of about `lines` source lines, in the shape of a big
@@ -1429,7 +1264,7 @@ pub fn sample_changelog(v: usize, lines: usize) -> String {
 /// A made-up Versions and changelogs dialog for `versions` newer files with
 /// `lines`-line changelogs on the first instance, to check how it scrolls:
 /// `--dialog versions-sample --state 12:60`; a third number adds that many older
-/// files with no card (the "Other versions" list). Nothing is downloaded.
+/// files (with short ones). Nothing is downloaded.
 pub fn open_sample(store: Entity<Store>, versions: usize, lines: usize, others: usize, window: &mut Window, cx: &mut App) {
     let Some(root) = store.read(cx).instances().first().map(|i| i.root.clone()) else {
         return;
@@ -1437,8 +1272,8 @@ pub fn open_sample(store: Entity<Store>, versions: usize, lines: usize, others: 
     let mk = |k: usize| cf::File {
         id: 5_000_000 + k as u64,
         mod_id: 238222,
-        display_name: format!("jei-1.21.1-neoforge-19.21.{k}.{}", 100 + k),
-        file_name: format!("jei-1.21.1-neoforge-19.21.{k}.{}.jar", 100 + k),
+        display_name: format!("example-1.21.1-neoforge-19.21.{k}.{}", 100 + k),
+        file_name: format!("example-1.21.1-neoforge-19.21.{k}.{}.jar", 100 + k),
         release_type: if k % 5 == 3 { 2 } else { 1 },
         file_date: format!("2026-{:02}-{:02}T10:00:00Z", 1 + k / 3, 1 + (k * 7) % 27),
         download_url: Some("https://example.invalid/x.jar".into()),
@@ -1447,63 +1282,29 @@ pub fn open_sample(store: Entity<Store>, versions: usize, lines: usize, others: 
     };
     // Newest first; the installed one is the oldest.
     let mut files: Vec<cf::File> = (0..=versions).rev().map(mk).collect();
-    // Older files with no changelog card: they fill "Other versions".
+    // Older files, with short changelogs.
     let shown = files.len();
     files.extend((0..others).map(|j| cf::File {
         id: 4_000_000 - j as u64,
-        display_name: format!("jei-1.20.1-forge-15.20.{}.{}", 99 - j % 90, j),
-        file_name: format!("jei-1.20.1-forge-15.20.{}.{}.jar", 99 - j % 90, j),
-        file_date: format!("2025-{:02}-{:02}T10:00:00Z", 1 + (j / 28) % 12, 1 + j % 28),
+        display_name: format!("example-1.20.1-forge-15.20.{}.{}", 99 - j % 90, j),
+        file_name: format!("example-1.20.1-forge-15.20.{}.{}.jar", 99 - j % 90, j),
+        file_date: format!("2025-{:02}-{:02}T10:00:00Z", 12 - (j / 28) % 12, 28 - j % 28),
         ..mk(0)
     }));
-    let entries: Vec<(ChangelogEntry, SharedString)> = files[..shown]
-        .iter()
-        .enumerate()
-        .map(|(i, f)| {
-            let e = ChangelogEntry {
-                name: f.display_name.clone(),
-                date: f.file_date.clone(),
-                release: f.release_name(),
-                blocks: Vec::new(),
-                earlier: String::new(),
-                earlier_count: 0,
-                installed: i == versions,
-            };
-            (e, sample_changelog(i, lines).into())
-        })
-        .collect();
     let view = cx.new(|cx| {
         let tick = store.read(cx).tr_tick().clone();
         cx.observe(&tick, |_, _, cx| cx.notify()).detach();
-        VersionsView {
-            store: store.clone(),
-            root: Some(root),
-            project_id: 238222,
-            pack: false,
-            name: "Just Enough Items (JEI)".into(),
-            icon: String::new(),
-            from: files[versions].display_name.clone(),
-            installed_file: files[versions].id,
-            locked: false,
-            to: files.first().map(|f| f.file_name.clone()),
-            focus: None,
-            on_install: None,
-            entries: Some(Ok(entries)),
-            all: files,
-            others: HashMap::new(),
-            earlier_open: Default::default(),
-            cl_open: Default::default(),
-            card_info: Vec::new(),
-            server: None,
+        let installed = &files[versions];
+        let mut v = VersionsView::new(store.clone(), Some(root), 238222, false, "Example Mod".into(), String::new(), installed.file_name.clone(), installed.id);
+        v.recommended = files.first().filter(|_| versions > 0).map(|f| f.id);
+        for (i, f) in files.iter().enumerate() {
+            let md = sample_changelog(i, if i < shown { lines } else { 6 }).into();
+            v.notes.insert(f.id, Some(Ok(Notes { md, ..Default::default() })));
         }
+        v.set_files(files, cx);
+        v
     });
-    window.open_dialog(cx, move |dialog, window, _| {
-        dialog
-            .title("Versions and changelogs")
-            .w(rems(46.).to_pixels(window.rem_size()))
-            .margin_top(rems(DIALOG_TOP).to_pixels(window.rem_size()))
-            .child(view.clone())
-    });
+    open_view(view, window, cx);
 }
 
 /// Confirms resetting a mod's config: lists the files that go to backups.
@@ -1683,7 +1484,8 @@ fn no_server_chip(id: String, cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{CardInfo, Shown, sample_changelog};
+    use super::{Shown, panes, pushed, sample_changelog};
+    use gpui_kit::px;
 
     #[test]
     fn the_newest_card_never_folds_and_older_long_ones_do() {
@@ -1735,36 +1537,21 @@ mod tests {
     }
 
     #[test]
-    fn card_info_is_read_once_and_notices_changed_entries() {
-        let entry = |name: &str| hopper::install::ChangelogEntry {
-            name: name.into(),
-            date: String::new(),
-            release: "Release",
-            blocks: Vec::new(),
-            earlier: String::new(),
-            earlier_count: 0,
-            installed: false,
-        };
-        let long = sample_changelog(1, 60);
-        let entries = vec![
-            (entry("new"), long.clone().into()),
-            (entry("old"), long.clone().into()),
-            (entry("older"), sample_changelog(2, 60).into()),
-            (entry("blank"), "".into()),
-        ];
-        let info = CardInfo::read(&entries);
-        assert_eq!(info[0].mode, Shown::Preview);
-        // The same text as the newer card: noted, and shown whole (as a line).
-        assert_eq!(info[1].same.as_deref(), Some("new"));
-        assert_eq!(info[1].mode, Shown::Whole);
-        assert_eq!(info[2].mode, Shown::Folded);
-        assert!(info[2].lines > 50);
-        assert!(!info[3].visible);
-        assert!(CardInfo::matches(&info, &entries));
-        // A different set of entries is read again.
-        assert!(!CardInfo::matches(&info, &entries[..3]));
-        let mut changed = entries.clone();
-        changed[2].1 = sample_changelog(3, 20).into();
-        assert!(!CardInfo::matches(&info, &changed));
+    fn the_list_narrows_then_goes_above_the_changelogs() {
+        assert_eq!(panes(56.), (Some(14.), false));
+        assert_eq!(panes(44.), (Some(14.), false));
+        // Too narrow for the button after the name.
+        assert_eq!(panes(40.), (Some(11.), true));
+        assert_eq!(panes(31.), (None, false));
+        assert_eq!(panes(25.), (None, true));
+    }
+
+    #[test]
+    fn the_next_versions_line_pushes_this_one_up() {
+        let head = px(50.);
+        assert_eq!(pushed(None, head), px(0.));
+        assert_eq!(pushed(Some(px(300.)), head), px(0.));
+        assert_eq!(pushed(Some(px(50.)), head), px(0.));
+        assert_eq!(pushed(Some(px(20.)), head), px(-30.));
     }
 }

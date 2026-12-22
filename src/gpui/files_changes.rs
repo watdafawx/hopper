@@ -15,7 +15,7 @@ use hopper::cf;
 use hopper::changelog_files as cf_files;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// Where a version's scan stands.
 #[derive(Clone)]
@@ -46,7 +46,7 @@ pub struct Ctx {
     pub project_id: u64,
     pub file: cf::File,
     /// The project's listed versions (any order); empty: look them up.
-    pub all: Vec<cf::File>,
+    pub all: Arc<Vec<cf::File>>,
     pub root: Option<PathBuf>,
     /// The installed file's id and path in the instance, when it is one.
     pub installed: Option<(u64, PathBuf)>,
@@ -84,7 +84,7 @@ pub fn ensure<V: 'static>(ctx: &Ctx, used: &mut usize, cx: &mut Context<V>) -> b
 /// The comparison, on a background thread.
 fn run(c: &Ctx) -> (u64, u64, Scan) {
     let done = |s| (c.project_id, c.file.id, s);
-    let all: Vec<cf::File> = if c.all.is_empty() {
+    let all: Arc<Vec<cf::File>> = if c.all.is_empty() {
         let gv = c
             .file
             .game_versions
@@ -92,7 +92,7 @@ fn run(c: &Ctx) -> (u64, u64, Scan) {
             .find(|g| g.starts_with(|ch: char| ch.is_ascii_digit()) && g.contains('.'))
             .cloned()
             .unwrap_or_default();
-        hopper::source::files(c.project_id, &gv, hopper::cf::Loader::Any).unwrap_or_default()
+        hopper::source::files(c.project_id, &gv, hopper::cf::Loader::Any).unwrap_or_default().into()
     } else {
         c.all.clone()
     };

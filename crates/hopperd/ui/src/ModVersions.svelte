@@ -1,16 +1,15 @@
 <script>
-  // Versions and changelogs, as in Hopper desktop: every version after the
-  // installed one up to the update on offer, each with its changelog
-  // (newest first, the installed one last), then the other versions to
-  // update or roll back to. One view for the dialog and the side panel.
+  // Versions and changelogs, as in Hopper desktop (versions.rs): every
+  // changelog in one scroll, newest first, each version's line (name, date,
+  // its own button) staying at the top while its notes are on screen. In the
+  // dialog a list on the left jumps to a version and marks the one being
+  // read; the side panel shows the scroll alone.
   import { untrack } from 'svelte';
-  import { X, Download, RotateCcw, Settings2, Lock, LockOpen, ChevronRight, ChevronDown, Layers } from '@lucide/svelte';
+  import { X, Download, RotateCcw, Undo2, Settings2, Lock, LockOpen, ChevronRight, ChevronDown, Layers } from '@lucide/svelte';
   import { api } from './lib/api.js';
+  import { ago } from './lib/browse.js';
   import Changelog from './lib/Changelog.svelte';
-  import VersionCard from './lib/VersionCard.svelte';
   import FilesChanges from './lib/FilesChanges.svelte';
-  import FoldRow from './lib/FoldRow.svelte';
-  import { cardInfo, builds, cutLines, preview } from './lib/changelogTrim.js';
   import { dialog as question } from './lib/dialog.svelte.js';
   import { installVersion, resetConfig, setLocked } from './lib/modops.js';
   import { isShown } from './lib/shown.js';
@@ -19,62 +18,102 @@
   let info = $state(null);
   let error = $state('');
   let busy = $state('');
-  let open = $state({});
+  // Changelogs by file id: with the list up to the update, older ones as they
+  // scroll into view. `{ error }` when one couldn't be read.
+  let notes = $state({});
+  // The versions with no changelog, in the order they came: the first offers
+  // to compare the files, a few compare them.
+  let blank = $state([]);
   let earlierOpen = $state({});
-  // Long changelogs fold (the newest previews), as in Hopper desktop: which are opened.
-  let foldOpen = $state({});
-  // "Other versions" cards: what a file's own changelog repeats of older releases.
-  let otherEarlier = $state({});
+  let logBox = $state(null);
+  let indexBox = $state(null);
+  // The version at the top of the scroll.
+  let reading = $state(0);
+
+  // Most changelogs to fetch, and versions to compare the files of, at once.
+  const MAX_FETCHES = 4;
+  const MAX_SCANS = 5;
+  const CHIP = { Release: 'running', Beta: 'ts', Alpha: 'warn' };
 
   const base = $derived(`/servers/${encodeURIComponent(server.id)}`);
   const alive = $derived(['running', 'starting', 'stopping'].includes(server.state));
   const key = $derived(mod.file);
-  const when = (d) => (d ? new Date(d).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '');
-  // At most a few versions of one list compare their files at once.
-  const scanning = $derived.by(() => {
-    let n = 0;
-    const m = {};
-    for (const e of info?.entries || []) if (!e.same_as && !e.markdown?.trim() && e.file_id) m[e.file_id] = n++;
-    return m;
-  });
-  // How each card shows its changelog, read once per set of entries, not on every render.
-  const cards = $derived((info?.entries || []).map((e, i) => (e.same_as ? { lines: 0, mode: 'whole' } : cardInfo(i === 0, e.markdown || ''))));
+  const when = (d) => ago(d) || (d ? new Date(d).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '');
+  const installed = $derived(info?.versions.find((v) => v.installed));
   const stem = (f) => (f || '').replace(/\.jar(\.disabled)?$/i, '');
+
+  function keep(id, n) {
+    notes[id] = n;
+    if (!n.error && !n.same_as && !n.markdown?.trim()) blank.push(id);
+  }
 
   async function load() {
     info = null;
     error = '';
-    open = {};
+    notes = {};
+    blank = [];
     earlierOpen = {};
-    foldOpen = {};
-    otherEarlier = {};
     if (!mod.source) return;
     try {
-      info = await api(`${base}/mods/changelogs?file=${encodeURIComponent(mod.file)}${mod.to_file ? `&to=${mod.to_file}` : ''}`);
+      const r = await api(`${base}/mods/changelogs?file=${encodeURIComponent(mod.file)}${mod.to_file ? `&to=${mod.to_file}` : ''}`);
+      for (const v of r.versions) if (v.notes) keep(v.file_id, v.notes);
+      // At the file asked for, else the update on offer, else the installed one.
+      const at = [mod.to_file, r.offer].map((id) => r.versions.findIndex((v) => v.file_id === String(id))).find((i) => i >= 0);
+      reading = Math.max(0, at ?? r.versions.findIndex((v) => v.installed));
+      info = r;
       // A newer file than the last check knew: the table reads its offers again.
-      if (info.list_changed) onChanged(false);
+      if (r.list_changed) onChanged(false);
     } catch (e) {
       error = e.message;
     }
   }
 
-  async function other(o) {
-    if (open[o.file_id] !== undefined) {
-      delete open[o.file_id];
-      return;
-    }
-    open[o.file_id] = null;
-    try {
-      const r = await api(`${base}/mods/changelog?project=${info.project_id}&file=${o.file_id}`);
-      open[o.file_id] = r.markdown || '';
-      if (r.earlier_count) otherEarlier[o.file_id] = { text: r.earlier, count: r.earlier_count };
-    } catch (e) {
-      open[o.file_id] = `!${e.message}`;
+  // The versions on screen (or close to it), and how many load now: a fast
+  // scroll through a long list only asks for the ones it stops at.
+  const near = new Set();
+  let loading = 0;
+  function pump() {
+    for (const id of near) {
+      if (loading >= MAX_FETCHES) return;
+      if (!notes[id]) fetchNotes(id);
     }
   }
+  async function fetchNotes(id) {
+    const of = info;
+    near.delete(id);
+    loading++;
+    let n;
+    try {
+      n = await api(`${base}/mods/changelog?project=${of.project_id}&file=${id}`);
+    } catch (e) {
+      n = { error: e.message };
+    }
+    loading--;
+    if (of === info) keep(id, n);
+    pump();
+  }
+  function retry(id) {
+    delete notes[id];
+    fetchNotes(id);
+  }
 
-  async function install(fileId, label) {
-    if (await installVersion(base, mod, fileId, label, alive, (s) => (busy = s))) {
+  const sections = () => logBox?.querySelectorAll(':scope > section') || [];
+  function jump(i) {
+    // One pixel in: offsets are rounded, and a sliver of the version before
+    // would be what the browser holds still while changelogs load.
+    logBox.scrollTop = i ? sections()[i].offsetTop + 1 : 0;
+    reading = i;
+  }
+  function follow() {
+    const all = sections();
+    let i = 0;
+    while (i + 1 < all.length && all[i + 1].offsetTop <= logBox.scrollTop + 1) i++;
+    reading = i;
+  }
+
+  async function install(v, label) {
+    busy = `${label} ${mod.name}`;
+    if (await installVersion(base, mod, v.file_id, label, alive, (s) => (busy = s))) {
       onChanged(true);
       if (dialog) onClose();
       else load();
@@ -89,25 +128,69 @@
   }
 
   // Again only for another mod: the list hands over new objects on every
-  // reload, which mustn't fetch the versions again or close what's open.
+  // reload, which mustn't fetch the versions again or lose the place.
   $effect(() => {
     key;
     base;
     untrack(load);
   });
+
+  $effect(() => {
+    if (!info || !logBox) return;
+    if (dialog) untrack(() => jump(reading));
+    near.clear();
+    const seen = new IntersectionObserver(
+      (es) => {
+        for (const e of es) near[e.isIntersecting ? 'add' : 'delete'](e.target.dataset.id);
+        pump();
+      },
+      { root: dialog ? logBox : null, rootMargin: '0px 0px 300px 0px' },
+    );
+    for (const s of sections()) seen.observe(s);
+    return () => seen.disconnect();
+  });
+
+  // The version being read stays in sight in the list too.
+  $effect(() => {
+    indexBox?.children[reading]?.scrollIntoView({ block: 'nearest' });
+  });
 </script>
 
-{#snippet log(md, cut = false)}
-  {#if md?.trim()}<div class="notes" class:cut><Changelog markdown={md} /></div>{:else}<Changelog markdown="" />{/if}
+{#snippet chip(v)}<span class="chip {CHIP[v.release] || ''}">{v.release}</span>{/snippet}
+
+{#snippet section(v)}
+  {@const n = notes[v.file_id]}
+  <section data-id={v.file_id}>
+    <div class="line">
+      <b class="ell" title={v.name}>{v.title}</b>{@render chip(v)}<span class="small muted nowrap" title={v.date ? new Date(v.date).toLocaleString() : ''}>{when(v.date)}</span>
+      <span class="sp"></span>
+      {#if v.installed}<span class="small muted nowrap">Installed</span>
+      {:else}<button class="btn sm act" class:pri={v.file_id === info.offer} disabled={info.locked || !!busy} onclick={() => install(v, v.older ? 'Rolling back' : 'Updating')}>{#if v.older}<Undo2 size={13} />{:else}<Download size={13} />{/if}<span class="ell">{v.older ? 'Roll back to' : 'Update to'} {v.version}</span></button>{/if}
+    </div>
+    <div class="body col">
+      {#if v.installed}
+        <div class="row wrap">
+          <button class="btn sm" disabled={info.locked || !!busy} title="Download this version again in place of the installed file" onclick={() => install(v, 'Reinstalling')}><RotateCcw size={13} />Reinstall</button>
+          <button class="btn sm ghost" title="Move this mod's config files to backups so it writes fresh defaults" onclick={() => resetConfig(base, mod)}><Settings2 size={13} />Reset config</button>
+        </div>
+      {/if}
+      {#if v.many_versions}<div class="tiny many row"><Layers size={11} />{v.many_versions}</div>{/if}
+      {#if !n}<div class="small muted row"><span class="spinner blue"></span>Loading the changelog</div>
+      {:else if n.error}<div class="row"><span class="err small grow">{n.error}</span><button class="btn sm" onclick={() => retry(v.file_id)}>Try again</button></div>
+      {:else if n.same_as}<div class="small muted"><i>Same notes as {n.same_as}</i></div>
+      {:else if !n.markdown?.trim()}<FilesChanges {base} file={mod.file} project={info.project_id} version={v.file_id} enabled={info.files_changes} scan={blank.indexOf(v.file_id) < MAX_SCANS} offer={blank[0] === v.file_id} />
+      {:else}<Changelog markdown={n.markdown} />{/if}
+      {#if n?.earlier_count}
+        <button class="row ohead small muted" aria-expanded={!!earlierOpen[v.file_id]} onclick={() => (earlierOpen[v.file_id] = !earlierOpen[v.file_id])}>{#if earlierOpen[v.file_id]}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}Earlier versions ({n.earlier_count})</button>
+        {#if earlierOpen[v.file_id]}<Changelog markdown={n.earlier} />{/if}
+      {/if}
+    </div>
+  </section>
 {/snippet}
 
-{#snippet body()}
-  {#if dialog}
-    <div class="head row">
-      {#if mod.icon}<img src={mod.icon} alt="" width="40" height="40" />{:else}<span class="ph"></span>{/if}
-      <div class="grow"><b>{mod.name}</b><div class="tiny muted ell">{info?.to ? `${stem(info.from)}  →  ${stem(info.to)}` : `Installed: ${stem(mod.file)}`}</div></div>
-    </div>
-  {/if}
+{#snippet status()}Installed {installed?.version || stem(mod.file)}{info ? ` · ${info.behind}` : ''}{/snippet}
+
+{#snippet notices()}
   {#if info?.locked}
     <div class="locknote row small"><Lock size={14} /><span class="grow">Locked: Hopper keeps this version. Unlock it to update or switch.</span><button class="btn sm" onclick={unlock}><LockOpen size={13} />Unlock</button></div>
   {/if}
@@ -120,53 +203,6 @@
     <div class="err small">{error}</div>
   {:else if !info}
     <div class="small muted row"><span class="spinner blue"></span>Fetching versions</div>
-  {:else}
-    <div class="row status">
-      <b class:ok={!info.behind}>{info.behind === 0 ? 'Up to date' : info.behind === 1 ? '1 version behind' : `${info.behind} versions behind · newest first`}</b>
-      {#if info.latest && info.behind}<button class="btn sm pri" disabled={info.locked || !!busy} onclick={() => install(info.latest.file_id, 'Updating')}><Download size={13} />Update to {info.latest.version}</button>{/if}
-    </div>
-    {#each info.entries as e, i (`${i}:${e.name}`)}
-      <VersionCard name={e.name} release={e.release} date={when(e.date)} installed={e.installed} target={i === 0 && !e.installed}>
-        {#snippet actions()}
-          {#if !e.installed && e.file_id}<button class="btn sm" disabled={info.locked || !!busy} onclick={() => install(e.file_id, 'Updating')}><Download size={13} />Update to {e.version || e.name}</button>{/if}
-          {#if e.installed && e.file_id}<button class="btn sm" disabled={info.locked || !!busy} title="Download this version again in place of the installed file" onclick={() => install(e.file_id, 'Reinstalling')}><RotateCcw size={13} />Reinstall</button>
-            <button class="btn sm ghost" title="Move this mod's config files to backups so it writes fresh defaults" onclick={() => resetConfig(base, mod)}><Settings2 size={13} />Reset config</button>{/if}
-        {/snippet}
-        {#if e.same_as}<div class="small muted"><i>Same notes as {e.same_as}</i></div>
-        {:else if !e.markdown?.trim() && e.file_id}<FilesChanges {base} file={mod.file} project={info.project_id} version={e.file_id} enabled={info.files_changes} scan={scanning[e.file_id] < 5} offer={scanning[e.file_id] === 0} />
-        {:else}
-          {@const c = cards[i]}
-          {#if c.mode === 'folded'}<FoldRow mode={c.mode} open={!!foldOpen[e.name]} lines={c.lines} onclick={() => (foldOpen[e.name] = !foldOpen[e.name])} />{/if}
-          {#if builds(c.mode, foldOpen[e.name])}{@render log(cutLines(c.mode, foldOpen[e.name]) ? preview(e.markdown, cutLines(c.mode, foldOpen[e.name])) : e.markdown, !!cutLines(c.mode, foldOpen[e.name]))}{/if}
-          {#if c.mode === 'preview'}<FoldRow mode={c.mode} open={!!foldOpen[e.name]} lines={c.lines} onclick={() => (foldOpen[e.name] = !foldOpen[e.name])} />{/if}
-        {/if}
-        {#if e.earlier_count && !e.same_as && builds(cards[i].mode, foldOpen[e.name])}
-          <button class="row ohead small muted" onclick={() => (earlierOpen[e.name] = !earlierOpen[e.name])}>{#if earlierOpen[e.name]}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}Earlier versions ({e.earlier_count})</button>
-          {#if earlierOpen[e.name]}<div class="notes"><Changelog markdown={e.earlier} /></div>{/if}
-        {/if}
-      </VersionCard>
-    {/each}
-    {#if info.others.length}<div class="lbl">Other versions</div>{/if}
-    {#each info.others as o (o.file_id)}
-      <div class="oth">
-        <div class="row">
-          <button class="row grow ohead" onclick={() => other(o)}>{#if open[o.file_id] !== undefined}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}<b class="vname" title={o.name}>{o.name}</b><span class="chip">{o.release}</span></button>
-          <span class="tiny muted nowrap">{when(o.date)}</span>
-          <button class="btn sm" disabled={info.locked || !!busy} onclick={() => install(o.file_id, o.older ? 'Rolling back' : 'Updating')}>{o.older ? 'Roll back to' : 'Update to'} {o.version || o.name}</button>
-        </div>
-        {#if o.many_versions}<div class="tiny many row"><Layers size={11} />{o.many_versions}</div>{/if}
-        {#if open[o.file_id] === null}<div class="small muted row"><span class="spinner blue"></span>Loading the changelog</div>
-        {:else if typeof open[o.file_id] === 'string'}
-          {#if open[o.file_id].startsWith('!')}<div class="err small">{open[o.file_id].slice(1)}</div>
-          {:else if !open[o.file_id].trim()}<FilesChanges {base} file={mod.file} project={info.project_id} version={o.file_id} enabled={info.files_changes} />
-          {:else}{@render log(open[o.file_id])}{/if}
-          {#if otherEarlier[o.file_id]}
-            <button class="row ohead small muted" onclick={() => (earlierOpen['o' + o.file_id] = !earlierOpen['o' + o.file_id])}>{#if earlierOpen['o' + o.file_id]}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}Earlier versions ({otherEarlier[o.file_id].count})</button>
-            {#if earlierOpen['o' + o.file_id]}<div class="notes"><Changelog markdown={otherEarlier[o.file_id].text} /></div>{/if}
-          {/if}
-        {/if}
-      </div>
-    {/each}
   {/if}
 {/snippet}
 
@@ -174,38 +210,74 @@
 
 {#if dialog}
   <div class="dialog-back" role="presentation" onclick={(e) => e.target === e.currentTarget && !busy && onClose()}>
-    <div class="box popover col">
-      <h3 class="row">Versions and changelogs<span class="sp"></span><button class="btn sm ghost icon" title="Close" disabled={!!busy} onclick={onClose}><X size={14} /></button></h3>
-      <div class="scroll col">{@render body()}</div>
+    <div class="box popover" class:ready={info} role="dialog" aria-label="Versions and changelogs">
+      <div class="head row">
+        {#if mod.icon}<img src={mod.icon} alt="" width="40" height="40" />{:else}<span class="ph"></span>{/if}
+        <div class="grow"><b class="nm">{mod.name}</b><div class="small muted">{@render status()}</div></div>
+        <button class="btn sm ghost icon" title="Close" disabled={!!busy} onclick={onClose}><X size={14} /></button>
+      </div>
+      <div class="notices col">{@render notices()}</div>
+      {#if info}
+        <div class="panes">
+          <nav class="index" bind:this={indexBox} aria-label="Versions">
+            {#each info.versions as v, i (v.file_id)}
+              <button class="jump" class:row-sel={i === reading} class:row-hover={i !== reading} aria-current={i === reading} title={v.name} onclick={() => jump(i)}>
+                <span class="row"><b class="ell">{v.title}</b>{@render chip(v)}</span>
+                <span class="small muted ell">{when(v.date)}{v.installed ? ' · installed' : ''}</span>
+              </button>
+            {/each}
+          </nav>
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scroll area: the arrow keys scroll it) -->
+          <div class="log" bind:this={logBox} onscroll={follow} tabindex="0" role="region" aria-label="Changelogs">
+            {#each info.versions as v (v.file_id)}{@render section(v)}{/each}
+          </div>
+        </div>
+      {/if}
     </div>
   </div>
 {:else}
-  <div class="col inl">{@render body()}</div>
+  <div class="small muted">{@render status()}</div>
+  <div class="col">{@render notices()}</div>
+  {#if info}<div class="inl" bind:this={logBox}>{#each info.versions as v (v.file_id)}{@render section(v)}{/each}</div>{/if}
 {/if}
 
 <style>
-  .box { width: min(680px, 100%); max-height: calc(100vh - var(--dialog-top) - 16px); gap: 10px; padding: 18px; }
-  .box h3 { margin: 0; font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
-  .scroll { overflow: auto; gap: 10px; min-height: 0; padding-right: 2px; }
-  .inl { gap: 8px; }
-  .col { display: flex; flex-direction: column; }
+  .box { width: min(840px, 100%); display: flex; flex-direction: column; overflow: hidden; }
+  .box.ready { height: 720px; }
+  .head { gap: 12px; padding: 14px 18px; flex: none; }
   .head img, .ph { width: 40px; height: 40px; border-radius: var(--radius); background: var(--raise); flex: none; }
+  .nm { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+  .notices { padding: 0 18px 14px; flex: none; }
+  .notices:not(:has(*)) { display: none; }
+  .panes { flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--line); }
+  .index { width: 210px; flex: none; overflow: auto; border-right: 1px solid var(--line); }
+  .jump { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 14px; text-align: left; border-bottom: 1px solid var(--line); }
+  .jump .row { gap: 6px; }
+  .log { flex: 1; min-width: 0; overflow: auto; position: relative; }
+  .log:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--acc); }
+  /* So the last version can scroll up to the top too. */
+  .log > section:last-child { min-height: 100%; }
+  .line { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; min-height: 45px; padding: 8px 18px; background: var(--popover); border-bottom: 1px solid var(--line); }
+  .line b { font-size: 14px; }
+  .body { padding: 10px 18px 20px; }
+  .inl { margin: 0 -14px; border-top: 1px solid var(--line); }
+  .inl .line { background: var(--surface); padding: 8px 14px; }
+  .inl .body { padding: 8px 14px 16px; }
   .grow { flex: 1; min-width: 0; }
   .wrap { flex-wrap: wrap; }
+  .chip { flex: none; }
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-  .nowrap { white-space: nowrap; }
-  .status b { color: var(--t-acc); font-size: 13px; }
-  .status b.ok { color: var(--t-green); }
-  .oth { background: #ffffff07; border-radius: var(--radius-lg); padding: 7px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .nowrap { white-space: nowrap; flex: none; }
+  .act { min-width: 0; max-width: 100%; }
+  .act :global(svg) { flex: none; }
   .many { color: var(--t-blue); align-items: flex-start; gap: 4px; }
   .many :global(svg) { flex: none; margin-top: 2px; }
   .ohead { gap: 6px; text-align: left; font-size: 12.5px; }
-  .lbl { padding-top: 4px; }
   .locknote { gap: 8px; background: var(--raise); border-radius: var(--radius-lg); padding: 8px 10px; }
-  .notes { background: var(--base); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; max-height: 320px; overflow: auto; overflow-wrap: anywhere; }
-  /* A preview is already cut between lines: no inner scroll box to cut it again. */
-  .notes.cut { max-height: none; overflow: visible; }
-  .icon { padding: 3px 5px; }
+  .icon { padding: 3px 5px; align-self: flex-start; }
   .busy { display: flex; align-items: center; gap: 8px; color: var(--t-gold); }
   .spinner.blue { color: var(--t-blue); }
+  /* Little room: a narrower list, then the list above the changelogs, and a version's button on a second line. */
+  @media (max-width: 760px) { .index { width: 165px; } .line { flex-wrap: wrap; } }
+  @media (max-width: 560px) { .panes { flex-direction: column; } .index { width: auto; height: 28%; border-right: 0; border-bottom: 1px solid var(--line); } }
 </style>
