@@ -273,7 +273,9 @@ pub fn update(store: &Entity<Store>, root: PathBuf, p: &PackFile, f: &Found, pla
         ),
         None => format!("Updating {}", project.name),
     };
+    let guard = store.read(cx).track_pack_update(root.clone(), project.id);
     store.read(cx).spawn_instance_job(&root.clone(), title, move |job| {
+        let _guard = guard;
         match instance_ops::update_pack(&root, &old, &project, &file, job)? {
             instance_ops::Placed::File(new) => {
                 job.detail(format!("Now {}", new.file_name().unwrap_or_default().to_string_lossy()));

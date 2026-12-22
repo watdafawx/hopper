@@ -4540,6 +4540,38 @@ impl Store {
         q.get(root)?.progress.get(&project_id).copied()
     }
 
+    /// Tracks an in-place pack update (Paxi / loose folder) in `update_queue`
+    /// so its row Update button shows live progress just like Mods. Returns a
+    /// handle that clears the entry when dropped.
+    pub fn track_pack_update(&self, root: PathBuf, project_id: u64) -> impl Drop + Send + 'static {
+        struct Guard {
+            queue: Arc<Mutex<HashMap<PathBuf, UpdateQueue>>>,
+            root: PathBuf,
+            pid: u64,
+        }
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(e) = q.get_mut(&self.root) {
+                    e.active.retain(|p| *p != self.pid);
+                    e.progress.remove(&self.pid);
+                    if e.active.is_empty() && e.waiting.is_empty() {
+                        q.remove(&self.root);
+                    }
+                }
+            }
+        }
+        if project_id != 0 {
+            let mut q = self.update_queue.lock().unwrap_or_else(|e| e.into_inner());
+            let e = q.entry(root.clone()).or_default();
+            if !e.active.contains(&project_id) {
+                e.active.push(project_id);
+            }
+            e.progress.insert(project_id, 0.0);
+        }
+        Guard { queue: self.update_queue.clone(), root, pid: project_id }
+    }
+
     /// Mods an update job finished on this instance, not yet let go.
     pub fn recent_updates(&self, root: &Path) -> Vec<Update> {
         let r = self.recent_updates.lock().unwrap_or_else(|e| e.into_inner());
