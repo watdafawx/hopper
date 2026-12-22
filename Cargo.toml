@@ -135,7 +135,7 @@ debug = false
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
+codegen-units = 16
 strip = true
 
 # The exe that replaces G:\Games\Minecraft\hopper.exe after a release: release
