@@ -28,6 +28,12 @@ impl<V: 'static> Part<V> {
             Part { page: page.downgrade(), draw }
         })
     }
+
+    /// A part whose parent decides when to redraw it (via `cx.notify()` on the
+    /// part itself), so unrelated updates to `page` leave its cached tree intact.
+    pub fn manual(page: &Entity<V>, draw: Draw<V>, cx: &mut App) -> Entity<Self> {
+        cx.new(|_| Part { page: page.downgrade(), draw })
+    }
 }
 
 impl<V: 'static> Render for Part<V> {

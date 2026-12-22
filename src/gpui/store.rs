@@ -642,6 +642,8 @@ pub struct Store {
     anims_ready: std::collections::VecDeque<String>,
     /// A [`Store::sweep_anims`] task is running.
     anim_sweep: bool,
+    /// A coalesced `cx.notify()` for background image/anim arrivals is pending.
+    image_notify_due: bool,
     /// Installed projects' categories (`None` until the disk cache is read);
     /// keys being fetched are in `cats_pending`.
     cats: Option<HashMap<String, Vec<String>>>,
@@ -1118,6 +1120,7 @@ impl Store {
             anims: HashMap::new(),
             anims_ready: Default::default(),
             anim_sweep: false,
+            image_notify_due: false,
             cats: None,
             cats_pending: Default::default(),
             updates: HashMap::new(),
@@ -1639,7 +1642,8 @@ impl Store {
                 while wake_rx.try_recv().is_ok() {}
                 crate::wakes::hit(&crate::wakes::STORE_POLL);
                 let msgs: Vec<Msg> = rx.try_iter().collect();
-                if msgs.is_empty() && !dirty.swap(false, Ordering::Relaxed) {
+                let was_dirty = dirty.swap(false, Ordering::Relaxed);
+                if msgs.is_empty() && !was_dirty {
                     if ticked.swap(false, Ordering::Relaxed) {
                         let alive = this.update(cx, |s, cx| {
                             s.job_ticks.update(cx, |_, cx| cx.notify());
@@ -1658,10 +1662,23 @@ impl Store {
                     continue;
                 }
                 ticked.store(false, Ordering::Relaxed);
+                // Background image downloads arrive one by one; coalescing
+                // image-only batches avoids notifying every page 50 times per
+                // Browse results page while keeping non-image updates instant.
+                let images_only = !was_dirty
+                    && !msgs.is_empty()
+                    && msgs
+                        .iter()
+                        .all(|m| matches!(m, Msg::Image { .. } | Msg::ImagesProbed(_) | Msg::Anim { .. }));
                 let alive = this.update(cx, |store, cx| {
                     for m in msgs {
                         store.handle(m, cx);
                     }
+                    if images_only {
+                        store.notify_images_soon(cx);
+                        return;
+                    }
+                    store.image_notify_due = false;
                     store.retry_disk(cx);
                     store.peer_tick(cx);
                     // A sync, a mod change or a new server list may have
@@ -1674,6 +1691,25 @@ impl Store {
                 }
             }
         })
+    }
+
+    /// Coalesces bursts of background image/anim arrivals into one `Store`
+    /// notification (matching `thumbs::REDRAW_AFTER`) so scrolling Browse
+    /// doesn't trigger a full redraw per downloaded thumbnail.
+    fn notify_images_soon(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.image_notify_due, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+            this.update(cx, |store, cx| {
+                if std::mem::take(&mut store.image_notify_due) {
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn handle(&mut self, msg: Msg, cx: &mut Context<Self>) {

@@ -12,7 +12,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
@@ -313,6 +313,72 @@ struct RowsFor {
     global: HashMap<u64, &'static str>,
     /// The bookmarks, when they're shown instead of the search results.
     saved: Option<Vec<cf::Mod>>,
+    /// Paired Hopper Servers, snapshotted once per render instead of per card.
+    panels: Vec<(String, String)>,
+    /// Bookmarked project ids (CurseForge numeric ids, Modrinth string ids),
+    /// snapshotted once per render instead of locking the bookmarks mutex twice per card.
+    bookmarked_cf: HashSet<u64>,
+    bookmarked_mr: HashSet<String>,
+}
+
+impl RowsFor {
+    fn is_bookmarked(&self, m: &cf::Mod) -> bool {
+        match &m.modrinth {
+            Some(id) => self.bookmarked_mr.contains(id),
+            None => self.bookmarked_cf.contains(&m.id),
+        }
+    }
+}
+
+/// Per-card formatted metadata cached across scroll frames so `stats()`
+/// doesn't re-parse dates or re-sort game versions/loaders on every scroll tick.
+#[derive(Clone)]
+struct CardMeta {
+    downloads: SharedString,
+    updated: SharedString,
+    mc_version: Option<SharedString>,
+    loaders: Vec<&'static str>,
+}
+
+/// Separate view for the results list's vertical scrollbar so its fade-in/out
+/// animation frames (`window.request_animation_frame`) notify only this layer
+/// instead of busting the cached `results` Part and rebuilding every visible card.
+struct ListScrollbar {
+    list: ListState,
+    results: WeakEntity<Part<BrowseView>>,
+    last_scroll: Rc<Cell<(usize, u32)>>,
+}
+
+impl Render for ListScrollbar {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (list, results, last_scroll) =
+            (self.list.clone(), self.results.clone(), self.last_scroll.clone());
+        div()
+            .size_full()
+            .vertical_scrollbar(&self.list)
+            .child(
+                // Runs in paint, after `results` Part has already updated
+                // `last_scroll` if it rendered this frame. A mismatch here
+                // means a scrollbar thumb drag or track click mutated
+                // `ListState` without notifying `results`.
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, _, cx| {
+                        let top = list.logical_scroll_top();
+                        let key = (top.item_ix, f32::from(top.offset_in_item).to_bits());
+                        if last_scroll.get() != key {
+                            last_scroll.set(key);
+                            let results = results.clone();
+                            cx.defer(move |cx| {
+                                results.update(cx, |_, cx| cx.notify()).ok();
+                            });
+                        }
+                    },
+                )
+                .absolute()
+                .size_0(),
+            )
+    }
 }
 
 /// How long the mouse rests on a result before Browse works out what
@@ -508,6 +574,21 @@ pub struct BrowseView {
     desc: Entity<widgets::DescView>,
     /// The filter and results columns (made on first draw, see [`Part`]).
     parts: Option<(Entity<Part<Self>>, Entity<Part<Self>>, Entity<Part<Self>>)>,
+    /// Fingerprint of the inputs `filters()` reads, so the cached `filters`
+    /// Part is only invalidated when filter state actually changes.
+    last_filters_sig: Option<u64>,
+    /// Separate view for the results list's scrollbar (see [`ListScrollbar`]).
+    list_scrollbar: Option<Entity<ListScrollbar>>,
+    /// Last observed scroll position of `self.list`, shared with `ListScrollbar`
+    /// so scrollbar drags/clicks still notify the cached `results` Part without
+    /// double-rendering normal wheel scroll frames.
+    last_list_scroll: Rc<Cell<(usize, u32)>>,
+    /// Single on-demand popup menu for card right-clicks and "Make a server"
+    /// dropdowns, avoiding per-card `ContextMenu` / `Popover` entity overhead.
+    card_menu: Option<(Point<Pixels>, Entity<PopupMenu>, Subscription)>,
+    /// Cached per-project card display strings (`downloads`, relative date,
+    /// MC version, loaders), cleared on new queries.
+    card_meta: std::cell::RefCell<HashMap<u64, CardMeta>>,
     /// Where the results and the panel drew animated logos, and the layer
     /// that plays them over the page (see `logos.rs`). A peek has no layer
     /// of its own: the page it's docked in may share its (see
@@ -651,7 +732,9 @@ impl BrowseView {
             error: None,
             generation: 0,
             query_gen: 0,
-            list: ListState::new(1, ListAlignment::Top, px(600.)),
+            // Keep overdraw modest (about one card ahead) so pagination and
+            // fast scrolling don't measure 6 off-screen cards in one frame.
+            list: ListState::new(1, ListAlignment::Top, px(120.)),
             list_ids: std::cell::RefCell::new(vec![LIST_END]),
             hover_plan: None,
             left: None,
@@ -730,6 +813,11 @@ impl BrowseView {
             _issues_debounce: None,
             desc,
             parts: None,
+            last_filters_sig: None,
+            list_scrollbar: None,
+            last_list_scroll: Rc::new(Cell::new((0, 0))),
+            card_menu: None,
+            card_meta: Default::default(),
             logos: Default::default(),
             logo_layer: None,
             _debounce: None,
@@ -875,6 +963,7 @@ impl BrowseView {
             self.loading = false;
             self.error = None;
             self.fresh.clear();
+            self.card_meta.borrow_mut().clear();
             self._check = None;
             self.results_key = m.key;
             self.searched_text = self.text.clone();
@@ -1437,6 +1526,7 @@ impl BrowseView {
             self.stash_list();
             self.query_gen += 1;
             self.fresh.clear();
+            self.card_meta.borrow_mut().clear();
             self._check = None;
             self.key_want = None;
             self.list.scroll_to(ListOffset::default());
@@ -1590,7 +1680,14 @@ impl BrowseView {
     /// or one built from the client pack) and one "Make a server" button.
     /// Its menu says where (this PC or a paired Hopper Server, the place
     /// Browse was opened for first) and offers the server files' download.
-    fn server_badge(&self, m: &cf::Mod, id: ElementId, long: bool, cx: &Context<Self>) -> Option<AnyElement> {
+    fn server_badge(
+        &self,
+        m: &cf::Mod,
+        id: ElementId,
+        long: bool,
+        panels_override: Option<&[(String, String)]>,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         if !hopper::browse::is_modpack(m, self.class) {
             return None;
         }
@@ -1609,7 +1706,10 @@ impl BrowseView {
             None => widgets::chip(theme.warning).child("From client pack"),
         };
         let (store, name, pack) = (self.store.clone(), m.name.clone(), m.clone());
-        let panels = paired_panels(&self.store, cx);
+        let panels = match panels_override {
+            Some(p) => p.to_vec(),
+            None => paired_panels(&self.store, cx),
+        };
         let host_for = self.host_for.clone();
         let button = Button::new(id).xsmall().outline().icon(IconName::Server).when(!compact, |b| b.label("Make a server"));
         let button = match (&files, panels.is_empty()) {
@@ -1623,6 +1723,20 @@ impl BrowseView {
                     crate::host_dialog::open_for_client_pack(store.clone(), pack.clone(), None, window, cx)
                 })
                 .into_any_element(),
+            _ if !long => {
+                let (m, panels, files) = (pack, panels, files);
+                button
+                    .tooltip(if files.is_some() {
+                        "Make a server from the pack author's server files"
+                    } else {
+                        "This pack has no server files: Hopper builds a server from the pack, leaving client-only mods out"
+                    })
+                    .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.open_server_menu(m.clone(), files.clone(), panels.clone(), e.position(), window, cx);
+                    }))
+                    .into_any_element()
+            }
             _ => button
                 .tooltip(if files.is_some() {
                     "Make a server from the pack author's server files"
@@ -1946,6 +2060,7 @@ impl BrowseView {
             self.loading = false;
             self.error = None;
             self.fresh.clear();
+            self.card_meta.borrow_mut().clear();
             self._check = None;
             self.results_key = snap.key;
             self.searched_text = p.text;
@@ -3359,10 +3474,12 @@ impl BrowseView {
     fn result_card(
         &self,
         m: &cf::Mod,
-        target: Option<&Instance>,
-        global: &HashMap<u64, &'static str>,
+        rows: &RowsFor,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let target = rows.target.as_deref();
+        let global = &rows.global;
+        let saved = rows.is_bookmarked(m);
         let store = self.store.read(cx);
         let theme = cx.theme();
         let icon = m.icon().and_then(|u| store.image(u)).map(Path::to_path_buf);
@@ -3643,7 +3760,7 @@ impl BrowseView {
         let actions = h_flex()
             .flex_none()
             .gap_1()
-            .children(self.server_badge(m, id("server"), false, cx))
+            .children(self.server_badge(m, id("server"), false, Some(&rows.panels), cx))
             .when(off, |r| {
                 let tip: SharedString = match target {
                     Some(t) => format!("Disabled in {}. Updating keeps it disabled.", t.name),
@@ -3660,7 +3777,7 @@ impl BrowseView {
                 )
             })
             .child(action)
-            .child(self.bookmark_button(m, id("bookmark"), cx));
+            .child(self.bookmark_button_state(m, saved, id("bookmark"), cx));
         let (actions_beside, actions_under) = if stacked { (None, Some(actions)) } else { (Some(actions), None) };
         h_flex()
             .id(id("card"))
@@ -3716,42 +3833,16 @@ impl BrowseView {
                             }),
                     )
                     .child(div().text_sm().truncate().child(m.summary.clone()))
-                    .child(stats(m, false, self.on_category(m, cx), cx).pt_0p5())
+                    .child(self.card_stats(m, cx).pt_0p5())
                     .children(actions_under.map(|a| a.pt_1())),
             )
             .children(actions_beside)
-            .context_menu({
-                let (view, m) = (cx.entity(), m.clone());
-                let saved = hopper::bookmarks::with(|b| b.has(&m));
-                let site = if m.modrinth.is_some() { "Modrinth" } else { "CurseForge" };
-                move |menu, _, _| {
-                    let (v1, v2, m1, m2) = (view.clone(), view.clone(), m.clone(), m.clone());
-                    let (url1, url2) = (m.page(), m.page());
-                    menu.item(
-                        PopupMenuItem::new("Open").icon(IconName::PanelRight).on_click(move |_, _, cx| {
-                            v1.update(cx, |this, cx| this.open_detail(m1.clone(), cx))
-                        }),
-                    )
-                    .item(
-                        PopupMenuItem::new(if saved { "Remove bookmark" } else { "Bookmark" })
-                            .icon(if saved { IconName::BookmarkCheck } else { IconName::Bookmark })
-                            .on_click(move |_, window, cx| {
-                                v2.update(cx, |this, cx| this.toggle_bookmark(&m2, window, cx))
-                            }),
-                    )
-                    .separator()
-                    .item(
-                        PopupMenuItem::new(format!("Open on {site}"))
-                            .icon(IconName::ExternalLink)
-                            .on_click(move |_, _, cx| cx.open_url(&url1)),
-                    )
-                    .item(
-                        PopupMenuItem::new("Copy link").icon(IconName::Copy).on_click(move |_, _, cx| {
-                            crate::clip_watch::ignore(&url2);
-                            cx.write_to_clipboard(ClipboardItem::new_string(url2.clone()))
-                        }),
-                    )
-                }
+            .on_mouse_down(MouseButton::Right, {
+                let m = m.clone();
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_card_menu(m.clone(), saved, e.position, window, cx);
+                })
             })
             .into_any_element()
     }
@@ -3839,6 +3930,10 @@ impl BrowseView {
     /// The bookmark toggle for `m`: filled once it's saved.
     fn bookmark_button(&self, m: &cf::Mod, id: ElementId, cx: &Context<Self>) -> Button {
         let saved = hopper::bookmarks::with(|b| b.has(m));
+        self.bookmark_button_state(m, saved, id, cx)
+    }
+
+    fn bookmark_button_state(&self, m: &cf::Mod, saved: bool, id: ElementId, cx: &Context<Self>) -> Button {
         let m = m.clone();
         Button::new(id)
             .small()
@@ -3932,26 +4027,26 @@ impl BrowseView {
         )
     }
 
-    fn results(&self, target: Option<std::sync::Arc<Instance>>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let global = target
-            .as_ref()
-            .and_then(|t| self.global.get(&t.root))
-            .cloned()
-            .unwrap_or_default();
-        let saved = self.bookmarked.then(|| self.bookmark_results());
+    fn results_header(
+        &self,
+        target: Option<&Instance>,
+        saved_len: Option<usize>,
+        some_need_target: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let is_pack = self.class == cf::CLASS_MODPACKS;
         let room = self.results_room.get();
         let short_count = room < COUNT_SHORT;
-        let note = match &saved {
-            Some(list) if list.is_empty() && self.text.is_empty() => {
+        let note = match saved_len {
+            Some(0) if self.text.is_empty() => {
                 "No bookmarks yet: click the bookmark beside a project's Install to save it here.".to_string()
             }
-            Some(list) => format!("{} bookmarked", list.len()),
+            Some(n) => format!("{n} bookmarked"),
             None if short_count => format!("{} results", total_label(self.total)),
             None => format!("{} results on ", total_label(self.total)),
         };
         // The site's name, in its color, after "results on".
-        let site_name = (saved.is_none() && !short_count).then(|| {
+        let site_name = (saved_len.is_none() && !short_count).then(|| {
             div()
                 .flex_none()
                 .text_sm()
@@ -3962,17 +4057,123 @@ impl BrowseView {
         // Browsing the other site than the target's pack: what's installed
         // from here doesn't come from where the pack's mods do.
         let off_site = target
-            .as_ref()
             .filter(|_| !self.bookmarked && !is_pack)
             .and_then(|t| t.pack.as_ref().map(|p| ((t.name.clone(), t.root.to_string_lossy().into_owned()), hopper::modrinth::is_mr(p.project_id))))
             .filter(|(_, pack_mr)| *pack_mr != self.modrinth);
-        let some_need_target = match &saved {
-            Some(list) => list.iter().any(|m| !hopper::browse::is_modpack(m, self.class)),
-            None => !is_pack,
-        };
         if some_need_target && target.is_none() {
             tail.push_str(" · pick an instance on the left to install");
         }
+        let sort_bar = saved_len.is_none().then(|| self.sort_bar(sort_level(room), cx));
+        let did_you_mean = self.did_you_mean_row(saved_len.is_none(), cx);
+        let theme = cx.theme();
+        // Under the search row (`search_row`, drawn by the page).
+        v_flex()
+            .px_6()
+            .pt_2()
+            .pb_3()
+            .gap_2()
+            .children(did_you_mean)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        // Narrow (beside a project), the count is cut
+                        // short instead of running under Sort.
+                        h_flex()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(widgets::caption(note, cx).min_w_0().truncate())
+                            .children(site_name)
+                            .when(!tail.is_empty(), |r| r.child(widgets::caption(tail, cx))),
+                    )
+                    .when(self.loading && saved_len.is_none(), |r| r.child(Spinner::new().xsmall()))
+                    .when_some(sort_bar, |r, b| r.child(div().flex_1()).child(b)),
+            )
+            .when_some(self.error.clone(), |r, e| {
+                let retry = e.starts_with("Couldn't load results");
+                r.child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().min_w_0().text_sm().text_color(theme.danger).child(e.clone()))
+                        .children(widgets::cf_key_fix("search-cf-key", &e))
+                        .when(retry, |r| {
+                            r.child(
+                                Button::new("search-retry")
+                                    .xsmall()
+                                    .outline()
+                                    .icon(IconName::RefreshCw)
+                                    .label("Retry")
+                                    .on_click(cx.listener(|this, _, _, cx| this.run_search(false, cx))),
+                            )
+                        }),
+                )
+            })
+            .when_some(off_site, |r, ((name, place), pack_mr)| {
+                let (here, home) = if self.modrinth {
+                    ("Modrinth", "CurseForge")
+                } else {
+                    ("CurseForge", "Modrinth")
+                };
+                let key = hopper::settings::notice_key(&place, "off-site", here);
+                let body = h_flex()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .rounded(theme.radius_lg)
+                        .border_1()
+                        .border_color(theme.warning.opacity(0.4))
+                        .bg(theme.warning.opacity(0.08))
+                        .text_sm()
+                        .text_color(theme.warning)
+                        .child(Icon::new(IconName::TriangleAlert).small().flex_none())
+                        .child(div().flex_1().min_w_0().child(format!(
+                            "You're browsing {here}. {name} is a {home} pack: mods installed from here (and what they need) come from {here}."
+                        )))
+                        .child(
+                            Button::new("browse-switch-site")
+                                .small()
+                                .outline()
+                                .label(format!("Switch to {home}"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.set_source(pack_mr, window, cx)
+                                })),
+                        );
+                r.children(widgets::closable_notice(
+                    body,
+                    key,
+                    widgets::Closed::Chip,
+                    format!("{name} is a {home} pack"),
+                    theme.warning,
+                    &self.store,
+                    cx,
+                ))
+            })
+            .when(!self.modrinth && cf::api_key().is_none(), |r| {
+                r.child(
+                    Button::new("browse-open-settings")
+                        .small()
+                        .outline()
+                        .label("Open Settings")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(BrowseEvent::OpenSettings))),
+                )
+            })
+            .when(!self.bookmarked && self.modrinth && self.class == cf::CLASS_WORLDS, |r| {
+                r.child(widgets::caption(
+                    "Modrinth doesn't host worlds; switch to CurseForge for maps.",
+                    cx,
+                ))
+            })
+    }
+
+    fn results_body(&self, target: Option<std::sync::Arc<Instance>>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let top = self.list.logical_scroll_top();
+        self.last_list_scroll.set((top.item_ix, f32::from(top.offset_in_item).to_bits()));
+        let global = target
+            .as_ref()
+            .and_then(|t| self.global.get(&t.root))
+            .cloned()
+            .unwrap_or_default();
+        let saved = self.bookmarked.then(|| self.bookmark_results());
         self.sync_list(saved.as_deref().unwrap_or(&self.results));
         // The saved list says its own emptiness in the line above it.
         let void = if saved.is_some() {
@@ -3980,156 +4181,60 @@ impl BrowseView {
         } else {
             results_void(self.results.len(), self.searched, self.loading, self.error.is_some(), &self.searched_text)
         };
-        let sort_bar = saved.is_none().then(|| self.sort_bar(sort_level(room), cx));
-        let did_you_mean = self.did_you_mean_row(saved.is_none(), cx);
-        let theme = cx.theme();
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            // A hint of the site's color, so it's clear where results come
-            // from (the saved list mixes both).
-            .child(
-                // Under the search row (`search_row`, drawn by the page).
-                v_flex()
+        let (bookmarked_cf, bookmarked_mr) = hopper::bookmarks::with(|b| {
+            let mut cf_ids = HashSet::new();
+            let mut mr_ids = HashSet::new();
+            for item in b.list() {
+                if item.modrinth.is_empty() {
+                    cf_ids.insert(item.id);
+                } else {
+                    mr_ids.insert(item.modrinth.clone());
+                }
+            }
+            (cf_ids, mr_ids)
+        });
+        let panels = paired_panels(&self.store, cx);
+        div()
+            .relative()
+            .size_full()
+            .child(match void {
+                // Nothing to list yet: the shapes of rows while the
+                // first search runs, or why it came back empty.
+                ResultsVoid::Skeleton => v_flex()
+                    .size_full()
                     .px_6()
-                    .pt_2()
-                    .pb_3()
-                    .gap_2()
-                    .children(did_you_mean)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                // Narrow (beside a project), the count is cut
-                                // short instead of running under Sort.
-                                h_flex()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .child(widgets::caption(note, cx).min_w_0().truncate())
-                                    .children(site_name)
-                                    .when(!tail.is_empty(), |r| r.child(widgets::caption(tail, cx))),
-                            )
-                            .when(self.loading && saved.is_none(), |r| r.child(Spinner::new().xsmall()))
-                            .when_some(sort_bar, |r, b| r.child(div().flex_1()).child(b)),
+                    .child(widgets::skeleton_rows(8, rems(4.), cx))
+                    .into_any_element(),
+                ResultsVoid::NoResults(title, hint) => {
+                    widgets::empty_state(IconName::SearchX, title, Some(hint.into()), cx)
+                        .into_any_element()
+                }
+                ResultsVoid::Rows => self
+                    .result_list(
+                        Rc::new(RowsFor { target, global, saved: saved.clone(), panels, bookmarked_cf, bookmarked_mr }),
+                        cx,
                     )
-                    .when_some(self.error.clone(), |r, e| {
-                        let retry = e.starts_with("Couldn't load results");
-                        r.child(
-                            h_flex()
-                                .gap_2()
-                                .child(div().min_w_0().text_sm().text_color(theme.danger).child(e.clone()))
-                                .children(widgets::cf_key_fix("search-cf-key", &e))
-                                .when(retry, |r| {
-                                    r.child(
-                                        Button::new("search-retry")
-                                            .xsmall()
-                                            .outline()
-                                            .icon(IconName::RefreshCw)
-                                            .label("Retry")
-                                            .on_click(cx.listener(|this, _, _, cx| this.run_search(false, cx))),
-                                    )
-                                }),
-                        )
-                    })
-                    .when_some(off_site, |r, ((name, place), pack_mr)| {
-                        let (here, home) = if self.modrinth {
-                            ("Modrinth", "CurseForge")
-                        } else {
-                            ("CurseForge", "Modrinth")
-                        };
-                        let key = hopper::settings::notice_key(&place, "off-site", here);
-                        let body = h_flex()
-                                .gap_2()
-                                .px_3()
-                                .py_2()
-                                .rounded(theme.radius_lg)
-                                .border_1()
-                                .border_color(theme.warning.opacity(0.4))
-                                .bg(theme.warning.opacity(0.08))
-                                .text_sm()
-                                .text_color(theme.warning)
-                                .child(Icon::new(IconName::TriangleAlert).small().flex_none())
-                                .child(div().flex_1().min_w_0().child(format!(
-                                    "You're browsing {here}. {name} is a {home} pack: mods installed from here (and what they need) come from {here}."
-                                )))
-                                .child(
-                                    Button::new("browse-switch-site")
-                                        .small()
-                                        .outline()
-                                        .label(format!("Switch to {home}"))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.set_source(pack_mr, window, cx)
-                                        })),
-                                );
-                        r.children(widgets::closable_notice(
-                            body,
-                            key,
-                            widgets::Closed::Chip,
-                            format!("{name} is a {home} pack"),
-                            theme.warning,
-                            &self.store,
-                            cx,
-                        ))
-                    })
-                    .when(!self.modrinth && cf::api_key().is_none(), |r| {
-                        r.child(
-                            Button::new("browse-open-settings")
+                    .into_any_element(),
+            })
+            .when(!self.fresh.is_empty() && saved.is_none(), |r| {
+                let n = self.fresh.len();
+                r.child(
+                    h_flex().absolute().top_2().left_0().right_0().justify_center().child(
+                        // Occluded, so the click doesn't also open the card below.
+                        div().occlude().child(
+                            site_primary(Button::new("browse-fresh"), self.modrinth, cx)
                                 .small()
-                                .outline()
-                                .label("Open Settings")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(BrowseEvent::OpenSettings))),
-                        )
-                    })
-                    .when(!self.bookmarked && self.modrinth && self.class == cf::CLASS_WORLDS, |r| {
-                        r.child(widgets::caption(
-                            "Modrinth doesn't host worlds; switch to CurseForge for maps.",
-                            cx,
-                        ))
-                    }),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(match void {
-                        // Nothing to list yet: the shapes of rows while the
-                        // first search runs, or why it came back empty.
-                        ResultsVoid::Skeleton => v_flex()
-                            .size_full()
-                            .px_6()
-                            .child(widgets::skeleton_rows(8, rems(4.), cx))
-                            .into_any_element(),
-                        ResultsVoid::NoResults(title, hint) => {
-                            widgets::empty_state(IconName::SearchX, title, Some(hint.into()), cx)
-                                .into_any_element()
-                        }
-                        ResultsVoid::Rows => self
-                            .result_list(Rc::new(RowsFor { target, global, saved: saved.clone() }), cx)
-                            .into_any_element(),
-                    })
-                    .vertical_scrollbar(&self.list)
-                    .when(!self.fresh.is_empty() && saved.is_none(), |r| {
-                        let n = self.fresh.len();
-                        r.child(
-                            h_flex().absolute().top_2().left_0().right_0().justify_center().child(
-                                // Occluded, so the click doesn't also open the card below.
-                                div().occlude().child(
-                                    site_primary(Button::new("browse-fresh"), self.modrinth, cx)
-                                        .small()
-                                        .icon(IconName::ArrowUp)
-                                        .label(if n == 1 { "1 new result".to_string() } else { format!("{n} new results") })
-                                        .tooltip("Back to the top, with the new ones")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.show_fresh();
-                                            cx.notify();
-                                        })),
-                                ),
-                            ),
-                        )
-                    }),
-            )
+                                .icon(IconName::ArrowUp)
+                                .label(if n == 1 { "1 new result".to_string() } else { format!("{n} new results") })
+                                .tooltip("Back to the top, with the new ones")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_fresh();
+                                    cx.notify();
+                                })),
+                        ),
+                    ),
+                )
+            })
     }
 
     /// What the list shows: the saved bookmarks or the search results.
@@ -4287,7 +4392,7 @@ impl BrowseView {
             return div()
                 .px_6()
                 .pb_2()
-                .child(self.result_card(m, rows.target.as_deref(), &rows.global, cx))
+                .child(self.result_card(m, rows, cx))
                 .into_any_element();
         }
         let searching = rows.saved.is_none();
@@ -4548,7 +4653,7 @@ impl BrowseView {
                                 };
                                 widgets::link_pill("site", icon, site_label, page, site_fg).into_any_element()
                             })
-                            .children(self.server_badge(m, "detail-server".into(), true, cx))
+                            .children(self.server_badge(m, "detail-server".into(), true, None, cx))
                             .children(m.links.extra().into_iter().map(|(label, url)| {
                                 let url = url.to_string();
                                 // The source link carries its git host's logo
@@ -6544,6 +6649,252 @@ fn source_stats(o: &hopper::sources::page::Origin, cx: &App) -> Div {
         .when(!o.license.is_empty(), |r| r.child(stat(IconName::BookOpen, o.license.clone(), cx)))
 }
 
+impl BrowseView {
+    fn open_popup_menu(
+        &mut self,
+        at: Point<Pixels>,
+        build: impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut build = Some(build);
+        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+            match build.take() {
+                Some(f) => f(menu, window, cx),
+                None => menu,
+            }
+        });
+        menu.focus_handle(cx).focus(window, cx);
+        let sub = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+            this.card_menu = None;
+            cx.notify();
+        });
+        self.card_menu = Some((at, menu, sub));
+        cx.notify();
+    }
+
+    fn open_card_menu(
+        &mut self,
+        m: cf::Mod,
+        saved: bool,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.entity();
+        let site = if m.modrinth.is_some() { "Modrinth" } else { "CurseForge" };
+        self.open_popup_menu(
+            at,
+            move |menu, _, _| {
+                let (v1, v2, m1, m2) = (view.clone(), view.clone(), m.clone(), m.clone());
+                let (url1, url2) = (m.page(), m.page());
+                menu.item(
+                    PopupMenuItem::new("Open").icon(IconName::PanelRight).on_click(move |_, _, cx| {
+                        v1.update(cx, |this, cx| this.open_detail(m1.clone(), cx))
+                    }),
+                )
+                .item(
+                    PopupMenuItem::new(if saved { "Remove bookmark" } else { "Bookmark" })
+                        .icon(if saved { IconName::BookmarkCheck } else { IconName::Bookmark })
+                        .on_click(move |_, window, cx| {
+                            v2.update(cx, |this, cx| this.toggle_bookmark(&m2, window, cx))
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new(format!("Open on {site}"))
+                        .icon(IconName::ExternalLink)
+                        .on_click(move |_, _, cx| cx.open_url(&url1)),
+                )
+                .item(
+                    PopupMenuItem::new("Copy link").icon(IconName::Copy).on_click(move |_, _, cx| {
+                        crate::clip_watch::ignore(&url2);
+                        cx.write_to_clipboard(ClipboardItem::new_string(url2.clone()))
+                    }),
+                )
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn open_server_menu(
+        &mut self,
+        pack: cf::Mod,
+        files: Option<ServerFiles>,
+        panels: Vec<(String, String)>,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (store, name, host_for) = (self.store.clone(), pack.name.clone(), self.host_for.clone());
+        self.open_popup_menu(
+            at,
+            move |mut menu, _, _| {
+                for (panel, label) in host_places(&panels, &host_for, "On this PC…", "On ") {
+                    let (s, n, p) = (store.clone(), name.clone(), pack.clone());
+                    let f = files.clone();
+                    menu = menu.item(PopupMenuItem::new(label).icon(IconName::Server).on_click(move |_, window, cx| {
+                        s.update(cx, |s, cx| s.set_server_tools(true, cx));
+                        match &f {
+                            Some(f) => crate::host_dialog::open_for_files(s.clone(), f.clone(), n.clone(), panel.clone(), window, cx),
+                            None => crate::host_dialog::open_for_client_pack(s.clone(), p.clone(), panel.clone(), window, cx),
+                        }
+                    }));
+                }
+                if let Some(f) = files {
+                    let (s1, n1, pid) = (store.clone(), name.clone(), pack.id);
+                    let (s2, p2, at) = (store.clone(), pack.clone(), host_for.clone().flatten());
+                    menu = menu
+                        .separator()
+                        .item(
+                            PopupMenuItem::new("Build from the client pack instead…")
+                                .icon(IconName::ServerCog)
+                                .on_click(move |_, window, cx| {
+                                    s2.update(cx, |s, cx| s.set_server_tools(true, cx));
+                                    crate::host_dialog::open_for_client_pack(s2.clone(), p2.clone(), at.clone(), window, cx)
+                                }),
+                        )
+                        .item(PopupMenuItem::new("Download the server files…").icon(IconName::Download).on_click(
+                            move |_, _, cx| {
+                                s1.update(cx, |s, _| s.note_server_files(pid));
+                                crate::dialogs::save_server_files(s1.clone(), f.clone(), n1.clone(), cx)
+                            },
+                        ));
+                }
+                menu
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn card_stats(&self, m: &cf::Mod, cx: &Context<Self>) -> Div {
+        let meta = {
+            let mut cache = self.card_meta.borrow_mut();
+            cache
+                .entry(m.id)
+                .or_insert_with(|| CardMeta {
+                    downloads: human_count(m.download_count).into(),
+                    updated: hopper::time::relative(&m.date_modified).to_lowercase().into(),
+                    mc_version: if hopper::browse::is_modpack(m, 0) {
+                        m.game_versions().into_iter().next().map(|v| format!("MC {v}").into())
+                    } else {
+                        None
+                    },
+                    loaders: if hopper::browse::is_modpack(m, 0) {
+                        m.loaders().into_iter().take(2).collect()
+                    } else {
+                        Vec::new()
+                    },
+                })
+                .clone()
+        };
+        stats_card(m, &meta, self.on_category(m, cx), cx)
+    }
+
+    /// Fingerprint of every input `filters()` reads, so the cached `filters`
+    /// Part is invalidated only when filter state actually changes.
+    fn filters_sig(&mut self, target: Option<&Instance>, cx: &App) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.modrinth.hash(&mut h);
+        self.class.hash(&mut h);
+        self.bookmarked.hash(&mut h);
+        self.game_version.hash(&mut h);
+        std::mem::discriminant(&self.loader).hash(&mut h);
+        self.category.hash(&mut h);
+        self.target.hash(&mut h);
+        self.dest.hash(&mut h);
+        if let Some(inst) = target {
+            self.dest_for(inst, cx).hash(&mut h);
+        }
+        self.versions.len().hash(&mut h);
+        self.versions.first().hash(&mut h);
+        self.versions.last().hash(&mut h);
+        let cat_key = self.category_key();
+        let store = self.store.read(cx);
+        if let Some(cats) = self.categories.get(&cat_key) {
+            cats.len().hash(&mut h);
+            cats.first().map(|c| c.id).hash(&mut h);
+            cats.last().map(|c| c.id).hash(&mut h);
+            cats.iter().filter(|c| store.image(&c.icon_url).is_some()).count().hash(&mut h);
+        } else {
+            0usize.hash(&mut h);
+        }
+        let insts = store.instances();
+        insts.len().hash(&mut h);
+        for i in insts {
+            i.root.hash(&mut h);
+            i.name.hash(&mut h);
+            i.icon.as_deref().and_then(|u| store.image(u)).is_some().hash(&mut h);
+        }
+        hopper::bookmarks::with(|b| b.list().len()).hash(&mut h);
+        cx.theme().theme_name().hash(&mut h);
+        store.settings().zoom.hash(&mut h);
+        h.finish()
+    }
+}
+
+fn stats_card(m: &cf::Mod, meta: &CardMeta, on_cat: Option<OnCategory>, cx: &App) -> Div {
+    let cats: Vec<(u64, &str)> = m.categories.iter().take(3).map(|c| (c.id, c.name.as_str())).collect();
+    let (muted, fg) = (cx.theme().muted_foreground, cx.theme().foreground);
+    let n = cats.len();
+    let names = cats.into_iter().enumerate().map(|(i, (id, name))| {
+        let text = if i + 1 < n { format!("{name},") } else { name.to_string() };
+        let fit = |d: Div| d.min_w_0().truncate().flex_shrink(1000f32.powi(i as i32));
+        match &on_cat {
+            Some(f) => {
+                let f = f.clone();
+                fit(div())
+                    .id(ElementId::Name(format!("cat:{}:{id}", m.id).into()))
+                    .clickable(cx)
+                    .hover(move |s| s.text_color(fg).underline())
+                    .child(text)
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        f(id, window, cx)
+                    })
+                    .into_any_element()
+            }
+            None => fit(div()).child(text).into_any_element(),
+        }
+    });
+    let cats: Vec<AnyElement> = names.collect();
+    let theme = cx.theme();
+    let mut runs_on = Vec::new();
+    if let Some(v) = &meta.mc_version {
+        runs_on.push(h_flex().flex_none().text_color(crate::theme::ink(theme.muted_foreground).opacity(0.9)).child(v.clone()));
+    }
+    for &name in &meta.loaders {
+        let logo = match crate::brand::loader(name) {
+            Some(widgets::PickIcon::Svg(path, color)) => Icon::new(IconName::Blocks).path(path).xsmall().text_color(color),
+            _ => Icon::new(IconName::Blocks).xsmall().text_color(theme.muted_foreground),
+        };
+        runs_on.push(h_flex().gap_1().flex_none().text_color(crate::theme::ink(theme.muted_foreground).opacity(0.9)).child(logo).child(name));
+    }
+    h_flex()
+        .gap_3()
+        .text_xs()
+        .min_w_0()
+        .child(stat(IconName::Download, meta.downloads.clone(), cx))
+        .when(!meta.updated.is_empty(), |r| {
+            r.child(stat(IconName::RefreshCw, meta.updated.clone(), cx))
+        })
+        .children(runs_on)
+        .when(!cats.is_empty(), |r| {
+            r.child(
+                h_flex()
+                    .gap_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_color(muted)
+                    .child(Icon::new(IconName::Tag).xsmall().flex_none())
+                    .children(cats),
+            )
+        })
+}
+
 fn stats(m: &cf::Mod, full: bool, on_cat: Option<OnCategory>, cx: &App) -> Div {
     let updated = hopper::time::relative(&m.date_modified);
     let created = hopper::time::relative(&m.date_created);
@@ -6903,7 +7254,7 @@ impl Render for BrowseView {
             .get_or_insert_with(|| {
                 // Each part's logos are marked again as it lays out.
                 (
-                    Part::new(
+                    Part::manual(
                         &view,
                         |b, me, w, cx| {
                             b.logos.clear(me);
@@ -6917,7 +7268,7 @@ impl Render for BrowseView {
                         |b, me, _, cx| {
                             b.logos.clear(me);
                             let t = b.target(cx);
-                            b.results(t, cx).into_any_element()
+                            b.results_body(t, cx).into_any_element()
                         },
                         cx,
                     ),
@@ -6933,6 +7284,19 @@ impl Render for BrowseView {
                 )
             })
             .clone();
+        let list_scrollbar = self
+            .list_scrollbar
+            .get_or_insert_with(|| {
+                let (list, results, last_scroll) =
+                    (self.list.clone(), results.downgrade(), self.last_list_scroll.clone());
+                cx.new(|_| ListScrollbar { list, results, last_scroll })
+            })
+            .clone();
+        let target = self.target(cx);
+        let filters_sig = self.filters_sig(target.as_deref(), cx);
+        if self.last_filters_sig.replace(filters_sig).is_some_and(|prev| prev != filters_sig) {
+            filters.update(cx, |_, cx| cx.notify());
+        }
         let has_detail = self.selected.is_some() || self.author.is_some();
         // The layer plays the logos of the columns on screen.
         self.logos.show([results.entity_id()].into_iter().chain(has_detail.then(|| panel.entity_id())));
@@ -6971,12 +7335,36 @@ impl Render for BrowseView {
             cx.notify();
         }
         let filters = AnyView::from(filters).cached(StyleRefinement::default().w(rems(filters_w)).flex_none().h_full());
+        let saved_info = self.bookmarked.then(|| {
+            let list = self.bookmark_results();
+            let need = list.iter().any(|m| !hopper::browse::is_modpack(m, self.class));
+            (list.len(), need)
+        });
+        let (saved_len, some_need_target) = match saved_info {
+            Some((n, need)) => (Some(n), need),
+            None => (None, self.class != cf::CLASS_MODPACKS),
+        };
+        let show_scrollbar = self.bookmarked
+            || matches!(
+                results_void(self.results.len(), self.searched, self.loading, self.error.is_some(), &self.searched_text),
+                ResultsVoid::Rows
+            );
         let results = v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
             .child(self.search_row(cx))
-            .child(AnyView::from(results).cached(StyleRefinement::default().w_full().flex_1().min_h_0()));
+            .child(self.results_header(target.as_deref(), saved_len, some_need_target, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(AnyView::from(results).cached(StyleRefinement::default().size_full()))
+                    .when(show_scrollbar, |r| {
+                        r.child(div().absolute().inset_0().child(list_scrollbar))
+                    }),
+            );
         // The panel too, so a redraw from above (a file flying into the
         // tasks button) doesn't rebuild the project and its description
         // every frame. Outside a peek it's open only with a project or an
@@ -7013,6 +7401,17 @@ impl Render for BrowseView {
             // The logos are drawn in their own layer: it goes before the
             // drawer, or they paint over it.
             .children(self.logo_layer.clone())
+            .when_some(self.card_menu.as_ref().map(|(at, m, _)| (*at, m.clone())), |r, (at, menu)| {
+                r.child(
+                    deferred(
+                        anchored()
+                            .position(at)
+                            .snap_to_window_with_margin(px(8.))
+                            .child(menu),
+                    )
+                    .with_priority(10),
+                )
+            })
             .when_some(drawer, |r, filters| {
                 // A drawer on the results' left edge; the Filters button
                 // closes it again (a click beside it would also catch the
