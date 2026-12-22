@@ -297,7 +297,8 @@
   // As the row narrows, as desktop's: Remove moves into the ⋯ menu first, then
   // (the name keeps about 12 characters) the Update column goes in as "Update to X".
   const NAME_MIN = 100;
-  const actW = $derived(narrow ? 110 : 190);
+  // With a beta flask beside the button (25 px and a 6 px gap) the full column grows to fit it.
+  const actW = $derived(narrow ? 110 : 190 + (betas.length ? 31 : 0));
   const colsW = $derived(cols.reduce((s, c) => s + parseInt(COL_W[c], 10), 0));
   // Room the name gets with an action column of `a` px and an end column of `e` px (16 padding, 10 gaps).
   const nameRoom = (a, e) => listW - 16 - 22 - 30 - a - colsW - e - 10 * (4 + cols.length);

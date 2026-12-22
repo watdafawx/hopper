@@ -144,6 +144,12 @@ static UPDATES: std::sync::Mutex<Option<Checks>> = std::sync::Mutex::new(None);
 /// offers: nothing that installs updates may take one.
 static BETAS: std::sync::Mutex<Option<HashMap<String, Vec<Value>>>> = std::sync::Mutex::new(None);
 
+/// Whether a check of this server has run since hopperd started: the cached
+/// offers outlive a restart, the betas found beside them do not.
+fn betas_known(id: &str) -> bool {
+    BETAS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|m| m.contains_key(id))
+}
+
 fn betas_of(id: &str) -> Vec<Value> {
     BETAS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(id)).cloned().unwrap_or_default()
 }
@@ -1000,7 +1006,7 @@ async fn updates(
     // doesn't ask (an older desktop) gets the list it always had, so its
     // counts and Update all stay as they were.
     let with_pack = q.get("pack").is_some_and(|f| f == "1");
-    if !force && let Some(v) = cached_updates(&id) {
+    if !force && betas_known(&id) && let Some(v) = cached_updates(&id) {
         let known = archived_cache().get(&id).filter(|(at, _)| now_secs().saturating_sub(*at) < UPDATES_FOR).map(|(_, a)| a.clone());
         let archived = match known {
             Some(a) => a,
