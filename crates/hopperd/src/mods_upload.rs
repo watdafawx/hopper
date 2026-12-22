@@ -458,8 +458,9 @@ mod tests {
         let swaps: Vec<_> = got.iter().filter(|f| f.record.is_none()).collect();
         assert_eq!(swaps.len(), 1, "{got:?}");
         assert_eq!(swaps[0].change, Change::Replaced);
-        // The first upload's add is the one other row; the replacement adds none.
-        assert_eq!(got.iter().filter(|f| f.change == Change::Added).count(), 1, "{got:?}");
+        // The replacement adds no row of its own. (The first upload's add may or
+        // may not show: History folds it into the swap within the same second.)
+        assert!(!got.iter().any(|f| f.change == Change::Added && f.batch == swaps[0].batch), "{got:?}");
         // Undo of the replacement: the old jar is back, the new one is History's.
         hopper_core::undo::undo(&mut inst(&root), swaps[0]).unwrap();
         assert_eq!(mod_bytes(&root, "ferritecore.jar"), Some(a));
@@ -508,7 +509,8 @@ mod tests {
         assert_eq!((added.name.as_str(), removed.name.as_str()), ("ferritecore-2.jar", "ferritecore-1.jar"));
         // Undo of both, either order: the old version is back and the new one out.
         hopper_core::undo::undo(&mut inst(&root), removed).unwrap();
-        let added = rows(&root).into_iter().find(|f| f.change == Change::Added).unwrap();
+        // By name: the first upload's own add shows again once its jar is back.
+        let added = rows(&root).into_iter().find(|f| f.change == Change::Added && f.name == "ferritecore-2.jar").unwrap();
         hopper_core::undo::undo(&mut inst(&root), &added).unwrap();
         assert_eq!((mod_bytes(&root, "ferritecore-1.jar"), mod_bytes(&root, "ferritecore-2.jar")), (Some(a), None));
         let _ = std::fs::remove_dir_all(&root);
