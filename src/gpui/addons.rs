@@ -6349,32 +6349,56 @@ Change version", a.file_name).into()
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A global or Paxi folder isn't the instance's own content, so its
-        // packs get the one changelog (the update's, else the installed
-        // file's) instead of the versions to switch between.
+        // Loose / Paxi / global packs aren't tracked in minecraftinstance.json,
+        // so open the full "Versions and changelogs" dialog via open_browse
+        // (registering any cached Modrinth string IDs first so real_id works).
         if self.global_dir().is_some() || self.loose_pid(pid) || self.rep_pid(pid) {
             let root = self.root.clone();
-            let head = self
+            let addon = self
                 .table
                 .inst
                 .as_ref()
                 .and_then(|i| i.addons.iter().find(|a| a.project_id == pid))
-                .map(|a| (a.name.clone(), a.icon.clone()));
-            if let Some(f) = update {
-                return crate::versions::open_file(self.store.clone(), root, f, head, window, cx);
-            }
-            let found = self
-                .table
-                .inst
-                .as_ref()
-                .and_then(|i| i.addons.iter().find(|a| a.project_id == pid))
-                .map(|a| (a.file_id, a.name.clone(), a.icon.clone()));
-            match found {
-                Some((file_id, name, icon)) if file_id != 0 => {
-                    crate::versions::open_file_id(self.store.clone(), root, pid, file_id, name, icon, window, cx)
-                }
-                _ => self.open_peek(pid, cx),
-            }
+                .cloned();
+            let Some(a) = addon else {
+                self.open_peek(pid, cx);
+                return;
+            };
+            let real_pid = if !a.mr_project.is_empty() {
+                hopper::modrinth::num_id(&a.mr_project)
+            } else {
+                pid
+            };
+            let real_fid = if !a.mr_version.is_empty() {
+                hopper::modrinth::num_id(&a.mr_version)
+            } else {
+                a.file_id
+            };
+            let m = cf::Mod {
+                id: real_pid,
+                name: a.name.clone(),
+                class_id: Some(self.class),
+                logo: (!a.icon.is_empty()).then(|| cf::Logo { url: a.icon.clone(), thumbnail_url: a.icon.clone() }),
+                ..Default::default()
+            };
+            let file = update.unwrap_or_else(|| cf::File {
+                id: real_fid,
+                file_name: a.file_name.clone(),
+                display_name: a.name.clone(),
+                ..Default::default()
+            });
+            crate::versions::open_browse(
+                self.store.clone(),
+                root,
+                &m,
+                file,
+                Vec::new(),
+                self.class,
+                false,
+                None,
+                window,
+                cx,
+            );
             return;
         }
         if let Some(root) = self.root.clone() {
