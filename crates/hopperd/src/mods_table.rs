@@ -91,6 +91,7 @@ async fn changelogs(
 ) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
     let file = q.get("file").cloned().unwrap_or_default();
+    let to: Option<u64> = q.get("to").and_then(|t| t.parse().ok());
     let sid = id.clone();
     let files_on = app.cfg.read().unwrap().files_changes;
     let v = blocking(move || {
@@ -103,10 +104,13 @@ async fn changelogs(
             .ok_or_else(|| anyhow::anyhow!("Hopper doesn't know where {file} is from yet. Identify it first."))?;
         anyhow::ensure!(a.project_id != 0, "Hopper doesn't know where {file} is from yet. Identify it first.");
         // The update on offer, from the last check.
-        let offer: Option<u64> = crate::mods_api::cached_updates(&sid).and_then(|ups| {
-            ups.iter()
-                .find(|u| u["project_id"].as_str() == Some(a.project_id.to_string().as_str()))
-                .and_then(|u| u["file_id"].as_str()?.parse().ok())
+        // `to`: the list was opened on a given file (the beta flag).
+        let offer: Option<u64> = to.or_else(|| {
+            crate::mods_api::cached_updates(&sid).and_then(|ups| {
+                ups.iter()
+                    .find(|u| u["project_id"].as_str() == Some(a.project_id.to_string().as_str()))
+                    .and_then(|u| u["file_id"].as_str()?.parse().ok())
+            })
         });
         let update = offer.and_then(|f| source::file(a.project_id, f).ok());
         // The last check can lag a fresh file: the newest fitting one wins.

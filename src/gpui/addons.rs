@@ -164,9 +164,10 @@ pub(crate) fn col_check() -> Div {
 }
 /// The Update / Changelog column: wide enough for "Updating 100%" and the
 /// changelog half, or with `compact` the icon-only pill.
-pub(crate) fn col_action(compact: bool) -> Div {
+/// `beta`: the list has a beta to flag, whose flask sits after the button.
+pub(crate) fn col_action(compact: bool, beta: bool) -> Div {
     div()
-        .w(rems(if compact { widgets::SPLIT_W_COMPACT + 0.25 } else { 9.5 }))
+        .w(rems(if compact { widgets::SPLIT_W_COMPACT + 0.25 } else { 9.5 } + if beta { 2. } else { 0. }))
         .flex_none()
 }
 pub(crate) fn col_author() -> Div {
@@ -3555,7 +3556,7 @@ impl AddonsView {
             } else {
                 head(SortCol::Name, "Name", self.name_cell()).into_any_element()
             })
-            .when(self.show_action(), |r| r.child(col_action(self.compact)))
+            .when(self.show_action(), |r| r.child(col_action(self.compact, self.root.as_ref().is_some_and(|x| self.store.read(cx).has_betas(x)))))
             .children(self.spacer())
             .children(in_col_order(&self.col_order, {
                 let mut cells = Vec::new();
@@ -4078,7 +4079,7 @@ impl AddonsView {
                         })
                         // The columns of the header, empty, so Remove sits
                         // under its own header like on the tracked rows.
-                        .when(self.show_action(), |r| r.child(col_action(self.compact)))
+                        .when(self.show_action(), |r| r.child(col_action(self.compact, self.root.as_ref().is_some_and(|x| self.store.read(cx).has_betas(x)))))
                         .children(self.spacer())
                         .children(in_col_order(&self.col_order, {
                             let dash = |c: Div| c.text_sm().text_color(cx.theme().muted_foreground).child("—").into_any_element();
@@ -4730,7 +4731,31 @@ Details").into()),
         // The author archived the installed file (the CurseForge app warns
         // about these too): a warning beside Update, or a chip with no update.
         let archived = self.table.archived.contains(&a.project_id) && !done;
-        let action = col_action(compact).when(done, |c| {
+        // A newer beta of a mod that takes releases only: flagged here, not
+        // counted as an update. Clicking shows its notes, with the button
+        // that installs it.
+        let beta = (!done)
+            .then(|| self.root.as_ref().and_then(|r| store.beta(r, a.project_id, &a.file_name)).map(|u| u.file.clone()))
+            .flatten();
+        let beta_flag = beta.map(|f| {
+            let (pid, view) = (a.project_id, cx.entity());
+            let tip: SharedString = format!("A beta is out: {}\nClick to see what changed.", f.file_name).into();
+            let alone = update.is_none() && fetch.is_none();
+            let color = cx.theme().magenta;
+            Button::new(id("beta"))
+                .small()
+                .ghost()
+                .icon(Icon::new(IconName::FlaskConical).text_color(color))
+                .when(alone && !compact, |b| b.min_w(pill_w).child(div().text_color(color).child("Beta available")))
+                .tooltip(tip)
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    view.update(cx, |this, cx| this.versions(pid, Some(f.clone()), window, cx))
+                })
+        });
+        let has_beta = beta_flag.is_some();
+        let beta_room = self.root.as_ref().is_some_and(|r| store.has_betas(r));
+        let action = col_action(compact, beta_room).when(done, |c| {
             // Updated: a quiet green mark where the button was, until the
             // row goes.
             c.child(widgets::done_mark(id("updated"), "Updated", false, cx))
@@ -4934,7 +4959,7 @@ It stays disabled after updating: turn it on in the On column.")
         })
         // Nothing to update: the changelog alone, in the pill's place, only
         // on the hovered or selected row so the column stays quiet.
-        .when(update.is_none() && !done && a.project_id != 0 && fetch.is_none(), |c| {
+        .when(update.is_none() && !done && a.project_id != 0 && fetch.is_none() && !has_beta, |c| {
             let (pid, view) = (a.project_id, cx.entity());
             c.child(
                 div()
@@ -4949,6 +4974,8 @@ It stays disabled after updating: turn it on in the On column.")
                     )),
             )
         });
+
+        let action = action.when_some(beta_flag, |c, b| c.flex().items_center().gap_1().child(b));
 
         let view = cx.entity();
         // Copy to / Move to: the other places packs of this kind can be.

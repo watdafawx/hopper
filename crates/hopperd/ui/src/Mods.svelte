@@ -33,7 +33,7 @@
   import {
     Search, Plus, ScanSearch, RefreshCw, X, Settings2, Lock, LockOpen, Download, ScrollText, Ellipsis, Trash2,
     Monitor, Server as ServerIcon, ArrowLeftRight, ArrowDown, ArrowUp, ExternalLink, Shuffle, FolderOpen, CircleCheck, Clock,
-    CircleOff, CircleQuestionMark, Layers, CircleArrowUp, Archive, TriangleAlert, ArrowRight, ChevronDown, Pencil, Package, Funnel, Check, Columns3, RotateCcw, Info, Link, Unlink, SlidersHorizontal,
+    CircleOff, CircleQuestionMark, Layers, CircleArrowUp, Archive, TriangleAlert, ArrowRight, ChevronDown, Pencil, Package, Funnel, Check, Columns3, RotateCcw, Info, Link, Unlink, SlidersHorizontal, FlaskConical,
   } from '@lucide/svelte';
   import ModConfigPanel from './ModConfigPanel.svelte';
   import { cfg, loadIndex, modForFile } from './lib/configs.svelte.js';
@@ -99,6 +99,11 @@
   // an update or a version change renames the jar.
   let picked = $state(null);
   let versionsFor = $state(null);
+  // Newer betas of mods that take releases only, from the last check.
+  let betas = $state([]);
+  const betaOf = (m) => betas.find((b) => b.from_file === m.file);
+  // The versions list opened on the beta: its notes, and the button for it.
+  const showBeta = (m, b) => (versionsFor = { ...m, to_file: b.file_id });
   let cfgPick = $state(null);
   // The mod whose config shows in the side panel (in place of its details).
   let cfgFor = $state(null);
@@ -412,6 +417,7 @@
     try {
       const r = await api(`${base}/mods/updates${force ? '?force=1' : ''}`);
       updates = r.updates;
+      betas = r.betas || [];
       checkedAt = Date.now();
       tick = checkedAt;
       archived = new Set(r.archived || []);
@@ -802,6 +808,7 @@
     picked = null;
     authorFor = null;
     updates = null;
+    betas = [];
     data = null;
     selected = new Set();
     done = new Set();
@@ -1028,9 +1035,11 @@ Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><spa
                     onpointerdown={(e) => sweepable(m) && updateDown(e, m, ix)} onclick={(e) => updateOne(m, e)}>{#if updating.has(m.project_id)}<span class="spinner"></span>Updating{:else}{#if vl}<Lock size={12} />{:else if breaking}<TriangleAlert size={12} />{:else}<Download size={12} />{/if}Update{/if}</button>
                   <button onclick={() => (versionsFor = m)}>What changed</button>
                 </div>
+                {#if betaOf(m)}{@const b = betaOf(m)}<button class="btn sm ghost betab icon" aria-label="Beta {b.to} is out" title="A beta is out: {b.file}&#10;Click to see what changed." onclick={() => showBeta(m, b)}><FlaskConical size={13} /></button>{/if}
               {:else if m.source}
                 {#if isArchived(m)}<span class="chip tag warnc" title="The author archived this version. No newer version on CurseForge.">Archived</span>{/if}
-                <button class="btn sm ghostcl" onclick={() => (versionsFor = m)} title="Versions and changelogs"><ScrollText size={12} />Changelog</button>
+                {#if betaOf(m)}{@const b = betaOf(m)}<button class="btn sm ghost betab" title="A beta is out: {b.file}&#10;Click to see what changed." onclick={() => showBeta(m, b)}><FlaskConical size={13} /><span class="betal">Beta available</span></button>
+                {:else}<button class="btn sm ghostcl" onclick={() => (versionsFor = m)} title="Versions and changelogs"><ScrollText size={12} />Changelog</button>{/if}
               {/if}
             </div>
             {#each cols as c (c)}{@render modCell(c, m, ix, swOn)}{/each}
@@ -1297,6 +1306,8 @@ Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><spa
   .foldup .c-act { overflow: hidden; }
   .ib:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
   .ghostcl { color: var(--subtle); gap: 5px; }
+  .betab { color: var(--ink-violet); gap: 5px; white-space: nowrap; }
+  .narrow .betal { display: none; }
   .splitb { display: inline-flex; border: 1px solid var(--line2); border-radius: var(--radius); overflow: hidden; font-size: 12px; max-width: 100%; }
   .splitb button { padding: 3px 8px; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; color: var(--subtle); }
   .splitb button:hover:not(:disabled) { background: #ffffff10; color: var(--text); }

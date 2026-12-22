@@ -140,6 +140,14 @@ pub(crate) fn instance_of(e: &Entry) -> anyhow::Result<Instance> {
 /// takes a while on a big pack).
 type Checks = HashMap<String, (u64, Vec<Value>)>;
 static UPDATES: std::sync::Mutex<Option<Checks>> = std::sync::Mutex::new(None);
+/// Per server, the newer betas found by the last check. Kept apart from the
+/// offers: nothing that installs updates may take one.
+static BETAS: std::sync::Mutex<Option<HashMap<String, Vec<Value>>>> = std::sync::Mutex::new(None);
+
+fn betas_of(id: &str) -> Vec<Value> {
+    BETAS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(id)).cloned().unwrap_or_default()
+}
+
 static UPDATES_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 const UPDATES_FOR: u64 = 6 * 3600;
 
@@ -1019,9 +1027,9 @@ async fn updates(
         })
         .await?;
         let v = shown_offers(v, with_pack);
-        return Ok(Json(json!({ "updates": v, "archived": archived, "cached": true, "curseforge": cf::api_key().is_some(), "github_paused": hopper_core::sources::http::pause().map(|p| p.paused_note()) })));
+        return Ok(Json(json!({ "updates": v, "betas": betas_of(&id), "archived": archived, "cached": true, "curseforge": cf::api_key().is_some(), "github_paused": hopper_core::sources::http::pause().map(|p| p.paused_note()) })));
     }
-    let (v, archived) = blocking(move || {
+    let (v, archived, betas) = blocking(move || {
         let inst = instance(&e)?;
         let archived = archived_ids(&inst);
         let pack = PackMods::of(&inst);
@@ -1039,13 +1047,27 @@ async fn updates(
         let last = checks().as_ref().and_then(|m| m.get(&e.id)).map(|(_, v)| v.clone()).unwrap_or_default();
         keep_found(&inst, &mut list, &last);
         refresh_breaks(&inst, &mut list);
-        Ok((list, archived))
+        let betas = install::check_betas(&inst, &ups).unwrap_or_else(|err| {
+            log::warn!("beta check for {}: {err:#}", e.name);
+            Vec::new()
+        });
+        let betas: Vec<Value> = betas
+            .iter()
+            .map(|u| {
+                json!({
+                    "project_id": id_str(u.project_id), "name": u.name, "from_file": u.from, "to": u.versions().1,
+                    "file": u.file.file_name, "file_id": id_str(u.file.id), "date": u.file.file_date,
+                })
+            })
+            .collect();
+        Ok((list, archived, betas))
     })
     .await?;
     keep_updates(&id, v.clone());
     archived_cache().insert(id.clone(), (now_secs(), archived.clone()));
+    BETAS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(id.clone(), betas.clone());
     let v = shown_offers(v, with_pack);
-    Ok(Json(json!({ "updates": v, "archived": archived, "cached": false, "curseforge": cf::api_key().is_some(), "github_paused": hopper_core::sources::http::pause().map(|p| p.paused_note()) })))
+    Ok(Json(json!({ "updates": v, "betas": betas, "archived": archived, "cached": false, "curseforge": cf::api_key().is_some(), "github_paused": hopper_core::sources::http::pause().map(|p| p.paused_note()) })))
 }
 
 /// One offer as the update list keeps it and the web UI reads it. `names`

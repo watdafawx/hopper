@@ -1493,6 +1493,72 @@ fn site_updates(inst: &Instance) -> anyhow::Result<Vec<Update>> {
     Ok(out)
 }
 
+/// Test versions of mods in an instance that takes releases only, newer
+/// than the installed file and than any release among `offers`. Not updates:
+/// the mod list shows them beside the mod, and Update all never takes one.
+pub fn check_betas(inst: &Instance, offers: &[Update]) -> anyhow::Result<Vec<Update>> {
+    if inst.settings.release_channel > 1 {
+        return Ok(Vec::new());
+    }
+    // A mod that is already on a test version gets the next ones as updates.
+    let wants: Vec<&Addon> = inst.addons.iter().filter(|a| !a.locked && a.release_type <= 1).collect();
+    let offer = |a: &Addon| offers.iter().find(|u| u.project_id == a.project_id).map(|u| &u.file);
+    let worth = |a: &Addon, f: &cf::File| {
+        worth_flagging(f, &crate::file_age::Age::of_addon(a), offer(a), &inst.game_version)
+    };
+    let found = |a: &Addon, file: cf::File| Update { project_id: a.project_id, name: a.name.clone(), from: a.file_name.clone(), file };
+    let mut out = Vec::new();
+
+    let ids = if cf::api_key().is_some() { update_projects(&inst.addons) } else { Vec::new() };
+    let mods = if ids.is_empty() { Vec::new() } else { cf::get_mods(&ids)? };
+    let loader = loader_of(inst).api_id();
+    let newest: Vec<u64> = mods
+        .iter()
+        .filter_map(|m| {
+            let a = wants.iter().find(|a| a.project_id == m.id)?;
+            let mod_class = m.class_id.unwrap_or(cf::CLASS_MODS) == cf::CLASS_MODS;
+            m.latest_files_indexes
+                .iter()
+                .filter(|ix| ix.release_type == 2 && ix.game_version == inst.game_version && ix.file_id > a.file_id)
+                .filter(|ix| !mod_class || loader.is_none() || ix.mod_loader.is_none() || ix.mod_loader == loader)
+                .map(|ix| ix.file_id)
+                .max()
+        })
+        .collect();
+    if !newest.is_empty() {
+        for f in cf::get_files(&newest)? {
+            if let Some(a) = wants.iter().find(|a| a.project_id == f.mod_id)
+                && worth(a, &f)
+            {
+                out.push(found(a, f));
+            }
+        }
+    }
+
+    let mr: Vec<&&Addon> = wants.iter().filter(|a| !a.mr_sha1.is_empty()).collect();
+    if !mr.is_empty() {
+        let hashes: Vec<String> = mr.iter().map(|a| a.mr_sha1.clone()).collect();
+        let latest = crate::modrinth::latest_by_sha1(&hashes, &inst.game_version, loader_of(inst), 2)?;
+        for a in mr {
+            let Some(v) = latest.get(&a.mr_sha1) else { continue };
+            let f = crate::modrinth::version_to_file(v);
+            if v.id != a.mr_version && worth(a, &f) {
+                out.push(found(a, f));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A beta (not an alpha) newer than what's installed and than the release on
+/// offer: an older one than that release fixes nothing the update doesn't.
+fn worth_flagging(f: &cf::File, have: &crate::file_age::Age, offer: Option<&cf::File>, game_version: &str) -> bool {
+    f.release_type == 2
+        && !f.mixed_era(game_version)
+        && f.age().newer_than(have)
+        && offer.is_none_or(|o| f.newer_than(o))
+}
+
 /// Projects whose installed CurseForge file the author archived. One
 /// batched `/mods/files` call per 500 installed files; none without a key.
 pub fn archived_projects(inst: &Instance) -> anyhow::Result<HashSet<u64>> {
@@ -4554,5 +4620,24 @@ mod pack_swap_tests {
         update(&mut inst, cf::CLASS_SHADERS, "Fancy-1.1.zip");
         assert_eq!(crate::instance_ops::active_shader(&inst).as_deref(), Some("Fancy-1.1.zip"));
         let _ = std::fs::remove_dir_all(&inst.root);
+    }
+}
+
+#[cfg(test)]
+mod beta_flag_tests {
+    use crate::cf::File;
+
+    #[test]
+    fn only_a_beta_newer_than_the_install_and_the_release_on_offer_is_flagged() {
+        let file = |id: u64, release_type: u32| File { id, release_type, ..Default::default() };
+        let have = crate::file_age::Age::of_id(10);
+        let flag = |f: File, offer: Option<File>| super::worth_flagging(&f, &have, offer.as_ref(), "1.21.1");
+        let dated = |id: u64, release_type: u32| File { file_date: format!("2026-01-{id:02}T00:00:00Z"), ..file(id, release_type) };
+        assert!(flag(file(11, 2), None));
+        assert!(!flag(file(9, 2), None), "older than the installed file");
+        assert!(!flag(file(11, 3), None), "alphas are not flagged");
+        assert!(!flag(file(11, 1), None), "a release is an update, not a flag");
+        assert!(flag(dated(13, 2), Some(dated(12, 1))));
+        assert!(!flag(dated(11, 2), Some(dated(12, 1))), "the release on offer is newer");
     }
 }

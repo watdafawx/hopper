@@ -183,6 +183,7 @@ pub enum Msg {
     },
     /// What each update would stop loading: project → (mod, the range it
     /// needs).
+    Betas(PathBuf, Vec<Update>),
     Breaks(PathBuf, u64, HashMap<u64, Vec<(String, String)>>),
     /// Projects whose installed file the author archived.
     Archived(PathBuf, std::collections::HashSet<u64>),
@@ -653,6 +654,9 @@ pub struct Store {
     /// Per instance, the mods each update would stop loading (see
     /// [`Store::update_breaks`]).
     breaks: HashMap<PathBuf, HashMap<u64, Vec<(String, String)>>>,
+    /// Per instance, newer betas of mods that take releases only (see
+    /// [`install::check_betas`]).
+    betas: HashMap<PathBuf, Vec<Update>>,
     /// Which run of the breaks scan is the latest per instance, so a slow
     /// older run can't overwrite a newer answer.
     breaks_gen: HashMap<PathBuf, u64>,
@@ -1126,6 +1130,7 @@ impl Store {
             updates: HashMap::new(),
             packs: HashMap::new(),
             breaks: HashMap::new(),
+            betas: HashMap::new(),
             breaks_gen: HashMap::new(),
             pack_offers: HashMap::new(),
             archived: HashMap::new(),
@@ -2034,6 +2039,10 @@ impl Store {
                 }
                 self.save_updates(&root);
                 self.refresh_breaks(&root);
+                self.refresh_betas(&root);
+            }
+            Msg::Betas(root, list) => {
+                self.betas.insert(root, list);
             }
             Msg::Breaks(root, run, map) => {
                 if self.breaks_gen.get(&root) == Some(&run) {
@@ -2168,7 +2177,8 @@ impl Store {
             Msg::ServerModsKept(root, f) => self.server_mods_kept(root, f),
             Msg::RemoteFailed(root, why) => self.remote_failed(root, why, cx),
             Msg::RemoteUpdates(root, u) => {
-                let server_mods::RemoteUpdates { list, pack, archived, breaks, pack_newer } = *u;
+                let server_mods::RemoteUpdates { list, pack, betas, archived, breaks, pack_newer } = *u;
+                self.betas.insert(root.clone(), betas);
                 self.archived.insert(root.clone(), archived);
                 self.breaks.insert(root.clone(), breaks);
                 self.pack_offers.insert(root.clone(), (pack, pack_newer));
@@ -4778,6 +4788,34 @@ impl Store {
     /// version ("8.6"), as the panel's pack check found it.
     pub fn pack_newer(&self, root: &Path) -> Option<&str> {
         self.pack_offers.get(root)?.1.as_deref()
+    }
+
+    /// Looks up newer betas beside the update check's answer. A failure
+    /// shows none rather than an error.
+    fn refresh_betas(&mut self, root: &Path) {
+        if server_mods::remote(root).is_some() {
+            return;
+        }
+        let (Some(inst), Some(offers)) = (self.instance(root).cloned(), self.updates.get(root).and_then(|u| u.ready()).cloned()) else {
+            return;
+        };
+        let root = root.to_path_buf();
+        self.spawn(move || match install::check_betas(&inst, &offers) {
+            Ok(list) => Msg::Betas(root, list),
+            Err(e) => {
+                log::warn!("beta check for {}: {e:#}", inst.name);
+                Msg::Nothing
+            }
+        });
+    }
+
+    pub fn has_betas(&self, root: &Path) -> bool {
+        self.betas.get(root).is_some_and(|b| !b.is_empty())
+    }
+
+    /// A newer beta of the mod in `file`, while that is still its file.
+    pub fn beta(&self, root: &Path, project: u64, file: &str) -> Option<&Update> {
+        self.betas.get(root)?.iter().find(|u| u.project_id == project && u.from.eq_ignore_ascii_case(file.trim_end_matches(".disabled")))
     }
 
     /// The mods `project`'s offered update would stop loading: (mod, the

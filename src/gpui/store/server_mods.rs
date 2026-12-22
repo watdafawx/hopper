@@ -130,6 +130,7 @@ fn read_reply(root: &Path, v: &Value) -> anyhow::Result<Fetched> {
 pub struct RemoteUpdates {
     pub list: Vec<Update>,
     pub pack: Vec<Update>,
+    pub betas: Vec<Update>,
     pub archived: HashSet<u64>,
     pub breaks: HashMap<u64, Vec<(String, String)>>,
     pub pack_newer: Option<String>,
@@ -188,7 +189,25 @@ fn updates_remote(r: &Remote, force: bool) -> anyhow::Result<RemoteUpdates> {
     let archived = v["archived"].as_array().into_iter().flatten().map(id).filter(|&i| i != 0).collect();
     // Only asked when a pack mod has a newer file: the label names it then.
     let pack_newer = if pack.is_empty() { None } else { pack_newer_remote(&c, r) };
-    Ok(RemoteUpdates { list, pack, archived, breaks, pack_newer })
+    let betas = v["betas"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|u| Update {
+            project_id: id(&u["project_id"]),
+            name: s(&u["name"]),
+            from: s(&u["from_file"]),
+            file: hopper::cf::File {
+                id: id(&u["file_id"]),
+                mod_id: id(&u["project_id"]),
+                file_name: s(&u["file"]),
+                file_date: s(&u["date"]),
+                release_type: 2,
+                ..Default::default()
+            },
+        })
+        .collect();
+    Ok(RemoteUpdates { list, pack, betas, archived, breaks, pack_newer })
 }
 
 impl Store {
