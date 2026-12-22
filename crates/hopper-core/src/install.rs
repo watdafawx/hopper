@@ -1548,17 +1548,23 @@ fn modrinth_updates(inst: &Instance) -> anyhow::Result<Vec<Update>> {
     if mr.is_empty() {
         return Ok(Vec::new());
     }
-    let hashes: Vec<String> = mr.iter().map(|a| a.mr_sha1.clone()).collect();
-    // One retry: a connection that times out once usually goes through.
-    let latest = crate::modrinth::latest_by_sha1(&hashes, &inst.game_version, loader_of(inst))
-        .or_else(|_| crate::modrinth::latest_by_sha1(&hashes, &inst.game_version, loader_of(inst)))?;
     let channel = inst.settings.release_channel;
+    // A mod's own channel is looser when a test version is installed, so
+    // each channel in use is asked for once.
+    let max_of = |a: &Addon| channel.max(a.release_type).clamp(1, 3);
+    let mut latest = HashMap::new();
+    for max in 1..=3 {
+        let hashes: Vec<String> = mr.iter().filter(|a| max_of(a) == max).map(|a| a.mr_sha1.clone()).collect();
+        let ask = || crate::modrinth::latest_by_sha1(&hashes, &inst.game_version, loader_of(inst), max);
+        // One retry: a connection that times out once usually goes through.
+        latest.extend(ask().or_else(|_| ask())?);
+    }
     Ok(mr
         .into_iter()
         .filter_map(|a| {
             let v = latest.get(&a.mr_sha1)?;
             let mut f = crate::modrinth::version_to_file(v);
-            let max = channel.max(a.release_type).max(1);
+            let max = max_of(a);
             // Recheck the newest-first list for jars tagged across eras,
             // keeping the installed file's release-channel limit.
             if f.mixed_era(&inst.game_version) {
@@ -1573,7 +1579,10 @@ fn modrinth_updates(inst: &Instance) -> anyhow::Result<Vec<Update>> {
                 f = checked_pick(list, picked, inst, max, |f| mixed_era_refusal(inst, f)).ok()?.clone();
             }
             let id = f.modrinth.as_ref().map_or(v.id.as_str(), |m| m.version_id.as_str()).to_string();
-            (id != a.mr_version && f.release_type <= max).then(
+            // Never a step back: the installed file may be newer than the
+            // newest the channel allows.
+            let older = f.age().cmp(&crate::file_age::Age::of_addon(a)) == std::cmp::Ordering::Less;
+            (id != a.mr_version && f.release_type <= max && !older).then(
                 || Update {
                     project_id: a.project_id,
                     name: a.name.clone(),
@@ -1714,28 +1723,34 @@ fn place_fetched(
     let _edit = crate::instances::edit_lock(&inst.root);
     crate::instances::reload(inst);
     job.check_cancelled()?;
-    let mut removed = HashSet::new();
-    let mut added = Vec::new();
-    for (m, u, from_pack, result) in &fetched {
+    // Which of `fetched` each change is, so a held one can be skipped.
+    let (mut at, mut changes) = (Vec::new(), Vec::new());
+    for (i, (m, u, from_pack, result)) in fetched.iter().enumerate() {
         let Ok(Fetched::File(dest)) = result else { continue };
-        if moved_on(inst, u).is_some() || m.class_id != Some(cf::CLASS_MODS) {
+        // A jar `place_file` will refuse isn't going in: it says why there.
+        if moved_on(inst, u).is_some() || m.class_id != Some(cf::CLASS_MODS) || check_mixed_era(inst, &u.file, *from_pack, dest).is_err() {
             continue;
         }
-        check_mixed_era(inst, &u.file, *from_pack, dest)?;
-        let mut enabled = false;
-        for old in inst.addons.iter().filter(|a| a.project_id == u.project_id) {
-            let (path, on) = seen_state(inst, old);
-            removed.insert(path);
+        let (mut old, mut enabled) = (Vec::new(), false);
+        for a in inst.addons.iter().filter(|a| a.project_id == u.project_id) {
+            let (path, on) = seen_state(inst, a);
+            old.push(path);
             enabled |= on;
         }
-        if enabled {
-            added.push(dest.clone());
-        }
+        at.push(i);
+        changes.push(crate::deps::Change { old, new: enabled.then(|| dest.clone()) });
     }
-    crate::deps::check_updates(inst, &removed, &added)?;
+    let mut held = HashSet::new();
+    for (c, why) in crate::deps::held_back(inst, &changes) {
+        job.note(format!("{}: not updated, because {why}.", fetched[at[c]].1.name));
+        held.insert(at[c]);
+    }
     job.check_cancelled()?;
     let mut pages = Vec::new();
-    for (m, u, from_pack, r) in fetched {
+    for (i, (m, u, from_pack, r)) in fetched.into_iter().enumerate() {
+        if held.contains(&i) {
+            continue;
+        }
         // A disabled mod stays disabled (see `keep_history`).
         let r = r.and_then(|f| match f {
             Fetched::File(dest) => match moved_on(inst, u) {
@@ -3084,7 +3099,7 @@ mod batch_tests {
     }
 
     #[test]
-    fn an_invalid_or_cancelled_batch_leaves_every_live_jar_in_place() {
+    fn a_batch_leaves_out_only_the_update_that_cannot_load() {
         use std::io::Write;
         let mut inst = pack("preflight", 2);
         let stage = tempfile::tempdir_in(&inst.root).unwrap();
@@ -3102,20 +3117,21 @@ mod batch_tests {
             z.finish().unwrap();
         }
         let jobs = crate::jobs::Jobs::default();
-        for cancelled in [false, true] {
+        for cancelled in [true, false] {
             let job = jobs.start("test");
             if cancelled {
                 job.cancel();
             }
             let fetched = updates.iter().zip(&inst.addons).map(|(u, a)| {
                 (super::addon_as_mod(a), u, false, Ok(super::Fetched::File(stage.path().join(&u.file.file_name))))
-            }).collect();
-            let err = super::place_fetched(&mut inst, fetched, &job, &|_, _| panic!("unexpected placement")).unwrap_err();
-            assert_eq!(err.to_string().contains("absent_api"), !cancelled, "{err}");
-            assert_eq!(fs::read_dir(inst.mods_dir()).unwrap().count(), 2);
-            for u in &updates {
-                assert_eq!(fs::read(inst.mods_dir().join(&u.from)).unwrap(), b"x");
-            }
+            }).collect::<Vec<_>>();
+            let r = super::place_fetched(&mut inst, fetched, &job, &|_, _| {});
+            assert_eq!(r.is_err(), cancelled);
+            let mods = inst.mods_dir();
+            assert_eq!(mods.join("m0.jar").exists(), cancelled);
+            assert_eq!(mods.join("new100.jar").exists(), !cancelled);
+            assert!(mods.join("m1.jar").exists(), "the mod missing its library keeps its old jar");
+            assert!(!mods.join("new101.jar").exists());
         }
         drop(stage);
         fs::remove_dir_all(inst.root).unwrap();

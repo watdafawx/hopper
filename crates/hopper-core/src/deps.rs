@@ -797,33 +797,78 @@ pub fn blockers(mods_dir: &Path, loader: &str, game: &str) -> Vec<Blocker> {
     blockers_in(mods_dir, loader, game, &enabled_jars(mods_dir), false)
 }
 
-/// Evaluate the files that will load together, including updates to dependents.
-/// Existing unrelated problems must not prevent a player fixing another mod.
-pub(crate) fn check_updates(inst: &crate::instances::Instance, removed: &HashSet<PathBuf>, added: &[PathBuf]) -> anyhow::Result<()> {
-    if added.is_empty() {
-        return Ok(());
+/// One mod's update: the jars it replaces, and the one that takes their
+/// place (none when the mod is turned off, so nothing loads either way).
+pub(crate) struct Change {
+    pub old: Vec<PathBuf>,
+    pub new: Option<PathBuf>,
+}
+
+/// The updates to leave out so the folder still loads with the rest: their
+/// index in `changes`, and why. Judged on the downloaded jars, since a new
+/// version's needs are only written inside it. Problems the folder already
+/// has don't count: they mustn't stop a player fixing another mod.
+pub(crate) fn held_back(inst: &crate::instances::Instance, changes: &[Change]) -> Vec<(usize, String)> {
+    let mut held: Vec<(usize, String)> = Vec::new();
+    if changes.iter().all(|c| c.new.is_none()) {
+        return held;
     }
     let dir = inst.mods_dir();
     let before = enabled_jars(&dir);
-    let mut after: Vec<_> = before.iter().filter(|p| !removed.contains(*p)).cloned().collect();
-    after.extend_from_slice(added);
-    let issues = |paths: &[PathBuf]| blockers_in(&dir, &inst.loader, &inst.game_version, paths, true);
-    let issues_after = issues(&after);
-    if !issues_after.is_empty() {
-        let prior = issues(&before);
-        if let Some(b) = issues_after.iter().find(|b| !prior.contains(b)) {
-            anyhow::bail!("Updates paused. {} {}. Check which versions you are updating together.", b.mod_name, b.text());
+    // (jar at fault, its mod, the mod id it's about, what's wrong)
+    let problems = |paths: &[PathBuf]| -> Vec<(String, String, Option<String>, String)> {
+        let blocked = blockers_in(&dir, &inst.loader, &inst.game_version, paths, true).into_iter().map(|b| {
+            let about = match &b.kind {
+                BlockerKind::WrongVersion { needs, .. } => Some(needs.clone()),
+                BlockerKind::Incompatible { with, .. } => Some(with.clone()),
+                BlockerKind::Loader { id, .. } => Some(id.clone()),
+                BlockerKind::Invalid(_) => None,
+            };
+            let why = format!("{} {}", b.mod_name, b.text());
+            (b.file_name, b.mod_name, about, why)
+        });
+        let missing = missing_in(&dir, &paths.iter().collect::<Vec<_>>(), &[]).into_iter().map(|m| {
+            let why = format!("{} needs {} {}", m.mod_name, m.needs, m.versions);
+            (m.file_name, m.mod_name, Some(m.needs), why)
+        });
+        blocked.chain(missing).collect()
+    };
+    let prior: HashSet<(String, Option<String>)> = problems(&before).into_iter().map(|p| (p.1, p.2)).collect();
+    // Leaving one out can strand another that needed it, so go round until
+    // nothing new is wrong. Every round holds at least one.
+    loop {
+        let live: Vec<usize> = (0..changes.len()).filter(|i| !held.iter().any(|(h, _)| h == i)).collect();
+        let mut after = before.clone();
+        for &i in &live {
+            after.retain(|p| !changes[i].old.contains(p));
+        }
+        after.extend(live.iter().filter_map(|&i| changes[i].new.clone()));
+        let new: Vec<_> = problems(&after).into_iter().filter(|p| !prior.contains(&(p.1.clone(), p.2.clone()))).collect();
+        let Some(first) = new.first() else { return held };
+        let round = held.len();
+        for (jar_name, _, about, why) in &new {
+            // The update's own jar, else the update of the mod it leans on.
+            let culprit = live
+                .iter()
+                .find(|&&i| changes[i].new.as_ref().is_some_and(|p| p.file_name().is_some_and(|n| n == jar_name.as_str())))
+                .or_else(|| {
+                    let id = about.as_ref()?;
+                    live.iter().find(|&&i| {
+                        changes[i].old.iter().chain(&changes[i].new).any(|p| jar(p).is_some_and(|j| j.provides.contains(id)))
+                    })
+                });
+            if let Some(&i) = culprit
+                && !held.iter().any(|(h, _)| *h == i)
+            {
+                held.push((i, why.clone()));
+            }
+        }
+        // No telling which one did it: leave them all, rather than guess.
+        if held.len() == round {
+            held.extend(live.iter().map(|&i| (i, first.3.clone())));
+            return held;
         }
     }
-    let missing = |paths: &[PathBuf]| missing_in(&dir, &paths.iter().collect::<Vec<_>>(), &[]);
-    let missing_after = missing(&after);
-    if !missing_after.is_empty() {
-        let prior = missing(&before);
-        if let Some(m) = missing_after.iter().find(|m| !prior.iter().any(|p| p.mod_name == m.mod_name && p.needs == m.needs && p.versions == m.versions)) {
-            anyhow::bail!("Updates paused. {} needs {} {}.", m.mod_name, m.needs, m.versions);
-        }
-    }
-    Ok(())
 }
 
 fn blockers_in(mods_dir: &Path, loader: &str, game: &str, paths: &[PathBuf], updating: bool) -> Vec<Blocker> {
@@ -1203,12 +1248,23 @@ mod tests {
         let next = make(tmp.path(), "sodium", "0.9.4+mc26.3", "");
         let a = make(tmp.path(), "options", "2.2.9", "=0.9.4+mc26.3");
         let b = make(tmp.path(), "extra", "0.9.7", "0.9.4+mc26.3");
-        let mut removed = HashSet::from([options, extra]);
-        assert!(check_updates(&inst, &removed, &[a.clone(), b.clone()]).is_err());
-        assert!(check_updates(&inst, &HashSet::from([sodium.clone()]), std::slice::from_ref(&next)).is_err());
-        removed.insert(sodium);
-        assert!(check_updates(&inst, &removed, &[a.clone(), b.clone()]).is_err());
-        check_updates(&inst, &removed, &[next, a, b]).unwrap();
+        // A mod that has nothing to do with them.
+        let lone = make(&mods, "lone", "1", "");
+        let lone2 = make(tmp.path(), "lone", "2", "");
+        let change = |old: &PathBuf, new: &PathBuf| Change { old: vec![old.clone()], new: Some(new.clone()) };
+        let held = |c: &[Change]| {
+            let mut h: Vec<usize> = held_back(&inst, c).into_iter().map(|(i, _)| i).collect();
+            h.sort();
+            h
+        };
+        // The new dependents without the new Sodium: they stay, the rest goes in.
+        assert_eq!(held(&[change(&options, &a), change(&extra, &b), change(&lone, &lone2)]), [0, 1]);
+        // Sodium alone would break the old dependents.
+        assert_eq!(held(&[change(&sodium, &next), change(&lone, &lone2)]), [0]);
+        // All together is fine.
+        assert_eq!(held(&[change(&sodium, &next), change(&options, &a), change(&extra, &b)]), [0usize; 0]);
+        // One dependent left behind holds Sodium, and then the other with it.
+        assert_eq!(held(&[change(&sodium, &next), change(&extra, &b), change(&lone, &lone2)]), [0, 1]);
     }
 
     fn jar_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {

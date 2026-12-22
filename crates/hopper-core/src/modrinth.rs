@@ -741,11 +741,14 @@ pub fn versions_by_sha1(hashes: &[String]) -> anyhow::Result<HashMap<String, Ver
     )
 }
 
-/// Newest version that fits, for each installed file's sha1.
+/// Newest version that fits, for each installed file's sha1, no less stable
+/// than `channel` (1 release, 2 beta, 3 alpha). Asked without it, Modrinth
+/// answers with a newer test version and the newer release goes unseen.
 pub fn latest_by_sha1(
     hashes: &[String],
     game_version: &str,
     loader: Loader,
+    channel: u32,
 ) -> anyhow::Result<HashMap<String, Version>> {
     if hashes.is_empty() {
         return Ok(HashMap::new());
@@ -753,6 +756,9 @@ pub fn latest_by_sha1(
     let mut body = serde_json::json!({ "hashes": hashes, "algorithm": "sha1", "game_versions": [game_version] });
     if let Some(l) = loader_name(loader) {
         body["loaders"] = serde_json::json!([l]);
+    }
+    if channel < 3 {
+        body["version_types"] = serde_json::json!(if channel == 2 { &["release", "beta"][..] } else { &["release"][..] });
     }
     post("/version_files/update", &body)
 }
@@ -1053,7 +1059,7 @@ mod tests {
             page.total_count,
             hits.first().map(|m| &m.name)
         );
-        let latest = latest_by_sha1(std::slice::from_ref(&h), "1.21.1", Loader::NeoForge).unwrap();
+        let latest = latest_by_sha1(std::slice::from_ref(&h), "1.21.1", Loader::NeoForge, 3).unwrap();
         println!("latest: {:?}", latest.get(&h).map(|v| &v.version_number));
     }
 }

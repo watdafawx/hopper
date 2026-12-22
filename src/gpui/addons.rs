@@ -2561,6 +2561,11 @@ impl AddonsView {
                 None => grouped.push((u, Vec::new())),
             }
         }
+        let updating: HashSet<String> = grouped
+            .iter()
+            .filter_map(|(u, _)| inst.addons.iter().find(|a| a.project_id == u.project_id))
+            .map(|a| a.name.to_lowercase())
+            .collect();
         let mut rows: Vec<ReviewRow> = grouped
             .into_iter()
             .map(|(u, more)| {
@@ -2572,7 +2577,9 @@ impl AddonsView {
                 }
                 let (mut issues, missing) = load_problems(&inst, &u.file);
                 // One that would stop another mod loading is held too.
-                for (n, r) in store.update_breaks(&inst.root, u.project_id) {
+                // Not when that mod is updating too: the downloaded jars
+                // settle it, and whatever can't load stays behind.
+                for (n, r) in store.update_breaks(&inst.root, u.project_id).iter().filter(|(n, _)| !updating.contains(&n.to_lowercase())) {
                     issues.push(format!("stops {n} loading (it needs {r})"));
                 }
                 if let Some(n) = store.update_needs(&inst.root, u.project_id, &u.file.file_name) {
@@ -6659,7 +6666,7 @@ impl Render for UpdateReview {
                 .text_color(theme.danger)
                 .child(Icon::new(IconName::TriangleAlert).small().flex_none())
                 .child(
-                    div().min_w_0().child("Some updates conflict with installed versions. Hopper checks your selection after downloading."),
+                    div().min_w_0().child("Some updates conflict with installed mods. Any that still can't load after downloading stay as they are."),
                 )
         });
         v_flex()

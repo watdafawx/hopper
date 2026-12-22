@@ -20,7 +20,13 @@
   // Ticked when the dialog opens; later changes are the user's.
   // A version the user locked out (Lock 1.2.3) is left out too.
   const keptOut = (u) => mods.some((m) => m.project_id === u.project_id && m.locked_version && m.locked_version === u.file);
-  let picked = $state(untrack(() => new Set(updates.filter((u) => !u.pre_skip && !problems(u).length && !keptOut(u)).map((u) => u.project_id))));
+  // A mod that would be broken but is updating too doesn't hold this one
+  // back: the downloaded jars settle it.
+  const stops = (u) => {
+    const updating = new Set(updates.map((x) => x.name.toLowerCase()));
+    return u.issues?.length || u.breaks?.some((b) => !updating.has(b.name.toLowerCase()));
+  };
+  let picked = $state(untrack(() => new Set(updates.filter((u) => !u.pre_skip && !stops(u) && !keptOut(u)).map((u) => u.project_id))));
   let open = $state(null);
   let notes = $state({});
 
@@ -75,7 +81,7 @@
     <div class="row wrap small">
       {#each groups as g (g.k)}<span class="row gap4"><span class="chip {g.tint}">{g.label}</span><span class="muted">{g.rows.filter((u) => picked.has(u.project_id)).length} of {g.rows.length}</span></span>{/each}
     </div>
-    {#if bad}<div class="row small redt"><TriangleAlert size={14} />Some updates conflict with installed versions. Hopper checks your selection after downloading.</div>{/if}
+    {#if bad}<div class="row small redt"><TriangleAlert size={14} />Some updates conflict with installed mods. Any that still can't load after downloading stay as they are.</div>{/if}
     <div class="list">
       {#each groups as g (g.k)}
         {@const all = g.rows.every((u) => picked.has(u.project_id))}
