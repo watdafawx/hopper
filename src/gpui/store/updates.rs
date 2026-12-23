@@ -231,7 +231,8 @@ impl Store {
             self.spawn(move || Msg::Updates { result: Ok(list), root, prev: Vec::new() });
             return;
         }
-        if hopper::cf::api_key().is_none() || (!force && !self.updates_stale(root)) {
+        // Without a CurseForge key the rest (Modrinth, GitHub, links) is checked.
+        if !force && !self.updates_stale(root) {
             return;
         }
         let Some(inst) = self.instance(root).cloned() else {
@@ -256,7 +257,8 @@ impl Store {
         });
         // A pack's own jar that CurseForge matched to a stranger's re-upload
         // of another mod gets its real name and page (once per pack file).
-        if inst.pack.is_some() {
+        // Not without a key: CurseForge's own page for it couldn't be found.
+        if inst.pack.is_some() && hopper::cf::api_key().is_some() {
             let root3 = root.clone();
             self.spawn(move || match hopper::modpack::recheck_override_matches(&root3) {
                 Ok(true) => Msg::InstanceChanged(root3),

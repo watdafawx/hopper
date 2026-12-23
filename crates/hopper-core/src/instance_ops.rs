@@ -1047,17 +1047,17 @@ pub fn screenshots(inst: &Instance) -> Vec<PathBuf> {
     out.into_iter().map(|(_, p)| p).collect()
 }
 
+/// The projects of `packs` to ask CurseForge about: not Modrinth's, and none
+/// without a key (asking would fail, and Modrinth's packs need no key).
+fn curseforge_packs(packs: &[(PackRef, String, u32)], has_key: bool) -> Vec<u64> {
+    packs.iter().map(|(p, _, _)| p.project_id).filter(|&id| has_key && id != 0 && !crate::modrinth::is_mr(id)).collect()
+}
+
 /// The newer file for each of `packs` (an instance's pack, Minecraft version
 /// and release channel), in their order: two instances of one pack can be
 /// offered different files.
 pub fn pack_updates(packs: &[(PackRef, String, u32)]) -> anyhow::Result<Vec<Option<cf::File>>> {
-    let ids: Vec<u64> = packs
-        .iter()
-        .map(|(p, _, _)| p.project_id)
-        // Modrinth packs are not on CurseForge.
-        .filter(|&id| id != 0 && !crate::modrinth::is_mr(id))
-        .collect();
-    let mods = cf::get_mods(&ids)?;
+    let mods = cf::get_mods(&curseforge_packs(packs, cf::api_key().is_some()))?;
     let mut newest = Vec::new();
     let mut out: Vec<Option<cf::File>> = vec![None; packs.len()];
     for (i, (p, game_version, channel)) in packs.iter().enumerate() {
@@ -1784,4 +1784,16 @@ mod pack_name_tests {
     }
 }
 
+#[cfg(test)]
+mod pack_check_tests {
+    use super::*;
 
+    #[test]
+    fn without_a_key_curseforge_packs_are_skipped_and_modrinth_ones_are_not_in_the_way() {
+        let pack = |id| (PackRef { project_id: id, ..Default::default() }, "1.21.1".to_string(), 1);
+        let packs = [pack(925200), pack(crate::modrinth::num_id("AABBCCDD")), pack(0)];
+        assert_eq!(curseforge_packs(&packs, true), [925200]);
+        // Nothing to ask CurseForge, so its missing key can't fail the check.
+        assert!(curseforge_packs(&packs, false).is_empty());
+    }
+}

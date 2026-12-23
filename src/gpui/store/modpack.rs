@@ -121,9 +121,6 @@ impl Store {
             self.spawn(move || Msg::PackUpdates(u));
             return;
         }
-        if hopper::cf::api_key().is_none() {
-            return;
-        }
         let (roots, packs): (Vec<_>, Vec<_>) = self
             .instances
             .iter()

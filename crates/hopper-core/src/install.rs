@@ -1401,6 +1401,12 @@ pub(crate) fn update_projects(addons: &[Addon]) -> Vec<u64> {
         .collect()
 }
 
+/// Whether an update check leaves some of `addons` out because there is no
+/// CurseForge key: finding nothing then doesn't mean all are up to date.
+pub fn unchecked_without_key(addons: &[Addon], has_key: bool) -> bool {
+    !has_key && !update_projects(addons).is_empty()
+}
+
 /// Newer files for installed projects that fit the instance. `check`: a look
 /// the player asked for ([`Check::Manual`]) asks GitHub for its newest
 /// releases; an automatic one may use an answer from the last few minutes.
@@ -4776,5 +4782,20 @@ mod beta_flag_tests {
         assert_eq!(super::update_max(1, 2, false), 2, "a beta-only mod keeps updating");
         assert_eq!(super::update_max(2, 3, true), 2);
         assert_eq!(super::update_max(3, 1, false), 3);
+    }
+}
+
+#[cfg(test)]
+mod no_key_tests {
+    use super::*;
+
+    #[test]
+    fn only_curseforge_mods_go_unchecked_without_a_key() {
+        let cf = Addon { project_id: 324717, ..Default::default() };
+        let mr = Addon { project_id: crate::modrinth::num_id("AABBCCDD"), ..Default::default() };
+        let loose = Addon::default();
+        assert!(unchecked_without_key(&[mr.clone(), cf.clone()], false));
+        assert!(!unchecked_without_key(&[mr.clone(), loose], false));
+        assert!(!unchecked_without_key(&[mr, cf], true));
     }
 }

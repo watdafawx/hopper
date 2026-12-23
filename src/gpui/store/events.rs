@@ -523,6 +523,15 @@ impl Store {
                 self.save_updates(&root);
                 self.refresh_breaks(&root);
                 self.refresh_betas(&root);
+                // Nothing found, but CurseForge's mods weren't checked: no
+                // list, or the Mods tab would say "Up to date". (A Hopper
+                // Server checks with its own key.)
+                if server_mods::remote(&root).is_none()
+                    && self.instance(&root).is_some_and(|i| hopper::install::unchecked_without_key(&i.addons, hopper::cf::api_key().is_some()))
+                    && let Some(u) = self.updates.get_mut(&root)
+                {
+                    u.list.take_if(|l| l.is_empty());
+                }
             }
             Msg::Betas(root, list) => {
                 self.betas.insert(root, list);
