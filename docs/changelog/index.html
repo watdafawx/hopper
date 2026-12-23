@@ -148,6 +148,18 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-127-0"><div class="relhead"><h2>Hopper 0.127.0 &middot; Hopper Server 0.103.0</h2><span class="when">23 Dec 2026</span></div>
+<article class="cl">
+      <h3>Synced server tab: sync before start, and a clear &ldquo;all match&rdquo; view</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop; the restart confirmation also in Hopper Server.</dd><dt>Before</dt><dd>A matching server showed a long list, starting a server that was behind opened a window, and the Configs count included files that don&rsquo;t matter.</dd><dt>After</dt><dd>The tab says mods match, shows what still differs and your recent changes with Undo. Starting offers <strong>Sync, then start</strong> or <strong>Start as is</strong> on the page. Restart asks only when players are online.</dd></dl>
+      <p><a href="img/0.127.0-match-view-after.jpg"><img src="img/t/0.127.0-match-view-after.jpg" alt="Mods match this pack, with what still differs and recent changes" width="640" height="400" loading="lazy"></a></p>
+      <p><a href="img/0.127.0-sync-or-start-after.jpg"><img src="img/t/0.127.0-sync-or-start-after.jpg" alt="The card offering Sync, then start or Start as is" width="640" height="400" loading="lazy"></a></p>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Seen on screen on desktop. Not tried: restarting a running server, Hopper Server&rsquo;s panel, light theme, narrow windows.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Updates bring along the newer mods they need</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>An update that needed a newer version of another mod was skipped, even with that update listed.</dd><dt>After</dt><dd>Both are updated, with one message and Undo. If nothing can fix it, the message says why.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Seen working on desktop with real mod files. Not tried: Hopper Server&rsquo;s update and the message for when nothing can fix it.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-126-0"><div class="relhead"><h2>Hopper 0.126.0 · Hopper Server 0.102.0</h2><span class="when">23 Dec 2026</span></div>
 <article class="cl">
       <h3>Hide little-used projects in Browse</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>Sorting by &ldquo;Last updated&rdquo; mixed barely used projects with the ones people run.</dd><dt>After</dt><dd>A <strong>Min downloads</strong> slider goes from Any to 1M and is remembered. On CurseForge the list shows how many passed, with <strong>Load more</strong> when few do.</dd></dl>
