@@ -1199,7 +1199,15 @@ async fn update(
             }));
         }
         // Website-only files go to the download list (not here).
-        let web = install::apply_updates(&mut inst, &ups, job)?;
+        let inst_before = inst.clone();
+        // A mod that has to move with one of these comes along.
+        let spare = |pid: u64| {
+            let (_, a, file_id) = wanted(&inst_before, &pack, &cached, &[pid], allow_pack).into_iter().next()?;
+            let file = hopper_core::source::file(pid, file_id?).ok()?;
+            Some(install::Update { project_id: pid, name: a.name.clone(), from: a.file_name.clone(), file })
+        };
+        let (web, taken) = install::apply_updates_pulling(&mut inst, &ups, &spare, job, &|_, _| {})?;
+        ups.extend(taken);
         // What changed, read back: an update that failed left its file.
         let (mut updated, mut updated_ids, mut froms, mut failed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for u in &ups {

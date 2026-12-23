@@ -808,10 +808,18 @@ pub(crate) struct Change {
 /// index in `changes`, and why. Judged on the downloaded jars, since a new
 /// version's needs are only written inside it. Problems the folder already
 /// has don't count: they mustn't stop a player fixing another mod.
+#[cfg(test)]
 pub(crate) fn held_back(inst: &crate::instances::Instance, changes: &[Change]) -> Vec<(usize, String)> {
+    holds(inst, changes).0
+}
+
+/// [`held_back`], with the mod ids at the root of it: updating one of those
+/// too might let the held ones through.
+pub(crate) fn holds(inst: &crate::instances::Instance, changes: &[Change]) -> (Vec<(usize, String)>, HashSet<String>) {
     let mut held: Vec<(usize, String)> = Vec::new();
+    let mut wanted: HashSet<String> = HashSet::new();
     if changes.iter().all(|c| c.new.is_none()) {
-        return held;
+        return (held, wanted);
     }
     let dir = inst.mods_dir();
     let before = enabled_jars(&dir);
@@ -824,7 +832,22 @@ pub(crate) fn held_back(inst: &crate::instances::Instance, changes: &[Change]) -
                 BlockerKind::Loader { id, .. } => Some(id.clone()),
                 BlockerKind::Invalid(_) => None,
             };
-            let why = format!("{} {}", b.mod_name, b.text());
+            // Said with the other mod's name and short versions: a player
+            // doesn't read jar names.
+            let why = match &b.kind {
+                BlockerKind::WrongVersion { needs, versions, jar: other, have } => {
+                    let name = paths
+                        .iter()
+                        .find(|p| p.file_name().is_some_and(|n| n == other.as_str()))
+                        .and_then(|p| jar(p))
+                        .map(|j| j.name.clone())
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| needs.clone());
+                    let plain = |v: &str| v.replace(&format!("{}-", inst.game_version), "");
+                    format!("{} only works with {name} {}; you have {}", b.mod_name, plain(&range_words(versions)), plain(have))
+                }
+                _ => format!("{} {}", b.mod_name, b.text()),
+            };
             (b.file_name, b.mod_name, about, why)
         });
         let missing = missing_in(&dir, &paths.iter().collect::<Vec<_>>(), &[]).into_iter().map(|m| {
@@ -844,7 +867,14 @@ pub(crate) fn held_back(inst: &crate::instances::Instance, changes: &[Change]) -
         }
         after.extend(live.iter().filter_map(|&i| changes[i].new.clone()));
         let new: Vec<_> = problems(&after).into_iter().filter(|p| !prior.contains(&(p.1.clone(), p.2.clone()))).collect();
-        let Some(first) = new.first() else { return held };
+        let Some(first) = new.first() else { return (held, wanted) };
+        for (jar_name, _, about, _) in &new {
+            wanted.extend(about.clone());
+            // The mod at fault, when it's one already installed.
+            if let Some(j) = after.iter().find(|p| p.file_name().is_some_and(|n| n == jar_name.as_str())).and_then(|p| jar(p)) {
+                wanted.extend(j.provides.iter().cloned());
+            }
+        }
         let round = held.len();
         for (jar_name, _, about, why) in &new {
             // The update's own jar, else the update of the mod it leans on.
@@ -866,9 +896,14 @@ pub(crate) fn held_back(inst: &crate::instances::Instance, changes: &[Change]) -
         // No telling which one did it: leave them all, rather than guess.
         if held.len() == round {
             held.extend(live.iter().map(|&i| (i, first.3.clone())));
-            return held;
+            return (held, wanted);
         }
     }
+}
+
+/// Whether the jar at `path` is one of the mods `ids` names.
+pub(crate) fn provides_any(path: &Path, ids: &HashSet<String>) -> bool {
+    jar(&path.to_path_buf()).is_some_and(|j| j.provides.iter().any(|p| ids.contains(p)))
 }
 
 fn blockers_in(mods_dir: &Path, loader: &str, game: &str, paths: &[PathBuf], updating: bool) -> Vec<Blocker> {

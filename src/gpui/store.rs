@@ -4256,6 +4256,12 @@ impl Store {
         } else {
             format!("Updating {what} in {}", inst.name)
         };
+        // The other offers, for a mod that has to move with one of these.
+        let spare: Vec<Update> = self
+            .updates(root)
+            .and_then(|u| u.ready())
+            .map(|list| list.iter().filter(|u| !inst.addons.iter().any(|a| a.project_id == u.project_id && a.locked)).cloned().collect())
+            .unwrap_or_default();
         self.spawn_instance_job(&inst.root.clone(), title, move |job| {
             fresh(&mut inst);
             let jars_before = server_offer::jars_at(&inst.root);
@@ -4298,7 +4304,7 @@ impl Store {
                 job.detail(format!("Downloading {} file{}", batch.len(), if batch.len() == 1 { "" } else { "s" }));
                 // Each mod's progress for its Update button, and the
                 // finished ones for the table to show as Updated.
-                let by_id: HashMap<u64, Update> = batch.iter().map(|u| (u.project_id, u.clone())).collect();
+                let by_id: HashMap<u64, Update> = spare.iter().chain(&batch).map(|u| (u.project_id, u.clone())).collect();
                 let (q2, r2, root2, wake2, done2) = (queue.clone(), recent.clone(), inst.root.clone(), wake.clone(), done.clone());
                 let (tx2, first) = (tx.clone(), done.lock().unwrap_or_else(|e| e.into_inner()).len());
                 let on = move |pid: u64, p: Option<f32>| match p {
@@ -4325,7 +4331,8 @@ impl Store {
                         wake2();
                     }
                 };
-                pages.extend(install::apply_updates_marking(&mut inst, &batch, &for_me, job, &on).map_err(install::explain_locked)?);
+                let offer = |pid: u64| spare.iter().find(|u| u.project_id == pid).cloned();
+                pages.extend(install::apply_updates_marking(&mut inst, &batch, &for_me, &offer, job, &on).map_err(install::explain_locked)?.0);
                 // The batch is saved: show its files now (new version,
                 // website-only pages), not when the last queued one ends.
                 let ids: Vec<u64> = done.lock().unwrap_or_else(|e| e.into_inner())[first..].to_vec();
@@ -4339,6 +4346,7 @@ impl Store {
                 .flatten();
             job.detail(match one {
                 Some(f) => format!("Updated to {}", f.trim_end_matches(".disabled")),
+                None if done.is_empty() => "Nothing was updated".to_string(),
                 None => format!("Updated {} file{}", done.len(), if done.len() == 1 { "" } else { "s" }),
             });
             // Notes on a finished job still show in the task list.

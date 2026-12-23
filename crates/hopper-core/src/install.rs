@@ -1688,7 +1688,21 @@ pub fn apply_updates_with(
     job: &Job,
     on: &(dyn Fn(u64, Option<f32>) + Sync),
 ) -> anyhow::Result<Vec<String>> {
-    let todo: Vec<(cf::Mod, &Update, bool)> = updates
+    Ok(apply_updates_pulling(inst, updates, &|_| None, job, on)?.0)
+}
+
+/// [`apply_updates_with`] that, rather than leave an update out because
+/// another mod is too old (or too tied to the old one), takes that mod's
+/// update too. `spare` gives the update on offer for a project, if the
+/// caller may apply it. Also returns the ones it took along.
+pub fn apply_updates_pulling(
+    inst: &mut Instance,
+    updates: &[Update],
+    spare: &dyn Fn(u64) -> Option<Update>,
+    job: &Job,
+    on: &(dyn Fn(u64, Option<f32>) + Sync),
+) -> anyhow::Result<(Vec<String>, Vec<Update>)> {
+    let todo: Vec<(cf::Mod, Update, bool)> = updates
         .iter()
         .filter(|u| {
             // A file that changed under the same release isn't installed
@@ -1704,51 +1718,88 @@ pub fn apply_updates_with(
         })
         .filter_map(|u| {
             let a = inst.addons.iter().find(|a| a.project_id == u.project_id)?;
-            Some((addon_as_mod(a), u, a.from_pack))
+            Some((addon_as_mod(a), u.clone(), a.from_pack))
         })
         .collect();
     // Downloads run side by side; the instance's records change one at a
     // time after. One file shows its bytes, several count files.
     let root = inst.root.clone();
-    let one = todo.len() == 1;
-    let counting = crate::modpack::Counting {
-        // "x / y mods" would be wrong when shaders or packs ride along.
-        unit: if todo.iter().all(|(m, _, _)| m.class_id == Some(cf::CLASS_MODS)) {
-            crate::jobs::Unit::Mods
-        } else {
-            crate::jobs::Unit::Files
-        },
-        bytes: todo.iter().map(|(_, u, _)| u.file.file_length).sum(),
-        name: &|(m, _, _): &(cf::Mod, &Update, bool)| m.name.clone(),
-        outcome: &|r: &anyhow::Result<Fetched>| match r {
-            Ok(Fetched::File(dest)) => crate::modpack::Outcome::Done(fs::metadata(dest).map_or(0, |m| m.len())),
-            Ok(Fetched::Pending(_)) => crate::modpack::Outcome::Waiting,
-            Err(_) => crate::modpack::Outcome::Failed,
-        },
-    };
     // Never put a downloadable jar on the game's classpath before validating the batch.
     let stage = tempfile::Builder::new().prefix(".hopper-update-").tempdir_in(&root)?;
-    let got = crate::modpack::parallel(&todo, job, counting, |i, (m, u, from_pack)| {
-        let total = u.file.file_length.max(1) as f32;
-        on(u.project_id, Some(0.0));
-        let name = &u.file.file_name;
-        anyhow::ensure!(std::path::Path::new(name).file_name() == Some(name.as_ref()) && !name.contains(['/', '\\', ':']), "Invalid update filename");
-        let r = fetch_file(&stage.path().join(i.to_string()), m, &u.file, *from_pack, job, one, &|n| {
-            on(u.project_id, Some((n as f32 / total).min(1.0)))
+    // `asked`: a website-only file the player didn't ask for isn't queued.
+    let fetch = |todo: Vec<(cf::Mod, Update, bool)>, asked: bool| -> Vec<Download> {
+        let one = todo.len() == 1;
+        let counting = crate::modpack::Counting {
+            // "x / y mods" would be wrong when shaders or packs ride along.
+            unit: if todo.iter().all(|(m, _, _)| m.class_id == Some(cf::CLASS_MODS)) {
+                crate::jobs::Unit::Mods
+            } else {
+                crate::jobs::Unit::Files
+            },
+            bytes: todo.iter().map(|(_, u, _)| u.file.file_length).sum(),
+            name: &|(m, _, _): &(cf::Mod, Update, bool)| m.name.clone(),
+            outcome: &|r: &anyhow::Result<Fetched>| match r {
+                Ok(Fetched::File(dest)) => crate::modpack::Outcome::Done(fs::metadata(dest).map_or(0, |m| m.len())),
+                Ok(Fetched::Pending(_)) => crate::modpack::Outcome::Waiting,
+                Err(_) => crate::modpack::Outcome::Failed,
+            },
+        };
+        let got = crate::modpack::parallel(&todo, job, counting, |_, (m, u, from_pack)| {
+            let total = u.file.file_length.max(1) as f32;
+            on(u.project_id, Some(0.0));
+            let name = &u.file.file_name;
+            anyhow::ensure!(std::path::Path::new(name).file_name() == Some(name.as_ref()) && !name.contains(['/', '\\', ':']), "Invalid update filename");
+            let r = fetch_file(&stage.path().join(u.project_id.to_string()), m, &u.file, *from_pack, job, one, &|n| {
+                on(u.project_id, Some((n as f32 / total).min(1.0)))
+            });
+            // A website-only file is on the task's list the moment it's found;
+            // the rest of the downloads go on.
+            if let Ok(Fetched::Pending(p)) = &r
+                && asked
+                && crate::modpack::add_pending(&root, std::slice::from_ref(p)).is_ok()
+            {
+                job.web_file(&root, p);
+            }
+            r
         });
-        // A website-only file is on the task's list the moment it's found;
-        // the rest of the downloads go on.
-        if let Ok(Fetched::Pending(p)) = &r
-            && crate::modpack::add_pending(&root, std::slice::from_ref(p)).is_ok()
-        {
-            job.web_file(&root, p);
+        todo.into_iter().zip(got).map(|((m, u, from_pack), r)| (m, u, from_pack, r)).collect()
+    };
+    let mut fetched = fetch(todo, true);
+    let asked = fetched.len();
+    // A few rounds: a mod taken along can need one of its own.
+    for _ in 0..3 {
+        let (held, wanted) = holds(inst, &fetched);
+        if held.is_empty() || job.is_cancelled() {
+            break;
         }
-        r
-    });
-    let fetched = todo.into_iter().zip(got).map(|((m, u, from_pack), r)| (m, u, from_pack, r)).collect();
+        let more: Vec<(cf::Mod, Update, bool)> = inst
+            .addons
+            .iter()
+            .filter(|a| a.enabled && !fetched.iter().any(|(_, u, _, _)| u.project_id == a.project_id))
+            .filter(|a| crate::deps::provides_any(&inst.addon_path(a), &wanted))
+            .filter_map(|a| {
+                let u = spare(a.project_id)?;
+                let changed = u.file.source.as_ref().is_some_and(|s| s.changed);
+                (!changed).then(|| (addon_as_mod(a), u, a.from_pack))
+            })
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        fetched.extend(fetch(more, false));
+    }
+    // Nothing the player didn't ask for goes in unless it lets something through.
+    if fetched.len() > asked {
+        let stuck = |f: &[Download]| holds(inst, f).0.into_iter().map(|(i, _)| i).filter(|&i| i < asked).count();
+        if stuck(&fetched) >= stuck(&fetched[..asked]) {
+            fetched.truncate(asked);
+        }
+    }
+    let taken: Vec<Update> = fetched[asked..].iter().map(|f| f.1.clone()).collect();
     let pages = place_fetched(inst, fetched, job, on)?;
     job.check_cancelled()?;
-    Ok(pages)
+    let taken = taken.into_iter().filter(|u| inst.addons.iter().any(|a| a.project_id == u.project_id && a.file_name.trim_end_matches(".disabled") == u.file.file_name)).collect();
+    Ok((pages, taken))
 }
 
 /// [`apply_updates_with`], where the projects in `for_me` ("Update for me
@@ -1761,11 +1812,12 @@ pub fn apply_updates_marking(
     inst: &mut Instance,
     updates: &[Update],
     for_me: &std::collections::HashSet<u64>,
+    spare: &dyn Fn(u64) -> Option<Update>,
     job: &Job,
     on: &(dyn Fn(u64, Option<f32>) + Sync),
-) -> anyhow::Result<Vec<String>> {
+) -> anyhow::Result<(Vec<String>, Vec<Update>)> {
     if !updates.iter().any(|u| for_me.contains(&u.project_id)) {
-        return apply_updates_with(inst, updates, job, on);
+        return apply_updates_pulling(inst, updates, spare, job, on);
     }
     // Start from what's on disk: a change that finished meanwhile may have
     // moved the folder on, and the marks must be saved on top of it.
@@ -1777,7 +1829,8 @@ pub fn apply_updates_marking(
         inst.save()?;
         before
     };
-    let r = apply_updates_with(inst, updates, job, on);
+    // "For me only" takes nothing along: it would reach friends unmarked.
+    let r = apply_updates_pulling(inst, updates, &|_| None, job, on);
     let _edit = crate::instances::edit_lock(&inst.root);
     crate::onlyhere::rollback_marks(inst, &marks, &files);
     let _ = inst.save();
@@ -1786,22 +1839,11 @@ pub fn apply_updates_marking(
 
 /// An update's download, ready to go in: the project, the update, whether
 /// it's a pack mod, and what [`fetch_file`] got.
-type Download<'a> = (cf::Mod, &'a Update, bool, anyhow::Result<Fetched>);
+type Download = (cf::Mod, Update, bool, anyhow::Result<Fetched>);
 
-/// Puts downloaded updates in place and saves. The instance is read again
-/// first, under its [edit lock](crate::instances::edit_lock): the copy the
-/// update started from may be older than what another job (a group's
-/// changes, say) saved while the files downloaded, and replacing from that
-/// copy would leave the other job's file in the folder beside this one.
-fn place_fetched(
-    inst: &mut Instance,
-    fetched: Vec<Download<'_>>,
-    job: &Job,
-    on: &(dyn Fn(u64, Option<f32>) + Sync),
-) -> anyhow::Result<Vec<String>> {
-    let _edit = crate::instances::edit_lock(&inst.root);
-    crate::instances::reload(inst);
-    job.check_cancelled()?;
+/// The downloads that can't go in as the folder would be, by index and why,
+/// and the mod ids behind it (see [`crate::deps::holds`]).
+fn holds(inst: &Instance, fetched: &[Download]) -> (Vec<(usize, String)>, HashSet<String>) {
     // Which of `fetched` each change is, so a held one can be skipped.
     let (mut at, mut changes) = (Vec::new(), Vec::new());
     for (i, (m, u, from_pack, result)) in fetched.iter().enumerate() {
@@ -1819,10 +1861,28 @@ fn place_fetched(
         at.push(i);
         changes.push(crate::deps::Change { old, new: enabled.then(|| dest.clone()) });
     }
+    let (held, wanted) = crate::deps::holds(inst, &changes);
+    (held.into_iter().map(|(c, why)| (at[c], why)).collect(), wanted)
+}
+
+/// Puts downloaded updates in place and saves. The instance is read again
+/// first, under its [edit lock](crate::instances::edit_lock): the copy the
+/// update started from may be older than what another job (a group's
+/// changes, say) saved while the files downloaded, and replacing from that
+/// copy would leave the other job's file in the folder beside this one.
+fn place_fetched(
+    inst: &mut Instance,
+    fetched: Vec<Download>,
+    job: &Job,
+    on: &(dyn Fn(u64, Option<f32>) + Sync),
+) -> anyhow::Result<Vec<String>> {
+    let _edit = crate::instances::edit_lock(&inst.root);
+    crate::instances::reload(inst);
+    job.check_cancelled()?;
     let mut held = HashSet::new();
-    for (c, why) in crate::deps::held_back(inst, &changes) {
-        job.note(format!("{}: not updated, because {why}.", fetched[at[c]].1.name));
-        held.insert(at[c]);
+    for (i, why) in holds(inst, &fetched).0 {
+        job.note(format!("{}: not updated, because {why}.", fetched[i].1.name));
+        held.insert(i);
     }
     job.check_cancelled()?;
     let mut pages = Vec::new();
@@ -1832,7 +1892,7 @@ fn place_fetched(
         }
         // A disabled mod stays disabled (see `keep_history`).
         let r = r.and_then(|f| match f {
-            Fetched::File(dest) => match moved_on(inst, u) {
+            Fetched::File(dest) => match moved_on(inst, &u) {
                 Some(why) => {
                     discard_download(inst, &dest);
                     job.note(format!("{}: {why}", u.name));
@@ -3205,7 +3265,7 @@ mod batch_tests {
                 job.cancel();
             }
             let fetched = updates.iter().zip(&inst.addons).map(|(u, a)| {
-                (super::addon_as_mod(a), u, false, Ok(super::Fetched::File(stage.path().join(&u.file.file_name))))
+                (super::addon_as_mod(a), u.clone(), false, Ok(super::Fetched::File(stage.path().join(&u.file.file_name))))
             }).collect::<Vec<_>>();
             let r = super::place_fetched(&mut inst, fetched, &job, &|_, _| {});
             assert_eq!(r.is_err(), cancelled);
@@ -3929,9 +3989,46 @@ mod stale_copy_tests {
         (m, Update { project_id: fox_id(), name: "Fox's Tweaks".into(), from: jar(from), file }, dest)
     }
 
+    /// A new version needing a newer library is held, names the library so
+    /// its update can be taken along, and goes through once it is.
+    #[test]
+    fn a_held_update_names_the_mod_to_take_along() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut inst = Instance { root: tmp.path().to_owned(), loader: "neoforge-21.1.268".into(), game_version: "1.21.1".into(), ..Default::default() };
+        let mods = inst.mods_dir();
+        std::fs::create_dir_all(&mods).unwrap();
+        let make = |path: &std::path::Path, id: &str, name: &str, version: &str, needs: &str| {
+            let dep = if needs.is_empty() { String::new() } else { format!("[[dependencies.{id}]]\nmodId=\"moonlight\"\ntype=\"required\"\nversionRange=\"{needs}\"\n") };
+            let toml = format!("modLoader=\"javafml\"\nloaderVersion=\"[1,)\"\n[[mods]]\nmodId=\"{id}\"\nversion=\"{version}\"\ndisplayName=\"{name}\"\n{dep}");
+            let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+            z.start_file::<_, ()>("META-INF/neoforge.mods.toml", Default::default()).unwrap();
+            std::io::Write::write_all(&mut z, toml.as_bytes()).unwrap();
+            z.finish().unwrap();
+        };
+        make(&mods.join("vista-7.0.jar"), "vista", "Vista", "7.0", "[1.21.1-3.9.6,)");
+        make(&mods.join("moonlight-3.9.6.jar"), "moonlight", "Moonlight Lib", "1.21.1-3.9.6", "");
+        make(&tmp.path().join("vista-7.1.jar"), "vista", "Vista", "7.1", "[1.21.1-3.9.7,)");
+        make(&tmp.path().join("moonlight-3.9.7.jar"), "moonlight", "Moonlight Lib", "1.21.1-3.9.7", "");
+        inst.addons = vec![
+            Addon { project_id: 1, file_name: "vista-7.0.jar".into(), enabled: true, class_id: cf::CLASS_MODS, ..Default::default() },
+            Addon { project_id: 2, file_name: "moonlight-3.9.6.jar".into(), enabled: true, class_id: cf::CLASS_MODS, ..Default::default() },
+        ];
+        let download = |id: u64, name: &str| -> super::Download {
+            let m = cf::Mod { id, class_id: Some(cf::CLASS_MODS), ..Default::default() };
+            let u = Update { project_id: id, name: "x".into(), from: String::new(), file: cf::File { file_name: name.into(), ..Default::default() } };
+            (m, u, false, Ok(Fetched::File(tmp.path().join(name))))
+        };
+        let mut fetched = vec![download(1, "vista-7.1.jar")];
+        let (held, wanted) = super::holds(&inst, &fetched);
+        assert_eq!(held, [(0, "Vista only works with Moonlight Lib 3.9.7 or newer; you have 3.9.6".to_string())]);
+        assert!(crate::deps::provides_any(&mods.join("moonlight-3.9.6.jar"), &wanted));
+        fetched.push(download(2, "moonlight-3.9.7.jar"));
+        assert!(super::holds(&inst, &fetched).0.is_empty());
+    }
+
     fn place(inst: &mut Instance, from: &str, to: &str, job: &crate::jobs::Job) {
         let (m, u, dest) = downloaded(inst, from, to);
-        place_fetched(inst, vec![(m, &u, false, Ok(Fetched::File(dest)))], job, &|_, _| {}).unwrap();
+        place_fetched(inst, vec![(m, u, false, Ok(Fetched::File(dest)))], job, &|_, _| {}).unwrap();
     }
 
     fn fox_jars(root: &Path) -> Vec<String> {
