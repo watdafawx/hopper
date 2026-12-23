@@ -244,7 +244,11 @@ async fn search(State(app): State<Arc<App>>, headers: HeaderMap, method: Method,
         category: None,
         sort: SortField::from_key(&arg(&q, "sort")).unwrap_or(SortField::Popularity).for_source(use_mr),
         index: page * cf::PAGE_SIZE,
+        min_downloads: arg(&q, "min").parse().unwrap_or(0),
     };
+    // With a minimum, CurseForge pages are sifted and don't line up with
+    // `page`: the list says how far it has read.
+    let cf_from: Option<u32> = arg(&q, "cf_from").parse().ok().filter(|_| base.min_downloads > 0);
     let cat_cf: Option<u64> = arg(&q, "cat_cf").parse().ok();
     let cat_mr = arg(&q, "cat_mr");
     // A category only one site has: the other site has nothing to show.
@@ -253,7 +257,9 @@ async fn search(State(app): State<Arc<App>>, headers: HeaderMap, method: Method,
     let ask_mr = use_mr && (!filtered || !cat_mr.is_empty());
 
     let v = blocking(move || {
-        let cf_s = cf::Search { category: cat_cf, ..base.clone() };
+        let sifted = ask_cf && base.min_downloads > 0;
+        let cf_s = cf::Search { category: cat_cf, index: cf_from.unwrap_or(base.index), ..base.clone() };
+        let mut cf_next = 0;
         let mr_s = cf::Search { category: (!cat_mr.is_empty()).then(|| modrinth::num_id(&cat_mr)), ..base };
         let (cf_r, mr_r) = std::thread::scope(|s| {
             let have = have.as_ref();
@@ -272,6 +278,9 @@ async fn search(State(app): State<Arc<App>>, headers: HeaderMap, method: Method,
             match r {
                 None => {}
                 Some(Ok((cards, p))) => {
+                    if site == "CurseForge" {
+                        cf_next = p.index + p.page_size;
+                    }
                     total += p.total_count as u64;
                     more |= (p.index + p.page_size) < p.total_count.min(10_000);
                     lists.push(cards);
@@ -298,7 +307,9 @@ async fn search(State(app): State<Arc<App>>, headers: HeaderMap, method: Method,
                 out.push(c.clone());
             }
         }
-        Ok(json!({ "results": out, "more": more, "total": total, "warnings": warnings, "curseforge": has_cf_key() }))
+        // Few passed after several pages: the list asks before reading on.
+        let stalled = sifted && out.len() < cf::SIFT_FILL;
+        Ok(json!({ "results": out, "more": more, "total": total, "warnings": warnings, "curseforge": has_cf_key(), "cf_next": cf_next, "sifted": sifted, "stalled": stalled }))
     })
     .await?;
     Ok(Json(v))

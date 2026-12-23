@@ -1319,6 +1319,7 @@ mod tests {
                     category: None,
                     sort: cf::SortField::Popularity,
                     index: 0,
+                    min_downloads: 0,
                 },
                 false,
             )

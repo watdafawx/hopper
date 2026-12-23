@@ -11,6 +11,17 @@ export const TYPES = {
   datapacks: { label: 'Data packs', one: 'data pack', many: 'data packs', into: true },
 };
 
+/// The "Min downloads" slider's steps (hopper-core's cf::MIN_DOWNLOADS).
+export const MIN_DOWNLOADS = [0, 500, 1000, 5000, 10000, 50000, 100000, 500000, 1000000];
+
+/// "500", "5K", "1M", as desktop says a minimum.
+export function minLabel(n) {
+  if (!n) return 'Any';
+  if (n >= 1e6) return `${n / 1e6}M`;
+  if (n >= 1e3) return `${n / 1e3}K`;
+  return String(n);
+}
+
 export const LOADER_NAME = { neoforge: 'NeoForge', forge: 'Forge', fabric: 'Fabric', quilt: 'Quilt' };
 
 /// What the toast after an install says when `total` mods came in (the one

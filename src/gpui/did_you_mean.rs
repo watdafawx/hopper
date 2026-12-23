@@ -109,7 +109,7 @@ impl BrowseView {
             return;
         }
         let pages = if key.4.is_empty() { POPULAR_PAGES } else { 1 };
-        let base = cf::Search { text: key.4.clone(), sort: SortField::Popularity, category: None, ..self.search_params() };
+        let base = cf::Search { text: key.4.clone(), sort: SortField::Popularity, category: None, min_downloads: 0, ..self.search_params() };
         let modrinth = self.modrinth;
         cx.spawn(async move |this, cx| {
             let list = cx

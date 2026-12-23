@@ -21,7 +21,8 @@
   import { live } from './lib/live.svelte.js';
   import { say } from './lib/toast.svelte.js';
   import { followJob } from './lib/jobs.js';
-  import { SITE, TYPES, count, ago, preset, store, browseHash, andList, takeBrowseSeed, installedWithNeeds } from './lib/browse.js';
+  import { SITE, TYPES, count, ago, preset, store, browseHash, andList, takeBrowseSeed, installedWithNeeds, MIN_DOWNLOADS, minLabel } from './lib/browse.js';
+  import MinDownloads from './MinDownloads.svelte';
   import { takeOut } from './lib/modops.js';
   import { rightClear } from './lib/rightclear.js';
   import BrowsePack from './BrowsePack.svelte';
@@ -70,6 +71,10 @@
   // Modrinth's API has no alphabetical sort, so Name only appears on CurseForge.
   const shownSorts = $derived(source === 'curseforge' ? SORTS : SORTS.filter(([k]) => k !== 'name'));
   let category = $state(null); // { name, cf, mr }
+  let minDl = $state(MIN_DOWNLOADS.includes(Number(store('browse.min'))) ? Number(store('browse.min')) : 0);
+  let cfNext = $state(0); // how far a sifted CurseForge list has read
+  let sifted = $state(false); // CurseForge's total then counts hidden ones too
+  let stalled = $state(false); // few passed: more are read on "Load more"
   let mcVersions = $state([]);
   let cats = $state({}); // type → { curseforge, modrinth, both }
   let cfKey = $state(true);
@@ -119,6 +124,8 @@
     if (category?.cf && source !== 'modrinth') u.set('cat_cf', category.cf);
     if (category?.mr && source !== 'curseforge') u.set('cat_mr', category.mr);
     if (intoServer && target) u.set('into', target.id);
+    if (minDl) u.set('min', String(minDl));
+    if (minDl && p) u.set('cf_from', String(cfNext));
     return u;
   }
 
@@ -126,14 +133,15 @@
   // like desktop's Browse: Back brings the list it showed (every page
   // loaded) back at the same scroll spot instead of searching again.
   const filters = () => ({ type, into, source, sort, query, mc, loader, category });
-  const listKey_ = (f) => JSON.stringify([f.type, f.into, f.source, f.sort, f.query, f.mc, f.loader, f.category?.name || '']);
+  // The minimum isn't part of a history entry: it's a lasting setting.
+  const listKey_ = (f) => JSON.stringify([f.type, f.into, f.source, f.sort, f.query, f.mc, f.loader, f.category?.name || '', minDl]);
   const lists = new Map();
   let shownKey = '';
   /** Keeps the list shown now for the way back. */
   function keepList() {
     if (!shownKey || !results.length || error) return;
     lists.delete(shownKey);
-    lists.set(shownKey, { results, page, more, total, warnings, cfKey, y: scroller()?.scrollTop || 0 });
+    lists.set(shownKey, { results, page, more, total, warnings, cfKey, cfNext, sifted, stalled, y: scroller()?.scrollTop || 0 });
     if (lists.size > 30) lists.delete(lists.keys().next().value);
   }
   /** Puts the filters an entry carries back (Back or Forward to it). */
@@ -180,6 +188,7 @@
         total = kept.total;
         warnings = kept.warnings;
         cfKey = kept.cfKey;
+        ({ cfNext, sifted, stalled } = kept);
         error = '';
         loading = false;
         saved = kept.y;
@@ -204,6 +213,9 @@
       total = r.total;
       warnings = r.warnings || [];
       cfKey = r.curseforge;
+      cfNext = r.cf_next || 0;
+      sifted = !!r.sifted;
+      stalled = !!r.stalled;
     } catch (e) {
       if (my !== seq) return;
       error = e.message;
@@ -300,6 +312,15 @@
     go(type, id);
   }
 
+  function setMin(n) {
+    if (n === minDl) return;
+    keepList(); // under the old minimum
+    shownKey = '';
+    minDl = n;
+    store('browse.min', String(n));
+    run(false);
+  }
+
   function setSource(s) {
     if (s === source) return;
     source = s;
@@ -329,7 +350,8 @@
     mc = target?.game_version || '';
     loader = target?.loader || '';
     category = null;
-    run(false);
+    if (minDl) setMin(0);
+    else run(false);
   }
 
   function openMenu(e, r) {
@@ -413,7 +435,7 @@
   // Load the next page when the end of the list comes into view; watching
   // again after each page asks once more if it's still in view.
   const io = new IntersectionObserver((es) => {
-    if (es.some((e) => e.isIntersecting) && more && !loading && !error && !openSite) run(true);
+    if (es.some((e) => e.isIntersecting) && more && !stalled && !loading && !error && !openSite) run(true);
   }, { rootMargin: '400px' });
   $effect(() => {
     results.length;
@@ -493,6 +515,7 @@
       {#if intoServer && target && (mc !== (target.game_version || '') || (useLoader && loader !== (target.loader || '')))}
         <button class="btn sm ghost reset" onclick={() => { mc = target.game_version || ''; loader = target.loader || ''; run(false); }}>Use {target.name}'s {[target.game_version, useLoader ? target.loader_name : ''].filter(Boolean).join(' ')}</button>
       {/if}
+      <MinDownloads value={minDl} onpick={setMin} />
       <span class="lbl">Category</span>
       <div class="cats">
         <button class="cat row-hover" class:row-sel={!category} onclick={() => { category = null; run(false); }}>All</button>
@@ -515,7 +538,7 @@
           <button class="btn sm" onclick={() => setType('datapacks')}>Browse data packs</button></div>
       {/if}
       <div class="row countbar">
-        <span class="small subtle">{loading && !results.length ? 'Searching…' : `${total >= 10000 ? '10,000+' : total.toLocaleString()} ${total === 1 ? T.one : T.many}`}{#if !both}<span class="muted">{' on '}</span><span class={source}>{SITE[source]}</span>{/if}{filterText ? ` · ${filterText}` : ''}</span>
+        <span class="small subtle">{loading && !results.length ? 'Searching…' : sifted ? `${results.length} ${results.length === 1 ? T.one : T.many} shown` : `${total >= 10000 ? '10,000+' : total.toLocaleString()} ${total === 1 ? T.one : T.many}`}{minDl ? ` · ${minLabel(minDl)}+ downloads` : ''}{#if !both}<span class="muted">{' on '}</span><span class={source}>{SITE[source]}</span>{/if}{filterText ? ` · ${filterText}` : ''}</span>
         <span class="sp"></span>
         <div class="sorts"><span class="lbl">Sort</span>
           {#each shownSorts as [k, label, Icon] (k)}<button class:on={sort === k} title={label} onclick={() => setSort(k)}><Icon size={13} /><span class="sl">{label}</span></button>{/each}
@@ -574,10 +597,13 @@
           {#each Array(results.length ? 2 : 6) as _, i (i)}<div class="skel csk" style:opacity={1 - i * 0.12}><i></i></div>{/each}
         {:else if error}
           <div class="empty-state"><span class="es-ic"><SearchX size={18} /></span><b>Couldn't load results</b><p>Check your connection and try again. ({error})</p><button class="btn sm" onclick={() => run(false)}>Retry</button></div>
+        {:else if !results.length && stalled && more}
+          <div class="empty-state"><span class="es-ic"><SearchX size={18} /></span><b>Nothing with {minLabel(minDl)}+ downloads yet</b><p>Load more to look further, or lower Min downloads.</p><button class="btn sm" onclick={() => run(true)}>Load more</button></div>
         {:else if !results.length}
-          <div class="empty-state"><span class="es-ic"><SearchX size={18} /></span><b>No {T.many} match</b><p>Nothing{query ? ` for “${query}”` : ''}{filterText ? ` on ${filterText}` : ''}{category ? ` in ${category.name}` : ''}.</p>
-            {#if query || category || mc !== (target?.game_version || '') || loader !== (target?.loader || '')}<button class="btn sm" onclick={clearFilters}>Clear filters</button>{/if}</div>
+          <div class="empty-state"><span class="es-ic"><SearchX size={18} /></span><b>No {T.many} match</b><p>Nothing{query ? ` for “${query}”` : ''}{filterText ? ` on ${filterText}` : ''}{category ? ` in ${category.name}` : ''}{minDl ? ` with ${minLabel(minDl)}+ downloads` : ''}.</p>
+            {#if query || category || minDl || mc !== (target?.game_version || '') || loader !== (target?.loader || '')}<button class="btn sm" onclick={clearFilters}>Clear filters</button>{/if}</div>
         {/if}
+        {#if stalled && more && results.length && !loading && !error}<button class="btn sm loadmore" onclick={() => run(true)}>Load more</button>{/if}
         <div bind:this={sentinel} class="sentinel"></div>
       </div>
     </div>
@@ -668,6 +694,7 @@
   .csk::before { width: 48px; height: 48px; border-radius: var(--radius); }
   .warn { color: var(--t-gold); }
   .sentinel { height: 1px; }
+  .loadmore { align-self: center; }
   @media (max-width: 1100px) {
     .browse, :global(.pack) { padding: 16px; }
     .filt { display: inline-flex; }

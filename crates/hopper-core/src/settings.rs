@@ -396,6 +396,8 @@ pub struct Settings {
     pub browse_sort: String,
     /// The Browse sort picked last, for an empty `browse_sort`.
     pub last_sort: String,
+    /// Browse hides projects with fewer downloads ([`crate::cf::MIN_DOWNLOADS`]); 0 shows all.
+    pub browse_min_downloads: u64,
     /// Days a downloaded pack (kept to compare and install updates without
     /// downloading it again) stays after it was last used; 0 keeps them.
     pub pack_keep_days: u32,
@@ -824,6 +826,7 @@ impl Default for Settings {
             last_tab: String::new(),
             browse_sort: String::new(),
             last_sort: String::new(),
+            browse_min_downloads: 0,
             pack_keep_days: 30,
             image_cache_gb: crate::imgcache::DEFAULT_GB,
             web_downloads: 4,

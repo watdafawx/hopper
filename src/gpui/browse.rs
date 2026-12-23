@@ -15,6 +15,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::tag::Tag;
@@ -135,6 +136,8 @@ struct TypeMemory {
     key: String,
     results: Vec<cf::Mod>,
     total: u32,
+    fetched: usize,
+    stalled: bool,
     scroll: ListOffset,
 }
 
@@ -206,6 +209,8 @@ struct Snap {
     key: String,
     results: Vec<cf::Mod>,
     total: u32,
+    fetched: usize,
+    stalled: bool,
     scroll: ListOffset,
 }
 
@@ -425,6 +430,12 @@ pub struct BrowseView {
     category: Option<u64>,
     results: Vec<cf::Mod>,
     total: u32,
+    /// The "Min downloads" slider's notch, as a count; 0 is Any.
+    min_downloads: u64,
+    min_slider: Entity<SliderState>,
+    /// The last CurseForge read found few projects over the minimum: more
+    /// are read on "Load more", not by scrolling.
+    stalled: bool,
     loading: bool,
     error: Option<String>,
     /// Bumped per search, so a slow answer to an old one is dropped.
@@ -715,7 +726,21 @@ impl BrowseView {
             }),
         ];
         let sort = start_sort(store.read(cx).settings()).for_source(modrinth);
+        let min_downloads = store.read(cx).settings().browse_min_downloads;
+        let notch = cf::MIN_DOWNLOADS.iter().position(|n| *n == min_downloads).unwrap_or(0);
+        let min_slider = cx.new(|_| {
+            SliderState::new().min(0.).max((cf::MIN_DOWNLOADS.len() - 1) as f32).step(1.).default_value(notch as f32)
+        });
+        let mut subs = subs;
+        subs.push(cx.subscribe(&min_slider, |this, _, e: &SliderEvent, cx| match e {
+            // The count beside the heading follows the drag; the list on release.
+            SliderEvent::Change(_) => cx.notify(),
+            SliderEvent::Release(v) => this.set_min_downloads(v.end(), cx),
+        }));
         Self {
+            min_downloads,
+            min_slider,
+            stalled: false,
             install_tick: None,
             store,
             modrinth,
@@ -897,8 +922,8 @@ impl BrowseView {
     fn query_key(&self) -> String {
         let s = self.search_params();
         format!(
-            "{}|{}|{}|{:?}|{:?}|{:?}|{}",
-            s.class_id, s.text, s.game_version, s.loader, s.category, s.sort, self.modrinth
+            "{}|{}|{}|{:?}|{:?}|{:?}|{}|{}",
+            s.class_id, s.text, s.game_version, s.loader, s.category, s.sort, self.modrinth, s.min_downloads
         )
     }
 
@@ -945,6 +970,8 @@ impl BrowseView {
             key: self.results_key.clone(),
             results: self.results.clone(),
             total: self.total,
+            fetched: self.fetched,
+            stalled: self.stalled,
             scroll: self.list.logical_scroll_top(),
         };
         self.memory.insert(self.class, m);
@@ -968,7 +995,8 @@ impl BrowseView {
             self.results_key = m.key;
             self.searched_text = self.text.clone();
             self.results = m.results;
-            self.fetched = self.results.len();
+            self.fetched = m.fetched;
+            self.stalled = m.stalled;
             self.total = m.total;
             self.scroll_after.set(Some(m.scroll));
             self.load_categories(cx);
@@ -1539,6 +1567,8 @@ impl BrowseView {
             ..self.search_params()
         };
         let modrinth = self.modrinth;
+        let sifting = self.sifting();
+        let from = s.index as usize;
         self._search = Some(cx.spawn(async move |this, cx| {
             let r = cx
                 .background_spawn(async move { hopper::source::search(&s, modrinth) })
@@ -1562,13 +1592,16 @@ impl BrowseView {
                                 .filter(|m| !this.results.iter().any(|r| r.id == m.id))
                                 .collect();
                             this.results.extend(mods);
-                            this.fetched += got;
                         } else {
                             this.results = mods;
-                            this.fetched = got;
-                            this.fuzzy_results(cx);
                             // The new list starts at the top.
                             this.scroll_after.set(Some(ListOffset::default()));
+                        }
+                        // Sifted pages say how far they read; others, how many they gave.
+                        this.fetched = if sifting { (page.index + page.page_size) as usize } else { from + got };
+                        this.stalled = sifting && got < cf::SIFT_FILL;
+                        if !append {
+                            this.fuzzy_results(cx);
                         }
                         this.total = page.total_count;
                         this.error = None;
@@ -1580,7 +1613,7 @@ impl BrowseView {
                         if let Some(ix) = this.key_want.take().filter(|_| append) {
                             if ix < this.results.len() {
                                 this.key_pick(ix, cx);
-                            } else if reload_for_key(got, this.fetched, page.total_count) {
+                            } else if !this.stalled && reload_for_key(got, this.fetched, page.total_count) {
                                 // The page held only rows already listed:
                                 // the key is still waiting, ask for the next.
                                 this.key_want = Some(ix);
@@ -1619,7 +1652,29 @@ impl BrowseView {
             category: self.category,
             sort: self.sort.for_source(self.modrinth),
             index: 0,
+            min_downloads: self.min_downloads,
         }
+    }
+
+    /// Whether the pages are sifted here (CurseForge with a minimum).
+    fn sifting(&self) -> bool {
+        !self.modrinth && !self.bookmarked && self.min_downloads > 0
+    }
+
+    /// Whether the site has results past the ones read.
+    fn has_more(&self) -> bool {
+        let read = if self.sifting() { self.fetched } else { self.results.len() };
+        !self.bookmarked && (read as u32) < self.total.min(10_000)
+    }
+
+    fn set_min_downloads(&mut self, notch: f32, cx: &mut Context<Self>) {
+        let n = cf::MIN_DOWNLOADS[(notch.round() as usize).min(cf::MIN_DOWNLOADS.len() - 1)];
+        if n == self.min_downloads {
+            return;
+        }
+        self.min_downloads = n;
+        self.store.update(cx, |s, cx| s.update_settings(|st| st.browse_min_downloads = n, cx));
+        self.refilter(cx);
     }
 
     /// Looks up which Modrinth packs in the results have server files, in
@@ -1892,6 +1947,8 @@ impl BrowseView {
             key: self.results_key.clone(),
             results: self.results.clone(),
             total: self.total,
+            fetched: self.fetched,
+            stalled: self.stalled,
             scroll: self.list.logical_scroll_top(),
         };
         if let Some(p) = self.hist.get_mut(self.hist_at) {
@@ -2065,7 +2122,8 @@ impl BrowseView {
             self.results_key = snap.key;
             self.searched_text = p.text;
             self.results = snap.results;
-            self.fetched = self.results.len();
+            self.fetched = snap.fetched;
+            self.stalled = snap.stalled;
             self.total = snap.total;
             self.scroll_after.set(Some(snap.scroll));
             self.load_categories(cx);
@@ -3154,6 +3212,110 @@ impl BrowseView {
         )
     }
 
+    /// The stepped "Min downloads" slider: a dot per step (the small ones
+    /// are the halves) and the whole steps named under it.
+    fn min_downloads_filter(&self, cx: &App) -> Div {
+        let theme = cx.theme();
+        let last = cf::MIN_DOWNLOADS.len() - 1;
+        let at = (self.min_slider.read(cx).value().end().round() as usize).min(last);
+        // Drawn here: the kit's slider has a thicker, tinted bar and no steps.
+        // It sits invisible on top and takes the drag.
+        let here = |i: usize| relative(i as f32 / last as f32);
+        let lit = theme.primary.blend(white().opacity(0.6));
+        let dots = (0..=last).map(|i| {
+            let d = if i % 2 == 0 { px(6.) } else { px(4.) };
+            div()
+                .absolute()
+                .left(here(i))
+                .ml(-d / 2.)
+                .top(px(10.) - d / 2.)
+                .size(d)
+                .rounded_full()
+                .bg(if i <= at { lit } else { theme.muted_foreground.opacity(0.75) })
+        });
+        let drawn = div()
+            .relative()
+            .h(px(20.))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(8.))
+                    .h(px(4.))
+                    .rounded_full()
+                    .bg(theme.muted_foreground.opacity(0.25))
+                    .child(div().h_full().w(here(at)).rounded_full().bg(theme.primary)),
+            )
+            .children(dots)
+            .child(
+                div()
+                    .absolute()
+                    .left(here(at))
+                    .ml(px(-8.))
+                    .top(px(2.))
+                    .size(px(16.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(theme.sidebar)
+                    .bg(theme.primary),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(-2.))
+                    .opacity(0.)
+                    .cursor_pointer()
+                    .child(Slider::new(&self.min_slider)),
+            );
+        let names = (0..=last).step_by(2).map(|i| {
+            let text = cf::min_label(cf::MIN_DOWNLOADS[i]);
+            let name = div().absolute().top_0().text_xs().text_color(theme.muted_foreground).whitespace_nowrap();
+            if i == 0 {
+                name.left_0().child(text)
+            } else if i == last {
+                name.right_0().child(text)
+            } else {
+                name.left(relative(i as f32 / last as f32))
+                    .ml(rems(-1.5))
+                    .w(rems(3.))
+                    .flex()
+                    .justify_center()
+                    .child(text)
+            }
+        });
+        v_flex()
+            .gap_1p5()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .text_xs()
+                    .font_semibold()
+                    .child(div().text_color(theme.muted_foreground).child("MIN DOWNLOADS"))
+                    .child(div().text_color(if at == 0 { theme.foreground } else { theme.primary }).child(match cf::MIN_DOWNLOADS[at] {
+                        0 => "Any".to_string(),
+                        n => format!("{}+", cf::min_label(n)),
+                    })),
+            )
+            .child(
+                // Room at both ends for the thumb.
+                v_flex()
+                    .px_2()
+                    .child(drawn)
+                    .child(div().relative().h(rems(1.)).children(names)),
+            )
+    }
+
+    fn load_more_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("browse-load-more")
+            .small()
+            .outline()
+            .label("Load more")
+            .on_click(cx.listener(|this, _, _, cx| this.run_search(true, cx)))
+    }
+
     fn filters(
         &mut self,
         target: Option<&Instance>,
@@ -3438,6 +3600,7 @@ impl BrowseView {
                     )))
                 },
             )
+            .when(!self.bookmarked, |r| r.child(self.min_downloads_filter(cx)))
             .when(!self.bookmarked, |r| r.child(Self::section("CATEGORY", cx).child(categories)))
             .overflow_y_scrollbar();
         let store = self.store.clone();
@@ -4044,8 +4207,19 @@ impl BrowseView {
                 "No bookmarks yet: click the bookmark beside a project's Install to save it here.".to_string()
             }
             Some(n) => format!("{n} bookmarked"),
-            None if short_count => format!("{} results", total_label(self.total)),
-            None => format!("{} results on ", total_label(self.total)),
+            None => {
+                // CurseForge's total counts what the minimum leaves out too.
+                let count = if self.sifting() {
+                    format!("{} shown", self.results.len())
+                } else {
+                    format!("{} results", total_label(self.total))
+                };
+                let min = match self.min_downloads {
+                    0 => String::new(),
+                    n => format!(" · {}+ downloads", cf::min_label(n)),
+                };
+                if short_count { format!("{count}{min}") } else { format!("{count}{min} on ") }
+            }
         };
         // The site's name, in its color, after "results on".
         let site_name = (saved_len.is_none() && !short_count).then(|| {
@@ -4207,7 +4381,22 @@ impl BrowseView {
                     .px_6()
                     .child(widgets::skeleton_rows(8, rems(4.), cx))
                     .into_any_element(),
+                ResultsVoid::NoResults(..) if self.sifting() && self.has_more() => v_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(widgets::empty_state(
+                        IconName::SearchX,
+                        format!("Nothing with {}+ downloads yet", cf::min_label(self.min_downloads)),
+                        Some("Load more to look further, or lower Min downloads.".into()),
+                        cx,
+                    ))
+                    .child(self.load_more_button(cx))
+                    .into_any_element(),
                 ResultsVoid::NoResults(title, hint) => {
+                    let hint = match self.min_downloads {
+                        0 => hint.to_string(),
+                        n => format!("Lower Min downloads ({}+) or change the other filters.", cf::min_label(n)),
+                    };
                     widgets::empty_state(IconName::SearchX, title, Some(hint.into()), cx)
                         .into_any_element()
                 }
@@ -4255,7 +4444,7 @@ impl BrowseView {
             return;
         }
         let Some(ix) = step_row(cur, step, len) else { return };
-        let more = !self.bookmarked && (self.results.len() as u32) < self.total.min(10_000);
+        let more = self.has_more() && !self.stalled;
         if step > 0 && more && cur.is_some_and(|c| c as isize + step >= len as isize) {
             self.key_want = Some(len);
             if !self.loading {
@@ -4398,11 +4587,9 @@ impl BrowseView {
                 .into_any_element();
         }
         let searching = rows.saved.is_none();
-        let more = searching
-            && !self.loading
-            && !self.results.is_empty()
-            && (self.results.len() as u32) < self.total.min(10_000);
-        v_flex()
+        let more = searching && !self.loading && !self.results.is_empty() && self.has_more();
+        let (more, ask) = (more && !self.stalled, more && self.stalled);
+        v_flex().w_full()
             .px_6()
             .pb_4()
             .when(more, |r| {
@@ -4427,6 +4614,7 @@ impl BrowseView {
                     .h(px(1.)),
                 )
             })
+            .when(ask, |r| r.child(h_flex().w_full().justify_center().py_3().child(self.load_more_button(cx))))
             .when(searching && self.loading && !self.results.is_empty(), |r| {
                 r.child(
                     h_flex()

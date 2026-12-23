@@ -534,6 +534,9 @@ pub fn search(s: &cf::Search) -> anyhow::Result<(Vec<cf::Mod>, cf::Pagination)> 
     if let Some(name) = s.category.and_then(|c| real_id(c).ok()) {
         facets.push(vec![format!("categories:{name}")]);
     }
+    if s.min_downloads > 0 {
+        facets.push(vec![format!("downloads>={}", s.min_downloads)]);
+    }
     let index = search_index(s.sort);
     let q = [
         ("query", s.text.trim().to_string()),

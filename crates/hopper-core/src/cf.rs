@@ -708,6 +708,8 @@ pub struct Search {
     pub category: Option<u64>,
     pub sort: SortField,
     pub index: u32,
+    /// Leave out projects with fewer downloads; 0 takes all.
+    pub min_downloads: u64,
 }
 
 /// Where the CurseForge key came from, for Settings.
@@ -952,7 +954,57 @@ fn post<T: DeserializeOwned>(path: &str, body: &serde_json::Value) -> anyhow::Re
 
 pub const PAGE_SIZE: u32 = 40;
 
+/// The steps of Browse's "Min downloads" slider; 0 is Any.
+pub const MIN_DOWNLOADS: [u64; 9] = [0, 500, 1_000, 5_000, 10_000, 50_000, 100_000, 500_000, 1_000_000];
+/// With a minimum set, pages are fetched until this many projects pass...
+pub const SIFT_FILL: usize = 10;
+/// ...or this many pages were read, so a high minimum can't walk the whole
+/// site; the list then asks before reading more.
+const SIFT_PAGES: usize = 5;
+
+/// "500", "5K", "1M": a minimum as the slider and the count line say it.
+pub fn min_label(n: u64) -> String {
+    match n {
+        0 => "Any".into(),
+        n if n >= 1_000_000 => format!("{}M", n / 1_000_000),
+        n if n >= 1_000 => format!("{}K", n / 1_000),
+        n => n.to_string(),
+    }
+}
+
+/// CurseForge can't filter by downloads, so with a minimum set the pages are
+/// sifted here. The pagination then spans everything read: the next page
+/// starts at `index + page_size`.
 pub fn search(s: &Search) -> anyhow::Result<(Vec<Mod>, Pagination)> {
+    if s.min_downloads == 0 {
+        return search_page(s);
+    }
+    sift(s.index, s.min_downloads, |index| search_page(&Search { index, ..s.clone() }))
+}
+
+fn sift(
+    from: u32,
+    min: u64,
+    mut page: impl FnMut(u32) -> anyhow::Result<(Vec<Mod>, Pagination)>,
+) -> anyhow::Result<(Vec<Mod>, Pagination)> {
+    let (mut out, mut at, mut total) = (Vec::new(), from, 0);
+    for _ in 0..SIFT_PAGES {
+        let (mods, p) = page(at)?;
+        total = p.total_count;
+        let got = mods.len() as u32;
+        out.extend(mods.into_iter().filter(|m| m.download_count >= min as f64));
+        // CurseForge serves the first 10,000 of a search; a short page is the last.
+        let end = total.min(10_000);
+        at = if got < PAGE_SIZE { end.max(at + got) } else { at + got };
+        if out.len() >= SIFT_FILL || at >= end {
+            break;
+        }
+    }
+    let result_count = out.len() as u32;
+    Ok((out, Pagination { index: from, page_size: at - from, result_count, total_count: total }))
+}
+
+fn search_page(s: &Search) -> anyhow::Result<(Vec<Mod>, Pagination)> {
     let mut q = vec![
         ("gameId", MINECRAFT.to_string()),
         ("classId", s.class_id.to_string()),
@@ -2426,5 +2478,50 @@ mod server_files_tests {
                 assert_eq!(f.for_source(true), f);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod sift_tests {
+    use super::*;
+
+    /// A site of `total` projects where every `step`th has 1000 downloads.
+    fn site(total: u32, step: u32) -> impl FnMut(u32) -> anyhow::Result<(Vec<Mod>, Pagination)> {
+        move |from| {
+            let mods = (from..total.min(from + PAGE_SIZE))
+                .map(|i| Mod { id: i as u64, download_count: if i % step == 0 { 1000. } else { 5. }, ..Default::default() })
+                .collect();
+            Ok((mods, Pagination { index: from, page_size: PAGE_SIZE, result_count: 0, total_count: total }))
+        }
+    }
+
+    #[test]
+    fn stops_once_enough_pass() {
+        let (mods, p) = sift(0, 500, site(1000, 2)).unwrap();
+        assert_eq!(mods.len(), 20);
+        assert_eq!(p.index + p.page_size, PAGE_SIZE);
+    }
+
+    #[test]
+    fn rare_matches_stop_after_five_pages_and_resume_there() {
+        let (mods, p) = sift(0, 500, site(1000, 100)).unwrap();
+        assert_eq!(mods.len(), 2);
+        assert_eq!(p.page_size, 200);
+        let (mods, p) = sift(p.index + p.page_size, 500, site(1000, 100)).unwrap();
+        assert_eq!(mods.iter().map(|m| m.id).collect::<Vec<_>>(), [200, 300]);
+        assert_eq!(p.index + p.page_size, 400);
+    }
+
+    #[test]
+    fn a_short_page_ends_the_search() {
+        let (mods, p) = sift(0, 500, site(50, 49)).unwrap();
+        assert_eq!(mods.len(), 2);
+        assert_eq!(p.index + p.page_size, 50);
+    }
+
+    #[test]
+    fn labels() {
+        let got: Vec<String> = MIN_DOWNLOADS.iter().map(|n| min_label(*n)).collect();
+        assert_eq!(got, ["Any", "500", "1K", "5K", "10K", "50K", "100K", "500K", "1M"]);
     }
 }
