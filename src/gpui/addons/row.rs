@@ -20,6 +20,8 @@ use hopper::instances::Addon;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use super::columns::col_trash_s;
+// (`kept` here is "Only on this PC".)
+use super::model::kept as kept_disk;
 use super::row_menu::SrcMenu;
 use super::updates::{pill_now, pill_words};
 use super::columns::{Col, col_action, col_author, col_check, col_date, col_env, in_col_order};
@@ -61,7 +63,8 @@ impl AddonsView {
             && self.root.as_ref().is_some_and(|r| store.pending(r).iter().any(|p| p.project_id == a.project_id));
         // A Paxi pack no site knows shows its own pack.png.
         let icon = store.image(&a.icon).map(Path::to_path_buf).or_else(|| {
-            (global && !a.icon.starts_with("http")).then(|| PathBuf::from(&a.icon)).filter(|p| p.is_file())
+            (global && !a.icon.starts_with("http") && kept_disk(&self.table.icon_files, &a.icon, || Path::new(&a.icon).is_file()))
+                .then(|| PathBuf::from(&a.icon))
         });
         let file = a.file_name.clone();
         // The row whose project page is open beside the table is marked like a
@@ -758,7 +761,7 @@ It stays disabled after updating: turn it on in the On column.")
                                 // A name that doesn't say ("foxstweaks-1.18.0+neoforge-1.21.1"
                                 // reads as two Minecraft versions): the jar's, else the release's.
                                 if v.is_empty() && !global && let Some(inst) = &self.table.inst {
-                                    v = hopper::sources::looks::version_for(inst, &a.file_name);
+                                    v = kept_disk(&self.table.versions, &a.file_name, || hopper::sources::looks::version_for(inst, &a.file_name));
                                 }
                                 (!v.is_empty()).then(|| {
                                     chip.bg(theme.muted)
@@ -1045,6 +1048,8 @@ Change version", a.file_name).into()
         )
     }
 
+    /// Beside the version chip: what the update breaks (each mod with its
+    /// icon, opening its page) and Lock, or the locked tag (a click unlocks).
     fn lock_tags(
         &self,
         a: &Addon,

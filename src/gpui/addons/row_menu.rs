@@ -62,6 +62,8 @@ impl AddonsView {
         }
     }
 
+    /// The row's menu, for right-click and its ⋯ button.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn row_menu(
         view: Entity<Self>,
         f_menu: String,

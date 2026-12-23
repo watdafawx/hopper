@@ -307,6 +307,8 @@ pub struct AddonsView {
     pub(crate) config_open: Option<String>,
     /// Which mods have config files, and which you changed (Mods tab).
     cfg_index: Option<std::sync::Arc<crate::config_view::InstIndex>>,
+    /// [`Self::cfg_changed_count`] and the list and index it counted.
+    cfg_count: std::cell::RefCell<self::model::CfgCount>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -425,6 +427,7 @@ impl AddonsView {
             menu_for: None,
             config_open: None,
             cfg_index: None,
+            cfg_count: Default::default(),
             keys: false,
             _subscriptions: subs,
         }
@@ -603,8 +606,6 @@ impl AddonsView {
         cx.notify();
     }
 
-    /// Beside the version chip: what the update breaks (each mod with its
-    /// icon, opening its page) and Lock, or the locked tag (a click unlocks).
     /// In a pack friends keep the same: the mods that only change this
     /// player's own game (CurseForge and Modrinth tag them client-side),
     /// offered to keep only on this PC. Nothing is marked until they pick;

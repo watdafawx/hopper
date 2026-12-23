@@ -8,8 +8,11 @@ use gpui_kit::component::{
     Disableable as _, WindowExt as _,
 };
 use gpui_kit::*;
+use hopper::cf;
 use hopper::install::Update;
 use hopper::instances::Addon;
+use hopper::pack_where::row_key;
+use hopper::update_list::in_class;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -41,28 +44,16 @@ impl UpdateWatch {
         let asked: HashSet<u64> = updates.iter().map(|u| u.project_id).collect();
         let listed: Vec<&Update> = store.updates(root).and_then(|u| u.ready()).map(|l| l.iter().filter(|u| !asked.contains(&u.project_id)).collect()).unwrap_or_default();
         let all: Vec<&Update> = updates.iter().chain(listed).collect();
-        let labels = all
-            .iter()
-            .map(|u| {
+        // Each mod as it is now, where its file is, and what the toast calls
+        // its update.
+        let (mut olds, mut labels) = (Vec::new(), HashMap::new());
+        if let Some(inst) = store.instance(root).filter(|_| !global) {
+            for (a, u) in replaced_entries(&inst.addons, &all) {
                 let (from, to) = u.versions();
-                (u.project_id, (u.name.clone(), from, to))
-            })
-            .collect();
-        // Each mod as it is now, and where its file is.
-        let olds = if global {
-            Vec::new()
-        } else {
-            store
-                .instance(root)
-                .map(|inst| {
-                    all
-                        .iter()
-                        .filter_map(|u| inst.addons.iter().find(|a| a.project_id == u.project_id && !a.locked))
-                        .map(|a| (a.clone(), inst.addon_path(a)))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
+                labels.insert(u.project_id, (u.name.clone(), from, to));
+                olds.push((a.clone(), inst.addon_path(a)));
+            }
+        }
         // Backup folders are named by the second; allow for a tick.
         let since = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -101,6 +92,24 @@ impl UpdateWatch {
             })
             .detach();
     }
+}
+
+/// The instance's entry each update replaces, each entry once. A mod's goes
+/// by project. A pack's goes by the file: one project can sit in two folders
+/// at two versions, and the copy outside the instance (Paxi's) has no entry
+/// here, so matching by project counted the instance's twice.
+fn replaced_entries<'a, 'u>(addons: &'a [Addon], updates: &[&'u Update]) -> Vec<(&'a Addon, &'u Update)> {
+    let mut seen = HashSet::new();
+    updates
+        .iter()
+        .filter_map(|&u| {
+            let file = row_key(&u.from);
+            let at = addons.iter().position(|a| {
+                a.project_id == u.project_id && !a.locked && (in_class(a, cf::CLASS_MODS) || row_key(&a.file_name) == file)
+            })?;
+            seen.insert(at).then(|| (&addons[at], u))
+        })
+        .collect()
 }
 
 /// Starts `updates` on an instance and toasts how it went, with Undo. For
@@ -331,6 +340,26 @@ fn undo_update(store: &Entity<Store>, root: PathBuf, items: Vec<Replaced>, windo
 
 #[cfg(test)]
 mod tests {
+    use super::{Addon, Update, cf};
+
+    #[test]
+    fn a_pack_in_two_folders_is_counted_once() {
+        let entry = |project_id, file: &str, class_id| Addon { project_id, file_name: file.into(), class_id, ..Default::default() };
+        let up = |project_id, from: &str| Update { project_id, name: String::new(), from: from.into(), file: Default::default() };
+        let addons = [entry(1, "Stone-1.1.zip", cf::CLASS_RESOURCE_PACKS), entry(2, "sodium-2.jar", cf::CLASS_MODS)];
+        let replaced = |ups: &[Update]| -> Vec<(String, String)> {
+            super::replaced_entries(&addons, &ups.iter().collect::<Vec<_>>())
+                .into_iter()
+                .map(|(a, u)| (a.file_name.clone(), u.from.clone()))
+                .collect()
+        };
+        // Paxi's older copy is no entry of the instance's.
+        assert_eq!(replaced(&[up(1, "Stone-1.0.zip"), up(1, "Stone-1.1.zip")]), [("Stone-1.1.zip".to_string(), "Stone-1.1.zip".to_string())]);
+        assert!(replaced(&[up(1, "Stone-1.0.zip")]).is_empty());
+        // A mod goes by project, once.
+        assert_eq!(replaced(&[up(2, "sodium-1.jar"), up(2, "sodium-2.jar")]).len(), 1);
+    }
+
     #[test]
     fn updated_toast_names_the_mod_and_versions() {
         let c = |n: &str, a: &str, b: &str| (n.to_string(), a.to_string(), b.to_string());
