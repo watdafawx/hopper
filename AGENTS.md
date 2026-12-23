@@ -63,7 +63,7 @@ cargo run -p hopperd -- --portable --port 8799 --home <scratch> --data <scratch>
 - Hand-built clickables need focus rings (`.clickable(cx)` / `<button>`).
 - Side panels: `widgets::side_panel`. Popovers: `widgets::anchored_popover`. Empty/loading: `widgets::empty_state` / `widgets::skeleton_rows`.
 - Content tabs (Mods, Resource packs, Shaders, Data packs) match Mods tab format; check/switch lists support drag-pick (`src/gpui/drag_pick.rs` / `lib/dragpick.svelte.js`).
-- **Hopper Server:** keep start/stop/restart/kill confirmations; record all file changes in History (no automatic backups); guard new routes with `require`/`require_owner` + server-folder path checks; Svelte 5 runes, scoped styles, shared look in `ui/src/app.css`.
+- **Hopper Server:** keep stop and kill confirmations, and restart unless nobody is online (start never asks); record all file changes in History (no automatic backups); guard new routes with `require`/`require_owner` + server-folder path checks; Svelte 5 runes, scoped styles, shared look in `ui/src/app.css`.
 
 ## Agent & test isolation rules
 

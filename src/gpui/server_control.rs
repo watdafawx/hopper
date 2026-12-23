@@ -40,6 +40,9 @@ pub enum ControlEvent {
     SetUp,
     /// Show the console (the compact controls' Console button).
     Console,
+    /// Start or Restart pressed on the Server tab's card: the page asks in
+    /// the card, if at all, then calls [`ServerControl::go`].
+    Card(PanelAction),
 }
 
 impl EventEmitter<ControlEvent> for ServerControl {}
@@ -554,16 +557,25 @@ impl ServerControl {
             .unwrap_or_default()
     }
 
-    /// Asks first for every power action: the question names who is on (or
-    /// says nobody is) for a stop or restart.
-    pub(crate) fn request(&mut self, action: PanelAction, window: &mut Window, cx: &mut Context<Self>) {
-        crate::hero_drift::kick(1.6, 0.);
+    /// What to ask before `action`, or None to just do it.
+    pub(crate) fn question(&self, action: PanelAction, cx: &App) -> Option<String> {
         let name = self.server_name(cx);
-        let ask = match &self.stats {
+        match &self.stats {
             Some(Ok(s)) => action.confirm_text(&name, Some(s.online), &s.players),
             _ => action.confirm_text(&name, None, &[]),
-        };
-        let Some(text) = ask else {
+        }
+    }
+
+    /// Does `action` with no question: the page already asked, or needn't.
+    pub(crate) fn go(&mut self, action: PanelAction, window: &mut Window, cx: &mut Context<Self>) {
+        crate::hero_drift::kick(1.6, 0.);
+        self.run(action, window, cx);
+    }
+
+    /// Asks first where [`PanelAction::confirm_text`] has a question.
+    pub(crate) fn request(&mut self, action: PanelAction, window: &mut Window, cx: &mut Context<Self>) {
+        crate::hero_drift::kick(1.6, 0.);
+        let Some(text) = self.question(action, cx) else {
             self.run(action, window, cx);
             return;
         };
@@ -902,7 +914,7 @@ impl ServerControl {
                             .icon(IconName::RotateCcw)
                             .map(|b| if words { b.label("Restart") } else { b.tooltip("Restart") })
                             .disabled(busy.is_some())
-                            .on_click(cx.listener(|this, _, window, cx| this.request(PanelAction::Restart, window, cx))),
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ControlEvent::Card(PanelAction::Restart)))),
                     )
                 } else {
                     // Outline: Play is the only green button. The icon keeps
@@ -914,7 +926,7 @@ impl ServerControl {
                             .icon(gpui_kit::component::Icon::new(IconName::Play).text_color(success))
                             .label("Start")
                             .disabled(busy.is_some())
-                            .on_click(cx.listener(|this, _, window, cx| this.request(PanelAction::Start, window, cx))),
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ControlEvent::Card(PanelAction::Start)))),
                     )
                 }
             })

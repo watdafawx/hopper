@@ -588,11 +588,10 @@ pub fn into_chip<V: 'static>(
     // The chip: the hero's own comparison when it has one, else one made
     // from this check's count. Reconcile so a fresh pre-join finding never
     // leaves a stale green "In sync" chip on screen.
-    let blocked = online && !s.settings().sync_while_online;
     let differing = c.only_pack.len() + c.only_server.len() + c.off_here.len() + c.off_there.len() + c.versions.len();
     let mut chip = chip.unwrap_or_else(|| Chip {
         id: "server".into(),
-        look: server_look(&ServerState::Differ { mods: differing.max(1), blocked }, &p.server),
+        look: server_look(&ServerState::Differ { mods: differing.max(1) }, &p.server),
         progress: None,
         sections: Vec::new(),
         auto_open: Vec::new(),
@@ -600,7 +599,7 @@ pub fn into_chip<V: 'static>(
         on_click: None,
     });
     let was_in_sync = chip.look.tone == hopper::groupstatus::Tone::Good;
-    chip.look = hopper::syncchip::reconcile_server_look(&chip.look, differing, wont, blocked, checking, &p.server);
+    chip.look = hopper::syncchip::reconcile_server_look(&chip.look, differing, wont, checking, &p.server);
     if chip.sections.is_empty() {
         chip.sections.push(Section {
             title: format!("{} has other mods than this pack", p.server).into(),

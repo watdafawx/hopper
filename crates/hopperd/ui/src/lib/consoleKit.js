@@ -24,19 +24,18 @@ export function whoOnline(names) {
   return `${names[0]}, ${names[1]} and ${n - 2} others are online.`;
 }
 
-/** What to ask before `action`, or '' to go ahead at once: every power
- * action asks (a stop or restart says who is on, or that nobody is).
+/** What to ask before `action`, or '' to go ahead at once: stop and kill
+ * ask, restart asks unless nobody is online, start never does.
  * Matches desktop (hopper-core `PanelAction::confirm_text`). */
 export function powerQuestion(server, action) {
   const name = server.name;
   if (action === 'kill') {
     return `Kill ${name}? The process ends at once: the world isn't saved, so anything since the last autosave is lost.`;
   }
-  if (action === 'start') return `Start ${name}? It takes a moment to load.`;
   if (action !== 'stop' && action !== 'restart') return '';
   const players = Array.isArray(server.players) ? server.players.filter((p) => p && p.trim()) : null;
   if (!players) return `${LABEL[action]} ${name}? Hopper Server can't read its state right now, so it can't tell who is online.`;
-  if (!players.length) return `${LABEL[action]} ${name}? Nobody is online.`;
+  if (!players.length) return action === 'restart' ? '' : `${LABEL[action]} ${name}? Nobody is online.`;
   return `${LABEL[action]} ${name}? ${whoOnline(players)}`;
 }
 

@@ -343,7 +343,7 @@ pub fn sent_look(state: &SyncState, news: &SentNews, group: &str, now: u64) -> O
         let label = if total == 1 {
             format!("{} doesn't have it yet", only())
         } else if have == 0 {
-            "Not received yet".to_string()
+            "Friends don't have it yet".to_string()
         } else {
             format!("{have} of {total} friends have it")
         };
@@ -644,9 +644,8 @@ pub fn status_look(status: &Status, pulling: bool, pull_failed: bool, left_out: 
 pub enum ServerState {
     /// Same mods on both sides.
     InSync,
-    /// `mods` differ. `blocked`: the server runs, so a sync waits for it to
-    /// stop.
-    Differ { mods: usize, blocked: bool },
+    /// `mods` differ.
+    Differ { mods: usize },
     /// The comparison runs.
     Comparing,
     /// A push, pull or removal runs.
@@ -679,7 +678,7 @@ pub fn server_look(state: &ServerState, other: &str) -> Look {
             let label = if other.is_empty() { "In sync".to_string() } else { format!("In sync with {other}") };
             s(Tone::Good, Check, label, "In sync")
         }
-        ServerState::Differ { mods: n, .. } => {
+        ServerState::Differ { mods: n } => {
             let label = if *n == 1 { "1 mod differs".to_string() } else { format!("{n} mods differ") };
             let short = if *n == 1 { "1 differs".to_string() } else { format!("{n} differ") };
             Look::new(Source::Server, Tone::Warn, Differ, label, short)
@@ -713,7 +712,6 @@ pub fn reconcile_server_look(
     current: &Look,
     differing: usize,
     wont_join: bool,
-    blocked: bool,
     checking: bool,
     other: &str,
 ) -> Look {
@@ -724,7 +722,7 @@ pub fn reconcile_server_look(
         return server_look(&ServerState::WontJoin, other);
     }
     if !checking && current.tone == Tone::Good && differing > 0 {
-        return server_look(&ServerState::Differ { mods: differing, blocked }, other);
+        return server_look(&ServerState::Differ { mods: differing }, other);
     }
     current.clone()
 }
@@ -1096,9 +1094,9 @@ mod tests {
     fn server_words() {
         let ok = server_look(&ServerState::InSync, "ATM10 Server");
         assert_eq!((ok.label.as_str(), ok.short.as_str(), ok.source), ("In sync with ATM10 Server", "In sync", Source::Server));
-        let d = server_look(&ServerState::Differ { mods: 3, blocked: false }, "x");
+        let d = server_look(&ServerState::Differ { mods: 3 }, "x");
         assert_eq!((d.label.as_str(), d.short.as_str(), d.tone), ("3 mods differ", "3 differ", Tone::Warn));
-        assert_eq!(server_look(&ServerState::Differ { mods: 1, blocked: true }, "x").label, "1 mod differs");
+        assert_eq!(server_look(&ServerState::Differ { mods: 1 }, "x").label, "1 mod differs");
         let w = server_look(&ServerState::Working(Work::Pushing), "ATM10");
         assert!(w.busy);
         assert_eq!((w.label.as_str(), w.short.as_str()), ("Pushing to ATM10", "Pushing…"));
@@ -1127,20 +1125,20 @@ mod tests {
         let ok = server_look(&ServerState::InSync, "DrunkGamblers");
         // Fresh pre-join found 2 differing mods while the panel's chip still
         // says "In sync": upgrade to amber "2 mods differ".
-        let fixed = reconcile_server_look(&ok, 2, false, false, false, "DrunkGamblers");
+        let fixed = reconcile_server_look(&ok, 2, false, false, "DrunkGamblers");
         assert_eq!((fixed.tone, fixed.label.as_str()), (Tone::Warn, "2 mods differ"));
         // While pre-join itself is stale / re-checking, don't override a fresh "In sync".
-        let held = reconcile_server_look(&ok, 2, false, false, true, "DrunkGamblers");
+        let held = reconcile_server_look(&ok, 2, false, true, "DrunkGamblers");
         assert_eq!((held.tone, held.label.as_str()), (Tone::Good, "In sync with DrunkGamblers"));
         // A busy chip (pushing / comparing) stays busy.
         let busy = server_look(&ServerState::Working(Work::Pushing), "DrunkGamblers");
-        assert_eq!(reconcile_server_look(&busy, 2, true, false, false, "DrunkGamblers").label, busy.label);
+        assert_eq!(reconcile_server_look(&busy, 2, true, false, "DrunkGamblers").label, busy.label);
         // Loader mismatch turns red.
-        let red = reconcile_server_look(&ok, 2, true, false, false, "DrunkGamblers");
+        let red = reconcile_server_look(&ok, 2, true, false, "DrunkGamblers");
         assert_eq!((red.tone, red.label.as_str()), (Tone::Bad, "Won't let you join"));
         // Already showing a difference keeps its own count/look.
-        let diff = server_look(&ServerState::Differ { mods: 5, blocked: false }, "DrunkGamblers");
-        assert_eq!(reconcile_server_look(&diff, 2, false, false, false, "DrunkGamblers").label, "5 mods differ");
+        let diff = server_look(&ServerState::Differ { mods: 5 }, "DrunkGamblers");
+        assert_eq!(reconcile_server_look(&diff, 2, false, false, "DrunkGamblers").label, "5 mods differ");
     }
 
     #[test]
@@ -1271,7 +1269,7 @@ mod tests {
     #[test]
     fn merged_chip_takes_the_worse_look() {
         let a = status_look(&Status::InStep { checked: None }, false, false, false);
-        let b = server_look(&ServerState::Differ { mods: 2, blocked: false }, "S");
+        let b = server_look(&ServerState::Differ { mods: 2 }, "S");
         let m = merged(&a, &b);
         assert_eq!((m.tone, m.glyph, m.label.as_str(), m.fixed), (Tone::Warn, Glyph::Differ, "Sync", false));
         let bad = server_look(&ServerState::Failed, "");

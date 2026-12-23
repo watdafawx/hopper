@@ -21,7 +21,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use hopper::configdiff::{self, ConfigDiff, FileDiff, FileStatus, Kind, Line, LineKind, MergedField};
+use hopper::configdiff::{self, ConfigDiff, Drift, FileDiff, FileStatus, Kind, Line, LineKind, MergedField};
 use hopper::folderrules::{self as fr, Mode, Rule};
 use hopper::instances::Instance;
 use hopper::model::SyncOp;
@@ -84,6 +84,9 @@ enum Grp {
     Missing,
     /// Only on the server: the server's own, left alone.
     ServerOnly,
+    /// Differs, but not something a server is missing out on (what the
+    /// "Also differs" warning leaves out): client tweaks, files mods write.
+    Other,
     /// Client settings or files a mod writes for itself.
     NotNeeded,
     /// Same settings, other comments or spacing.
@@ -108,6 +111,7 @@ impl Grp {
             Grp::Changed => "Settings differ",
             Grp::Missing => "Not on the server",
             Grp::ServerOnly => "Only on the server",
+            Grp::Other => "Other differences",
             Grp::NotNeeded => "Not needed on a server",
             Grp::Format => "Comments only",
             Grp::Same => "In sync",
@@ -119,6 +123,7 @@ impl Grp {
             Grp::Changed => "the server has other values",
             Grp::Missing => "the pack has them, the server doesn't",
             Grp::ServerOnly => "left alone; copy or remove one by one",
+            Grp::Other => "unlikely to matter to the server; send one by one if you want it",
             Grp::NotNeeded => "client settings and files mods write for themselves; syncing them changes nothing",
             Grp::Format => "same settings, only comments or spacing differ",
             Grp::Same => "identical on both sides",
@@ -130,7 +135,7 @@ impl Grp {
         match self {
             Grp::Changed => t.info,
             Grp::Missing => t.warning,
-            Grp::ServerOnly | Grp::NotNeeded | Grp::Format => t.muted_foreground,
+            Grp::ServerOnly | Grp::Other | Grp::NotNeeded | Grp::Format => t.muted_foreground,
             Grp::Same => t.success,
         }
     }
@@ -141,18 +146,20 @@ impl Grp {
 enum Show {
     Needs,
     Kept,
+    Other,
     NotNeeded,
     Format,
     Same,
 }
 
 impl Show {
-    const ALL: [Show; 5] = [Show::Needs, Show::Kept, Show::NotNeeded, Show::Format, Show::Same];
+    const ALL: [Show; 6] = [Show::Needs, Show::Kept, Show::Other, Show::NotNeeded, Show::Format, Show::Same];
 
     fn label(self) -> &'static str {
         match self {
             Show::Needs => "Needs action",
             Show::Kept => "Kept off",
+            Show::Other => "Other",
             Show::NotNeeded => "Not needed",
             Show::Format => "Comments only",
             Show::Same => "In sync",
@@ -163,6 +170,7 @@ impl Show {
         match self {
             Show::Needs => &[Grp::Changed, Grp::Missing],
             Show::Kept => &[Grp::ServerOnly],
+            Show::Other => &[Grp::Other],
             Show::NotNeeded => &[Grp::NotNeeded],
             Show::Format => &[Grp::Format],
             Show::Same => &[Grp::Same],
@@ -238,6 +246,8 @@ pub struct ConfigsPanel {
     list: ListState,
     items_for: Option<(Arc<ConfigDiff>, Show)>,
     needs_seen: Option<usize>,
+    /// What the "Also differs" warning weighs; None until it's worked out.
+    relevant: Option<Drift>,
     /// Mod keys of mods the server doesn't run: their configs aren't needed.
     client_mods: Arc<HashSet<String>>,
     _ticker: Option<Task<()>>,
@@ -293,6 +303,7 @@ impl ConfigsPanel {
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             items_for: None,
             needs_seen: None,
+            relevant: None,
             client_mods: Arc::default(),
             _ticker: None,
             _subscriptions: subs,
@@ -485,7 +496,7 @@ impl ConfigsPanel {
     /// for the Configs tab's count. None until compared.
     pub fn needs_count(&self) -> Option<usize> {
         let d = self.diff.as_ref()?;
-        Some(d.files.iter().filter(|f| Show::Needs.groups().contains(&Grp::of(f))).count())
+        Some(d.files.iter().filter(|f| Show::Needs.groups().contains(&self.grp(f))).count())
     }
 
     fn needs_changed(&mut self, cx: &mut Context<Self>) {
@@ -753,16 +764,39 @@ impl ConfigsPanel {
     }
 
     /// Files per filter, after the search: what the filter tabs count.
-    fn counts(&self, diff: &ConfigDiff) -> [usize; 5] {
-        let mut n = [0; 5];
+    fn counts(&self, diff: &ConfigDiff) -> [usize; 6] {
+        let mut n = [0; 6];
         for f in diff.files.iter().filter(|f| self.matches(&f.rel)) {
-            let g = Grp::of(f);
+            let g = self.grp(f);
             if let Some(i) = Show::ALL.iter().position(|s| s.groups().contains(&g)) {
                 n[i] += 1;
             }
         }
-        n[4] = diff.same_files.iter().filter(|r| self.matches(r)).count();
+        n[5] = diff.same_files.iter().filter(|r| self.matches(r)).count();
         n
+    }
+
+    /// The file's group: [`Grp::of`], with the config folders' differences
+    /// the warning leaves out moved to Other.
+    fn grp(&self, f: &FileDiff) -> Grp {
+        let g = Grp::of(f);
+        // The warning only weighs the config folders; others stay whole.
+        if !matches!(g, Grp::Changed | Grp::Missing) || !matches!(self.folder.as_str(), "config" | "defaultconfigs") {
+            return g;
+        }
+        match &self.relevant {
+            Some(r) if !r.matters(&self.folder, f) => Grp::Other,
+            _ => g,
+        }
+    }
+
+    pub fn set_relevant(&mut self, relevant: Option<Drift>, cx: &mut Context<Self>) {
+        if self.relevant.is_some() || relevant.is_some() {
+            self.relevant = relevant;
+            self.items_for = None;
+            self.needs_changed(cx);
+            cx.notify();
+        }
     }
 
     /// The filter as it applies now.
@@ -771,7 +805,7 @@ impl ConfigsPanel {
             let needs = self
                 .diff
                 .as_ref()
-                .is_some_and(|d| d.files.iter().any(|f| Show::Needs.groups().contains(&Grp::of(f))));
+                .is_some_and(|d| d.files.iter().any(|f| Show::Needs.groups().contains(&self.grp(f))));
             if needs { Show::Needs } else { Show::Same }
         })
     }
@@ -781,7 +815,7 @@ impl ConfigsPanel {
         let groups = self.shown().groups();
         diff.files
             .iter()
-            .filter(|f| groups.contains(&Grp::of(f)) && self.matches(&f.rel))
+            .filter(|f| groups.contains(&self.grp(f)) && self.matches(&f.rel))
             .collect()
     }
 
@@ -868,7 +902,7 @@ impl ConfigsPanel {
                 .files
                 .iter()
                 .enumerate()
-                .filter(|(_, f)| Grp::of(f) == g && self.matches(&f.rel))
+                .filter(|(_, f)| self.grp(f) == g && self.matches(&f.rel))
                 .map(|(i, _)| i)
                 .collect();
             if files.is_empty() {
@@ -1384,13 +1418,15 @@ impl ConfigsPanel {
     fn toolbar(&self, diff: &Arc<ConfigDiff>, cx: &mut Context<Self>) -> AnyElement {
         let counts = self.counts(diff);
         let shown = self.shown();
-        let show_ix = Show::ALL.iter().position(|s| *s == shown).unwrap_or(0);
+        // Empty filters stay out of the way, so the Sync button keeps its row.
+        let tabs: Vec<(Show, usize)> = Show::ALL.into_iter().zip(counts).filter(|(s, n)| *n > 0 || *s == Show::Needs || *s == shown).collect();
+        let show_ix = tabs.iter().position(|(s, _)| *s == shown).unwrap_or(0);
         let picked = self.picked(diff);
         let push: Vec<String> = if picked.is_empty() {
             // Nothing ticked: Sync sends what needs it (after the search).
             diff.files
                 .iter()
-                .filter(|f| Show::Needs.groups().contains(&Grp::of(f)) && self.matches(&f.rel))
+                .filter(|f| Show::Needs.groups().contains(&self.grp(f)) && self.matches(&f.rel))
                 .map(|f| f.rel.clone())
                 .collect()
         } else {
@@ -1416,10 +1452,10 @@ impl ConfigsPanel {
             .child(
                 widgets::underline_tabs(
                     "cfg-show",
-                    Show::ALL.iter().zip(counts).map(|(s, n)| (s.label().into(), Some(n))).collect(),
+                    tabs.iter().map(|(s, n)| (s.label().into(), Some(*n))).collect(),
                     show_ix,
-                    cx.listener(|this, ix: &usize, _, cx| {
-                        this.show = Show::ALL.get(*ix).copied();
+                    cx.listener(move |this, ix: &usize, _, cx| {
+                        this.show = tabs.get(*ix).map(|t| t.0);
                         this.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
                         cx.notify();
                     }),
@@ -1468,7 +1504,11 @@ impl ConfigsPanel {
                 Button::new("cfg-push")
                     .small()
                     .icon(IconName::ServerCog)
-                    .label(hopper::rigsync::sync_label(np, 0).unwrap_or_else(|| "Push to server".to_string()))
+                    .label(match np {
+                        0 => "Sync files".to_string(),
+                        1 => "Sync 1 file".to_string(),
+                        n => format!("Sync {n} files"),
+                    })
                     .map(|b| if np > 0 { b.primary() } else { b.outline() })
                     .tooltip(if n_sel > 0 {
                         "Sends the ticked files to the server. The server's copies are backed up first."
@@ -1584,7 +1624,7 @@ impl ConfigsPanel {
         } else {
             diff.files
                 .iter()
-                .filter(|f| Grp::of(f) == g && self.matches(&f.rel))
+                .filter(|f| self.grp(f) == g && self.matches(&f.rel))
                 .map(|f| f.rel.clone())
                 .collect()
         };
@@ -1629,7 +1669,7 @@ impl ConfigsPanel {
 
     fn file_row(&self, f: &FileDiff, c_dir: &Path, s_dir: &Path, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let g = Grp::of(f);
+        let g = self.grp(f);
         let rel = f.rel.clone();
         let id = |p: &str| SharedString::from(format!("{p}:{rel}"));
         let picked = self.selected.contains(&f.rel);
@@ -1952,7 +1992,12 @@ impl HistoryPanel {
         cx.notify();
     }
 
-    fn apply(&mut self, ids: Vec<u64>, undo: bool, cx: &mut Context<Self>) {
+    /// Whether an undo or redo is going, and what the last one couldn't do.
+    pub(crate) fn state(&self) -> (bool, &[String]) {
+        (self.running, &self.errors)
+    }
+
+    pub(crate) fn apply(&mut self, ids: Vec<u64>, undo: bool, cx: &mut Context<Self>) {
         self.running = true;
         self.errors.clear();
         cx.spawn(async move |this, cx| {

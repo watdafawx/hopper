@@ -1377,6 +1377,8 @@ impl ServersView {
                 ControlEvent::SetUp => cx.emit(ServersEvent::OpenSettings("panel-url")),
                 // This page has a Console tab of its own.
                 ControlEvent::Console => this.set_tab(TAB_CONSOLE, cx),
+                // Only the sync tab's card asks for itself.
+                ControlEvent::Card(_) => {}
             }),
             cx.subscribe(&store, |this, _, e: &crate::store::StoreEvent, cx| {
                 if let crate::store::StoreEvent::PanelChanged(root, areas) = e {

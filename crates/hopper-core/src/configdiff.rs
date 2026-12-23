@@ -950,11 +950,27 @@ pub struct Drift {
     pub data: Vec<DriftGroup>,
     /// Config files of mods the server runs, missing on the server or changed.
     pub mods: Vec<DriftGroup>,
+    /// The server's mods, squashed, to judge files this size compare missed.
+    owners: HashSet<String>,
 }
 
 impl Drift {
     pub fn is_empty(&self) -> bool {
         self.data.is_empty() && self.mods.is_empty()
+    }
+
+    /// Whether a differing file in `folder` is one the server needs. A changed
+    /// file is judged by name too: an edit that kept the size only shows once
+    /// contents are read, after this list was made.
+    pub fn matters(&self, folder: &str, f: &FileDiff) -> bool {
+        if self.data.iter().chain(&self.mods).any(|g| g.folder == folder && g.files.iter().any(|l| l.rel == f.rel)) {
+            return true;
+        }
+        if f.status != FileStatus::Modified || drift_noise(&f.rel) {
+            return false;
+        }
+        let data = DATA_ROOTS.iter().any(|&(d, p, _)| d == folder && f.rel.starts_with(p)) && !f.rel.to_lowercase().contains("resources/");
+        data || (server_side_config(folder, &f.rel) && config_owner(&f.rel).is_some_and(|k| self.owners.contains(&k)))
     }
 
     /// "2 datapacks and 3 mods' configs", for a notice.
@@ -1129,6 +1145,7 @@ pub fn drift(client_root: &Path, server_root: &Path, mods: &[(String, String)]) 
     by_mod.sort_by_key(|g| (std::cmp::Reverse(g.count(FileStatus::OnlyClient)), std::cmp::Reverse(g.files.len())));
     out.data = data;
     out.mods = by_mod;
+    out.owners = owners.into_keys().collect();
     out
 }
 
@@ -1283,6 +1300,11 @@ mod tests {
         // Mekanism's config is missing (first); jei isn't a server mod,
         // the client config and the server-only file don't count.
         assert_eq!(mods, [("Mekanism", 1), ("Bedrock Ores", 1)]);
+        // A same-size edit isn't listed, but still matters once it's read.
+        let changed = |rel: &str| FileDiff { rel: rel.into(), status: FileStatus::Modified, client_size: 1, server_size: 1, kind: Kind::Needed, settings: None, binary: false };
+        assert!(d.matters("config", &changed("servermod-common.toml")));
+        assert!(!d.matters("config", &changed("servermod-client.toml")));
+        assert!(!d.matters("config", &changed("jei/common.ini")));
         let _ = fs::remove_dir_all(&root);
     }
 

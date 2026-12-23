@@ -556,7 +556,7 @@ pub fn more_pill(hidden: usize, names: String, cx: &App) -> AnyElement {
 /// g-*: the group's chip, s-*: the server's, both-*: the two together.
 pub const PREVIEWS: &[&str] = &[
     "g-in-sync", "g-checking", "g-updating", "g-sending", "g-behind", "g-offline", "g-failed", "g-needs", "s-in-sync", "s-differ", "s-comparing",
-    "s-pushing", "s-offline", "s-blocked", "s-failed", "s-wont", "dl-waiting", "dl-working", "dl-stuck", "rs-changed", "rs-waiting", "both-ok", "both-busy", "both-needs", "both-long", "needs-open", "needs-run",
+    "s-pushing", "s-offline", "s-failed", "s-wont", "dl-waiting", "dl-working", "dl-stuck", "rs-changed", "rs-waiting", "both-ok", "both-busy", "both-needs", "both-long", "needs-open", "needs-run",
     "sy-needs", "sy-needs-one", "sy-needs-differs", "sy-needs-big", "sy-differs", "sy-differs-big", "sy-differs-narrow", "sy-ood", "sy-behind", "sy-getting", "sy-game", "sy-failed", "sy-sending", "sy-waiting-update", "sy-held",
     "sy-not-sent", "sy-offline", "sy-insync", "sy-notes", "sy-sent", "sy-behind-big",
 ];
@@ -609,7 +609,6 @@ pub fn preview(name: &str) -> Vec<Chip> {
         let look = server_look(&state, other);
         let (title, line) = match &state {
             ServerState::InSync => (format!("Same mods as {other}"), "Nothing to send or take."),
-            ServerState::Differ { blocked: true, .. } => (format!("Mods differ from {other}"), "It is running. Stop it first, or allow syncing while it runs in Settings."),
             ServerState::Differ { .. } => (format!("3 mods differ from {other}"), "Sync makes the server's mods match this instance."),
             ServerState::Comparing => (format!("Comparing with {other}"), "Looking at both mod lists."),
             ServerState::Working(_) => (format!("Sending to {other}"), "It takes a moment. Nothing else to do."),
@@ -693,7 +692,7 @@ pub fn preview(name: &str) -> Vec<Chip> {
         Some(("needs", "open")) => vec![open_needs()],
         Some(("needs", _)) => vec![open_needs(), stuck()],
         Some(("run", "crashed")) => vec![run(hopper::syncchip::RunProblem::Crashed, "The server crashed", "Create stopped it while it loaded.")],
-        Some(("run", "all")) => vec![stuck(), g("in-sync"), server(ServerState::Differ { mods: 3, blocked: false }, NAME), restart(true)],
+        Some(("run", "all")) => vec![stuck(), g("in-sync"), server(ServerState::Differ { mods: 3 }, NAME), restart(true)],
         Some(("rs", "changed")) => vec![restart(true)],
         Some(("rs", _)) => vec![restart(false)],
         Some(("dl", "working")) => vec![downloads(DownloadState::Working { done: 1, total: 3 })],
@@ -702,11 +701,10 @@ pub fn preview(name: &str) -> Vec<Chip> {
         Some(("g", n)) => vec![g(n)],
         Some(("s", n)) => vec![server(
             match n {
-                "differ" => ServerState::Differ { mods: 3, blocked: false },
+                "differ" => ServerState::Differ { mods: 3 },
                 "comparing" => ServerState::Comparing,
                 "pushing" => ServerState::Working(Work::Pushing),
                 "offline" => ServerState::Offline,
-                "blocked" => ServerState::Differ { mods: 3, blocked: true },
                 "failed" => ServerState::Failed,
                 "wont" => ServerState::WontJoin,
                 _ => ServerState::InSync,
@@ -714,8 +712,8 @@ pub fn preview(name: &str) -> Vec<Chip> {
             NAME,
         )],
         Some(("both", "ok")) => vec![g("in-sync"), server(ServerState::InSync, NAME)],
-        Some(("both", "busy")) => vec![g("updating"), server(ServerState::Differ { mods: 3, blocked: false }, NAME)],
-        Some(("both", "needs")) => vec![g("needs"), server(ServerState::Differ { mods: 3, blocked: false }, NAME)],
+        Some(("both", "busy")) => vec![g("updating"), server(ServerState::Differ { mods: 3 }, NAME)],
+        Some(("both", "needs")) => vec![g("needs"), server(ServerState::Differ { mods: 3 }, NAME)],
         Some(("both", _)) => {
             let mut group = g("updating");
             group.look = status_look(
@@ -724,7 +722,7 @@ pub fn preview(name: &str) -> Vec<Chip> {
                 false,
                 false,
             );
-            vec![group, server(ServerState::Differ { mods: 3, blocked: false }, LONG)]
+            vec![group, server(ServerState::Differ { mods: 3 }, LONG)]
         }
         _ => Vec::new(),
     }

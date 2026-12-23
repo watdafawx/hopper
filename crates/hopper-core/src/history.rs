@@ -133,6 +133,87 @@ pub fn record(server: &Path, side: &str, root: &Path, results: &[SyncResult]) {
     });
 }
 
+/// One sync, said in a line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recent {
+    /// "Updated 2 mods, removed 1 mod"
+    pub what: String,
+    /// "alpha, bravo, golf"
+    pub names: String,
+    pub time: String,
+    /// What Undo takes back; empty once undone or when nothing was kept.
+    pub undo: Vec<u64>,
+    /// What Redo brings back, when the whole sync was undone.
+    pub redo: Vec<u64>,
+}
+
+/// The last `n` syncs for one server, newest first.
+pub fn recent(server: &Path, n: usize) -> Vec<Recent> {
+    let changes = for_server(server);
+    changes.chunk_by(|a, b| a.batch == b.batch).take(n).map(summarize).collect()
+}
+
+/// A mod update is two changes (old jar removed, new one copied): they count
+/// as one "Updated".
+fn summarize(batch: &[Change]) -> Recent {
+    let file = |c: &Change| c.label.rsplit('/').next().unwrap_or_default().to_string();
+    let jar = |c: &Change| c.label.starts_with("mods/");
+    let name = |c: &Change| if jar(c) { crate::serverpack::jar_stem(&file(c)) } else { file(c) };
+    // (verb, mods, files), in the order they read.
+    let mut counts = [("added", 0, 0), ("updated", 0, 0), ("removed", 0, 0), ("sent", 0, 0), ("copied to your pack", 0, 0)];
+    let mut names: Vec<String> = Vec::new();
+    for c in batch {
+        let twin = |a: Action| batch.iter().any(|o| o.id != c.id && o.action == a && o.side == c.side && jar(o) && name(o) == name(c));
+        // The old jar of an update is told by its new one.
+        if jar(c) && c.action == Action::Removed && twin(Action::Copied) {
+            continue;
+        }
+        let verb = if c.side == "client" {
+            4
+        } else if c.action == Action::Removed {
+            2
+        } else if jar(c) && (c.backup.is_some() || twin(Action::Removed)) {
+            1
+        } else if jar(c) {
+            0
+        } else {
+            3
+        };
+        if jar(c) {
+            counts[verb].1 += 1;
+        } else {
+            counts[verb].2 += 1;
+        }
+        let n = name(c);
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    let many = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    let mut what = counts
+        .iter()
+        .filter(|(_, m, f)| m + f > 0)
+        .map(|&(verb, m, f)| {
+            let of: Vec<String> = [(m, "mod"), (f, "file")].iter().filter(|x| x.0 > 0).map(|&(n, w)| many(n, w)).collect();
+            match verb {
+                "copied to your pack" => format!("copied {} to your pack", of.join(" and ")),
+                v => format!("{v} {}", of.join(" and ")),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    if let Some(first) = what.get(..1) {
+        what = first.to_uppercase() + &what[1..];
+    }
+    let undo = batch
+        .iter()
+        .filter(|c| !c.undone && (c.action == Action::Copied || c.backup.is_some()))
+        .map(|c| c.id)
+        .collect();
+    let redo = if batch.iter().all(|c| c.undone) { batch.iter().map(|c| c.id).collect() } else { Vec::new() };
+    Recent { what, names: names.join(", "), time: batch.first().map(|c| c.time.clone()).unwrap_or_default(), undo, redo }
+}
+
 /// Changes for one server, newest first.
 pub fn for_server(server: &Path) -> Vec<Change> {
     read(|log| {
@@ -264,6 +345,40 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_sync_reads_as_one_line() {
+        let c = |id: u64, action: Action, label: &str, undone: bool| Change {
+            id,
+            batch: 1,
+            time: "t".into(),
+            action,
+            side: "server".into(),
+            label: label.into(),
+            from: None,
+            to: None,
+            backup: (action == Action::Removed || label.starts_with("config/")).then(|| PathBuf::from("b")),
+            backup_root: PathBuf::new(),
+            server: PathBuf::new(),
+            undone,
+        };
+        let r = summarize(&[
+            c(1, Action::Removed, "mods/alpha-2.0.2.jar", false),
+            c(2, Action::Copied, "mods/alpha-2.0.3.jar", false),
+            c(3, Action::Copied, "mods/charlie-3.0.0.jar", false),
+            c(4, Action::Removed, "mods/golf-1.0.0.jar", false),
+            c(7, Action::Removed, "mods/bravo-1.13-neoforge.jar", false),
+            c(8, Action::Copied, "mods/bravo-1.14-neoforge.jar", false),
+            c(5, Action::Copied, "config/a.toml", false),
+        ]);
+        assert_eq!(r.what, "Added 1 mod, updated 2 mods, removed 1 mod, sent 1 file");
+        assert_eq!(r.names, "alpha, charlie, golf, bravo, a.toml");
+        assert_eq!(r.undo, [1, 2, 3, 4, 7, 8, 5]);
+        assert!(r.redo.is_empty());
+        let gone = summarize(&[c(6, Action::Removed, "mods/x-1.0.jar", true)]);
+        assert!(gone.undo.is_empty());
+        assert_eq!(gone.redo, [6]);
     }
 
     #[test]

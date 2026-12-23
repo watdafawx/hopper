@@ -61,13 +61,14 @@ impl PanelAction {
     }
 
     /// What to ask before doing this to the server called `name`, or None
-    /// to go ahead at once. Start, stop, restart and kill all ask: a stop or
-    /// restart names the players who are on, or says that nobody is, or that
-    /// Hopper can't tell who is (`online` is None). Hopper Server's panel
+    /// to go ahead at once. Stop and kill ask; restart asks unless it's known
+    /// that nobody is online; start never does. The question names the players
+    /// who are on, or says that Hopper can't tell who is (`online` is None). Hopper Server's panel
     /// words it the same way
     /// (`ui/src/lib/consoleKit.js`).
     pub fn confirm_text(self, name: &str, online: Option<u32>, players: &[String]) -> Option<String> {
         match self {
+            PanelAction::Restart if online == Some(0) => None,
             PanelAction::Kill => Some(format!(
                 "Kill {name}? The process ends at once: the world isn't saved, so anything since the last autosave is lost."
             )),
@@ -79,8 +80,7 @@ impl PanelAction {
                 Some(0) => Some(format!("{} {name}? Nobody is online.", self.label())),
                 Some(n) => Some(format!("{} {name}? {}", self.label(), who_online(n, players))),
             },
-            PanelAction::Start => Some(format!("Start {name}? It takes a moment to load.")),
-            PanelAction::Backup => None,
+            PanelAction::Start | PanelAction::Backup => None,
         }
     }
 }
@@ -1144,7 +1144,7 @@ mod tests {
     fn confirm_asks_even_for_an_empty_server() {
         let p = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let r = PanelAction::Restart;
-        assert_eq!(r.confirm_text("TNP", Some(0), &[]).unwrap(), "Restart TNP? Nobody is online.");
+        assert_eq!(r.confirm_text("TNP", Some(0), &[]), None);
         assert_eq!(PanelAction::Stop.confirm_text("TNP", Some(0), &[]).unwrap(), "Stop TNP? Nobody is online.");
         assert!(r.confirm_text("TNP", None, &[]).unwrap().contains("can't tell who is online"));
         assert_eq!(r.confirm_text("TNP", Some(1), &p(&["Steve"])).unwrap(), "Restart TNP? Steve is online.");
@@ -1159,7 +1159,7 @@ mod tests {
         // Names that don't match the count: fall back to the number.
         assert_eq!(r.confirm_text("TNP", Some(3), &p(&["a"])).unwrap(), "Restart TNP? 3 players are online.");
         assert!(PanelAction::Kill.confirm_text("TNP", Some(0), &[]).is_some());
-        assert_eq!(PanelAction::Start.confirm_text("TNP", None, &[]).unwrap(), "Start TNP? It takes a moment to load.");
+        assert_eq!(PanelAction::Start.confirm_text("TNP", None, &[]), None);
         assert_eq!(PanelAction::Backup.confirm_text("TNP", None, &[]), None);
     }
 

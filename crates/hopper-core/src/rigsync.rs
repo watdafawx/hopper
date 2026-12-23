@@ -1372,10 +1372,28 @@ pub fn summary(results: &[SyncResult]) -> Result<String, Vec<String>> {
 pub fn sync_label(push: usize, remove: usize) -> Option<String> {
     match (push, remove) {
         (0, 0) => None,
-        (p, 0) => Some(format!("Push {p} to server")),
         (0, r) => Some(format!("Remove {r} from server")),
-        (p, r) => Some(format!("Sync {} (push {p}, remove {r})", p + r)),
+        (p, r) => Some(format!("Sync {} {}", p + r, if p + r == 1 { "mod" } else { "mods" })),
     }
+}
+
+/// A mod version as the comparison shows it: without the loader and game
+/// version that file names add ("1.21.1-2.0.2" → "2.0.2", "1.14-neoforge" →
+/// "1.14").
+pub fn short_version(v: &str, game: &str) -> String {
+    let mut s = v.split_once('+').map_or(v, |(head, _)| head);
+    if !game.is_empty() {
+        for prefix in [format!("mc{game}-"), format!("{game}-")] {
+            s = s.strip_prefix(&prefix).filter(|r| !r.is_empty()).unwrap_or(s);
+        }
+        for suffix in [format!("-mc{game}"), format!("-{game}")] {
+            s = s.strip_suffix(&suffix).filter(|r| !r.is_empty()).unwrap_or(s);
+        }
+    }
+    for suffix in ["-neoforge", "-forge", "-fabric", "-quilt"] {
+        s = s.strip_suffix(suffix).filter(|r| !r.is_empty()).unwrap_or(s);
+    }
+    s.to_string()
 }
 
 /// What a Sync button does, naming only the actions it will take; `kept_in`
@@ -2237,8 +2255,19 @@ mod tests {
     fn sync_label_says_what_it_does() {
         assert_eq!(sync_label(0, 0), None);
         assert_eq!(sync_label(0, 2).as_deref(), Some("Remove 2 from server"));
-        assert_eq!(sync_label(3, 0).as_deref(), Some("Push 3 to server"));
-        assert_eq!(sync_label(3, 2).as_deref(), Some("Sync 5 (push 3, remove 2)"));
+        assert_eq!(sync_label(3, 0).as_deref(), Some("Sync 3 mods"));
+        assert_eq!(sync_label(3, 2).as_deref(), Some("Sync 5 mods"));
+    }
+
+    #[test]
+    fn short_version_drops_loader_and_game() {
+        let s = |v| super::short_version(v, "1.21.1");
+        assert_eq!(s("1.21.1-2.0.2"), "2.0.2");
+        assert_eq!(s("1.14-neoforge"), "1.14");
+        assert_eq!(s("5.29.0+mc1.21.1"), "5.29.0");
+        assert_eq!(s("2101.1.17"), "2101.1.17");
+        assert_eq!(s("1.0.0-beta.2"), "1.0.0-beta.2");
+        assert_eq!(s("1.21.1"), "1.21.1");
     }
 
     #[test]

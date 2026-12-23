@@ -1808,7 +1808,7 @@ impl UpdatePreview {
                 let v = view.read(cx);
                 let (true, Some(t)) = (v.can_sync_only(cx), &v.server) else { return false };
                 let (store, server, inst) = (v.store.clone(), t.server.clone(), t.inst.clone());
-                crate::rigsync::start_update(&store, server, inst, cx);
+                crate::rigsync::start_update(&store, server, inst, false, cx);
                 true
             }
             Screen::Done => false,
