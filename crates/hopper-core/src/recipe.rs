@@ -68,11 +68,11 @@ pub enum Fit {
 
 /// Whether `share` can be applied to `inst`, and if so how.
 pub fn fit(inst: &Instance, share: &Share) -> Fit {
-    // A loader override in the code changes what the game runs; that is an
-    // install, not a recipe applied over the current one.
+    // Another build of the same loader is taken on by [`apply_to`]; another
+    // loader is an install, not a recipe applied over the current one.
     if let Some(l) = &share.loader
         && !l.is_empty()
-        && inst.loader != *l
+        && family(&inst.loader) != family(l)
     {
         return Fit::Different(format!(
             "This recipe runs on {l}, but this instance runs {}.",
@@ -96,7 +96,7 @@ pub fn fit(inst: &Instance, share: &Share) -> Fit {
                     inst.game_version
                 ));
             }
-            if !loader.is_empty() && inst.loader != *loader {
+            if !loader.is_empty() && family(&inst.loader) != family(loader) {
                 return Fit::Different(format!(
                     "This recipe uses {loader}, but this instance uses {}.",
                     inst.loader
@@ -155,6 +155,28 @@ pub fn fit(inst: &Instance, share: &Share) -> Fit {
             }
         }
     }
+}
+
+/// "neoforge" of "neoforge-21.1.265".
+fn family(loader: &str) -> &str {
+    loader.split_once('-').map_or(loader, |(f, _)| f)
+}
+
+/// The loader build a code asks for, if it names one.
+fn wanted_loader(share: &Share) -> Option<&str> {
+    let base = match &share.base {
+        Base::Plain { loader, .. } => Some(loader),
+        _ => None,
+    };
+    share.loader.as_ref().or(base).map(String::as_str).filter(|l| !l.is_empty())
+}
+
+/// Whether to move from `mine` to `theirs`, two builds of one loader: theirs
+/// is newer, or they changed it since `was` (going back included). A newer
+/// build the player picked stays while the sender's hasn't moved.
+fn takes_loader(mine: &str, theirs: &str, was: Option<&str>) -> bool {
+    let build = |l: &str| l.split(['-', '.', '+']).filter_map(|n| n.parse::<u64>().ok()).collect::<Vec<_>>();
+    mine != theirs && (build(theirs) > build(mine) || was.is_some_and(|w| w != theirs))
 }
 
 fn pack_name(p: &crate::instances::PackRef) -> String {
@@ -228,6 +250,14 @@ pub fn apply_to(
             }
         }
         Fit::Different(why) => return Err(NoFit(why).into()),
+    }
+    if let Some(l) = wanted_loader(&share)
+        && takes_loader(&inst.loader, l, prev.as_ref().and_then(wanted_loader))
+    {
+        inst.loader = l.to_string();
+        // Play installs it.
+        inst.save()?;
+        job.note(format!("Switched to {}, the version they use.", crate::groupkey::loader_label(l)));
     }
     sharecode::apply_existing(&mut inst, &share, prev.as_ref(), job)?;
     Ok(inst)
@@ -553,6 +583,31 @@ mod tests {
             file: 2,
         };
         assert!(matches!(fit(&packed, &share), Fit::Different(_)));
+    }
+
+    #[test]
+    fn another_build_of_their_loader_is_taken_on() {
+        let (root, inst) = plain("loader");
+        let job = job();
+        let mut share = sharecode::decode(&of(&inst, "key", &job).unwrap().code).unwrap();
+        // The test's mods are made up: nothing to look up.
+        share.entries.clear();
+        let code = |share: &mut Share, loader: &str| {
+            share.base = Base::Plain { game_version: "1.21.1".into(), loader: loader.into() };
+            sharecode::encode(share)
+        };
+
+        let newer = code(&mut share, "neoforge-21.1.268");
+        assert_eq!(fit(&inst, &share), Fit::Same);
+        assert_eq!(apply_to(&root, &newer, "", &[], &job).unwrap().loader, "neoforge-21.1.268");
+
+        // They went back: follow. Mine is newer and theirs didn't move: keep.
+        let older = code(&mut share, "neoforge-21.1.265");
+        assert_eq!(apply_to(&root, &older, &newer, &[], &job).unwrap().loader, "neoforge-21.1.265");
+        assert!(!takes_loader("neoforge-21.1.268", "neoforge-21.1.265", Some("neoforge-21.1.265")));
+
+        share.base = Base::Plain { game_version: "1.21.1".into(), loader: "fabric-0.16.9".into() };
+        assert!(matches!(fit(&inst, &share), Fit::Different(_)));
     }
 
     #[test]
