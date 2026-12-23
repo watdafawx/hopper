@@ -152,12 +152,10 @@ impl Store {
     pub(super) fn peer_tick(&mut self, cx: &mut Context<Self>) {
         self.follow_tick(cx);
         let Some(hub) = self.peer_hub.clone() else { return };
-        let sig = self.instances.iter().fold(self.instances.len() as u64, |a, i| {
-            a.wrapping_mul(31)
-                .wrapping_add(i.addons.len() as u64 + i.name.len() as u64)
-        });
-        if sig != self.shared_sig {
-            self.shared_sig = sig;
+        // Every change to an instance moves `inst_rev`: a pack update or an
+        // updated mod is shared again even when names and counts stay.
+        if self.inst_rev != self.shared_sig {
+            self.shared_sig = self.inst_rev;
             let list = self.instances.iter().map(hopper::peer::SharedInst::of).collect();
             let names = self
                 .instances

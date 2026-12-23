@@ -21,6 +21,19 @@ pub struct RemoveDone {
     pub error: Option<String>,
 }
 
+/// Whether a dropped file is a modpack (it becomes a new instance).
+fn is_pack(p: &Path) -> anyhow::Result<bool> {
+    let lower = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    Ok(lower.ends_with(".mrpack")
+        || lower.ends_with(".zip") && zip::ZipArchive::new(std::fs::File::open(p)?).is_ok_and(|mut z| z.by_name("manifest.json").is_ok()))
+}
+
+/// Whether any dropped file goes into the instance they were dropped on. A
+/// file that can't be read counts: its error is reported in turn.
+fn changes_instance(paths: &[PathBuf]) -> bool {
+    paths.iter().any(|p| !is_pack(p).unwrap_or(false))
+}
+
 impl Store {
     /// Switches files on or off (renames to and from `.disabled`). A jar the
     /// running game holds open switches once the game lets go; the Mods tab
@@ -214,10 +227,15 @@ impl Store {
     pub fn add_dropped(&self, paths: Vec<PathBuf>, target: Option<PathBuf>, folder: String, skip: Vec<hopper::sources::carry::Pin>, replace_old: Vec<String>) {
         let instances_root = PathBuf::from(&self.settings.instances_root);
         let target = target.and_then(|r| self.instance(&r).cloned());
-        self.spawn_job(format!("Adding {} dropped files", paths.len()), move |job| {
+        // What goes into the instance waits its turn behind its other changes
+        // (an update); packs alone become new instances and needn't.
+        let lane = target.as_ref().filter(|_| changes_instance(&paths)).map(|i| i.root.clone());
+        let title = format!("Adding {} dropped files", paths.len());
+        let work = move |job: &hopper::jobs::Job| -> anyhow::Result<Msg> {
             // Older versions of mods being replaced go to Backups first.
             let mut target = target;
             if let Some(inst) = target.as_mut() {
+                fresh(inst);
                 for f in &replace_old {
                     let r = match inst.addons.iter().position(|a| a.file_name.eq_ignore_ascii_case(f) && a.folder() == "mods") {
                         Some(i) => hopper::install::remove(inst, i),
@@ -240,10 +258,7 @@ impl Store {
                 // One bad file is reported; the rest still go in.
                 let r = (|| -> anyhow::Result<()> {
                     let lower = name.to_lowercase();
-                    let is_pack = lower.ends_with(".zip")
-                        && zip::ZipArchive::new(std::fs::File::open(p)?)
-                            .is_ok_and(|mut z| z.by_name("manifest.json").is_ok());
-                    if is_pack || lower.ends_with(".mrpack") {
+                    if is_pack(p)? {
                         let inst = hopper::modpack::import_file(&instances_root, p, &skip, job)?;
                         job.note(format!("Imported {} as a new instance", inst.name));
                         last = Some(inst.root);
@@ -303,6 +318,39 @@ impl Store {
                 }
                 None => Ok(last.map_or(Msg::Nothing, |r| Msg::installed(r, &[], None))),
             }
-        });
+        };
+        match lane {
+            Some(root) => self.spawn_instance_job(&root, title, work),
+            None => self.spawn_job(title, work),
+        }
+    }
+}
+
+#[cfg(test)]
+mod dropped_tests {
+    use super::changes_instance;
+    use std::io::Write as _;
+
+    #[test]
+    fn only_packs_stay_out_of_the_instances_queue() {
+        let dir = std::env::temp_dir().join(format!("hopper-dropped-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip_with = |name: &str, entry: &str| {
+            let p = dir.join(name);
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&p).unwrap());
+            z.start_file(entry, zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(b"{}").unwrap();
+            z.finish().unwrap();
+            p
+        };
+        let pack = zip_with("pack.zip", "manifest.json");
+        let world = zip_with("world.zip", "level.dat");
+        let modrinth = dir.join("pack.mrpack");
+        let jar = dir.join("mod.jar");
+        assert!(!changes_instance(&[pack.clone(), modrinth]));
+        assert!(changes_instance(&[pack.clone(), jar]));
+        assert!(changes_instance(&[world]));
+        assert!(changes_instance(&[dir.join("gone.zip")]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -3,11 +3,124 @@
 use super::{Msg, Store, StoreEvent, PING_EVERY, panel_slow};
 use gpui_kit::*;
 use hopper::instances::Instance;
+use hopper::panel::{PanelServer, PanelStats, ServerPanel};
 use hopper::server::{ServerInfo, Status};
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// The servers here that a Crafty, MCSS or Pterodactyl panel has, each with
+/// its stats when the panel gave them.
+type PanelHas = Vec<(PathBuf, Option<PanelStats>)>;
+
+/// A panel's server list, kept for a minute.
+struct Listed {
+    /// The panel's settings it was read with (`hopper::panel::setup_key`).
+    key: String,
+    at: Instant,
+    servers: Vec<PanelServer>,
+}
+
+/// What the panel poll has heard. Every panel is asked on its own: one that's
+/// off takes long to fail and must hold up nothing else.
+#[derive(Default)]
+struct Heard {
+    /// Panels being asked now: none is asked twice at once.
+    asking: HashSet<String>,
+    /// By panel id, as are the next two: Crafty, MCSS and Pterodactyl lists...
+    listed: HashMap<String, Listed>,
+    /// ...their last answers...
+    panels: HashMap<String, PanelHas>,
+    /// ...and each Hopper Server's.
+    hopper: HashMap<String, Vec<(PathBuf, PanelStats)>>,
+    /// Servers hosted on this PC.
+    local: Vec<(PathBuf, PanelStats)>,
+}
+
+impl Heard {
+    /// The stats to show for the servers listed now (`servers`: each one's
+    /// root, and the Hopper Server it's on). A Hopper Server's come from that
+    /// one's answer. Any other server is on the first panel (`order`, as in
+    /// Settings) that has it, also returned so actions go there; one hosted
+    /// here has this PC's own stats.
+    fn stats<'a>(
+        &self,
+        order: &[String],
+        servers: impl Iterator<Item = (&'a PathBuf, Option<&'a str>)>,
+    ) -> (HashMap<PathBuf, PanelStats>, Vec<(PathBuf, String)>) {
+        let (mut stats, mut on) = (HashMap::new(), Vec::new());
+        for (root, hopper) in servers {
+            let found = match hopper {
+                Some(panel) => self.hopper.get(panel).and_then(|a| a.iter().find(|g| &g.0 == root)).map(|g| &g.1),
+                None => {
+                    let first = order.iter().find_map(|id| Some((id, self.panels.get(id)?.iter().find(|g| &g.0 == root)?)));
+                    if let Some((id, _)) = first {
+                        on.push((root.clone(), id.clone()));
+                    }
+                    self.local.iter().find(|g| &g.0 == root).map(|g| &g.1).or_else(|| first?.1.1.as_ref())
+                }
+            };
+            if let Some(st) = found {
+                stats.insert(root.clone(), st.clone());
+            }
+        }
+        (stats, on)
+    }
+}
+
+/// Asks one panel (`who`) in its own task, unless it is still being asked, and
+/// shows the answer as it arrives.
+fn ask_panel<T: Send + 'static>(
+    this: &WeakEntity<Store>,
+    cx: &mut AsyncApp,
+    heard: &Rc<RefCell<Heard>>,
+    who: String,
+    ask: impl FnOnce() -> T + Send + 'static,
+    keep: impl FnOnce(&mut Heard, T) + 'static,
+) {
+    if !heard.borrow_mut().asking.insert(who.clone()) {
+        return;
+    }
+    let (this, heard) = (this.clone(), heard.clone());
+    cx.spawn(async move |cx| {
+        let got = cx.background_spawn(async move { ask() }).await;
+        let _ = this.update(cx, |s, cx| {
+            let mut heard = heard.borrow_mut();
+            heard.asking.remove(&who);
+            keep(&mut heard, got);
+            s.show_panel_stats(&heard, cx);
+        });
+    })
+    .detach();
+}
+
+/// What one Crafty, MCSS or Pterodactyl panel says: its server list when it
+/// was read anew (`known` is None), and the `servers` here that it has.
+fn ask_other(panel: &dyn ServerPanel, known: Option<Vec<PanelServer>>, servers: &[ServerInfo]) -> (Option<Vec<PanelServer>>, PanelHas) {
+    let fresh = known.is_none();
+    let list = known.unwrap_or_else(|| panel.servers().unwrap_or_default());
+    let has = servers
+        .iter()
+        .filter_map(|srv| {
+            let hit = hopper::panel::match_server(&list, srv)?;
+            Some((srv.root.clone(), panel.stats(&hit.id).ok()))
+        })
+        .collect();
+    (fresh.then_some(list), has)
+}
+
+/// What one Hopper Server says about its servers (`ids`: their id there and
+/// root here). Nothing when it can't be reached.
+fn remote_stats(r: &hopper::hopperd::Remote, ids: &[(String, PathBuf)]) -> Vec<(PathBuf, PanelStats)> {
+    let Ok(c) = hopper::hopperd::Client::for_remote(r) else { return Vec::new() };
+    let Ok(all) = hopper::panel::HopperServer::from_client(c).all_stats() else { return Vec::new() };
+    ids.iter()
+        .filter_map(|(id, root)| all.iter().find(|(i, _)| i == id).map(|(_, st)| (root.clone(), st.clone())))
+        .collect()
+}
 
 impl Store {
     /// Pings every server again every [`PING_EVERY`], so the state dots and
@@ -36,119 +149,59 @@ impl Store {
     }
 
     pub(super) fn panel_poll(cx: &mut Context<Self>) -> Task<()> {
-        use hopper::panel::{PanelServer, ServerPanel};
         cx.spawn(async move |this, cx| {
-            // Each panel's server list, re-read every minute or when its
-            // settings change (by panel id: setup key, when, list).
-            let mut listed: HashMap<String, (String, std::time::Instant, Vec<PanelServer>)> = HashMap::new();
+            let heard: Rc<RefCell<Heard>> = Default::default();
             loop {
                 crate::wakes::hit(&crate::wakes::PANEL);
-                let Ok(setup) = this.update(cx, |s, _| {
+                let Ok((panels, servers, remotes)) = this.update(cx, |s, _| {
                     let panels: Vec<(String, String, Arc<dyn ServerPanel>)> = hopper::panel::panels(&s.settings)
                         .iter()
                         .filter_map(|p| Some((p.id.clone(), hopper::panel::setup_key(p), hopper::panel::open(p)?.into())))
                         .collect();
                     // Servers on a Hopper Server are asked their own panel.
                     let servers: Vec<ServerInfo> = s.servers.iter().filter(|x| x.remote.is_none()).cloned().collect();
-                    (!panels.is_empty()).then_some((panels, servers))
+                    let mut remotes: Vec<(hopper::hopperd::Remote, Vec<(String, PathBuf)>)> = Vec::new();
+                    for x in &s.servers {
+                        let Some(r) = &x.remote else { continue };
+                        match remotes.iter_mut().find(|(k, _)| k.panel == r.panel) {
+                            Some((_, v)) => v.push((r.id.clone(), x.root.clone())),
+                            None => remotes.push((r.clone(), vec![(r.id.clone(), x.root.clone())])),
+                        }
+                    }
+                    (panels, servers, remotes)
                 }) else {
                     return;
                 };
-                let remotes: Vec<(hopper::hopperd::Remote, Vec<(String, PathBuf)>)> = this
-                    .update(cx, |s, _| {
-                        let mut by: Vec<(hopper::hopperd::Remote, Vec<(String, PathBuf)>)> = Vec::new();
-                        for x in &s.servers {
-                            let Some(r) = &x.remote else { continue };
-                            match by.iter_mut().find(|(k, _)| k.panel == r.panel) {
-                                Some((_, v)) => v.push((r.id.clone(), x.root.clone())),
-                                None => by.push((r.clone(), vec![(r.id.clone(), x.root.clone())])),
+                for (r, ids) in remotes {
+                    let id = r.panel.clone();
+                    ask_panel(&this, cx, &heard, format!("hopperd:{id}"), move || remote_stats(&r, &ids), move |h, got| {
+                        h.hopper.insert(id, got);
+                    });
+                }
+                for (id, key, panel) in &panels {
+                    // Each panel's list is re-read every minute, or when its
+                    // settings change.
+                    let known = heard
+                        .borrow()
+                        .listed
+                        .get(id)
+                        .filter(|l| &l.key == key && l.at.elapsed() <= Duration::from_secs(60))
+                        .map(|l| l.servers.clone());
+                    let (id, key, panel, servers) = (id.clone(), key.clone(), panel.clone(), servers.clone());
+                    ask_panel(
+                        &this,
+                        cx,
+                        &heard,
+                        format!("other:{id}"),
+                        move || ask_other(&*panel, known, &servers),
+                        move |h, (list, has)| {
+                            if let Some(servers) = list {
+                                h.listed.insert(id.clone(), Listed { key, at: Instant::now(), servers });
                             }
-                        }
-                        by
-                    })
-                    .unwrap_or_default();
-                let remote_found: Vec<(PathBuf, hopper::panel::PanelStats)> = cx
-                    .background_spawn(async move {
-                        let mut out = Vec::new();
-                        for (r, ids) in remotes {
-                            let Ok(c) = hopper::hopperd::Client::for_remote(&r) else { continue };
-                            let Ok(all) = hopper::panel::HopperServer::from_client(c).all_stats() else { continue };
-                            for (id, root) in ids {
-                                if let Some((_, st)) = all.iter().find(|(i, _)| *i == id) {
-                                    out.push((root, st.clone()));
-                                }
-                            }
-                        }
-                        out
-                    })
-                    .await;
-                let found = match setup {
-                    None => Vec::new(),
-                    Some((panels, servers)) => {
-                        let known: Vec<Option<Vec<PanelServer>>> = panels
-                            .iter()
-                            .map(|(id, key, _)| {
-                                listed
-                                    .get(id)
-                                    .filter(|(k, at, _)| k == key && at.elapsed() <= Duration::from_secs(60))
-                                    .map(|l| l.2.clone())
-                            })
-                            .collect();
-                        let jobs: Vec<_> = panels.iter().cloned().zip(known).collect();
-                        let (lists, stats) = cx
-                            .background_spawn(async move {
-                                let lists: Vec<(String, String, Option<Vec<PanelServer>>, Vec<PanelServer>)> = jobs
-                                    .iter()
-                                    .map(|((id, key, panel), known)| {
-                                        let fresh = known.is_none();
-                                        let list = match known {
-                                            Some(l) => l.clone(),
-                                            None => panel.servers().unwrap_or_default(),
-                                        };
-                                        (id.clone(), key.clone(), fresh.then(|| list.clone()), list)
-                                    })
-                                    .collect();
-                                // Each server on the first panel that has it.
-                                let stats: Vec<(PathBuf, hopper::panel::PanelStats)> = servers
-                                    .iter()
-                                    .filter_map(|srv| {
-                                        let (ix, hit) = lists
-                                            .iter()
-                                            .enumerate()
-                                            .find_map(|(ix, l)| Some((ix, hopper::panel::match_server(&l.3, srv)?)))?;
-                                        hopper::panel::remember(&srv.root, &lists[ix].0);
-                                        Some((srv.root.clone(), jobs[ix].0.2.stats(&hit.id).ok()?))
-                                    })
-                                    .collect();
-                                (lists, stats)
-                            })
-                            .await;
-                        listed.retain(|id, _| panels.iter().any(|(p, _, _)| p == id));
-                        for (id, key, fresh, _) in lists {
-                            if let Some(list) = fresh {
-                                listed.insert(id, (key, std::time::Instant::now(), list));
-                            }
-                        }
-                        stats
-                    }
-                };
-                // Hosted servers: straight from the local panel, no network.
-                let local = this
-                    .update(cx, |s, _| {
-                        let l = s.local.clone();
-                        s.servers
-                            .iter()
-                            .filter(|x| s.is_hosted(&x.root))
-                            .filter_map(|x| {
-                                let id = x.root.to_string_lossy().to_string();
-                                hopper::panel::ServerPanel::stats(&*l, &id)
-                                    .ok()
-                                    .map(|st| (x.root.clone(), st))
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                let found: Vec<_> = found.into_iter().chain(local).chain(remote_found).collect();
+                            h.panels.insert(id, has);
+                        },
+                    );
+                }
                 let alive = this.update(cx, |s, cx| {
                     s.save_learned_pins(cx);
                     let events = s.scheduler.as_ref().map(|x| x.events()).unwrap_or_default();
@@ -157,28 +210,22 @@ impl Store {
                         let bad = matches!(e, E::GaveUp { .. } | E::Failed { .. } | E::CrashRestarted { .. } | E::BackupWarning { .. });
                         cx.emit(StoreEvent::Schedule(e.message(), bad));
                     }
-                    let next: HashMap<_, _> = found.into_iter().collect();
-                    if next != s.panel_stats {
-                        // A join address showed up (or changed): ping that.
-                        let moved: Vec<ServerInfo> = s
-                            .servers
-                            .iter()
-                            .filter(|x| {
-                                x.remote.is_some()
-                                    && next.get(&x.root).map(|p| p.addresses.first())
-                                        != s.panel_stats.get(&x.root).map(|p| p.addresses.first())
-                            })
-                            .cloned()
-                            .collect();
-                        s.panel_stats = next;
-                        for x in &moved {
-                            s.ping(x);
-                        }
-                        // Mods changed on the server's own page, or it
-                        // restarted: compare the packs paired with it again.
-                        s.refresh_pre_joins();
-                        cx.notify();
-                    }
+                    let mut heard = heard.borrow_mut();
+                    heard.listed.retain(|id, _| panels.iter().any(|p| &p.0 == id));
+                    // A panel without its key any more is no longer asked.
+                    heard.panels.retain(|id, _| panels.iter().any(|p| &p.0 == id));
+                    // Hosted servers: straight from the local panel, no network.
+                    let local = s.local.clone();
+                    heard.local = s
+                        .servers
+                        .iter()
+                        .filter(|x| s.is_hosted(&x.root))
+                        .filter_map(|x| {
+                            let id = x.root.to_string_lossy().to_string();
+                            ServerPanel::stats(&*local, &id).ok().map(|st| (x.root.clone(), st))
+                        })
+                        .collect();
+                    s.show_panel_stats(&heard, cx);
                 });
                 if alive.is_err() {
                     return;
@@ -202,6 +249,38 @@ impl Store {
                     .await;
             }
         })
+    }
+
+    /// Shows the panels' latest stats and follows up on what changed.
+    fn show_panel_stats(&mut self, heard: &Heard, cx: &mut Context<Self>) {
+        let order: Vec<String> = hopper::panel::panels(&self.settings).into_iter().map(|p| p.id).collect();
+        let servers = self.servers.iter().map(|x| (&x.root, x.remote.as_ref().map(|r| r.panel.as_str())));
+        let (next, on) = heard.stats(&order, servers);
+        for (root, panel) in &on {
+            hopper::panel::remember(root, panel);
+        }
+        if next == self.panel_stats {
+            return;
+        }
+        // A join address showed up (or changed): ping that.
+        let moved: Vec<ServerInfo> = self
+            .servers
+            .iter()
+            .filter(|x| {
+                x.remote.is_some()
+                    && next.get(&x.root).map(|p| p.addresses.first())
+                        != self.panel_stats.get(&x.root).map(|p| p.addresses.first())
+            })
+            .cloned()
+            .collect();
+        self.panel_stats = next;
+        for x in &moved {
+            self.ping(x);
+        }
+        // Mods changed on the server's own page, or it restarted: compare
+        // the packs paired with it again.
+        self.refresh_pre_joins();
+        cx.notify();
     }
 
     pub fn server_rev(&self) -> u64 {
@@ -609,5 +688,32 @@ impl Store {
             },
             cx,
         );
+    }
+}
+
+#[cfg(test)]
+mod heard_tests {
+    use super::{Heard, PanelStats};
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    #[test]
+    fn stats_come_from_each_servers_own_panel_as_answers_arrive() {
+        let [both, second, silent, remote, gone, hosted] = ["both", "second", "silent", "remote", "gone", "hosted"].map(PathBuf::from);
+        let st = |players| PanelStats { online: players, ..Default::default() };
+        let order = ["a".to_string(), "b".to_string()];
+        let listed = [(&both, None), (&second, None), (&silent, None), (&remote, Some("h")), (&hosted, None)];
+        let mut heard = Heard { local: vec![(hosted.clone(), st(9))], ..Default::default() };
+        // Only the second panel has answered: its servers show already.
+        heard.panels.insert("b".into(), vec![(both.clone(), Some(st(2))), (second.clone(), Some(st(3))), (silent.clone(), Some(st(4)))]);
+        let (stats, on) = heard.stats(&order, listed.into_iter());
+        assert_eq!(stats, HashMap::from([(both.clone(), st(2)), (second.clone(), st(3)), (silent.clone(), st(4)), (hosted.clone(), st(9))]));
+        assert!(on.contains(&(both.clone(), "b".into())));
+        // The first panel wins once it answers, even with no stats to give.
+        heard.panels.insert("a".into(), vec![(both.clone(), Some(st(1))), (silent.clone(), None)]);
+        heard.hopper.insert("h".into(), vec![(remote.clone(), st(5)), (gone, st(6))]);
+        let (stats, on) = heard.stats(&order, listed.into_iter());
+        assert_eq!(stats, HashMap::from([(both.clone(), st(1)), (second.clone(), st(3)), (remote, st(5)), (hosted, st(9))]));
+        assert_eq!(on, [(both, "a".to_string()), (second, "b".to_string()), (silent, "a".to_string())]);
     }
 }
