@@ -649,13 +649,10 @@ pub fn confirm_delete(store: Entity<Store>, root: PathBuf, window: &mut Window, 
         // The open instance's watched folders would block the move.
         let disk = store.read(cx).unwatch(&inst.root);
         store.read(cx).spawn_instance_job(&inst.root.clone(), format!("Deleting {}", inst.name), move |job| {
-            let done = hopper::instance_ops::delete_instance(&inst, for_good, kept);
-            if done.is_err() {
-                // Still there: watch it again, or changes made outside
-                // Hopper go unseen until it's selected again.
-                disk.reclaim(&inst.root);
-            }
-            match done? {
+            // Still there at the end: it's watched again, or changes made
+            // outside Hopper go unseen until it's selected again.
+            let _disk = disk;
+            match hopper::instance_ops::delete_instance(&inst, for_good, kept)? {
                 hopper::instance_ops::DeleteOutcome::Deleted => job.detail("Deleted for good"),
                 hopper::instance_ops::DeleteOutcome::RecentlyDeleted(_) => job.detail(format!(
                     "In Recently deleted for {} days (Settings › Library & folders)",

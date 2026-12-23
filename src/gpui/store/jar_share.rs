@@ -9,7 +9,7 @@
 //! (any build) swaps in [`fake::FakeService`], an in-memory service with a
 //! made-up group, so the screens can be run and measured without a friend.
 
-use super::{Msg, Store, StoreEvent};
+use super::{Msg, Store, StoreEvent, jobs::IfStopped};
 use gpui_kit::*;
 use hopper::instances::Addon;
 use hopper::jarshare::host::{BlobHost, Done, HostError, MemberAnswer, PutReq};
@@ -1066,6 +1066,10 @@ impl Store {
         self.jar.getting.insert(key.to_string(), done.clone());
         let (key2, from, title) = (key.to_string(), row.offer.from_name.clone(), row.offer.title());
         let offer = row.offer.clone();
+        // Cancelled while it waited its turn: the card says so and offers
+        // "Try again", instead of getting it forever.
+        let cancelled = JarMsg::Got { key: key2.clone(), root: root.clone(), from: from.clone(), title: title.clone(), result: Err(install::GetError::Cancelled) };
+        let stopped = IfStopped::new(self.tx.clone(), Msg::Jar(Box::new(cancelled)));
         self.spawn_instance_job(&root.clone(), format!("Getting {title} from {from}"), move |job| {
             let counting = Counting { inner: svc.host(), done };
             let cx = install::Ctx { host: &counting, me: &me, inst: &inst, sites: svc.sites(), job, now };
@@ -1086,6 +1090,7 @@ impl Store {
                     _ => break r,
                 }
             };
+            stopped.ended();
             Ok(Msg::Jar(Box::new(JarMsg::Got { key: key2, root: inst.root.clone(), from, title, result })))
         });
         cx.notify();

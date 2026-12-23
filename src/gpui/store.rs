@@ -81,8 +81,6 @@ pub enum Msg {
     SelfUpdate(SelfUpdate),
     /// What the background check found; applies only if nothing newer did.
     SelfUpdateRecheck(SelfUpdate),
-    /// Look for pack updates again (after a failed update took the offer).
-    RecheckPacks,
     /// A pack update is about to write: how its group is told about it.
     PackNote(PathBuf, hopper::synccore::PackMode, hopper::synccore::PackPicks),
     /// A pack update ended well: what it did, for the update panel.
@@ -204,8 +202,8 @@ pub enum Msg {
     ServerMade { server: PathBuf, instance: PathBuf },
     Javas(Vec<hopper::java::JavaInstall>),
     Link(String),
-    /// Newer modpack files, by pack project.
-    PackUpdates(Vec<(u64, hopper::cf::File)>),
+    /// Newer modpack files, by instance folder.
+    PackUpdates(Vec<(PathBuf, hopper::cf::File)>),
     /// A modpack's project and description, by pack project.
     PackPage(u64, Result<(hopper::cf::Mod, Vec<hopper::richtext::Segment>, Vec<String>), String>),
     /// A play session was recorded for this instance.
@@ -415,7 +413,8 @@ pub struct Store {
     accounts: hopper::accounts::Accounts,
     /// The old single sign-in is saved but not yet in the list.
     legacy_login: bool,
-    pack_updates: HashMap<u64, hopper::cf::File>,
+    /// The newer modpack file each instance is offered.
+    pack_updates: HashMap<PathBuf, hopper::cf::File>,
     pack_pages: HashMap<u64, PackPage>,
     /// Java installs on this PC, once detected.
     javas: Option<Vec<hopper::java::JavaInstall>>,

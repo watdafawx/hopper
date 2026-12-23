@@ -71,56 +71,61 @@ pub(crate) fn sync_cf_pack(inst: &mut hopper::instances::Instance, job: &Job) ->
 }
 
 /// The pack offers after a check: a fresher file the versions list showed
-/// stays over a check that read CurseForge's stale copy of the project.
-pub(super) fn merge_pack_offers(mut kept: HashMap<u64, hopper::cf::File>, checked: Vec<(u64, hopper::cf::File)>) -> HashMap<u64, hopper::cf::File> {
-    for (id, f) in checked {
-        if !kept.get(&id).is_some_and(|o| o.newer_than(&f)) {
-            kept.insert(id, f);
+/// stays over a check that read CurseForge's stale copy of the project. By
+/// instance folder: two instances of one pack can differ in version,
+/// Minecraft and release channel.
+pub(super) fn merge_pack_offers(mut kept: HashMap<PathBuf, hopper::cf::File>, checked: Vec<(PathBuf, hopper::cf::File)>) -> HashMap<PathBuf, hopper::cf::File> {
+    for (root, f) in checked {
+        if !kept.get(&root).is_some_and(|o| o.mod_id == f.mod_id && o.newer_than(&f)) {
+            kept.insert(root, f);
         }
     }
     kept
 }
 
-/// The checked-for pack file, unless the instance already has it or a newer
-/// one: the group or a follow can move the pack without going through
-/// `update_pack`, which is what clears the offer otherwise.
-fn newer_pack_file<'a>(updates: &'a HashMap<u64, hopper::cf::File>, pack: &hopper::instances::PackRef) -> Option<&'a hopper::cf::File> {
-    updates.get(&pack.project_id).filter(|f| f.id > pack.file_id)
+/// Whether `offer` is a newer file of `pack` than the instance has: the
+/// group or a follow can move the pack (to another one, even) without going
+/// through `update_pack`, which is what clears the offer otherwise.
+fn newer_pack_file(offer: &hopper::cf::File, pack: &hopper::instances::PackRef) -> bool {
+    offer.mod_id == pack.project_id && offer.id > pack.file_id
 }
 
 impl Store {
-    /// The instance's pack offer was looked up for the Minecraft version it
-    /// had: drops it and looks again, so an "Update to" the new version has
-    /// no file for goes away.
+    /// The instance's pack offer was looked up for the Minecraft version or
+    /// release channel it had: drops it and looks again, so an "Update to"
+    /// that doesn't fit the new one goes away.
     pub fn recheck_pack(&mut self, root: &Path) {
-        if let Some(p) = self.instance(root).and_then(|i| i.pack.clone()) {
-            self.pack_updates.remove(&p.project_id);
-        }
+        self.pack_updates.remove(root);
         self.check_pack_updates();
     }
 
     /// Looks for newer versions of every installed modpack.
     pub fn check_pack_updates(&self) {
         if let Some(seed) = test_seed() {
-            let u: Vec<(u64, hopper::cf::File)> =
-                seed.packs.into_iter().filter_map(|(k, f)| Some((k.parse().ok()?, f))).collect();
+            let offer = |i: &Instance| {
+                let pid = i.pack.as_ref()?.project_id;
+                let name = i.root.file_name()?.to_string_lossy();
+                let f = seed.packs.get(&*name).or_else(|| seed.packs.get(&pid.to_string()))?;
+                Some((i.root.clone(), hopper::cf::File { mod_id: pid, ..f.clone() }))
+            };
+            let u: Vec<_> = self.instances.iter().filter_map(offer).collect();
             self.spawn(move || Msg::PackUpdates(u));
             return;
         }
         if hopper::cf::api_key().is_none() {
             return;
         }
-        let packs: Vec<_> = self
+        let (roots, packs): (Vec<_>, Vec<_>) = self
             .instances
             .iter()
             .filter_map(|i| {
                 i.pack
                     .clone()
-                    .map(|p| (p, i.game_version.clone(), i.settings.release_channel))
+                    .map(|p| (i.root.clone(), (p, i.game_version.clone(), i.settings.release_channel)))
             })
-            .collect();
+            .unzip();
         self.spawn(move || match hopper::instance_ops::pack_updates(&packs) {
-            Ok(u) => Msg::PackUpdates(u),
+            Ok(u) => Msg::PackUpdates(roots.into_iter().zip(u).filter_map(|(r, f)| Some((r, f?))).collect()),
             Err(e) => {
                 log::warn!("pack updates: {e:#}");
                 Msg::Nothing
@@ -156,19 +161,22 @@ impl Store {
     /// update (sidebar chip, toolbar, Versions) reads this one offer.
     pub fn note_pack_update(&mut self, root: &Path, offer: &hopper::cf::File) -> bool {
         let Some(p) = self.instance(root).and_then(|i| i.pack.clone()) else { return false };
-        if newer_pack_file(&HashMap::from([(p.project_id, offer.clone())]), &p).is_none() {
+        if !newer_pack_file(offer, &p) {
             return false;
         }
-        if self.pack_updates.get(&p.project_id).is_some_and(|o| !offer.newer_than(o)) {
+        if self.pack_updates.get(root).is_some_and(|o| newer_pack_file(o, &p) && !offer.newer_than(o)) {
             return false;
         }
-        self.pack_updates.insert(p.project_id, offer.clone());
+        self.pack_updates.insert(root.to_path_buf(), offer.clone());
         true
     }
 
-    /// A newer file of the instance's modpack, if there is one.
+    /// A newer file of the instance's modpack, if there is one. Not while
+    /// its pack update runs or waits its turn (the screens show that
+    /// instead); one that fails or is cancelled is offered again.
     pub fn pack_update(&self, inst: &Instance) -> Option<&hopper::cf::File> {
-        newer_pack_file(&self.pack_updates, inst.pack.as_ref()?)
+        let pack = inst.pack.as_ref()?;
+        self.pack_updates.get(&inst.root).filter(|f| newer_pack_file(f, pack) && self.pack_job(&inst.root).is_none())
     }
 
     /// Moves an instance to another version of its modpack with the given
@@ -186,7 +194,6 @@ impl Store {
         let Some(pid) = full.pack.as_ref().map(|p| p.project_id) else {
             return None;
         };
-        self.pack_updates.remove(&pid);
         self.pack_done.remove(root);
         let copy = self.is_sync_copy(root);
         let to = hopper::instance_ops::pack_version_label(&file.file_name);
@@ -291,11 +298,7 @@ impl Store {
                 let done = PackDone { job: job.id(), plan: plan.clone(), to: shown.clone(), file_id: mark.file_id, since: started, back, again: mark.again(), wiped: wipe };
                 let _ = tx.send(Msg::PackDone(full.root.clone(), Arc::new(done)));
             }
-            if let Err(e) = updated {
-                // Offer the update again.
-                let _ = tx.send(Msg::RecheckPacks);
-                return Err(e);
-            }
+            updated?;
             // The list itself is in the panel.
             let kept = match plan.stayed.iter().filter(|s| s.why == hopper::packdiff::Why::Settings).map(|s| s.settings.len()).sum::<usize>() {
                 _ if wipe => String::new(),
@@ -421,25 +424,31 @@ mod pack_offer_tests {
     use super::{merge_pack_offers, newer_pack_file};
     use hopper::{cf::File, instances::PackRef};
     use std::collections::HashMap;
+    use std::path::PathBuf;
 
     #[test]
     fn an_offer_for_the_installed_pack_file_is_not_shown() {
-        let updates = HashMap::from([(7, File { id: 86, ..Default::default() })]);
+        let offer = File { id: 86, mod_id: 7, ..Default::default() };
         let at = |file_id| PackRef { project_id: 7, file_id, ..Default::default() };
-        assert!(newer_pack_file(&updates, &at(85)).is_some());
-        assert!(newer_pack_file(&updates, &at(86)).is_none());
-        assert!(newer_pack_file(&updates, &at(90)).is_none());
-        assert!(newer_pack_file(&updates, &PackRef { project_id: 8, file_id: 1, ..Default::default() }).is_none());
+        assert!(newer_pack_file(&offer, &at(85)));
+        assert!(!newer_pack_file(&offer, &at(86)));
+        assert!(!newer_pack_file(&offer, &at(90)));
+        // The folder holds another pack now.
+        assert!(!newer_pack_file(&offer, &PackRef { project_id: 8, file_id: 1, ..Default::default() }));
     }
 
     #[test]
     fn a_check_from_the_stale_project_copy_keeps_the_fresher_offer() {
-        let file = |id, date: &str| File { id, file_date: date.into(), ..Default::default() };
-        let kept = HashMap::from([(7, file(87, "2026-12-08T10:00:00Z"))]);
-        let merged = merge_pack_offers(kept.clone(), vec![(7, file(86, "2026-11-18T10:00:00Z"))]);
-        assert_eq!(merged[&7].id, 87);
-        // A newer check replaces it; other packs' offers stay.
-        let merged = merge_pack_offers(kept, vec![(7, file(88, "2026-12-09T10:00:00Z")), (9, file(5, "2026-12-01T10:00:00Z"))]);
-        assert_eq!((merged[&7].id, merged[&9].id), (88, 5));
+        let file = |id, date: &str| File { id, mod_id: 7, file_date: date.into(), ..Default::default() };
+        let (a, b) = (PathBuf::from("C:/inst/a"), PathBuf::from("C:/inst/b"));
+        let kept = HashMap::from([(a.clone(), file(87, "2026-12-08T10:00:00Z"))]);
+        // The other instance of the same pack is offered its own file.
+        let merged = merge_pack_offers(kept.clone(), vec![(a.clone(), file(86, "2026-11-18T10:00:00Z")), (b.clone(), file(86, "2026-11-18T10:00:00Z"))]);
+        assert_eq!((merged[&a].id, merged[&b].id), (87, 86));
+        // A newer check replaces it, and so does one of another pack.
+        let merged = merge_pack_offers(kept.clone(), vec![(a.clone(), file(88, "2026-12-09T10:00:00Z"))]);
+        assert_eq!(merged[&a].id, 88);
+        let other = File { mod_id: 8, ..file(5, "2026-12-01T10:00:00Z") };
+        assert_eq!(merge_pack_offers(kept, vec![(a.clone(), other)])[&a].id, 5);
     }
 }

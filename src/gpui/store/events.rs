@@ -198,6 +198,8 @@ impl Store {
         match msg {
             Msg::PackNote(root, mode, picks) => self.sync_note_pack_mode(&root, mode, picks),
             Msg::PackDone(root, done) => {
+                // What was offered is in, or was for the version before.
+                self.pack_updates.remove(&root);
                 self.pack_done.insert(root, done);
             }
             Msg::UpdateDone(root, pid) => {
@@ -592,7 +594,6 @@ impl Store {
                 };
                 self.pack_pages.insert(id, page);
             }
-            Msg::RecheckPacks => self.check_pack_updates(),
             Msg::Forget(root) => self.forget(&root),
             Msg::RigServers(rig) => {
                 self.folder_servers = rig;
@@ -707,10 +708,10 @@ mod msg_tx_tests {
         let (signal_tx, signal_rx) = async_channel::unbounded();
         let msg_tx = MsgTx::new(tx, signal_tx);
 
-        msg_tx.send(super::Msg::RecheckPacks).unwrap();
+        msg_tx.send(super::Msg::ServersChanged).unwrap();
 
         // The message lands in the worker channel.
-        assert!(matches!(rx.try_recv().unwrap(), super::Msg::RecheckPacks));
+        assert!(matches!(rx.try_recv().unwrap(), super::Msg::ServersChanged));
         // And the poll loop got exactly one wake-up for it.
         assert!(signal_rx.try_recv().is_ok());
         assert!(signal_rx.try_recv().is_err());

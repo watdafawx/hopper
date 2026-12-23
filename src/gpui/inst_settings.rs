@@ -1071,6 +1071,7 @@ impl InstanceSettings {
         };
         let before = self.store.read(cx).instance(&root).map(|i| (i.loader.clone(), i.game_version.clone()));
         let new_loader = before != Some((inst.loader.clone(), inst.game_version.clone()));
+        let new_channel = self.store.read(cx).instance(&root).is_some_and(|i| i.settings.release_channel != inst.settings.release_channel);
         let saved = inst.clone();
         // Only what this PC shares goes to the group: a follower's own change
         // stays here.
@@ -1093,7 +1094,13 @@ impl InstanceSettings {
                 // The store reads it back now, not on a later message: until it
                 // does, it still holds the old copy, and the form would take
                 // that for a change from outside and show the old text again.
-                self.store.update(cx, |s, cx| s.reload_instance(&root, cx));
+                self.store.update(cx, |s, cx| {
+                    s.reload_instance(&root, cx);
+                    // A beta offered before isn't for "Release only".
+                    if new_channel {
+                        s.recheck_pack(&root);
+                    }
+                });
                 let store = self.store.read(cx);
                 if new_loader {
                     store.install_loader(saved);
