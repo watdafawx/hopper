@@ -113,11 +113,12 @@ impl Store {
         self.images.retain(|_, v| !matches!(v, Image::Failed));
         self.instances = found;
         self.inst_rev += 1;
-        self.pending.clear();
-        hopper::time::timed("start-up: pending installs", || {
-            for i in self.instances.clone() {
-                self.read_pending(&i);
-            }
+        self.pending = hopper::time::timed("start-up: pending installs", || {
+            self.instances
+                .iter()
+                .map(|i| (i.root.clone(), hopper::modpack::pending_downloads(i)))
+                .filter(|(_, p)| !p.is_empty())
+                .collect()
         });
         self.sync_watched();
         self.disk.set_roots(vec![PathBuf::from(&self.settings.instances_root)]);
@@ -281,6 +282,7 @@ impl Store {
         self.instances.retain(|i| i.root != root);
         self.inst_rev += 1;
         self.updates.remove(root);
+        self.pending.remove(root);
         hopper::update_list::save(root, None);
         self.sync_watched();
         // What it followed stops with it.
@@ -516,11 +518,7 @@ impl Store {
                 let _ = std::fs::remove_file(old.path());
             }
         }
-        let inst = self
-            .instances
-            .iter_mut()
-            .find(|i| i.root == root)
-            .ok_or("That instance is gone.")?;
+        let inst = self.inst_mut(root).ok_or("That instance is gone.")?;
         let url = dest.to_string_lossy().into_owned();
         inst.icon = Some(url.clone());
         inst.save().map_err(|e| format!("{e:#}"))?;

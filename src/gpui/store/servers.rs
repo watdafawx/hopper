@@ -3,11 +3,38 @@
 use super::{Msg, Store, StoreEvent, PING_EVERY, panel_slow};
 use gpui_kit::*;
 use hopper::instances::Instance;
+use hopper::panel::PanelStats;
 use hopper::server::{ServerInfo, Status};
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Each Hopper Server's last answer, by panel id.
+type Answers = Rc<RefCell<HashMap<String, Vec<(PathBuf, PanelStats)>>>>;
+
+/// What one Hopper Server says about its servers (`ids`: their id there and
+/// root here). Nothing when it can't be reached.
+fn remote_stats(r: &hopper::hopperd::Remote, ids: &[(String, PathBuf)]) -> Vec<(PathBuf, PanelStats)> {
+    let Ok(c) = hopper::hopperd::Client::for_remote(r) else { return Vec::new() };
+    let Ok(all) = hopper::panel::HopperServer::from_client(c).all_stats() else { return Vec::new() };
+    ids.iter()
+        .filter_map(|(id, root)| all.iter().find(|(i, _)| i == id).map(|(_, st)| (root.clone(), st.clone())))
+        .collect()
+}
+
+/// Puts a Hopper Server's latest answer into `stats`: of its servers listed
+/// now (`listed`), each gets what the answer says, or loses what it had.
+fn put_remote<'a>(stats: &mut HashMap<PathBuf, PanelStats>, listed: impl Iterator<Item = &'a PathBuf>, got: &[(PathBuf, PanelStats)]) {
+    for root in listed {
+        match got.iter().find(|g| &g.0 == root) {
+            Some(g) => stats.insert(root.clone(), g.1.clone()),
+            None => stats.remove(root),
+        };
+    }
+}
 
 impl Store {
     /// Pings every server again every [`PING_EVERY`], so the state dots and
@@ -41,6 +68,11 @@ impl Store {
             // Each panel's server list, re-read every minute or when its
             // settings change (by panel id: setup key, when, list).
             let mut listed: HashMap<String, (String, std::time::Instant, Vec<PanelServer>)> = HashMap::new();
+            // Hopper Servers are each asked on their own, by panel id: one
+            // that's off takes half a minute to fail and must hold up nothing
+            // else. Who is being asked now, and each one's last answer.
+            let asking: Rc<RefCell<HashSet<String>>> = Default::default();
+            let answers: Answers = Default::default();
             loop {
                 crate::wakes::hit(&crate::wakes::PANEL);
                 let Ok(setup) = this.update(cx, |s, _| {
@@ -67,21 +99,24 @@ impl Store {
                         by
                     })
                     .unwrap_or_default();
-                let remote_found: Vec<(PathBuf, hopper::panel::PanelStats)> = cx
-                    .background_spawn(async move {
-                        let mut out = Vec::new();
-                        for (r, ids) in remotes {
-                            let Ok(c) = hopper::hopperd::Client::for_remote(&r) else { continue };
-                            let Ok(all) = hopper::panel::HopperServer::from_client(c).all_stats() else { continue };
-                            for (id, root) in ids {
-                                if let Some((_, st)) = all.iter().find(|(i, _)| *i == id) {
-                                    out.push((root, st.clone()));
-                                }
-                            }
-                        }
-                        out
+                for (r, ids) in remotes {
+                    let panel = r.panel.clone();
+                    if !asking.borrow_mut().insert(panel.clone()) {
+                        continue;
+                    }
+                    let (this, asking, answers) = (this.clone(), asking.clone(), answers.clone());
+                    cx.spawn(async move |cx| {
+                        let got = cx.background_spawn(async move { remote_stats(&r, &ids) }).await;
+                        asking.borrow_mut().remove(&panel);
+                        let _ = this.update(cx, |s, cx| {
+                            let mut next = s.panel_stats.clone();
+                            put_remote(&mut next, s.remote_roots(&panel), &got);
+                            s.set_panel_stats(next, cx);
+                        });
+                        answers.borrow_mut().insert(panel, got);
                     })
-                    .await;
+                    .detach();
+                }
                 let found = match setup {
                     None => Vec::new(),
                     Some((panels, servers)) => {
@@ -148,7 +183,7 @@ impl Store {
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default();
-                let found: Vec<_> = found.into_iter().chain(local).chain(remote_found).collect();
+                let mut next: HashMap<_, _> = found.into_iter().chain(local).collect();
                 let alive = this.update(cx, |s, cx| {
                     s.save_learned_pins(cx);
                     let events = s.scheduler.as_ref().map(|x| x.events()).unwrap_or_default();
@@ -157,28 +192,10 @@ impl Store {
                         let bad = matches!(e, E::GaveUp { .. } | E::Failed { .. } | E::CrashRestarted { .. } | E::BackupWarning { .. });
                         cx.emit(StoreEvent::Schedule(e.message(), bad));
                     }
-                    let next: HashMap<_, _> = found.into_iter().collect();
-                    if next != s.panel_stats {
-                        // A join address showed up (or changed): ping that.
-                        let moved: Vec<ServerInfo> = s
-                            .servers
-                            .iter()
-                            .filter(|x| {
-                                x.remote.is_some()
-                                    && next.get(&x.root).map(|p| p.addresses.first())
-                                        != s.panel_stats.get(&x.root).map(|p| p.addresses.first())
-                            })
-                            .cloned()
-                            .collect();
-                        s.panel_stats = next;
-                        for x in &moved {
-                            s.ping(x);
-                        }
-                        // Mods changed on the server's own page, or it
-                        // restarted: compare the packs paired with it again.
-                        s.refresh_pre_joins();
-                        cx.notify();
+                    for (panel, got) in answers.borrow().iter() {
+                        put_remote(&mut next, s.remote_roots(panel), got);
                     }
+                    s.set_panel_stats(next, cx);
                 });
                 if alive.is_err() {
                     return;
@@ -202,6 +219,37 @@ impl Store {
                     .await;
             }
         })
+    }
+
+    /// The listed servers on the Hopper Server `panel`.
+    fn remote_roots<'a>(&'a self, panel: &'a str) -> impl Iterator<Item = &'a PathBuf> {
+        self.servers.iter().filter(move |x| x.remote.as_ref().is_some_and(|r| r.panel == panel)).map(|x| &x.root)
+    }
+
+    /// Shows the panels' latest stats and follows up on what changed.
+    fn set_panel_stats(&mut self, next: HashMap<PathBuf, PanelStats>, cx: &mut Context<Self>) {
+        if next == self.panel_stats {
+            return;
+        }
+        // A join address showed up (or changed): ping that.
+        let moved: Vec<ServerInfo> = self
+            .servers
+            .iter()
+            .filter(|x| {
+                x.remote.is_some()
+                    && next.get(&x.root).map(|p| p.addresses.first())
+                        != self.panel_stats.get(&x.root).map(|p| p.addresses.first())
+            })
+            .cloned()
+            .collect();
+        self.panel_stats = next;
+        for x in &moved {
+            self.ping(x);
+        }
+        // Mods changed on the server's own page, or it restarted: compare
+        // the packs paired with it again.
+        self.refresh_pre_joins();
+        cx.notify();
     }
 
     pub fn server_rev(&self) -> u64 {
@@ -609,5 +657,22 @@ impl Store {
             },
             cx,
         );
+    }
+}
+
+#[cfg(test)]
+mod remote_stats_tests {
+    use super::{PanelStats, put_remote};
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    #[test]
+    fn an_answer_changes_only_its_own_listed_servers() {
+        let [a, b, other, gone] = ["a", "b", "other", "gone"].map(PathBuf::from);
+        let running = PanelStats { running: true, ..Default::default() };
+        let mut stats = HashMap::from([(b.clone(), running.clone()), (other.clone(), running.clone())]);
+        // `b` wasn't in the answer; `gone` is no longer listed.
+        put_remote(&mut stats, [&a, &b].into_iter(), &[(a.clone(), running.clone()), (gone, running.clone())]);
+        assert_eq!(stats, HashMap::from([(a, running.clone()), (other, running)]));
     }
 }
