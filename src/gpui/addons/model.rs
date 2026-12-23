@@ -6,10 +6,13 @@ use gpui_kit::*;
 use hopper::cf;
 use hopper::install::Update;
 use hopper::instances::{Addon, Instance};
+use hopper::model::DiffEntry;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The updates the table offers. Mods: one per project. Packs and shaders:
 /// one per file, because one project can sit in several folders (the
@@ -105,6 +108,21 @@ pub(crate) struct Table {
     /// Mods in twice with only one copy on: the shown copy's file → the
     /// other copies (hidden rows, behind its "Old copy" chip).
     pub(crate) extra: Rc<HashMap<String, Vec<String>>>,
+    /// What rows asked the disk, kept till the rows are built again (a row
+    /// draws on every frame): a jar's version by file, and whether a pack's
+    /// own icon file is there.
+    pub(super) versions: RefCell<HashMap<String, String>>,
+    pub(super) icon_files: RefCell<HashMap<String, bool>>,
+}
+
+/// `read`'s answer for `key`, asked once while `cache` holds it.
+pub(super) fn kept<V: Clone>(cache: &RefCell<HashMap<String, V>>, key: &str, read: impl FnOnce() -> V) -> V {
+    if let Some(v) = cache.borrow().get(key) {
+        return v.clone();
+    }
+    let v = read();
+    cache.borrow_mut().insert(key.to_string(), v.clone());
+    v
 }
 
 /// The view's filters and sort, as the rows were built for them.
@@ -133,6 +151,8 @@ fn inst_print(inst: &Instance) -> u64 {
     (&inst.name, &inst.loader, &inst.game_version).hash(&mut h);
     inst.pack.as_ref().map(|p| (p.project_id, p.file_id)).hash(&mut h);
     inst.mod_profiles.len().hash(&mut h);
+    // "Only on this PC": the selection bar reads it from the table's copy.
+    inst.only_here.keys().for_each(|k| k.hash(&mut h));
     for a in &inst.addons {
         (a.project_id, a.shown_as, a.file_id, &a.file_name, &a.name, &a.author, &a.icon).hash(&mut h);
         (a.enabled, a.from_pack, a.locked, a.class_id, &a.env, &a.date_added).hash(&mut h);
@@ -141,6 +161,8 @@ fn inst_print(inst: &Instance) -> u64 {
     h.finish()
 }
 
+/// Everything the table shows from the store, hashed: a different value
+/// means the table must be rebuilt. Cheap (no I/O).
 fn fingerprint(store: &Store, root: &Path, class: u32, inst: u64) -> Option<u64> {
     store.instance(root)?;
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -184,6 +206,8 @@ fn fingerprint(store: &Store, root: &Path, class: u32, inst: u64) -> Option<u64>
     Some(h.finish())
 }
 
+/// How many rows of `class` the table lists: an old copy left off beside
+/// the one that's on is one row (see [`Table::extra`]).
 pub(crate) fn shown_count(inst: &Instance, class: u32) -> usize {
     let n = inst.addons.iter().filter(|a| in_class(a, class)).count();
     if class != cf::CLASS_MODS {
@@ -206,6 +230,38 @@ fn marks_key(store: &Store, inst: &Instance) -> u64 {
         (&a.file_name, a.enabled, a.file_id).hash(&mut h);
     }
     h.finish()
+}
+
+/// The "Config changed" count, with the list and config index it's of.
+pub(super) type CfgCount = Option<(Rc<Instance>, Arc<crate::config_view::InstIndex>, usize)>;
+
+/// The Server column's comparison: the server's folder, the [`marks_key`]
+/// it was made for, and each mod's state by file.
+pub(super) type Marks = Option<(PathBuf, u64, HashMap<String, DiffEntry>)>;
+
+/// Puts a finished compare on the Server column, unless a newer one started
+/// meanwhile. A failed one forgets its key, so the next rebuild of the table
+/// (the tab opened again, a change) tries again. True when the column changed.
+fn take_marks(marks: &mut Marks, key: u64, r: Result<Vec<(String, DiffEntry)>, String>) -> bool {
+    if !marks.as_ref().is_some_and(|(_, k, _)| *k == key) {
+        return false;
+    }
+    match r {
+        Ok(found) => {
+            // By the pack's jar, a turned-off one included: its row has no
+            // pack side, so keying by that left its card on "Comparing…"
+            // for good.
+            if let Some((_, _, m)) = marks {
+                *m = found.into_iter().collect();
+            }
+            true
+        }
+        Err(e) => {
+            log::debug!("addons: comparing with the server: {e}");
+            *marks = None;
+            false
+        }
+    }
 }
 
 impl AddonsView {
@@ -357,6 +413,8 @@ impl AddonsView {
             rows: Rc::default(),
             rows_for: None,
             has_side: false,
+            versions: Default::default(),
+            icon_files: Default::default(),
         };
         self.ensure_rows();
         log::debug!(
@@ -390,7 +448,7 @@ impl AddonsView {
             query: self.query.clone(),
             show: self.show,
             added_only: self.added_only,
-            cfg_changed: self.cfg_changed_only.then(|| self.cfg_changed_keys().len()),
+            cfg_changed: self.cfg_changed_only.then(|| self.cfg_changed_count()),
             show_copies: self.show_copies,
             also: self.table.also.len(),
             updates_first: self.updates_first,
@@ -424,6 +482,9 @@ impl AddonsView {
         let cursor_file = self.cursor.and_then(|ix| self.row_file(ix));
         self.table.rows = Rc::new(rows);
         self.table.rows_for = Some(key);
+        // The list may be a new one: rows ask the disk again.
+        self.table.versions.get_mut().clear();
+        self.table.icon_files.get_mut().clear();
         if let Some(file) = cursor_file {
             self.cursor = self.row_ix_of(&file);
         }
@@ -460,13 +521,7 @@ impl AddonsView {
                 .background_spawn(async move { hopper::rigsync::compare_marks(&inst, &server, &anyway) })
                 .await;
             this.update(cx, |this, cx| {
-                if let (Ok(marks), Some((_, k, m))) = (r, this.marks.as_mut())
-                    && *k == key
-                {
-                    // By the pack's jar, a turned-off one included: its row
-                    // has no pack side, so keying by that left its card on
-                    // "Comparing…" for good.
-                    *m = marks.into_iter().collect();
+                if take_marks(&mut this.marks, key, r) {
                     cx.notify();
                 }
             })
@@ -764,12 +819,67 @@ impl AddonsView {
         shown_count(inst, class).saturating_sub(going) + if class == cf::CLASS_MODS { self.loose_count() } else { 0 }
     }
 
-    /// The row's menu, for right-click and its ⋯ button.
-    #[allow(clippy::too_many_arguments)]
-    /// Mods (jar names) whose config has settings not at their default.
-    pub(super) fn cfg_changed_keys(&self) -> Vec<String> {
-        let Some(i) = &self.cfg_index else { return Vec::new() };
-        let Some(inst) = &self.table.inst else { return Vec::new() };
-        inst.addons.iter().map(|a| a.file_name.trim_end_matches(".disabled").to_string()).filter(|k| i.mod_changed(k) > 0).collect()
+    /// How many mods have config settings not at their default. Counted once
+    /// per list and index: the toolbar asks on every draw.
+    pub(super) fn cfg_changed_count(&self) -> usize {
+        let (Some(index), Some(inst)) = (&self.cfg_index, &self.table.inst) else { return 0 };
+        let mut kept = self.cfg_count.borrow_mut();
+        if let Some((i, x, n)) = kept.as_ref()
+            && Rc::ptr_eq(i, inst)
+            && Arc::ptr_eq(x, index)
+        {
+            return *n;
+        }
+        let n = inst.addons.iter().filter(|a| index.mod_changed(a.file_name.trim_end_matches(".disabled")) > 0).count();
+        *kept = Some((inst.clone(), index.clone(), n));
+        n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: gpui's `test` would shadow Rust's.
+    use super::{Instance, Marks, inst_print, kept, take_marks};
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    #[test]
+    fn only_on_this_pc_rebuilds_the_table() {
+        let mut inst = Instance::default();
+        let before = inst_print(&inst);
+        inst.only_here.insert("p:1".into(), Default::default());
+        assert_ne!(inst_print(&inst), before);
+        inst.only_here.clear();
+        assert_eq!(inst_print(&inst), before);
+    }
+
+    #[test]
+    fn a_failed_compare_is_asked_again() {
+        let asked = |key| Some((PathBuf::from("server"), key, HashMap::new()));
+        let mut marks: Marks = asked(1);
+        assert!(!take_marks(&mut marks, 1, Err("out of reach".into())));
+        assert!(marks.is_none());
+        // An older compare's answer leaves the newer one alone.
+        let mut marks = asked(2);
+        assert!(!take_marks(&mut marks, 1, Err("out of reach".into())));
+        assert!(!take_marks(&mut marks, 1, Ok(Vec::new())));
+        assert!(marks.is_some());
+        assert!(take_marks(&mut marks, 2, Ok(Vec::new())));
+        assert!(marks.is_some());
+    }
+
+    #[test]
+    fn a_row_asks_the_disk_once() {
+        let cache = RefCell::new(HashMap::new());
+        let mut reads = 0;
+        for _ in 0..3 {
+            let v = kept(&cache, "a.jar", || {
+                reads += 1;
+                7
+            });
+            assert_eq!(v, 7);
+        }
+        assert_eq!(reads, 1);
     }
 }

@@ -16,8 +16,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use super::update_toast::UpdateWatch;
 
-/// Everything the table shows from the store, hashed: a different value
-/// means the table must be rebuilt. Cheap (no I/O, no allocation).
 /// The Update pill's words: how its update goes (`updating`: downloading,
 /// or waiting its turn), or the download window's step for a file only
 /// CurseForge's website gives out.
@@ -46,8 +44,6 @@ pub(super) fn pill_now(store: &Store, root: &Path, pid: u64, from_web: bool) -> 
     (progress, pill_words(updating, progress, fetch.as_ref(), from_web))
 }
 
-/// How many rows of `class` the table lists: an old copy left off beside
-/// the one that's on is one row (see [`Table::extra`]).
 /// The pack-mod update confirm's body: what changes, and the tick box that
 /// lets its button go.
 struct PackUpdateAsk {

@@ -159,7 +159,7 @@ impl AddonsView {
         if inst.pack.is_some() && self.global_dir().is_none() {
             toggle(Rail::Added, "Your mods", IconName::Plus, n_added);
         }
-        if let Some(n) = self.cfg_index.as_ref().filter(|_| self.class == cf::CLASS_MODS).map(|_| self.cfg_changed_keys().len()).filter(|n| *n > 0 || self.cfg_changed_only) {
+        if let Some(n) = self.cfg_index.as_ref().filter(|_| self.class == cf::CLASS_MODS).map(|_| self.cfg_changed_count()).filter(|n| *n > 0 || self.cfg_changed_only) {
             toggle(Rail::Cfg, "Config changed", IconName::Settings2, n);
         }
         // The last check's results stay up while a new check runs or after
