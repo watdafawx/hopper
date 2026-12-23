@@ -1057,7 +1057,12 @@ fn curseforge_packs(packs: &[(PackRef, String, u32)], has_key: bool) -> Vec<u64>
 /// and release channel), in their order: two instances of one pack can be
 /// offered different files.
 pub fn pack_updates(packs: &[(PackRef, String, u32)]) -> anyhow::Result<Vec<Option<cf::File>>> {
-    let mods = cf::get_mods(&curseforge_packs(packs, cf::api_key().is_some()))?;
+    // A failed CurseForge lookup mustn't hide the Modrinth offers below. The
+    // caller keeps the offers it had for packs that get no answer here.
+    let mods = cf::get_mods(&curseforge_packs(packs, cf::api_key().is_some())).unwrap_or_else(|e| {
+        log::warn!("CurseForge pack updates: {e:#}");
+        Vec::new()
+    });
     let mut newest = Vec::new();
     let mut out: Vec<Option<cf::File>> = vec![None; packs.len()];
     for (i, (p, game_version, channel)) in packs.iter().enumerate() {
@@ -1088,7 +1093,10 @@ pub fn pack_updates(packs: &[(PackRef, String, u32)]) -> anyhow::Result<Vec<Opti
             newest.push((i, b));
         }
     }
-    let files = cf::get_files(&newest.iter().map(|(_, f)| *f).collect::<Vec<_>>())?;
+    let files = cf::get_files(&newest.iter().map(|(_, f)| *f).collect::<Vec<_>>()).unwrap_or_else(|e| {
+        log::warn!("CurseForge pack files: {e:#}");
+        Vec::new()
+    });
     for (i, id) in newest {
         out[i] = files.iter().find(|f| f.id == id && f.is_server_pack != Some(true)).cloned();
     }

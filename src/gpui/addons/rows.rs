@@ -57,6 +57,23 @@ impl AddonsView {
                             cx.notify();
                         })),
                 )
+            } else if up_to_date && hopper::install::unchecked_without_key(&inst.addons, hopper::cf::api_key().is_some()) {
+                widgets::empty_state(
+                    IconName::TriangleAlert,
+                    "Not everything was checked",
+                    Some("CurseForge mods need a CurseForge key to be checked.".into()),
+                    cx,
+                )
+                .child(
+                    Button::new("empty-show-all-unchecked")
+                        .small()
+                        .outline()
+                        .label("Show all")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show = Show::All;
+                            cx.notify();
+                        })),
+                )
             } else if up_to_date {
                 widgets::empty_state(
                     IconName::CircleCheck,
