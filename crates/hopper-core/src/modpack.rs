@@ -3981,6 +3981,7 @@ fn apply_mrpack_with(
         file_name: file.file_name.clone(),
         mr_project: pack.modrinth.clone().unwrap_or_default(),
         mr_version: file.modrinth.as_ref().map(|m| m.version_id.clone()).unwrap_or_default(),
+        file_date: file.file_date.clone(),
     });
     if inst.name.is_empty() {
         inst.name = index.name.clone();
@@ -4336,9 +4337,12 @@ mod pack_fix_tests {
             fs::create_dir_all(&inst.root).unwrap();
             let run = |inst: &mut Instance, idx: &MrIndex, o: Option<&Overrides>| {
                 let lookup: &dyn Fn(&[String]) -> MrLookup = if known { &knows_all } else { &nobody_knows };
-                apply_mrpack_with(inst, &cf::Mod::default(), &cf::File::default(), &zip, idx, o, &job, &fake_download, lookup)
+                let file = cf::File { file_date: "2026-12-08T10:00:00Z".into(), ..Default::default() };
+                apply_mrpack_with(inst, &cf::Mod::default(), &file, &zip, idx, o, &job, &fake_download, lookup)
             };
             run(&mut inst, &v1, None).unwrap();
+            // Which of two versions is newer is told from this.
+            assert_eq!(inst.pack.as_ref().unwrap().file_date, "2026-12-08T10:00:00Z");
             assert_eq!(mods(&inst), ["drop-1.0.jar", "gone-1.0.jar", "keep-1.0.jar", "off-1.0.jar", "same-1.0.jar"]);
             if known {
                 assert!(inst.addons.iter().all(|a| !a.mr_project.is_empty()), "Modrinth named the pack's files");

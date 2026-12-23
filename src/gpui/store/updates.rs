@@ -684,20 +684,11 @@ impl Store {
         h.applies(offered, still).then_some(h.needs.as_str())
     }
 
-    /// Marks `project`'s updates with what they need (`have`: the needed
-    /// mod's jar, or the loader, as it is now).
-    pub fn hold_update(&mut self, root: &Path, project: u64, needs: String, have: String, offer: String, cx: &mut Context<Self>) {
-        if project == 0 {
-            return;
+    /// Marks a reverted mod's updates with what they need.
+    pub fn hold_update(&mut self, hold: hopper::settings::UpdateHold, cx: &mut Context<Self>) {
+        if hold.project_id != 0 {
+            self.update_settings(|st| st.hold_update(hold), cx);
         }
-        let instance = root.to_string_lossy().into_owned();
-        self.update_settings(
-            |st| {
-                st.update_holds.retain(|h| !(h.instance == instance && h.project_id == project));
-                st.update_holds.push(hopper::settings::UpdateHold { instance, project_id: project, needs, have, offer });
-            },
-            cx,
-        );
     }
 
     /// "Revert X" for a jar in the mods folder under `root`, when an older

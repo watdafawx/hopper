@@ -160,6 +160,11 @@ pub struct PackRef {
     pub mr_project: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub mr_version: String,
+    /// When a Modrinth pack's file was published: its id doesn't say which
+    /// of two is newer. Empty for CurseForge's, whose ids do, and for packs
+    /// installed before this was kept.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub file_date: String,
 }
 
 /// One installed project (mod, resource pack or shader pack).

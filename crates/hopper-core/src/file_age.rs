@@ -20,7 +20,7 @@
 //! an instance stores (an [`Addon`]) when its [`cf::File`] isn't to hand.
 
 use crate::cf;
-use crate::instances::Addon;
+use crate::instances::{Addon, PackRef};
 use crate::sources::{Kind, ModSource, tag_version, tree};
 use std::cmp::Ordering;
 
@@ -74,6 +74,11 @@ impl Age {
     /// (see [`Age::of_id_in`]).
     pub fn of_id(id: u64) -> Age {
         Age { id, by_id: !crate::modrinth::is_mr(id), ..Default::default() }
+    }
+
+    /// The installed file of an instance's pack, from what it stores.
+    pub fn of_pack(p: &PackRef) -> Age {
+        Age { date: p.file_date.clone(), ..Age::of_id(p.file_id) }
     }
 
     /// The file with this id in `files` when listed, else [`Age::of_id`].
@@ -265,6 +270,13 @@ mod tests {
         url.source.as_mut().unwrap().source.kind = Kind::Url;
         url.source.as_mut().unwrap().source.seen = "9f2".into();
         assert!(url.age().version.is_empty());
+    }
+
+    /// A Modrinth id alone never says older or newer.
+    #[test]
+    fn a_modrinth_id_alone_orders_nothing() {
+        let (a, b) = (Age::of_id(crate::modrinth::num_id("AAAA1111")), Age::of_id(crate::modrinth::num_id("BBBB2222")));
+        assert_eq!((a.cmp(&b), b.cmp(&a)), (Ordering::Equal, Ordering::Equal));
     }
 
     #[test]

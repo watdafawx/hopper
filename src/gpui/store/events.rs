@@ -247,6 +247,10 @@ impl Store {
                 self.handle(Msg::InstanceChanged(root.clone()), cx);
                 self.check_updates(&root, true);
             }
+            Msg::Reverted(root, hold) => {
+                self.hold_update(hold, cx);
+                self.handle(Msg::InstanceChanged(root), cx);
+            }
             Msg::OpenUrls(urls) => {
                 for u in &urls {
                     cx.open_url(u);

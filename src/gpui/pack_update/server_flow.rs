@@ -4,6 +4,7 @@
 
 use super::*;
 use gpui_kit::component::checkbox::Checkbox;
+use hopper::file_age::Age;
 use hopper::model::{DiffAction, DiffEntry, ModInfo};
 use hopper::packdiff::ModChange;
 use hopper::packsections::{self as ps, Folder, Sections};
@@ -805,7 +806,7 @@ impl UpdatePreview {
             Screen::ModsOnly => format!("Only sync mods to {name}?"),
             Screen::Update => {
                 let Some((id, to)) = self.going_to().filter(|g| !g.1.is_empty()) else { return format!("Update {name}") };
-                match self.known().and_then(|k| k.on.as_ref()).map(|o| id.cmp(&o.file_id)) {
+                match self.known().and_then(|k| k.on.as_ref()).map(|o| Age::of_id(id).cmp(&Age::of_id(o.file_id))) {
                     Some(std::cmp::Ordering::Less) => format!("Roll {name} back to {to}"),
                     _ => format!("Update {name} to {to}"),
                 }

@@ -123,6 +123,8 @@ pub enum Msg {
     /// Jars were identified after an older copy went back: reload, then
     /// ask for updates again (the record now names the older file).
     Reidentified(PathBuf),
+    /// A mod went back to an older version: the mark its updates get.
+    Reverted(PathBuf, hopper::settings::UpdateHold),
     /// Mods were updated: the instance is read again, and only those
     /// projects leave its list of available updates (no full re-check).
     /// Pages to open in the browser (Hopper's download window couldn't).

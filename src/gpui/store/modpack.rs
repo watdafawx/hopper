@@ -1,6 +1,7 @@
 //! Modpack updates and pack pages.
 
 use super::{Msg, Store, fresh, loader_label, sync_cf_loader, and_list, updates::test_seed, game::prepare_loader, downloads::wait_for_fetched};
+use hopper::file_age::Age;
 use hopper::instances::Instance;
 use hopper::jobs::Job;
 use std::collections::HashMap;
@@ -87,7 +88,15 @@ pub(super) fn merge_pack_offers(mut kept: HashMap<PathBuf, hopper::cf::File>, ch
 /// group or a follow can move the pack (to another one, even) without going
 /// through `update_pack`, which is what clears the offer otherwise.
 fn newer_pack_file(offer: &hopper::cf::File, pack: &hopper::instances::PackRef) -> bool {
-    offer.mod_id == pack.project_id && offer.id > pack.file_id
+    if offer.mod_id != pack.project_id || offer.id == pack.file_id {
+        return false;
+    }
+    let have = Age::of_pack(pack);
+    // No clue how old the installed file is: a Modrinth pack from before
+    // Hopper kept its date (any later version it goes to has one), or no
+    // file known at all. The check found the offer newer than it.
+    let unknown = pack.file_date.is_empty() && (pack.file_id == 0 || !have.id_orders());
+    unknown || offer.age().newer_than(&have)
 }
 
 impl Store {
@@ -435,6 +444,24 @@ mod pack_offer_tests {
         assert!(!newer_pack_file(&offer, &at(90)));
         // The folder holds another pack now.
         assert!(!newer_pack_file(&offer, &PackRef { project_id: 8, file_id: 1, ..Default::default() }));
+    }
+
+    /// Modrinth's file ids are hashes: a newer version's can be the smaller.
+    #[test]
+    fn a_modrinth_offer_goes_by_date_not_by_id() {
+        let mut ids = [hopper::modrinth::num_id("AAAA1111"), hopper::modrinth::num_id("BBBB2222")];
+        ids.sort_unstable();
+        let pid = hopper::modrinth::num_id("pack0000");
+        for (old, new) in [(ids[0], ids[1]), (ids[1], ids[0])] {
+            let offer = File { id: new, mod_id: pid, file_date: "2026-12-08T10:00:00Z".into(), ..Default::default() };
+            let at = |file_id, date: &str| PackRef { project_id: pid, file_id, file_date: date.into(), ..Default::default() };
+            assert!(newer_pack_file(&offer, &at(old, "2026-11-18T10:00:00Z")));
+            assert!(!newer_pack_file(&offer, &at(old, "2026-12-20T10:00:00Z")), "moved past the offer");
+            assert!(!newer_pack_file(&offer, &at(new, "2026-12-08T10:00:00Z")));
+            // Installed before Hopper kept the date.
+            assert!(newer_pack_file(&offer, &at(old, "")));
+            assert!(!newer_pack_file(&offer, &at(new, "")));
+        }
     }
 
     #[test]

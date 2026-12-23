@@ -107,7 +107,7 @@ fn website_pages(msg: &mut Msg) -> Option<&mut Vec<String>> {
 /// The folder a job's result has the store read again.
 fn reloads(msg: &Msg) -> Option<&Path> {
     match msg {
-        Msg::InstanceChanged(r) | Msg::Updated(r, ..) | Msg::Reidentified(r) => Some(r),
+        Msg::InstanceChanged(r) | Msg::Updated(r, ..) | Msg::Reidentified(r) | Msg::Reverted(r, _) => Some(r),
         Msg::Added(inner, _) => reloads(inner),
         _ => None,
     }
@@ -407,6 +407,7 @@ mod preload_tests {
         // An install the player started waits for its website files too.
         let mut added = Msg::Added(Box::new(Msg::Updated(root.clone(), Vec::new(), vec!["page".into()], None)), None);
         assert_eq!(website_pages(&mut added).map(|p| p.len()), Some(1));
+        assert_eq!(reloads(&Msg::Reverted(root.clone(), Default::default())), Some(root.as_path()));
         assert_eq!(reloads(&Msg::OpenUrls(Vec::new())), None::<&Path>);
         let preloaded = super::Preloaded::default();
         // Two jobs ended at once: each reload takes it, then it's gone.
