@@ -1,6 +1,6 @@
 //! Running work on threads: jobs, per-instance lanes and reloads after them.
 
-use super::{Msg, Store, server_mods};
+use super::{Msg, MsgTx, Store, server_mods};
 use gpui_kit::*;
 use hopper::instances::{self, Instance};
 use hopper::jobs::{Job, Jobs};
@@ -24,6 +24,31 @@ pub async fn work_done<T>(exec: gpui::BackgroundExecutor, slot: Arc<std::sync::M
         exec.timer(Duration::from_millis(30)).await;
     }
     slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// Tells the store about a job that ended without its own message: cancelled
+/// while it waited its turn (its work never ran), or stopped by a bug. Made
+/// before the job is spawned and moved into its work, for a job whose start
+/// marks something the message clears.
+pub(super) struct IfStopped(Option<(MsgTx, Msg)>);
+
+impl IfStopped {
+    pub(super) fn new(tx: MsgTx, msg: Msg) -> Self {
+        Self(Some((tx, msg)))
+    }
+
+    /// The work got to its end: its own message goes out instead.
+    pub(super) fn ended(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for IfStopped {
+    fn drop(&mut self) {
+        if let Some((tx, msg)) = self.0.take() {
+            let _ = tx.send(msg);
+        }
+    }
 }
 
 /// A job's copy of its instance, read again from disk when the job waited
@@ -82,7 +107,7 @@ fn website_pages(msg: &mut Msg) -> Option<&mut Vec<String>> {
 /// The folder a job's result has the store read again.
 fn reloads(msg: &Msg) -> Option<&Path> {
     match msg {
-        Msg::InstanceChanged(r) | Msg::Updated(r, ..) | Msg::Reidentified(r) => Some(r),
+        Msg::InstanceChanged(r) | Msg::Updated(r, ..) | Msg::Reidentified(r) | Msg::Reverted(r, _) => Some(r),
         Msg::Added(inner, _) => reloads(inner),
         _ => None,
     }
@@ -248,6 +273,9 @@ impl Store {
                     w();
                 });
                 if !turn {
+                    // Lets go of what was set for it when it was asked for
+                    // (see `IfStopped`), before the screens look again.
+                    drop(work);
                     job.finish::<()>(&Err(anyhow::anyhow!("Cancelled")));
                     crate::hero_drift::job_ended();
                     wake();
@@ -343,6 +371,26 @@ impl Store {
 }
 
 #[cfg(test)]
+mod if_stopped_tests {
+    use super::{IfStopped, Msg, MsgTx};
+
+    #[test]
+    fn only_a_job_that_never_got_to_its_end_sends_it() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = MsgTx::new(tx, async_channel::unbounded().0);
+        let stopped = IfStopped::new(tx.clone(), Msg::Nothing);
+        let work = move || stopped.ended();
+        // Cancelled while it waited: the work is dropped unrun.
+        drop(work);
+        assert!(matches!(rx.try_recv(), Ok(Msg::Nothing)));
+        let stopped = IfStopped::new(tx, Msg::Nothing);
+        let work = move || stopped.ended();
+        work();
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[cfg(test)]
 mod preload_tests {
     use super::{Msg, preload, reloads, website_pages};
     use std::path::Path;
@@ -359,6 +407,7 @@ mod preload_tests {
         // An install the player started waits for its website files too.
         let mut added = Msg::Added(Box::new(Msg::Updated(root.clone(), Vec::new(), vec!["page".into()], None)), None);
         assert_eq!(website_pages(&mut added).map(|p| p.len()), Some(1));
+        assert_eq!(reloads(&Msg::Reverted(root.clone(), Default::default())), Some(root.as_path()));
         assert_eq!(reloads(&Msg::OpenUrls(Vec::new())), None::<&Path>);
         let preloaded = super::Preloaded::default();
         // Two jobs ended at once: each reload takes it, then it's gone.

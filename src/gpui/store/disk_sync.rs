@@ -20,6 +20,15 @@ fn split_held(changes: Vec<Change>, writing: impl Fn(&Path) -> bool) -> (Vec<Cha
     changes.into_iter().partition(|c| !writing(changed_root(c)))
 }
 
+/// An instance folder let go of for a job ([`Store::unwatch`]).
+pub struct Unwatched(DiskWatch, PathBuf);
+
+impl Drop for Unwatched {
+    fn drop(&mut self) {
+        self.0.reclaim(&self.1);
+    }
+}
+
 /// Starts the watcher; its changes come back as [`Msg::Disk`].
 pub(super) fn start(tx: MsgTx) -> DiskWatch {
     DiskWatch::start(move |changes| {
@@ -36,11 +45,11 @@ impl Store {
 
     /// Lets go of `root`'s folders before it's moved or deleted (see
     /// [`hopper::disk_watch::DiskWatch::release`]). Selecting it again
-    /// watches it again; so does [`DiskWatch::reclaim`] on the handle this
-    /// returns, for a job whose move failed.
-    pub fn unwatch(&self, root: &Path) -> DiskWatch {
+    /// watches it again; so does dropping what this returns, when the folder
+    /// is still there (the job's move failed, or it was cancelled).
+    pub fn unwatch(&self, root: &Path) -> Unwatched {
         self.disk.release(root);
-        self.disk.clone()
+        Unwatched(self.disk.clone(), root.to_path_buf())
     }
 
     /// Looks for changes made outside Hopper now (the window is back in

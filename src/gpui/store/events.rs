@@ -198,6 +198,8 @@ impl Store {
         match msg {
             Msg::PackNote(root, mode, picks) => self.sync_note_pack_mode(&root, mode, picks),
             Msg::PackDone(root, done) => {
+                // What was offered is in, or was for the version before.
+                self.pack_updates.remove(&root);
                 self.pack_done.insert(root, done);
             }
             Msg::UpdateDone(root, pid) => {
@@ -244,6 +246,10 @@ impl Store {
             Msg::Reidentified(root) => {
                 self.handle(Msg::InstanceChanged(root.clone()), cx);
                 self.check_updates(&root, true);
+            }
+            Msg::Reverted(root, hold) => {
+                self.hold_update(hold, cx);
+                self.handle(Msg::InstanceChanged(root), cx);
             }
             Msg::OpenUrls(urls) => {
                 for u in &urls {
@@ -517,6 +523,15 @@ impl Store {
                 self.save_updates(&root);
                 self.refresh_breaks(&root);
                 self.refresh_betas(&root);
+                // Nothing found, but CurseForge's mods weren't checked: no
+                // list, or the Mods tab would say "Up to date". (A Hopper
+                // Server checks with its own key.)
+                if server_mods::remote(&root).is_none()
+                    && self.instance(&root).is_some_and(|i| hopper::install::unchecked_without_key(&i.addons, hopper::cf::api_key().is_some()))
+                    && let Some(u) = self.updates.get_mut(&root)
+                {
+                    u.list.take_if(|l| l.is_empty());
+                }
             }
             Msg::Betas(root, list) => {
                 self.betas.insert(root, list);
@@ -592,7 +607,6 @@ impl Store {
                 };
                 self.pack_pages.insert(id, page);
             }
-            Msg::RecheckPacks => self.check_pack_updates(),
             Msg::Forget(root) => self.forget(&root),
             Msg::RigServers(rig) => {
                 self.folder_servers = rig;
@@ -707,10 +721,10 @@ mod msg_tx_tests {
         let (signal_tx, signal_rx) = async_channel::unbounded();
         let msg_tx = MsgTx::new(tx, signal_tx);
 
-        msg_tx.send(super::Msg::RecheckPacks).unwrap();
+        msg_tx.send(super::Msg::ServersChanged).unwrap();
 
         // The message lands in the worker channel.
-        assert!(matches!(rx.try_recv().unwrap(), super::Msg::RecheckPacks));
+        assert!(matches!(rx.try_recv().unwrap(), super::Msg::ServersChanged));
         // And the poll loop got exactly one wake-up for it.
         assert!(signal_rx.try_recv().is_ok());
         assert!(signal_rx.try_recv().is_err());

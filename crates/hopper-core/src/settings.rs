@@ -1487,6 +1487,12 @@ pub fn notice_key(place: &str, kind: &str, text: &str) -> String {
 const NOTICES_KEPT: usize = 300;
 
 impl Settings {
+    /// Marks a mod's updates with what they need, in place of its last mark.
+    pub fn hold_update(&mut self, hold: UpdateHold) {
+        self.update_holds.retain(|h| !(h.instance == hold.instance && h.project_id == hold.project_id));
+        self.update_holds.push(hold);
+    }
+
     /// Whether the player closed this notice (see [`notice_key`]).
     pub fn notice_hidden(&self, key: &str) -> bool {
         self.dismissed_notices.iter().any(|k| k == key)
@@ -1535,6 +1541,16 @@ mod tests {
         let old = UpdateHold { offer: String::new(), ..hold };
         assert!(old.applies("mod-2.1.jar", true));
         assert!(!old.applies("mod-2.1.jar", false));
+    }
+
+    #[test]
+    fn a_mod_keeps_one_update_hold_per_instance() {
+        let hold = |i: &str, project_id, needs: &str| UpdateHold { instance: i.into(), project_id, needs: needs.into(), ..Default::default() };
+        let mut s = Settings::default();
+        for h in [hold("a", 7, "1.0+"), hold("b", 7, "1.0+"), hold("a", 8, "1.0+"), hold("a", 7, "2.0+")] {
+            s.hold_update(h);
+        }
+        assert_eq!(s.update_holds, vec![hold("b", 7, "1.0+"), hold("a", 8, "1.0+"), hold("a", 7, "2.0+")]);
     }
 
     /// A new user shares nothing and records nothing until they turn it on;

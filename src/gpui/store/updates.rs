@@ -18,9 +18,28 @@ pub(super) struct UpdateQueue {
     /// The projects asked for "Update for me only": marked "Only on this PC"
     /// as their batch starts.
     for_me: HashSet<u64>,
+    /// An update job runs or waits its turn, and takes what's queued. Off
+    /// while only a pack file is tracked here ([`Store::track_pack_update`]).
+    job: bool,
 }
 
 impl UpdateQueue {
+    /// Queues `updates`. True when no job is there to take them: the caller
+    /// starts one.
+    fn add(&mut self, updates: Vec<Update>, only_here: bool) -> bool {
+        let start = !self.job;
+        for u in updates {
+            if start || !self.has(u.project_id) {
+                if only_here {
+                    self.for_me.insert(u.project_id);
+                }
+                self.waiting.push(u);
+            }
+        }
+        self.job = true;
+        start
+    }
+
     fn has(&self, project_id: u64) -> bool {
         self.active.contains(&project_id) || self.waiting.iter().any(|u| u.project_id == project_id)
     }
@@ -45,21 +64,38 @@ impl UpdateQueue {
 }
 
 /// Drops an update job's queue if the job stops early (error, cancel, bug),
-/// so later updates start a new job instead of waiting on a gone one.
-struct ClearQueue(Arc<Mutex<HashMap<PathBuf, UpdateQueue>>>, Option<PathBuf>);
+/// so later updates start a new job instead of waiting on a gone one. Made
+/// before the job is spawned: one cancelled while it waits its turn never
+/// runs its work.
+struct ClearQueue {
+    queue: Arc<Mutex<HashMap<PathBuf, UpdateQueue>>>,
+    root: Option<PathBuf>,
+    /// The job had its turn.
+    started: bool,
+}
 
 impl Drop for ClearQueue {
     fn drop(&mut self) {
-        if let Some(r) = self.1.take() {
-            self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&r);
+        let Some(r) = self.root.take() else { return };
+        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.started
+            && let Some(e) = q.get_mut(&r)
+            && !e.active.is_empty()
+        {
+            // What downloads now is the task's it waited for: that stays.
+            e.waiting.clear();
+            e.for_me.clear();
+            e.job = false;
+            return;
         }
+        q.remove(&r);
     }
 }
 
 /// Made-up pack and mod updates for a test build (`HOPPER_TEST_WINDOW=1`
 /// plus `HOPPER_TEST_SEED=<json file>`), so layouts with updates can be
 /// checked on a machine without a CurseForge key. Ignored otherwise. The
-/// file: `{"packs": {"<project id>": File}, "mods": {"<instance folder>": [Update]}}`.
+/// file: `{"packs": {"<instance folder or project id>": File}, "mods": {"<instance folder>": [Update]}}`.
 #[derive(Default)]
 pub(super) struct TestSeed {
     pub(super) packs: HashMap<String, hopper::cf::File>,
@@ -195,7 +231,8 @@ impl Store {
             self.spawn(move || Msg::Updates { result: Ok(list), root, prev: Vec::new() });
             return;
         }
-        if hopper::cf::api_key().is_none() || (!force && !self.updates_stale(root)) {
+        // Without a CurseForge key the rest (Modrinth, GitHub, links) is checked.
+        if !force && !self.updates_stale(root) {
             return;
         }
         let Some(inst) = self.instance(root).cloned() else {
@@ -220,7 +257,8 @@ impl Store {
         });
         // A pack's own jar that CurseForge matched to a stranger's re-upload
         // of another mod gets its real name and page (once per pack file).
-        if inst.pack.is_some() {
+        // Not without a key: CurseForge's own page for it couldn't be found.
+        if inst.pack.is_some() && hopper::cf::api_key().is_some() {
             let root3 = root.clone();
             self.spawn(move || match hopper::modpack::recheck_override_matches(&root3) {
                 Ok(true) => Msg::InstanceChanged(root3),
@@ -301,26 +339,13 @@ impl Store {
             self.run_remote_updates(root, updates);
             return;
         }
-        let mut q = self.update_queue.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inst = inst.clone();
+        let queue = self.update_queue.clone();
         // An update job is already on this instance: it takes these next.
-        if let Some(e) = q.get_mut(root) {
-            for u in updates {
-                if !e.has(u.project_id) {
-                    if only_here {
-                        e.for_me.insert(u.project_id);
-                    }
-                    e.waiting.push(u);
-                }
-            }
+        if !queue.lock().unwrap_or_else(|e| e.into_inner()).entry(root.to_path_buf()).or_default().add(updates, only_here) {
             return;
         }
-        let Some(mut inst) = self.instance(root).cloned() else {
-            return;
-        };
-        let for_me = if only_here { updates.iter().map(|u| u.project_id).collect() } else { HashSet::new() };
-        q.insert(root.to_path_buf(), UpdateQueue { active: Vec::new(), waiting: updates, progress: HashMap::new(), for_me });
-        drop(q);
-        let queue = self.update_queue.clone();
+        let clear = ClearQueue { queue: queue.clone(), root: Some(root.to_path_buf()), started: false };
         let recent = self.recent_updates.clone();
         let wake = self.wake.clone();
         let tx = self.tx.clone();
@@ -336,11 +361,12 @@ impl Store {
             .map(|list| list.iter().filter(|u| !inst.addons.iter().any(|a| a.project_id == u.project_id && a.locked)).cloned().collect())
             .unwrap_or_default();
         self.spawn_instance_job(&inst.root.clone(), title, move |job| {
+            let mut clear = clear;
+            clear.started = true;
             fresh(&mut inst);
             let jars_before = server_offer::jars_at(&inst.root);
             // No snapshot first: backups are the player's to make. The
             // old jars still go to .hopper-backups, so Undo works.
-            let mut clear = ClearQueue(queue.clone(), Some(inst.root.clone()));
             // One History row for the whole run, however many it updates.
             let _one = hopper::actor::batch(&inst.root, hopper::actor::Who::you());
             // Only mods whose new file is in place leave the update list. A
@@ -368,7 +394,7 @@ impl Store {
                     let e = q.entry(inst.root.clone()).or_default();
                     if e.waiting.is_empty() {
                         q.remove(&inst.root);
-                        clear.1 = None;
+                        clear.root = None;
                         break;
                     }
                     e.active = e.waiting.iter().map(|u| u.project_id).collect();
@@ -660,20 +686,11 @@ impl Store {
         h.applies(offered, still).then_some(h.needs.as_str())
     }
 
-    /// Marks `project`'s updates with what they need (`have`: the needed
-    /// mod's jar, or the loader, as it is now).
-    pub fn hold_update(&mut self, root: &Path, project: u64, needs: String, have: String, offer: String, cx: &mut Context<Self>) {
-        if project == 0 {
-            return;
+    /// Marks a reverted mod's updates with what they need.
+    pub fn hold_update(&mut self, hold: hopper::settings::UpdateHold, cx: &mut Context<Self>) {
+        if hold.project_id != 0 {
+            self.update_settings(|st| st.hold_update(hold), cx);
         }
-        let instance = root.to_string_lossy().into_owned();
-        self.update_settings(
-            |st| {
-                st.update_holds.retain(|h| !(h.instance == instance && h.project_id == project));
-                st.update_holds.push(hopper::settings::UpdateHold { instance, project_id: project, needs, have, offer });
-            },
-            cx,
-        );
     }
 
     /// "Revert X" for a jar in the mods folder under `root`, when an older
@@ -718,17 +735,54 @@ impl Store {
 
 #[cfg(test)]
 mod update_queue_tests {
-    use super::UpdateQueue;
+    use super::{ClearQueue, UpdateQueue};
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    fn update(project_id: u64) -> hopper::install::Update {
+        hopper::install::Update { project_id, name: String::new(), from: String::new(), file: Default::default() }
+    }
+
+    /// Cancelled while it waited behind another job: nothing stays Queued,
+    /// and the next Update click starts a job of its own.
+    #[test]
+    fn a_job_cancelled_before_its_turn_leaves_no_queue() {
+        let root = PathBuf::from("C:/inst/a");
+        let queue = Arc::new(std::sync::Mutex::new(std::collections::HashMap::<PathBuf, UpdateQueue>::new()));
+        let add = |p: u64| queue.lock().unwrap().entry(root.clone()).or_default().add(vec![update(p)], true);
+        let clear = |started| ClearQueue { queue: queue.clone(), root: Some(root.clone()), started };
+        assert!(add(1), "the first one starts a job");
+        let guard = clear(false);
+        assert!(!add(2), "the next joins it");
+        drop(guard);
+        assert!(!queue.lock().unwrap().contains_key(Path::new("C:/inst/a")));
+        assert!(add(2), "a new job, not a gone one's queue");
+        // A job that had its turn clears what it was downloading too.
+        queue.lock().unwrap().get_mut(&root).unwrap().active = vec![2];
+        drop(clear(true));
+        assert!(queue.lock().unwrap().is_empty());
+    }
+
+    /// A pack file updating in place takes no mods: a mod's update beside it
+    /// gets its own job, and cancelling that leaves the pack file's row be.
+    #[test]
+    fn mods_queued_beside_a_pack_file_get_their_own_job() {
+        let root = PathBuf::from("C:/inst/a");
+        let queue = Arc::new(std::sync::Mutex::new(std::collections::HashMap::<PathBuf, UpdateQueue>::new()));
+        queue.lock().unwrap().insert(root.clone(), UpdateQueue { active: vec![9], ..Default::default() });
+        assert!(queue.lock().unwrap().get_mut(&root).unwrap().add(vec![update(1)], true));
+        drop(ClearQueue { queue: queue.clone(), root: Some(root.clone()), started: false });
+        let mut q = queue.lock().unwrap();
+        let e = q.get_mut(&root).unwrap();
+        assert_eq!((e.state(9), e.state(1)), (Some(true), None));
+        assert!(e.for_me.is_empty());
+        assert!(e.add(vec![update(1)], false), "and the next click starts one again");
+    }
 
     fn queue(active: &[u64], waiting: &[u64]) -> UpdateQueue {
         let mut q = UpdateQueue { active: active.to_vec(), ..Default::default() };
         for &p in waiting {
-            q.waiting.push(hopper::install::Update {
-                project_id: p,
-                name: String::new(),
-                from: String::new(),
-                file: Default::default(),
-            });
+            q.waiting.push(update(p));
         }
         q
     }

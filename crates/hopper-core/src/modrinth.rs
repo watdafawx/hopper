@@ -1200,9 +1200,9 @@ fn real_modrinth_end_to_end() {
     let ups = crate::instance_ops::pack_updates(&packs).unwrap();
     println!(
         "pack updates: {:?}",
-        ups.iter().map(|(_, f)| &f.display_name).collect::<Vec<_>>()
+        ups.iter().flatten().map(|f| &f.display_name).collect::<Vec<_>>()
     );
-    if let Some((_, newer)) = ups.first() {
+    if let Some(Some(newer)) = ups.first() {
         crate::modpack::update_any(&mut p, pack.id, newer, None, &jobs.start("pack update")).unwrap();
         println!(
             "updated to {} -> {} addons",

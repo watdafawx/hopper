@@ -3722,7 +3722,7 @@ mod real {
             inst.settings.release_channel,
         )])
         .unwrap();
-        let file = ups.first().map(|(_, f)| f.clone()).expect("an update");
+        let file = ups.into_iter().next().flatten().expect("an update");
         let jobs = crate::jobs::Jobs::new(crate::waker::noop());
         let plan = plan(&inst, &file, &jobs.start("plan")).unwrap();
         println!("{} -> {} (base known: {})", p.file_name, file.file_name, plan.base_known);

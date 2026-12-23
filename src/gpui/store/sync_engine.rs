@@ -5,7 +5,7 @@
 //! landed with `synccore::apply`. Nothing here guesses a change from two mod
 //! lists; the screens only read [`Store::sync_status`] and the reviews.
 
-use super::{Msg, Store, StoreEvent};
+use super::{Msg, Store, StoreEvent, jobs::IfStopped};
 use gpui_kit::*;
 use hopper::groupstatus::Status as Chip;
 use hopper::mailbox::{Event, Kind};
@@ -825,6 +825,10 @@ impl Store {
         };
         let local_id = local_id.to_string();
         let _ = copy;
+        // Cancelled while it waited its turn: as when it's cancelled while it
+        // runs, or this copy would never take in a change again.
+        let cancelled = SyncApplied { local: local_id.clone(), report: failed(&plan, "Cancelled."), put_back };
+        let stopped = IfStopped::new(self.tx.clone(), Msg::SyncApplied(Box::new(cancelled)));
         self.spawn_instance_job_quiet(&root.clone(), title, move |job| {
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let Some(inst) = hopper::instances::load(&root) else {
@@ -851,6 +855,7 @@ impl Store {
                 report
             }));
             let report = run.unwrap_or_else(|_| failed(&plan, "Hopper hit a bug and stopped this task."));
+            stopped.ended();
             Ok(Msg::SyncApplied(Box::new(SyncApplied { local: local_id, report, put_back })))
         });
     }

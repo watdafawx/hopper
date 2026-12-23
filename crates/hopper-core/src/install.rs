@@ -1401,6 +1401,12 @@ pub(crate) fn update_projects(addons: &[Addon]) -> Vec<u64> {
         .collect()
 }
 
+/// Whether an update check leaves some of `addons` out because there is no
+/// CurseForge key: finding nothing then doesn't mean all are up to date.
+pub fn unchecked_without_key(addons: &[Addon], has_key: bool) -> bool {
+    !has_key && !update_projects(addons).is_empty()
+}
+
 /// Newer files for installed projects that fit the instance. `check`: a look
 /// the player asked for ([`Check::Manual`]) asks GitHub for its newest
 /// releases; an automatic one may use an answer from the last few minutes.
@@ -2234,8 +2240,10 @@ pub fn off_copies(addons: &[crate::instances::Addon]) -> HashMap<String, Vec<Str
         if list.iter().filter(|a| a.enabled).count() > 1 {
             continue;
         }
-        // The one that's on first, then newest file first.
-        list.sort_by(|a, b| b.enabled.cmp(&a.enabled).then(b.file_id.cmp(&a.file_id)).then(a.file_name.cmp(&b.file_name)));
+        // The one that's on first, then newest file first. Only CurseForge's
+        // file ids grow with time; the others go by date.
+        let age = |a: &crate::instances::Addon| (if crate::file_age::Age::of_addon(a).id_orders() { a.file_id } else { 0 }, a.file_date.clone());
+        list.sort_by(|a, b| b.enabled.cmp(&a.enabled).then_with(|| age(b).cmp(&age(a))).then(a.file_name.cmp(&b.file_name)));
         out.insert(list[0].file_name.clone(), list[1..].iter().map(|a| a.file_name.clone()).collect());
     }
     out
@@ -3924,6 +3932,20 @@ mod off_copies_tests {
         let unknown = [addon("x.jar", 0, 0, true), addon("y.jar", 0, 0, false)];
         assert!(off_copies(&unknown).is_empty());
     }
+
+    /// Modrinth's file ids are hashes, so the date says which copy is newest.
+    #[test]
+    fn modrinth_copies_go_by_date() {
+        let pid = crate::modrinth::num_id("proj0000");
+        let (x, y) = (crate::modrinth::num_id("AAAA1111"), crate::modrinth::num_id("BBBB2222"));
+        for (old, new) in [(x, y), (y, x)] {
+            let off = [
+                Addon { file_date: "2026-01-01T00:00:00Z".into(), ..addon("a-1.jar", pid, old, false) },
+                Addon { file_date: "2026-02-01T00:00:00Z".into(), ..addon("a-2.jar", pid, new, false) },
+            ];
+            assert_eq!(off_copies(&off)["a-2.jar"], vec!["a-1.jar".to_string()]);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4760,5 +4782,20 @@ mod beta_flag_tests {
         assert_eq!(super::update_max(1, 2, false), 2, "a beta-only mod keeps updating");
         assert_eq!(super::update_max(2, 3, true), 2);
         assert_eq!(super::update_max(3, 1, false), 3);
+    }
+}
+
+#[cfg(test)]
+mod no_key_tests {
+    use super::*;
+
+    #[test]
+    fn only_curseforge_mods_go_unchecked_without_a_key() {
+        let cf = Addon { project_id: 324717, ..Default::default() };
+        let mr = Addon { project_id: crate::modrinth::num_id("AABBCCDD"), ..Default::default() };
+        let loose = Addon::default();
+        assert!(unchecked_without_key(&[mr.clone(), cf.clone()], false));
+        assert!(!unchecked_without_key(&[mr.clone(), loose], false));
+        assert!(!unchecked_without_key(&[mr, cf], true));
     }
 }

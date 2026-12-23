@@ -119,30 +119,33 @@ pub fn offers(root: &Path, loader: &str, game: &str, addons: &[Addon], online: b
 }
 
 /// Reverts a mod in an instance: puts the kept copy back, or installs the
-/// newest older file that works (a task). Its updates are then marked with
-/// what they need. True when the kept copy is back.
+/// newest older file that works (a task). Once it's in, its updates are
+/// marked with what they need. True when the kept copy is back.
 pub fn revert_instance(store: &Entity<Store>, root: &Path, offer: &Offer, window: &mut Window, cx: &mut App) -> bool {
-    // The jar that needed the other mod is the newer file the update would bring back.
-    let (pid, needs, have, offered) = (offer.project_id, offer.needs.clone(), offer.have.clone(), offer.file_name.clone());
-    let r = root.to_path_buf();
-    let hold = move |store: &Entity<Store>, cx: &mut App| store.update(cx, |s, cx| s.hold_update(&r, pid, needs, have, offered, cx));
+    let hold = hopper::settings::UpdateHold {
+        instance: root.to_string_lossy().into_owned(),
+        project_id: offer.project_id,
+        needs: offer.needs.clone(),
+        have: offer.have.clone(),
+        // The jar that needed the other mod is the newer file the update would bring back.
+        offer: offer.file_name.clone(),
+    };
     match &offer.backup {
         Some(ch) => {
             let back = crate::crash_help::put_back_changed(store, root, ch, window, cx);
             if back {
-                hold(store, cx);
+                store.update(cx, |s, cx| s.hold_update(hold, cx));
             }
             back
         }
         None => {
             let Some(mut inst) = store.read(cx).instance(root).cloned() else { return false };
-            hold(store, cx);
             let (file, need, name) = (offer.file_name.clone(), offer.need.clone(), offer.name.clone());
             store.read(cx).spawn_instance_job(root, format!("Rolling back {name}"), move |job| {
                 crate::store::fresh(&mut inst);
                 let got = hopper::revert::from_source(&mut inst, &file, &need, job)?;
                 job.note(format!("Rolled back {name} to {got}"));
-                Ok(crate::store::Msg::InstanceChanged(inst.root.clone()))
+                Ok(crate::store::Msg::Reverted(inst.root.clone(), hold))
             });
             window.refresh();
             false
