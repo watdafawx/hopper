@@ -1039,11 +1039,21 @@ impl ServerControl {
                 let name = self.root.as_ref().and_then(|root| self.store.read(cx).server(root)).map(|s| s.name.clone()).unwrap_or_default();
                 (self.store.clone(), r, name)
             });
+        let icon = self
+            .root
+            .clone()
+            .filter(|r| crate::icon_pick::server_can_change(self.store.read(cx), r))
+            .map(|r| (self.store.clone(), r));
         b.icon(IconName::Ellipsis).dropdown_menu(move |menu, _, _| {
             let (v1, v2) = (menu_view.clone(), menu_view.clone());
             menu.item(PopupMenuItem::new("Back up now").on_click(move |_, window, cx| {
                 v1.update(cx, |this, cx| this.request(PanelAction::Backup, window, cx))
             }))
+            .when_some(icon.clone(), |m, (store, root)| {
+                m.item(PopupMenuItem::new("Change icon…").icon(IconName::Image).on_click(move |_, window, cx| {
+                    crate::icon_pick::open_server_of(store.clone(), root.clone(), window, cx)
+                }))
+            })
             .when_some(relay.clone(), |m, (store, remote, name)| {
                 m.item(PopupMenuItem::new("Relay through a VPS…").icon(IconName::Globe).on_click(move |_, window, cx| {
                     crate::relay_setup::open(store.clone(), remote.clone(), name.clone(), window, cx)

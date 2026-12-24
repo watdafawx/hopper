@@ -120,6 +120,8 @@ pub struct CreateOptions {
     pub accept_eula: bool,
     pub port: u16,
     pub motd: String,
+    /// The server's picture, when the player's app sent one.
+    pub icon: Option<Vec<u8>>,
 }
 
 impl CreateOptions {
@@ -154,6 +156,7 @@ impl CreateOptions {
             accept_eula: false,
             port: super::suggest_port(servers_root),
             motd: name.to_string(),
+            icon: None,
         }
     }
 
@@ -249,6 +252,14 @@ pub fn java_check(mc_version: &str, java: &Path) -> (u32, Option<u32>) {
 /// Makes a server folder for `opts` and returns it. Refuses a folder that
 /// exists and isn't empty; removes what it made if a step fails.
 pub fn create_server(opts: &CreateOptions, job: &Job) -> anyhow::Result<PathBuf> {
+    let root = create_bare(opts, job)?;
+    crate::icongen::give_server_icon(&root, opts.icon.as_deref(), None);
+    Ok(root)
+}
+
+/// [`create_server`] without a picture, for callers that lay a pack's files
+/// over the folder first (they may bring one) and then give it one.
+pub(crate) fn create_bare(opts: &CreateOptions, job: &Job) -> anyhow::Result<PathBuf> {
     let root = opts.folder();
     anyhow::ensure!(!opts.name.trim().is_empty(), "Give the server a name.");
     if root.exists() && fs::read_dir(&root).map(|mut d| d.next().is_some()).unwrap_or(true) {
@@ -814,12 +825,13 @@ pub fn create_from_instance(
     job.detail("Reading the pack's mods");
     let (keep, skipped, note) = pick_server_mods(inst, sync_anyway, hidden);
 
-    let root = create_server(opts, job)?;
+    let root = create_bare(opts, job)?;
     let copied = copy_instance_files(inst, &root, &keep, job);
     if copied.is_err() {
         let _ = fs::remove_dir_all(&root);
     }
     let (mods_copied, files_copied) = copied?;
+    crate::icongen::give_server_icon(&root, opts.icon.as_deref(), Some(inst));
     // Website-only mods the pack install couldn't fetch: the server lacks
     // them too, so say which and where to get them.
     let missing = missing_mods(inst);

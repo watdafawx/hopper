@@ -386,6 +386,12 @@ fn server_list(
                             ))
                         })
                         .separator()
+                        .when(crate::icon_pick::server_can_change(store.read(cx), &root), |m| {
+                            let (store, root) = (store.clone(), root.clone());
+                            m.item(PopupMenuItem::new("Change icon…").icon(IconName::Image).on_click(move |_, window, cx| {
+                                crate::icon_pick::open_server_of(store.clone(), root.clone(), window, cx)
+                            }))
+                        })
                         .item(
                             PopupMenuItem::new("Open folder")
                                 .icon(IconName::FolderOpen)
@@ -1380,10 +1386,10 @@ impl ServersView {
                 // Only the sync tab's card asks for itself.
                 ControlEvent::Card(_) => {}
             }),
-            cx.subscribe(&store, |this, _, e: &crate::store::StoreEvent, cx| {
-                if let crate::store::StoreEvent::PanelChanged(root, areas) = e {
-                    this.panel_changed(root, areas, cx);
-                }
+            cx.subscribe(&store, |this, _, e: &crate::store::StoreEvent, cx| match e {
+                crate::store::StoreEvent::PanelChanged(root, areas) => this.panel_changed(root, areas, cx),
+                crate::store::StoreEvent::ServerIcon { root, png } => this.icon_changed(root, png, cx),
+                _ => {}
             }),
             cx.observe(&store, |this, _, cx| {
                 this.ensure_pick(cx);
@@ -1686,6 +1692,20 @@ impl ServersView {
         {
             self.sync.update(cx, |p, cx| p.show(r, cx));
         }
+    }
+
+    /// Shows a picture just set, from a file of its own: the one in the
+    /// server folder keeps its name, so the picture caches would hold the
+    /// old one.
+    fn icon_changed(&mut self, root: &std::path::Path, png: &[u8], cx: &mut Context<Self>) {
+        let Some(dir) = hopper::paths::dirs().map(|d| d.cache_dir().join("server-icons")) else { return };
+        let to = dir.join(format!("new-{}.png", hopper::icongen::random_seed()));
+        if std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&to, png)).is_err() {
+            return;
+        }
+        // The stamp stays, so this holds until the panel reports a newer one.
+        self.icons.entry(root.to_path_buf()).or_insert((Some(0), None)).1 = Some(to);
+        cx.notify();
     }
 
     /// Finds each server's picture: server-icon.png in its folder, or for a
@@ -2509,7 +2529,11 @@ impl ServersView {
         let render_hero = crate::hero::render; // one header on every tab, so it does not jump
         let header = render_hero(
             crate::hero::Hero {
-                change_art: None,
+                change_art: crate::icon_pick::server_can_change(self.store.read(cx), &s.root).then(|| {
+                    let (store, root) = (self.store.clone(), s.root.clone());
+                    Box::new(move |window: &mut Window, cx: &mut App| crate::icon_pick::open_server_of(store.clone(), root.clone(), window, cx))
+                        as Box<dyn Fn(&mut Window, &mut App)>
+                }),
                 title_el: None,
                 art,
                 blur,

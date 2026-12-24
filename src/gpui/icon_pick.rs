@@ -1,4 +1,5 @@
-//! The "Change icon" dialog: made-up icons to pick from, or a file.
+//! The "Change icon" dialog: made-up icons to pick from, or a file. For
+//! instances and servers.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -12,7 +13,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hopper::icongen;
 
-use crate::store::Store;
+use crate::panel_tabs::Target;
+use crate::store::{Store, StoreEvent};
 use crate::widgets::{self, Clickable as _};
 
 const COLUMNS: usize = 6;
@@ -165,4 +167,108 @@ pub fn open_instance(store: Entity<Store>, root: PathBuf, window: &mut Window, c
         window,
         cx,
     );
+}
+
+/// The dialog for a server: the picture goes up as its `server-icon.png`
+/// (the file it replaces is kept, as for any upload). `done` gets the new
+/// picture once it's there.
+pub fn open_server(target: Target, done: impl Fn(Vec<u8>, &mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) {
+    let done: Rc<dyn Fn(Vec<u8>, &mut Window, &mut App)> = Rc::new(done);
+    open(
+        icongen::SERVER_SIZE,
+        move |pick, window, cx| {
+            let (target, done) = (target.clone(), done.clone());
+            match pick {
+                Pick::Made(png) => upload(target, png, done, window, cx),
+                Pick::File => {
+                    let paths = cx.prompt_for_paths(PathPromptOptions {
+                        files: true,
+                        directories: false,
+                        multiple: false,
+                        prompt: Some("Server icon (64 × 64 PNG)".into()),
+                    });
+                    window
+                        .spawn(cx, async move |cx| {
+                            let Ok(Ok(Some(paths))) = paths.await else { return };
+                            let Some(path) = paths.into_iter().next() else { return };
+                            let read = std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()));
+                            cx.update(|window, cx| match read {
+                                Ok(bytes) if png_size(&bytes).is_some() => upload(target, bytes, done, window, cx),
+                                Ok(_) => window.push_notification(Notification::error("The server icon has to be a PNG (64 × 64)."), cx),
+                                Err(e) => window.push_notification(Notification::error(e), cx),
+                            })
+                            .ok();
+                        })
+                        .detach();
+                }
+            }
+        },
+        window,
+        cx,
+    );
+}
+
+fn upload(target: Target, png: Vec<u8>, done: Rc<dyn Fn(Vec<u8>, &mut Window, &mut App)>, window: &mut Window, cx: &mut App) {
+    window
+        .spawn(cx, async move |cx| {
+            let sent = png.clone();
+            let r = cx
+                .background_spawn(async move {
+                    let tmp = std::env::temp_dir().join(format!("hopper-made-{}.png", icongen::random_seed()));
+                    let r = std::fs::write(&tmp, sent)
+                        .map_err(|e| format!("{e:#}"))
+                        .and_then(|()| target.client.upload(target.id(), &tmp, icongen::SERVER_FILE).map_err(|e| format!("{e:#}")));
+                    let _ = std::fs::remove_file(&tmp);
+                    r
+                })
+                .await;
+            cx.update(|window, cx| match r {
+                Ok(()) => {
+                    if let Some((w, h)) = png_size(&png).filter(|s| *s != (64, 64)) {
+                        window.push_notification(
+                            Notification::warning(format!("That picture is {w} × {h}; Minecraft shows only 64 × 64 icons.")),
+                            cx,
+                        );
+                    }
+                    window.push_notification(Notification::success("Server icon changed. The server list shows it after a restart."), cx);
+                    done(png, window, cx);
+                }
+                Err(e) => window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx),
+            })
+            .ok();
+        })
+        .detach();
+}
+
+/// A PNG's width and height from its header.
+fn png_size(b: &[u8]) -> Option<(u32, u32)> {
+    if b.len() < 24 || &b[..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let n = |i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    Some((n(16), n(20)))
+}
+
+/// Whether Hopper can set this server's picture: not on an SFTP or FTP site,
+/// whose folder here is only a copy.
+pub fn server_can_change(store: &Store, root: &std::path::Path) -> bool {
+    store.server(root).is_some() && store.site_of(root).is_none()
+}
+
+/// [`open_server`] for the server at `root`, from its page or its menus.
+pub fn open_server_of(store: Entity<Store>, root: PathBuf, window: &mut Window, cx: &mut App) {
+    let Some(remote) = store.read(cx).server(&root).map(|s| s.remote.clone()) else { return };
+    let target = match remote {
+        Some(r) => Target::new(r),
+        None => Ok(Target::local(&root, None)),
+    };
+    match target {
+        Ok(target) => open_server(
+            target,
+            move |png, _, cx| store.update(cx, |_, cx| cx.emit(StoreEvent::ServerIcon { root: root.clone(), png })),
+            window,
+            cx,
+        ),
+        Err(e) => window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx),
+    }
 }

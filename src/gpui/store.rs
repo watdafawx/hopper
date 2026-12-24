@@ -299,6 +299,8 @@ pub enum StoreEvent {
     /// A server's crash reports were deleted or came back (its folder): every
     /// view that shows the server's last crash reads it again.
     CrashesChanged(PathBuf),
+    /// A server's picture was just changed from here: show the new one.
+    ServerIcon { root: PathBuf, png: Vec<u8> },
     /// Something to tell the user in a notice: (text, is a problem).
     Notice(String, bool),
     /// GitHub's rate limit for this PC is used up: one notice for every

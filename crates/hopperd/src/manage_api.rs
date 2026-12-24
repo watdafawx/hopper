@@ -590,6 +590,16 @@ struct CreateBody {
     /// Start it once it's made.
     #[serde(default)]
     start: bool,
+    /// The server's picture, base64 (from an instance in Hopper).
+    #[serde(default)]
+    icon: String,
+}
+
+/// A picture sent with a create request. Anything that isn't one is passed
+/// over later, when the server gets its picture.
+pub(crate) fn sent_icon(base64: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.decode(base64).ok().filter(|b| !b.is_empty())
 }
 
 /// The server type a create body asks for. Versions end up in download
@@ -664,6 +674,7 @@ async fn create(State(app): State<Arc<App>>, headers: HeaderMap, method: Method,
             o.motd = b.motd.trim().to_string();
         }
         o.accept_eula = true;
+        o.icon = sent_icon(&b.icon);
         let folder = hopper_core::hosting::create_server(&o, job)?;
         if let Some(addr) = address {
             hopper_core::hosting::router::RouteSettings { addresses: vec![addr], ..Default::default() }.save(&folder)?;

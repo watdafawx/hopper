@@ -11,7 +11,7 @@
 //! config.yaml`) or a `manifest.json`, and download their mods on first
 //! start, fall back to [`create_from_instance`]'s mod filtering.
 
-use super::create::{CreateOptions, CreateReport, create_from_instance, create_server};
+use super::create::{CreateOptions, CreateReport, create_bare, create_from_instance};
 use super::properties::Properties;
 use crate::browse::ServerFiles;
 use crate::cf;
@@ -446,7 +446,7 @@ pub(crate) fn build_from_zip(
     }
 
     let existed = root.exists();
-    let root = create_server(opts, job)?;
+    let root = create_bare(opts, job)?;
     let r = (|| -> anyhow::Result<()> {
         let o = overlay(&zip_path, &plan, &root, job)?;
         out.properties_from_pack = merge_pack_properties(&zip_path, &plan, &root, opts)?;
@@ -468,6 +468,7 @@ pub(crate) fn build_from_zip(
         }
         return Err(e);
     }
+    crate::icongen::give_server_icon(&root, opts.icon.as_deref(), inst);
     Ok(out)
 }
 
