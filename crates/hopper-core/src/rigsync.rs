@@ -182,6 +182,7 @@ pub fn client_mods(inst: &Instance, sync_anyway: &HashSet<u64>) -> anyhow::Resul
     let note = crate::synctiming::time("side tagging (includes the sha1 and Modrinth stages)", "mods", client.len() as u64, || {
         crate::serverpack::annotate(&mut client, inst, sync_anyway)
     });
+    fill_jar_icons(&mut client, &inst.mods_dir());
     for m in client.iter_mut().filter(|m| m.off) {
         m.wont_sync = Some(TURNED_OFF.into());
     }
@@ -342,7 +343,7 @@ pub fn server_mods_with_off(server: &ServerInfo) -> anyhow::Result<Vec<crate::mo
             let t = std::time::Instant::now();
             let got = crate::hopperd::Client::for_remote(r).and_then(|c| c.mods_with_off(&r.id));
             crate::synctiming::add("server fetch (1 request to Hopper Server)", "entries", t.elapsed(), got.as_ref().map_or(0, |m| m.len() as u64), got.is_err());
-            got
+            got.inspect(|mods| mods.iter().for_each(ModInfo::teach_ids))
         }
         None => crate::synctiming::time("server scan", "", 0, || {
             crate::remotefs::refresh_path(&server.root)?;
@@ -353,9 +354,28 @@ pub fn server_mods_with_off(server: &ServerInfo) -> anyhow::Result<Vec<crate::mo
     }
 }
 
-/// Gives a server's jars the name, icon, project and side from the server's
+/// A jar no record gives an icon shows its own logo, as on the Mods tab.
+fn fill_jar_icons(mods: &mut [ModInfo], dir: &Path) {
+    let mut read = false;
+    for m in mods.iter_mut().filter(|m| m.icon.is_empty()) {
+        let on = dir.join(&m.file_name);
+        let path = if on.is_file() { on } else { dir.join(format!("{}.disabled", m.file_name)) };
+        m.icon = crate::sources::looks::loose(&path).icon;
+        read = true;
+    }
+    if read {
+        crate::sources::looks::save();
+    }
+}
+
+/// Gives a server's jars the name, icon, source and side from the server's
 /// own records, so a mod the pack no longer has still shows as that mod.
 pub fn fill_from_records(mods: &mut [ModInfo], root: &Path) {
+    fill_records(mods, root);
+    fill_jar_icons(mods, &root.join("mods"));
+}
+
+fn fill_records(mods: &mut [ModInfo], root: &Path) {
     // Only a folder Hopper keeps records in: loading any other would import it.
     if !root.join(crate::instances::HOPPER_FILE).is_file() {
         return;
@@ -364,18 +384,15 @@ pub fn fill_from_records(mods: &mut [ModInfo], root: &Path) {
     let records: HashMap<String, &crate::instances::Addon> = inst
         .addons
         .iter()
-        .filter(|a| a.folder() == "mods" && !crate::install::is_bare(a))
+        // A bare entry says nothing; a pack's own jar still shows as its mod.
+        .filter(|a| a.folder() == "mods" && (!crate::install::is_bare(a) || a.shown_as != 0))
         .map(|a| (a.file_name.trim_end_matches(".disabled").to_lowercase(), a))
         .collect();
     for m in mods {
         let Some(a) = records.get(&m.file_name.to_lowercase()) else { continue };
-        m.project_id = a.project_id;
-        m.icon = a.icon.clone();
-        if !a.name.is_empty() {
-            m.mod_name = a.name.clone();
-        }
+        m.take_record(a);
         if m.side.is_empty() {
-            m.side = a.env.clone();
+            m.side = crate::modsides::env_of(a);
         }
     }
 }
@@ -748,7 +765,7 @@ pub fn hidden_mods(diff: &[DiffEntry], blacklist: &HashSet<String>) -> Vec<Hidde
                 name: if m.mod_name.is_empty() { d.mod_name.clone() } else { m.mod_name.clone() },
                 file_name: m.file_name.clone(),
                 icon: m.icon.clone(),
-                project_id: d.client.as_ref().map(|c| c.project_id).filter(|p| *p != 0).unwrap_or(m.project_id),
+                project_id: d.client.as_ref().map(|c| c.shown_project()).filter(|p| *p != 0).unwrap_or(m.shown_project()),
                 state,
                 keys: hidden_keys(d, blacklist),
             })
@@ -1755,6 +1772,41 @@ mod tests {
         let m = &mods[0];
         assert_eq!((m.project_id, m.mod_name.as_str(), m.icon.as_str(), m.side.as_str()), (7, "NEI Features", "https://x/nei.png", "client"));
         assert_eq!((mods[1].project_id, mods[1].mod_name.as_str()), (0, "from the jar"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn server_jars_keep_where_they_are_from() {
+        use crate::instances::Addon;
+        let root = std::env::temp_dir().join(format!("hopper-record-source-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mr = Addon {
+            file_name: "mr-1.0.jar".into(),
+            name: "From Modrinth".into(),
+            mr_project: "AABBCCDD".into(),
+            project_id: crate::modrinth::num_id("AABBCCDD"),
+            class_id: crate::cf::CLASS_MODS,
+            ..Default::default()
+        };
+        let gh = Addon {
+            file_name: "gh-1.0.jar".into(),
+            name: "From GitHub".into(),
+            source: Some(crate::sources::ModSource { kind: crate::sources::Kind::GitHub, ..Default::default() }),
+            project_id: 1 << 62,
+            class_id: crate::cf::CLASS_MODS,
+            ..Default::default()
+        };
+        let shown = Addon { file_name: "own-1.0.jar".into(), name: "Pack's own".into(), shown_as: 42, class_id: crate::cf::CLASS_MODS, ..Default::default() };
+        Instance { root: root.clone(), addons: vec![mr, gh, shown], ..Default::default() }.save().unwrap();
+        let jar = |f: &str| ModInfo { file_name: f.into(), ..Default::default() };
+        let mut mods = vec![jar("mr-1.0.jar"), jar("gh-1.0.jar"), jar("own-1.0.jar")];
+        fill_from_records(&mut mods, &root);
+        assert_eq!(mods[0].mr_project, "AABBCCDD");
+        assert_eq!(mods[1].source.as_ref().map(|s| s.kind), Some(crate::sources::Kind::GitHub));
+        assert_eq!((mods[2].project_id, mods[2].shown_project()), (0, 42));
+        // And it all survives the panel's answer.
+        let sent: ModInfo = serde_json::from_value(serde_json::to_value(&mods[0]).unwrap()).unwrap();
+        assert_eq!(sent.mr_project, "AABBCCDD");
         let _ = std::fs::remove_dir_all(root);
     }
 

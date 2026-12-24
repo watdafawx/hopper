@@ -669,9 +669,9 @@ pub fn update_server(
     }
     job.detail("Saving the changes to History");
     crate::history::record(&server.root, "server", &server.root, &results);
-    // The jars' CurseForge / Modrinth records go along, as with Sync to
-    // server, so the server lists them as those mods.
-    crate::sources::carry::carry_ids(&inst.root, &server.root, &crate::sources::carry::copied_jars(&results, &server.root));
+    // The jars' records and sources go along, as with Sync to server, so
+    // the server lists them as those mods.
+    crate::sources::carry::carry(&inst.root, &server.root, &crate::sources::carry::copied_jars(&results, &server.root));
     let (changes, failed) = tally(&diff, &results, remote);
     report.changes = changes;
     report.failed = failed;

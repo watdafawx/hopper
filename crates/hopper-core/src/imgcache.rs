@@ -48,7 +48,8 @@ pub fn path_for(url: &str) -> Option<PathBuf> {
     if let Some(p) = url.strip_prefix("file:///").or_else(|| url.strip_prefix("file://")) {
         return Some(PathBuf::from(p));
     }
-    if !url.starts_with("http://") && !url.starts_with("https://") {
+    // A Hopper Server sends a jar's own logo inline; it's cached like a link.
+    if !url.starts_with("http://") && !url.starts_with("https://") && !url.starts_with("data:image/") {
         return (!url.is_empty()).then(|| PathBuf::from(url));
     }
     let ext = url
@@ -147,6 +148,11 @@ const ANIMATED_MAX: u64 = 64 << 20;
 pub fn fetch(url: &str) -> anyhow::Result<PathBuf> {
     let path = path_for(url).ok_or_else(|| anyhow::anyhow!("no cache folder"))?;
     if path.is_file() {
+        return Ok(path);
+    }
+    if let Some(data) = url.strip_prefix("data:image/").and_then(|d| d.split_once(";base64,")) {
+        use base64::Engine;
+        write_atomic(&path, &base64::engine::general_purpose::STANDARD.decode(data.1)?)?;
         return Ok(path);
     }
     anyhow::ensure!(url.starts_with("http"), "{} is missing", path.display());
@@ -766,5 +772,16 @@ mod tests {
         assert_eq!(p.extension().unwrap(), "webp");
         let q = path_for("https://cdn.modrinth.com/data/abc/icon").unwrap();
         assert_eq!(q.extension().unwrap(), "png");
+    }
+}
+
+#[cfg(test)]
+mod data_url_tests {
+    #[test]
+    fn an_inline_logo_is_cached_as_a_file() {
+        let url = "data:image/png;base64,aGVsbG8=";
+        let path = super::fetch(url).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"hello");
+        assert_eq!(super::cached(url), Some(path));
     }
 }

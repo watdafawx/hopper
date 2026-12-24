@@ -922,6 +922,10 @@ async fn mods(
         };
         let r = r.map(|mut mods| {
             hopper_core::rigsync::fill_from_records(&mut mods, &root);
+            // A logo from a jar is a file on this machine: sent inline.
+            for m in &mut mods {
+                m.icon = crate::mods_api::icon_url(&m.icon);
+            }
             mods
         });
         if timed {

@@ -131,6 +131,9 @@ pub fn create_from_instance(
             job,
         )?;
         set_motd(client, &made, &o.motd, &o.name);
+        if let Some(id) = made["id"].as_str() {
+            crate::sources::carry::carry_to_panel(&inst.root, client, id);
+        }
         made
     };
     job.note(format!(

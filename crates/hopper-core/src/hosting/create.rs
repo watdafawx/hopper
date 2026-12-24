@@ -830,6 +830,11 @@ pub fn create_from_instance(
     if let Some(p) = &inst.pack {
         super::pack_link::link_from_instance(&root, p);
     }
+    // The server lists the mods as the instance does, not as bare jars.
+    match crate::server_mods::load(&root, &opts.name, "") {
+        Ok(_) => _ = crate::sources::carry::carry(&inst.root, &root, &keep),
+        Err(e) => log::warn!("mod records didn't go along to the new server: {e:#}"),
+    }
     Ok(CreateReport {
         root,
         mods_copied,

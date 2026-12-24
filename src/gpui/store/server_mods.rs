@@ -108,6 +108,8 @@ static FROM_LAST: std::sync::LazyLock<std::sync::Mutex<HashSet<PathBuf>>> = std:
 fn read_reply(root: &Path, v: &Value) -> anyhow::Result<Fetched> {
     let mut inst: Instance = serde_json::from_value(v["instance"].clone())?;
     inst.root = root.to_path_buf();
+    // Modrinth and linked mods open from here as they do on the panel.
+    hopper::instances::teach_ids(&mut inst.addons);
     note_untrusted(root, &v);
     let loose = v["loose"]
         .as_array()

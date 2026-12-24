@@ -19,6 +19,15 @@ pub struct ModInfo {
     pub project_id: u64,
     #[serde(default)]
     pub icon: String,
+    /// The rest of what a record says about the mod, so a row drawn from a
+    /// jar looks like its row on the Mods tab (see [`ModInfo::take_record`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mr_project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<crate::sources::ModSource>,
+    /// [`crate::instances::Addon::shown_as`]: for opening the mod's page only.
+    #[serde(default, skip_serializing_if = "crate::model::no_id")]
+    pub shown_as: u64,
     /// Part of the installed modpack.
     #[serde(default)]
     pub from_pack: bool,
@@ -29,6 +38,40 @@ pub struct ModInfo {
     /// jar's name without `.disabled`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub off: bool,
+}
+
+pub(crate) fn no_id(id: &u64) -> bool {
+    *id == 0
+}
+
+impl ModInfo {
+    /// Takes who the mod is from its record: name, icon and where it's from.
+    pub fn take_record(&mut self, a: &crate::instances::Addon) {
+        self.project_id = a.project_id;
+        self.shown_as = a.shown_as;
+        self.mr_project = a.mr_project.clone();
+        self.source = a.source.clone();
+        if !a.icon.is_empty() {
+            self.icon = a.icon.clone();
+        }
+        if !a.name.is_empty() {
+            self.mod_name = a.name.clone();
+        }
+    }
+
+    /// The project a row opens: its own, else the one it only shows as.
+    pub fn shown_project(&self) -> u64 {
+        if self.project_id != 0 { self.project_id } else { self.shown_as }
+    }
+
+    /// Makes the ids a fetched row names openable on this PC (they're
+    /// numbers standing in for Modrinth ids and followed sources).
+    pub fn teach_ids(&self) {
+        crate::modrinth::num_id(&self.mr_project);
+        if let Some(s) = &self.source {
+            crate::sources::remember(self.project_id, s, &self.mod_name);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

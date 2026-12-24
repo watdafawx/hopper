@@ -3572,7 +3572,9 @@ impl SyncPanel {
             .map(|c| c.project_id)
             .filter(|p| *p != 0)
             .unwrap_or(m.project_id);
-        let linked = pid != 0 && self.peek.is_some();
+        // A pack's own jar has no project to act on, but opens as the mod it shows as.
+        let page = if pid != 0 { pid } else { m.shown_project() };
+        let linked = page != 0 && self.peek.is_some();
         // The line under the name: why it's kept off, else the file.
         let why = match g {
             Group::KeptOff => d
@@ -3880,7 +3882,7 @@ impl SyncPanel {
             el.when(linked, |d| {
                 d.clickable(cx).on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.open_peek(pid, cx);
+                    this.open_peek(page, cx);
                 }))
             })
         };
@@ -3999,6 +4001,7 @@ cx.listener(move |this, e: &ClickEvent, window, cx| {
                         },
                         env_from: tags.side.as_ref().map(|s| s.from),
                         modrinth: tags.modrinth,
+                        source: tags.source,
                         room: Some(w),
                         ..Default::default()
                     },
@@ -4050,6 +4053,8 @@ struct RowTags {
     new: bool,
     added: bool,
     modrinth: bool,
+    /// "GitHub", "Maven"...: the chip the Mods tab gives a linked mod.
+    source: Option<&'static str>,
 }
 
 impl RowTags {
@@ -4063,7 +4068,9 @@ impl RowTags {
                 .and_then(|a| hopper::time::parse_iso(&a.date_added))
                 .is_some_and(|t| now - t < 3 * 86_400),
             added: inst.is_some_and(|i| i.pack.is_some()) && a.is_some_and(|a| !a.from_pack),
-            modrinth: a.is_some_and(|a| !a.mr_project.is_empty()),
+            // The pack's record, else what came with the row (a server-only mod).
+            modrinth: a.map_or(!m.mr_project.is_empty(), |a| !a.mr_project.is_empty()),
+            source: a.map_or(m.source.as_ref(), |a| a.source.as_ref()).map(|s| s.kind.label()),
         }
     }
 }

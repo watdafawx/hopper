@@ -210,9 +210,19 @@ pub fn save_logo(bytes: &[u8]) -> anyhow::Result<PathBuf> {
         &png
     };
     std::fs::create_dir_all(&dir)?;
-    let tmp = out.with_extension("tmp");
+    // A temp file per writer: two reads of one jar at once used to share it,
+    // and the loser kept "no logo" for that jar.
+    static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = out.with_extension(format!("{}-{n}.tmp", std::process::id()));
     std::fs::write(&tmp, saved)?;
-    std::fs::rename(&tmp, &out)?;
+    if let Err(e) = std::fs::rename(&tmp, &out) {
+        let _ = std::fs::remove_file(&tmp);
+        // Another writer got there first: the same bytes are in place.
+        if !out.is_file() {
+            return Err(e.into());
+        }
+    }
     Ok(out)
 }
 

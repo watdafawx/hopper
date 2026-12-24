@@ -271,6 +271,23 @@ impl Addon {
     }
 }
 
+/// Teaches the id registry a mod list's Modrinth projects and versions and
+/// followed sources (the numbers standing for them open nothing otherwise).
+pub fn teach_ids(addons: &mut [Addon]) {
+    for a in addons {
+        crate::modrinth::num_id(&a.mr_project);
+        crate::modrinth::num_id(&a.mr_version);
+        if let Some(s) = &a.source {
+            // A friend's link mod an older Hopper installed has the id of its
+            // source alone; every other path names it with its file shape too.
+            if a.project_id == crate::sources::old_link_id(s) {
+                a.project_id = crate::sources::project_id(s);
+            }
+            crate::sources::remember(a.project_id, s, &a.name);
+        }
+    }
+}
+
 pub fn folder_for_class(class_id: u32) -> &'static str {
     match class_id {
         crate::cf::CLASS_RESOURCE_PACKS => "resourcepacks",
@@ -1308,19 +1325,7 @@ pub fn load(root: &Path) -> Option<Instance> {
         let _quiet = (!gone.is_empty() || claimed || remarked).then(|| crate::actor::quiet(root));
         let _ = inst.save();
     }
-    // Teach the id registry this instance's Modrinth projects and versions.
-    for a in &mut inst.addons {
-        crate::modrinth::num_id(&a.mr_project);
-        crate::modrinth::num_id(&a.mr_version);
-        if let Some(s) = &a.source {
-            // A friend's link mod an older Hopper installed has the id of its
-            // source alone; every other path names it with its file shape too.
-            if a.project_id == crate::sources::old_link_id(s) {
-                a.project_id = crate::sources::project_id(s);
-            }
-            crate::sources::remember(a.project_id, s, &a.name);
-        }
-    }
+    teach_ids(&mut inst.addons);
     // Logos, authors and sides for mods no site describes, from their jars.
     crate::time::timed(&format!("{}: reading logos and authors", root.display()), || crate::sources::looks::fill(&mut inst));
     if let Some(p) = &inst.pack {

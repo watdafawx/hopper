@@ -157,7 +157,11 @@ pub fn attach(inst: &mut Instance, pins: &[Pin]) -> usize {
 
 /// The pins for `files` (mods jars) of the folder at `root`.
 pub fn pins_for(root: &Path, files: &[String]) -> Vec<Pin> {
-    let all = pins_in(root);
+    pins_of(pins_in(root), files)
+}
+
+/// The pins among `all` (by lower-case file name) for `files`.
+fn pins_of(all: HashMap<String, ModSource>, files: &[String]) -> Vec<Pin> {
     files
         .iter()
         .filter_map(|f| {
@@ -236,16 +240,17 @@ impl CarryReport {
 /// pins from `from` go along. A Hopper Server gets them over its API.
 pub fn carry(from: &Path, to: &Path, files: &[String]) -> CarryReport {
     carry_ids(from, to, files);
-    let pins = pins_for(from, files);
+    // A Hopper Server's records come over its API.
+    let pins = match remote_records(from, files) {
+        Some(inst) => pins_of(pins(&inst).into_iter().map(|p| (p.file.to_lowercase(), p.source)).collect(), files),
+        None => pins_for(from, files),
+    };
     let sent = pins.len();
     if sent == 0 {
         return CarryReport::default();
     }
     let r = match crate::hopperd::locate(to) {
-        Some(c) => c.and_then(|(client, id, _)| {
-            let a = client.put(&format!("/servers/{}/mods/sources", super::enc(&id)), serde_json::json!({ "pins": pins }))?;
-            Ok(CarryReport::from_answer(sent, &a))
-        }),
+        Some(c) => c.and_then(|(client, id, _)| send_pins(&client, &id, &pins)),
         // A folder Hopper doesn't track (no hopper.json) has nowhere to keep
         // them: nothing to report, as before.
         None if !to.join(crate::instances::HOPPER_FILE).is_file() => Ok(CarryReport::default()),
@@ -255,6 +260,49 @@ pub fn carry(from: &Path, to: &Path, files: &[String]) -> CarryReport {
         log::warn!("sources didn't go along to {}: {e:#}", to.display());
         CarryReport { sent, failed: Some(format!("{e:#}")), ..Default::default() }
     })
+}
+
+fn send_pins(client: &crate::hopperd::Client, id: &str, pins: &[Pin]) -> anyhow::Result<CarryReport> {
+    let a = client.put(&format!("/servers/{}/mods/sources", super::enc(id)), serde_json::json!({ "pins": pins }))?;
+    Ok(CarryReport::from_answer(pins.len(), &a))
+}
+
+fn send_ids(client: &crate::hopperd::Client, id: &str, records: &[IdPin]) -> anyhow::Result<usize> {
+    let a = client.put(&format!("/servers/{}/mods/records", super::enc(id)), serde_json::json!({ "records": records }))?;
+    Ok(a["attached"].as_u64().unwrap_or(0) as usize)
+}
+
+/// The records of the server at `root` when it's on a Hopper Server (only
+/// asked for when there are jars to carry). `None` for folders on this PC.
+fn remote_records(root: &Path, files: &[String]) -> Option<Instance> {
+    if files.is_empty() {
+        return None;
+    }
+    let (client, id, _) = crate::hopperd::locate(root)?.ok()?;
+    let r = client
+        .get(&crate::hopperd::Client::server_path(&id, "/mods/instance"))
+        .and_then(|v| Ok(serde_json::from_value::<Instance>(v["instance"].clone())?));
+    r.map_err(|e| log::warn!("couldn't read the mod records of {}: {e:#}", root.display())).ok()
+}
+
+/// Every record of the folder at `from`, for the jars of a server on a
+/// Hopper Server just made from it (it has no stand-in folder here yet).
+/// Only jars that are there with the same contents take theirs.
+pub fn carry_to_panel(from: &Path, client: &crate::hopperd::Client, id: &str) {
+    let Some(inst) = crate::instances::load(from) else { return };
+    let files: Vec<String> = inst.addons.iter().filter(|a| a.folder() == "mods").map(|a| a.file_name.clone()).collect();
+    let records = id_pins(&inst, &inst.mods_dir(), &files);
+    if !records.is_empty()
+        && let Err(e) = send_ids(client, id, &records)
+    {
+        log::warn!("mod records didn't go along to the new server: {e:#}");
+    }
+    let pins = pins_for(from, &files);
+    if !pins.is_empty()
+        && let Err(e) = send_pins(client, id, &pins)
+    {
+        log::warn!("sources didn't go along to the new server: {e:#}");
+    }
 }
 
 /// A CurseForge or Modrinth mod's record going along with its jar on a
@@ -275,7 +323,11 @@ pub fn id_pins_for(root: &Path, files: &[String]) -> Vec<IdPin> {
         return Vec::new();
     }
     let Some(inst) = crate::instances::load(root) else { return Vec::new() };
-    let mods = inst.mods_dir();
+    id_pins(&inst, &inst.mods_dir(), files)
+}
+
+/// [`id_pins_for`] with the records of `inst` and the jars in `mods`.
+fn id_pins(inst: &Instance, mods: &Path, files: &[String]) -> Vec<IdPin> {
     files
         .iter()
         .filter_map(|f| {
@@ -362,15 +414,16 @@ pub fn apply_ids(root: &Path, pins: &[IdPin]) -> anyhow::Result<usize> {
 /// one without the route keeps plain jars until Identify). Returns how many
 /// were attached; failures are only logged, the sync itself went fine.
 pub fn carry_ids(from: &Path, to: &Path, files: &[String]) -> usize {
-    let pins = id_pins_for(from, files);
+    // From a Hopper Server, the jars just copied here stand in for its own.
+    let pins = match remote_records(from, files) {
+        Some(inst) => id_pins(&inst, &to.join("mods"), files),
+        None => id_pins_for(from, files),
+    };
     if pins.is_empty() {
         return 0;
     }
     let r = match crate::hopperd::locate(to) {
-        Some(c) => c.and_then(|(client, id, _)| {
-            let a = client.put(&format!("/servers/{}/mods/records", super::enc(&id)), serde_json::json!({ "records": pins }))?;
-            Ok(a["attached"].as_u64().unwrap_or(0) as usize)
-        }),
+        Some(c) => c.and_then(|(client, id, _)| send_ids(&client, &id, &pins)),
         None => apply_ids(to, &pins),
     };
     r.unwrap_or_else(|e| {
@@ -493,6 +546,27 @@ pub fn skip(inst: &mut Instance, pins: &[Pin]) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod remote_source_tests {
+    use super::*;
+
+    /// Records from a Hopper Server have no jars here to hash: the ones just
+    /// copied over stand in.
+    #[test]
+    fn records_take_their_hashes_from_the_copied_jars() {
+        let dir = std::env::temp_dir().join(format!("hopper-carry-remote-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a-1.0.jar"), b"a").unwrap();
+        let record = Addon { file_name: "a-1.0.jar".into(), name: "A".into(), project_id: 5, icon: "data:image/png;base64,x".into(), class_id: crate::cf::CLASS_MODS, ..Default::default() };
+        let inst = Instance { addons: vec![record], ..Default::default() };
+        let pins = id_pins(&inst, &dir, &["a-1.0.jar".to_string(), "missing.jar".to_string()]);
+        assert_eq!(pins.len(), 1);
+        assert_eq!(pins[0].sha256, super::super::sha256_file(&dir.join("a-1.0.jar")).unwrap());
+        assert_eq!((pins[0].addon.project_id, pins[0].addon.icon.as_str()), (5, ""));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[cfg(test)]

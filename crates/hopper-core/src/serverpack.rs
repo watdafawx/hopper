@@ -246,12 +246,8 @@ fn annotate_with(
         let Some(a) = inst.addon_by_file(&m.file_name) else {
             continue;
         };
-        m.project_id = a.project_id;
-        m.icon = a.icon.clone();
+        m.take_record(a);
         m.from_pack = a.from_pack;
-        if !a.name.is_empty() {
-            m.mod_name = a.name.clone();
-        }
         // The site says the server needs it: that outranks the built-in
         // client-only list. A "client" tag stays a won't-sync (below).
         if weak_side(&m.side) && matches!(a.env.as_str(), "both" | "server") {
