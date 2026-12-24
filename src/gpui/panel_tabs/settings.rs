@@ -820,6 +820,52 @@ impl SettingsTab {
     }
 
     fn pick_icon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        // Minecraft shows 64 × 64 server icons only.
+        crate::icon_pick::open(
+            64,
+            move |pick, window, cx| {
+                view.update(cx, |this, cx| match pick {
+                    crate::icon_pick::Pick::File => this.pick_icon_file(window, cx),
+                    crate::icon_pick::Pick::Made(png) => this.upload_made_icon(png, window, cx),
+                })
+                .ok();
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn upload_made_icon(&mut self, png: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = self.target.clone() else { return };
+        cx.spawn_in(window, async move |this, cx| {
+            let client = t.client.clone();
+            let id = t.id().to_string();
+            let r = cx
+                .background_spawn(async move {
+                    let tmp = std::env::temp_dir().join(format!("hopper-made-{}.png", hopper::icongen::random_seed()));
+                    std::fs::write(&tmp, png).map_err(|e| format!("{e:#}"))?;
+                    let r = client.upload(&id, &tmp, "server-icon.png").map_err(|e| format!("{e:#}"));
+                    let _ = std::fs::remove_file(&tmp);
+                    r
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                match r {
+                    Ok(_) => window.push_notification(
+                        Notification::success("Server icon changed. The server list shows it after a restart."),
+                        cx,
+                    ),
+                    Err(e) => this.error = Some(e),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn pick_icon_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.target.clone() else { return };
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,

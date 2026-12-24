@@ -4534,6 +4534,7 @@ dependencies = [
  "notify",
  "rcgen 0.13.2",
  "regex",
+ "resvg 0.46.0",
  "rusqlite",
  "russh",
  "russh-sftp",

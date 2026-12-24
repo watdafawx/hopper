@@ -61,6 +61,10 @@ fn copy_to(inst: &Instance, parent: &Path, name: &str, job: &Job) -> anyhow::Res
     let mut copy = crate::instances::load(&dest).context("the copy is not a readable instance")?;
     copy.name = name;
     copy.source.clear();
+    // An icon kept in the original's folder is now the copy's own file.
+    if let Some(rel) = copy.icon.as_ref().and_then(|i| Path::new(i).strip_prefix(&inst.root).ok()) {
+        copy.icon = Some(dest.join(rel).to_string_lossy().into_owned());
+    }
     // A copy is another instance: shares and follows keep the original.
     copy.id = crate::instances::new_id();
     copy.save()?;

@@ -43,6 +43,7 @@ mod crash_card;
 mod crash_view;
 mod hero;
 mod hero_drift;
+mod icon_pick;
 mod host_dialog;
 mod history_button;
 mod history_view;

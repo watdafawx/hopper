@@ -2948,7 +2948,7 @@ pub fn create(
 ) -> anyhow::Result<Instance> {
     let root = unique_dir(instances_root, name);
     fs::create_dir_all(root.join("mods"))?;
-    let inst = Instance {
+    let mut inst = Instance {
         name: name.to_string(),
         root,
         game_version: game_version.to_string(),
@@ -2958,6 +2958,8 @@ pub fn create(
         format: crate::instances::FORMAT,
         ..Default::default()
     };
+    // No pack art to show, so make one up; an instance without is fine too.
+    inst.icon = crate::icongen::write_random(&inst.root).ok().map(|p| p.to_string_lossy().into_owned());
     inst.save()?;
     Ok(inst)
 }

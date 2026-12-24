@@ -26,7 +26,7 @@ pub struct Hero {
     /// What stands in for missing art (an icon or a letter tile).
     pub no_art: AnyElement,
     /// A click on the art changes it (a pencil shows on hover).
-    pub change_art: Option<Box<dyn Fn(&mut App)>>,
+    pub change_art: Option<Box<dyn Fn(&mut Window, &mut App)>>,
     pub pills: Vec<AnyElement>,
     /// The sync chips (group, server), last in the pill row. They fold
     /// before the plain pills (`hopper::syncchip::plan`).
@@ -328,7 +328,7 @@ pub fn render(h: Hero, cx: &App) -> AnyElement {
             .relative()
             .clickable(cx)
             .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Change icon").build(window, cx))
-            .on_click(move |_, _, cx| change(cx))
+            .on_click(move |_, window, cx| change(window, cx))
             .child(
                 div()
                     .absolute()
