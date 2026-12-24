@@ -2938,8 +2938,10 @@ impl LibraryView {
             });
         let stats: Vec<(String, String)> = Vec::new();
         let blur = icon.as_ref().and_then(|p| self.blurs.get(p).cloned().flatten());
+        let (icon_store, icon_root) = (self.store.clone(), inst.root.clone());
         crate::hero::render(
             crate::hero::Hero {
+                change_art: Some(Box::new(move |cx| change_icon(icon_store.clone(), icon_root.clone(), cx))),
                 title_el: Some(title_el),
                 art: icon,
                 blur,
