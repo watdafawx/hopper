@@ -38,8 +38,6 @@ pub struct AutoPick {
     pub mc: String,
     /// Mod system id: "neoforge", "fabric", "forge" or "quilt".
     pub loader: String,
-    /// The newest Minecraft release (what Hopper used to pick).
-    pub newest: String,
     /// False when nothing could be checked and this is the usual pick.
     pub checked: bool,
     /// Releases that were looked at and have far fewer mods than the pick.
@@ -47,36 +45,13 @@ pub struct AutoPick {
 }
 
 impl AutoPick {
-    fn usual(newest: &str) -> Self {
+    fn usual() -> Self {
         Self {
             mc: FALLBACK_MC.to_string(),
             loader: FALLBACK_LOADER.to_string(),
-            newest: newest.to_string(),
             checked: false,
             few: Vec::new(),
         }
-    }
-
-    /// "Minecraft 1.21.1 with NeoForge".
-    pub fn line(&self) -> String {
-        format!("Minecraft {} with {}", self.mc, loader_label(&self.loader))
-    }
-
-    /// One short sentence on why, in plain words.
-    pub fn why(&self) -> String {
-        if !self.checked {
-            return "Could not check which mods work, so this is the usual pick.".to_string();
-        }
-        if self.loader != FALLBACK_LOADER {
-            return format!("NeoForge could not be used here, so Hopper picked {}.", loader_label(&self.loader));
-        }
-        if !self.newest.is_empty() && self.newest != self.mc {
-            return format!(
-                "The newest Minecraft that most mods work with. The very newest ({}) has fewer mods so far.",
-                self.newest
-            );
-        }
-        "The newest Minecraft, and most mods work with it.".to_string()
     }
 }
 
@@ -88,16 +63,6 @@ fn loader_id(l: Loader) -> &'static str {
         Loader::Forge => "forge",
         Loader::Quilt => "quilt",
         Loader::Any => "",
-    }
-}
-
-pub fn loader_label(id: &str) -> &'static str {
-    match id {
-        "neoforge" => "NeoForge",
-        "fabric" => "Fabric",
-        "forge" => "Forge",
-        "quilt" => "Quilt",
-        _ => "no mods",
     }
 }
 
@@ -127,7 +92,6 @@ pub fn try_pick(
     counts: &dyn Fn(Loader, &str) -> Option<u64>,
     has_build: &dyn Fn(Loader, &str) -> bool,
 ) -> Option<AutoPick> {
-    let newest = releases.iter().find(|r| is_release(r)).cloned().unwrap_or_default();
     let cands = candidates(releases);
     for loader in CHAIN {
         // Newest first, with a count.
@@ -149,7 +113,6 @@ pub fn try_pick(
         return Some(AutoPick {
             mc: (*mc).clone(),
             loader: loader_id(loader).to_string(),
-            newest,
             checked: true,
             few,
         });
@@ -163,9 +126,7 @@ pub fn pick(
     counts: &dyn Fn(Loader, &str) -> Option<u64>,
     has_build: &dyn Fn(Loader, &str) -> bool,
 ) -> AutoPick {
-    try_pick(releases, counts, has_build).unwrap_or_else(|| {
-        AutoPick::usual(releases.iter().find(|r| is_release(r)).map_or("", String::as_str))
-    })
+    try_pick(releases, counts, has_build).unwrap_or_else(AutoPick::usual)
 }
 
 // ---- cache ------------------------------------------------------------------------------------
@@ -223,7 +184,7 @@ pub fn auto_pick() -> AutoPick {
     }
     match fetch_capped(path, now) {
         Some(p) => p,
-        None => old.map(|c| c.pick).unwrap_or_else(|| AutoPick::usual("")),
+        None => old.map(|c| c.pick).unwrap_or_else(AutoPick::usual),
     }
 }
 
@@ -305,7 +266,6 @@ mod tests {
         let p = pick(&rel(&RELEASES), &|_, mc| table(mc), &|_, _| true);
         assert_eq!((p.mc.as_str(), p.loader.as_str()), ("1.21.1", "neoforge"));
         assert!(p.checked);
-        assert_eq!(p.newest, "26.3");
         // Everything else has far fewer mods.
         assert!(p.few.contains(&"26.3".to_string()));
         assert!(!p.few.contains(&"1.21.1".to_string()));
@@ -333,14 +293,12 @@ mod tests {
         let p = pick(&rel(&RELEASES), &counts, &|l, _| l == Loader::Fabric);
         assert_eq!(p.loader, "fabric");
         assert_eq!(p.mc, "1.21.1");
-        assert!(p.why().contains("Fabric"));
     }
 
     #[test]
     fn no_data_is_the_usual_pick() {
         let p = pick(&rel(&RELEASES), &|_, _| None, &|_, _| true);
         assert_eq!((p.mc.as_str(), p.loader.as_str(), p.checked), ("1.21.1", "neoforge", false));
-        assert_eq!(p.newest, "26.3");
         assert!(try_pick(&rel(&RELEASES), &|_, _| None, &|_, _| true).is_none());
         // Counts of zero are no data either.
         assert!(try_pick(&rel(&RELEASES), &|_, _| Some(0), &|_, _| true).is_none());
@@ -356,7 +314,6 @@ mod tests {
         let counts = |_: Loader, mc: &str| Some(if mc == "24w14a" { 100_000 } else { 10 });
         let p = pick(&r, &counts, &|_, _| true);
         assert_eq!(p.mc, "26.3");
-        assert_eq!(p.newest, "26.3");
     }
 
     #[test]
@@ -365,16 +322,6 @@ mod tests {
         let at = |newer: u64| move |_: Loader, mc: &str| Some(if mc == "1.21.1" { 1000 } else { newer });
         assert_eq!(pick(&r, &at(500), &|_, _| true).mc, "1.22");
         assert_eq!(pick(&r, &at(499), &|_, _| true).mc, "1.21.1");
-    }
-
-    #[test]
-    fn sentence_reads_plainly() {
-        let p = pick(&rel(&RELEASES), &|_, mc| table(mc), &|_, _| true);
-        assert_eq!(p.line(), "Minecraft 1.21.1 with NeoForge");
-        assert!(p.why().contains("26.3"));
-        let newest = AutoPick { newest: "1.21.1".into(), ..p.clone() };
-        assert!(!newest.why().contains("fewer"));
-        assert!(AutoPick::usual("26.3").why().starts_with("Could not check"));
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! Instance dialogs: New instance, Export, Delete, and importing a pack file.
 
-use crate::java_form::settings_form;
+use crate::java_form::{JavaForm, field_help, settings_form};
 use crate::store::{Msg, Store};
-use crate::widgets::{self, Clickable as _};
+use crate::widgets;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
@@ -73,20 +73,41 @@ pub struct CreateForm {
     /// Runs with the new instance's folder once it exists (the Library's
     /// "Make my own" goes on to Browse from here).
     on_created: Option<Rc<dyn Fn(PathBuf, &mut Window, &mut App)>>,
-    /// Hopper's pick (see `hopper::autopick`), once it has been worked out.
+    /// Where the fields start (see `hopper::autopick`), once worked out.
     pick: Option<hopper::autopick::AutoPick>,
-    /// Still Hopper's pick that decides: the player hasn't chosen a version
-    /// or mod system by hand. Shown as one sentence with a Change link.
-    auto: bool,
-    /// Change was pressed: today's pickers are shown.
-    changing: bool,
-    /// More was pressed: the exact loader version is shown.
-    more: bool,
+    /// Chosen by hand, so a late `pick` leaves it alone.
+    chose_version: bool,
+    chose_kind: bool,
+    /// A new instance's memory, Java and arguments (a new server's dialog
+    /// has its own).
+    java: Option<Entity<JavaForm>>,
 }
 
 impl CreateForm {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::named("New instance", window, cx)
+    fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut f = Self::named("New instance", window, cx);
+        let default_mb = store.read(cx).settings().default_memory_mb;
+        let java = cx.new(|cx| {
+            let mut j = JavaForm::new(store.clone(), Some(default_mb), window, cx);
+            j.set_dialog();
+            j
+        });
+        cx.observe(&java, |_, _, cx| cx.notify()).detach();
+        cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        f.java = Some(java);
+        f.sync_java(cx);
+        f
+    }
+
+    /// Ranks Javas for the picked Minecraft and says what "Auto" memory is.
+    fn sync_java(&self, cx: &mut Context<Self>) {
+        let Some(java) = &self.java else { return };
+        let gv = Some(self.game_version.clone()).filter(|v| !v.is_empty());
+        let auto = hopper::memory::pick(0, 0, self.kind, hopper::memory::pc_mb(), hopper::memory::Side::Client).given_mb;
+        java.update(cx, |j, cx| {
+            j.set_game_version(gv, cx);
+            j.set_fallback("Auto", auto, None, cx);
+        });
     }
 
     /// The form for a new server: plugin servers (Paper, Purpur) too.
@@ -113,10 +134,6 @@ impl CreateForm {
             let v = cx.background_spawn(async { cf::minecraft_versions() }).await;
             this.update(cx, |this, cx| {
                 this.versions = v.unwrap_or_default();
-                // Hopper's pick sets the version while the player hasn't.
-                if this.game_version.is_empty() && !this.auto {
-                    this.game_version = this.versions.first().cloned().unwrap_or_default();
-                }
                 this.want_loaders(cx);
                 cx.notify();
             })
@@ -145,23 +162,28 @@ impl CreateForm {
             server: false,
             on_created: None,
             pick: None,
-            auto: true,
-            changing: false,
-            more: false,
+            chose_version: false,
+            chose_kind: false,
+            java: None,
         }
     }
 
-    /// Start from Hopper's pick, unless the player has chosen by hand.
+    /// Fill in what the player hasn't chosen.
     fn apply_pick(&mut self, cx: &mut Context<Self>) {
-        let Some(p) = self.pick.as_ref().filter(|_| self.auto) else { return };
+        let Some(p) = self.pick.as_ref() else { return };
         let Some(kind) = self.kinds().iter().map(|(k, _)| *k).find(|k| *k == p.loader) else { return };
-        self.game_version = p.mc.clone();
-        self.kind = kind;
-        self.loader.clear();
+        if !self.chose_version {
+            self.game_version = p.mc.clone();
+        }
+        if !self.chose_kind {
+            self.kind = kind;
+            self.loader.clear();
+        }
         self.want_loaders(cx);
     }
 
     fn want_loaders(&mut self, cx: &mut Context<Self>) {
+        self.sync_java(cx);
         let gv = self.game_version.clone();
         if gv.is_empty() || self.loaders.contains_key(&gv) {
             self.pick_loader();
@@ -257,7 +279,17 @@ impl CreateForm {
         let name = this.name.read(cx).value().trim().to_string();
         let root = PathBuf::from(&store.read(cx).settings().instances_root);
         let then = this.on_created.clone();
-        match hopper::modpack::create(&root, &name, &game_version, &loader) {
+        let java = this.java.as_ref().map(|j| j.read(cx).values());
+        let made = hopper::modpack::create(&root, &name, &game_version, &loader).and_then(|mut inst| {
+            if let Some((memory_mb, java_path, java_args)) = java {
+                inst.settings.memory_mb = memory_mb;
+                inst.settings.java_path = java_path;
+                inst.settings.java_args = java_args;
+                inst.save()?;
+            }
+            Ok(inst)
+        });
+        match made {
             Ok(inst) => {
                 if let Some(then) = then {
                     // Read it in now, so what runs next finds it in the store.
@@ -287,7 +319,7 @@ impl Render for CreateForm {
                 if let Some(v) = versions.get(ix).cloned() {
                     view.update(cx, |this, cx| {
                         this.game_version = v;
-                        this.auto = false;
+                        this.chose_version = true;
                         this.want_loaders(cx);
                         cx.notify();
                     });
@@ -302,7 +334,7 @@ impl Render for CreateForm {
                 if let Some(n) = names.get(ix).cloned() {
                     view.update(cx, |this, cx| {
                         this.loader = n;
-                        this.auto = false;
+                        this.chose_kind = true;
                         cx.notify();
                     });
                 }
@@ -311,202 +343,127 @@ impl Render for CreateForm {
         let kinds = self.kinds();
         let kind_ix = kinds.iter().position(|(k, _)| *k == self.kind).unwrap_or(0);
         let plugins = PLUGIN_KINDS.contains(&self.kind);
-        let theme = cx.theme();
-        let (muted, warning) = (theme.muted_foreground, theme.warning);
-        // Hopper's pick decides until the player chooses: then one sentence.
-        let simple = self.auto && !self.changing;
-        // The exact loader version stays out of the way unless there is
-        // none to pick (then the row says so).
-        let show_ver = self.more || (self.loaded() && !self.kind.is_empty() && options.is_empty());
+        let warning = crate::theme::ink(cx.theme().warning);
+        let muted = cx.theme().muted_foreground;
         let few = self
             .pick
             .as_ref()
             .is_some_and(|p| p.checked && p.loader == self.kind && p.few.contains(&self.game_version));
-        let hopper_mc = self.pick.as_ref().map(|p| p.mc.clone());
-        let mc_field = Field::new().label("Minecraft").child(
-            v_flex()
-                .w_full()
-                .min_w_0()
-                .gap_1p5()
-                .child(h_flex().child(widgets::field_picker(
-                    "new-mc",
-                    if self.game_version.is_empty() {
-                        "Loading versions".into()
-                    } else {
-                        self.game_version.clone()
+        // Offline the mod system's versions never arrive, and Create stays
+        // off with nothing else saying why.
+        let offline = !self.kind.is_empty()
+            && self.loaded()
+            && options.is_empty()
+            && cf::loader_unreached(&self.game_version, self.kind);
+        let mc_field = Field::new().label("Minecraft").child(h_flex().child(widgets::field_picker(
+            "new-mc",
+            if self.game_version.is_empty() { "Loading versions".into() } else { self.game_version.clone() },
+            self.versions.iter().map(|v| (v.clone(), *v == self.game_version)).collect(),
+            rem,
+            pick_version,
+        )));
+        // Help goes in the description, a row of its own, so the label stays
+        // level with the control.
+        let mc_field = if few {
+            let text = format!("If you pick Minecraft {}, fewer mods work with it so far.", self.game_version);
+            mc_field.description_fn(move |_, _| div().text_color(warning).child(text.clone()))
+        } else {
+            mc_field
+        };
+        let kind_field = Field::new().label(if self.server { "Type" } else { "Mod system" }).child(
+            widgets::Segmented::new("new-kind")
+                .selected_index(kind_ix)
+                .wrap()
+                .children(kinds.iter().map(|(_, l)| widgets::SegItem::new().label(*l).logo(crate::brand::loader(l))))
+                .on_click(cx.listener(move |this, ix: &usize, _, cx| {
+                    this.kind = kinds[*ix].0;
+                    this.chose_kind = true;
+                    this.loader.clear();
+                    this.pick_loader();
+                    this.sync_java(cx);
+                    cx.notify();
+                })),
+        );
+        let kind_field = if self.server {
+            kind_field
+        } else {
+            field_help(
+                kind_field,
+                "None means plain Minecraft, with no mods. Most mods are made for one mod system, so pick the one your mods use.",
+            )
+        };
+        let loader_field = if self.kind.is_empty() {
+            // Plain Minecraft keeps the row, so switching type doesn't move
+            // the buttons under the pointer.
+            Field::new()
+                .label("Version")
+                .child(div().h_8().flex().items_center().text_sm().text_color(muted).child("None: plain Minecraft."))
+        } else {
+            let field = Field::new()
+                .label(if plugins {
+                    format!("{} build", self.kind_label())
+                } else {
+                    format!("{} version", self.kind_label())
+                })
+                .child(widgets::field_picker_with(
+                    "new-loader",
+                    match (self.loader.is_empty(), self.loaded()) {
+                        (false, _) => self.loader.clone(),
+                        (true, false) => "Loading builds".into(),
+                        (true, true) => format!("No {} builds for {}", self.kind_label(), self.game_version),
                     },
-                    self.versions
+                    crate::brand::loader(self.kind),
+                    options
                         .iter()
                         .map(|v| {
-                            let tag = if hopper_mc.as_deref() == Some(v.as_str()) { " · Hopper's pick" } else { "" };
-                            (format!("{v}{tag}"), *v == self.game_version)
+                            let tag = if v.recommended {
+                                "  ★ recommended"
+                            } else if v.latest {
+                                "  latest"
+                            } else {
+                                ""
+                            };
+                            (format!("{}{tag}", v.name), v.name == self.loader)
                         })
                         .collect(),
                     rem,
-                    pick_version,
-                )))
-                .when(few, |c| {
-                    c.child(div().w_full().min_w_0().text_sm().text_color(warning).child(format!(
-                        "If you pick Minecraft {}, fewer mods work with it so far.",
-                        self.game_version
-                    )))
-                }),
-        );
-        let kind_field = Field::new().label(if self.server { "Type" } else { "Mod system" }).child(
-            v_flex()
-                .w_full()
-                .min_w_0()
-                .gap_1p5()
-                .child(h_flex().child(
-                    widgets::Segmented::new("new-kind")
-                        .selected_index(kind_ix)
-                        .children(kinds.iter().map(|(_, l)| widgets::SegItem::new().label(*l)))
-                        .on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                            this.kind = kinds[*ix].0;
-                            this.auto = false;
-                            this.loader.clear();
-                            this.pick_loader();
-                            cx.notify();
-                        })),
-                ))
-                .when(!self.server, |c| {
-                    c.child(div().w_full().min_w_0().text_sm().text_color(muted).child(
-                        "None means plain Minecraft, with no mods. Most mods are made for one mod system, so pick the one your mods use.",
-                    ))
-                }),
-        );
-        let step_label = if self.server { "Game and mods" } else { "Minecraft and mods" };
-        let pick_head = (!simple && self.pick.is_some()).then(|| {
-            Field::new().label(step_label).child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .child(div().font_semibold().child("Choose yourself"))
-                    .child(
-                        text_link("use-pick", "Use Hopper's pick", cx).on_click(cx.listener(|this, _, _, cx| {
-                            this.auto = true;
-                            this.changing = false;
-                            this.apply_pick(cx);
-                            cx.notify();
-                        })),
-                    ),
-            )
+                    pick_loader,
+                ));
+            if offline {
+                field.description_fn(move |_, _| {
+                    div().text_color(warning).child(
+                        "Couldn't get the mod system's versions. Check your internet connection, then open this again.",
+                    )
+                })
+            } else {
+                field
+            }
+        };
+        // Rows taller than a control keep their label level with its top.
+        let top_label = |text: &'static str| {
+            Field::new().items_start().label_fn(move |_, _| div().h_8().flex().items_center().child(text))
+        };
+        let java_fields = self.java.clone().map(|j| {
+            let [memory, java, args] = j.update(cx, |j, cx| j.parts(rem, cx));
+            [
+                field_help(Field::new().label("Memory").child(memory), "At Auto it's picked at each start, from the mods it has."),
+                top_label("Java").child(java),
+                top_label("Java arguments").child(args),
+            ]
         });
-        let more_link = (!simple && !show_ver).then(|| {
-            Field::new().child(h_flex().child(text_link("new-more", "More (exact version)", cx).on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.more = true;
-                    cx.notify();
-                }),
-            )))
-        });
-        let pick_card = simple.then(|| self.pick_card(step_label, cx));
         settings_form(rem)
             .child(Field::new().label("Name").child(Input::new(&self.name)))
-            .children(pick_card)
-            .children(pick_head)
-            .when(!simple, |f| f.child(mc_field).child(kind_field))
-            .when(!simple && show_ver && !self.kind.is_empty(), |f| {
-                f.child(
-                    Field::new()
-                        .label(if plugins {
-                            format!("{} build", self.kind_label())
-                        } else {
-                            format!("{} version", self.kind_label())
-                        })
-                        .child(widgets::field_picker(
-                        "new-loader",
-                        match (self.loader.is_empty(), self.loaded()) {
-                            (false, _) => self.loader.clone(),
-                            (true, false) => "Loading builds".into(),
-                            (true, true) => format!(
-                                "No {} builds for {}",
-                                self.kind_label(),
-                                self.game_version
-                            ),
-                        },
-                        options
-                            .iter()
-                            .map(|v| {
-                                let tag = if v.recommended {
-                                    "  ★ recommended"
-                                } else if v.latest {
-                                    "  latest"
-                                } else {
-                                    ""
-                                };
-                                (format!("{}{tag}", v.name), v.name == self.loader)
-                            })
-                            .collect(),
-                        rem,
-                        pick_loader,
-                    )),
-                )
-            })
-            // Plain Minecraft keeps its row once More is open, so switching
-            // type doesn't move the fields below (and the buttons) under the pointer.
-            .when(!simple && show_ver && self.kind.is_empty(), |f| {
-                f.child(
-                    Field::new()
-                        .label("Version")
-                        .child(div().h_8().flex().items_center().text_sm().text_color(muted).child("None: plain Minecraft.")),
-                )
-            })
-            .children(more_link)
-            .when(plugins && !simple, |f| {
-                f.child(Field::new().child(div().text_sm().text_color(muted).child(format!(
+            .child(mc_field)
+            .child(kind_field)
+            .child(loader_field)
+            .children(java_fields.into_iter().flatten())
+            .when(plugins, |f| {
+                f.child(Field::new().child(div().w_full().max_w(rems(24.)).text_xs().text_color(muted).child(format!(
                     "Plugins (.jar files from Hangar, Modrinth or SpigotMC) go in the plugins folder. {} doesn't run Forge or Fabric mods.",
                     self.kind_label()
                 ))))
             })
     }
-}
-
-impl CreateForm {
-    /// Hopper's pick as one sentence, why, and a Change link; two grey
-    /// lines while it is still being worked out.
-    fn pick_card(&self, label: &'static str, cx: &mut Context<Self>) -> Field {
-        let theme = cx.theme();
-        let (border, bg, skeleton, muted, radius, warning) =
-            (theme.border, theme.background, theme.skeleton, theme.muted_foreground, theme.radius_lg, crate::theme::ink(theme.warning));
-        let card = v_flex().w_full().min_w_0().overflow_hidden().gap_1().px_4().py_3().rounded(radius).border_1().border_color(border).bg(bg);
-        let card = match &self.pick {
-            Some(p) => {
-                let why = if self.server {
-                    format!("{} Players need the same mods on their side.", p.why())
-                } else {
-                    p.why()
-                };
-                card.child(div().text_base().font_semibold().child(p.line()))
-                    .child(div().w_full().min_w_0().text_sm().text_color(muted).child(why))
-                    // Offline the mod system's versions never arrive, and Create stays
-                    // off with nothing saying why.
-                    .when(!self.kind.is_empty() && self.loaded() && self.options().is_empty(), |c| {
-                        c.child(div().w_full().min_w_0().text_sm().text_color(warning).child("Couldn't get the mod system's versions. Check your internet connection, then open this again."))
-                    })
-                    .child(h_flex().child(text_link("new-change", "Change", cx).on_click(cx.listener(|this, _, _, cx| {
-                        this.changing = true;
-                        cx.notify();
-                    }))))
-            }
-            None => card
-                .gap_2()
-                .child(div().h(rems(0.75)).w(relative(0.7)).rounded_full().bg(skeleton))
-                .child(div().h(rems(0.75)).w(relative(0.45)).rounded_full().bg(skeleton)),
-        };
-        Field::new().label(label).child(div().w_full().min_w_0().child(card))
-    }
-}
-
-/// A quiet text link in the primary colour (a keyboard focus ring too).
-fn text_link(id: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {
-    div()
-        .id(id)
-        .text_sm()
-        .text_color(crate::theme::ink(cx.theme().primary))
-        .clickable(cx)
-        .hover(|s| s.underline())
-        .child(label)
 }
 
 /// A new server's version lists: the mod loaders' (Forge's own recommended
@@ -554,7 +511,7 @@ pub fn open_create_then(
     cx: &mut App,
 ) {
     let form = cx.new(|cx| {
-        let mut f = CreateForm::new(window, cx);
+        let mut f = CreateForm::new(store.clone(), window, cx);
         f.on_created = then;
         f
     });

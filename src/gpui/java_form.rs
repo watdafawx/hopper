@@ -127,6 +127,9 @@ pub struct JavaForm {
     /// The arguments carry their own "Java arguments" title (a page with no
     /// label beside them: an instance's Java section).
     titled: bool,
+    /// Rows in a dialog (New instance): the Java buttons are icons, and the
+    /// arguments are a short box without the generator and problem lists.
+    dialog: bool,
     /// The width of the arguments field on the last frame, in pixels.
     region_w: Rc<std::cell::Cell<f32>>,
     /// The editor's top and bottom on the last frame (window pixels; equal
@@ -239,6 +242,7 @@ impl JavaForm {
             gen_tab: false,
             below: None,
             titled: false,
+            dialog: false,
             region_w: Rc::default(),
             editor_y: Rc::default(),
             under_bottom: Rc::default(),
@@ -569,6 +573,20 @@ impl JavaForm {
         self.titled = on;
     }
 
+    /// Lays [`Self::parts`] out for a dialog.
+    pub fn set_dialog(&mut self) {
+        self.dialog = true;
+    }
+
+    /// The Minecraft the Java list is ranked for, when it's picked outside
+    /// the form; what the player chose here stays.
+    pub fn set_game_version(&mut self, game_version: Option<String>, cx: &mut Context<Self>) {
+        if self.game_version != game_version {
+            self.game_version = game_version;
+            cx.notify();
+        }
+    }
+
     /// The scroll of the page the form is on: the editor is sized so that,
     /// with the page at its top, Problems shows under it.
     pub fn set_page_scroll(&mut self, scroll: ScrollHandle) {
@@ -754,7 +772,7 @@ impl JavaForm {
             true => f32::from(rems(ROW_LABEL).to_pixels(rem)),
             false => 0.,
         };
-        let compact = self.region_w.get() > 0. && self.region_w.get() - beside < f32::from(rems(JAVA_ROW_FULL).to_pixels(rem));
+        let compact = self.dialog || self.region_w.get() > 0. && self.region_w.get() - beside < f32::from(rems(JAVA_ROW_FULL).to_pixels(rem));
         // Fills the field column but never more, so a side panel that narrows the
         // form shrinks the picker instead of pushing Browse past the edge.
         let java = v_flex()
@@ -835,6 +853,11 @@ impl JavaForm {
             jvm_editor::Memory::Free
         };
         self.args.refresh(args_editor::Context { target, memory: slider, shared: self.shared_args && picked.is_some() }, cx);
+        if self.dialog {
+            let h = self.args.rows_height(DIALOG_ARGS_ROWS, cx);
+            let boxed = self.args.filled(Editor::new(&self.args.state).h_full(), h).child(self.args.menu());
+            return [memory.into_any_element(), java.into_any_element(), self.args.keys(boxed).into_any_element()];
+        }
         // Everything wrong in the arguments (clashes, bad values, a flag the
         // Java lacks, a typo, a typed -Xmx the slider overrides), once each.
         let problems = jvm_editor::problems(self.args.state.read(cx).value().as_ref(), target, slider);
@@ -1288,6 +1311,9 @@ impl Render for JavaForm {
 /// The arguments box is never shorter than this many rows when it is
 /// sized to keep Problems in view (unless the flags need fewer).
 const EDITOR_MIN_ROWS: f32 = 8.;
+
+/// The arguments box's height in a dialog.
+const DIALOG_ARGS_ROWS: f32 = 3.;
 
 /// The label beside the Java picker: as wide as [`settings_form`]'s labels
 /// with the gap after them, so the picker starts where the fields under it
