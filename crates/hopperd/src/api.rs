@@ -14,6 +14,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use base64::Engine as _;
 use hopper_core::panel::PanelAction;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -176,6 +177,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/servers/{id}/command", post(command))
         .route("/api/v1/servers/{id}/console", get(console))
         .route("/api/v1/servers/{id}/icon", get(icon))
+        .route("/api/v1/icons", get(made_icons))
         .route("/api/v1/ws", get(ws))
         .merge(crate::changes::routes())
         .merge(crate::vps::home::routes_api())
@@ -1258,6 +1260,18 @@ async fn icon(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, P
     let png = tokio::fs::read(e.root.join("server-icon.png")).await.map_err(|_| not_found("icon"))?;
     // The URL carries the file's time, so it can be kept for long.
     Ok(([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "private, max-age=604800")], png).into_response())
+}
+
+/// A dozen made-up server pictures to pick from, a new set each time. Only
+/// drawn here: the picked one is saved as any other file, with `upload`.
+async fn made_icons(State(app): State<Arc<App>>, headers: HeaderMap, method: Method) -> ApiResult<Json<Value>> {
+    require(&app, &headers, &method)?;
+    let icons: Vec<String> = hopper_core::icongen::designs(hopper_core::icongen::random_seed(), 12)
+        .into_iter()
+        .filter_map(|d| d.png(hopper_core::icongen::SERVER_SIZE).ok())
+        .map(|png| base64::engine::general_purpose::STANDARD.encode(png))
+        .collect();
+    Ok(Json(json!({ "icons": icons })))
 }
 
 async fn console(

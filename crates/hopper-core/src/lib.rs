@@ -65,6 +65,7 @@ pub mod syncchip;
 pub mod form_follow;
 pub mod syncmode;
 pub mod history;
+pub mod icongen;
 pub mod hopperd;
 pub mod hopperd_nodes;
 pub mod hosting;

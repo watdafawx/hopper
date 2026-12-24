@@ -505,6 +505,9 @@ struct ZipBody {
     /// Hopper's loader id ("neoforge-21.1.219", "fabric-0.16.9", "" vanilla).
     #[serde(default)]
     loader: Option<String>,
+    /// The server's picture, base64 (from an instance in Hopper).
+    #[serde(default)]
+    icon: String,
 }
 
 /// What every way of making a server shares: the address (checked now)
@@ -607,7 +610,8 @@ fn start_zip_job(app: &Arc<App>, b: ZipBody) -> ApiResult<u64> {
         let name = if b.name.trim().is_empty() { info.name.clone() } else { b.name.clone() };
         let java = crate::manage_api::java_for(&mc, job)?;
         let memory = b.memory_mb.or(info.target.as_ref().map(|t| t.recommended_mb).filter(|m| *m >= 2048).map(|m| hopper_core::hosting::default_memory_mb(true, m)));
-        let o = options(&c, &name, &mc, ServerLoader::from_instance(&loader)?, &java, memory, b.port, &b.motd);
+        let mut o = options(&c, &name, &mc, ServerLoader::from_instance(&loader)?, &java, memory, b.port, &b.motd);
+        o.icon = crate::manage_api::sent_icon(&b.icon);
         let (r, _used, note) = zip_import::create_from_local_zip(&zip, &o, job)?;
         if let Some(n) = note {
             job.note(n);
@@ -758,6 +762,9 @@ struct PackBody {
     /// Start it once it's made.
     #[serde(default)]
     start: bool,
+    /// The server's picture, base64 (from an instance in Hopper).
+    #[serde(default)]
+    icon: String,
 }
 
 /// A server from a pack version: its server files when it has them (the
@@ -800,7 +807,8 @@ async fn create_from_pack(State(app): State<Arc<App>>, headers: HeaderMap, metho
             let t = hopper_core::hosting::pack_target(&files, job)?;
             let java = crate::manage_api::java_for(&t.mc_version, job)?;
             let memory = b.memory_mb.or(Some(t.recommended_mb).filter(|m| *m >= 2048).map(|m| hopper_core::hosting::default_memory_mb(true, m)));
-            let o = options(&c, &b.name, &t.mc_version, ServerLoader::from_instance(&t.loader)?, &java, memory, b.port, &b.motd);
+            let mut o = options(&c, &b.name, &t.mc_version, ServerLoader::from_instance(&t.loader)?, &java, memory, b.port, &b.motd);
+            o.icon = crate::manage_api::sent_icon(&b.icon);
             let r = hopper_core::hosting::create_from_server_files(&files, &o, job)?;
             if r.website_only.is_some() {
                 job.note(hopper_core::hosting::BUILT_FROM_PACK);
@@ -825,7 +833,8 @@ async fn create_from_pack(State(app): State<Arc<App>>, headers: HeaderMap, metho
         // The pack's own Minecraft and loader replace these.
         // A client pack is modded: its default memory, not vanilla's.
         let memory = b.memory_mb.or(Some(hopper_core::hosting::default_memory_mb(true, 0)));
-        let o = options(&c, &b.name, &mc, ServerLoader::Vanilla, &java, memory, b.port, &b.motd);
+        let mut o = options(&c, &b.name, &mc, ServerLoader::Vanilla, &java, memory, b.port, &b.motd);
+        o.icon = crate::manage_api::sent_icon(&b.icon);
         let (r, _used) = hopper_core::hosting::create_from_client_pack(&pack, &file, &o, job)?;
         job.detail(r.ready_line());
         for n in r.missing_notes() {

@@ -23,6 +23,8 @@ directories.workspace = true
 log.workspace = true
 ureq.workspace = true
 image.workspace = true
+# Drawing the made-up instance icons (already in the tree via gpui).
+resvg = { version = "0.46", default-features = false }
 tiny_http.workspace = true
 tempfile = "3"
 base64.workspace = true

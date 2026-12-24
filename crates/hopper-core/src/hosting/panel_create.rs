@@ -8,6 +8,7 @@ use crate::hopperd::Client;
 use crate::instances::Instance;
 use crate::jobs::Job;
 use anyhow::Context as _;
+use base64::Engine as _;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -59,7 +60,11 @@ pub fn create_from_instance(
     hidden: &HashSet<String>,
     job: &Job,
 ) -> anyhow::Result<PanelReport> {
+    // The server takes the instance's picture, unless its files bring one.
+    // An older panel ignores this.
+    let icon = crate::icongen::instance_server_png(inst).map(|png| base64::engine::general_purpose::STANDARD.encode(png));
     let common = json!({
+        "icon": icon.unwrap_or_default(),
         "name": o.name,
         "memory_mb": o.memory_mb,
         "port": o.port,

@@ -2,7 +2,7 @@
 //! large over a blurred copy of itself, state pills, name, facts, a box of
 //! figures and the actions. One look for both pages.
 
-use crate::widgets;
+use crate::widgets::{self, Clickable as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -25,6 +25,8 @@ pub struct Hero {
     pub blur: Option<PathBuf>,
     /// What stands in for missing art (an icon or a letter tile).
     pub no_art: AnyElement,
+    /// A click on the art changes it (a pencil shows on hover).
+    pub change_art: Option<Box<dyn Fn(&mut Window, &mut App)>>,
     pub pills: Vec<AnyElement>,
     /// The sync chips (group, server), last in the pill row. They fold
     /// before the plain pills (`hopper::syncchip::plan`).
@@ -313,6 +315,36 @@ pub fn render(h: Hero, cx: &App) -> AnyElement {
             Some(p) => d.child(img(crate::thumbs::source_in(crate::thumbs::Cat::Banner, &p, crate::thumbs::Want::Rems(rems(art_rem)), cx)).size_full().rounded(theme.radius_lg - px(1.)).object_fit(ObjectFit::Cover)),
             None => d.flex().items_center().justify_center().child(h.no_art),
         });
+    // Over a picture the pencil sits on a shade; with none it takes the
+    // placeholder's place, so the two icons don't pile up.
+    let (shade, pencil) = match h.art {
+        Some(_) => (black().opacity(0.5), white()),
+        None => (cx.theme().muted, cx.theme().foreground),
+    };
+    let art = match h.change_art {
+        Some(change) => art
+            .id("hero-art")
+            .group("hero-art")
+            .relative()
+            .clickable(cx)
+            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Change icon").build(window, cx))
+            .on_click(move |_, window, cx| change(window, cx))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(cx.theme().radius_lg - px(1.))
+                    .bg(shade)
+                    .opacity(0.)
+                    .group_hover("hero-art", |s| s.opacity(1.))
+                    .child(Icon::new(IconName::Pencil).large().text_color(pencil)),
+            )
+            .into_any_element(),
+        None => art.into_any_element(),
+    };
 
     let line = white().opacity(0.08);
     // The figures' levels: 0 as they are, 1 narrower cells, then one

@@ -4,8 +4,9 @@
   import RemoveServer from './RemoveServer.svelte';
   import { session, outside, roleLabel, lookOnly } from './lib/me.svelte.js';
   import Avatar from './Avatar.svelte';
+  import { openIconPicker } from './lib/iconpick.svelte.js';
   import { onMount, onDestroy, untrack } from 'svelte';
-  import { Play, Square, RotateCw, Ellipsis, Archive, Skull, Gauge, Users, Info, PackagePlus, SquareTerminal, FolderOpen, Puzzle, Globe, Clock, Settings2, LogOut, Crown, UserPlus, UserMinus, ShieldOff, ChevronDown, Box, Blocks, Tag, Copy, Folder, ArrowRightLeft, Trash2, EyeOff, SlidersHorizontal, Stethoscope, Database } from '@lucide/svelte';
+  import { Play, Square, RotateCw, Ellipsis, Archive, Skull, Gauge, Users, Info, PackagePlus, SquareTerminal, FolderOpen, Puzzle, Globe, Clock, Settings2, LogOut, Crown, UserPlus, UserMinus, ShieldOff, ChevronDown, Box, Blocks, Tag, Copy, Folder, ArrowRightLeft, Trash2, EyeOff, SlidersHorizontal, Stethoscope, Database, ImageUp, Pencil } from '@lucide/svelte';
   import { live, history, follow, unfollow } from './lib/live.svelte.js';
   import { enter, leave, followOn, unfollowOn } from './lib/panels.svelte.js';
   import { api, post, here } from './lib/api.js';
@@ -339,7 +340,14 @@
   <!-- One header on every tab (the compact two-line one), so it doesn't jump when switching tabs. -->
   <div class="head">
     <HeroDrift src={hero.src} />
-    <Avatar server={s} cls="ic big" />
+    {#if lookOnly()}
+      <Avatar server={s} cls="ic big" />
+    {:else}
+      <button class="change-icon" title="Change icon" aria-label="Change icon" onclick={() => openIconPicker(s)}>
+        <Avatar server={s} cls="ic big" />
+        <span class="pencil"><Pencil size={16} /></span>
+      </button>
+    {/if}
     <div class="ttl" bind:clientWidth={ttlW}>
       <div class="row chips">
         <h2 title={s.path}>{s.name}</h2>
@@ -386,6 +394,7 @@
         {#if more}
           <div class="popover menu drop" role="menu">
             <button class="menu-item" role="menuitem" disabled={lookOnly()} onclick={backUpNow}><Archive size={13} />Back up now</button>
+            <button class="menu-item" role="menuitem" disabled={lookOnly()} onclick={() => ((more = false), openIconPicker(s))}><ImageUp size={13} />Change icon…</button>
             <button class="menu-item" role="menuitem" title={s.path} onclick={() => copyOf(s.path, 'the folder path')}><Folder size={13} />Copy folder path</button>
             {#if !panel && session.owner}<button class="menu-item" role="menuitem" onclick={() => ((more = false), openMove(s))}><ArrowRightLeft size={13} />Move or copy to…</button>{/if}
             {#if !panel && session.owner}<button class="menu-item" role="menuitem" onclick={() => ((more = false), (relaySetup = true))}><Globe size={13} />Relay through a VPS…</button>{/if}
@@ -535,6 +544,11 @@
   .head { position: relative; display: flex; align-items: center; gap: 12px; padding: 16px 18px 12px; container: shead / inline-size; }
   .head > :global(*:not(.drift)) { position: relative; z-index: 1; }
   .ttl { flex: 1; min-width: 0; }
+  /* The icon is its own "Change icon" button: a pencil over it says so. */
+  .change-icon { display: grid; flex: none; padding: 0; border: 0; background: none; border-radius: var(--radius); cursor: pointer; }
+  .change-icon > :global(*) { grid-area: 1 / 1; }
+  .pencil { display: grid; place-items: center; border-radius: var(--radius); background: #0009; color: #fff; opacity: 0; }
+  .change-icon:hover .pencil, .change-icon:focus-visible .pencil { opacity: 1; }
   .acts { flex: none; }
   /* No clip here: a chip's popover hangs below the row. The title and the plain chips cut themselves. */
   .chips { flex-wrap: nowrap; min-width: 0; }

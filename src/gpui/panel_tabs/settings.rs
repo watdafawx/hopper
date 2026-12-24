@@ -25,7 +25,6 @@ use hopper::hopperd::Client;
 use hopper::hosting::jvm::ARGS_FILE;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
 use std::rc::Rc;
 
 /// The pages: id, label, icon, and groups of server.properties keys on
@@ -287,15 +286,6 @@ fn gb(mb: u64) -> String {
     } else {
         format!("{mb} MB")
     }
-}
-
-/// A PNG's width and height from its header.
-fn png_size(b: &[u8]) -> Option<(u32, u32)> {
-    if b.len() < 24 || &b[..8] != b"\x89PNG\r\n\x1a\n" {
-        return None;
-    }
-    let n = |i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-    Some((n(16), n(20)))
 }
 
 /// A start file open for editing.
@@ -820,47 +810,9 @@ impl SettingsTab {
     }
 
     fn pick_icon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(t) = self.target.clone() else { return };
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Server icon (64 × 64 PNG)".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else { return };
-            let Some(path): Option<PathBuf> = paths.into_iter().next() else { return };
-            let client = t.client.clone();
-            let id = t.id().to_string();
-            let r = cx
-                .background_spawn(async move {
-                    let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
-                    let size = png_size(&bytes).ok_or_else(|| "The server icon has to be a PNG (64 × 64).".to_string())?;
-                    client.upload(&id, &path, "server-icon.png").map_err(|e| format!("{e:#}"))?;
-                    Ok::<_, String>(size)
-                })
-                .await;
-            this.update_in(cx, |this, window, cx| {
-                match r {
-                    Ok((w, h)) => {
-                        if (w, h) != (64, 64) {
-                            window.push_notification(
-                                Notification::warning(format!("That picture is {w} × {h}; Minecraft shows only 64 × 64 icons.")),
-                                cx,
-                            );
-                        }
-                        window.push_notification(
-                            Notification::success("Server icon changed. The server list shows it after a restart."),
-                            cx,
-                        );
-                    }
-                    Err(e) => this.error = Some(e),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        let Some(target) = self.target.clone() else { return };
+        // The panel's next report brings the new picture to every view.
+        crate::icon_pick::open_server(target, |_, _, _| {}, window, cx);
     }
 
     // ---- start files ----------------------------------------------------------------

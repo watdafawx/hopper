@@ -13,7 +13,8 @@
   import { api } from './lib/api.js';
   import { say } from './lib/toast.svelte.js';
   import { confirmIt } from './lib/dialog.svelte.js';
-  import { queueUploads, onUploaded } from './lib/transfers.svelte.js';
+  import { openIconPicker } from './lib/iconpick.svelte.js';
+  import { onUploaded } from './lib/transfers.svelte.js';
   import Address from './Address.svelte';
   import Sleep from './Sleep.svelte';
   import MotdEditor from './MotdEditor.svelte';
@@ -46,7 +47,6 @@
   let filter = $state('');
   let saving = $state(false);
   let page = $state(untrack(() => start || 'general'));
-  let iconPick = $state();
 
   /** Pages; groups of server.properties keys on each (a heading, keys). */
   const PAGES = [
@@ -185,21 +185,6 @@
     flagsOrig = flagsText = flagsToText(j.flags);
   }
 
-  async function pickIcon(ev) {
-    const f = ev.target.files?.[0];
-    ev.target.value = '';
-    if (!f) return;
-    if (f.type !== 'image/png') return say('The server icon has to be a PNG (64 × 64).', true);
-    const size = await new Promise((res) => {
-      const img = new Image();
-      img.onload = () => res([img.width, img.height]);
-      img.onerror = () => res([0, 0]);
-      img.src = URL.createObjectURL(f);
-    });
-    if (size[0] !== 64 || size[1] !== 64) say(`That picture is ${size[0]} × ${size[1]}; Minecraft shows only 64 × 64 icons.`, true);
-    queueUploads(server.id, [{ file: f, path: 'server-icon.png' }], true);
-  }
-
   // A new port another server here uses (or something listens on): say so
   // and offer a free one, as the New server form does.
   let portCheck = $state(null);
@@ -298,8 +283,7 @@
           {@render field('motd')}
           <div class="fl">
             <div class="lab"><div>Icon</div><div class="tiny muted">server-icon.png in the server folder, 64 × 64 PNG</div></div>
-            <div class="ctl row"><Avatar {server} cls="ic" /><button class="btn sm" onclick={() => iconPick.click()}><ImageUp size={13} />Change…</button>
-              <input type="file" accept="image/png" hidden bind:this={iconPick} onchange={pickIcon} /></div>
+            <div class="ctl row"><Avatar {server} cls="ic" /><button class="btn sm" onclick={() => openIconPicker(server)}><ImageUp size={13} />Change…</button></div>
           </div>
         {:else}
           {#each keys as k (k)}{@render field(k)}{/each}

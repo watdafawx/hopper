@@ -2938,8 +2938,10 @@ impl LibraryView {
             });
         let stats: Vec<(String, String)> = Vec::new();
         let blur = icon.as_ref().and_then(|p| self.blurs.get(p).cloned().flatten());
+        let (icon_store, icon_root) = (self.store.clone(), inst.root.clone());
         crate::hero::render(
             crate::hero::Hero {
+                change_art: Some(Box::new(move |window, cx| crate::icon_pick::open_instance(icon_store.clone(), icon_root.clone(), window, cx))),
                 title_el: Some(title_el),
                 art: icon,
                 blur,
@@ -3849,14 +3851,14 @@ fn cf_change_text(inst: &Instance, c: &hopper::instances::CfChange) -> String {
 }
 
 /// Asks for an image and makes it the instance's icon.
-fn change_icon(store: Entity<Store>, root: PathBuf, cx: &mut App) {
+pub(crate) fn change_icon(store: Entity<Store>, root: PathBuf, window: &mut Window, cx: &mut App) {
     let rx = cx.prompt_for_paths(PathPromptOptions {
         files: true,
         directories: false,
         multiple: false,
         prompt: Some("Use as icon".into()),
     });
-    let Some(window) = cx.active_window() else { return };
+    let window = window.window_handle();
     cx.spawn(async move |cx| {
         let Ok(Ok(Some(p))) = rx.await else { return };
         let Some(p) = p.into_iter().next() else { return };
@@ -4389,7 +4391,7 @@ fn instance_menu(
         let (s, r) = (st(), r.clone());
         PopupMenuItem::new("Change icon…")
             .icon(IconName::Image)
-            .on_click(move |_, _, cx| change_icon(s.clone(), r.clone(), cx))
+            .on_click(move |_, window, cx| crate::icon_pick::open_instance(s.clone(), r.clone(), window, cx))
     })
     .item(
         PopupMenuItem::new("Create desktop shortcut")

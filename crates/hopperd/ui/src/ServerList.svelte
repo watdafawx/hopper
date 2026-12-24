@@ -20,7 +20,8 @@
   // (BulkAction.svelte). Filters above the rows narrow to one panel or one
   // state.
   import { tick } from 'svelte';
-  import { Plus, RefreshCw, PanelLeftClose, PanelLeftOpen, Server, Play, Square, RotateCw, FolderOpen, Copy, Compass, ChevronRight, ChevronDown, Ellipsis, ExternalLink, LogOut, Trash2, ListChecks, Terminal, Pause, Power, ArrowRightLeft } from '@lucide/svelte';
+  import { Plus, RefreshCw, PanelLeftClose, PanelLeftOpen, Server, Play, Square, RotateCw, FolderOpen, Copy, Compass, ChevronRight, ChevronDown, Ellipsis, ExternalLink, LogOut, Trash2, ListChecks, Terminal, Pause, Power, ArrowRightLeft, ImageUp } from '@lucide/svelte';
+  import { openIconPicker } from './lib/iconpick.svelte.js';
   import { bytes } from './lib/format.js';
   import { panels, retry, signOut, setOff, retryStuck } from './lib/panels.svelte.js';
   import { onOnly, offOnly, SWITCH_TIP } from './lib/panelOff.js';
@@ -627,6 +628,9 @@
     <button class="menu-item" role="menuitem" onclick={() => pick((v, p) => (location.hash = serverHref(p, v, '/files').slice(1)))}><FolderOpen size={14} />Open folder</button>
     {#if s.addresses?.length}
       <button class="menu-item" role="menuitem" onclick={() => pick(copyAddress)}><Copy size={14} />Copy address</button>
+    {/if}
+    {#if (menu.p ? menu.p.role !== 'viewer' && !dim(menu.p) : !lookOnly()) && !s.stale && nd?.ceiling !== 'look'}
+      <button class="menu-item" role="menuitem" onclick={() => pick((v, p) => openIconPicker(v, p))}><ImageUp size={14} />Change icon…</button>
     {/if}
     {#if owner && !menu.p && !s.stale}
       <div class="menu-sep"></div>

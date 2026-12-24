@@ -41,13 +41,13 @@ function tick(t, bytes) {
  * Queues uploads. `items` are [{file, path}] where path is relative to the
  * server folder. Existing files are only replaced with `overwrite`.
  */
-export function queueUploads(server, items, overwrite = false) {
+export function queueUploads(server, items, overwrite = false, panel = target.panel) {
   for (const { file, path } of items) {
     const id = nextId++;
     files.set(id, file);
     transfers.list.push({
       // The panel whose page queued it (another panel: its address and token).
-      panel: target.panel,
+      panel,
       id, kind: 'up', server, path, name: file.name, size: file.size, done: 0, speed: 0,
       state: 'queued', error: '', upload: null, overwrite, samples: [], gen: 0,
     });

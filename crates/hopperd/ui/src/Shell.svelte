@@ -35,6 +35,7 @@
   import { leave } from './lib/leave.js';
   import { NAV_EVENT, closeTopOverlay } from './lib/nav.js';
   import Dialog from './Dialog.svelte';
+  import IconPicker from './IconPicker.svelte';
   import MoveServer from './MoveServer.svelte';
   import Transfers from './Transfers.svelte';
   import StatusBar from './StatusBar.svelte';
@@ -455,6 +456,7 @@
 {#if palette}<Palette items={palette.items} context={palette.context} onClose={() => (palette = null)} />{/if}
 <Transfers />
 <MoveServer />
+<IconPicker />
 <Dialog />
 <!-- Always there, so screen readers hear each message; a click puts it away. -->
 <div role="status" aria-live="polite" aria-atomic="true">

@@ -188,7 +188,7 @@
   const grain = "url(\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>\")";
 </script>
 
-<div class="drift" bind:this={root} aria-hidden="true" style:background={pal?.base ?? 'transparent'}>
+<div class="drift" bind:this={root} aria-hidden="true" style:--base={pal?.base ?? 'transparent'}>
   {#if pal}
     {#each SPOTS as [, , bw, bh, ci], i}
       <i class="blob" bind:this={blobs[i]} style:width="{bw * 100}%" style:height="{bh * 100}%" style:background="radial-gradient(closest-side, {pal.cols[ci]}, transparent 68%)"></i>
@@ -202,15 +202,16 @@
 </div>
 
 <style>
-  .drift { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 0; }
+  .drift { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 0; background: light-dark(transparent, var(--base)); }
   .blob { position: absolute; left: 0; top: 0; border-radius: 50%; filter: blur(40px); will-change: transform; }
   .blob.band { opacity: .45; filter: blur(30px); }
   .grain { position: absolute; inset: 0; opacity: .05; }
-  /* The overlays that keep the title and chips readable: dark on the left, fading into the page below. */
+  /* The overlays that keep the title and chips readable: the page's colour on
+     the left (light or dark, like desktop's), fading into the page below. */
   .shade {
     position: absolute; inset: 0;
     background:
       linear-gradient(to bottom, transparent 55%, var(--bg)),
-      linear-gradient(to right, #0c0c0ed9, #0c0c0e80 45%, #0c0c0e33);
+      linear-gradient(to right, light-dark(#ffffffd9, #0c0c0ed9), light-dark(#ffffff99, #0c0c0e80) 45%, light-dark(#ffffff4d, #0c0c0e33));
   }
 </style>
