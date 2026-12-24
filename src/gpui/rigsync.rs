@@ -46,6 +46,9 @@ const NAME_MIN: f32 = 14.0;
 const ACTION_W: f32 = 12.5;
 /// The same with icon-only buttons (their words in the tooltip).
 const ACTION_W_COMPACT: f32 = 7.5;
+/// The tags column's least width for "Your mod" and "Client + server" both;
+/// under it the side shows as an icon by the name instead of folding away.
+const TAGS_SIDE: f32 = 13.5;
 
 /// How the row's cells fit the list's width: the tags column's width
 /// (none: the side shows as an icon by the name), the version cell's, and
@@ -72,7 +75,7 @@ impl Fit {
         let compact = free - ACTION_W - version < NAME_MIN;
         let action = if compact { ACTION_W_COMPACT } else { ACTION_W };
         Fit {
-            tags: (tags >= 6.0).then_some(tags.min(10.0)),
+            tags: (tags >= 6.0).then_some(tags.min(16.0)),
             version: if compact { 6.0 } else { version },
             compact,
             action,
@@ -3907,8 +3910,9 @@ impl SyncPanel {
         );
         let sub = why.clone().unwrap_or_else(|| m.file_name.clone());
         let fit = self.fit;
+        let side_chip = fit.tags.is_some_and(|w| w >= TAGS_SIDE);
         // (icon and words, whether the mod says its side); unknown is a dimmed question mark.
-        let side_icon = fit.tags.is_none().then(|| {
+        let side_icon = (!side_chip).then(|| {
             let side = crate::side_card::side_of(tags.side.as_ref());
             let known = side.is_some();
             (side.unwrap_or((crate::side_card::SIDE_UNKNOWN.0, crate::side_card::SIDE_UNKNOWN.1.to_string())), known)
@@ -3959,7 +3963,7 @@ cx.listener(move |this, e: &ClickEvent, window, cx| {
                             .min_w_0()
                             .gap_1p5()
                             .child(name)
-                            // No tags column: the side as an icon by the name.
+                            // No room for a side chip: its icon by the name.
                             .when_some(side_icon, |r, ((icon, what), known)| {
                                 r.child(
                                     div()
@@ -3984,17 +3988,18 @@ cx.listener(move |this, e: &ClickEvent, window, cx| {
                 div().w(rems(w)).flex_none().min_w_0().child(widgets::mod_tags(
                     widgets::ModTags {
                         key: &m.file_name,
-                        new: tags.new,
+                        // As on the Mods tab: "Your mod" already says it's new.
+                        new: tags.new && !tags.added,
                         added: tags.added,
                         // The line under the name already says client-only.
-                        // "Client + server" is the usual case and says nothing.
-                        env: if why.as_deref().is_some_and(|w| w.to_lowercase().contains("client-only")) {
+                        env: if !side_chip || why.as_deref().is_some_and(|w| w.to_lowercase().contains("client-only")) {
                             ""
                         } else {
-                            tags.side.as_ref().map_or("", |s| if s.side == "both" { "" } else { s.side.as_str() })
+                            tags.side.as_ref().map_or("", |s| s.side.as_str())
                         },
                         env_from: tags.side.as_ref().map(|s| s.from),
                         modrinth: tags.modrinth,
+                        room: Some(w),
                         ..Default::default()
                     },
                     cx,
