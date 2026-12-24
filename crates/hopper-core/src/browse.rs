@@ -60,11 +60,36 @@ pub fn install_project(
     let mut inst = place
         .target
         .ok_or_else(|| anyhow::anyhow!("pick an instance to install into"))?;
+    let had: std::collections::HashSet<String> = inst.addons.iter().map(|a| a.file_name.clone()).collect();
+    let (line, added) = place_into(m, file, browsing, &mut inst, place.dest, place.only_here, job)?;
+    // The mods it needed came along without being asked for: say so once
+    // it's done, with Undo for all of them together.
+    let files: Vec<String> = inst.addons.iter().filter(|a| !had.contains(&a.file_name)).map(|a| a.file_name.clone()).collect();
+    if added > 0
+        && let Some(text) = installed_with_needs(&m.name, added.max(files.len()))
+    {
+        job.toast(text, format!("{} didn't install", m.name));
+        job.toast_undo(inst.root.clone(), files);
+    }
+    Ok((inst.root.clone(), line))
+}
+
+/// Puts one project that isn't a modpack into `inst`. Returns what happened
+/// and, for mods, packs and shaders, how many went in with what they needed
+/// (0 for worlds and data packs, which aren't tracked).
+fn place_into(
+    m: &cf::Mod,
+    file: Option<cf::File>,
+    browsing: u32,
+    inst: &mut Instance,
+    dest: Option<PathBuf>,
+    only_here: bool,
+    job: &Job,
+) -> anyhow::Result<(String, usize)> {
     let class = m.class_id.unwrap_or(browsing);
     // Resource packs headed for a loader folder (Paxi…) skip tracking.
     let global_rp = class == cf::CLASS_RESOURCE_PACKS
-        && place
-            .dest
+        && dest
             .as_ref()
             .is_some_and(|d| *d != inst.root.join("resourcepacks"));
     let pick = |inst: &Instance| -> anyhow::Result<cf::File> {
@@ -81,21 +106,22 @@ pub fn install_project(
             .display()
             .to_string()
     };
+    let mut count = 0;
     let line = if class == cf::CLASS_WORLDS {
-        let f = pick(&inst)?;
-        let dir = instance_ops::install_world(&inst, m, &f, job)?;
+        let f = pick(inst)?;
+        let dir = instance_ops::install_world(inst, m, &f, job)?;
         format!(
             "Added world {}",
             dir.file_name().unwrap_or_default().to_string_lossy()
         )
     } else if class == cf::CLASS_DATAPACKS || global_rp {
-        let dir = place.dest.ok_or_else(|| {
+        let dir = dest.ok_or_else(|| {
             anyhow::anyhow!(
                 "pick where data packs go: {} has no world or global data pack folder yet",
                 inst.name
             )
         })?;
-        let f = pick(&inst)?;
+        let f = pick(inst)?;
         match instance_ops::install_datapack(&inst.root, &dir, m, &f, job)? {
             instance_ops::Placed::File(_) => format!("Added to {}", rel(&dir)),
             // The download window gets it; it lands in this same folder.
@@ -106,22 +132,98 @@ pub fn install_project(
     } else {
         let f = match file {
             Some(f) => f,
-            None => install::best_file(m.id, m.class_id, &inst)?.ok_or_else(|| {
+            None => install::best_file(m.id, m.class_id, inst)?.ok_or_else(|| {
                 anyhow::anyhow!("{} has no file for {} {}", m.name, inst.game_version, inst.loader)
             })?,
         };
-        let had: std::collections::HashSet<String> = inst.addons.iter().map(|a| a.file_name.clone()).collect();
-        let added = install::install_with(&mut inst, m, &f, place.only_here, job)?;
-        // The mods it needed came along without being asked for: say so once
-        // it's done, with Undo for all of them together.
-        let files: Vec<String> = inst.addons.iter().filter(|a| !had.contains(&a.file_name)).map(|a| a.file_name.clone()).collect();
-        if let Some(text) = installed_with_needs(&m.name, added.len().max(files.len())) {
-            job.toast(text, format!("{} didn't install", m.name));
-            job.toast_undo(inst.root.clone(), files);
-        }
+        let added = install::install_with(inst, m, &f, only_here, job)?;
+        count = added.len();
         format!("Added {}", added.join(", "))
     };
-    Ok((inst.root.clone(), line))
+    Ok((line, count))
+}
+
+/// What installing several projects picked together did.
+pub struct Bulk {
+    /// "Installed 3 mods and 2 they need."
+    pub title: String,
+    /// The ones that didn't install and why, or empty.
+    pub body: String,
+    /// Files added to the mods folder, for one Undo of all of them.
+    pub files: Vec<String>,
+}
+
+/// What to call `n` projects of these classes: "3 mods", "2 shaders".
+pub fn count_noun(classes: &[u32], n: usize) -> String {
+    let same = classes.first().copied().filter(|c| classes.iter().all(|x| x == c));
+    let noun = match same {
+        Some(cf::CLASS_MODS) => "mod",
+        Some(cf::CLASS_RESOURCE_PACKS) => "resource pack",
+        Some(cf::CLASS_SHADERS) => "shader",
+        Some(cf::CLASS_DATAPACKS) => "data pack",
+        Some(cf::CLASS_WORLDS) => "world",
+        _ => "project",
+    };
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
+/// Installs several projects (no modpacks) into `inst`, each with its data
+/// pack folder, the way [`install_project`] does one. One that fails doesn't
+/// stop the rest. The job gets one toast, with one Undo for the mods added.
+pub fn install_projects(items: &[(cf::Mod, Option<PathBuf>)], browsing: u32, mut inst: Instance, job: &Job) -> anyhow::Result<Bulk> {
+    let _row = crate::actor::ensure_batch(&inst.root, crate::actor::Who::you());
+    let classes: Vec<u32> = items.iter().map(|(m, _)| m.class_id.unwrap_or(browsing)).collect();
+    let had: std::collections::HashSet<String> = inst.addons.iter().map(|a| a.file_name.clone()).collect();
+    // Counted by what was picked: what they need isn't known yet.
+    job.expect(items.len(), crate::jobs::Unit::Mods, 0);
+    let (mut done, mut failed) = (0, Vec::new());
+    for (m, dest) in items {
+        if job.is_cancelled() {
+            break;
+        }
+        // An earlier pick needed it: it's in already.
+        if installed_addon(&inst, m).is_some() {
+            done += 1;
+            job.file_done(0);
+            continue;
+        }
+        job.detail(format!("Adding {}", m.name));
+        match place_into(m, None, browsing, &mut inst, dest.clone(), false, job) {
+            Ok(_) => {
+                done += 1;
+                job.file_done(0);
+            }
+            Err(e) => {
+                job.note(format!("{}: {e:#}", m.name));
+                failed.push(format!("{}: {}", m.name, crate::plain_error::plain(&format!("{e:#}"))));
+                job.file_failed();
+            }
+        }
+    }
+    let files: Vec<String> = inst.addons.iter().filter(|a| !had.contains(&a.file_name)).map(|a| a.file_name.clone()).collect();
+    let total = count_noun(&classes, items.len());
+    let body = failed.join(". ");
+    if done == 0 && !failed.is_empty() {
+        job.toast("", format!("{total} didn't install"));
+        anyhow::bail!("{body}");
+    }
+    let needed = files.len().saturating_sub(done);
+    let title = if !failed.is_empty() {
+        format!("Installed {done} of {total}")
+    } else if needed > 0 {
+        let they = if needed == 1 { "1 more they need".to_string() } else { format!("{needed} more they need") };
+        format!("Installed {total} and {they}.")
+    } else {
+        format!("Installed {total}.")
+    };
+    job.toast(title.clone(), format!("{total} didn't install"));
+    if !body.is_empty() {
+        job.toast_body(body.clone(), None);
+    }
+    if !files.is_empty() {
+        job.toast_undo(inst.root.clone(), files.clone());
+    }
+    Ok(Bulk { title, body, files })
 }
 
 /// What the toast after an install says when `total` mods came in (the one
@@ -972,6 +1074,13 @@ pub fn human_count(n: f64) -> String {
 mod tests {
     use super::*;
     use crate::instances::Addon;
+
+    #[test]
+    fn picked_together_are_named_by_their_kind() {
+        assert_eq!(count_noun(&[cf::CLASS_MODS, cf::CLASS_MODS], 2), "2 mods");
+        assert_eq!(count_noun(&[cf::CLASS_SHADERS], 1), "1 shader");
+        assert_eq!(count_noun(&[cf::CLASS_MODS, cf::CLASS_DATAPACKS], 2), "2 projects");
+    }
 
     #[test]
     fn the_install_toast_counts_what_came_along() {

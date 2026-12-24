@@ -172,6 +172,13 @@ impl Selection {
         self.cursor = Some(key);
     }
 
+    /// Moves the anchor and the keys to `key` without changing the picks
+    /// (a list whose plain click only opens a row).
+    pub fn mark(&mut self, key: &str) {
+        self.anchor = Some(key.to_string());
+        self.cursor = Some(key.to_string());
+    }
+
     pub fn clear(&mut self) {
         self.keys.clear();
     }
@@ -496,6 +503,18 @@ mod tests {
         let mut f = BarFit::default();
         assert!(!f.decide(400., 800.));
         assert_eq!(f.predict(), 0);
+    }
+
+    /// Browse's way: a plain click only marks, Ctrl and Shift pick.
+    #[test]
+    fn marking_leaves_the_picks_and_starts_the_next_range() {
+        let o = order();
+        let mut s = Selection::new();
+        s.click("a", ctrl(), &o);
+        s.mark("c");
+        assert_eq!(picked(&s), ["a"]);
+        s.click("d", Modifiers { control: true, shift: true, ..Default::default() }, &o);
+        assert_eq!(picked(&s), ["a", "c", "d"]);
     }
 
     #[test]

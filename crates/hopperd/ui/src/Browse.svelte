@@ -4,6 +4,7 @@
   // one card per project. Modpacks make a new server; mods and data packs
   // install into the server picked under "Install into", whose Minecraft
   // and loader set the filters, and what it already has shows "Installed".
+  // Ctrl / Shift click picks several results to install together.
   //
   // Routes (Shell hands us the hash's segments after #/browse):
   //   #/browse                                modpacks
@@ -28,6 +29,8 @@
   import BrowsePack from './BrowsePack.svelte';
   import { packQuery, packPage, warm } from './lib/prefetch.js';
   import FeaturedTag from './lib/FeaturedTag.svelte';
+  import SelectionBar from './lib/SelectionBar.svelte';
+  import { Selection, addKey } from './lib/selection.svelte.js';
   import BrowseMenu from './BrowseMenu.svelte';
   import NewServer from './NewServer.svelte';
 
@@ -265,6 +268,7 @@
     const k = `${t}|${i}`;
     if (k === listKey) return;
     listKey = k;
+    untrack(clearPicks);
     untrack(async () => {
       const typeChanged = t !== type;
       type = t;
@@ -397,6 +401,68 @@
     return catList.find((c) => c.name.toLowerCase() === n) || null;
   }
 
+  // Results picked with Ctrl / Shift click, to install together. Held whole,
+  // so they stay picked across searches; another server or type drops them.
+  const sel = new Selection();
+  let picks = $state([]);
+  const keyOf = (r) => `${r.source}:${r.id}`;
+  const canPick = (r) => type !== 'modpacks' && canAdd(r) && !r.installed && !busy[keyOf(r)];
+
+  function clearPicks() {
+    picks = [];
+    sel.clear();
+    sel.anchor = null;
+  }
+
+  /** A click on a card: Ctrl / Shift picks, a plain one opens it. */
+  function cardClick(e, r) {
+    if (type === 'modpacks' || (!addKey(e) && !e.shiftKey)) {
+      sel.mark(keyOf(r));
+      return open(r);
+    }
+    sel.click(keyOf(r), e, results.map(keyOf));
+    // A range runs over cards that can't be picked: drop them.
+    const had = new Map(picks.map((p) => [keyOf(p), p]));
+    const added = results.filter((x) => sel.has(keyOf(x)) && !had.has(keyOf(x)) && canPick(x));
+    picks = [...picks.filter((p) => sel.has(keyOf(p))), ...added.map((x) => $state.snapshot(x))];
+    sel.keys = new Set(picks.map(keyOf));
+  }
+
+  function escPicks(e) {
+    if (e.key !== 'Escape' || e.defaultPrevented || !picks.length || menu || openSite || making) return;
+    e.preventDefault();
+    clearPicks();
+  }
+
+  /** The bar's Install: one job for all the picks. One goes as its own button does. */
+  async function installPicks() {
+    const all = picks;
+    clearPicks();
+    if (all.length === 1) return install(all[0]);
+    if (!target) return;
+    const keys = all.map(keyOf);
+    busy = { ...busy, ...Object.fromEntries(keys.map((k) => [k, 'Adding…'])) };
+    const at = target.id;
+    try {
+      const { job } = await post('/browse/install', { into: at, type, projects: all.map((r) => r.num), dest });
+      const res = await followJob(job, (st) => (busy = { ...busy, ...Object.fromEntries(keys.map((k) => [k, st.detail || 'Adding…'])) }));
+      plans = {};
+      const text = [res.title, res.body, res.restart_needed ? 'Restart the server to load them.' : ''].filter(Boolean).join(' ');
+      say(text, false, res.files?.length ? { label: 'Undo', run: () => takeOut(`/servers/${encodeURIComponent(at)}`, res.files) } : undefined);
+      if (!res.body) results = results.map((x) => (keys.includes(keyOf(x)) ? { ...x, installed: { same_project: true, enabled: true, from: x.source } } : x));
+      else {
+        // Some didn't make it: which are in now is the server's to say.
+        lists.clear();
+        shownKey = '';
+        run(false, 'replace');
+      }
+    } catch (e) {
+      say(e.message, true);
+    } finally {
+      busy = Object.fromEntries(Object.entries(busy).filter(([k]) => !keys.includes(k)));
+    }
+  }
+
   /**
    * Installs `r` (a card or a project page; `v` a picked version) into the
    * target. Resolves with the job's result, or null when it failed.
@@ -463,6 +529,8 @@
     };
   });
 </script>
+
+<svelte:window onkeydown={escPicks} />
 
 <div class="browse" class:hidden={!!openSite}>
   <div class="page-h row">
@@ -557,7 +625,7 @@
           {@const plan = planOf(r)}
           {@const extra = plan?.extra?.map((d) => d.name) || []}
           {@const have = r.installed}
-          <div class="rc" role="button" tabindex="0" onclick={() => open(r)} onmouseenter={() => (wantPlan(r), ahead(r))} onmouseleave={() => clearTimeout(aheadT)} oncontextmenu={(e) => openMenu(e, r)} onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget && (e.preventDefault(), open(r))}>
+          <div class="rc" class:row-sel={sel.has(r.source + ':' + r.id)} role="button" tabindex="0" aria-pressed={sel.has(r.source + ':' + r.id) || undefined} onmousedown={(e) => (addKey(e) || e.shiftKey) && type !== 'modpacks' && e.preventDefault()} onclick={(e) => cardClick(e, r)} onmouseenter={() => (wantPlan(r), ahead(r))} onmouseleave={() => clearTimeout(aheadT)} oncontextmenu={(e) => openMenu(e, r)} onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget && (e.preventDefault(), open(r))}>
             {#if r.icon}<img class="ico" src={r.icon} alt="" width="48" height="48" loading="lazy" decoding="async" />{:else}<span class="ico ph"></span>{/if}
             <div class="body">
               <div class="t"><b>{r.name}</b>{#if r.author}<span class="muted">{` by ${r.author}`}</span>{/if}{#if r.featured} <FeaturedTag tag={r.featured} />{/if}</div>
@@ -606,6 +674,11 @@
         {#if stalled && more && results.length && !loading && !error}<button class="btn sm loadmore" onclick={() => run(true)}>Load more</button>{/if}
         <div bind:this={sentinel} class="sentinel"></div>
       </div>
+      {#if picks.length}
+        <SelectionBar n={picks.length} onClear={clearPicks}>
+          <button class="btn sm pri" title={andList(picks.map((p) => p.name))} onclick={installPicks}><Download size={13} />Install {picks.length}</button>
+        </SelectionBar>
+      {/if}
     </div>
   </div>
 </div>
@@ -668,6 +741,7 @@
   /* Cards off screen skip layout and paint: long lists stay quick. */
   .rc { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--base); cursor: pointer; content-visibility: auto; contain-intrinsic-size: auto 72px; }
   .rc:hover { background: var(--hover); }
+  .rc.row-sel, .rc.row-sel:hover { background-color: var(--sel); background-image: linear-gradient(var(--acc), var(--acc)); background-size: 3px calc(100% - 8px); background-position: 0 50%; background-repeat: no-repeat; }
   .ico { width: 48px; height: 48px; border-radius: var(--radius); object-fit: cover; background: var(--raise); }
   .ph { display: block; }
   .body { min-width: 0; }

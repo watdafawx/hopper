@@ -606,7 +606,11 @@ struct InstallBody {
     #[serde(rename = "type")]
     kind: String,
     /// Hopper's project number (a card's `num`).
-    project: Id,
+    #[serde(default)]
+    project: Option<Id>,
+    /// Several picked together: the newest fitting file of each, one job.
+    #[serde(default)]
+    projects: Vec<Id>,
     /// A version's id; none picks the newest file that fits the server.
     #[serde(default)]
     file: Option<Id>,
@@ -625,7 +629,14 @@ async fn install_into(State(app): State<Arc<App>>, headers: HeaderMap, method: M
         "datapacks" => cf::CLASS_DATAPACKS,
         _ => return Err(bad("Only mods and data packs install into a server.")),
     };
-    let project = b.project.num().ok_or_else(|| bad("Which project?"))?;
+    let many: Vec<u64> = b.projects.iter().filter_map(Id::num).collect();
+    if many.len() != b.projects.len() || many.len() > 100 {
+        return Err(bad("Which projects?"));
+    }
+    let project = b.project.as_ref().and_then(Id::num);
+    if project.is_none() && many.is_empty() {
+        return Err(bad("Which project?"));
+    }
     let file = b.file.as_ref().and_then(Id::num);
     let e = server_for(&app, &who, &b.into)?;
     if class == cf::CLASS_MODS {
@@ -645,7 +656,19 @@ async fn install_into(State(app): State<Arc<App>>, headers: HeaderMap, method: M
         } else {
             None
         };
-        let m = hopper_core::source::get_mod(project)?;
+        if !many.is_empty() {
+            let mut items = Vec::new();
+            for (i, id) in many.iter().enumerate() {
+                job.detail(format!("Looking up {} of {}", i + 1, many.len()));
+                let m = hopper_core::source::get_mod(*id)?;
+                anyhow::ensure!(m.class_id.unwrap_or(class) == class, "{} isn't a {}.", m.name, if class == cf::CLASS_MODS { "mod" } else { "data pack" });
+                items.push((m, dest.clone()));
+            }
+            let done = browse::install_projects(&items, class, inst, job)?;
+            log::info!("{}: {}", e.name, done.title);
+            return Ok(json!({ "title": done.title, "body": done.body, "restart_needed": e.server.state().is_alive(), "files": done.files }));
+        }
+        let m = hopper_core::source::get_mod(project.unwrap_or_default())?;
         let kind = m.class_id.unwrap_or(class);
         anyhow::ensure!(kind == class, "{} isn't a {}.", m.name, if class == cf::CLASS_MODS { "mod" } else { "data pack" });
         let file = match file {

@@ -459,6 +459,12 @@ pub struct BrowseView {
     fresh: Vec<cf::Mod>,
     _check: Option<Task<()>>,
     selected: Option<cf::Mod>,
+    /// The results picked with Ctrl / Shift click, to install together, in
+    /// the order picked: kept across searches, so they're held whole.
+    picks: Vec<cf::Mod>,
+    pick_keys: crate::selection::Selection,
+    /// (target, type) the picks were made for: another lets go of them.
+    picks_for: (Option<PathBuf>, u32),
     /// The results list, focused for its arrow keys.
     list_focus: FocusHandle,
     /// A key move past the last result asked for the next page: the row
@@ -766,6 +772,9 @@ impl BrowseView {
             fresh: Vec::new(),
             _check: None,
             selected: None,
+            picks: Vec::new(),
+            pick_keys: Default::default(),
+            picks_for: (None, 0),
             list_focus: cx.focus_handle(),
             key_want: None,
             fetched: 0,
@@ -2997,6 +3006,12 @@ impl BrowseView {
             job,
             ended: None,
         });
+        self.tick_installs(cx);
+        cx.notify();
+    }
+
+    /// Keeps the Install buttons' progress moving while installs run.
+    fn tick_installs(&mut self, cx: &mut Context<Self>) {
         if self.install_tick.is_none() {
             self.install_tick = Some(cx.spawn(async move |this, cx| {
                 loop {
@@ -3018,7 +3033,6 @@ impl BrowseView {
                 }
             }));
         }
-        cx.notify();
     }
 
     /// Whether an install of `project` into the current target (or as a new
@@ -3646,7 +3660,10 @@ impl BrowseView {
         let store = self.store.read(cx);
         let theme = cx.theme();
         let icon = m.icon().and_then(|u| store.image(u)).map(Path::to_path_buf);
-        let picked = self.selected.as_ref().is_some_and(|s| s.id == m.id);
+        let open_now = self.selected.as_ref().is_some_and(|s| s.id == m.id);
+        // While results are picked, the highlight means "picked"; the open
+        // one keeps only the quiet fill.
+        let picked = if self.picks.is_empty() { open_now } else { self.pick_keys.contains(&m.id.to_string()) };
         let is_pack = hopper::browse::is_modpack(m, self.class);
         let have_pack = is_pack
             .then(|| {
@@ -3974,8 +3991,15 @@ impl BrowseView {
                 None => widgets::card_selected_in(r, theme.primary).bg(theme.list_active),
             })
             .when(!picked, |r| r.hover(|s| widgets::row_hover(s, cx)))
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .when(!picked && open_now, |r| widgets::row_hover(r, cx))
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 this.list_focus.focus(window, cx);
+                let held = e.modifiers();
+                if (held.control || held.platform || held.shift) && !hopper::browse::is_modpack(&open, this.class) {
+                    this.pick(&open, held, cx);
+                    return;
+                }
+                this.pick_keys.mark(&open.id.to_string());
                 this.open_detail(open.clone(), cx);
             }))
             .when(level < 3, |r| r.child(crate::logos::thumb(&self.logos, m.icon(), icon.as_deref(), rems(3.5), cx)))
@@ -4515,6 +4539,157 @@ impl BrowseView {
         !installed && !pending && (is_pack || target.is_some())
     }
 
+    /// A Ctrl or Shift click on a result: what can be installed goes into
+    /// (or out of) the picks.
+    fn pick(&mut self, m: &cf::Mod, held: Modifiers, cx: &mut Context<Self>) {
+        let target = self.target(cx);
+        let shown = self.shown_results();
+        let order: Vec<String> = shown.iter().map(|m| m.id.to_string()).collect();
+        self.pick_keys.click(&m.id.to_string(), held, &order);
+        // A range runs over rows that can't be picked: drop them, and add
+        // the new ones in the order the list shows them.
+        for r in &shown {
+            let key = r.id.to_string();
+            if self.pick_keys.contains(&key) && !self.picks.iter().any(|p| p.id == r.id) {
+                if !hopper::browse::is_modpack(r, self.class) && self.can_install(r, target.as_deref(), cx) {
+                    self.picks.push(r.clone());
+                } else {
+                    self.pick_keys.keys_mut().remove(&key);
+                }
+            }
+        }
+        let keys = &self.pick_keys;
+        self.picks.retain(|p| keys.contains(&p.id.to_string()));
+        cx.notify();
+    }
+
+    fn clear_picks(&mut self, cx: &mut Context<Self>) {
+        self.picks.clear();
+        self.pick_keys = Default::default();
+        cx.notify();
+    }
+
+    /// Lets go of picks made for another instance or type, and of ones that
+    /// have been installed since.
+    fn prune_picks(&mut self, cx: &mut Context<Self>) {
+        let now = (self.target.clone(), self.class);
+        if self.picks_for != now {
+            self.picks_for = now;
+            if !self.picks.is_empty() {
+                self.clear_picks(cx);
+            }
+            self.pick_keys = Default::default();
+            return;
+        }
+        if self.picks.is_empty() {
+            return;
+        }
+        // Not while the instance isn't read yet: nothing would look installable.
+        let Some(target) = self.target(cx) else { return };
+        let gone: Vec<u64> = self.picks.iter().filter(|m| !self.can_install(m, Some(&target), cx)).map(|m| m.id).collect();
+        if !gone.is_empty() {
+            self.picks.retain(|m| !gone.contains(&m.id));
+            for id in gone {
+                self.pick_keys.keys_mut().remove(&id.to_string());
+            }
+            cx.notify();
+        }
+    }
+
+    /// The bulk bar's Install: one task and one toast for all the picks. A
+    /// single pick goes the way its own Install button does.
+    fn install_picks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.target(cx) else { return };
+        let picks = std::mem::take(&mut self.picks);
+        self.pick_keys = Default::default();
+        cx.notify();
+        if let [m] = picks.as_slice() {
+            return self.install(m.clone(), None, window, cx);
+        }
+        let browsing = self.class;
+        let items: Vec<(cf::Mod, Option<PathBuf>)> = picks
+            .into_iter()
+            .map(|m| {
+                let class = m.class_id.unwrap_or(browsing);
+                let dest = self.dest_for_class(&target, class, cx).map(|d| target.root.join(d));
+                (m, dest)
+            })
+            .collect();
+        let classes: Vec<u32> = items.iter().map(|(m, _)| m.class_id.unwrap_or(browsing)).collect();
+        let what = hopper::browse::count_noun(&classes, items.len());
+        let title = format!("Installing {what} into {}", target.name);
+        let into = target.root.clone();
+        let projects: Vec<u64> = items.iter().map(|(m, _)| m.id).collect();
+        let inst = (*target).clone();
+        // Into a server on a Hopper Server: its panel installs each.
+        let remote = crate::store::on_hopper_server(&into).map(|h| (into.clone(), h));
+        type Work = Box<dyn FnOnce(&hopper::jobs::Job) -> anyhow::Result<Msg> + Send>;
+        let work: Work = match remote {
+            Some((at, h)) => Box::new(move |job: &hopper::jobs::Job| {
+                let c = hopper::hopperd::Client::for_remote(&h)?;
+                let (mut done, mut failed) = (0, Vec::new());
+                for (m, _) in &items {
+                    if job.is_cancelled() {
+                        break;
+                    }
+                    match c.run_job(&hopper::hopperd::Client::server_path(&h.id, "/mods/install"), serde_json::json!({ "project_id": m.id.to_string() }), job) {
+                        Ok(_) => done += 1,
+                        Err(e) => failed.push(format!("{}: {}", m.name, hopper::plain_error::plain(format!("{e:#}")))),
+                    }
+                }
+                anyhow::ensure!(done > 0 || failed.is_empty(), "{}", failed.join(". "));
+                if failed.is_empty() {
+                    job.toast(format!("Installed {what}."), format!("{what} didn't install"));
+                } else {
+                    job.toast(format!("Installed {done} of {what}"), format!("{what} didn't install"));
+                    job.toast_body(failed.join(". "), None);
+                }
+                Ok(Msg::InstanceChanged(at))
+            }),
+            None => Box::new(move |job: &hopper::jobs::Job| {
+                let root = inst.root.clone();
+                let before = crate::store::Before::at(&root);
+                let done = hopper::browse::install_projects(&items, browsing, inst, job)?;
+                job.detail(done.title);
+                Ok(Msg::added(root, &before, None))
+            }),
+        };
+        let store = self.store.read(cx);
+        store.spawn_instance_job(&into, title.clone(), work);
+        // The job just started: every card of the batch follows it.
+        let job = store.jobs().snapshot().iter().filter(|j| j.title == title && !j.done).map(|j| j.id).max();
+        for project in projects {
+            self.pending.push(Pending { project, file: None, target: Some(into.clone()), job, ended: None });
+        }
+        self.tick_installs(cx);
+    }
+
+    /// "3 selected · Install 3 · ✕", over the bottom of the results.
+    fn pick_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let n = self.picks.len();
+        // Some may come from an earlier search: the button names them all.
+        let names: Vec<String> = self.picks.iter().map(|m| m.name.clone()).collect();
+        let install = site_primary(Button::new("browse-picks-install"), self.modrinth, cx)
+            .small()
+            .icon(IconName::Download)
+            .label(format!("Install {n}"))
+            .tooltip(and_list(&names))
+            .on_click(cx.listener(|this, _, window, cx| this.install_picks(window, cx)))
+            .into_any_element();
+        let view = cx.entity().downgrade();
+        crate::selection::bar_pinned(
+            "browse-picks",
+            n,
+            Vec::new(),
+            vec![install],
+            None,
+            move |_, _, cx| {
+                view.update(cx, |this, cx| this.clear_picks(cx)).ok();
+            },
+            cx,
+        )
+    }
+
     /// Splices the list's rows to match `shown`, so only rows that changed
     /// are measured again and the scroll spot stays (a new query scrolls
     /// to the top itself).
@@ -4560,6 +4735,11 @@ impl BrowseView {
             .on_action(cx.listener(|this, _: &ResultLast, w, cx| this.key_jump(usize::MAX, w, cx)))
             .on_action(cx.listener(Self::key_enter))
             .on_action(cx.listener(|this, _: &ResultClose, _, cx| {
+                // Picks go first; the open project stays.
+                if !this.picks.is_empty() {
+                    this.clear_picks(cx);
+                    return;
+                }
                 this.stash_peek();
                 this.selected = None;
                 this.author = None;
@@ -7431,6 +7611,7 @@ impl Render for BrowseView {
             return self.panel(target.as_deref(), window, cx).unwrap_or_else(|| div().into_any_element());
         }
         self.note_place();
+        self.prune_picks(cx);
         self.want_cold_lookup(cx);
         if std::mem::take(&mut self.source_ui) {
             let modrinth = self.modrinth;
@@ -7545,6 +7726,7 @@ impl Render for BrowseView {
                 results_void(self.results.len(), self.searched, self.loading, self.error.is_some(), &self.searched_text),
                 ResultsVoid::Rows
             );
+        let pick_bar = (!self.picks.is_empty()).then(|| self.pick_bar(cx));
         let results = v_flex()
             .flex_1()
             .min_w_0()
@@ -7559,7 +7741,8 @@ impl Render for BrowseView {
                     .child(AnyView::from(results).cached(StyleRefinement::default().size_full()))
                     .when(show_scrollbar, |r| {
                         r.child(div().absolute().inset_0().child(list_scrollbar))
-                    }),
+                    })
+                    .children(pick_bar.map(|bar| crate::selection::floating("browse-picks", bar))),
             );
         // The panel too, so a redraw from above (a file flying into the
         // tasks button) doesn't rebuild the project and its description
