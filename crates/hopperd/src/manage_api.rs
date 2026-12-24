@@ -505,15 +505,12 @@ async fn mc_versions(State(app): State<Arc<App>>, headers: HeaderMap, method: Me
 }
 
 /// The Minecraft version and mod system a new server starts with (the same
-/// pick as desktop's New instance), with the sentences the dialog shows.
+/// defaults as desktop's New instance).
 /// Never fails: with no data it is the usual pick.
 async fn autopick(State(app): State<Arc<App>>, headers: HeaderMap, method: Method) -> ApiResult<Json<Value>> {
     require(&app, &headers, &method)?;
     let p = blocking(|| Ok(hopper_core::autopick::auto_pick())).await?;
-    Ok(Json(json!({
-        "mc": p.mc, "loader": p.loader, "newest": p.newest, "checked": p.checked, "few": p.few,
-        "line": p.line(), "why": p.why(),
-    })))
+    Ok(Json(json!(p)))
 }
 
 async fn loader_versions(

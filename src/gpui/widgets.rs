@@ -1399,6 +1399,8 @@ pub struct SegItem {
     // an on/off toggle that is on, a count badge while collapsed, and a thin
     // separator before it.
     icon: Option<IconName>,
+    // A loader's own logo, before the label.
+    logo: Option<PickIcon>,
     count: Option<usize>,
     on: bool,
     badge: bool,
@@ -1412,6 +1414,7 @@ impl SegItem {
             label: SharedString::default(),
             disabled: false,
             icon: None,
+            logo: None,
             count: None,
             on: false,
             badge: false,
@@ -1421,6 +1424,11 @@ impl SegItem {
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn logo(mut self, logo: Option<PickIcon>) -> Self {
+        self.logo = logo;
         self
     }
 
@@ -1554,7 +1562,7 @@ impl RenderOnce for Segmented {
             .children(self.items.into_iter().enumerate().map(|(i, item)| {
                 let on = selected == Some(i);
                 let pick = on_click.clone();
-                let SegItem { base, label, disabled, icon, .. } = item;
+                let SegItem { base, label, disabled, icon, logo, .. } = item;
                 // Small: 26px options in a 32px frame, an input's height.
                 base.id(ElementId::Integer(i as u64))
                     .flex_none()
@@ -1574,6 +1582,9 @@ impl RenderOnce for Segmented {
                     })
                     .when_some(icon, |el, icon| {
                         el.gap_1p5().child(Icon::new(icon).map(|i| if xsmall { i.xsmall() } else { i.small() }))
+                    })
+                    .when_some(logo.and_then(|l| l.icon()), |el, logo| {
+                        el.gap_1p5().child(if xsmall { logo.xsmall() } else { logo.small() })
                     })
                     .child(label)
             })),
@@ -1617,7 +1628,7 @@ fn rail_view(
             .rounded(px(crate::theme::RADIUS))
             .bg(track)
             .children(items.into_iter().enumerate().flat_map(|(i, item)| {
-                let SegItem { base, label, disabled, icon, count, on: toggled, badge, gap_before } = item;
+                let SegItem { base, label, disabled, icon, count, on: toggled, badge, gap_before, .. } = item;
                 let on = selected == Some(i) || toggled;
                 let pick = on_click.clone();
                 let tip = rail_tip(&label, count);
@@ -2256,6 +2267,18 @@ pub fn picker_with(
     on_pick: Rc<dyn Fn(usize, &mut Window, &mut App)>,
 ) -> impl IntoElement {
     picker_sized(id, label, lead, items, rem, on_pick, false)
+}
+
+/// [`field_picker`] with a logo before the picked value.
+pub fn field_picker_with(
+    id: impl Into<ElementId>,
+    label: String,
+    lead: Option<PickIcon>,
+    items: Vec<(String, bool)>,
+    rem: Pixels,
+    on_pick: Rc<dyn Fn(usize, &mut Window, &mut App)>,
+) -> impl IntoElement {
+    picker_sized(id, label, lead, items.into_iter().map(|(l, c)| (l, c, None)).collect(), rem, on_pick, true)
 }
 
 /// [`picker`] at a text input's full height, for dialog forms where it

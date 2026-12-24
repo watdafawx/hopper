@@ -17,6 +17,7 @@
   import { dialog } from './lib/dialog.svelte.js';
   import { rightClear } from './lib/rightclear.js';
   import FolderPicker from './FolderPicker.svelte';
+  import Brand from './lib/Brand.svelte';
   import { live } from './lib/live.svelte.js';
 
   // `preset`: a pack (and version) from Browse's "Make a server from this".
@@ -40,6 +41,7 @@
   // Types that pick their newest version by themselves when none is chosen.
   const OPTIONAL_VERSION = ['vanilla', 'paper', 'purpur', 'fabric', 'quilt'];
   const PLUGINS = ['paper', 'purpur'];
+  const LOGOS = ['neoforge', 'forge', 'fabric', 'quilt'];
   const host = location.hostname;
   const FROM = [
     ['fresh', 'Fresh', Sparkles, 'A new server: pick the game and server type.'],
@@ -169,7 +171,7 @@
     if (from === 'pack' && !packFile) return loadingVersions ? 'Loading its versions…' : 'Pick a version.';
     if (from === 'pack' && check?.choice === 'needs_zip') return 'Download the pack from CurseForge, then pick the zip.';
     if (from === 'fresh' || needsPick) {
-      if (!mc) return from === 'fresh' && auto ? 'Checking which Minecraft fits the mods…' : 'Pick a Minecraft version.';
+      if (!mc) return from === 'fresh' && !choseMc ? 'Checking which Minecraft fits the mods…' : 'Pick a Minecraft version.';
       if (!OPTIONAL_VERSION.includes(loader) && !lv) return loadingLoaders ? 'Loading builds' : `No ${loaderLabel(loader)} builds for ${mc}: pick another version.`;
     }
     if (!name.trim()) return 'Name the server.';
@@ -223,44 +225,20 @@
   api('/settings/curseforge').then((r) => (cfKey = !!r.set), () => {});
   api('/host').then((r) => (panelHost = r), () => {});
 
-  // The first Minecraft picked is the newest release the default type has
-  // (a brand-new release can be out before NeoForge is); a pick by hand stops it.
-  let autoMc = true;
-  // Hopper's pick for a new game (the newest Minecraft most mods work with,
-  // and its mod system), as desktop's New instance shows it: one sentence
-  // and a Change link. A hand pick (or Change) stops it from deciding.
+  // A new game starts on the newest Minecraft most mods work with and its
+  // mod system, as desktop's New instance does (/meta/autopick).
   let pick = $state(null);
-  let auto = $state(true);
-  let changing = $state(false);
-  let showVer = $state(false);
+  // Chosen by hand, so a late answer leaves it alone.
+  let choseMc = false;
+  let choseLoader = false;
   let moreOpts = $state(false);
-  // When Hopper could not ask at all: the usual pick, said the same way.
-  const USUAL = {
-    mc: '1.21.1',
-    loader: 'neoforge',
-    line: 'Minecraft 1.21.1 with NeoForge',
-    why: 'Could not check which mods work, so this is the usual pick.',
-    few: [],
-    checked: false,
-  };
-  // A fresh server starts from the pick unless the player chose by hand.
+  // When the panel could not be asked at all.
+  const USUAL = { mc: '1.21.1', loader: 'neoforge', few: [], checked: false };
   function applyPick() {
-    if (!auto || !pick || from !== 'fresh') return;
-    autoMc = false;
-    loader = pick.loader;
-    mc = versions.includes(pick.mc) ? pick.mc : versions[0] || '';
+    if (!pick || from !== 'fresh') return;
+    if (!choseLoader) loader = pick.loader;
+    if (!choseMc) mc = versions.includes(pick.mc) ? pick.mc : versions[0] || '';
   }
-  function usePick() {
-    auto = true;
-    changing = false;
-    applyPick();
-  }
-  // Picking by hand: Hopper's pick stays out of it from here on.
-  function byHand() {
-    auto = false;
-    autoMc = false;
-  }
-  const showPickers = $derived(from !== 'fresh' || !auto || changing);
   const fewMods = $derived(pick?.checked && loader === pick.loader && (pick.few || []).includes(mc));
   let loadSeq = 0;
   async function loadLoaders() {
@@ -275,14 +253,6 @@
       if (seq !== loadSeq) return;
       loaders = r.loaders || {};
       recommended = r.recommended || {};
-      if (autoMc && from === 'fresh' && loader !== 'vanilla' && !(loaders[loader] || []).length) {
-        const i = versions.indexOf(want);
-        if (i >= 0 && i < 5 && versions[i + 1]) {
-          mc = versions[i + 1];
-          return;
-        }
-      }
-      autoMc = false;
     } catch {
       if (seq === loadSeq) loaders = {};
     } finally {
@@ -290,7 +260,6 @@
     }
   }
 
-  // loop-safe: loadLoaders steps `mc` back at most 5 releases (i < 5), then stops
   $effect(() => {
     mc;
     loadLoaders();
@@ -519,7 +488,7 @@
     nameEl?.focus();
     try {
       versions = (await api('/meta/minecraft')).versions;
-      // A fresh server waits for Hopper's pick; a pack or zip never gets one.
+      // A fresh server waits for /meta/autopick; a pack or zip starts on the newest.
       if (from !== 'fresh') mc = versions[0] || '';
     } catch (e) {
       error = `Couldn't list Minecraft versions: ${e.message}`;
@@ -534,33 +503,12 @@
 
 <svelte:window onkeydown={onWindowKey} />
 
-{#snippet pickLine()}
-  <div class="f">
-    <span class="lbl">Game and mods</span>
-    <div class="pickbox">
-      {#if pick}
-        <b class="pick-line">{pick.line}</b>
-        <span class="small muted">{pick.why} Players need the same mods on their side.</span>
-        <div><button class="linkish" disabled={!!busy} onclick={() => (changing = true)}>Change</button></div>
-      {:else}
-        <span class="skel" aria-hidden="true"></span><span class="skel short" aria-hidden="true"></span>
-      {/if}
-    </div>
-  </div>
-{/snippet}
-
 {#snippet gameFields()}
   <div class="sec">Game</div>
   <div class="grid">
-    {#if from === 'fresh' && pick}
-      <div class="f">
-        <span class="lbl">Game and mods</span>
-        <div class="row pickhead"><b>Choose yourself</b><span class="sp"></span><button class="linkish" disabled={!!busy} onclick={usePick}>Use Hopper's pick</button></div>
-      </div>
-    {/if}
     <div class="f">
       <label class="lbl" for="ns-mc">Minecraft</label>
-      <select id="ns-mc" class="sel" bind:value={mc} onchange={byHand} disabled={!!busy}>{#each versions as v (v)}<option value={v}>{v}{pick?.mc === v ? " · Hopper's pick" : ''}</option>{/each}</select>
+      <select id="ns-mc" class="sel" bind:value={mc} onchange={() => (choseMc = true)} disabled={!!busy}>{#if !mc}<option value="">Loading versions</option>{/if}{#each versions as v (v)}<option value={v}>{v}</option>{/each}</select>
       {#if fewMods && from === 'fresh'}<div class="tiny warn">If you pick Minecraft {mc}, fewer mods work with it so far.</div>{/if}
     </div>
     <div class="f">
@@ -568,21 +516,21 @@
       <!-- A value picker: the segmented control, as desktop's New server and New instance. -->
       <div class="seg" role="radiogroup" aria-labelledby="ns-loader">
         {#each ['vanilla', ...LOADER_GROUPS.flatMap(([, ids]) => ids)] as id (id)}
-          <button role="radio" aria-checked={loader === id} class:on={loader === id} disabled={!!busy} onclick={() => { loader = id; byHand(); }}>{id === 'vanilla' ? 'Vanilla' : loaderLabel(id)}</button>
+          <button role="radio" aria-checked={loader === id} class:on={loader === id} disabled={!!busy} onclick={() => { loader = id; choseLoader = true; }}><Brand name={id} />{loaderLabel(id)}</button>
         {/each}
       </div>
     </div>
-    {#if from === 'fresh' && !showVer && (loader === 'vanilla' || options.length || loadingLoaders)}
-      <!-- The exact build is rarely needed: the recommended one is used. -->
-      <div class="f"><span class="lbl"></span><div><button class="linkish" onclick={() => (showVer = true)}>More (exact version)</button></div></div>
-    {:else if loader === 'vanilla'}
+    {#if loader === 'vanilla'}
       <!-- Kept, so switching type doesn't move the fields below. -->
       <div class="f"><span class="lbl">Loader version</span><div class="small muted plain">None: plain Minecraft.</div></div>
     {:else}
       <div class="f span">
         <label class="lbl" for="ns-lv">{loaderLabel(loader)} {PLUGINS.includes(loader) ? 'build' : 'version'}</label>
         {#if options.length}
-          <select id="ns-lv" class="sel" bind:value={lv} disabled={!!busy}>{#each options as o (o)}<option value={o}>{o}{o === recommended[loader] ? (loader === 'forge' ? ' · recommended' : ' · latest stable') : ''}</option>{/each}</select>
+          <div class="withlogo" class:logo={LOGOS.includes(loader)}>
+            <Brand name={loader} />
+            <select id="ns-lv" class="sel" bind:value={lv} disabled={!!busy}>{#each options as o (o)}<option value={o}>{o}{o === recommended[loader] ? (loader === 'forge' ? ' · recommended' : ' · latest stable') : ''}</option>{/each}</select>
+          </div>
         {:else}
           <div class="sel ghost small muted">{loadingLoaders ? 'Loading builds' : mc ? `No ${loaderLabel(loader)} builds for ${mc}` : '–'}</div>
         {/if}
@@ -735,7 +683,7 @@
             {#if whereNode}<div class="tiny muted">It runs on {whereNode.name}, in that machine's servers folder. You use it from here like the others.</div>{/if}
           </div>
         {/if}
-        {#if from === 'fresh'}{#if showPickers}{@render gameFields()}{:else}{@render pickLine()}{/if}{/if}
+        {#if from === 'fresh'}{@render gameFields()}{/if}
 
         <div class="grid">
           <div class="f">
@@ -818,6 +766,9 @@
   .mem .range { flex: 1; min-width: 0; }
   .nowrap { white-space: nowrap; }
   .plain { padding-top: 7px; }
+  /* Level with the middle of what stands beside it: a box, or a checkbox row. */
+  .f > .lbl:has(+ .input, + .sel, + .withlogo) { padding-top: 9px; }
+  .f > .lbl:has(+ .eula) { padding-top: 4px; }
   .foot .row { gap: 8px; }
   .sel { background: var(--base); border: 1px solid var(--line2); border-radius: var(--radius); padding: 7px 8px; color: var(--text); width: 100%; font: inherit; }
   .sel:focus { border-color: var(--acc); outline: none; }
@@ -841,15 +792,13 @@
   .tabs button:hover:not(:disabled) { color: var(--text); }
   .tabs button:disabled { opacity: 0.5; cursor: default; }
   .desc { min-height: 1.45em; }
-  /* Hopper's pick: one sentence and why, in a quiet box; two grey lines while it loads. */
-  .pickbox { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--line2); border-radius: var(--radius-lg); padding: 10px 12px; background: var(--base); min-width: 0; }
-  .pick-line { font-size: 15px; font-weight: 600; }
-  .pickhead { align-items: center; padding-top: 7px; }
-  .skel { height: 12px; width: 70%; border-radius: 6px; background: var(--raise); }
-  .skel.short { width: 45%; }
+  /* The loader's logo inside its version box, as desktop's picker has it. */
+  .withlogo { position: relative; }
+  .withlogo > :global(.brand) { position: absolute; left: 9px; top: 50%; translate: 0 -50%; pointer-events: none; }
+  .withlogo.logo .sel { padding-left: 28px; }
   /* Secondary choices: a tint, not a filled button (one filled orange per region). */
   .seg { display: flex; border: 1px solid var(--line2); border-radius: var(--radius); overflow: hidden; flex: none; flex-wrap: wrap; align-self: flex-start; max-width: 100%; }
-  .seg button { padding: 5px 11px; font-size: 12.5px; color: var(--subtle); }
+  .seg button { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; font-size: 12.5px; color: var(--subtle); }
   .seg button + button { border-left: 1px solid var(--line2); }
   /* A narrow dialog wraps the buttons onto a second row (Quilt and Fabric were clipped); the first button of each row has no left divider. */
   .seg button:first-child { border-left: 0; }

@@ -70,7 +70,8 @@ pub fn loader(name: &str) -> Option<crate::widgets::PickIcon> {
         "quilt" => ("brand/quilt.svg", crate::theme::palette::QUILT),
         _ => return None,
     };
-    Some(crate::widgets::PickIcon::Svg(path, color))
+    // The pastels are under 3:1 on a light page: darkened there.
+    Some(crate::widgets::PickIcon::Svg(path, crate::theme::ink(color)))
 }
 
 /// Screenshots of getting a CurseForge API key (the account and key
