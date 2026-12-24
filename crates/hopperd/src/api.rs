@@ -901,7 +901,8 @@ async fn mods(
 ) -> ApiResult<Json<Value>> {
     require(&app, &headers, &method)?;
     let e = app.servers.get(&id).ok_or_else(|| not_found("server"))?;
-    let dir = e.root.join("mods");
+    let root = e.root.clone();
+    let dir = root.join("mods");
     // `off=1`: the jars turned off too (marked `off`), for Hopper's Sync.
     let off = q.get("off").is_some_and(|v| v == "1");
     let mods = tokio::task::spawn_blocking(move || {
@@ -919,6 +920,10 @@ async fn mods(
         } else {
             hopper_core::scan::scan_folder(&dir)
         };
+        let r = r.map(|mut mods| {
+            hopper_core::rigsync::fill_from_records(&mut mods, &root);
+            mods
+        });
         if timed {
             let n = r.as_ref().map_or(0, Vec::len);
             if let Some(line) = hopper_core::synctiming::finish() {

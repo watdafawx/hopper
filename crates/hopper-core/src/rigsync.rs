@@ -346,8 +346,37 @@ pub fn server_mods_with_off(server: &ServerInfo) -> anyhow::Result<Vec<crate::mo
         }
         None => crate::synctiming::time("server scan", "", 0, || {
             crate::remotefs::refresh_path(&server.root)?;
-            mods_with_off(&server.mods_dir())
+            let mut mods = mods_with_off(&server.mods_dir())?;
+            fill_from_records(&mut mods, &server.root);
+            Ok(mods)
         }),
+    }
+}
+
+/// Gives a server's jars the name, icon, project and side from the server's
+/// own records, so a mod the pack no longer has still shows as that mod.
+pub fn fill_from_records(mods: &mut [ModInfo], root: &Path) {
+    // Only a folder Hopper keeps records in: loading any other would import it.
+    if !root.join(crate::instances::HOPPER_FILE).is_file() {
+        return;
+    }
+    let Some(inst) = crate::instances::load(root) else { return };
+    let records: HashMap<String, &crate::instances::Addon> = inst
+        .addons
+        .iter()
+        .filter(|a| a.folder() == "mods" && !crate::install::is_bare(a))
+        .map(|a| (a.file_name.trim_end_matches(".disabled").to_lowercase(), a))
+        .collect();
+    for m in mods {
+        let Some(a) = records.get(&m.file_name.to_lowercase()) else { continue };
+        m.project_id = a.project_id;
+        m.icon = a.icon.clone();
+        if !a.name.is_empty() {
+            m.mod_name = a.name.clone();
+        }
+        if m.side.is_empty() {
+            m.side = a.env.clone();
+        }
     }
 }
 
@@ -1703,6 +1732,30 @@ mod tests {
             wont_sync: off.then(|| TURNED_OFF.into()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn server_jars_take_their_looks_from_the_servers_records() {
+        use crate::instances::Addon;
+        let root = std::env::temp_dir().join(format!("hopper-records-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let record = Addon {
+            file_name: "Nei-1.4.jar".into(),
+            name: "NEI Features".into(),
+            icon: "https://x/nei.png".into(),
+            env: "client".into(),
+            project_id: 7,
+            class_id: crate::cf::CLASS_MODS,
+            ..Default::default()
+        };
+        Instance { root: root.clone(), addons: vec![record], ..Default::default() }.save().unwrap();
+        let jar = |f: &str| ModInfo { file_name: f.into(), mod_name: "from the jar".into(), ..Default::default() };
+        let mut mods = vec![jar("nei-1.4.jar"), jar("other.jar")];
+        fill_from_records(&mut mods, &root);
+        let m = &mods[0];
+        assert_eq!((m.project_id, m.mod_name.as_str(), m.icon.as_str(), m.side.as_str()), (7, "NEI Features", "https://x/nei.png", "client"));
+        assert_eq!((mods[1].project_id, mods[1].mod_name.as_str()), (0, "from the jar"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

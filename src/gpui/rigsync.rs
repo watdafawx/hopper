@@ -1030,7 +1030,7 @@ impl SyncPanel {
                 match diff {
                     Ok((d, note)) => {
                         this.store.update(cx, |s, _| {
-                            for m in d.iter().filter_map(|e| e.client.as_ref()) {
+                            for m in d.iter().filter_map(|e| e.client.as_ref().or(e.server.as_ref())) {
                                 s.want_image(&m.icon);
                             }
                         });
