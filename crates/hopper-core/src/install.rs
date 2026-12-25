@@ -77,12 +77,29 @@ pub fn keep_history(new: &mut Addon, old: &Addon) {
         new.date_added = old.date_added.clone();
     }
     new.locked = old.locked;
+    new.locked_version = old.locked_version.clone();
     new.cf_locked = old.cf_locked;
     new.enabled = old.enabled;
     // Another file of a pack mod (a version picked from Files, a roll
     // back, an update, a website download) is still the pack's mod, just
     // at another version; only a pack update decides it isn't.
     new.from_pack |= old.from_pack;
+}
+
+/// The entry for a jar dropped over another copy of the same mod (`old`, its
+/// entry, if it had one): it keeps what an update keeps and stays off when
+/// that copy was, and waits for identify like any dropped jar.
+pub fn dropped_entry(file_name: &str, mod_name: &str, old: Option<&Addon>, off: bool) -> Addon {
+    let mut new = Addon { file_name: file_name.into(), name: mod_name.into(), class_id: cf::CLASS_MODS, ..Default::default() };
+    if let Some(old) = old {
+        keep_history(&mut new, old);
+    }
+    new.enabled = !off;
+    // A pack mod with a name counts as named by the pack and is never looked up.
+    if new.from_pack {
+        new.name.clear();
+    }
+    new
 }
 
 /// Same file, ignoring case (Windows paths).
@@ -2407,6 +2424,7 @@ pub(crate) fn put_identified(inst: &mut Instance, mut a: Addon) {
             a.date_added = o.date_added;
         }
         a.locked |= o.locked;
+        a.cf_locked |= o.cf_locked;
         if a.locked_version.is_empty() {
             a.locked_version = o.locked_version;
         }

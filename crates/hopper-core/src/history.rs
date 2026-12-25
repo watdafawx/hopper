@@ -106,7 +106,7 @@ pub fn record(server: &Path, side: &str, root: &Path, results: &[SyncResult]) {
                 SyncOp::Copy { src, dst } => {
                     (Action::Copied, Some(src.clone()), Some(dst.clone()), dst)
                 }
-                SyncOp::Delete { path } => (Action::Removed, Some(path.clone()), None, path),
+                SyncOp::Delete { path } | SyncOp::Retire { path, .. } => (Action::Removed, Some(path.clone()), None, path),
                 // A jar turned off or on stays where it was: nothing to undo
                 // here (it's switched back like any other mod).
                 SyncOp::Disable { .. } | SyncOp::Enable { .. } => continue,

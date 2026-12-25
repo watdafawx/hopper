@@ -45,7 +45,8 @@ pub fn find(paths: &[PathBuf], mods_dir: &Path) -> Vec<Conflict> {
     if jars.is_empty() || !mods_dir.is_dir() {
         return Vec::new();
     }
-    let Ok(have) = scan::scan_folder(mods_dir) else { return Vec::new() };
+    // Turned-off jars too: a new version replaces one of those just the same.
+    let Ok(have) = hopper::rigsync::mods_with_off(mods_dir) else { return Vec::new() };
     jars.into_iter()
         .filter_map(|p| {
             let new = scan::scan_file(p);

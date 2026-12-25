@@ -284,7 +284,7 @@ fn op_path(op: &crate::model::SyncOp) -> &Path {
     use crate::model::SyncOp;
     match op {
         SyncOp::Copy { dst, .. } => dst,
-        SyncOp::Delete { path } | SyncOp::Disable { path } | SyncOp::Enable { path } => path,
+        SyncOp::Delete { path } | SyncOp::Retire { path, .. } | SyncOp::Disable { path } | SyncOp::Enable { path } => path,
     }
 }
 
@@ -293,7 +293,11 @@ fn op_path(op: &crate::model::SyncOp) -> &Path {
 /// one, so counting every operation together said "74 files" for a sync of
 /// 38 mods; "29 of 37" counts the copies alone.
 pub fn kind_places(ops: &[crate::model::SyncOp]) -> Vec<(usize, usize)> {
-    let kind = |op: &crate::model::SyncOp| std::mem::discriminant(op);
+    // An old jar's removal counts with the other removals.
+    let kind = |op: &crate::model::SyncOp| match op {
+        crate::model::SyncOp::Retire { path, .. } => std::mem::discriminant(&crate::model::SyncOp::Delete { path: path.clone() }),
+        _ => std::mem::discriminant(op),
+    };
     let mut seen: std::collections::HashMap<_, usize> = std::collections::HashMap::new();
     let mut at: Vec<usize> = Vec::with_capacity(ops.len());
     for op in ops {
@@ -313,7 +317,7 @@ pub fn step_line(op: &crate::model::SyncOp, remote: bool, from: Option<&str>, in
         SyncOp::Copy { .. } if from.is_some() => "Hopper Server is downloading mods",
         SyncOp::Copy { .. } if remote => "Uploading mods to the server",
         SyncOp::Copy { .. } => "Copying mods to the server",
-        SyncOp::Delete { .. } => "Removing old mods",
+        SyncOp::Delete { .. } | SyncOp::Retire { .. } => "Removing old mods",
         SyncOp::Disable { .. } => "Turning mods off",
         SyncOp::Enable { .. } => "Turning mods on",
     };
@@ -383,7 +387,7 @@ fn tally(diff: &[crate::model::DiffEntry], results: &[crate::model::SyncResult],
         let (name, _, _) = mod_of(diff, &owners, p);
         let slot = match &r.op {
             SyncOp::Copy { .. } => 0,
-            SyncOp::Delete { .. } => 1,
+            SyncOp::Delete { .. } | SyncOp::Retire { .. } => 1,
             SyncOp::Disable { .. } => 2,
             SyncOp::Enable { .. } => 3,
         };
@@ -391,7 +395,7 @@ fn tally(diff: &[crate::model::DiffEntry], results: &[crate::model::SyncResult],
             let verb = match &r.op {
                 SyncOp::Copy { .. } if remote => "upload",
                 SyncOp::Copy { .. } => "copy",
-                SyncOp::Delete { .. } => "remove",
+                SyncOp::Delete { .. } | SyncOp::Retire { .. } => "remove",
                 SyncOp::Disable { .. } => "turn off",
                 SyncOp::Enable { .. } => "turn on",
             };
@@ -678,7 +682,7 @@ pub fn update_server(
     for r in results.iter().filter(|r| r.ok) {
         match &r.op {
             crate::model::SyncOp::Copy { .. } => report.copied += 1,
-            crate::model::SyncOp::Delete { .. } => report.removed += 1,
+            crate::model::SyncOp::Delete { .. } | crate::model::SyncOp::Retire { .. } => report.removed += 1,
             crate::model::SyncOp::Disable { .. } => report.turned_off += 1,
             crate::model::SyncOp::Enable { .. } => report.turned_on += 1,
         }

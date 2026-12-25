@@ -34,6 +34,98 @@ fn changes_instance(paths: &[PathBuf]) -> bool {
     paths.iter().any(|p| !is_pack(p).unwrap_or(false))
 }
 
+/// Puts the dropped file `src` into `dir` as `name`, in place of whatever has
+/// that name there and of the jars `olds` (on or off). The new file is copied
+/// in whole before anything goes, so a failed copy changes nothing. It stays
+/// off when what it replaces was off, and keeps that mod's lock, date and pack
+/// mark. Returns its name on disk and whether it went over a file of the same
+/// name; `notes` gets old jars that couldn't be taken out.
+fn put_dropped(
+    inst: &mut instances::Instance,
+    src: &Path,
+    dir: &str,
+    name: &str,
+    olds: &[String],
+    notes: &mut Vec<String>,
+) -> anyhow::Result<(String, bool)> {
+    let folder = inst.root.join(dir);
+    std::fs::create_dir_all(&folder)?;
+    let part = folder.join(format!("{name}.hopper-tmp"));
+    if let Err(e) = std::fs::copy(src, &part) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e.into());
+    }
+    let on_disk = |n: &str| [n.to_string(), format!("{n}.disabled")].into_iter().filter(|f| folder.join(f).is_file()).collect::<Vec<_>>();
+    let same = on_disk(name);
+    let others: Vec<String> = olds.iter().filter(|o| !o.eq_ignore_ascii_case(name)).flat_map(|o| on_disk(o)).collect();
+    let replaced: Vec<&String> = same.iter().chain(&others).collect();
+    let off = !replaced.is_empty() && replaced.iter().all(|f| f.ends_with(".disabled"));
+    let disk = if off { format!("{name}.disabled") } else { name.to_string() };
+    // An entry under this name stays as it is. Else the replaced mod's entry
+    // is handed to the new name, read before anything removes it.
+    let entry = |n: &str| inst.addons.iter().find(|a| a.folder() == "mods" && a.file_name.eq_ignore_ascii_case(n));
+    let kept = dir == "mods" && entry(name).is_some();
+    let old = (dir == "mods" && !kept).then(|| olds.iter().find_map(|o| entry(o)).cloned()).flatten();
+
+    // Set aside only what stands where the new file goes (on or off).
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let mut aside: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let placed = (|| -> anyhow::Result<()> {
+        for f in &same {
+            let path = folder.join(f);
+            if let Some(saved) = hopper::sync::backup_into(&inst.root, &path)? {
+                aside.push((path, saved));
+            }
+        }
+        std::fs::rename(&part, folder.join(&disk))?;
+        Ok(())
+    })();
+    if let Err(e) = placed {
+        for (path, saved) in aside {
+            if let Err(x) = std::fs::rename(&saved, &path) {
+                notes.push(format!("{}: it's in History now ({x})", path.display()));
+            }
+        }
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    if !same.is_empty() {
+        notes.push(format!("{name} replaced; undo it from History"));
+        if let Some(f) = hopper::backups::newest_aside(&inst.root, &format!("{dir}/{name}"), since) {
+            hopper::backups::note_replaced(&f, name);
+        }
+    }
+    // The new file is in: now the old versions under other names go.
+    for f in &others {
+        let bare = f.trim_end_matches(".disabled");
+        let r = match inst.addons.iter().position(|a| a.folder() == "mods" && a.file_name.eq_ignore_ascii_case(bare)) {
+            Some(i) => {
+                inst.addons[i].enabled = !f.ends_with(".disabled");
+                hopper::install::remove(inst, i)
+            }
+            None => hopper::install::remove_loose_file(inst, f),
+        };
+        match r {
+            Ok(()) => notes.push(format!("{bare} replaced; undo it from History")),
+            Err(e) => notes.push(format!("{bare}: {e:#}")),
+        }
+    }
+    if kept {
+        if let Some(a) = inst.addons.iter_mut().find(|a| a.folder() == "mods" && a.file_name.eq_ignore_ascii_case(name)) {
+            a.enabled = !off;
+        }
+        inst.save()?;
+    } else if let Some(old) = old {
+        let title = hopper::scan::scan_file(&folder.join(&disk)).mod_name;
+        let mut new = hopper::install::dropped_entry(name, &title, Some(&old), off);
+        // A swap under one name is History's "Replaced" row, not an add too.
+        new.found = !same.is_empty();
+        inst.addons.push(new);
+        inst.save()?;
+    }
+    Ok((disk, !same.is_empty()))
+}
+
 impl Store {
     /// Switches files on or off (renames to and from `.disabled`). A jar the
     /// running game holds open switches once the game lets go; the Mods tab
@@ -232,21 +324,28 @@ impl Store {
         let lane = target.as_ref().filter(|_| changes_instance(&paths)).map(|i| i.root.clone());
         let title = format!("Adding {} dropped files", paths.len());
         let work = move |job: &hopper::jobs::Job| -> anyhow::Result<Msg> {
-            // Older versions of mods being replaced go to Backups first.
             let mut target = target;
             if let Some(inst) = target.as_mut() {
                 fresh(inst);
-                for f in &replace_old {
-                    let r = match inst.addons.iter().position(|a| a.file_name.eq_ignore_ascii_case(f) && a.folder() == "mods") {
-                        Some(i) => hopper::install::remove(inst, i),
-                        None => hopper::install::remove_loose_file(inst, f),
-                    };
-                    match r {
-                        Ok(()) => job.note(format!("{f} replaced; undo it from History")),
-                        Err(e) => job.note(format!("{f}: {e:#}")),
-                    }
-                }
             }
+            // One drop is one History row: what goes and what comes in.
+            let _row = target.as_ref().map(|i| hopper::actor::batch(&i.root, hopper::actor::Who::you()));
+            // Which mod each old version being replaced is, to hand it to the
+            // dropped jar of the same mod.
+            let mut replace_old: Vec<(String, String)> = match target.as_ref().filter(|_| !replace_old.is_empty()) {
+                Some(inst) => {
+                    let have = hopper::rigsync::mods_with_off(&inst.mods_dir()).unwrap_or_default();
+                    replace_old
+                        .into_iter()
+                        .map(|f| {
+                            let id = have.iter().find(|m| m.file_name.eq_ignore_ascii_case(&f)).map(|m| m.mod_id.clone());
+                            (f, id.unwrap_or_default())
+                        })
+                        .collect()
+                }
+                None => Vec::new(),
+            };
+            let mut mods_added = false;
             let mut jars: Vec<String> = Vec::new();
             let mut last = None;
             let mut failed = 0;
@@ -264,7 +363,7 @@ impl Store {
                         last = Some(inst.root);
                         return Ok(());
                     }
-                    let Some(inst) = &target else {
+                    let Some(inst) = &mut target else {
                         job.note(format!("{name}: pick an instance first"));
                         return Ok(());
                     };
@@ -279,21 +378,29 @@ impl Store {
                         || folder.starts_with("config/")
                         || folder.starts_with("global_packs/");
                     let dir = if lower.ends_with(".jar") && !packs { "mods" } else { folder.as_str() };
-                    let dest = inst.root.join(dir).join(&name);
-                    std::fs::create_dir_all(inst.root.join(dir))?;
-                    // Something already there with that name is kept aside.
-                    if dest.exists() {
-                        let stamp = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map_or(0, |d| d.as_secs());
-                        let keep = inst.root.join(".hopper-backups").join(stamp.to_string()).join(dir);
-                        std::fs::create_dir_all(&keep)?;
-                        std::fs::rename(&dest, keep.join(&name))?;
-                        job.note(format!("{name} replaced; undo it from History"));
+                    let mut olds = Vec::new();
+                    if dir == "mods" && !replace_old.is_empty() {
+                        let id = hopper::scan::scan_file(p).mod_id;
+                        let stem = hopper::serverpack::jar_stem(&name);
+                        replace_old.retain(|(old, old_id)| {
+                            let same = (!id.is_empty() && *old_id == id) || hopper::serverpack::jar_stem(old) == stem;
+                            if same {
+                                olds.push(old.clone());
+                            }
+                            !same
+                        });
                     }
-                    std::fs::copy(p, &dest)?;
+                    let mut notes = Vec::new();
+                    let put = put_dropped(inst, p, dir, &name, &olds, &mut notes);
+                    for n in notes {
+                        job.note(n);
+                    }
+                    let (disk, swapped) = put?;
                     if dir == "mods" {
-                        jars.push(name.clone());
+                        mods_added = true;
+                        if !swapped {
+                            jars.push(disk);
+                        }
                     }
                     Ok(())
                 })();
@@ -307,7 +414,7 @@ impl Store {
             }
             match target {
                 Some(mut inst) => {
-                    if !jars.is_empty() {
+                    if mods_added {
                         let n = hopper::install::identify_dropped(&mut inst, &jars, job)?;
                         let jars = jars.len();
                         job.detail(format!(
@@ -330,6 +437,61 @@ impl Store {
 mod dropped_tests {
     use super::changes_instance;
     use std::io::Write as _;
+
+    /// A jar of the Fabric mod "m"; `salt` makes the bytes differ.
+    fn jar(path: &std::path::Path, salt: &str) {
+        let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        z.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(br#"{"id":"m","name":"M","version":"1"}"#).unwrap();
+        z.start_file("salt", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(salt.as_bytes()).unwrap();
+        z.finish().unwrap();
+    }
+
+    #[test]
+    fn a_dropped_version_keeps_the_mods_state_and_a_failed_copy_changes_nothing() {
+        use hopper::instances::{Addon, Instance};
+        let root = std::env::temp_dir().join(format!("hopper-put-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mods = root.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        jar(&mods.join("m-1.jar.disabled"), "1");
+        let new = root.join("m-2.jar");
+        jar(&new, "2");
+        let mut inst = Instance { name: "t".into(), root: root.clone(), ..Default::default() };
+        inst.addons.push(Addon {
+            file_name: "m-1.jar".into(),
+            name: "M".into(),
+            class_id: hopper::cf::CLASS_MODS,
+            locked: true,
+            from_pack: true,
+            date_added: "2020-01-01T00:00:00Z".into(),
+            ..Default::default()
+        });
+        inst.save().unwrap();
+        let olds = ["m-1.jar".to_string()];
+        let mut notes = Vec::new();
+
+        // The dropped file is gone by the time it's copied: nothing changes.
+        assert!(super::put_dropped(&mut inst, &root.join("gone.jar"), "mods", "m-2.jar", &olds, &mut notes).is_err());
+        assert!(mods.join("m-1.jar.disabled").is_file());
+        assert_eq!(inst.addons.len(), 1);
+        assert_eq!(std::fs::read_dir(&mods).unwrap().count(), 1);
+
+        let (disk, swapped) = super::put_dropped(&mut inst, &new, "mods", "m-2.jar", &olds, &mut notes).unwrap();
+        assert_eq!((disk.as_str(), swapped), ("m-2.jar.disabled", false));
+        assert!(mods.join("m-2.jar.disabled").is_file() && !mods.join("m-1.jar.disabled").exists());
+        let a = &inst.addons[..];
+        assert_eq!(a.len(), 1, "{a:?}");
+        assert_eq!((a[0].file_name.as_str(), a[0].enabled, a[0].locked, a[0].from_pack), ("m-2.jar", false, true, true));
+        assert_eq!(a[0].date_added, "2020-01-01T00:00:00Z");
+
+        // The same name again, over the turned-off copy: still off, still one.
+        let (disk, swapped) = super::put_dropped(&mut inst, &new, "mods", "m-2.jar", &[], &mut notes).unwrap();
+        assert_eq!((disk.as_str(), swapped), ("m-2.jar.disabled", true));
+        assert!(!mods.join("m-2.jar").exists() && inst.addons.len() == 1 && inst.addons[0].locked);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn only_packs_stay_out_of_the_instances_queue() {

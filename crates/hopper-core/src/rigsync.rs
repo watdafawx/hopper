@@ -1203,6 +1203,8 @@ pub fn pull(rows: &[DiffEntry], inst: &Instance, server: &ServerInfo) -> Vec<Syn
     let mut ops = Vec::new();
     for d in rows {
         let Some(s) = &d.server else { continue };
+        let dst = inst.mods_dir().join(&s.file_name);
+        let mut old = None;
         // A turned-off server copy isn't what runs there: nothing to take down.
         if s.off {
             continue;
@@ -1214,17 +1216,15 @@ pub fn pull(rows: &[DiffEntry], inst: &Instance, server: &ServerInfo) -> Vec<Syn
                 if let Some(c) = &d.client
                     && !c.file_name.eq_ignore_ascii_case(&s.file_name)
                 {
-                    ops.push(SyncOp::Delete {
-                        path: inst.mods_dir().join(&c.file_name),
-                    });
+                    old = Some(inst.mods_dir().join(&c.file_name));
                 }
             }
             _ => continue,
         }
-        ops.push(SyncOp::Copy {
-            src: server.mods_dir().join(&s.file_name),
-            dst: inst.mods_dir().join(&s.file_name),
-        });
+        ops.push(SyncOp::Copy { src: server.mods_dir().join(&s.file_name), dst: dst.clone() });
+        if let Some(path) = old {
+            ops.push(SyncOp::Retire { path, by: dst });
+        }
     }
     ops
 }
@@ -1653,7 +1653,7 @@ mod tests {
         let deleted: Vec<String> = ops
             .iter()
             .filter_map(|op| match op {
-                SyncOp::Delete { path } => path.file_name().map(|f| f.to_string_lossy().into_owned()),
+                SyncOp::Delete { path } | SyncOp::Retire { path, .. } => path.file_name().map(|f| f.to_string_lossy().into_owned()),
                 _ => None,
             })
             .collect();
@@ -2057,7 +2057,7 @@ mod tests {
         let srv = Path::new("srv").join("mods");
         let ops = crate::sync::plan(&diff, Path::new("pack/mods"), &srv);
         assert!(
-            matches!(&ops[..], [SyncOp::Copy { dst, .. }, SyncOp::Delete { path }]
+            matches!(&ops[..], [SyncOp::Copy { dst, .. }, SyncOp::Retire { path, .. }]
                 if dst.ends_with("advancementframes-1.21-2.3.2-neoforge.jar") && path.ends_with("advancementframes-1.21-2.3.0-neoforge.jar.disabled")),
             "{ops:?}"
         );
@@ -2340,8 +2340,8 @@ mod tests {
         d.server.as_mut().unwrap().file_name = "a-2.jar".into();
         let ops = pull(std::slice::from_ref(&d), &inst("I"), &server);
         assert!(matches!(&ops[..], [
-            SyncOp::Delete { path },
             SyncOp::Copy { src, dst },
+            SyncOp::Retire { path, .. },
         ] if path.ends_with("mods/a.jar") && src.ends_with("S/mods/a-2.jar") && dst.ends_with("mods/a-2.jar")));
         // Same name: overwritten in place, nothing deleted.
         let same = entry(DiffStatus::ClientNewer, "both", false);

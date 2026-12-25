@@ -334,7 +334,7 @@ pub fn push(m: &Mirror, results: &mut [SyncResult]) {
 fn server_rel(m: &Mirror, op: &SyncOp) -> Option<String> {
     match op {
         SyncOp::Copy { dst, .. } => rel_in(m, dst),
-        SyncOp::Delete { path } | SyncOp::Disable { path } | SyncOp::Enable { path } => rel_in(m, path),
+        SyncOp::Delete { path } | SyncOp::Retire { path, .. } | SyncOp::Disable { path } | SyncOp::Enable { path } => rel_in(m, path),
     }
 }
 
@@ -351,7 +351,18 @@ pub fn push_with(r: &mut dyn Remote, m: &Mirror, results: &mut [SyncResult]) {
     let mut idx = load_index(&m.root);
     let mut made_backups = false;
     let mut touched_dirs: Vec<String> = Vec::new();
-    for x in results.iter_mut().filter(|x| x.ok) {
+    for i in 0..results.len() {
+        // The new jar didn't get there: the old one stays there too.
+        let kept = crate::sync::keeps_old(&results[i].op, &results[..i]);
+        let x = &mut results[i];
+        if !x.ok {
+            continue;
+        }
+        if kept {
+            x.ok = false;
+            x.error = Some(crate::sync::KEPT_OLD.into());
+            continue;
+        }
         let Some(rel) = server_rel(m, &x.op) else { continue };
         let remote = join(&m.folder, &rel);
         let dir = rel.rsplit_once('/').map(|d| d.0.to_string()).unwrap_or_default();

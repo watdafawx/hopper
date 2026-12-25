@@ -19,9 +19,8 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use hopper_core::actor::Who;
 use hopper_core::backups::Saved;
-use hopper_core::cf;
 use hopper_core::install;
-use hopper_core::instances::{Addon, Instance};
+use hopper_core::instances::Instance;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path as FsPath;
@@ -191,7 +190,7 @@ fn place(
     // The same mod already on the server: by its id from the jar, not
     // by file name (a new version usually has another name); the same
     // file name is the same mod whatever the jar says.
-    let found: Vec<_> = hopper_core::scan::scan_folder(&mods)?
+    let found: Vec<_> = hopper_core::rigsync::mods_with_off(&mods)?
         .into_iter()
         .filter(|m| m.file_name.eq_ignore_ascii_case(name) || (!new.mod_id.is_empty() && m.mod_id == new.mod_id))
         .collect();
@@ -222,6 +221,16 @@ fn place(
     };
     // One row in History for all of it, in the name of whoever dropped it.
     let _row = hopper_core::actor::batch(&inst.root, by);
+    // What the replaced mod keeps (read before its entry goes): the entry of
+    // the same file name, else of another copy. Off stays off.
+    let old = replacing
+        .then(|| {
+            let by_name = |f: &str| inst.addons.iter().find(|a| a.folder() == "mods" && a.file_name.eq_ignore_ascii_case(f));
+            by_name(name).or_else(|| found.iter().find_map(|m| by_name(&m.file_name))).cloned()
+        })
+        .flatten();
+    let off = replacing && found.iter().all(|m| m.off);
+    let to = if off { hopper_core::sync::disabled_path(dest) } else { dest.to_path_buf() };
     // The jars set aside, as History holds them.
     let mut set_aside: Vec<Saved> = Vec::new();
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
@@ -243,7 +252,7 @@ fn place(
             }
         }
     }
-    if let Err(x) = rename(part, dest) {
+    if let Err(x) = rename(part, &to) {
         put_back(&mut inst, &set_aside);
         let _ = std::fs::remove_file(part);
         return Err(anyhow::Error::from(x).context(format!("moving {name} into mods")));
@@ -256,15 +265,11 @@ fn place(
         hopper_core::backups::note_replaced(old, name);
     }
     inst.addons.retain(|a| !(a.folder() == "mods" && a.file_name.eq_ignore_ascii_case(name)));
-    inst.addons.push(Addon {
-        file_name: name.to_string(),
-        name: if new.mod_name.is_empty() { name.to_string() } else { new.mod_name.clone() },
-        enabled: true,
-        class_id: cf::CLASS_MODS,
-        // Only a named jar that is there: nothing to add to History a second time.
-        found: swapped,
-        ..Default::default()
-    });
+    let mod_name = if new.mod_name.is_empty() { name } else { &new.mod_name };
+    let mut entry = install::dropped_entry(name, mod_name, old.as_ref(), off);
+    // Only a named jar that is there: nothing to add to History a second time.
+    entry.found = swapped;
+    inst.addons.push(entry);
     if let Err(x) = inst.save() {
         // The jar is in; only the note is missing.
         log::warn!("mod upload {name}: History couldn't note it: {x:#}");
@@ -513,6 +518,29 @@ mod tests {
         let added = rows(&root).into_iter().find(|f| f.change == Change::Added && f.name == "ferritecore-2.jar").unwrap();
         hopper_core::undo::undo(&mut inst(&root), &added).unwrap();
         assert_eq!((mod_bytes(&root, "ferritecore-1.jar"), mod_bytes(&root, "ferritecore-2.jar")), (Some(a), None));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_new_version_over_a_locked_off_mod_stays_locked_and_off() {
+        let root = server("keeps");
+        upload(&root, "ferritecore-1.jar", &jar("ferritecore", "a"), "ask").unwrap().unwrap();
+        let mut i = inst(&root);
+        let at = crate::mods_api::index_of(&mut i, "ferritecore-1.jar").unwrap();
+        i.addons[at].locked = true;
+        i.addons[at].from_pack = true;
+        i.addons[at].date_added = "2020-01-01T00:00:00Z".into();
+        install::set_enabled(&mut i, at, false).unwrap();
+        let b = jar("ferritecore", "b");
+        // The turned-off copy is still the same mod: asked about.
+        assert_eq!(upload(&root, "ferritecore-2.jar", &b, "ask").unwrap().unwrap_err()["conflict"]["old_file"], "ferritecore-1.jar");
+        upload(&root, "ferritecore-2.jar", &b, "replace").unwrap().unwrap();
+        assert_eq!(mod_bytes(&root, "ferritecore-2.jar.disabled"), Some(b));
+        assert!(mod_bytes(&root, "ferritecore-2.jar").is_none() && mod_bytes(&root, "ferritecore-1.jar.disabled").is_none());
+        let a = inst(&root).addons;
+        assert_eq!(a.len(), 1, "{a:?}");
+        assert_eq!((a[0].file_name.as_str(), a[0].enabled, a[0].locked, a[0].from_pack), ("ferritecore-2.jar", false, true, true));
+        assert_eq!(a[0].date_added, "2020-01-01T00:00:00Z");
         let _ = std::fs::remove_dir_all(&root);
     }
 
