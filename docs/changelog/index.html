@@ -148,6 +148,24 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-128-2"><div class="relhead"><h2>Hopper 0.128.2 · Hopper Server 0.104.1</h2><span class="when">25 Dec 2026</span></div>
+<article class="cl">
+      <h3>Replacing a mod keeps it safe</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>A failed copy could lose a mod, and a newer jar came back unlocked and on.</dd><dt>After</dt><dd>The old jar stays until the new one is in. Lock, off switch and date carry over, and dropping on a server asks what to do.</dd></dl>
+      <div><span class="tag ok">seen on screen</span><ul class="tested"><li>Drops on an instance, a server on this PC and a paired server, with throwaway mods. Syncs were not tried on screen.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Server pages match between the two apps</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>Settings could overwrite newer changes, files dropped on a server could land in an instance, and crash cards disagreed.</dd><dt>After</dt><dd>Saving keeps newer changes, drops stay with the server, pack mods ask before changing, and the crash cards agree.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Checked with throwaway servers. A live stuck server and a restore of a full backup were not tried.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Friends and groups</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>Removals from an older pack could apply before you answered, and skipped mods came back.</dd><dt>After</dt><dd>They wait for your answer, skipped mods stay skipped, and Undo goes all the way back.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Covered by tests. Not tried between two real accounts.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Stronger checks in Hopper Server</h3><dl class="ft"><dt>Apps</dt><dd>Hopper Server.</dd><dt>After</dt><dd>File names, pack update requests and version names from a signed-in user are checked much more strictly. Updating is recommended.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Covered by automated tests.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-128-1"><div class="relhead"><h2>Hopper 0.128.1</h2><span class="when">25 Dec 2026</span></div>
 <article class="cl">
       <h3>Animated mod icons no longer stay on screen</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>Switching to an instance or tab with nothing in its list left animated icons painted over it.</dd><dt>After</dt><dd>The empty list shows clean.</dd></dl>
