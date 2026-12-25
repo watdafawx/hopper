@@ -13,11 +13,12 @@ use crate::store::{Store, StoreEvent};
 use crate::widgets;
 use gpui_kit::assets::IconName;
 
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hopper::crashdetect::{Crash, NeedStatus};
 use hopper::instances::Addon;
@@ -412,10 +413,13 @@ impl ServerLogsView {
 
     /// "<mod> needs <id> [Install]", as the instance's card and Hopper
     /// Server's show it.
-    fn needs_rows(&mut self, rel: &str, c: &Crash, needs: &std::collections::BTreeMap<String, NeedStatus>, link: &dyn Fn(&str, &str, &App) -> AnyElement, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn needs_rows(&mut self, rel: &str, c: &Crash, needs: &std::collections::BTreeMap<String, NeedStatus>, link: &dyn Fn(&str, &str, &App) -> AnyElement, cx: &mut Context<Self>) -> crate::crash_card::Needs {
         let theme = cx.theme().clone();
-        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut out = crate::crash_card::Needs::default();
         for (i, s) in c.suspects.iter().filter(|s| !s.knock_on).enumerate() {
+            if !s.needs.is_empty() && s.needs.iter().all(|(id, _)| needs.get(id) == Some(&NeedStatus::Installed)) {
+                out.met.push(s.file_name.clone());
+            }
             for (k, (id, ver)) in s.needs.iter().enumerate() {
                 let label = if ver.is_empty() { format!("Needs {id}") } else { format!("Needs {id} {ver}") };
                 let row = h_flex()
@@ -425,14 +429,17 @@ impl ServerLogsView {
                     .child(link(&s.file_name, &format!("needs{i}:{k}"), cx))
                     .child(div().text_sm().font_family(theme.mono_font_family.clone()).text_color(crate::theme::chip_ink(theme.warning)).child(label));
                 let row = match needs.get(id) {
-                    Some(NeedStatus::Installed) => row.child(widgets::done_mark(ElementId::Name(format!("srv-crash-have:{i}:{k}").into()), "Installed", true, cx)),
+                    Some(NeedStatus::Installed) => row
+                        .child(widgets::done_mark(ElementId::Name(format!("srv-crash-have:{i}:{k}").into()), "Installed", true, cx))
+                        .child(widgets::caption("Start the server to try again.", cx).text_xs()),
                     Some(NeedStatus::Loader) => row.child(widgets::caption("Change it in the loader versions", cx).text_xs()),
                     _ => {
                         let (rel, id) = (rel.to_string(), id.clone());
+                        let main = !std::mem::replace(&mut out.missing, true);
                         row.child(
                             Button::new(ElementId::Name(format!("srv-crash-need:{i}:{k}").into()))
-                                .small()
-                                .outline()
+                                .when(main, |b| b.primary())
+                                .when(!main, |b| b.outline())
                                 .icon(IconName::Download)
                                 .label("Install")
                                 .tooltip("From Modrinth or CurseForge, with what it needs")
@@ -441,10 +448,10 @@ impl ServerLogsView {
                         )
                     }
                 };
-                rows.push(row.into_any_element());
+                out.rows.push(row.into_any_element());
             }
         }
-        (!rows.is_empty()).then(|| v_flex().gap_2().children(rows).into_any_element())
+        out
     }
 
     /// Shows pane `pane`, opening its log.
@@ -714,9 +721,7 @@ impl ServerLogsView {
         };
         let latest = self.crashes.newest() == Some(r.rel.as_str());
         let mut extras: Vec<AnyElement> = Vec::new();
-        if latest {
-            extras.extend(self.needs_rows(&r.rel, &c, &card.needs, &link, cx));
-        }
+        let needs = if latest { self.needs_rows(&r.rel, &c, &card.needs, &link, cx) } else { Default::default() };
         extras.extend(self.switch_box(root, &r.rel, &c, running_now, &link, cx));
         if let Some(n) = c.lingered_note() {
             extras.push(crate::crash_view::note_text(n, cx).into_any_element());
@@ -760,6 +765,7 @@ impl ServerLogsView {
             times,
             head_buttons: Vec::new(),
             extras,
+            needs,
             updates_root: None,
             history,
             peek: Rc::new(move |project, _, cx| {

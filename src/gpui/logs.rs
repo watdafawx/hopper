@@ -796,7 +796,6 @@ impl LogsView {
         // The instance's own parts under the answer: mods it needs, a
         // version that works, a config setting, and playing once mods are off.
         let mut extras: Vec<AnyElement> = Vec::new();
-        extras.extend(self.needs_rows(root, c, cx));
         let first = crash_switch::settings_first(c);
         if first {
             extras.extend(self.config_switches(root, c, None, cx));
@@ -881,6 +880,7 @@ impl LogsView {
             times,
             head_buttons,
             extras,
+            needs: self.needs_rows(root, c, cx),
             updates_root: Some(root.to_path_buf()),
             history: Some(Rc::new(move |w, cx| crate::backups_view::open(store_h.clone(), root_h.clone(), w, cx))),
             peek: Rc::new(move |project, _, cx| {
@@ -894,13 +894,14 @@ impl LogsView {
 
     /// "<mod> needs <id> [Install]" for the crash's mods that need one that
     /// isn't there.
-    fn needs_rows(&mut self, root: &Path, c: &hopper::crashdetect::Crash, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use hopper::crashdetect::Certainty;
+    fn needs_rows(&mut self, root: &Path, c: &hopper::crashdetect::Crash, cx: &mut Context<Self>) -> crate::crash_card::Needs {
         let theme = cx.theme().clone();
         let store = self.store.read(cx);
-        let inst = store.instance(root)?;
-        let mut rows: Vec<AnyElement> = Vec::new();
-        for (i, s) in c.suspects.iter().filter(|s| s.certainty <= Certainty::Likely).enumerate() {
+        let mut needs = crate::crash_card::Needs::default();
+        let Some(inst) = store.instance(root) else { return needs };
+        let rows = &mut needs.rows;
+        for (i, s) in c.suspects.iter().filter(|s| !s.knock_on).enumerate() {
+            let mut met = !s.needs.is_empty();
             for (k, (id, ver)) in s.needs.iter().enumerate() {
                 let loader = ["minecraft", "neoforge", "forge", "fabricloader", "quilt_loader", "java"].contains(&id.as_str());
                 // Installed since the crash: a jar named like it that provides it.
@@ -908,6 +909,7 @@ impl LogsView {
                 let have = inst.addons.iter().filter(|a| a.enabled).any(|a| {
                     a.file_name.to_lowercase().replace(['_', '-'], "").contains(&loose) && hopper::deps::provides(&inst.addon_path(a)).iter().any(|p| p == id)
                 });
+                met &= have;
                 let label = if ver.is_empty() { format!("Needs {id}") } else { format!("Needs {id} {ver}") };
                 let (root3, id3) = (root.to_path_buf(), id.clone());
                 let row = h_flex()
@@ -918,13 +920,15 @@ impl LogsView {
                     .child(div().text_sm().font_family(theme.mono_font_family.clone()).text_color(crate::theme::chip_ink(theme.warning)).child(label));
                 let row = if have {
                     row.child(widgets::done_mark(ElementId::Name(format!("crash-have:{i}:{k}").into()), "Installed", true, cx))
+                        .child(widgets::caption("Play to try again.", cx).text_xs())
                 } else if loader {
                     row.child(widgets::caption("Change it in Settings › Loader", cx).text_xs())
                 } else {
+                    let main = !std::mem::replace(&mut needs.missing, true);
                     row.child(
                         Button::new(ElementId::Name(format!("crash-need:{i}:{k}").into()))
-                            .small()
-                            .outline()
+                            .when(main, |b| b.primary())
+                            .when(!main, |b| b.outline())
                             .icon(IconName::Download)
                             .label("Install")
                             .tooltip("From Modrinth or CurseForge, with what it needs")
@@ -933,8 +937,11 @@ impl LogsView {
                 };
                 rows.push(row.into_any_element());
             }
+            if met {
+                needs.met.push(s.file_name.clone());
+            }
         }
-        (!rows.is_empty()).then(|| v_flex().gap_2().children(rows).into_any_element())
+        needs
     }
     /// Mods whose mixins failed in the current or last game: no crash (yet),
     /// but worth knowing when something misbehaves.

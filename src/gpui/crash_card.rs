@@ -111,9 +111,11 @@ pub struct Shown<'a> {
     pub times: Option<(usize, i64)>,
     /// Extra buttons in the head (Close game, Dismiss).
     pub head_buttons: Vec<AnyElement>,
-    /// The host's own parts under the answer (config settings, mods to
-    /// install, "Play without it").
+    /// The host's own parts under the answer (config settings,
+    /// "Play without it").
     pub extras: Vec<AnyElement>,
+    /// Mods the crash says are missing, inside the answer.
+    pub needs: Needs,
     /// Where "Check for an update" looks (an instance's root).
     pub updates_root: Option<PathBuf>,
     /// Opens History (See what changed).
@@ -121,6 +123,19 @@ pub struct Shown<'a> {
     /// Opens a mod's page beside the card.
     pub peek: Rc<dyn Fn(u64, &mut Window, &mut App)>,
     pub info: &'a dyn Fn(&str, &App) -> ModInfo,
+}
+
+/// The mods a crash says are missing, as the host shows them: a row each,
+/// with Install.
+#[derive(Default)]
+pub struct Needs {
+    pub rows: Vec<AnyElement>,
+    /// One can still be installed: the first row's Install is the answer's
+    /// filled button, so no other is.
+    pub missing: bool,
+    /// Suspects (files) that have all they need now: "Add what it needs" is
+    /// done.
+    pub met: Vec<String>,
 }
 
 /// A view that shows a crash card: the crash list's host, with the fixes.
@@ -245,7 +260,9 @@ pub fn render<V: CardHost>(this: &mut V, mut s: Shown, cx: &mut Context<V>) -> A
     };
     let play = first_open(this, s.root, s.crash, cx);
     let bar = load_bar(&card, &s, play.then(|| k.clone()), cx);
-    let answer = answer(this, &card, &s, &k, cx);
+    let rows = std::mem::take(&mut s.needs.rows);
+    let needs = (!rows.is_empty()).then(|| v_flex().gap_2().children(rows).into_any_element());
+    let answer = answer(this, &card, &s, &k, needs, cx);
     let notes = notes(this, &card, &s, cx);
     let footer = footer(this, &s, cx);
     let details = this.card_state().details_open.then(|| details(this, &card, &s, cx));
@@ -475,7 +492,7 @@ fn big_icon(s: &Shown, file: &str, ring: Option<Hsla>, cx: &App) -> AnyElement {
 }
 
 /// The answer, by how sure Hopper is.
-fn answer<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, cx: &mut Context<V>) -> AnyElement {
+fn answer<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, needs: Option<AnyElement>, cx: &mut Context<V>) -> AnyElement {
     let theme = cx.theme().clone();
     let what = if card.server { "server" } else { "game" };
     let heading = |parts: Vec<AnyElement>| crate::crash_view::sentence(parts).text_xl().font_semibold();
@@ -508,6 +525,7 @@ fn answer<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, cx: &mut C
             v_flex()
                 .gap_4()
                 .child(top)
+                .children(needs)
                 .child(buttons)
                 .when(failed > 0, |d| {
                     d.child(div().text_sm().text_color(theme.muted_foreground).child(if failed == 1 {
@@ -543,6 +561,7 @@ fn answer<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, cx: &mut C
             v_flex()
                 .gap_4()
                 .child(top)
+                .children(needs)
                 .child(narrowed_buttons(this, card, s, k, candidates, act_on.as_deref(), cx))
                 .into_any_element()
         }
@@ -554,6 +573,7 @@ fn answer<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, cx: &mut C
                 .child(div().text_xl().font_semibold().child(format!("It stopped in one of these {n} mods.")))
                 .child(div().text_sm().text_color(theme.muted_foreground).whitespace_normal().child(narrowed_line(card, candidates, s, cx)))
                 .child(tiles)
+                .children(needs)
                 .child(narrowed_buttons(this, card, s, k, candidates, act_on.as_deref(), cx))
                 .into_any_element()
         }
@@ -564,7 +584,7 @@ fn answer<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, cx: &mut C
             // before" can be hundreds of changes that had nothing to do with it.
             let undo = s.latest && card.changes.since.is_some() && changed.iter().any(|e| undoable(e, s));
             let blocked = s.blocked;
-            let mut row = h_flex().gap_3().flex_wrap().child(ai_button(this, s, k, true, cx));
+            let mut row = h_flex().gap_3().flex_wrap().items_center().child(ai_button(this, s, k, !s.needs.missing, cx));
             if !changed.is_empty() {
                 if let Some(open) = s.history.clone() {
                     row = row.child(
@@ -596,6 +616,7 @@ fn answer<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, cx: &mut C
                 .gap_4()
                 .child(div().text_xl().font_semibold().child("Hopper can't tell which mod this was."))
                 .child(div().text_sm().text_color(theme.muted_foreground).whitespace_normal().child(line))
+                .children(needs)
                 .child(row)
                 .when(!stuck.is_empty(), |d| {
                     d.child(widgets::caption(format!("Undo can't change {}: History no longer keeps the older copy.", and_list(&stuck)), cx).whitespace_normal())
@@ -639,7 +660,7 @@ fn notes<V: CardHost>(this: &V, card: &Card, s: &Shown, cx: &App) -> Option<AnyE
             .filter(|t| {
                 let t = t.to_lowercase();
                 let t = t.strip_prefix("or ").unwrap_or(&t);
-                !t.starts_with("turn off") && !t.starts_with("remove ")
+                !t.starts_with("turn off") && !t.starts_with("remove ") && !(s.needs.met.contains(&c.m.file_name) && t.starts_with("add what "))
             })
             .collect();
         if !steps.is_empty() {
@@ -876,7 +897,8 @@ fn sure_buttons<V: CardHost>(this: &mut V, card: &Card, s: &Shown, c: &Candidate
     }
     let mut row = h_flex().gap_3().flex_wrap().items_center();
     let rollback = rollback_of(c, s.root);
-    row = row.child(turn_off_button("crash-card-off", going(s, c, cx), &c.m, name.clone(), true, s.blocked, cx));
+    let main = !s.needs.missing;
+    row = row.child(turn_off_button("crash-card-off", going(s, c, cx), &c.m, name.clone(), main, s.blocked, cx));
     match rollback {
         Some(ch) => row = row.child(rollback_button("crash-card-rollback", ch, false, s.blocked, cx)),
         None => {
@@ -959,16 +981,16 @@ fn narrowed_buttons<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, 
     match lead {
         Some(c) => {
             let main: AnyElement = match rollback_of(c, s.root) {
-                Some(ch) => rollback_button("crash-card-act", ch, true, s.blocked, cx),
+                Some(ch) => rollback_button("crash-card-act", ch, !s.needs.missing, s.blocked, cx),
                 None => {
                     let name = name_of(s, c, cx);
-                    turn_off_button("crash-card-act", going(s, c, cx), &c.m, name, true, s.blocked, cx)
+                    turn_off_button("crash-card-act", going(s, c, cx), &c.m, name, !s.needs.missing, s.blocked, cx)
                 }
             };
             row = row.child(main).child(ai_button(this, s, k, false, cx));
         }
         None => {
-            row = row.child(ai_button(this, s, k, true, cx));
+            row = row.child(ai_button(this, s, k, !s.needs.missing, cx));
             // One candidate: its turn-off sits beside (the tiles carry their own).
             if one {
                 let c = &candidates[0];
