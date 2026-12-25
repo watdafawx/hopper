@@ -245,7 +245,10 @@ mod tests {
     use std::io::Write as _;
 
     fn zip_with(files: &[(&str, &str)]) -> std::path::PathBuf {
-        let p = std::env::temp_dir().join(format!("hopper-zipimport-{}-{}.zip", std::process::id(), files.len() * 7 + files[0].0.len()));
+        // Tests run side by side: each zip needs its own name.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("hopper-zipimport-{}-{n}.zip", std::process::id()));
         let mut w = zip::ZipWriter::new(fs::File::create(&p).unwrap());
         for (n, body) in files {
             w.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
