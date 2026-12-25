@@ -271,6 +271,18 @@ impl Addon {
     }
 }
 
+/// Whether a jar came with a CurseForge pack (`from_pack` in an instance or
+/// server whose `pack` is one), whatever site later knew it by its checksum.
+pub fn ships_with_cf_pack(pack: Option<&PackRef>, from_pack: bool) -> bool {
+    from_pack && pack.is_some_and(|p| p.mr_project.is_empty() && !crate::modrinth::is_mr(p.project_id))
+}
+
+/// Whether a mod's row carries the Modrinth tag: it names the site a mod was
+/// got from, so never one a CurseForge pack ships.
+pub fn modrinth_tag(pack: Option<&PackRef>, mr_project: &str, from_pack: bool) -> bool {
+    !mr_project.is_empty() && !ships_with_cf_pack(pack, from_pack)
+}
+
 /// Teaches the id registry a mod list's Modrinth projects and versions and
 /// followed sources (the numbers standing for them open nothing otherwise).
 pub fn teach_ids(addons: &mut [Addon]) {
@@ -1783,6 +1795,19 @@ impl Instance {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_jar_a_curseforge_pack_ships_has_no_modrinth_tag() {
+        let cf = PackRef { project_id: 925200, file_id: 1, ..Default::default() };
+        let mr = PackRef { project_id: crate::modrinth::num_id("abcdEFGH"), mr_project: "abcdEFGH".into(), ..Default::default() };
+        // Matched on Modrinth by checksum, or not known at all.
+        assert!(!modrinth_tag(Some(&cf), "gu7yAYhd", true));
+        assert!(!modrinth_tag(Some(&cf), "", true));
+        // Added by the player, shipped by a Modrinth pack, or no pack.
+        assert!(modrinth_tag(Some(&cf), "gu7yAYhd", false));
+        assert!(modrinth_tag(Some(&mr), "gu7yAYhd", true));
+        assert!(modrinth_tag(None, "gu7yAYhd", true));
+    }
+
     #[test]
     fn plain_names_only() {
         for ok in ["a.jar", "Some Mod [x].jar", "..a.jar", "pack"] {

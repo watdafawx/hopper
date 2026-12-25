@@ -289,6 +289,8 @@ pub enum StoreEvent {
     SessionSaved(PathBuf),
     /// Show a project's page beside an instance (a link in a changelog).
     Peek { root: PathBuf, project: u64 },
+    /// Search Browse for a mod to install into `root`.
+    Find { root: PathBuf, text: String },
     /// Show a project's page in Browse (a link in a description).
     Project(u64),
     /// Open a server's page (`compare`: on its Sync tab), from a menu
@@ -479,6 +481,8 @@ pub struct Store {
     /// Mods updated by a job, by instance, until the mods table has shown
     /// them as Updated and let them go ([`Store::forget_updates`]).
     recent_updates: Arc<Mutex<HashMap<PathBuf, Vec<Update>>>>,
+    /// [`Store::update_extras`].
+    update_extras: Arc<Mutex<HashMap<PathBuf, (Vec<hopper::install::Added>, Vec<hopper::install::Need>)>>>,
     /// Java downloads by key ("java-21", "graalvm-25"): their jobs.
     java_jobs: HashMap<String, u64>,
     /// Pages for the download window, and whether it's open.

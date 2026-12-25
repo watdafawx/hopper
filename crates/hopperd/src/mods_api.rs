@@ -286,7 +286,7 @@ pub(crate) fn note_offer(id: &str, inst: &Instance, project_id: u64, files: &[cf
         return false;
     }
     // Built outside the lock: it may ask a site for a missing mod's name.
-    let offer = offer_json(inst, a, &new, pack_mod(&PackMods::of(inst), a), &mut HashMap::new());
+    let offer = offer_json(inst, a, &new, pack_mod(&PackMods::of(inst), a));
     let mut g = checks();
     let Some(m) = g.as_mut() else { return false };
     let Some((_, v)) = m.get_mut(id) else { return false };
@@ -484,6 +484,8 @@ async fn list(
                 // Came with a sync or pack and not confirmed here yet: no updates until it is.
                 "src_trusted": a.source.as_ref().map(hopper_core::sources::trusted), "src_publisher": a.source.as_ref().map(|s| s.publisher.clone()),
                 "from_pack": no_list || pack_mod(&pack, a), "page": a.page, "author": a.author,
+                // No Modrinth tag on a jar a CurseForge pack ships.
+                "cf_shipped": hopper_core::instances::ships_with_cf_pack(inst.pack.as_ref(), pack_mod(&pack, a)),
                 "locked": a.locked, "file_id": id_str(a.file_id), "release_type": a.release_type,
                 // A mod the pack ships gets its offer as `pack_update`
                 // (its row's own Update), never `update` (Update all).
@@ -1039,12 +1041,9 @@ async fn updates(
         // just made): GitHub is asked again. Without it, an answer from the
         // last few minutes may stand.
         let ups = install::check_updates(&inst, if force { hopper_core::sources::Check::Manual } else { hopper_core::sources::Check::Auto })?;
-        // Names of required mods the server lacks, looked up once; `None`
-        // is one that's installed after all (from the other site).
-        let mut names: HashMap<u64, Option<String>> = HashMap::new();
         let mut list = offered(&inst, &pack, &ups)
             .into_iter()
-            .map(|(u, a, pack)| offer_json(&inst, a, u, pack, &mut names))
+            .map(|(u, a, pack)| offer_json(&inst, a, u, pack))
             .collect::<Vec<_>>();
         let last = checks().as_ref().and_then(|m| m.get(&e.id)).map(|(_, v)| v.clone()).unwrap_or_default();
         keep_found(&inst, &mut list, &last);
@@ -1074,22 +1073,10 @@ async fn updates(
 
 /// One offer as the update list keeps it and the web UI reads it. `names`
 /// holds required mods already looked up.
-fn offer_json(inst: &Instance, a: &Addon, u: &install::Update, pack: bool, names: &mut HashMap<u64, Option<String>>) -> Value {
+fn offer_json(inst: &Instance, a: &Addon, u: &install::Update, pack: bool) -> Value {
     let (from, to) = u.versions();
     let risk = install::Risk::of(u);
-    let (mut issues, missing) = install::load_problems(inst, &u.file);
-    for id in missing {
-        let name = names.entry(id).or_insert_with(|| match hopper_core::source::get_mod(id) {
-            Ok(m) if hopper_core::browse::installed_addon(inst, &m).is_some_and(|a| a.enabled) => None,
-            Ok(m) => Some(m.name),
-            Err(_) => Some(String::new()),
-        });
-        match name {
-            None => {}
-            Some(n) if !n.is_empty() => issues.push(format!("needs {n}, which isn't installed")),
-            Some(_) => issues.push("needs a mod that isn't installed".to_string()),
-        }
-    }
+    let issues = install::load_problems(inst, &u.file);
     // The turned-on mods this update would stop loading (desktop's
     // "breaks X" chip): each needs this mod at a range the new
     // version leaves.
@@ -1203,14 +1190,20 @@ async fn update(
             let file = hopper_core::source::file(pid, file_id?).ok()?;
             Some(install::Update { project_id: pid, name: a.name.clone(), from: a.file_name.clone(), file })
         };
-        let (web, taken) = install::apply_updates_pulling(&mut inst, &ups, &spare, job, &|_, _| {})?;
-        ups.extend(taken);
+        let applied = install::apply_updates_pulling(&mut inst, &ups, &spare, job, &|_, _| {})?;
+        let asked = ups.len();
+        ups.extend(applied.taken);
         // What changed, read back: an update that failed left its file.
         let (mut updated, mut updated_ids, mut froms, mut failed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for u in &ups {
+        let mut brought: Vec<String> = applied.added.iter().map(|a| a.name.clone()).collect();
+        for (i, u) in ups.iter().enumerate() {
             let now = inst.addons.iter().any(|a| a.project_id == u.project_id && a.file_name == u.file.file_name);
             if now {
-                updated.push(u.name.clone());
+                if i < asked {
+                    updated.push(u.name.clone());
+                } else {
+                    brought.push(u.name.clone());
+                }
                 updated_ids.push(id_str(u.project_id));
                 froms.push(u.from.clone());
             } else {
@@ -1220,7 +1213,18 @@ async fn update(
         // Only updates whose new file is in place leave the list; a failed
         // or website-only one is still waiting, so it stays offered.
         drop_updates_for(&sid, &froms);
-        Ok(json!({ "updated": updated, "updated_ids": updated_ids, "failed": failed, "web": web.len() }))
+        // Why each held one waits, and the mod to go and get.
+        let notes = job.notes();
+        let held: Vec<Value> = applied
+            .needs
+            .iter()
+            .filter_map(|n| {
+                let u = ups.iter().find(|u| u.project_id == n.for_project)?;
+                let why = install::held_reason(&notes, &u.name)?;
+                Some(json!({ "mod": u.name, "why": why, "name": n.name, "search": n.search }))
+            })
+            .collect();
+        Ok(json!({ "updated": updated, "updated_ids": updated_ids, "brought": brought, "held": held, "failed": failed, "web": applied.pages.len() }))
     });
     Ok(Json(json!({ "job": job })))
 }

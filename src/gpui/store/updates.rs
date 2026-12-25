@@ -352,6 +352,7 @@ impl Store {
         }
         let clear = ClearQueue { queue: queue.clone(), root: Some(root.to_path_buf()), started: false };
         let recent = self.recent_updates.clone();
+        let extras = self.update_extras.clone();
         let wake = self.wake.clone();
         let tx = self.tx.clone();
         let title = if only_here {
@@ -436,7 +437,15 @@ impl Store {
                     }
                 };
                 let offer = |pid: u64| spare.iter().find(|u| u.project_id == pid).cloned();
-                pages.extend(install::apply_updates_marking(&mut inst, &batch, &for_me, &offer, job, &on).map_err(install::explain_locked)?.0);
+                let applied = install::apply_updates_marking(&mut inst, &batch, &for_me, &offer, job, &on).map_err(install::explain_locked)?;
+                pages.extend(applied.pages);
+                // For the toast: what came along, and what's short.
+                {
+                    let mut all = extras.lock().unwrap_or_else(|e| e.into_inner());
+                    let x = all.entry(inst.root.clone()).or_default();
+                    x.0.extend(applied.added);
+                    x.1.extend(applied.needs);
+                }
                 // The batch is saved: show its files now (new version,
                 // website-only pages), not when the last queued one ends.
                 let ids: Vec<u64> = done.lock().unwrap_or_else(|e| e.into_inner())[first..].to_vec();
@@ -550,6 +559,20 @@ impl Store {
             e.progress.insert(project_id, 0.0);
         }
         Guard { queue: self.update_queue.clone(), root, pid: project_id }
+    }
+
+    /// The mods installed for this instance's updates, and what its held ones
+    /// are short of.
+    pub fn update_extras(&self, root: &Path) -> (Vec<install::Added>, Vec<install::Need>) {
+        self.update_extras.lock().unwrap_or_else(|e| e.into_inner()).get(root).cloned().unwrap_or_default()
+    }
+
+    /// Forgets what earlier updates of these mods brought or lacked.
+    pub fn forget_update_extras(&self, root: &Path, asked: &std::collections::HashSet<u64>) {
+        if let Some(x) = self.update_extras.lock().unwrap_or_else(|e| e.into_inner()).get_mut(root) {
+            x.0.retain(|a| !a.needed_by.iter().any(|p| asked.contains(p)));
+            x.1.retain(|n| !asked.contains(&n.for_project));
+        }
     }
 
     /// Mods an update job finished on this instance, not yet let go.

@@ -496,6 +496,14 @@ impl AppView {
                     this.library.update(cx, |l, cx| l.peek(root, project, cx));
                     this.go(Page::Library, cx);
                 }
+                StoreEvent::Find { root, text } => {
+                    let (root, text) = (root.clone(), text.clone());
+                    this.browse.update(cx, |b, cx| {
+                        b.browse_for(root, hopper::cf::CLASS_MODS, None, cx);
+                        b.find(text, cx);
+                    });
+                    this.go(Page::Browse, cx);
+                }
                 StoreEvent::Project(project) => {
                     let project = *project;
                     this.browse.update(cx, |b, cx| b.show_project(project, cx));

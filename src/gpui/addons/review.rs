@@ -25,7 +25,6 @@ impl AddonsView {
         let Some(inst) = self.table.inst.clone() else { return };
         let store = self.store.read(cx);
         let mut skip = HashSet::new();
-        let mut held = HashSet::new();
         // Copies of one pack (the instance's and Paxi's) are one row: its
         // tick updates each copy in its own folder.
         let mut grouped: Vec<(Update, Vec<Update>)> = Vec::new();
@@ -49,7 +48,7 @@ impl AddonsView {
                 if risk == Risk::Pre && a.is_none_or(|a| a.release_type <= 1) {
                     skip.insert(u.project_id);
                 }
-                let (mut issues, missing) = load_problems(&inst, &u.file);
+                let mut issues = load_problems(&inst, &u.file);
                 // One that would stop another mod loading is held too.
                 // Not when that mod is updating too: the downloaded jars
                 // settle it, and whatever can't load stays behind.
@@ -64,8 +63,8 @@ impl AddonsView {
                     skip.insert(u.project_id);
                 }
                 // So is one whose new file would stop the game loading.
-                if (!issues.is_empty() || !missing.is_empty()) && skip.insert(u.project_id) {
-                    held.insert(u.project_id);
+                if !issues.is_empty() {
+                    skip.insert(u.project_id);
                 }
                 let (from, to) = u.versions();
                 let name = a.map_or(u.name.clone(), |a| a.name.clone());
@@ -76,7 +75,6 @@ impl AddonsView {
                     to,
                     risk,
                     issues,
-                    missing: missing.into_iter().map(|id| (id, None)).collect(),
                     update: u,
                     more,
                 }
@@ -85,47 +83,7 @@ impl AddonsView {
         rows.sort_by_key(|r| r.name.to_lowercase());
         // Every file that changes, like Update all's count.
         let total: usize = rows.iter().map(|r| 1 + r.more.len()).sum();
-        // Required mods the instance lacks are known only by id: their
-        // names come from the sites, and one installed from the other site
-        // (another id) turns out fine.
-        let lookup: Vec<u64> = {
-            let mut ids: Vec<u64> = rows.iter().flat_map(|r| r.missing.iter().map(|(id, _)| *id)).collect();
-            ids.sort_unstable();
-            ids.dedup();
-            ids
-        };
-        let review = cx.new(|_| UpdateReview::new(rows, skip, held));
-        if !lookup.is_empty() {
-            let (inst, review) = ((*inst).clone(), review.clone());
-            window
-                .spawn(cx, async move |cx| {
-                    let found = cx
-                        .background_spawn(async move {
-                            lookup
-                                .into_iter()
-                                .map(|id| match hopper::source::get_mod(id) {
-                                    Ok(m) if hopper::browse::installed_addon(&inst, &m).is_some_and(|a| a.enabled) => {
-                                        (id, None)
-                                    }
-                                    Ok(m) => (id, Some(m.name)),
-                                    // Unknown: the warning stays, unnamed.
-                                    Err(_) => (id, Some(String::new())),
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .await;
-                    cx.update(|window, cx| {
-                        review.update(cx, |r, cx| {
-                            r.resolve(&found);
-                            cx.notify();
-                        });
-                        // The footer's count is the dialog's.
-                        window.refresh();
-                    })
-                    .ok();
-                })
-                .detach();
-        }
+        let review = cx.new(|_| UpdateReview::new(rows, skip));
         let view = cx.entity();
         window.open_dialog(cx, move |dialog, window, cx| {
             let n = review.read(cx).chosen().len();
@@ -196,22 +154,12 @@ struct ReviewRow {
     to: String,
     /// What would stop the game loading, by name (see [`load_problems`]).
     issues: Vec<String>,
-    /// Required projects the instance lacks: id and, once looked up, the
-    /// name (empty when the lookup failed).
-    missing: Vec<(u64, Option<String>)>,
 }
 
 impl ReviewRow {
     /// One line on what would stop the game loading, if anything.
     fn problem(&self) -> Option<String> {
-        let mut parts = self.issues.clone();
-        for (_, name) in &self.missing {
-            parts.push(match name.as_deref() {
-                Some(n) if !n.is_empty() => format!("needs {n}, which isn't installed"),
-                _ => "needs a mod that isn't installed".to_string(),
-            });
-        }
-        (!parts.is_empty()).then(|| parts.join("; "))
+        (!self.issues.is_empty()).then(|| self.issues.join("; "))
     }
 }
 
@@ -221,9 +169,6 @@ struct UpdateReview {
     rows: Vec<ReviewRow>,
     /// Skipped, by project.
     skip: HashSet<u64>,
-    /// Skipped only for a problem, and not touched since: ticked again if
-    /// the problem turns out not to be one.
-    held: HashSet<u64>,
     /// Ticks dragged down the list.
     paint: drag_pick::Paint,
     /// The list builds only the lines in view: Update all on a big pack
@@ -240,7 +185,7 @@ enum ReviewLine {
 }
 
 impl UpdateReview {
-    fn new(rows: Vec<ReviewRow>, skip: HashSet<u64>, held: HashSet<u64>) -> Self {
+    fn new(rows: Vec<ReviewRow>, skip: HashSet<u64>) -> Self {
         // The groups in order, each heading over its mods.
         let lines: Vec<ReviewLine> = [Risk::Patch, Risk::Major, Risk::Pre]
             .into_iter()
@@ -250,28 +195,7 @@ impl UpdateReview {
             })
             .collect();
         let list = ListState::new(lines.len(), ListAlignment::Top, px(400.));
-        Self { rows, skip, held, paint: Default::default(), list, lines }
-    }
-
-    /// Names the required projects looked up; `None` is one that's
-    /// installed after all (from the other site).
-    fn resolve(&mut self, found: &[(u64, Option<String>)]) {
-        for r in &mut self.rows {
-            r.missing.retain_mut(|(id, name)| match found.iter().find(|(f, _)| f == id) {
-                Some((_, None)) => false,
-                Some((_, Some(n))) => {
-                    *name = Some(n.clone());
-                    true
-                }
-                None => true,
-            });
-            let pid = r.update.project_id;
-            if r.issues.is_empty() && r.missing.is_empty() && self.held.remove(&pid) {
-                self.skip.remove(&pid);
-            }
-        }
-        // A row whose problem went is a line shorter.
-        self.list.reset(self.lines.len());
+        Self { rows, skip, paint: Default::default(), list, lines }
     }
 
     fn chosen(&self) -> Vec<Update> {
@@ -284,7 +208,6 @@ impl UpdateReview {
 
     fn set_group(&mut self, risk: Risk, on: bool) {
         for r in self.rows.iter().filter(|r| r.risk == risk) {
-            self.held.remove(&r.update.project_id);
             if on {
                 self.skip.remove(&r.update.project_id);
             } else {
@@ -404,7 +327,6 @@ impl UpdateReview {
             view.update(cx, |this, cx| {
                 let changed = if v == 1 { this.skip.remove(&pid) } else { this.skip.insert(pid) };
                 if changed {
-                    this.held.remove(&pid);
                     window.refresh();
                     cx.notify();
                 }
@@ -423,7 +345,6 @@ impl UpdateReview {
                         if paint.active(&"review".into()) {
                             return;
                         }
-                        this.held.remove(&pid);
                         if *v {
                             this.skip.remove(&pid);
                         } else {

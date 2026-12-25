@@ -151,6 +151,7 @@ impl Store {
             launching: Default::default(),
             update_queue: Default::default(),
             recent_updates: Default::default(),
+            update_extras: Default::default(),
             java_jobs: HashMap::new(),
             translations: crate::translation::Translations::new({
                 let (tx, wake) = (tx.clone(), wake.clone());
