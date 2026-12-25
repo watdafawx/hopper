@@ -272,6 +272,7 @@ async fn toggle_many(
         let mut inst = crate::mods_api::instance_of(&e)?;
         let mut n = 0;
         for f in &b.files {
+            install::list_jar(&mut inst, f)?;
             let i = crate::mods_api::index_of(&mut inst, f)?;
             // A jar the running server holds switches on its next start; one
             // already as asked still goes through, to drop such a switch.

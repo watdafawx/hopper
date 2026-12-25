@@ -27,7 +27,7 @@
 use super::backup;
 use super::create::{ServerLoader, install_loader};
 use super::script::{self, LaunchTarget, RUN_BAT, SCRIPTS};
-use crate::instances::{self, Addon, Instance};
+use crate::instances::{self, Instance};
 use crate::jobs::Job;
 use anyhow::{Context as _, bail};
 use serde::{Deserialize, Serialize};
@@ -748,19 +748,12 @@ fn apply_mods_in(root: &Path, fits: &[ModFit], update: bool, off_none: bool, off
 }
 
 fn turn_off(inst: &mut Instance, file: &str) -> anyhow::Result<()> {
-    let mut at = inst.addons.iter().position(|a| a.file_name.eq_ignore_ascii_case(file));
-    if at.is_none() {
-        // The list comes back from the browser: only a file in the mods folder.
-        anyhow::ensure!(crate::instances::is_plain_name(file), "{file:?} isn't a mod's file name");
-        // A jar Hopper doesn't list: it gets an entry first (not noted: it
-        // was there all along), so turning it off is a switch History notes
-        // like any other.
-        let _quiet = crate::actor::quiet(&inst.root);
-        inst.addons.push(Addon { file_name: file.to_string(), name: file.to_string(), enabled: true, ..Default::default() });
-        inst.save()?;
-        at = Some(inst.addons.len() - 1);
-    }
-    crate::install::set_enabled(inst, at.unwrap_or_default(), false)
+    // The list comes back from the browser: only a file in the mods folder.
+    anyhow::ensure!(crate::instances::is_plain_name(file), "{file:?} isn't a mod's file name");
+    crate::install::list_jar(inst, file)?;
+    let at = inst.addons.iter().position(|a| a.file_name.eq_ignore_ascii_case(file));
+    let at = at.ok_or_else(|| anyhow::anyhow!("{file} isn't in mods/"))?;
+    crate::install::set_enabled(inst, at, false)
 }
 
 /// What [`mod_check`] found, counted.

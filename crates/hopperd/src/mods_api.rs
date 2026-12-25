@@ -725,6 +725,7 @@ async fn toggle(
     blocking(move || {
         let _by = hopper_core::actor::batch(&e.root, by);
         let mut inst = instance(&e)?;
+        install::list_jar(&mut inst, &b.file)?;
         let i = index_of(&mut inst, &b.file)?;
         // A jar the running server holds switches on its next start.
         install::set_enabled_later(&mut inst, i, b.enabled)
@@ -1291,10 +1292,12 @@ mod tests {
         std::fs::write(root.join("mods/mine.jar"), "x").unwrap();
         Instance { name: "S".into(), root: root.clone(), format: hopper_core::instances::FORMAT, ..Default::default() }.save().unwrap();
         let mut inst = hopper_core::instances::load(&root).unwrap();
+        hopper_core::install::list_jar(&mut inst, "mine.jar").unwrap();
         let i = super::index_of(&mut inst, "mine.jar").unwrap();
         hopper_core::install::set_enabled_later(&mut inst, i, false).unwrap();
         let rows = hopper_core::backups::history(&root);
-        assert!(!rows.iter().flat_map(|s| &s.files).any(|f| f.change == hopper_core::backups::Change::Added));
+        let changes: Vec<_> = rows.iter().flat_map(|s| &s.files).map(|f| f.change).collect();
+        assert_eq!(changes, [hopper_core::backups::Change::TurnedOff]);
         assert!(root.join("mods/mine.jar.disabled").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
