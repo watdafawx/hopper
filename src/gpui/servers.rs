@@ -1577,7 +1577,11 @@ impl ServersView {
     ) -> Entity<panel_tabs::settings::SettingsTab> {
         let (store, control) = (store.clone(), control.clone());
         let v = cx.new(|cx| panel_tabs::settings::SettingsTab::new(store, control, window, cx));
-        cx.subscribe(&v, |this, _, e: &panel_tabs::settings::SettingsEvent, cx| match e {
+        cx.subscribe_in(&v, window, |this, _, e: &panel_tabs::settings::SettingsEvent, window, cx| match e {
+            panel_tabs::settings::SettingsEvent::StartAndWatch => {
+                this.control.update(cx, |c, cx| c.request(hopper::panel::PanelAction::Start, window, cx));
+                this.set_tab(TAB_CONSOLE, cx);
+            }
             panel_tabs::settings::SettingsEvent::Peek(project) => {
                 let Some(root) = this.picked.clone() else { return };
                 this.settings_peek = true;
@@ -2778,7 +2782,13 @@ impl ServersView {
             .when(self.tab == TAB_SETTINGS, |c| {
                 let ping = || self.store.read(cx).status(&s.root).map(|st| st.ms().is_some());
                 let running = pstats.as_ref().map(|p| p.running || p.starting).or_else(ping);
-                self.p_settings.update(cx, |v, cx| v.set_running(running, cx));
+                let icon = self.icons.get(&s.root).and_then(|(_, p)| p.clone());
+                let start = self.control.read(cx).start_offer(cx);
+                self.p_settings.update(cx, |v, cx| {
+                    v.set_running(running, cx);
+                    v.set_start(start, cx);
+                    v.set_icon(icon, cx);
+                });
                 c
             })
             .when(remote && matches!(self.tab, TAB_FILES | TAB_MODS | TAB_PLAYERS | TAB_SCHEDULE | TAB_SETTINGS), |c| {
