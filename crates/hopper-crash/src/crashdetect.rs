@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 pub use crate::crashcard::{Certainty, Changed, Crash, CrashKind, Fact, Partner, Stopped, Suspect, Switch};
-pub use crate::crashverdict::{Candidate, Card, ChangeEntry, ChangeKind, Changes, Check, Evidence, Excerpt, KnockOns, LogLine, ModNow, ModRef, Stage, Sureness, Verdict, card_with, changes_since, crash_texts};
+pub use crate::crashverdict::{Candidate, Card, ChangeEntry, ChangeKind, Changes, Check, Evidence, Excerpt, KnockOns, LogLine, ModNow, ModRef, Stage, Sureness, Verdict, card_with, changes_since, crash_texts, CrashNotice, crash_notice, verdict_line};
 
 /// What the rules get from the app for a folder: what its jars say, its
 /// History, when its mods were added, and the config settings that work
@@ -187,7 +187,7 @@ pub fn is_loader_id(id: &str) -> bool {
 }
 
 /// Where a mod id a crash says is missing stands now, in the mods folder.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NeedStatus {
     /// An enabled jar provides it: it was installed since the crash.

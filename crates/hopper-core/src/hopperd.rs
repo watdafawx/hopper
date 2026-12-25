@@ -156,6 +156,29 @@ fn pack_apply_body(plan: &crate::server_pack_update::ServerPlan, picks: &crate::
     }
 }
 
+/// The panel's `/crash/card` answer.
+#[derive(Debug, Default)]
+pub struct PanelCrash {
+    pub card: Option<crate::crashdetect::Card>,
+    pub crash: Option<crate::crashdetect::Crash>,
+    pub names: std::collections::HashMap<String, String>,
+    pub needs: std::collections::BTreeMap<String, crate::crashdetect::NeedStatus>,
+}
+
+fn panel_crash(mut v: Value) -> serde_json::Result<PanelCrash> {
+    if let Some(Value::Array(entries)) = v.pointer_mut("/card/changes/entries") {
+        for e in entries.iter_mut().filter(|e| e["kept"] == true) {
+            e["backup"] = json!("kept");
+        }
+    }
+    Ok(PanelCrash {
+        card: serde_json::from_value(v["card"].take())?,
+        crash: serde_json::from_value(v["crash"].take())?,
+        names: serde_json::from_value(v["names"].take()).unwrap_or_default(),
+        needs: serde_json::from_value(v["needs"].take()).unwrap_or_default(),
+    })
+}
+
 /// The job a panel's answer started: a number for its own, `"<node>:7"`
 /// for one a node runs (the main passes the node's job on under that id).
 fn job_id(v: &Value) -> Option<String> {
@@ -963,6 +986,21 @@ impl Client {
     pub fn log_text(&self, id: &str, path: &str, from: u64) -> anyhow::Result<(String, u64, bool)> {
         let v = self.get(&format!("/servers/{}/logs/text?path={}&from={from}", enc(id), enc(path)))?;
         Ok((v["text"].as_str().unwrap_or_default().to_string(), v["to"].as_u64().unwrap_or(0), v["reset"].as_bool().unwrap_or(true)))
+    }
+
+    /// The crash card of the report `path` (under the server folder; empty:
+    /// the last crash), read by the panel, which has the server's files. The
+    /// card's `report` is a path under the server folder, and a change whose
+    /// older copy History kept has some `backup` (the panel's own paths stay
+    /// there).
+    pub fn crash_card(&self, id: &str, path: &str) -> anyhow::Result<PanelCrash> {
+        let v = self.get(&format!("/servers/{}/crash/card?path={}", enc(id), enc(path)))?;
+        Ok(panel_crash(v)?)
+    }
+
+    /// "Undo those changes" for the server's last crash, done by the panel.
+    pub fn crash_undo(&self, id: &str) -> anyhow::Result<crate::crashdetect::Undone> {
+        Ok(serde_json::from_value(self.post(&format!("/servers/{}/crash/undo-changes", enc(id)), json!({}))?)?)
     }
 
     pub fn crash_put_back(&self, id: &str, file: &str) -> anyhow::Result<()> {
@@ -3313,5 +3351,25 @@ mod chunk_live {
         for f in ["flaky-test.jar", "flaky-test-3.jar"] {
             let _ = std::fs::remove_file(folder.join("mods").join(f));
         }
+    }
+}
+
+#[cfg(test)]
+mod panel_crash_tests {
+    use super::*;
+
+    /// The panel's card comes without its paths; a kept copy still counts.
+    #[test]
+    fn a_kept_copy_is_kept_without_its_path() {
+        let entry = |kept: bool| json!({ "kind": "updated", "file_name": "a.jar", "name": "A", "from": "1", "to": "2", "when": 5, "involved": false, "kept": kept });
+        let got = panel_crash(json!({
+            "card": { "verdict": { "case": "unsure" }, "stage": "mods", "server": true, "changes": { "since": 1, "entries": [entry(true), entry(false)] },
+                "excerpt": null, "evidence": [], "knock_ons": { "because_of": null, "failed": [], "nearby": [] }, "report": "crash-reports/c.txt", "log_file": null },
+            "crash": null, "needs": { "b": "missing" }
+        }))
+        .unwrap();
+        let entries = got.card.unwrap().changes.entries;
+        assert!(entries[0].backup.is_some() && entries[1].backup.is_none());
+        assert_eq!(got.needs.get("b"), Some(&crate::crashdetect::NeedStatus::Missing));
     }
 }

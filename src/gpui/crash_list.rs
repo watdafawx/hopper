@@ -159,6 +159,14 @@ impl CrashList {
         }
     }
 
+    /// The newest report's path under the folder.
+    pub fn newest(&self) -> Option<&str> {
+        match &self.reports {
+            Some(Ok(l)) => l.first().map(|r| r.rel.as_str()),
+            _ => None,
+        }
+    }
+
     pub fn report(&self, rel: &str) -> Option<&Report> {
         match &self.reports {
             Some(Ok(l)) => l.iter().find(|r| r.rel == rel),

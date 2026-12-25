@@ -65,12 +65,13 @@
   }
 
   const bare = (f) => (f || '').toLowerCase().replace(/\.disabled$/, '');
-  const leadFile = $derived(info?.lead || '');
-  // The lead's own update: rolling it back is the fix.
-  const changed = $derived(info?.rollback || null);
+  // The panel's notice, as sure as the card: a mod is named, and a roll back
+  // offered, only when Hopper is sure (desktop's notice says the same).
+  const leadFile = $derived(info?.notice?.file || '');
+  const changed = $derived(info?.notice?.rollback || null);
   const mod = $derived(leadFile ? mods.find((m) => bare(m.file) === bare(leadFile)) : null);
   const modName = $derived(leadFile ? mod?.name || leadFile.replace(/\.disabled$/, '').replace(/\.jar$/, '') : '');
-  const what = $derived(info?.headline || crash?.headline || '');
+  const what = $derived(info?.notice?.line || crash?.headline || '');
   const rollLabel = $derived(changed ? (changed.from ? `Roll back ${modName || 'the mod'} to ${changed.from}` : `Roll back ${modName || 'the mod'}`) : '');
 
   async function putBack() {
@@ -102,7 +103,7 @@
 {/if}
 
 {#snippet crashDetails()}
-  {#if leadFile}<span class="mod">{#if mod?.icon}<img src={mod.icon} alt="" width="16" height="16" />{:else}<span class="ph"></span>{/if}<b>{modName}</b></span>{#if info.explain}<span> {info.explain}</span>{/if}{/if}
+  {#if leadFile}<span class="mod">{#if mod?.icon}<img src={mod.icon} alt="" width="16" height="16" />{:else}<span class="ph"></span>{/if}<b>{modName}</b></span>{#if info.explain && info.lead === leadFile}<span> {info.explain}</span>{/if}{/if}
 {/snippet}
 
 <style>

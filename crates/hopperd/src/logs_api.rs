@@ -262,13 +262,7 @@ async fn crash_read(State(app): State<Arc<App>>, headers: HeaderMap, method: Met
         }
         let c = hopper_core::crashdetect::server_report(&e.root, &e.root.join(&rel));
         let mods = e.root.join("mods");
-        let mut names = serde_json::Map::new();
-        if let Some(c) = &c {
-            let files = c.suspects.iter().flat_map(|s| std::iter::once(s.file_name.clone()).chain(s.partner.iter().map(|p| p.file_name.clone())));
-            for f in files.chain(c.stopped.iter().flat_map(|st| st.skipped.clone())) {
-                names.insert(f.clone(), json!(hopper_core::crashdetect::jar_name(&mods, &f)));
-            }
-        }
+        let names = c.as_ref().map(|c| jar_names(&e.root, c)).unwrap_or_default();
         let lingered = c.as_ref().and_then(|c| c.lingered_note());
         let follow_note = c.as_ref().and_then(hopper_core::crashdetect::follow_up_note);
         // What each mod the crash says is missing is now: installed since, the game or its loader, or still missing.
@@ -283,6 +277,17 @@ async fn crash_read(State(app): State<Arc<App>>, headers: HeaderMap, method: Met
     .map_err(bad)?
     .map_err(|e| bad(format!("{e:#}")))?;
     Ok(Json(v))
+}
+
+/// A name for people for each jar the crash names.
+fn jar_names(root: &std::path::Path, c: &hopper_core::crashdetect::Crash) -> serde_json::Map<String, Value> {
+    let mods = root.join("mods");
+    let mut names = serde_json::Map::new();
+    let files = c.suspects.iter().flat_map(|s| std::iter::once(s.file_name.clone()).chain(s.partner.iter().map(|p| p.file_name.clone())));
+    for f in files.chain(c.stopped.iter().flat_map(|st| std::iter::once(st.file_name.clone()).chain(st.skipped.clone()))) {
+        names.insert(f.clone(), json!(hopper_core::crashdetect::jar_name(&mods, &f)));
+    }
+    names
 }
 
 /// The crash a card is for: the one picked by its report's path under the
@@ -340,7 +345,8 @@ async fn crash_card(State(app): State<Arc<App>>, headers: HeaderMap, method: Met
             return Ok(json!({ "card": null }));
         };
         let card = hopper_core::crashdetect::card(&e.root, &c);
-        let mut v = json!({ "when": c.when, "kind": c.kind, "advice": c.advice, "follow_note": hopper_core::crashdetect::follow_up_note(&c), "card": card_json(&e.root, &card) });
+        let stuck_line = c.stuck.then(|| hopper_core::crashdetect::stuck_line(&c.headline, "server"));
+        let mut v = json!({ "when": c.when, "kind": c.kind, "advice": c.advice, "follow_note": hopper_core::crashdetect::follow_up_note(&c), "card": card_json(&e.root, &card), "names": jar_names(&e.root, &c), "stuck_line": stuck_line });
         if let (Value::Object(more), Some(o)) = (crate::api::crash_json(&id, &e.root, Some(c)), v.as_object_mut()) {
             o.extend(more);
         }
@@ -410,57 +416,10 @@ async fn crash_ai(State(app): State<Arc<App>>, headers: HeaderMap, method: Metho
     Ok(Json(json!({ "prompt": prompt })))
 }
 
-/// What "Undo those changes" could not put back, with why (Mods › History
-/// has the rest): a change with no kept copy is only a record there.
-type Unsaid = Vec<(String, String)>;
-
-/// Puts back every change since the server last worked that History kept a
-/// copy of: an update or rollback swaps the older jar in (the newer one goes
-/// to History), a removed mod comes back with its entry. Added mods and
-/// switches have no kept copy; they come back in `Unsaid` by name.
-fn undo_changes(root: &std::path::Path, inst: &mut hopper_core::instances::Instance, entries: &[hopper_core::crashdetect::ChangeEntry]) -> (Vec<String>, Unsaid) {
-    use hopper_core::crashdetect::{ChangeKind, Changed, put_back};
-    let sets = hopper_core::backups::list(root);
-    let (mut done, mut left) = (Vec::new(), Unsaid::new());
-    for e in entries {
-        let why = |t: &str| (e.name.clone(), t.to_string());
-        let Some(kept) = e.backup.as_ref() else {
-            left.push(why(match e.kind {
-                ChangeKind::Added => "It was added, and nothing was set aside. Turn it off or remove it in Mods.",
-                ChangeKind::TurnedOn => "It was turned on, and nothing was set aside. Turn it off in Mods.",
-                ChangeKind::TurnedOff => "It was turned off, and nothing was set aside. Turn it on in Mods.",
-                _ => "Hopper has no kept copy of the older one.",
-            }));
-            continue;
-        };
-        let res = match e.kind {
-            ChangeKind::Updated | ChangeKind::RolledBack => {
-                let ch = Changed { file_name: e.file_name.clone(), name: e.name.clone(), from: e.from.clone(), to: e.to.clone(), when: e.when, backup: kept.clone() };
-                put_back(root, &ch).map(|back| {
-                    // The mod list's entry follows the jar that's back.
-                    if let Some(a) = inst.addons.iter_mut().find(|a| a.file_name == ch.file_name) {
-                        a.file_name = back.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                    }
-                })
-            }
-            ChangeKind::Removed => match sets.iter().flat_map(|s| &s.files).find(|f| &f.path == kept) {
-                Some(f) => hopper_core::undo::undo(inst, f).map(|_| ()),
-                None => Err(anyhow::anyhow!("The older copy isn't in History any more.")),
-            },
-            _ => Err(anyhow::anyhow!("Hopper has no kept copy of the older one.")),
-        };
-        match res {
-            Ok(()) => done.push(e.name.clone()),
-            Err(err) => left.push(why(&format!("{err:#}"))),
-        }
-    }
-    (done, left)
-}
-
 /// "Undo those changes" on a crash Hopper can't name a mod for: every
-/// change since the server last worked that History kept a copy of goes
-/// back, as one row in History (what comes out goes there too, so it can be
-/// undone). Only for a stopped server's last crash.
+/// change since the server last worked is undone (older copies back, added
+/// mods off, switched mods back), as one row in History. Only for a stopped
+/// server's last crash, and only when it was seen to start fine before.
 async fn crash_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     require(&app, &headers, &method)?;
     let e = app.servers.get(&id).ok_or_else(|| not_found("server"))?;
@@ -471,14 +430,13 @@ async fn crash_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: Met
     let name = e.name.clone();
     let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
         let c = hopper_core::crashdetect::server(&e.root).ok_or_else(|| anyhow::anyhow!("The server's last start didn't crash."))?;
-        let entries = hopper_core::crashdetect::card(&e.root, &c).changes.entries;
-        anyhow::ensure!(!entries.is_empty(), "No mods changed since the server last worked.");
-        // One row in History, whatever the number of jars.
-        let _row = hopper_core::actor::batch(&e.root, by);
+        let changes = hopper_core::crashdetect::card(&e.root, &c).changes;
+        // Without a start that worked, "the two weeks before" can be hundreds
+        // of changes that had nothing to do with it.
+        anyhow::ensure!(changes.since.is_some(), "Hopper never saw this server start fine, so it can't tell which changes to undo.");
+        anyhow::ensure!(!changes.entries.is_empty(), "No mods changed since the server last worked.");
         let mut inst = crate::mods_api::instance_of(&e)?;
-        let (done, left) = undo_changes(&e.root, &mut inst, &entries);
-        inst.save()?;
-        Ok(json!({ "done": done, "left": left.iter().map(|(n, w)| json!({ "name": n, "why": w })).collect::<Vec<_>>() }))
+        Ok(serde_json::to_value(hopper_core::crashdetect::undo_changes(&mut inst, &changes.entries, by))?)
     })
     .await
     .map_err(bad)?
@@ -614,54 +572,5 @@ mod tests {
         assert_eq!(v["changes"]["entries"][0]["kept"], true);
         assert_eq!(v["changes"]["entries"][0]["name"], "A");
         assert_eq!(v["verdict"]["case"], "unsure");
-    }
-
-    fn jar(p: &std::path::Path, id: &str, ver: &str) {
-        use std::io::Write;
-        let mut z = zip::ZipWriter::new(std::fs::File::create(p).unwrap());
-        z.start_file::<_, ()>("META-INF/neoforge.mods.toml", Default::default()).unwrap();
-        write!(z, "modLoader=\"javafml\"\n[[mods]]\nmodId=\"{id}\"\nversion=\"{ver}\"\ndisplayName=\"{id}\"\n").unwrap();
-        z.finish().unwrap();
-    }
-
-    fn entry(kind: hopper_core::crashdetect::ChangeKind, file: &str, name: &str, backup: Option<std::path::PathBuf>) -> hopper_core::crashdetect::ChangeEntry {
-        hopper_core::crashdetect::ChangeEntry { kind, file_name: file.into(), name: name.into(), from: "1".into(), to: "2".into(), when: 1_792_845_542, backup, involved: false }
-    }
-
-    /// An update and a removal go back from History, one set aside for the
-    /// other's sake; an added mod has no kept copy and is said so.
-    #[test]
-    fn undo_puts_back_what_history_kept_and_names_the_rest() {
-        use hopper_core::crashdetect::ChangeKind::*;
-        let root = std::env::temp_dir().join(format!("hopperd-undo-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let (mods, set) = (root.join("mods"), root.join(".hopper-backups").join("1792845542"));
-        std::fs::create_dir_all(&mods).unwrap();
-        std::fs::create_dir_all(&set).unwrap();
-        jar(&mods.join("a-2.jar"), "a", "2");
-        jar(&mods.join("b-1.jar"), "b", "1");
-        jar(&set.join("a-1.jar"), "a", "1");
-        jar(&set.join("c-1.jar"), "c", "1");
-        std::fs::write(set.join(hopper_core::backups::ORIGINS), r#"{"a-1.jar":"mods/a-1.jar","c-1.jar":"mods/c-1.jar"}"#).unwrap();
-        let entries = [
-            entry(Updated, "a-2.jar", "A", Some(set.join("a-1.jar"))),
-            entry(Removed, "c-1.jar", "C", Some(set.join("c-1.jar"))),
-            entry(Added, "b-1.jar", "B", None),
-            entry(TurnedOff, "d-1.jar", "D", None),
-        ];
-        let mut inst = hopper_core::instances::Instance { root: root.clone(), ..Default::default() };
-        let (done, left) = undo_changes(&root, &mut inst, &entries);
-        assert_eq!(done, ["A", "C"]);
-        assert_eq!(left.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["B", "D"]);
-        assert!(left[0].1.contains("Turn it off or remove it"), "{left:?}");
-        assert!(mods.join("a-1.jar").is_file() && !mods.join("a-2.jar").exists(), "the older jar is in, the newer is not");
-        assert!(mods.join("c-1.jar").is_file(), "the removed mod is back");
-        assert!(mods.join("b-1.jar").is_file(), "an added mod is left alone");
-        let aside: Vec<String> = hopper_core::backups::list(&root).into_iter().flat_map(|s| s.files).map(|f| f.restore_to).collect();
-        assert_eq!(aside, ["mods/a-2.jar"], "the newer jar is in History, so this can be undone");
-        // The same again: the kept copies are used up, so each says why.
-        let (done, left) = undo_changes(&root, &mut inst, &entries[..2]);
-        assert!(done.is_empty() && left.len() == 2, "{done:?} {left:?}");
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

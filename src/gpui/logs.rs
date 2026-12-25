@@ -873,6 +873,8 @@ impl LogsView {
         let shown = crate::crash_card::Shown {
             root,
             crash: c,
+            read: None,
+            latest,
             rel,
             blocked: playing,
             mod_count,

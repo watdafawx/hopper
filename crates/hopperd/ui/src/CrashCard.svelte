@@ -255,7 +255,9 @@
   // changes, after that one was updated: undoing the update is a second choice.
   const rollback = $derived(data?.rollback || null);
   const undoUpdate = $derived(rollback ? null : suspects.find((s) => s.partner && s.changed)?.changed || null);
-  const kept = $derived(entries.filter((e) => e.kept));
+  // "Undo those changes" needs a start that worked to go back to, and a change
+  // it can undo: an added or switched mod, or one History kept the older copy of.
+  const canUndo = $derived(!!card?.changes?.since && entries.some((e) => e.kept || ['added', 'turned_on', 'turned_off'].includes(e.kind)));
   // The one filled button of the answer: a missing mod to add, the update to roll back, the mod to turn
   // off (Sure), a setting that works around the crash, else Copy for AI.
   const primary = $derived.by(() => {
@@ -313,13 +315,13 @@
     busy = false;
   }
 
-  // "Undo those changes": every change since the server last worked that History kept a copy of goes back, as one row in History.
+  // "Undo those changes": every change since the server last worked is undone, as one row in History.
   async function undoAll() {
     undoing = true;
     try {
       const r = await post(`${base}/crash/undo-changes`, {});
       undone = r;
-      say(r.done.length ? `Put back ${r.done.length === 1 ? '1 change' : `${r.done.length} changes`}. The newer copies are in Mods › History. Start the server to try again.` : "Nothing could be put back.", !r.done.length);
+      say(r.done.length ? `Undid ${r.done.length === 1 ? '1 change' : `${r.done.length} changes`}. Start again to check; Mods › History can undo this.` : 'Nothing was undone.', !r.done.length);
       await load();
     } catch (e) {
       say(e.message, true);
@@ -558,7 +560,7 @@
 {:else if card}
   <section class="crash" aria-label="What Hopper found in the crash" class:playing>
     <header class="head">
-      <span class="what"><AlertTriangle size={14} />The server crashed {whileWhat(card.stage)}</span>
+      <span class="what"><AlertTriangle size={14} />{data.stuck_line ? 'The server got stuck starting' : `The server crashed ${whileWhat(card.stage)}`}</span>
       <span class="when" title={fullDate(data.when)}>{exactLabel(data.when)}</span>
       {#if times}<span class="chip crashed" title={fullDate(times.first)}>{times.n} times since {exactLabel(times.first).replace('Today · ', '')}</span>{/if}
       <span class="grow"></span>
@@ -677,11 +679,11 @@
         <div class="row acts">
           {@render copyButton(primary === 'ai')}
           {#if entries.length}<button class="btn" onclick={openHistory}><History size={14} />See what changed</button>{/if}
-          {#if fixes && kept.length}<button class="btn" disabled={undoing || busy || alive} title={alive ? 'Stop the server first' : 'Puts back the older copy of each mod that changed, from History. What comes out goes to History too, so you can undo this there.'} onclick={undoAll}>{#if undoing}<span class="spinner"></span>Putting back…{:else}<Undo2 size={14} />Undo those changes{/if}</button>{/if}
+          {#if fixes && canUndo}<button class="btn" disabled={undoing || busy || alive} title={alive ? 'Stop the server first' : 'Puts back the older copies History kept, turns added mods off and switched mods back, as one History entry you can undo.'} onclick={undoAll}>{#if undoing}<span class="spinner"></span>Undoing…{:else}<Undo2 size={14} />Undo those changes{/if}</button>{/if}
         </div>
         {#if undone}
           <div class="tiny muted undone">
-            {#if undone.done.length}<span class="done"><Check size={13} />Put back: {undone.done.join(', ')}.</span> Start the server to try again.{/if}
+            {#if undone.done.length}<span class="done"><Check size={13} />Undone: {undone.done.join(', ')}.</span> Start the server to try again.{/if}
             {#each undone.left as l (l.name)}<div>{l.name}: {l.why}</div>{/each}
           </div>
         {/if}
@@ -689,6 +691,7 @@
       </div>
     {/if}
 
+    {#if data.stuck_line}<p class="note">{data.stuck_line}</p>{/if}
     {#if note && verdict.case !== 'unsure'}<p class="note">{note}</p>{/if}
     {#if data.lingered}<div class="tiny muted">{data.lingered}</div>{/if}
     {#if data.follow_note}<div class="tiny muted follow"><Info size={12} />{data.follow_note}</div>{/if}

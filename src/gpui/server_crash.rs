@@ -33,6 +33,22 @@ pub fn put_back(root: &Path, ch: &Changed) -> anyhow::Result<String> {
     Ok(format!("{old} is back; {new} is in backups. Start the server to try again."))
 }
 
+/// "Undo those changes" on a game or server folder (`server`), through
+/// Hopper Server when it manages it.
+pub fn undo(root: &Path, server: bool, entries: &[hopper::crashdetect::ChangeEntry]) -> anyhow::Result<hopper::crashdetect::Undone> {
+    if let Some(r) = hopper::hopperd::locate(root) {
+        let (c, id, _) = r?;
+        return c.crash_undo(&id);
+    }
+    let mut inst = if server {
+        let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        hopper::server_mods::load(root, &name, "")?.0
+    } else {
+        hopper::instances::load(root).filter(|i| i.unreadable.is_none()).ok_or_else(|| anyhow::anyhow!("Hopper can't read this instance's mod list."))?
+    };
+    Ok(hopper::crashdetect::undo_changes(&mut inst, entries, hopper::actor::Who::you()))
+}
+
 /// Turns the jars `files` off on the server.
 pub fn turn_off(root: &Path, files: Vec<String>) -> anyhow::Result<String> {
     let n = files.len();
@@ -102,14 +118,6 @@ pub fn report_rel(c: &Crash) -> Option<String> {
     s.find("crash-reports/").map(|i| s[i..].to_string())
 }
 
-/// The mod that stopped the server and the older version to put back, if
-/// the crash names them.
-pub fn stopped_change(c: &Crash) -> Option<(String, Option<Changed>)> {
-    let st = c.stopped.as_ref()?;
-    let s = c.suspects.iter().find(|s| s.file_name == st.file_name)?;
-    Some((s.file_name.clone(), s.changed.clone()))
-}
-
 /// What a closed "The server crashed" notice is remembered by: the server
 /// and the crash (its report and when it happened). A new crash has another
 /// report or time, so its notice shows again; the same crash stays closed.
@@ -132,8 +140,8 @@ pub struct CrashStrip {
     root: Option<PathBuf>,
     /// Read for `root`; `None` until the first read lands.
     crash: Option<Option<Crash>>,
-    /// The crash's card (a local server only): what the strip says follows
-    /// how sure it is, like the card under Logs & crashes.
+    /// The crash's card: what the strip says follows how sure it is, like
+    /// the card under Logs & crashes.
     card: Option<hopper::crashdetect::Card>,
     /// Whether the server was up at the last draw: it going up or down is
     /// when a crash shows or goes (a clean start, or a new crash).
@@ -183,7 +191,11 @@ impl CrashStrip {
             let (crash, card) = cx
                 .background_spawn(async move {
                     let crash = if fresh { hopper::crashscan::last_crash_fresh(&r) } else { hopper::crashscan::last_crash(&r) };
-                    let card = crash.as_ref().filter(|_| !hopper::hopperd::is_remote_root(&r)).map(|c| hopper::crashdetect::card(&r, c));
+                    // A Hopper Server has the files: its panel reads the card.
+                    let card = crash.as_ref().and_then(|c| match hopper::hopperd::locate(&r) {
+                        Some(l) => l.and_then(|(client, id, _)| client.crash_card(&id, "")).map_err(|e| log::debug!("crash card: {e:#}")).ok()?.card,
+                        None => Some(hopper::crashdetect::card(&r, c)),
+                    });
                     (crash, card)
                 })
                 .await;
@@ -267,16 +279,21 @@ impl CrashStrip {
             (paired.map(|i| i.addons.clone()).unwrap_or_default(), paired.map(|i| i.root.clone()))
         };
         let local = (!hopper::hopperd::is_remote_root(&root)).then(|| root.join("mods"));
-        let name_of = |f: &str| crate::rigsync::crash_addon(&addons, f, local.as_deref());
-        // A mod is named only when Hopper is sure (a remote server's crash
-        // names one only when its engine was certain).
-        let sure = self.card.as_ref().is_none_or(|k| matches!(k.verdict, hopper::crashdetect::Verdict::Sure { .. }));
-        let stopped = stopped_change(&c).filter(|_| sure);
+        let card = self.card.as_ref();
+        let name_of = |f: &str| {
+            let (name, a) = crate::rigsync::crash_addon(&addons, f, local.as_deref());
+            // Nothing of the pack's and no jar here to ask: the card's name.
+            let own = a.is_none() && local.is_none();
+            let said = card.filter(|_| own).and_then(|k| k.verdict.candidates().into_iter().find(|x| x.m.file_name == f && !x.m.name.is_empty()));
+            (said.map_or(name, |x| x.m.name.clone()), a)
+        };
+        // A mod is named, and a roll back offered, only when Hopper is sure.
+        let said = card.map(|k| hopper::crashdetect::crash_notice(k, &c, &|f| name_of(f).0));
         let mut name = String::new();
         // (the strip's text, the mod named with its icon for the strip and
         // for Details).
-        let (subject, what): (String, Option<(AnyElement, AnyElement)>) = match &stopped {
-            Some((file, _)) => {
+        let (subject, what): (String, Option<(AnyElement, AnyElement)>) = match said.as_ref().and_then(|s| Some((s, s.file.as_ref()?, s.tail.clone()?))) {
+            Some((said, file, tail)) => {
                 let (n, a) = name_of(file);
                 name = n.clone();
                 let icon = a.and_then(|a| self.store.read(cx).image(&a.icon)).map(Path::to_path_buf);
@@ -303,22 +320,15 @@ impl CrashStrip {
                             )
                             .font_semibold(),
                         )
-                        .child(div().child("stopped it from starting"))
+                        .child(div().child(tail.trim_end_matches('.').to_string()))
                         .into_any_element()
                 };
-                (format!("{n} stopped it from starting"), Some((el("srv-strip-mod-line", cx), el("srv-strip-mod", cx))))
+                (said.line.clone(), Some((el("srv-strip-mod-line", cx), el("srv-strip-mod", cx))))
             }
-            None => match &self.card {
-                // Unsure keeps the plain reason (out of memory, a broken
-                // config, ...).
-                Some(k) if !matches!(k.verdict, hopper::crashdetect::Verdict::Unsure) => {
-                    (crate::crash_card::verdict_line(k, &|f| name_of(f).0), None)
-                }
-                _ => (crate::rigsync::crash_reason(&c), None),
-            },
+            None => (said.as_ref().map_or_else(|| "See why for what Hopper found.".to_string(), |s| s.line.clone()), None),
         };
         let rel = report_rel(&c);
-        let changed = stopped.and_then(|(_, ch)| ch);
+        let changed = said.and_then(|s| s.rollback);
         let view = cx.entity().downgrade();
         let busy = self.busy;
         let mut n = Notice::new("srv-crash", Tier::Stop, "The server crashed").since(c.when).closable().dismiss_key(&self.store, key);
