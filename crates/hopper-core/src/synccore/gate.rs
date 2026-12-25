@@ -284,7 +284,7 @@ mod tests {
         assert_eq!(env.run(&pack("cf:9/200", "mr:BBB/y")), vec![Risk::OtherPack]);
         // Its versions have no order of their own, so the record says it.
         assert!(env.run(&pack("mr:AAA/x", "mr:AAA/y")).is_empty());
-        let why = Why::PackUpdate { mode: Default::default(), picks: Default::default(), back: true };
+        let why = Why::PackUpdate { mode: Default::default(), picks: Default::default(), back: true, to: String::new() };
         assert_eq!(env.run(&Change { why, ..pack("mr:AAA/x", "mr:AAA/y") }), vec![Risk::PackBack]);
         // First pack of a copy (nothing before it) is not a move.
         let first = change("mia", 1, Key::Pack, Value::Gone, Value::Text("cf:9/100".into()));

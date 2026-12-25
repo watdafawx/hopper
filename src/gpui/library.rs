@@ -886,6 +886,9 @@ impl LibraryView {
                 this.ensure_selection(cx);
                 this.follow_paired_server(cx);
                 this.watch_paired(false, cx);
+                if let Some(p) = this.pack_shown().cloned() {
+                    p.update(cx, |p, cx| p.check_version(cx));
+                }
                 cx.notify();
             }),
             cx.subscribe_in(&search, window, |this, state, event, _, cx| {

@@ -86,6 +86,10 @@ struct Slot {
     /// player's picks of the files it decided), for its record; none means
     /// the everyday one with no picks.
     pack_mode: Option<(PackMode, PackPicks)>,
+    /// The player's pack update that is waiting or running: what this copy had
+    /// seen when they pressed Update. A friend's version that comes in
+    /// meanwhile was no part of their choice.
+    pressed: Option<synccore::Seen>,
     /// Members whose newer Hopper sends what this one can't read (a subset of
     /// `engine.outdated`; the rest are friends whose Hopper is older).
     newer: BTreeSet<String>,
@@ -340,7 +344,7 @@ impl Store {
                 let engine = self.sync_open(&copy, &me, &my_name, &f.snap);
                 local::watch(&root);
                 let jars = Self::sync_dir().map(|dir| synccore::store::load_jars(&dir, &copy)).unwrap_or_default();
-                let mut slot = Slot { before: engine.contact, engine, root: root.clone(), group: group.clone(), dirty: true, posting: false, applying: false, snap: f.snap.clone(), jars, jars_dirty: false, known: HashSet::new(), said: HashSet::new(), shrink: 0, pack_mode: None, newer: BTreeSet::new(), hidden: HashMap::new(), away: Vec::new(), unsent: 0, to: Vec::new(), seen: None };
+                let mut slot = Slot { before: engine.contact, engine, root: root.clone(), group: group.clone(), dirty: true, posting: false, applying: false, snap: f.snap.clone(), jars, jars_dirty: false, known: HashSet::new(), said: HashSet::new(), shrink: 0, pack_mode: None, pressed: None, newer: BTreeSet::new(), hidden: HashMap::new(), away: Vec::new(), unsent: 0, to: Vec::new(), seen: None };
                 // A swap the last run stopped in the middle is finished now.
                 match apply::recover(&root) {
                     Ok(Some(report)) => slot.engine.applied(&report),
@@ -401,6 +405,7 @@ impl Store {
             }
             let Some(seen) = &slot.seen else { continue };
             let (kept, twins) = (seen.kept.clone(), seen.twins.clone());
+            let to_version = seen.pack.as_ref().map(|p| hopper::instance_ops::pack_version_label(&p.file_name)).unwrap_or_default();
             let snap = &slot.snap;
             // A save the app hasn't read in yet (a pack update that just
             // ended): its versions aren't recorded from the stale copy, and
@@ -450,7 +455,7 @@ impl Store {
                     slot.engine.applied.insert(edit.key.clone(), edit.now.clone());
                     continue;
                 }
-                slot.engine.record(edit.clone(), 0);
+                slot.engine.record_since(edit.clone(), 0, slot.pressed.as_ref());
                 slot.engine.applied.insert(edit.key, edit.now);
                 slot.dirty = true;
             }
@@ -466,6 +471,9 @@ impl Store {
                 if pack_moved && moved.batch.is_empty() {
                     moved.batch = dropped_in.unwrap_or_else(|| format!("{me}:pack:{now}"));
                 }
+                if pack_moved {
+                    slot.engine.record_kept_from_move(&snap.values, &moved.batch, 0, slot.pressed.as_ref());
+                }
                 for key in local::VERSION_KEYS {
                     let Some(now_v) = snap.values.get(&key).cloned() else { continue };
                     match slot.engine.applied.get(&key) {
@@ -476,16 +484,21 @@ impl Store {
                         Some(v) if *v != now_v => {
                             let why = if key == Key::Pack {
                                 let (mode, picks) = slot.pack_mode.take().unwrap_or_default();
-                                Why::PackUpdate { mode, picks, back: moved.back }
+                                Why::PackUpdate { mode, picks, back: moved.back, to: to_version.clone() }
                             } else {
                                 Why::Player
                             };
-                            slot.engine.record(Edit { key: key.clone(), now: now_v.clone(), why, batch: moved.batch.clone() }, 0);
+                            slot.engine.record_since(Edit { key: key.clone(), now: now_v.clone(), why, batch: moved.batch.clone() }, 0, slot.pressed.as_ref());
                             slot.engine.applied.insert(key, now_v);
                             slot.dirty = true;
                         }
                         Some(_) => {}
                     }
+                }
+                // The update is over: recorded just now, or it failed or was
+                // cancelled and left the version as it was.
+                if pack_moved || !working {
+                    slot.pressed = None;
                 }
             }
             // "Take changes from": the others wait for the player's yes.
@@ -1386,7 +1399,7 @@ impl Store {
         // What was kept here under a lead goes out as it is here: done in
         // Hopper, so as the player's own change, not one made outside it.
         edits.extend(slot.engine.apart().into_iter().filter(|a| keys.as_ref().is_some_and(|k| k.contains(&a.key))).map(|a| {
-            let why = if a.key == Key::Pack { Why::PackUpdate { mode: PackMode::default(), picks: PackPicks::default(), back: false } } else { Why::Player };
+            let why = if a.key == Key::Pack { Why::PackUpdate { mode: PackMode::default(), picks: PackPicks::default(), back: false, to: String::new() } } else { Why::Player };
             Edit { key: a.key, now: a.here, why, batch: batch.clone() }
         }));
         for e in edits {
@@ -1551,9 +1564,9 @@ impl Store {
 
     /// What moving this copy's pack to `file` (shown as `to`) does on each
     /// friend's PC, one line per friend from what their Hopper last said.
-    pub fn sync_pack_friends(&self, root: &Path, file: u64, to: &str, wipe: bool, back: bool) -> Vec<String> {
-        let Some(project) = self.instance(root).and_then(|i| i.pack.as_ref()).map(|p| p.project_id) else { return Vec::new() };
-        let version = format!("cf:{project}/{file}");
+    pub fn sync_pack_friends(&self, root: &Path, file: &hopper::cf::File, to: &str, wipe: bool, back: bool) -> Vec<String> {
+        let Some(pack) = self.instance(root).and_then(|i| i.pack.as_ref()) else { return Vec::new() };
+        let version = local::pack_file_text(pack, file);
         let mode = PackMode { here: if wipe { ConfigMode::Clean } else { ConfigMode::Keep }, friends: ConfigMode::Keep, keep_off: true };
         // A copy shared into two groups: each friend once.
         let mut friends = BTreeMap::new();
@@ -1563,6 +1576,13 @@ impl Store {
             }
         }
         friends.into_values().collect()
+    }
+
+    /// The player pressed Update on this copy's pack.
+    pub(super) fn sync_pack_pressed(&mut self, root: &Path) {
+        for slot in self.sync.slots.values_mut().filter(|s| s.root == root) {
+            slot.pressed = Some(slot.engine.seen());
+        }
     }
 
     /// Sets how the next pack update of this copy is recorded: its mode and

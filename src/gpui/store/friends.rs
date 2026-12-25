@@ -31,6 +31,8 @@ const CARRIER_CODE: &str = "HOP-settings";
 
 /// How long a failed publish waits before it's tried again.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
+/// How long before a mailbox that didn't answer is asked again.
+const DOWN_RETRY: Duration = Duration::from_secs(20);
 /// How often shared packs are checked for changes to publish.
 const PUBLISH_TICK: Duration = Duration::from_millis(500);
 /// How often shares and group copies are matched against the instances and
@@ -975,16 +977,25 @@ impl Store {
             {
                 return;
             }
+            // The last poll failed. The next one doesn't wait for news, so
+            // the error goes as soon as the mailbox is back, not a quiet
+            // minute later.
+            let mut failed = false;
             loop {
                 let got = this.update(cx, |s, _| (s.mailbox_seq, s.mailbox.clone(), s.friend_reads.waits_on()));
                 let Ok((after, Some(mb2), fr)) = got else { return };
-                let r = cx.background_spawn(async move { mb2.feed(after, 60, &fr) }).await;
+                let wait = if failed { 0 } else { 60 };
+                let r = cx.background_spawn(async move { mb2.feed(after, wait, &fr) }).await;
+                let back = std::mem::replace(&mut failed, r.is_err()) && !failed;
                 match r {
                     Ok(mailbox::Feed { seq, events, friends }) => {
                         if this
                             .update(cx, |s, cx| {
                                 s.mailbox_seq = seq.max(after);
                                 s.mailbox_error = None;
+                                if back {
+                                    s.groups_failed = None;
+                                }
                                 s.mailbox_heard = true;
                                 s.mailbox_checked = Some(unix_now());
                                 // A changed friend list is read on the next
@@ -1021,7 +1032,7 @@ impl Store {
                         if mailbox::unauthorized(&e) {
                             break;
                         }
-                        cx.background_executor().timer(Duration::from_secs(20)).await;
+                        cx.background_executor().timer(DOWN_RETRY).await;
                     }
                 }
             }
@@ -1036,6 +1047,7 @@ impl Store {
         self.mailbox_heard = false;
         self.friend_reads = FriendReads::default();
         self.groups_due = true;
+        self.groups_failed = None;
         self.mailbox_invites.clear();
         self._mailbox_watch = None;
         self._mailbox_publish = None;
@@ -2161,7 +2173,8 @@ impl Store {
                     s.reconcile_shares();
                     s.sync_copies();
                     s.retry_unreadable();
-                    groups = s.groups_due || s.groups_at.is_none_or(|t| t.elapsed() >= GROUPS_EVERY);
+                    groups = (s.groups_due || s.groups_at.is_none_or(|t| t.elapsed() >= GROUPS_EVERY))
+                        && s.groups_failed.is_none_or(|t| t.elapsed() >= DOWN_RETRY);
                     if groups {
                         s.groups_due = false;
                         s.groups_reading = true;
@@ -2184,9 +2197,15 @@ impl Store {
                 this.update(cx, |s, cx| {
                     s.groups_reading = false;
                     match groups {
-                        Some(Ok(g)) => s.got_groups(g, cx),
+                        Some(Ok(g)) => {
+                            s.groups_failed = None;
+                            s.got_groups(g, cx);
+                        }
                         Some(Err(e)) => {
-                            log::warn!("reading friend groups: {e:#}");
+                            // Said once, not on every try until it answers.
+                            if s.groups_failed.replace(Instant::now()).is_none() {
+                                log::warn!("reading friend groups: {e:#}");
+                            }
                             s.groups_due = true;
                         }
                         None => {}

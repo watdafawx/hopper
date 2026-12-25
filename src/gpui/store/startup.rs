@@ -195,6 +195,7 @@ impl Store {
             groups_due: true,
             groups_at: None,
             groups_reading: false,
+            groups_failed: None,
             friend_reads: Default::default(),
             mailbox_invites: Vec::new(),
             mailbox_sig: 0,

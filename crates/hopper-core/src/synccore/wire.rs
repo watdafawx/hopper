@@ -31,7 +31,6 @@ pub struct MemberStatus {
     /// What they have applied on disk.
     pub applied: Seen,
     pub pack: String,
-    pub edited_configs: Vec<String>,
     pub off_pack_mods: Vec<Key>,
     /// Keys the group has that their disk lacks.
     pub missing: Vec<Key>,

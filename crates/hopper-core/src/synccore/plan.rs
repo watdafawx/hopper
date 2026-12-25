@@ -42,12 +42,10 @@ pub struct FriendPlan {
     pub member: MemberId,
     pub name: String,
     pub configs: ConfigMode,
-    /// Their changed config files that stay theirs.
-    pub kept_files: usize,
     /// Pack mods they turned off that stay off.
     pub stays_off: Vec<Key>,
     pub waits_for_game: bool,
-    /// The line the dialog shows ("Mia: keeps her 3 changed settings files.").
+    /// The line the dialog shows ("Mia: 1 mod stays off.").
     pub says: String,
 }
 
@@ -71,7 +69,6 @@ pub fn pack_plan(version: &str, to: &str, mode: &PackMode, asked: bool, members:
         .iter()
         .map(|m| {
             let name = if m.name.is_empty() { m.member.clone() } else { m.name.clone() };
-            let kept_files = if mode.friends == ConfigMode::Keep { m.edited_configs.len() } else { 0 };
             let stays_off = if mode.keep_off { m.off_pack_mods.clone() } else { Vec::new() };
             let mut says = Vec::new();
             if asked && m.pack != version {
@@ -81,17 +78,6 @@ pub fn pack_plan(version: &str, to: &str, mode: &PackMode, asked: bool, members:
             }
             if m.pack == version {
                 says.push(format!("Already on {to}."));
-            }
-            let files = m.edited_configs.len();
-            if files > 0 {
-                says.push(match mode.friends {
-                    ConfigMode::Keep => format!("Keeps their {}.", count(files, "changed settings file")),
-                    ConfigMode::Clean => format!(
-                        "Their {} {} back to the pack's.",
-                        count(files, "changed settings file"),
-                        if files == 1 { "goes" } else { "go" }
-                    ),
-                });
             }
             if !stays_off.is_empty() {
                 says.push(format!("{} stay{} off.", count(stays_off.len(), "mod"), if stays_off.len() == 1 { "s" } else { "" }));
@@ -106,7 +92,6 @@ pub fn pack_plan(version: &str, to: &str, mode: &PackMode, asked: bool, members:
                 says: format!("{name}: {}", says.join(" ")),
                 name,
                 configs: mode.friends,
-                kept_files,
                 stays_off,
                 waits_for_game: m.game_running,
             }
@@ -135,7 +120,6 @@ mod tests {
     fn a_friend_who_changed_nothing_just_moves() {
         let p = pack_plan("cf:100/8700", "8700", &keep(), false, &[member("Mia")]);
         assert_eq!(p.friends[0].says, "Mia: Moves to 8700.");
-        assert_eq!(p.friends[0].kept_files, 0);
         assert!(p.here.contains("8700"));
     }
 
@@ -148,34 +132,29 @@ mod tests {
     }
 
     #[test]
-    fn kept_files_and_mods_that_stay_off_are_said_per_friend() {
+    fn mods_that_stay_off_are_said_per_friend() {
         let mut mia = member("Mia");
-        mia.edited_configs = vec!["a.toml".into(), "b.toml".into(), "c.toml".into()];
         mia.off_pack_mods = vec![Key::Mod("cf:4".into())];
         let p = pack_plan("cf:100/8700", "8700", &keep(), false, &[mia]);
         let f = &p.friends[0];
-        assert_eq!(f.kept_files, 3);
         assert_eq!(f.stays_off, vec![Key::Mod("cf:4".into())]);
-        assert_eq!(f.says, "Mia: Keeps their 3 changed settings files. 1 mod stays off.");
+        assert_eq!(f.says, "Mia: 1 mod stays off.");
     }
 
     #[test]
-    fn clean_here_leaves_friends_files_unless_everyone_is_asked() {
+    fn clean_here_leaves_friends_alone_unless_everyone_is_asked() {
         let mut mia = member("Mia");
-        mia.edited_configs = vec!["a.toml".into()];
         let here_only = PackMode { here: ConfigMode::Clean, friends: ConfigMode::Keep, keep_off: true };
         let p = pack_plan("cf:100/8700", "8700", &here_only, false, std::slice::from_ref(&mia));
         assert!(p.here.contains("go back to the pack's"));
         assert_eq!(p.friends[0].configs, ConfigMode::Keep);
-        assert_eq!(p.friends[0].kept_files, 1);
         let everyone = PackMode { here: ConfigMode::Clean, friends: ConfigMode::Clean, keep_off: false };
         mia.off_pack_mods = vec![Key::Mod("cf:4".into()), Key::Mod("cf:5".into())];
         let p = pack_plan("cf:100/8700", "8700", &everyone, false, &[mia]);
         let f = &p.friends[0];
         assert_eq!(f.configs, ConfigMode::Clean);
-        assert_eq!(f.kept_files, 0);
         assert!(f.stays_off.is_empty());
-        assert_eq!(f.says, "Mia: Their 1 changed settings file goes back to the pack's. 2 turned-off mods come back on.");
+        assert_eq!(f.says, "Mia: 2 turned-off mods come back on.");
     }
 
     #[test]

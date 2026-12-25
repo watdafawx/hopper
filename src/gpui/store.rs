@@ -51,7 +51,7 @@ pub use server_offer::{Before, ServerOffer};
 pub use game::{loader_label, played};
 pub(crate) use game::sync_cf_loader;
 pub(crate) use modpack::sync_cf_pack;
-pub use modpack::{PackDone, PackGo, PackPage};
+pub use modpack::{pack_offer_holds, PackDone, PackGo, PackPage};
 pub use images::{Lane, view_key};
 pub use jobs::{JobTicks, fresh, work_done};
 pub use hosting::Making;
@@ -538,6 +538,8 @@ pub struct Store {
     groups_at: Option<Instant>,
     /// They are being read now.
     groups_reading: bool,
+    /// When reading them failed last (none: the last read went well).
+    groups_failed: Option<Instant>,
     /// When the friend list is read again (see `friends::FriendReads`).
     friend_reads: friends::FriendReads,
     /// Open invite codes, one per purpose (plain, or following a pack).

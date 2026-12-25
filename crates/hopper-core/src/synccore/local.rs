@@ -377,7 +377,7 @@ pub fn note_pack_dropped(root: &Path, keys: Vec<Key>, own: Option<&str>) {
     match own {
         Some(batch) => {
             for key in keys {
-                let why = Why::PackUpdate { mode: Default::default(), picks: Default::default(), back: false };
+                let why = Why::PackUpdate { mode: Default::default(), picks: Default::default(), back: false, to: String::new() };
                 note(root, Edit { key, now: Value::PackRemoved, why, batch: batch.to_string() });
             }
         }
@@ -793,6 +793,14 @@ pub fn pack_text(p: &crate::instances::PackRef) -> Option<String> {
         Some(format!("cf:{}/{}", p.project_id, p.file_id))
     } else {
         None
+    }
+}
+
+/// Another version of the pack `p`, as [`pack_text`] names it once it is in.
+pub fn pack_file_text(p: &crate::instances::PackRef, file: &crate::cf::File) -> String {
+    match &file.modrinth {
+        Some(m) => format!("mr:{}/{}", m.project_id, m.version_id),
+        None => format!("cf:{}/{}", p.project_id, file.id),
     }
 }
 

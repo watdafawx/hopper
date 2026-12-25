@@ -22,7 +22,7 @@ use super::engine::{Answer, Engine, Review, Status};
 use super::gate::Trust;
 use super::lead::Lead;
 use super::local::{self, Drift, Snapshot};
-use super::model::{Arrival, Change, ConfigMode, Dot, Edit, Key, PackMode, Value, Why};
+use super::model::{Arrival, Change, ConfigMode, Dot, Edit, Key, PackMode, Seen, Value, Why};
 use super::plan::{PackPlan, Step, Wait};
 use super::store;
 use super::wire::{self, Body, MemberStatus, Packet, RelayLimits, RelayQueue, WireError, WIRE_VERSION};
@@ -171,6 +171,8 @@ struct Pc {
     runs: Vec<Vec<Key>>,
     /// It has read every event up to this number.
     cursor: u64,
+    /// Its pack update runs: what it had seen when the player pressed Update.
+    updating: Option<Seen>,
     /// It read the group since it came online: it posts nothing before.
     read_group: bool,
     /// Who leads, as it read it last (`slow_group`: it reads no newer answer).
@@ -248,7 +250,6 @@ impl Pc {
     fn pack_moved(&mut self, mode: &PackMode, mine: bool) {
         if (if mine { mode.here } else { mode.friends }) == ConfigMode::Clean {
             self.configs.clear();
-            self.engine.edited_configs.clear();
         }
     }
 
@@ -358,7 +359,7 @@ impl Pc {
     fn make(&mut self, key: &Key, now: &Value, why: Why, batch: &str, at: u64) {
         if !self.only_here.contains(key) {
             let edit = Edit { key: key.clone(), now: now.clone(), why, batch: batch.into() };
-            self.engine.record(edit, at);
+            self.engine.record_since(edit, at, self.updating.as_ref());
         }
         self.land(key, now.clone());
     }
@@ -582,7 +583,7 @@ impl Group {
         let batch = self.new_batch(who);
         let now = Value::Text(version.to_string());
         let pc = self.pc_mut(who);
-        pc.make(&Key::Pack, &now, Why::PackUpdate { mode, picks: Default::default(), back: false }, &batch, at);
+        pc.make(&Key::Pack, &now, Why::PackUpdate { mode, picks: Default::default(), back: false, to: String::new() }, &batch, at);
         pc.pack_moved(&mode, true);
     }
     /// A pack version with its mods and files. Every PC starts with the
@@ -642,6 +643,12 @@ impl Group {
         }
         plan.needs_say()
     }
+    /// `who` presses Update and it runs until [`Group::update_pack_picking`]
+    /// finishes it: friends' changes still come in, none is applied.
+    pub fn press_update(&mut self, who: &str) {
+        let pc = self.pc_mut(who);
+        pc.updating = Some(pc.engine.seen());
+    }
     /// `who` updates the pack between two [`Group::pack_version`]s in the
     /// update dialog, keeping their own copy of the files in `mine` where
     /// both changed it and taking the pack's elsewhere. Like the app: the
@@ -663,12 +670,14 @@ impl Group {
             pc.make(k, &Value::PackDefault, Why::Player, &batch, at);
         }
         for k in old.mods.iter().filter(|k| !new.mods.contains(k)) {
-            let why = Why::PackUpdate { mode: Default::default(), picks: Default::default(), back: false };
+            let why = Why::PackUpdate { mode: Default::default(), picks: Default::default(), back: false, to: String::new() };
             pc.make(k, &Value::PackRemoved, why, &batch, at);
             pc.disk.remove(k);
         }
+        pc.engine.record_kept_from_move(&Default::default(), &batch, at, pc.updating.as_ref());
         let now = Value::Text(version.to_string());
-        pc.make(&Key::Pack, &now, Why::PackUpdate { mode, picks, back: false }, &batch, at);
+        pc.make(&Key::Pack, &now, Why::PackUpdate { mode, picks, back: false, to: String::new() }, &batch, at);
+        pc.updating = None;
         pc.pack_moved(&mode, true);
     }
     /// What a pack version ships, for every PC's lookups.
@@ -677,11 +686,7 @@ impl Group {
     }
     /// A config file changed on this PC (not shared).
     pub fn edit_config(&mut self, who: &str, file: &str) {
-        let pc = self.pc_mut(who);
-        pc.configs.insert(file.to_string());
-        if !pc.engine.edited_configs.iter().any(|f| f == file) {
-            pc.engine.edited_configs.push(file.to_string());
-        }
+        self.pc_mut(who).configs.insert(file.to_string());
     }
     /// Shares a mod's settings with the group (configsync, which rides
     /// along unchanged: settings travel beside the records).
@@ -1043,6 +1048,7 @@ impl Group {
                 runs: Vec::new(),
                 cursor: 0,
                 read_group: false,
+                updating: None,
                 leads: Leads::default(),
                 slow_group: false,
             },
@@ -1204,7 +1210,8 @@ impl Group {
     fn apply_all(&mut self) -> bool {
         let mut moved = false;
         for pc in self.pcs.values_mut() {
-            if pc.crashed {
+            // Nothing goes in while its own pack update runs.
+            if pc.crashed || pc.updating.is_some() {
                 continue;
             }
             let steps: Vec<Step> =
