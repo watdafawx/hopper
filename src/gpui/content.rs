@@ -589,26 +589,22 @@ impl WorldsView {
         rel: String,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        // Browse installs into folders on this PC only.
-        let can_add = self.target().is_none_or(|t| t.local.is_some());
         h_flex()
             .gap_2()
-            .when(can_add, |r| {
-                r.child(
-                    Button::new(ElementId::Name(format!("dp-add:{id}").into()))
-                        .xsmall()
-                        .outline()
-                        .icon(IconName::Plus)
-                        .label("Add data packs")
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(ContentEvent::Browse {
-                                class: hopper::cf::CLASS_DATAPACKS,
-                                dest: Some(rel.clone()),
-                            })
-                        })),
-                )
-            })
+            .child(
+                Button::new(ElementId::Name(format!("dp-add:{id}").into()))
+                    .xsmall()
+                    .outline()
+                    .icon(IconName::Plus)
+                    .label("Add data packs")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(ContentEvent::Browse {
+                            class: hopper::cf::CLASS_DATAPACKS,
+                            dest: Some(rel.clone()),
+                        })
+                    })),
+            )
             .child(
                 Button::new(ElementId::Name(format!("dp-open:{id}").into()))
                     .xsmall()
@@ -653,12 +649,9 @@ impl WorldsView {
         let picked = self.sel.contains(&key);
         // A Hopper Server's worlds go to its trash; the rest to Recently deleted.
         let panel_trash = self.target().is_some();
-        let rel = w
-            .dir
-            .join("datapacks")
-            .strip_prefix(&root)
-            .map(|r| r.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_default();
+        // A Hopper Server's world is already just its name, not under `root`.
+        let packs_dir = w.dir.join("datapacks");
+        let rel = packs_dir.strip_prefix(&root).unwrap_or(&packs_dir).to_string_lossy().replace('\\', "/");
         let caption = self.world_caption(w);
         let running = self.running;
         let busy = self.busy.is_some();

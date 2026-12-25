@@ -202,7 +202,12 @@ pub fn install(root: &Path, dir: &Path, r: &Resolved, idx: usize, job: &Job) -> 
     let old = dir.join(&f.file_name);
     let old = [old.clone(), PathBuf::from(format!("{}.disabled", old.display()))].into_iter().find(|p| p.is_file());
     match crate::instance_ops::put_pack(root, dir, &m, &f, old.as_deref(), job)? {
-        crate::instance_ops::Placed::File(p) => Ok(p),
+        crate::instance_ops::Placed::File(p) => {
+            if old.is_none() {
+                crate::actor::note_pack_added(root, &p, &m, &f, m.class_id.unwrap_or(cf::CLASS_DATAPACKS));
+            }
+            Ok(p)
+        }
         crate::instance_ops::Placed::Pending(_) => bail!("{} can't be downloaded by Hopper", f.file_name),
     }
 }

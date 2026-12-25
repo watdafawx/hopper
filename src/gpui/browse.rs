@@ -573,6 +573,9 @@ pub struct BrowseView {
     pack_targets: Option<(TargetsKey, Vec<(String, String)>)>,
     /// A paired server's data pack folders, as its panel lists them.
     server_folders: HashMap<PathBuf, Vec<(String, String)>>,
+    /// A server picked as the target whose mod list isn't read yet: its
+    /// version and loader narrow the search once it arrives.
+    filters_wait: Option<PathBuf>,
     /// Installs started here that are still running or just ended.
     pending: Vec<Pending>,
     searched: bool,
@@ -705,6 +708,7 @@ impl BrowseView {
                 this.check_pending(cx);
                 // Packs added or removed (here, in a tab, or on disk).
                 this.want_global(cx);
+                this.server_arrived(cx);
                 cx.notify()
             }),
             cx.subscribe_in(&search, window, |this, state, event, _, cx| match event {
@@ -831,6 +835,7 @@ impl BrowseView {
             hist_projects: HashMap::new(),
             pack_targets: None,
             server_folders: HashMap::new(),
+            filters_wait: None,
             pending: Vec::new(),
             searched: false,
             pending_query: None,
@@ -1463,14 +1468,53 @@ impl BrowseView {
     }
 
     fn set_target(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        let inst = self.store.read(cx).instance(&root).cloned();
-        if let Some(inst) = inst {
+        let store = self.store.read(cx);
+        let inst = store.instance(&root);
+        let server = store.server(&root).map(|s| s.name.clone());
+        self.filters_wait = None;
+        if let Some(inst) = inst.filter(|i| !i.game_version.is_empty()) {
             self.game_version = inst.game_version.clone();
-            self.loader = hopper::install::loader_of(&inst);
+            self.loader = hopper::install::loader_of(inst);
+        } else if let Some(name) = server {
+            self.filters_wait = Some(root.clone());
+            self.store.update(cx, |s, _| s.open_server_mods(&root, &name));
+        } else if let Some(inst) = inst {
+            self.game_version = inst.game_version.clone();
+            self.loader = hopper::install::loader_of(inst);
         }
         self.want_server_folders(&root, cx);
         self.target = Some(root);
         self.dest = None;
+    }
+
+    /// The server waited for ([`Self::filters_wait`]) has been read.
+    fn server_arrived(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = &self.filters_wait else { return };
+        if self.target.as_ref() != Some(root) {
+            self.filters_wait = None;
+            return;
+        }
+        let Some(inst) = self.store.read(cx).instance(root) else { return };
+        let (version, loader) = (inst.game_version.clone(), hopper::install::loader_of(inst));
+        if version.is_empty() {
+            return;
+        }
+        self.filters_wait = None;
+        self.game_version = version;
+        self.loader = loader;
+        self.want_global(cx);
+        self.refilter(cx);
+    }
+
+    /// Whether "Install into" offers servers: a Hopper Server takes mods and
+    /// data packs.
+    fn offers_servers(&self) -> bool {
+        matches!(self.class, cf::CLASS_MODS | cf::CLASS_DATAPACKS)
+    }
+
+    /// What to pick under "Install into" when nothing is.
+    fn pick_what(&self, cx: &App) -> &'static str {
+        target_noun(self.offers_servers() && !self.store.read(cx).servers().is_empty())
     }
 
     /// Asks a paired server's panel where its data packs can go (the folders
@@ -2972,7 +3016,7 @@ impl BrowseView {
         let target = self.target(cx);
         if !pack && target.is_none() {
             window.push_notification(
-                Notification::warning("Pick an instance to install into."),
+                Notification::warning(format!("Pick {} to install into.", self.pick_what(cx))),
                 cx,
             );
             return;
@@ -3398,16 +3442,27 @@ impl BrowseView {
         let theme = cx.theme();
         let rem = window.rem_size();
         // Each instance with its icon, for the Install into list.
-        let instances: Vec<(PathBuf, String, Option<PathBuf>)> = {
+        let (instances, target_name): (Vec<(PathBuf, String, Option<PathBuf>)>, Option<String>) = {
             let store = self.store.read(cx);
-            store
+            let mut list: Vec<_> = store
                 .instances()
                 .iter()
                 .map(|i| {
                     let icon = i.icon.as_deref().and_then(|u| store.image(u)).map(Path::to_path_buf);
                     (i.root.clone(), i.name.clone(), icon)
                 })
-                .collect()
+                .collect();
+            // Then the servers, as their "Add mods" targets them.
+            if self.offers_servers() {
+                for s in store.servers() {
+                    if store.instances().iter().all(|i| i.root != s.root) {
+                        list.push((s.root.clone(), format!("{} (server)", s.name), None));
+                    }
+                }
+            }
+            // A server still being read has no instance to name it by.
+            let name = self.target.as_ref().and_then(|t| store.server(t)).map(|s| s.name.clone());
+            (list, name)
         };
         let classes = v_flex()
             .gap_0p5()
@@ -3467,8 +3522,9 @@ impl BrowseView {
         let view = cx.entity();
         let pick_target = {
             let view = view.clone();
+            let roots: Vec<PathBuf> = instances.iter().map(|(r, ..)| r.clone()).collect();
             Rc::new(move |ix: usize, _: &mut Window, cx: &mut App| {
-                let root = instances_root_at(&view, ix, cx);
+                let root = roots.get(ix).cloned();
                 view.update(cx, |this, cx| {
                     if let Some(root) = root {
                         this.set_target(root, cx);
@@ -3651,7 +3707,9 @@ impl BrowseView {
                         "target",
                         target
                             .as_ref()
-                            .map_or("Pick an instance".into(), |t| t.name.clone()),
+                            .map(|t| t.name.clone())
+                            .or(target_name)
+                            .unwrap_or_else(|| format!("Pick {}", self.pick_what(cx))),
                         None,
                         target_items,
                         rem,
@@ -4335,7 +4393,7 @@ impl BrowseView {
             .and_then(|t| t.pack.as_ref().map(|p| ((t.name.clone(), t.root.to_string_lossy().into_owned()), hopper::modrinth::is_mr(p.project_id))))
             .filter(|(_, pack_mr)| *pack_mr != self.modrinth);
         if some_need_target && target.is_none() {
-            tail.push_str(" · pick an instance on the left to install");
+            tail.push_str(&format!(" · pick {} on the left to install", self.pick_what(cx)));
         }
         let sort_bar = saved_len.is_none().then(|| self.sort_bar(sort_level(room), cx));
         let did_you_mean = self.did_you_mean_row(saved_len.is_none(), cx);
@@ -6439,7 +6497,7 @@ impl BrowseView {
 
         let summary: AnyElement = match &state {
             hopper::browse::PeekInstall::PickInstance => {
-                line("Pick an instance under Install into".into(), theme.muted_foreground)
+                line(format!("Pick {} under Install into", self.pick_what(cx)), theme.muted_foreground)
             }
             hopper::browse::PeekInstall::Installed { update } => line(
                 if *update { "A newer file fits" } else { "Already in this instance" }.into(),
@@ -6885,7 +6943,7 @@ impl BrowseView {
                                 })),
                         )
                         .when(!ready, |r| {
-                            r.child(widgets::caption("Pick an instance under Install into", cx))
+                            r.child(widgets::caption(format!("Pick {} under Install into", self.pick_what(cx)), cx))
                         })
                         .into_any_element()
                 });
@@ -7277,6 +7335,10 @@ impl BrowseView {
         } else {
             0usize.hash(&mut h);
         }
+        for s in store.servers() {
+            s.root.hash(&mut h);
+            s.name.hash(&mut h);
+        }
         let insts = store.instances();
         insts.len().hash(&mut h);
         for i in insts {
@@ -7588,10 +7650,9 @@ fn and_list(names: &[String]) -> String {
     }
 }
 
-/// The root of the instance at position `ix` in the store's list.
-fn instances_root_at(view: &Entity<BrowseView>, ix: usize, cx: &App) -> Option<PathBuf> {
-    let store = view.read(cx).store.read(cx);
-    store.instances().get(ix).map(|i| i.root.clone())
+/// "an instance", or with servers to pick from too.
+fn target_noun(servers: bool) -> &'static str {
+    if servers { "an instance or server" } else { "an instance" }
 }
 
 /// The filter column: 16rem by default, dragged between 13 and 26.

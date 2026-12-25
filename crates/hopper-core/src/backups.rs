@@ -1794,6 +1794,9 @@ pub fn history(root: &Path) -> Vec<Set> {
     for s in &mut sets {
         let aside: std::collections::HashSet<u64> = s.files.iter().filter(|f| f.record.is_none()).filter_map(|f| f.src.as_ref().map(|r| r.project_id)).filter(|&p| p != 0).collect();
         s.files.retain(|f| !(f.change == Change::Added && f.record.is_some() && f.src.as_ref().is_some_and(|r| aside.contains(&r.project_id))));
+        // A pack put over one of the same name is one entry: the copy set aside.
+        let replaced: std::collections::HashSet<String> = s.files.iter().filter(|f| f.record.is_none()).map(|f| f.restore_to.to_lowercase()).collect();
+        s.files.retain(|f| !(f.record.as_ref().is_some_and(|(_, k)| k.starts_with(crate::actor::PACK_KEY)) && replaced.contains(&f.restore_to.to_lowercase())));
     }
     for s in sets.iter_mut().filter(|s| s.pack.is_some()) {
         oldest_copies(&mut s.files);
@@ -1906,7 +1909,10 @@ fn record_entry(dir: &Path, r: &crate::actor::Record) -> Saved {
         path: dir.join(crate::actor::RECORDS_FILE),
         name: file.clone(),
         size: 0,
-        restore_to: format!("{}/{file}", a.folder()),
+        restore_to: match r.key.strip_prefix(crate::actor::PACK_KEY) {
+            Some(rel) => rel.to_string(),
+            None => format!("{}/{file}", a.folder()),
+        },
         download: false,
         src,
         change,

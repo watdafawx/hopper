@@ -650,7 +650,14 @@ pub fn install_datapack(
     f: &cf::File,
     job: &Job,
 ) -> anyhow::Result<Placed> {
-    put_pack(root, dir, m, f, None, job)
+    let had = dir.join(&f.file_name).exists();
+    let placed = put_pack(root, dir, m, f, None, job)?;
+    if let Placed::File(p) = &placed
+        && !had
+    {
+        crate::actor::note_pack_added(root, p, m, f, m.class_id.unwrap_or(cf::CLASS_DATAPACKS));
+    }
+    Ok(placed)
 }
 
 /// Data packs in a folder (zips, jars and folders).
