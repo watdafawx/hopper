@@ -12,7 +12,7 @@ use crate::server::{Manager, ServerInfo};
 use anyhow::{Context as _, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -2009,6 +2009,10 @@ fn info_from(v: &Value, base: &str, ca: &str, panel: &str) -> ServerInfo {
 
 // ---- running sync operations on a remote server --------------------------------
 
+/// Files a panel downloads at once for a sync. Uploads go one at a time:
+/// they share this PC's upload speed.
+const FETCHES: usize = 4;
+
 /// `p` relative to the stand-in root, with forward slashes.
 fn remote_rel(root: &Path, p: &Path) -> Option<String> {
     let rel = p.strip_prefix(root).ok()?;
@@ -2040,34 +2044,35 @@ pub fn execute(
         }
     };
     let mut out = Vec::new();
-    let total: u64 = ops.iter().map(crate::sync::op_weight).sum();
+    let weights: Vec<u64> = ops.iter().map(crate::sync::op_weight).collect();
+    let total: u64 = weights.iter().sum();
     let count = ops.len();
-    let mut before = 0u64;
+    // Operations through, and their weights.
+    let (mut finished, mut through) = (0usize, 0u64);
+    // The files the panel can download itself go first, several at once.
+    let fetched = fetch_ahead(&client, remote, root, &ops, links, |index, ok| {
+        let op = &ops[index];
+        let from = links.get(source(op)).map(|l| l.from);
+        let part = if ok { weights[index] } else { 0 };
+        if ok {
+            finished += 1;
+            through += part;
+        }
+        let ended = ok.then_some(None);
+        watch(crate::sync::Step { index, count, op: Some(op), done: through, total, from, part, finished, ended });
+    });
     for (index, op) in ops.into_iter().enumerate() {
-        let weight = crate::sync::op_weight(&op);
-        let at = before;
-        before += weight;
-        let step = |done, from| crate::sync::Step { index, count, op: Some(&op), done, total, from };
-        watch(step(at, None));
+        if fetched.contains(&index) {
+            out.push(SyncResult { op, ok: true, error: None, backup: None });
+            continue;
+        }
+        let weight = weights[index];
+        let step = |part: u64, ended| crate::sync::Step { index, count, op: Some(&op), done: through + part, total, from: None, part, finished: finished + usize::from(ended != None), ended };
+        watch(step(0, None));
         let r: anyhow::Result<()> = match &op {
             _ if crate::sync::keeps_old(&op, &out) => Err(anyhow::anyhow!(crate::sync::KEPT_OLD)),
             SyncOp::Copy { src, dst } if is_remote_root(dst) => match remote_rel(root, dst) {
-                Some(rel) => {
-                    let fetched = links.get(src).map(|l| {
-                        watch(step(at, Some(l.from)));
-                        client.fetch_file(&remote.id, &rel, l)
-                    });
-                    match fetched {
-                        Some(Ok(true)) => Ok(()),
-                        other => {
-                            if let Some(Err(e)) = other {
-                                log::warn!("{rel}: Hopper Server couldn't download it, uploading it instead: {e:#}");
-                            }
-                            watch(step(at, None));
-                            client.upload_with(&remote.id, src, &rel, &|sent| watch(step(at + sent.min(weight), None)))
-                        }
-                    }
-                }
+                Some(rel) => client.upload_with(&remote.id, src, &rel, &|sent| watch(step(sent.min(weight), None))),
                 None => Err(anyhow::anyhow!("{} isn't on this server", dst.display())),
             },
             SyncOp::Copy { src, dst } if is_remote_root(src) => match remote_rel(root, src) {
@@ -2105,17 +2110,106 @@ pub fn execute(
             // Local-only operations (removing the client's old jar on a pull).
             _ => {
                 let res = crate::sync::execute_local(vec![op.clone()], local_root);
+                let why = res.iter().find(|r| !r.ok).map(|r| r.error.clone().unwrap_or_default());
+                watch(step(weight, Some(why.as_deref())));
+                finished += 1;
+                through += weight;
                 out.extend(res);
                 continue;
             }
         };
-        out.push(match r {
+        let done = match r {
             Ok(()) => SyncResult { op, ok: true, error: None, backup: None },
             Err(e) => SyncResult { op, ok: false, error: Some(format!("{e:#}")), backup: None },
-        });
+        };
+        finished += 1;
+        through += weight;
+        watch(crate::sync::Step { index, count, op: Some(&done.op), done: through, total, from: None, part: weight, finished, ended: Some(done.error.as_deref()) });
+        out.push(done);
     }
-    watch(crate::sync::Step { index: count, count, op: None, done: total, total, from: None });
+    watch(crate::sync::Step::over(count, total));
     out
+}
+
+/// The file a copy sends; empty for anything else.
+fn source(op: &SyncOp) -> &Path {
+    match op {
+        SyncOp::Copy { src, .. } => src,
+        _ => Path::new(""),
+    }
+}
+
+/// The copies the panel may download before the rest of the sync runs: ones
+/// with a link, to a file nothing earlier in the list removes or switches.
+/// By index, with the path on the server.
+fn can_go_first(root: &Path, ops: &[SyncOp], links: &HashMap<PathBuf, crate::modfetch::Link>) -> Vec<(usize, String)> {
+    let mut touched = HashSet::new();
+    let mut out = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        match op {
+            SyncOp::Copy { src, dst } if links.contains_key(src) && is_remote_root(dst) && !touched.contains(dst) => {
+                if let Some(rel) = remote_rel(root, dst) {
+                    out.push((i, rel));
+                }
+            }
+            SyncOp::Copy { .. } => {}
+            SyncOp::Delete { path } | SyncOp::Retire { path, .. } | SyncOp::Disable { path } | SyncOp::Enable { path } => {
+                touched.insert(path);
+            }
+        }
+    }
+    out
+}
+
+/// Has the panel download what it can, [`FETCHES`] at once, telling `tell`
+/// (index, whether it's in) on the calling thread as each starts and lands.
+/// Returns the ones that are in; the rest are uploaded in their turn.
+fn fetch_ahead(
+    client: &Client,
+    remote: &Remote,
+    root: &Path,
+    ops: &[SyncOp],
+    links: &HashMap<PathBuf, crate::modfetch::Link>,
+    mut tell: impl FnMut(usize, bool),
+) -> HashSet<usize> {
+    let mut got = HashSet::new();
+    if links.is_empty() || !client.can("files.fetch") || node_of(&remote.id).is_some() {
+        return got;
+    }
+    let jobs = can_go_first(root, ops, links);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, Option<bool>)>();
+    std::thread::scope(|s| {
+        for _ in 0..FETCHES.min(jobs.len()) {
+            let (tx, jobs, next) = (tx.clone(), &jobs, &next);
+            s.spawn(move || {
+                while let Some((i, rel)) = jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let Some(link) = links.get(source(&ops[*i])) else { continue };
+                    let _ = tx.send((*i, None));
+                    let ok = match client.fetch_file(&remote.id, rel, link) {
+                        Ok(ok) => ok,
+                        Err(e) => {
+                            log::warn!("{rel}: Hopper Server couldn't download it, uploading it instead: {e:#}");
+                            false
+                        }
+                    };
+                    let _ = tx.send((*i, Some(ok)));
+                }
+            });
+        }
+        drop(tx);
+        for (i, result) in rx {
+            match result {
+                None => tell(i, false),
+                Some(true) => {
+                    got.insert(i);
+                    tell(i, true);
+                }
+                Some(false) => {}
+            }
+        }
+    });
+    got
 }
 
 // ---- finding and pairing ----------------------------------------------------------
@@ -3463,5 +3557,23 @@ mod mod_upload_tests {
         // A 409 that isn't the question is still a failure, in the panel's words.
         let Try::Stop(e) = answer(409, r#"{"error":"Busy."}"#) else { panic!("a refusal") };
         assert_eq!(format!("{e:#}"), "Busy.");
+    }
+}
+
+#[cfg(test)]
+mod fetch_order_tests {
+    use super::*;
+
+    #[test]
+    fn only_copies_nothing_earlier_touches_are_downloaded_first() {
+        let root = panel_root("p", "srv");
+        register(&root, &Remote { base: "https://x".into(), id: "1".into(), ca: String::new(), panel: "p".into() });
+        let dst = |n: &str| root.join("mods").join(n);
+        let copy = |n: &str| SyncOp::Copy { src: PathBuf::from(n), dst: dst(n) };
+        let ops = vec![copy("a.jar"), copy("unlinked.jar"), SyncOp::Delete { path: dst("b.jar") }, copy("b.jar"), copy("c.jar")];
+        let link = crate::modfetch::Link { url: String::new(), sha1: String::new(), size: 1, from: "Modrinth" };
+        let links: HashMap<PathBuf, crate::modfetch::Link> = ["a.jar", "b.jar", "c.jar"].iter().map(|n| (PathBuf::from(n), link.clone())).collect();
+        let got: Vec<usize> = can_go_first(&root, &ops, &links).into_iter().map(|(i, _)| i).collect();
+        assert_eq!(got, [0, 4]);
     }
 }

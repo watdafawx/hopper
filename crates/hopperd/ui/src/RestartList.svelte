@@ -46,7 +46,7 @@
     {/each}
   </div>
 {:else if failed || rows}
-  <span class="muted small">Restart it to load the changes.</span>
+  <span class="muted small">Restart the server to apply the changes.</span>
 {:else}
   <span class="muted small">Checking…</span>
 {/if}

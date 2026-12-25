@@ -466,7 +466,7 @@ pub struct Store {
     /// Servers synced while they ran, by folder: when the server had
     /// started then (the panel's word; empty when unknown). Gone once it
     /// stops or restarts.
-    live_syncs: HashMap<PathBuf, String>,
+    live_syncs: HashMap<PathBuf, (String, std::time::Instant)>,
     /// Instances jobs are changing: each one's line of jobs, the running
     /// one first and the rest waiting their turn.
     lanes: Arc<hopper::lanes::Lanes>,

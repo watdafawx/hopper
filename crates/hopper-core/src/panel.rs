@@ -133,6 +133,11 @@ pub struct PanelStats {
     pub world_size: String,
     /// When it started, as the panel writes it.
     pub started: String,
+    /// Seconds it has been up, from panels that count them.
+    pub uptime: Option<u64>,
+    /// Mods or packs changed since it started, so they need a restart to
+    /// load; `None` from panels that don't say.
+    pub changed: Option<bool>,
     /// Addresses players join it by (Hopper Server's router).
     pub addresses: Vec<String>,
     /// Sleeps after this many minutes with nobody on (Hopper Server); 0: never.

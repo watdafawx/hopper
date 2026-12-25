@@ -86,8 +86,10 @@ pub fn op_weight(op: &SyncOp) -> u64 {
 }
 
 /// Where a sync run is, for [`execute_watch`]: operation `index` (from 0)
-/// of `count` is under way, `done` of `total` [`op_weight`]s are through.
-/// `op` is `None` once it all ended.
+/// of `count` is under way (or, with `ended`, just finished), `done` of
+/// `total` [`op_weight`]s are through. `op` is `None` once it all ended.
+/// A Hopper Server downloads several files at once, so operations don't end
+/// in order.
 pub struct Step<'a> {
     pub index: usize,
     pub count: usize,
@@ -97,6 +99,19 @@ pub struct Step<'a> {
     /// A Hopper Server is downloading the file itself, from here
     /// ("Modrinth"); `None` while Hopper sends it (or for anything else).
     pub from: Option<&'static str>,
+    /// How much of this operation's own [`op_weight`] is through.
+    pub part: u64,
+    /// Operations finished so far, this one included once it `ended`.
+    pub finished: usize,
+    /// This operation just finished: `Some(Some(why))` when it failed.
+    pub ended: Option<Option<&'a str>>,
+}
+
+impl<'a> Step<'a> {
+    /// The run is over.
+    pub(crate) fn over(count: usize, total: u64) -> Step<'a> {
+        Step { index: count, count, op: None, done: total, total, from: None, part: 0, finished: count, ended: None }
+    }
 }
 
 /// [`execute`], telling `progress` (done, total in [`op_weight`]s) as it goes.
@@ -135,26 +150,35 @@ pub fn execute_links(
     let weights: Vec<u64> = ops.iter().map(op_weight).collect();
     let (count, total) = (ops.len(), weights.iter().sum());
     let before = |i: usize| weights[..i].iter().sum::<u64>();
-    let each = |i: usize, op: &SyncOp| watch(Step { index: i, count, op: Some(op), done: before(i), total, from: None });
+    let each = |i: usize, op: &SyncOp, ended: Option<Option<&str>>| {
+        let part = if ended.is_some() { weights[i] } else { 0 };
+        watch(Step { index: i, count, op: Some(op), done: before(i) + part, total, from: None, part, finished: i + usize::from(ended.is_some()), ended });
+    };
     // A server reached over SFTP / FTP: change Hopper's copy, then the server.
     let results = if let Some(m) = crate::remotefs::mirror_of(server_root) {
-        let mut results = execute_local_watch(ops, server_root, &each);
+        // Nothing has arrived until the push is through.
+        let mut results = execute_local_watch(ops, server_root, &|i, op, ended| {
+            if ended.is_none() {
+                each(i, op, None)
+            }
+        });
         crate::remotefs::push(&m, &mut results);
         results
     } else {
         execute_local_watch(ops, server_root, &each)
     };
-    watch(Step { index: count, count, op: None, done: total, total, from: None });
+    watch(Step::over(count, total));
     results
 }
 
 /// [`execute`] for operations on this PC's disks only.
 pub fn execute_local(ops: Vec<SyncOp>, server_root: &Path) -> Vec<SyncResult> {
-    execute_local_watch(ops, server_root, &|_, _| {})
+    execute_local_watch(ops, server_root, &|_, _, _| {})
 }
 
-/// [`execute_local`], telling `each` the operation it starts (by index).
-fn execute_local_watch(ops: Vec<SyncOp>, server_root: &Path, each: &dyn Fn(usize, &SyncOp)) -> Vec<SyncResult> {
+/// [`execute_local`], telling `each` the operation it starts (by index) and,
+/// with `ended`, how it went.
+fn execute_local_watch(ops: Vec<SyncOp>, server_root: &Path, each: &dyn Fn(usize, &SyncOp, Option<Option<&str>>)) -> Vec<SyncResult> {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -164,7 +188,7 @@ fn execute_local_watch(ops: Vec<SyncOp>, server_root: &Path, each: &dyn Fn(usize
     let _notes = crate::backups::batch_notes();
     let mut out: Vec<SyncResult> = Vec::with_capacity(ops.len());
     for (i, op) in ops.into_iter().enumerate() {
-        each(i, &op);
+        each(i, &op, None);
         let r = match &op {
             _ if keeps_old(&op, &out) => Err(anyhow::anyhow!(KEPT_OLD)),
             SyncOp::Copy { src, dst } => copy(src, dst, &backup_dir),
@@ -172,10 +196,12 @@ fn execute_local_watch(ops: Vec<SyncOp>, server_root: &Path, each: &dyn Fn(usize
             SyncOp::Disable { path } => disable(path, &backup_dir),
             SyncOp::Enable { path } => enable(path, &backup_dir),
         };
-        out.push(match r {
+        let done = match r {
             Ok(backup) => SyncResult { op, ok: true, error: None, backup },
             Err(e) => SyncResult { op, ok: false, error: Some(format!("{e:#}")), backup: None },
-        });
+        };
+        each(i, &done.op, Some(done.error.as_deref()));
+        out.push(done);
     }
     out
 }
@@ -417,5 +443,27 @@ mod swap_keeps_tests {
         assert_eq!(fs::read(mods.join("a-1.jar")).unwrap(), b"old");
         assert!(!mods.join("gone.jar").exists());
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod row_track_tests {
+    use super::*;
+    use crate::rigsync::{RowStep, RowTrack};
+
+    #[test]
+    fn rows_end_when_all_their_files_did_in_any_order() {
+        let copy = |n: &str| SyncOp::Copy { src: n.into(), dst: n.into() };
+        let ops = vec![copy("a"), SyncOp::Retire { path: "a-old".into(), by: "a".into() }, copy("b")];
+        // Row 0 swaps a jar, row 1 adds one.
+        let mut t = RowTrack::new(&ops, vec![Some(0), Some(0), Some(1)]);
+        let step = |i: usize, from, ended| Step { index: i, count: 3, op: Some(&ops[i]), done: 0, total: 3, from, part: 0, finished: 0, ended };
+        // Both downloads at once; the second lands first.
+        assert!(matches!(t.step(&step(0, Some("Modrinth"), None)), Some((0, RowStep::Moving { server: true, .. }))));
+        assert!(matches!(t.step(&step(2, Some("Modrinth"), None)), Some((1, RowStep::Moving { server: true, .. }))));
+        assert_eq!(t.step(&step(2, Some("Modrinth"), Some(None))), Some((1, RowStep::Finished(Ok(())))));
+        assert!(matches!(t.step(&step(0, Some("Modrinth"), Some(None))), Some((0, RowStep::Moving { server: false, .. }))));
+        assert_eq!(t.step(&step(1, None, Some(Some("in use")))), Some((0, RowStep::Finished(Err("in use".into())))));
+        assert_eq!(t.step(&Step::over(3, 3)), None);
     }
 }

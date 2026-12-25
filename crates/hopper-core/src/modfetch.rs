@@ -175,9 +175,11 @@ pub fn links(inst: &Instance, jars: &[PathBuf]) -> HashMap<PathBuf, Link> {
 }
 
 /// The instance records this jar as a CurseForge file (an id, and not a
-/// Modrinth project).
+/// Modrinth project or a mod from GitHub or another link). Their made-up ids
+/// are 62 bits long, and one of them in the request made CurseForge refuse
+/// the whole lookup, so every CurseForge jar was uploaded from home.
 fn is_cf_file(a: &crate::instances::Addon) -> bool {
-    a.file_id != 0 && !crate::modrinth::is_mr(a.project_id)
+    a.file_id != 0 && a.file_id <= u32::MAX as u64 && !crate::modrinth::is_mr(a.project_id) && !crate::sources::is_src(a.project_id)
 }
 
 /// The Modrinth CDN URL for the exact file with `sha1` among `found`, when
@@ -222,6 +224,10 @@ mod tests {
         assert!(!is_cf_file(&mr));
         let loose = crate::instances::Addon { project_id: 238222, file_id: 0, ..Default::default() };
         assert!(!is_cf_file(&loose));
+        // A mod from GitHub: CurseForge refuses a whole request holding its id.
+        let id = crate::sources::src_id("github:owner/repo");
+        let gh = crate::instances::Addon { project_id: id, file_id: id & !(1 << 62) | 1, ..Default::default() };
+        assert!(!is_cf_file(&gh));
     }
 
     #[test]
