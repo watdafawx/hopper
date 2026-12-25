@@ -69,7 +69,7 @@ test('an empty list', () => {
 
 test('a signed-in panel says its state and the one thing to do', () => {
   const now = 1_000_000_000_000;
-  assert.deepEqual(panelLine(panel('p', 'ok', { version: '0.71.0', ping: 18 }), 'Owner'), { text: "Connected · hopperd 0.71.0 · 18 ms · you're its Owner", bad: false });
+  assert.deepEqual(panelLine(panel('p', 'ok', { version: '0.71.0', ping: 18 }), 'Owner'), { text: "Connected · Hopper Server 0.71.0 · 18 ms · you're its Owner", bad: false });
   assert.deepEqual(panelLine(panel('p', 'offline', { lastSeen: now - 5 * 60_000 }), '', now), { text: "Can't reach it · seen 5 min ago", bad: true, act: 'retry' });
   assert.equal(panelLine(panel('p', 'reconnecting')).act, 'retry');
   assert.deepEqual(panelLine(panel('p', 'signin', { reason: 'expired' })), { text: 'Your sign-in ended', bad: false, act: 'signin' });
@@ -82,7 +82,7 @@ test('a signed-in panel says its state and the one thing to do', () => {
 });
 
 test("a node's line leads with its state, since the chip says it's a node", () => {
-  assert.deepEqual(nodeRowLine(node('n', 'connected', { version: '0.71.0', rtt_ms: 31 })), { text: 'Connected · hopperd 0.71.0 · 31 ms', bad: false });
+  assert.deepEqual(nodeRowLine(node('n', 'connected', { version: '0.71.0', rtt_ms: 31 })), { text: 'Connected · Hopper Server 0.71.0 · 31 ms', bad: false });
   assert.equal(nodeRowLine(node('n', 'reconnecting', { quiet_secs: 40 })).text, 'Reconnecting… · Last heard 40 s ago');
   assert.ok(nodeRowLine(node('n', 'offline')).bad);
   assert.ok(nodeRowLine(node('n', 'update_needed')).text.startsWith('Update needed · '));

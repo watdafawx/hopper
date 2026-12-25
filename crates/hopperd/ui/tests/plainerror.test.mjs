@@ -25,3 +25,7 @@ test('the EULA refusal is recognised', () => {
   assert.ok(eulaNeeded('Accept the Minecraft EULA to start this server.'));
   assert.ok(!eulaNeeded('Port 25565 is in use'));
 });
+
+test('a file another program holds is said plainly', () => {
+  assert.equal(plainError('rename world: The process cannot access the file. (os error 32)'), "rename world: it's open in another program. Close that program, then try again.");
+});

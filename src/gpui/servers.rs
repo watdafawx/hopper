@@ -853,7 +853,7 @@ fn group_head(
                             Some((panel, node, name, version)) => {
                                 let store = store.clone();
                                 menu.item(
-                                    PopupMenuItem::new(format!("Update to hopperd {version}"))
+                                    PopupMenuItem::new(format!("Update to Hopper Server {version}"))
                                         .icon(IconName::RefreshCw)
                                         .on_click(move |_, window, cx| confirm_node_update(&store, &panel, &node, &name, &version, window, cx)),
                                 )
@@ -946,7 +946,7 @@ fn now_secs() -> u64 {
 fn confirm_node_update(store: &Entity<Store>, panel: &str, node: &str, name: &str, version: &str, window: &mut Window, cx: &mut App) {
     use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
     let (store, panel, node) = (store.clone(), panel.to_string(), node.to_string());
-    let title = format!("Update {name} to hopperd {version}?");
+    let title = format!("Update {name} to Hopper Server {version}?");
     window.open_dialog(cx, move |dialog, window, _| {
         let (store, panel, node) = (store.clone(), panel.clone(), node.clone());
         dialog

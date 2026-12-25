@@ -60,7 +60,7 @@
 <div class="dialog-back" role="presentation" onclick={(e) => e.target === e.currentTarget && onCancel()}>
   <div class="box popover" role="dialog" aria-modal="true" aria-label="Restore" bind:this={box}>
     <h3>{all ? `Restore "${title}"?` : `Restore ${plural(paths.length, 'item')} from "${title}"?`}</h3>
-    <div class="small">{whenLabel(b.at)}. {all ? 'Your server goes back to how it was then.' : 'Those files go back to the copy in this backup.'}</div>
+    <div class="small">{whenLabel(b.at)}. {all ? 'Files in the backup replace the ones on the server.' : 'Those files replace the ones on the server.'}</div>
     <div class="kv small">
       <span>From</span><span>{fullDate(b.at)}</span>
       {#if all}
@@ -73,7 +73,7 @@
         {/if}
         {#if changes?.to_trash?.length}<span>To trash</span><span>{plural(changes.to_trash.length, 'file')} the earlier restore added (Files › Trash keeps them 30 days)</span>{/if}
         {#if changes?.kept?.length}<span>Stays</span><span>{plural(changes.kept.length, 'file')} the earlier restore added, changed since</span>{/if}
-        {#if b.scope === 'full'}<span>Other files</span><span>Files added since then outside the worlds stay</span>{/if}
+        {#if b.scope === 'full'}<span>Other files</span><span>{changes?.to_trash?.length ? 'Other files' : 'Files'} added since then outside the worlds stay</span>{/if}
       {:else}
         <span>Files</span><span class="ell" title={paths.join('\n')}>{paths.slice(0, 3).join(', ')}{paths.length > 3 ? ` and ${paths.length - 3} more` : ''}</span>
       {/if}
@@ -86,7 +86,7 @@
     {/if}
     <div class="row end">
       <button class="btn" bind:this={cancelBtn} onclick={onCancel}>Cancel</button>
-      <button class="btn pri" onclick={() => onOk(backupFirst)}><RotateCcw size={13} />Restore</button>
+      <button class="btn danger" onclick={() => onOk(backupFirst)}><RotateCcw size={13} />Restore</button>
     </div>
   </div>
 </div>

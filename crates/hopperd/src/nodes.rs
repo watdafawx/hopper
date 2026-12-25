@@ -266,9 +266,9 @@ impl Skew {
 
     /// The row's sentence.
     pub fn text(&self, name: &str) -> String {
-        let v = if self.version.is_empty() { String::new() } else { format!(" (hopperd {})", self.version) };
+        let v = if self.version.is_empty() { String::new() } else { format!(" (Hopper Server {})", self.version) };
         if self.node_older() {
-            format!("{name}{v} is too old for this panel. Update it on the node itself: its own update, or install the new hopperd there.")
+            format!("{name}{v} is too old for this panel. Update it on the node itself: its own update, or install the new Hopper Server there.")
         } else {
             format!("{name}{v} is newer than this panel can talk to. Update this panel first.")
         }
@@ -1106,7 +1106,7 @@ async fn run_update(app: &Arc<App>, id: &str, name: &str, target: &str, handle: 
         let text = |k: &str| v[k].as_str().map(crate::relay::clean_text).filter(|t| !t.is_empty());
         match state {
             "refused" | "error" => return Err(format!("{name}: {}", text("error").unwrap_or_else(|| "the update failed.".into()))),
-            "ready" => return Ok(format!("Installed hopperd {target} on {name}. It runs from the node's next start.")),
+            "ready" => return Ok(format!("Installed Hopper Server {target} on {name}. It runs from the node's next start.")),
             "restarting" => {
                 restarting = true;
                 break;
@@ -1115,7 +1115,7 @@ async fn run_update(app: &Arc<App>, id: &str, name: &str, target: &str, handle: 
                 let msg = match (state, text("waiting_for")) {
                     ("waiting", Some(w)) => format!("Waiting for {w} to stop"),
                     ("waiting", None) => "Waiting to restart".to_string(),
-                    _ => format!("Downloading hopperd {target}"),
+                    _ => format!("Downloading Hopper Server {target}"),
                 };
                 app.nodes.set_update(id, |u| u.message = msg);
                 app.changes.emit(None, &["list"], None);
@@ -1143,12 +1143,12 @@ async fn run_update(app: &Arc<App>, id: &str, name: &str, target: &str, handle: 
             let live = g.live.get(id).is_some_and(|l| !l.handle.is_dead());
             let v = g.stored.nodes.iter().find(|n| n.id == id).map(|n| n.version.clone()).unwrap_or_default();
             if live && v == target {
-                return Ok(format!("{name} runs hopperd {target} now."));
+                return Ok(format!("{name} runs Hopper Server {target} now."));
             }
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    Err(format!("{name} didn't come back on hopperd {target} in time. Check it on the node."))
+    Err(format!("{name} didn't come back on Hopper Server {target} in time. Check it on the node."))
 }
 
 /// "Update all": the outdated nodes one at a time, stopping at the first

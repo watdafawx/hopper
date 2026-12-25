@@ -446,7 +446,7 @@
     {/if}
     {#if grouped && showGroup('home')}
       {@render head('home', homeName || 'This panel', KIND.home, kindTip('home', { role: homeRole ? roleLabel(homeRole) : '' }), live.connected ? 'running' : 'starting', null)}
-      <div class="health">{serverCount(homeAll.length)}{homeVersion ? ` · hopperd ${homeVersion}` : ''}</div>
+      <div class="health">{serverCount(homeAll.length)}{homeVersion ? ` · Hopper Server ${homeVersion}` : ''}</div>
     {/if}
     {#if showGroup('home') && (!grouped || !fold.home)}
       {#if loading}
@@ -525,7 +525,7 @@
       {#if showGroup('home') || nodes.some((n) => showGroup(nodeKey(n))) || i > 0}<div class="gsep"></div>{/if}
       {@render head(p.id, p.name, KIND.panel, kindTip('panel', { role: p.me && p.state !== 'signin' ? roleLabel(p.role) : '' }), panelLight(p), p)}
       {#if p.state === 'ok'}
-        <div class="health">{serverCount(p.servers.length)}{p.version ? ` · hopperd ${p.version}` : ''}{p.ping != null ? ` · ${p.ping} ms` : ''}</div>
+        <div class="health">{serverCount(p.servers.length)}{p.version ? ` · Hopper Server ${p.version}` : ''}{p.ping != null ? ` · ${p.ping} ms` : ''}</div>
       {:else if p.state === 'loading'}
         <div class="health">Connecting…</div>
       {:else if p.state === 'reconnecting' || p.state === 'offline'}
@@ -590,7 +590,7 @@
       <div class="menu-sep"></div>
       {#if n.maintenance}<button class="menu-item" role="menuitem" onclick={() => pick((g) => maintainNode(g.node, false))}><Play size={14} />End maintenance</button>
       {:else}<button class="menu-item" role="menuitem" onclick={() => pick((g) => maintainNode(g.node, true))}><Pause size={14} />Pause node (maintenance)</button>{/if}
-      {#if n.can_update}<button class="menu-item" role="menuitem" onclick={() => pick((g) => updateNode(g.node, homeVersion))}><RefreshCw size={14} />Update to hopperd {homeVersion}</button>{/if}
+      {#if n.can_update}<button class="menu-item" role="menuitem" onclick={() => pick((g) => updateNode(g.node, homeVersion))}><RefreshCw size={14} />Update to Hopper Server {homeVersion}</button>{/if}
       <div class="menu-sep"></div>
       <button class="menu-item" role="menuitem" onclick={() => pick(() => (location.hash = '/settings/machines'))}><Server size={14} />Other machines settings</button>
     {/if}

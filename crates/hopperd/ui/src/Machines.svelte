@@ -80,7 +80,7 @@
 
   async function updateAll() {
     const { updatable } = behind(data);
-    const ok = await confirmIt(`Update ${updatable === 1 ? '1 node' : `${updatable} nodes`} to hopperd ${data.version}?`, {
+    const ok = await confirmIt(`Update ${updatable === 1 ? '1 node' : `${updatable} nodes`} to Hopper Server ${data.version}?`, {
       body: 'One at a time, each through its own update. It stops at the first one that fails. Their servers keep running.',
       ok: 'Update all',
     });
@@ -275,7 +275,7 @@
       {#if n.maintenance}<button class="menu-item" role="menuitem" onclick={() => pick((v) => maintainNode(v.node, false))}><Play size={14} />End maintenance</button>
       {:else}<button class="menu-item" role="menuitem" onclick={() => pick((v) => maintainNode(v.node, true))}><Pause size={14} />Pause node (maintenance)</button>{/if}
       {#if session.trueOwner}
-        {#if n.can_update}<button class="menu-item" role="menuitem" onclick={() => pick((v) => updateNode(v.node, version))}><RefreshCw size={14} />Update to hopperd {version}</button>{/if}
+        {#if n.can_update}<button class="menu-item" role="menuitem" onclick={() => pick((v) => updateNode(v.node, version))}><RefreshCw size={14} />Update to Hopper Server {version}</button>{/if}
         <div class="menu-sep"></div>
         <button class="menu-item bad" role="menuitem" onclick={() => pick((v) => removeNode(v.node).then((ok) => ok && load()))}><Trash2 size={14} />Remove {n.name}…</button>
       {/if}

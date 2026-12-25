@@ -65,11 +65,39 @@
     }
   }
 
+  let box = $state();
+  let cancelBtn = $state();
+  // Focus Cancel, so Enter never deletes by accident; give focus back to
+  // what had it when closed.
+  const open = $derived(!!dlg);
+  $effect(() => {
+    if (!open) return;
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    cancelBtn?.focus();
+    return () => before?.isConnected && before.focus();
+  });
+
+  // Escape wherever focus went, and Tab stays inside, as the panel's other dialogs.
   function keys(e) {
-    if (dlg && e.key === 'Escape' && !dlg.busy) {
+    if (!dlg) return;
+    if (e.key === 'Escape' && !dlg.busy) {
       e.preventDefault();
       e.stopPropagation();
       dlg = null;
+    } else if (e.key === 'Tab' && box) {
+      const els = [...box.querySelectorAll('button:not(:disabled), input:not(:disabled)')];
+      if (!els.length) return;
+      const [first, last] = [els[0], els[els.length - 1]];
+      if (!box.contains(document.activeElement)) {
+        e.preventDefault();
+        first.focus();
+      } else if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
     }
   }
 </script>
@@ -78,9 +106,15 @@
 
 {#if dlg}
   <div class="dialog-back" role="presentation" onclick={(e) => e.target === e.currentTarget && !dlg.busy && (dlg = null)}>
-    <div class="box popover" role="dialog" aria-modal="true" aria-label="Delete {server.name}">
+    <div class="box popover" role="dialog" aria-modal="true" aria-label="Delete {server.name}" bind:this={box}>
       <form class="f" onsubmit={(e) => (e.preventDefault(), del())}>
         <h3>Delete {server.name}?</h3>
+        <div class="small muted">This deletes:</div>
+        <ul class="goes small">
+          <li>Its worlds</li>
+          <li>Its mods, configs and every other file</li>
+          <li>Its backups</li>
+        </ul>
         <label class="row small"><input type="checkbox" bind:checked={dlg.keep} disabled={dlg.busy} />Keep the world (moved to Kept worlds in the servers folder)</label>
         <label class="row small"><input type="checkbox" bind:checked={dlg.permanent} disabled={dlg.busy} />Delete for good now (can't be undone)</label>
         {#if dlg.permanent}
@@ -89,7 +123,7 @@
           <p class="small subtle">It moves to Recently deleted (Settings › Panel folder) for 30 days, then goes for good.</p>
         {/if}
         <div class="row end">
-          <button type="button" class="btn" disabled={dlg.busy} onclick={() => (dlg = null)}>Cancel</button>
+          <button type="button" class="btn" bind:this={cancelBtn} disabled={dlg.busy} onclick={() => (dlg = null)}>Cancel</button>
           <button class="btn danger" disabled={dlg.busy}>{dlg.busy ? 'Deleting…' : dlg.permanent ? 'Delete for good' : 'Delete server'}</button>
         </div>
       </form>
@@ -103,5 +137,7 @@
   .f { display: flex; flex-direction: column; gap: 12px; }
   .box h3 { margin: 0; font-size: 15px; font-weight: 600; }
   .end { justify-content: flex-end; }
+  /* The list desktop's dialog shows, in its quiet box. */
+  .goes { list-style: none; margin: 0; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; border-radius: var(--radius); background: var(--surface); }
   .warn-text { color: var(--danger-text, #f87171); margin: 0; }
 </style>

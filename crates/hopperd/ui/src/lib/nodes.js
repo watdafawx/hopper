@@ -46,7 +46,7 @@ export function behind(data) {
 export function behindLine(data) {
   const { older } = behind(data);
   if (!older) return '';
-  const v = data.version ? `hopperd ${data.version}` : 'a newer hopperd';
+  const v = data.version ? `Hopper Server ${data.version}` : 'a newer Hopper Server';
   return `This panel runs ${v}. ${older === 1 ? '1 node runs' : `${older} nodes run`} an older one.`;
 }
 
@@ -97,7 +97,7 @@ export function span(s) {
 export function nodeLine(n, now = Date.now() / 1000) {
   switch (n.state) {
     case 'connected':
-      return [n.version && `hopperd ${n.version}`, n.rtt_ms != null && `${n.rtt_ms} ms`, n.since && `since ${clock(n.since, now)}`, n.ip].filter(Boolean).join(' · ');
+      return [n.version && `Hopper Server ${n.version}`, n.rtt_ms != null && `${n.rtt_ms} ms`, n.since && `since ${clock(n.since, now)}`, n.ip].filter(Boolean).join(' · ');
     case 'update_needed':
     case 'main_older':
       return n.skew || (n.state === 'update_needed' ? 'Too old for this panel. Update it on the node itself.' : 'Newer than this panel. Update this panel first.');
