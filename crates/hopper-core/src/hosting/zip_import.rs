@@ -179,7 +179,9 @@ pub fn inspect(zip_path: &Path) -> anyhow::Result<ZipInfo> {
             name,
         });
     }
-    Ok(ZipInfo { kind: ZipKind::ServerPack, target: server_pack_target(&names, zip_path), name: file_name })
+    // Versions that can't be real count as not said: the player picks them.
+    let target = server_pack_target(&names, zip_path).filter(|t| super::create::check_versions(&t.mc_version, &t.loader).is_ok());
+    Ok(ZipInfo { kind: ZipKind::ServerPack, target, name: file_name })
 }
 
 /// A server from the zip at `zip_path`. A server pack needs `opts` to carry
@@ -278,5 +280,15 @@ mod tests {
         let z = zip_with(&[("mods/e.jar", "x"), ("config/e.toml", "")]);
         assert!(inspect(&z).unwrap().target.is_none());
         let _ = fs::remove_file(z);
+    }
+
+    #[test]
+    fn a_server_pack_with_impossible_versions_says_none() {
+        for (i, vars) in ["MINECRAFT_VERSION=1.21.1\nMODLOADER=NeoForge\nMODLOADER_VERSION=../../x\n", "MINECRAFT_VERSION=1.21.1/../x\nMODLOADER=NeoForge\nMODLOADER_VERSION=21.1.219\n"].iter().enumerate() {
+            let z = zip_with(&[(&format!("Odd Server {}/variables.txt", "x".repeat(i)), vars), ("mods/odd.jar", "x")]);
+            let info = inspect(&z).unwrap();
+            assert!(info.kind == ZipKind::ServerPack && info.target.is_none(), "{vars}");
+            let _ = fs::remove_file(z);
+        }
     }
 }

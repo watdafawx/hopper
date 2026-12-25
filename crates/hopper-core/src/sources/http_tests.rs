@@ -343,3 +343,67 @@ fn pins_without_what_a_download_needs_still_look_it_up() {
     }
     assert!(crate::sources::github_direct(&full, "").is_none());
 }
+
+/// Hopper Server's guard over every kind of source, with a server on this
+/// machine as the target. In a process of its own (the test below it):
+/// once on, the guard stays on, and the other tests need their fakes.
+#[test]
+#[ignore = "run by hopper_server_fetches_nothing_from_private_addresses"]
+fn guarded_process() {
+    if std::env::var_os("HOPPER_GUARD_CHILD").is_none() {
+        return;
+    }
+    let _g = locked();
+    let f = fake(|_, _| (200, vec![("etag", "\"v\"".into())], b"[]".to_vec()));
+    let asked = || f.api.load(Ordering::SeqCst) + f.web.load(Ordering::SeqCst);
+    // An answer from before, which a refused address must not fall back to.
+    let cached = format!("{}/job/old/lastSuccessfulBuild/api/json", f.base);
+    // Put there without a request: the guard looks when a connection is
+    // opened, and Hopper Server turns it on before its first one.
+    with_cache(|m| m.insert(cached.clone(), Entry { etag: "\"v\"".into(), body: "[]".into(), at: 0 }));
+    crate::net::public_only();
+    let refused = |what: &str, r: anyhow::Result<()>| {
+        let e = format!("{:#}", r.err().unwrap_or_else(|| panic!("{what} was fetched")));
+        assert_eq!(e, crate::net::PrivateAddress.to_string(), "{what}");
+    };
+    refused("a cached address", get_text(&cached, false).map(drop));
+    let src = |kind, url: String| ModSource { kind, url, seen: "1".into(), ..Default::default() };
+    let sources = [
+        ("GitHub", src(Kind::GitHub, "o/guarded".into())),
+        ("Maven", src(Kind::Maven, format!("{}/maven/a/b", f.base))),
+        ("Jenkins", src(Kind::Jenkins, format!("{}/job/x", f.base))),
+        ("a link", src(Kind::Url, format!("{}/x.jar", f.base))),
+    ];
+    for (what, s) in &sources {
+        // What an update check of a saved link asks for too.
+        refused(what, crate::sources::list_all(s, "1.21.1", crate::cf::Loader::NeoForge, Check::Manual).map(drop));
+    }
+    for host in ["127.0.0.1", "localhost", "[::1]", "[::ffff:127.0.0.1]", "2130706433", "0x7f.1"] {
+        let port = f.base.rsplit(':').next().unwrap();
+        let link = format!("http://{host}:{port}/x.jar");
+        // Odd spellings of an address may not even resolve; either way
+        // nothing is asked.
+        let r = crate::sources::resolve(&link, "1.21.1", crate::cf::Loader::NeoForge, false);
+        assert!(r.is_err(), "{link}");
+        let r = crate::sources::packs::resolve(&link, "1.21.1", crate::cf::CLASS_RESOURCE_PACKS, false);
+        assert!(r.is_err(), "{link}");
+    }
+    let dest = std::env::temp_dir().join(format!("hopper-guard-{}.jar", std::process::id()));
+    let link = format!("{}/x.jar", f.base);
+    refused("a download", crate::cf::download(&link, &dest, |_| {}).map(drop));
+    refused("a jar's details", crate::sources::jar::probe(&link, "", 0).map(drop));
+    assert!(!dest.exists());
+    assert_eq!(asked(), 0, "nothing on this machine was asked");
+}
+
+#[test]
+fn hopper_server_fetches_nothing_from_private_addresses() {
+    let name = "sources::http::tests::guarded_process";
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--ignored", "--nocapture"])
+        .env("HOPPER_GUARD_CHILD", "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && text.contains("1 passed"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
+}

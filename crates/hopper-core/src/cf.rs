@@ -879,7 +879,7 @@ pub fn test_key(key: &str) -> anyhow::Result<()> {
 pub fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
-        crate::net::agent(
+        crate::net::web_agent(
             ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(60)))
                 // Connecting gets a third of the minute: within it a stalled
@@ -899,7 +899,7 @@ pub fn agent() -> &'static ureq::Agent {
 pub fn download_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
-        crate::net::agent(
+        crate::net::web_agent(
             ureq::Agent::config_builder()
                 .timeout_connect(Some(Duration::from_secs(30)))
                 .timeout_send_request(Some(Duration::from_secs(30)))
@@ -1598,7 +1598,7 @@ pub fn download_checked(
                 log::warn!("retrying {url}: {e:#}");
                 std::thread::sleep(Duration::from_secs(2));
             }
-            r => return r,
+            r => return r.map_err(crate::net::plain),
         }
     }
 }

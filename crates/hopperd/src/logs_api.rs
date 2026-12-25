@@ -106,6 +106,25 @@ pub(crate) fn card(root: &std::path::Path, c: &hopper_core::crashdetect::Crash) 
     })
 }
 
+/// `v`, a crash on its way to the browser, with each kept copy as its file
+/// name instead of its full path on this machine: the pages only show
+/// whether there is one, and putting it back goes by the jar's name. The
+/// field stays, as desktops need it to read the answer.
+pub(crate) fn hide_backup_paths(v: &mut Value) {
+    match v {
+        Value::Object(o) => {
+            for (k, x) in o {
+                match x {
+                    Value::String(s) if k == "backup" => *s = s.rsplit(['/', '\\']).next().unwrap_or_default().to_string(),
+                    x => hide_backup_paths(x),
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(hide_backup_paths),
+        _ => {}
+    }
+}
+
 /// Verdicts already worked out, by report and its size and time: a crash
 /// report doesn't change once written. With each, the row's few words
 /// beside its time ("after updating Large Meals"), and the crash card's case
@@ -271,6 +290,7 @@ async fn crash_read(State(app): State<Arc<App>>, headers: HeaderMap, method: Met
         if let (Some(Value::Object(extra)), Some(o)) = (c.as_ref().map(|c| card(&e.root, c)), v.as_object_mut()) {
             o.extend(extra);
         }
+        hide_backup_paths(&mut v);
         Ok(v)
     })
     .await
@@ -572,5 +592,36 @@ mod tests {
         assert_eq!(v["changes"]["entries"][0]["kept"], true);
         assert_eq!(v["changes"]["entries"][0]["name"], "A");
         assert_eq!(v["verdict"]["case"], "unsure");
+    }
+
+    /// The crash itself names the lead's kept copy too (the Undo offer):
+    /// its name is enough for the page, and still finds the change.
+    #[test]
+    fn a_crash_says_which_copy_is_kept_but_not_where() {
+        let root = std::env::temp_dir().join("hopperd-crash-paths");
+        let kept = root.join(".hopper-backups").join("mods").join("1700000000").join("a-1.jar");
+        let changed = json!({ "file_name": "a-2.jar", "name": "A", "from": "1", "to": "2", "when": 5, "backup": kept });
+        let c: hopper_core::crashdetect::Crash = serde_json::from_value(json!({
+            "when": 9, "source": root.join("crash-reports").join("crash-1-server.txt"), "headline": "Boom", "kind": "Mods",
+            "suspects": [{ "file_name": "a-2.jar", "mod_id": "a", "name": "A", "certainty": "Certain", "why": "It failed.", "changed": changed }]
+        }))
+        .unwrap();
+        assert_eq!(hopper_core::crashdetect::lead_rollback(&c).map(|ch| ch.backup.clone()), Some(kept));
+        let mut v = crate::api::crash_json("none", &root, Some(c));
+        // The strip's notice is added after, with the same change in it.
+        v["notice"] = json!({ "rollback": changed });
+        hide_backup_paths(&mut v);
+        for at in ["/rollback", "/notice/rollback", "/crash/suspects/0/changed"] {
+            let ch = v.pointer(at).unwrap_or_else(|| panic!("{at} in {v}"));
+            assert_eq!(ch["backup"], "a-1.jar", "{at}");
+            assert_eq!((&ch["file_name"], &ch["from"]), (&json!("a-2.jar"), &json!("1")), "{at}");
+            // A paired desktop still reads it.
+            assert!(serde_json::from_value::<hopper_core::crashdetect::Changed>(ch.clone()).is_ok(), "{at}");
+        }
+        assert!(!v.to_string().contains(".hopper-backups"), "{v}");
+        // The other slash too, whatever this machine uses.
+        let mut other = json!([{ "backup": "C:\\srv\\x.jar" }, { "backup": "/srv/y.jar" }, { "backup": null }]);
+        hide_backup_paths(&mut other);
+        assert_eq!(other, json!([{ "backup": "x.jar" }, { "backup": "y.jar" }, { "backup": null }]));
     }
 }

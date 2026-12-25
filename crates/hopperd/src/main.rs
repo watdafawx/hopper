@@ -322,6 +322,9 @@ fn main() -> anyhow::Result<()> {
     // Before anything else, so a panic leaves a crash log beside hopperd.log.
     hopper_core::panic_log::install("Hopper Server", env!("CARGO_PKG_VERSION"), &data_dir_from_args());
     let _ = rustls::crypto::ring::default_provider().install_default();
+    // People give this machine links to download from: never let one reach
+    // the machine itself or its network.
+    hopper_core::net::public_only();
     control::init();
     let argv: Vec<String> = std::env::args().skip(1).collect();
     // Double-clicked (not from a terminal): the first-run dialog and tray.
