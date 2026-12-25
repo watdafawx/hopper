@@ -1111,16 +1111,14 @@ impl Engine {
         self.retry.insert(r.key.clone(), retry);
     }
 
-    /// What a pack update to `version` in `mode` does for this PC and each
-    /// friend, from their last status, before the player presses Update.
-    pub fn pack_plan(&self, version: &str, mode: PackMode) -> PackPlan {
-        let from = match self.applied.get(&Key::Pack) {
-            Some(Value::Text(t)) => t.clone(),
-            _ => String::new(),
-        };
+    /// What a pack update to `version` (shown as `to`) in `mode` does for this
+    /// PC and each friend, from their last status, before the player presses
+    /// Update. `back`: to an older version, which friends say yes to first
+    /// (not under a lead).
+    pub fn pack_plan(&self, version: &str, to: &str, mode: PackMode, back: bool) -> PackPlan {
         let members: Vec<MemberStatus> =
             self.members.values().filter(|m| m.member != self.me).cloned().collect();
-        plan::pack_plan(&from, version, &mode, &members)
+        plan::pack_plan(version, to, &mode, back && !self.led(), &members)
     }
 
     /// The edits that put back what `member` changed since relay time
@@ -2399,7 +2397,7 @@ mod tests {
         status.game_running = true;
         b.members.insert("A".into(), status);
         let mode = PackMode { here: ConfigMode::Keep, friends: ConfigMode::Keep, keep_off: true };
-        let p = b.pack_plan("cf:100/8700", mode);
+        let p = b.pack_plan("cf:100/8700", "8700", mode, false);
         assert_eq!(p.friends.len(), 1);
         assert_eq!(p.friends[0].kept_files, 2);
         assert!(p.friends[0].waits_for_game);

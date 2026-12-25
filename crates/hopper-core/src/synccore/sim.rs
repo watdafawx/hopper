@@ -574,7 +574,7 @@ impl Group {
     }
     /// What pressing Update would do, as `who` is shown it.
     pub fn pack_plan(&self, who: &str, version: &str, mode: PackMode) -> PackPlan {
-        self.pc(who).engine.pack_plan(version, mode)
+        self.pc(who).engine.pack_plan(version, version.rsplit('/').next().unwrap_or(version), mode, false)
     }
     /// `who` presses Update: one record carrying the stated mode.
     pub fn update_pack(&mut self, who: &str, version: &str, mode: PackMode) {

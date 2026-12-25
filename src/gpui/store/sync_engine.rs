@@ -10,7 +10,7 @@ use gpui_kit::*;
 use hopper::groupstatus::Status as Chip;
 use hopper::mailbox::{Event, Kind};
 use hopper::synccore::{
-    self, Answer, ApplyPlan, Arrival, Dot, Edit, Engine, Key, PackMode, PackPicks, Snapshot, Status, Step, Trust, Value, Why,
+    self, Answer, ApplyPlan, Arrival, ConfigMode, Dot, Edit, Engine, Key, PackMode, PackPicks, Snapshot, Status, Step, Trust, Value, Why,
     apply::{self, ApplyReport, Outcome, StepResult},
     bridge, local, wire,
 };
@@ -1566,6 +1566,22 @@ impl Store {
         Self::sync_save(slot);
         self.sync_tick(cx);
         cx.notify();
+    }
+
+    /// What moving this copy's pack to `file` (shown as `to`) does on each
+    /// friend's PC, one line per friend from what their Hopper last said.
+    pub fn sync_pack_friends(&self, root: &Path, file: u64, to: &str, wipe: bool, back: bool) -> Vec<String> {
+        let Some(project) = self.instance(root).and_then(|i| i.pack.as_ref()).map(|p| p.project_id) else { return Vec::new() };
+        let version = format!("cf:{project}/{file}");
+        let mode = PackMode { here: if wipe { ConfigMode::Clean } else { ConfigMode::Keep }, friends: ConfigMode::Keep, keep_off: true };
+        // A copy shared into two groups: each friend once.
+        let mut friends = BTreeMap::new();
+        for slot in self.sync.slots.values().filter(|s| s.root == root) {
+            for f in slot.engine.pack_plan(&version, to, mode, back).friends {
+                friends.insert((f.name, f.member), f.says);
+            }
+        }
+        friends.into_values().collect()
     }
 
     /// Sets how the next pack update of this copy is recorded: its mode and
