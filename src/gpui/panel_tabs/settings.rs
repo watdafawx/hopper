@@ -231,6 +231,23 @@ fn strings(v: &Value) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
+/// Keys among `keys` whose value in the file (`now`) differs from what the
+/// form read (`orig`): someone else saved them meanwhile.
+fn clashes(keys: &[String], now: &BTreeMap<String, String>, orig: &BTreeMap<String, String>) -> Vec<String> {
+    keys.iter().filter(|k| now.get(*k).is_some_and(|v| v != orig.get(*k).map_or("", String::as_str))).cloned().collect()
+}
+
+/// The panel page's words for [`clashes`].
+fn clash_text(clash: &[String]) -> String {
+    let (more, theirs) = (if clash.len() > 3 { "…" } else { "" }, if clash.len() == 1 { ("", "it") } else { ("s", "them") });
+    format!(
+        "{}{more} changed in server.properties since you opened Settings. Saving puts your value{} in place of {}.",
+        clash[..clash.len().min(3)].join(", "),
+        theirs.0,
+        theirs.1
+    )
+}
+
 /// The panel's port check for `port` on server `id`, leaving out the server
 /// itself. One on a node behind the panel is asked about on that node, by
 /// the id it has there.
@@ -891,7 +908,55 @@ impl SettingsTab {
 
     // ---- saving -------------------------------------------------------------------
 
+    /// Saves, asking first when a setting changed here was also changed in
+    /// server.properties since it was read, as the panel's page does.
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = self.target.clone() else { return };
+        let keys = self.changed_props();
+        let Some(orig) = self.data.ready().map(|d| d.orig.clone()).filter(|_| !keys.is_empty()) else {
+            return self.write(window, cx);
+        };
+        self.saving = true;
+        cx.notify();
+        let path = t.sp("/properties");
+        self.work(
+            window,
+            cx,
+            move |c| c.get(&path),
+            move |this, r, window, cx| {
+                this.saving = false;
+                // Picked another server meanwhile: nothing to save here.
+                if this.target.as_ref() != Some(&t) {
+                    return;
+                }
+                // Unreadable: the save itself says what's wrong.
+                let clash = r.map(|p| clashes(&keys, &strings(&p["values"]), &orig)).unwrap_or_default();
+                if clash.is_empty() {
+                    return this.write(window, cx);
+                }
+                let view = cx.entity().downgrade();
+                super::confirm(
+                    window,
+                    cx,
+                    "Save anyway?".into(),
+                    clash_text(&clash),
+                    "Save anyway",
+                    false,
+                    move |window, cx| {
+                        view.update(cx, |this, cx| {
+                            if this.target.as_ref() == Some(&t) {
+                                this.write(window, cx);
+                            }
+                        })
+                        .ok();
+                    },
+                    None,
+                );
+            },
+        );
+    }
+
+    fn write(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.target.clone() else { return };
         let props: serde_json::Map<String, Value> = self
             .changed_props()
@@ -2165,7 +2230,21 @@ impl Render for SettingsTab {
 
 #[cfg(test)]
 mod tests {
-    use super::{PAGE_WORDS, PAGES, page_hits, port_check_path};
+    use super::{PAGE_WORDS, PAGES, clash_text, clashes, page_hits, port_check_path};
+
+    #[test]
+    fn only_values_saved_by_someone_else_ask_first() {
+        let map = |a: &[(&str, &str)]| a.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let keys: Vec<String> = ["motd", "pvp", "gone"].map(str::to_string).into();
+        let orig = map(&[("motd", "a"), ("pvp", "true"), ("gone", "1")]);
+        let clash = clashes(&keys, &map(&[("motd", "b"), ("pvp", "true")]), &orig);
+        assert_eq!(clash, ["motd"]);
+        assert_eq!(
+            clash_text(&clash),
+            "motd changed in server.properties since you opened Settings. Saving puts your value in place of it."
+        );
+        assert!(clash_text(&["a", "b", "c", "d"].map(str::to_string)).starts_with("a, b, c… changed"));
+    }
 
     #[test]
     fn a_search_finds_the_pages_that_arent_properties() {

@@ -1466,6 +1466,10 @@ impl ServersView {
         let p_players = cx.new(|cx| panel_tabs::players::PlayersTab::new(store.clone(), window, cx));
         let p_backups = cx.new(|cx| panel_tabs::backups::BackupsTab::new(store.clone(), window, cx));
         let p_schedule = cx.new(|cx| panel_tabs::schedule::ScheduleTab::new(store.clone(), window, cx));
+        cx.subscribe_in(&p_schedule, window, |this, _, e: &panel_tabs::schedule::ScheduleEvent, window, cx| match e {
+            panel_tabs::schedule::ScheduleEvent::Sleep => this.open_settings_page("general", window, cx),
+        })
+        .detach();
         let p_settings = Self::new_settings(&store, &control, window, cx);
         let mut v = Self {
             store,
@@ -1593,12 +1597,12 @@ impl ServersView {
         }
     }
 
-    /// The header's version: Settings, on its Version page.
-    fn open_version(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Settings, on one of its pages (the header's version, Schedule's sleep).
+    fn open_settings_page(&mut self, page: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.picked.clone() else { return };
         self.set_tab(TAB_SETTINGS, cx);
         self.settings_for(&root, window, cx);
-        self.p_settings.update(cx, |v, cx| v.open_page_named("version", window, cx));
+        self.p_settings.update(cx, |v, cx| v.open_page_named(page, window, cx));
     }
 
     /// Esc: closes the project page docked beside the Mods tab, or beside
@@ -2512,7 +2516,7 @@ impl ServersView {
                 .clickable(cx)
                 .hover(move |s| s.text_color(fg))
                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Change Minecraft or loader version").build(window, cx))
-                .on_click(cx.listener(|this, _, window, cx| this.open_version(window, cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.open_settings_page("version", window, cx)))
         };
         let facts = crate::hero::facts_row(cx)
             .when_some(minecraft, |r, v| {
@@ -2751,6 +2755,11 @@ impl ServersView {
             .when(self.tab == TAB_BACKUPS, |c| {
                 let running = pstats.as_ref().is_some_and(|p| p.running || p.starting) || self.store.read(cx).status(&s.root).is_some_and(|st| st.ms().is_some());
                 self.p_backups.update(cx, |v, cx| v.set_running(running, cx));
+                c
+            })
+            .when(self.tab == TAB_SCHEDULE, |c| {
+                let sleep = pstats.as_ref().map_or(0, |p| p.sleep_minutes);
+                self.p_schedule.update(cx, |v, cx| v.set_sleep(sleep, cx));
                 c
             })
             .when(self.tab == TAB_SETTINGS, |c| {

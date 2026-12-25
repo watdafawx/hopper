@@ -185,6 +185,7 @@ impl ServerPanel for LocalPanel {
             started,
             stuck: s.stuck(),
             stopping: state == ServerState::Stopping,
+            start_blocked: super::process::start_blocked(&s.root()),
             progress: s.progress(),
             finished: s.finished(),
             mods_stamp: crate::server::mods_stamp(&s.root()),

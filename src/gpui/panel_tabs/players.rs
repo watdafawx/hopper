@@ -31,6 +31,9 @@ struct Online {
     /// Where the ping came from ("router", "spark"), or why there's none.
     via: String,
     why: String,
+    /// A relay reading's two legs: player to relay, relay to this server.
+    relay_ms: Option<u64>,
+    home_ms: Option<u64>,
     /// Unix seconds.
     joined: Option<u64>,
 }
@@ -61,6 +64,19 @@ fn people(v: &Value) -> Vec<Person> {
         .unwrap_or_default()
 }
 
+/// Where a ping reading comes from, as on the panel's page. A player who came
+/// through the relay is measured on the VPS (their own connection there), plus
+/// the tunnel's round trip from the VPS to this server.
+fn ping_tip(o: &Online) -> String {
+    let relay = o.relay_ms.filter(|_| o.via == "relay");
+    match (o.via.as_str(), relay, o.home_ms) {
+        ("spark", ..) => "Ping from spark".into(),
+        (_, Some(r), Some(h)) => format!("Measured at the relay: {r} ms to the relay + {h} ms from the relay to this server"),
+        (_, Some(r), None) => format!("Measured at the relay: {r} ms to the relay"),
+        _ => "Ping through Hopper's address".into(),
+    }
+}
+
 fn parse(v: &Value) -> Data {
     Data {
         running: v["running"].as_bool().unwrap_or(false),
@@ -75,6 +91,8 @@ fn parse(v: &Value) -> Data {
                         ms: p["ms"].as_u64().map(|m| m as u32),
                         via: p["via"].as_str().unwrap_or("").to_string(),
                         why: p["why"].as_str().unwrap_or("").to_string(),
+                        relay_ms: p["relay_ms"].as_u64(),
+                        home_ms: p["home_ms"].as_u64(),
                         joined: p["joined"].as_u64(),
                     })
                 })
@@ -327,7 +345,7 @@ impl Render for PlayersTab {
                 let (ping, tip) = match o.ms {
                     Some(ms) => (
                         div().text_color(widgets::player_ping_color(ms, cx)).child(format!("{ms} ms")),
-                        if o.via == "spark" { "Ping from spark".to_string() } else { "Ping through Hopper's address".to_string() },
+                        ping_tip(o),
                     ),
                     None => (div().text_color(theme.muted_foreground).child("—"), o.why.clone()),
                 };
@@ -525,5 +543,19 @@ impl Render for PlayersTab {
                 .child(section(IconName::Ban, "Banned", None, banned, "Nobody.")),
         )
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Online, ping_tip};
+
+    #[test]
+    fn a_relay_reading_names_both_legs() {
+        let o = |via: &str, relay_ms, home_ms| Online { via: via.into(), relay_ms, home_ms, ..Default::default() };
+        assert_eq!(ping_tip(&o("relay", Some(20), Some(5))), "Measured at the relay: 20 ms to the relay + 5 ms from the relay to this server");
+        assert_eq!(ping_tip(&o("relay", Some(20), None)), "Measured at the relay: 20 ms to the relay");
+        assert_eq!(ping_tip(&o("relay", None, None)), "Ping through Hopper's address");
+        assert_eq!(ping_tip(&o("spark", None, None)), "Ping from spark");
     }
 }
