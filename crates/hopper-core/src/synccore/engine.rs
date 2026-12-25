@@ -543,7 +543,7 @@ impl Engine {
             .collect();
         for step in self.lands() {
             let there = disk.values.get(&step.key).is_some_and(|v| *v != Value::Gone);
-            if matches!(step.key, Key::Mod(_)) && !step.to.is_away() && !there && !self.kept_here.contains(&step.key) {
+            if matches!(step.key, Key::Mod(_)) && !step.to.is_away() && !there {
                 keys.insert(step.key);
             }
         }
@@ -593,7 +593,7 @@ impl Engine {
                 && !self.kept_here.contains(key)
                 && self.applied_of(key, &reg.winner.now) != reg.winner.now
         });
-        !holding && self.lands().iter().all(|s| self.kept_here.contains(&s.key))
+        !holding && self.lands().is_empty()
     }
 
     /// The pack version this PC has applied.
@@ -993,6 +993,9 @@ impl Engine {
             });
         }
         steps.extend(self.pins_back());
+        // Kept "Only on this PC": the group's change of it never lands here,
+        // so nothing is behind either.
+        steps.retain(|s| !self.kept_here.contains(&s.key));
         steps
     }
 
@@ -1127,25 +1130,36 @@ impl Engine {
     }
 
     /// Like [`Engine::undo_member`], and the keys left alone because
-    /// someone else changed them after `member`.
+    /// someone else changed them after `member`. Several changes of one key
+    /// go back to before the first of them, as far as nobody else changed it
+    /// in between.
     pub fn undo_member_plan(&self, member: &str, since: u64) -> (Vec<Edit>, Vec<Key>) {
         let regs = self.registers();
         let batch = format!("{}-undo-{}", self.me, self.next_n());
-        let mut mine: BTreeMap<&Key, &Change> = BTreeMap::new();
+        let mut mine: BTreeMap<&Key, Vec<&Change>> = BTreeMap::new();
         for (c, arrival) in self.log.changes.values() {
-            let recent = arrival.is_some_and(|a| a.at >= since);
-            if c.dot.author == member && recent && mine.get(&c.key).is_none_or(|o| o.lamport < c.lamport) {
-                mine.insert(&c.key, c);
+            if c.dot.author == member && arrival.is_some_and(|a| a.at >= since) {
+                mine.entry(&c.key).or_default().push(c);
             }
         }
         let (mut edits, mut left) = (Vec::new(), Vec::new());
-        for (key, c) in mine {
+        for (key, mut changes) in mine {
+            changes.sort_by_key(|c| std::cmp::Reverse(c.lamport));
+            let c = changes[0];
             match regs.get(key) {
                 Some(reg) if reg.winner.dot == c.dot => {
-                    if c.was != c.now {
+                    let mut first = c;
+                    for earlier in &changes[1..] {
+                        let between = |o: &Change| o.key == *key && o.dot.author != member && o.lamport > earlier.lamport && o.lamport < first.lamport;
+                        if earlier.now != first.was || self.log.changes.values().any(|(o, _)| between(o)) {
+                            break;
+                        }
+                        first = earlier;
+                    }
+                    if first.was != c.now {
                         edits.push(Edit {
                             key: key.clone(),
-                            now: c.was.clone(),
+                            now: first.was.clone(),
                             why: Why::Undo { of: c.dot.clone() },
                             batch: batch.clone(),
                         });
@@ -1958,6 +1972,45 @@ mod tests {
         assert_eq!((edits[0].key.clone(), edits[0].now.clone()), (mk(1), file(11)));
         assert!(matches!(edits[0].why, Why::Undo { .. }));
         assert_eq!(a.undo_member("c", T0 + 10), vec![], "nothing since then");
+    }
+
+    #[test]
+    fn undo_member_goes_back_to_before_all_their_changes() {
+        let mut c = pc("c");
+        for n in [12, 13] {
+            act(&mut c, edit(mk(1), file(n)), T0);
+        }
+        // Off and on again: nothing to put back.
+        act(&mut c, edit(mk(2), off(21)), T0);
+        act(&mut c, edit(mk(2), file(21)), T0);
+        act(&mut c, edit(mk(3), file(32)), T0);
+        let (mut a, mut b) = (pc("a"), pc("b"));
+        send(&c, &mut a, T0);
+        send(&c, &mut b, T0);
+        settle(&mut b);
+        // Someone else's change in between is not undone with theirs.
+        act(&mut b, edit(mk(3), file(33)), T0 + 1);
+        send(&b, &mut c, T0 + 1);
+        settle(&mut c);
+        act(&mut c, edit(mk(3), file(34)), T0 + 2);
+        send(&b, &mut a, T0 + 1);
+        send(&c, &mut a, T0 + 2);
+        let (edits, left) = a.undo_member_plan("c", T0);
+        assert!(left.is_empty());
+        let back: Vec<_> = edits.into_iter().map(|e| (e.key, e.now)).collect();
+        assert_eq!(back, [(mk(1), file(11)), (mk(3), file(33))]);
+    }
+
+    #[test]
+    fn a_mod_kept_only_here_is_never_behind() {
+        let (mut a, mut b) = (pc("a"), pc("b"));
+        act(&mut a, edit(mk(1), file(12)), T0);
+        send(&a, &mut b, T0);
+        let disk = Snapshot { values: b.applied.clone(), ..Default::default() };
+        assert_eq!(b.status(&disk), Status::Behind(1));
+        b.kept_here.insert(mk(1));
+        assert_eq!(b.status(&disk), Status::InSync);
+        assert!(b.lands().is_empty() && b.settled());
     }
 
     /// Audit F1: the pack asks, so the mods and the loader that came with it
