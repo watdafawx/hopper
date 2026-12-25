@@ -877,6 +877,8 @@ impl Store {
         let stopped = IfStopped::new(self.tx.clone(), Msg::SyncApplied(Box::new(cancelled)));
         self.spawn_instance_job_quiet(&root.clone(), title, move |job| {
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // Until `finish` has saved what `run` swapped.
+                let _edit = hopper::instances::edit_lock(&root);
                 let Some(inst) = hopper::instances::load(&root) else {
                     return failed(&plan, "the instance couldn't be read");
                 };

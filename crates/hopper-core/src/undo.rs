@@ -546,6 +546,7 @@ fn undo_java(inst: &mut Instance, f: &Saved, key: &str) -> anyhow::Result<PathBu
 /// Puts `new` (its file downloaded to `tmp`) in place of whatever file of
 /// the same project the instance has now, on or off as `on` says.
 fn put_entry(inst: &mut Instance, new: Addon, tmp: &Path, on: bool) -> anyhow::Result<()> {
+    let _edit = crate::instances::edit_lock(&inst.root);
     // An old copy that was off, put back while the mod's copy that's on is
     // there: it was removed on its own (the "Old copy" chip), not replaced
     // by an update, so the copy that's on stays and this one goes beside it.

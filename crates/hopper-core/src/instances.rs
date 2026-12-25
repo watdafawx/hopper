@@ -677,6 +677,12 @@ static EDITING: LazyLock<Locks> = LazyLock::new(Default::default);
 static SAVING: LazyLock<Locks> = LazyLock::new(Default::default);
 
 fn lock(locks: &'static Locks, root: &Path) -> EditGuard {
+    take_lock(locks, root, true).expect("a waiting lock is always taken")
+}
+
+/// Takes the lock of `root`; `None` when another thread holds it and `wait`
+/// is off.
+fn take_lock(locks: &'static Locks, root: &Path, wait: bool) -> Option<EditGuard> {
     let key = lock_key(root);
     let me = std::thread::current().id();
     let mut map = locks.held.lock().unwrap_or_else(|e| e.into_inner());
@@ -692,10 +698,11 @@ fn lock(locks: &'static Locks, root: &Path) -> EditGuard {
                 }
                 break;
             }
+            Some(false) if !wait => return None,
             Some(false) => map = locks.freed.wait(map).unwrap_or_else(|e| e.into_inner()),
         }
     }
-    EditGuard { key, locks }
+    Some(EditGuard { key, locks })
 }
 
 /// Held around one save: against this process's other threads, and against
@@ -796,6 +803,12 @@ pub fn edit_lock(root: &Path) -> EditGuard {
     lock(&EDITING, root)
 }
 
+/// [`edit_lock`] if no other thread holds it: never waits, so the window's
+/// own quick changes (and a save under way) can take it.
+pub(crate) fn try_edit_lock(root: &Path) -> Option<EditGuard> {
+    take_lock(&EDITING, root, false)
+}
+
 /// See [`edit_lock`]; let go when dropped.
 pub struct EditGuard {
     key: PathBuf,
@@ -839,6 +852,15 @@ pub fn read_saved(root: &Path) -> Option<Instance> {
     let mut inst = tracked(read_own(root)).ok().flatten()?;
     // The path isn't in the file.
     inst.root = root.to_path_buf();
+    Some(inst)
+}
+
+/// [`read_saved`], or [`load`] for a folder that has no `hopper.json` yet.
+/// For work that has jars moved but not saved: `load` would forget each mod
+/// whose new file isn't listed yet, and save that.
+pub(crate) fn load_as_saved(root: &Path) -> Option<Instance> {
+    let Some(mut inst) = read_saved(root) else { return load(root) };
+    teach_ids(&mut inst.addons);
     Some(inst)
 }
 
@@ -1336,7 +1358,12 @@ pub fn load(root: &Path) -> Option<Instance> {
         }
     }
     let at = std::time::Instant::now();
-    let gone = drop_gone_mods(&mut inst);
+    // Not while a job on another thread changes the mods: a jar it moved out
+    // has its new one in the folder but not in the list yet, and forgetting
+    // the mod here made History say "Removed" for an update. Never waits for
+    // the job (a save may be held here); the next read after it tidies up.
+    let edit = try_edit_lock(root);
+    let gone = if edit.is_some() { drop_gone_mods(&mut inst) } else { Vec::new() };
     log::debug!("{}: dropping gone mods took {} ms", root.display(), at.elapsed().as_millis());
     if !gone.is_empty() {
         log::info!("{}: forgot {} mods whose jars are gone: {}", root.display(), gone.len(), gone.join(", "));
@@ -1355,6 +1382,7 @@ pub fn load(root: &Path) -> Option<Instance> {
         let _quiet = (!gone.is_empty() || claimed || remarked).then(|| crate::actor::quiet(root));
         let _ = inst.save();
     }
+    drop(edit);
     teach_ids(&mut inst.addons);
     // Logos, authors and sides for mods no site describes, from their jars.
     crate::time::timed(&format!("{}: reading logos and authors", root.display()), || crate::sources::looks::fill(&mut inst));
@@ -1857,6 +1885,36 @@ mod tests {
         drop(outer);
         rx.recv_timeout(Duration::from_secs(10)).expect("never got the lock after it was let go");
         other.join().unwrap();
+    }
+
+    /// While a job has a mod's old jar out and its new one not saved yet,
+    /// another thread reading the instance keeps the entry (and never waits
+    /// for the job, also not inside a save). Once the job lets go, a jar
+    /// that's gone is forgotten as before.
+    #[test]
+    fn a_read_during_another_jobs_edit_forgets_no_mod() {
+        let root = temp("read-during-edit");
+        fs::write(root.join("mods/other.jar"), b"x").unwrap();
+        fs::write(root.join("mods/a-3.0.0.jar"), b"new").unwrap();
+        let mk = |file: &str, id: u64| Addon { file_name: file.into(), project_id: id, enabled: true, class_id: crate::cf::CLASS_MODS, ..Default::default() };
+        let inst = Instance { root: root.clone(), addons: vec![mk("a-3.0.0-beta.5.jar", 1), mk("other.jar", 2)], ..Default::default() };
+        inst.save().unwrap();
+        let listed = || super::read_saved(&root).unwrap().addon_by_file("a-3.0.0-beta.5.jar").is_some();
+        let job = super::edit_lock(&root);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let r = root.clone();
+        let other = std::thread::spawn(move || {
+            let read = super::load(&r).unwrap().addons.len();
+            let saved = Instance::update_on_disk(&r, |i| i.play_seconds = 5).unwrap().addons.len();
+            tx.send((read, saved)).unwrap();
+        });
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(20)).expect("waited for the job"), (2, 2));
+        other.join().unwrap();
+        assert!(listed(), "the entry was dropped in the middle of the job");
+        drop(job);
+        super::load(&root).unwrap();
+        assert!(!listed());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

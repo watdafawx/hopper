@@ -175,6 +175,7 @@ impl Store {
         };
         Some(self.queue_work(root, title, move |_| {
             let mut inst = (*inst).clone();
+            let _edit = instances::edit_lock(&inst.root);
             fresh(&mut inst);
             let ids: HashMap<String, u64> = inst
                 .addons

@@ -345,6 +345,7 @@ pub struct LeftChange {
 pub fn undo_changes(inst: &mut crate::instances::Instance, entries: &[ChangeEntry], by: crate::actor::Who) -> Undone {
     let root = inst.root.clone();
     let _one = crate::actor::batch(&root, by);
+    let _edit = crate::instances::edit_lock(&root);
     let sets = crate::backups::list(&root);
     let mut out = Undone::default();
     let mut dirty = false;

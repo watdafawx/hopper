@@ -259,7 +259,9 @@ impl<'a> InstFetch<'a> {
     /// one's place (keeping its history), a turned-on or off one switches.
     /// Done under each step's author, so History names them.
     pub fn finish(&self, plan: &ApplyPlan, report: &ApplyReport) -> anyhow::Result<()> {
-        let Some(mut inst) = instances::load(&self.root) else { return Ok(()) };
+        // As saved: the jars are swapped already, and reading it the usual way
+        // would drop the entries this is about to change.
+        let Some(mut inst) = instances::load_as_saved(&self.root) else { return Ok(()) };
         let mut changed = false;
         // One scope for the whole pass, which stays open over the save below:
         // the save reads who each changed mod belongs to. A scope per step
@@ -295,9 +297,8 @@ impl<'a> InstFetch<'a> {
                         let addon = self.set_aside.get(file).cloned();
                         twins.extend(Twin::of(&path, &name, who.clone(), true, addon));
                     }
-                    // The record may be gone already (reading the folder drops
-                    // a mod whose jar `apply::run` moved): the jar still goes
-                    // to History.
+                    // The record may be gone already (removed here meanwhile):
+                    // the jar still goes to History.
                     self.file_in_history(step, &who);
                     if let Some(i) = at {
                         claim(&inst.addons[i], &who);
@@ -387,7 +388,8 @@ impl Fetch for InstFetch<'_> {
     }
 
     fn apply_other(&self, step: &Step) -> anyhow::Result<()> {
-        let mut inst = instances::load(&self.root).ok_or_else(|| anyhow::anyhow!("the instance couldn't be read"))?;
+        // As saved: `finish` still needs the entries of the jars swapped before.
+        let mut inst = instances::load_as_saved(&self.root).ok_or_else(|| anyhow::anyhow!("the instance couldn't be read"))?;
         let who = self.who_of(step);
         let _scope = crate::actor::begin(&self.root, Some(who));
         // Everything the installers change for this step is the friend's. A
@@ -984,6 +986,50 @@ mod tests {
         let own = super::super::local::take(&root);
         assert!(own.is_empty(), "a friend's change was read as the player's own: {own:?}");
         super::super::local::unwatch(&root);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A friend's update to a file named quite differently ("a-3.0.0-beta.5.jar"
+    /// to "a-3.0.0.jar") is one "Updated" row of theirs, and the mod keeps
+    /// when it was added: reading the instance after the swap used to drop the
+    /// old entry first, and the new file then came in as a mod Mia added.
+    #[test]
+    fn a_friends_update_to_a_very_different_file_name_is_an_update() {
+        use super::super::model::Dot;
+        crate::actor::record_in_tests();
+        let root = std::env::temp_dir().join(format!("hopper-bridge-renamed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        std::fs::create_dir_all(root.join(".hopper-backups")).unwrap();
+        let old = Addon { project_id: 5, file_id: 50, file_name: "a-3.0.0-beta.5.jar".into(), name: "A".into(), enabled: true, class_id: cf::CLASS_MODS, file_date: "2026-01-01T00:00:00Z".into(), date_added: "2026-01-02T03:04:05Z".into(), ..Default::default() };
+        let other = Addon { project_id: 6, file_id: 60, file_name: "b.jar".into(), name: "B".into(), enabled: true, class_id: cf::CLASS_MODS, ..Default::default() };
+        instances::Instance { root: root.clone(), name: "T".into(), addons: vec![old.clone(), other], ..Default::default() }.save().unwrap();
+        let by = Dot { author: "mia".into(), n: 1 };
+        // As `apply::run` leaves the folder.
+        std::fs::write(root.join("mods/b.jar"), "b").unwrap();
+        std::fs::write(root.join("mods/a-3.0.0.jar"), "new").unwrap();
+        std::fs::write(root.join(".hopper-backups").join(super::super::apply::set_aside_name(&old.file_name, &by)), "old").unwrap();
+        let on = |f: &str| Value::File { file: f.into(), on: true };
+        let step = Step { key: Key::Mod("cf:5".into()), from: on("cf:50"), to: on("cf:51"), by: by.clone(), name: "Mia".into(), why: Why::Player };
+        let project = cf::Mod { id: 5, name: "A".into(), class_id: Some(cf::CLASS_MODS), ..Default::default() };
+        let file = cf::File { id: 51, mod_id: 5, file_name: "a-3.0.0.jar".into(), file_date: "2026-02-01T00:00:00Z".into(), ..Default::default() };
+        let names = [("cf:50".to_string(), old.file_name.clone()), ("cf:51".to_string(), file.file_name.clone())].into_iter().collect();
+        let found = [("cf:51".to_string(), Ok(Resolved { project, file, from_pack: false, from_link: false }))].into_iter().collect();
+        let set_aside = [("cf:50".to_string(), old.clone())].into_iter().collect();
+        let jobs = crate::jobs::Jobs::default();
+        let job = jobs.start("t");
+        let fetch = InstFetch { root: root.clone(), job: &job, allow_sources: true, names, set_aside, found, group: "g".into(), adds: Default::default(), javas: Vec::new() };
+        let plan = ApplyPlan { steps: vec![step.clone()], ..Default::default() };
+        let report = ApplyReport { results: vec![super::super::apply::StepResult { key: step.key, by, outcome: Outcome::Done }] };
+        fetch.finish(&plan, &report).unwrap();
+        let rows: Vec<_> = crate::backups::history(&root).into_iter().flat_map(|s| s.files).map(|f| (f.change, f.name.clone(), f.who.map(|w| w.name).unwrap_or_default())).collect();
+        assert_eq!(rows, [(crate::backups::Change::Updated, old.file_name.clone(), "Mia".to_string())]);
+        assert!(crate::backups::history(&root).iter().flat_map(|s| &s.files).all(|f| f.record.is_none()), "no added record");
+        let recs: usize = std::fs::read_dir(root.join(".hopper-backups")).unwrap().flatten().map(|d| crate::actor::read_records(&d.path()).len()).sum();
+        assert_eq!(recs, 0, "an added record would surface once the update is undone");
+        let now = instances::load(&root).unwrap();
+        let a = now.addon_by_file("a-3.0.0.jar").unwrap();
+        assert_eq!((now.addons.len(), a.date_added.as_str()), (2, old.date_added.as_str()));
         let _ = std::fs::remove_dir_all(&root);
     }
 

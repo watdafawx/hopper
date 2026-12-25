@@ -1039,6 +1039,7 @@ pub fn set_enabled_later(inst: &mut Instance, idx: usize, enabled: bool) -> anyh
 
 pub fn remove(inst: &mut Instance, idx: usize) -> anyhow::Result<()> {
     let a = inst.addons.get(idx).context("no such mod")?.clone();
+    let _edit = crate::instances::try_edit_lock(&inst.root);
     move_out(&inst.root, &inst.addon_path(&a), false)?;
     inst.addons.remove(idx);
     inst.save()
@@ -1110,6 +1111,7 @@ pub fn set_enabled_many_later(inst: &mut Instance, files: &[String], enabled: bo
 /// is only queued to go, and has none yet): the toast's Undo needs them,
 /// and looking for 600 of them afterwards read History's folder 600 times.
 pub fn remove_many(inst: &mut Instance, files: &[String], kept: &mut Vec<(std::path::PathBuf, std::path::PathBuf)>) -> anyhow::Result<()> {
+    let _edit = crate::instances::try_edit_lock(&inst.root);
     let (gone, r) = move_many_out(inst, files, kept);
     let saved = if drop_entries(inst, &gone) { inst.save() } else { Ok(()) };
     r.and(saved)
@@ -3532,6 +3534,54 @@ mod batch_tests {
         }
         drop(stage);
         fs::remove_dir_all(inst.root).unwrap();
+    }
+
+    /// Three mods updated in one batch, the first two to a file named quite
+    /// differently ("m0-3.0.0-beta.5.jar" to "m0-3.0.0.jar"): History says
+    /// "Updated" for each, and nothing is left of the update once undone. Each
+    /// jar set aside had the instance read again, which dropped the mod
+    /// swapped just before (its old jar gone, its new one not saved yet).
+    #[test]
+    fn a_batch_with_very_different_file_names_is_all_updates_in_history() {
+        use crate::backups::Change;
+        crate::actor::record_in_tests();
+        let mut inst = pack("renamed", 3);
+        for (i, a) in inst.addons.iter_mut().enumerate() {
+            let name = format!("m{i}-3.0.0-beta.5.jar");
+            fs::rename(inst.root.join("mods").join(&a.file_name), inst.root.join("mods").join(&name)).unwrap();
+            a.file_name = name;
+            a.file_date = "2026-01-01T00:00:00Z".into();
+        }
+        inst.save().unwrap();
+        let was = inst.addons.clone();
+        let stage = tempfile::tempdir_in(&inst.root).unwrap();
+        let fetched = was
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let file = crate::cf::File { file_name: format!("m{i}-3.0.0.jar"), mod_id: a.project_id, id: 2, file_date: "2026-02-01T00:00:00Z".into(), ..Default::default() };
+                let at = stage.path().join(&file.file_name);
+                fs::write(&at, b"new").unwrap();
+                let u = super::Update { project_id: a.project_id, name: a.name.clone(), from: a.file_name.clone(), file };
+                (super::addon_as_mod(a), u, false, Ok(super::Fetched::File(at)))
+            })
+            .collect();
+        let jobs = crate::jobs::Jobs::default();
+        {
+            let _one = crate::actor::batch(&inst.root, crate::actor::Who::you());
+            super::place_fetched(&mut inst, fetched, &jobs.start("t"), &|_, _| {}).unwrap();
+        }
+        let rows = || crate::backups::history(&inst.root).into_iter().flat_map(|s| s.files).collect::<Vec<_>>();
+        let updates = rows();
+        assert_eq!(updates.iter().map(|f| f.change).collect::<Vec<_>>(), [Change::Updated; 3]);
+        let mut now = crate::instances::load(&inst.root).unwrap();
+        for f in &updates {
+            crate::undo::undo(&mut now, f).unwrap();
+        }
+        let left = rows();
+        assert!(left.iter().all(|f| f.change == Change::RolledBack), "{:?}", left.iter().map(|f| (f.change, f.name.clone())).collect::<Vec<_>>());
+        drop(stage);
+        let _ = fs::remove_dir_all(&inst.root);
     }
 
     #[test]
