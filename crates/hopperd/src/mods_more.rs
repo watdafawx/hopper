@@ -178,14 +178,15 @@ struct LockBody {
 async fn lock(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>, Json(b): Json<LockBody>) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
     blocking(move || {
-        let inst = crate::mods_api::instance_of(&e)?;
-        let i = addon_index(&inst, &b.file)?;
-        Instance::update_on_disk(&e.root, |inst| {
-            if let Some(a) = inst.addons.get_mut(i) {
-                a.locked = b.locked;
-            }
+        crate::mods_api::instance_of(&e)?;
+        // Found in the list as it is saved: an index from an earlier read
+        // could be another mod by now.
+        let mut found = Ok(());
+        Instance::update_on_disk(&e.root, |inst| match addon_index(inst, &b.file) {
+            Ok(i) => inst.addons[i].locked = b.locked,
+            Err(err) => found = Err(err),
         })?;
-        Ok(())
+        found
     })
     .await?;
     Ok(Json(json!({ "ok": true })))
