@@ -481,6 +481,42 @@ fn pinned_instance(root: &std::path::Path) -> (Instance, String) {
 }
 
 #[test]
+fn sent_records_bring_only_web_links() {
+    let a = scratch("links-a");
+    std::fs::write(a.join("mods/a.jar"), b"a").unwrap();
+    std::fs::write(a.join("mods/b.jar"), b"b").unwrap();
+    std::fs::write(a.join("mods/c.jar"), b"c").unwrap();
+    let mut inst = Instance { root: a.clone(), ..Default::default() };
+    let pin = |file: &str, page: &str, icon: &str| carry::IdPin {
+        file: file.into(),
+        sha256: super::sha256_file(&a.join("mods").join(file)).unwrap(),
+        addon: Addon { project_id: 5, page: page.into(), icon: icon.into(), ..Default::default() },
+    };
+    let pins = [
+        pin("a.jar", "javascript:alert(1)", "C:\\Windows\\win.ini"),
+        pin("b.jar", "https://example.com/b", "https://example.com/b.png"),
+    ];
+    assert_eq!(carry::attach_ids(&mut inst, &pins), 2);
+    let of = |i: &Instance, f: &str| i.addons.iter().find(|a| a.file_name == f).map(|a| (a.page.clone(), a.icon.clone()));
+    assert_eq!(of(&inst, "a.jar").unwrap(), (String::new(), String::new()));
+    assert_eq!(of(&inst, "b.jar").unwrap(), ("https://example.com/b".to_string(), "https://example.com/b.png".to_string()));
+
+    let link = |url: &str| carry::Pin { file: "c.jar".into(), source: ModSource { kind: Kind::Url, url: url.into(), ..Default::default() } };
+    assert_eq!(carry::attach(&mut inst, &[link("javascript:alert(1)//.jar")]), 0);
+    assert!(of(&inst, "c.jar").is_none());
+    assert_eq!(carry::attach(&mut inst, &[link("https://example.com/c.jar")]), 1);
+    let _ = std::fs::remove_dir_all(a);
+}
+
+#[test]
+fn a_jar_logo_is_only_in_its_own_folder() {
+    let Some(d) = crate::paths::dirs().map(|d| d.cache_dir().join("images").join("jar")) else { return };
+    assert!(looks::is_jar_logo(&d.join("a.png").to_string_lossy()));
+    assert!(!looks::is_jar_logo(&d.join("..").join("..").join("x").to_string_lossy()));
+    assert!(!looks::is_jar_logo("C:\\Windows\\win.ini"));
+}
+
+#[test]
 fn pack_export_import_round_trip() {
     let a = scratch("pack-a");
     let (inst, sha) = pinned_instance(&a);

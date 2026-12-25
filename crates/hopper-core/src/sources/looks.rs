@@ -168,9 +168,12 @@ fn logo_dir() -> Option<PathBuf> {
     crate::paths::dirs().map(|d| d.cache_dir().join("images").join("jar"))
 }
 
-/// A logo saved by [`read`]: a missing one is read again.
+/// A logo saved by [`read`]: a missing one is read again. Hopper Server
+/// shows the file to the browser, and `starts_with` lets `..` through: a
+/// record could otherwise name any file.
 pub fn is_jar_logo(icon: &str) -> bool {
-    logo_dir().is_some_and(|d| Path::new(icon).starts_with(d))
+    let p = Path::new(icon);
+    logo_dir().is_some_and(|d| p.starts_with(d)) && !p.components().any(|c| c == std::path::Component::ParentDir)
 }
 
 /// The file extension of a logo with several frames (GIF or WebP), else
