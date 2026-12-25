@@ -971,19 +971,34 @@ impl AppView {
     }
 
     fn dropped(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        // On a server's Mods tab: into that server.
-        if self.page == Page::Servers
-            && let Some(root) = self.servers.read(cx).mods_drop_target()
-        {
-            let jars: Vec<std::path::PathBuf> = paths.paths().iter().filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("jar"))).cloned().collect();
-            if jars.is_empty() {
-                window.push_notification(gpui_kit::component::notification::Notification::info("Drop .jar files here to add them to the server."), cx);
+        // On the Servers page a drop goes into the open server or nowhere:
+        // never into the Library's instance, which isn't on screen.
+        let on_servers = self.page == Page::Servers;
+        if on_servers {
+            if let Some(root) = self.servers.read(cx).mods_drop_target() {
+                let jars: Vec<std::path::PathBuf> = paths.paths().iter().filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("jar"))).cloned().collect();
+                if jars.is_empty() {
+                    window.push_notification(gpui_kit::component::notification::Notification::info("Drop .jar files here to add them to the server."), cx);
+                    return;
+                }
+                self.store.update(cx, |s, _| s.add_server_jars(&root, jars));
                 return;
             }
-            self.store.update(cx, |s, _| s.add_server_jars(&root, jars));
-            return;
+            if let Some(files) = self.servers.read(cx).files_drop_target() {
+                let paths = paths.paths().to_vec();
+                files.update(cx, |f, cx| f.drop_files(paths, window, cx));
+                return;
+            }
+            // A modpack still becomes a new instance.
+            if !paths.paths().iter().all(|p| crate::store::is_pack(p).unwrap_or(false)) {
+                window.push_notification(
+                    gpui_kit::component::notification::Notification::info("Files can't be dropped here. Open the server's Mods or Files tab first."),
+                    cx,
+                );
+                return;
+            }
         }
-        let (target, folder) = self.library.read(cx).drop_target(cx);
+        let (target, folder) = if on_servers { (None, "mods".to_string()) } else { self.library.read(cx).drop_target(cx) };
         let paths = paths.paths().to_vec();
         // Packs bringing mods from GitHub and other links: ask first.
         let pins: Vec<_> = paths

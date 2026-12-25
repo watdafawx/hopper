@@ -2046,6 +2046,13 @@ impl ServersView {
         (self.tab == TAB_MODS).then(|| self.mods_shown.clone()).flatten().filter(|r| Some(r) == self.picked.as_ref())
     }
 
+    /// The Files tab, when it's the one open: dropped files upload there.
+    pub fn files_drop_target(&self) -> Option<Entity<panel_tabs::files::FilesTab>> {
+        let (root, tab) = self.p_shown.as_ref()?;
+        (self.tab == TAB_FILES && *tab == TAB_FILES && Some(root) == self.picked.as_ref() && !matches!(self.target, Some(Err(_))))
+            .then(|| self.p_files.clone())
+    }
+
     /// The Mods table's project page, while it's open on the Mods tab.
     fn mods_peek(&self, cx: &App) -> Option<Entity<crate::browse::BrowseView>> {
         let p = self.mods_table.read(cx).peek().clone();
