@@ -13,7 +13,7 @@
   import { onMount, onDestroy, untrack } from 'svelte';
   import { api, post } from './lib/api.js';
   import { followJob } from './lib/jobs.js';
-  import { packJobs, shortVersions } from './lib/packs.svelte.js';
+  import { packJobs, packOffer, shortVersions } from './lib/packs.svelte.js';
   import { say } from './lib/toast.svelte.js';
   import { ago } from './lib/browse.js';
   import { plural } from './lib/worlds.js';
@@ -33,7 +33,7 @@
   const base = $derived(`/servers/${encodeURIComponent(server.id)}`);
   const pack = $derived(check.pack);
   const versions = $derived(check.versions?.length ? check.versions : [...(check.newer || []), check.pack.current]);
-  const fileId = untrack(() => file ?? check.newer?.[0]?.id ?? check.pack.current.id);
+  const fileId = untrack(() => file ?? packOffer(check)?.id ?? check.pack.current.id);
   const target = $derived(versions.find((v) => v.id === fileId));
   const alive = $derived(['running', 'starting', 'stopping'].includes(server.state));
   const why = $derived(

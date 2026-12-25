@@ -6,6 +6,7 @@
   import { X, Download, Server, ChevronDown, ChevronRight, Package, ExternalLink, ArrowRightLeft } from '@lucide/svelte';
   import { untrack } from 'svelte';
   import { api } from './lib/api.js';
+  import { packOffer } from './lib/packs.svelte.js';
   import { ago } from './lib/browse.js';
   import BrowseRich from './BrowseRich.svelte';
   import { dialog } from './lib/dialog.svelte.js';
@@ -15,6 +16,7 @@
   const cur = $derived(pack.current);
   const versions = $derived(check.versions?.length ? check.versions : [...(check.newer || []), cur]);
   const newer = $derived(check.newer || []);
+  const offer = $derived(packOffer(check));
   const ix = (v) => versions.findIndex((x) => x.id === v.id);
   const curIx = $derived(ix(cur));
 
@@ -60,14 +62,15 @@
       {#if pack.icon}<img class="pi" src={pack.icon} alt="" width="40" height="40" />{:else}<span class="pi ph"><Package size={18} /></span>{/if}
       <div class="col g2 grow">
         <b>{pack.name}</b>
-        <span class="small subtle ell">{cur.file_name || cur.name}{newer.length ? `  →  ${newer[0].file_name || newer[0].name}` : ''}</span>
+        <span class="small subtle ell">{cur.file_name || cur.name}{offer ? `  →  ${offer.file_name || offer.name}` : ''}</span>
       </div>
       {#if pack.page}<a class="btn sm ghost" href={pack.page} target="_blank" rel="noreferrer noopener"><ExternalLink size={13} />Pack page</a>{/if}
     </div>
     <div class="row">
-      {#if newer.length}
+      {#if offer}
         <b class="behind">{newer.length} version{newer.length === 1 ? '' : 's'} behind</b>
-        <button class="btn sm pri" disabled={!!why(newer[0])} title={why(newer[0])} onclick={() => onPick(newer[0].id)}><Download size={13} />Update to {newer[0].name}</button>
+        <button class="btn sm pri" disabled={!!why(offer)} title={why(offer)} onclick={() => onPick(offer.id)}><Download size={13} />Update to {offer.name}</button>
+      {:else if newer.length}<span class="small subtle">The newer versions are test releases or for another Minecraft. Pick one below if you want it.</span>
       {:else}<span class="small subtle">Up to date: {server.name} runs the newest version.</span>{/if}
     </div>
     {#if pack.updatable}

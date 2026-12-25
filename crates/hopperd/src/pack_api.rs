@@ -204,7 +204,7 @@ fn version_json(f: &cf::File, mr: bool) -> Value {
 
 /// Looks the pack up: its name, the installed version and the newer ones
 /// (newest first).
-fn look_up(link: &PackLink) -> anyhow::Result<Value> {
+fn look_up(link: &PackLink, channel: u32) -> anyhow::Result<Value> {
     let mr = link.mr();
     if !mr && cf::api_key().is_none() {
         anyhow::bail!("CurseForge needs an API key to check for pack updates: add one in Settings › Mod sources.");
@@ -221,6 +221,8 @@ fn look_up(link: &PackLink) -> anyhow::Result<Value> {
     };
     let mut newer: Vec<&cf::File> = files.iter().filter(|f| f.id != fid && f.file_date > current.file_date).collect();
     newer.sort_by(|a, b| b.file_date.cmp(&a.file_date));
+    // The one a chip and an Update button name, if any.
+    let offer = hopper_core::instance_ops::pack_offer(&newer, &mc_of(&current.game_versions), channel);
     // Every version, for the Versions window (switching to an older one too).
     let mut all: Vec<&cf::File> = files.iter().collect();
     if !all.iter().any(|f| f.id == fid) {
@@ -242,6 +244,7 @@ fn look_up(link: &PackLink) -> anyhow::Result<Value> {
             // A server pack update needs CurseForge's server packs.
             "updatable": !mr,
         },
+        "offer": offer.map(|f| f.id.to_string()),
         "newer": newer.iter().map(|f| version_json(f, mr)).collect::<Vec<_>>(),
         "versions": all.iter().map(|f| version_json(f, mr)).collect::<Vec<_>>(),
         "checked": now_secs(),
@@ -259,7 +262,8 @@ fn check_server(e: &Entry, force: bool) -> anyhow::Result<Value> {
             None => Ok(v),
         };
     }
-    match look_up(&link) {
+    let channel = instances::load(&e.root).map_or(0, |i| i.settings.release_channel);
+    match look_up(&link, channel) {
         Ok(v) => {
             keep(&e.id, &link, &v);
             Ok(v)
@@ -298,8 +302,10 @@ async fn all_updates(State(app): State<Arc<App>>, headers: HeaderMap, method: Me
         let Some(link) = pack_of(&e.root) else { continue };
         match cached(&e.id, &link) {
             Some(v) => {
-                if let Some(n) = v["newer"].as_array().filter(|n| !n.is_empty()) {
-                    out.insert(e.id.clone(), json!({ "from": v["pack"]["current"]["name"], "to": n[0]["name"], "count": n.len() }));
+                if let Some(n) = v["newer"].as_array()
+                    && let Some(offer) = n.iter().find(|f| f["id"] == v["offer"])
+                {
+                    out.insert(e.id.clone(), json!({ "from": v["pack"]["current"]["name"], "to": offer["name"], "count": n.len() }));
                 }
             }
             None => stale.push(e),

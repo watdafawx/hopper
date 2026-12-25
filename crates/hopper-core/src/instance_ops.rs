@@ -1560,14 +1560,24 @@ pub fn pack_version_or_name(file_name: &str) -> String {
     if !version(stem) && version(last) { last } else { stem }.to_string()
 }
 
+/// The pack version to offer a server as its update, of the `newer` ones
+/// (newest first): the newest within its release channel (1 release, 2
+/// beta, 3 alpha) for the Minecraft version it runs. A pack for another
+/// game version, or a test one on "Release only", is picked by hand.
+pub fn pack_offer<'a>(newer: &[&'a cf::File], mc: &str, channel: u32) -> Option<&'a cf::File> {
+    newer.iter().copied().find(|f| f.release_type <= channel.max(1) && (mc.is_empty() || f.game_versions.iter().any(|g| g == mc)))
+}
+
 /// The version to name in "pack vX is out", from a Hopper Server's
-/// `/pack/check` reply: the newest one for the server's own Minecraft
-/// version (a pack for another game version is no update for its mods),
-/// else the newest of all. Nothing when the pack has no newer version.
+/// `/pack/check` reply: its `offer` ([`pack_offer`]). A panel older than
+/// that sends none: the newest for the server's Minecraft, else the newest.
 pub fn newer_pack_label(check: &serde_json::Value) -> Option<String> {
     let newer = check["newer"].as_array()?;
     let mc = check["pack"]["current"]["mc_version"].as_str().unwrap_or_default();
-    let n = newer.iter().find(|n| !mc.is_empty() && n["mc_version"].as_str() == Some(mc)).or_else(|| newer.first())?;
+    let n = match check.get("offer") {
+        Some(offer) => newer.iter().find(|n| n["id"] == *offer)?,
+        None => newer.iter().find(|n| !mc.is_empty() && n["mc_version"].as_str() == Some(mc)).or_else(|| newer.first())?,
+    };
     let file = n["file_name"].as_str().unwrap_or_default();
     let label = if file.is_empty() { n["name"].as_str()?.to_string() } else { pack_version_label(file) };
     (!label.is_empty()).then_some(label)
@@ -1626,6 +1636,20 @@ mod pack_version_label_tests {
         let other = serde_json::json!({"pack": {"current": {"mc_version": "1.20.1"}}, "newer": [v("26.3", "ATM10-8.6.zip")]});
         assert_eq!(newer_pack_label(&other).as_deref(), Some("8.6"));
         assert_eq!(newer_pack_label(&serde_json::json!({"newer": []})), None);
+        let offered = |offer: serde_json::Value| serde_json::json!({"offer": offer, "newer": [{"id": "2", "file_name": "ATM10-8.6.zip"}]});
+        assert_eq!(newer_pack_label(&offered("2".into())).as_deref(), Some("8.6"));
+        assert_eq!(newer_pack_label(&offered(serde_json::Value::Null)), None);
+    }
+
+    #[test]
+    fn a_server_is_offered_a_release_for_its_minecraft() {
+        use super::{cf, pack_offer};
+        let f = |id: u64, release_type: u32, mc: &str| cf::File { id, release_type, game_versions: vec!["NeoForge".into(), mc.into()], ..Default::default() };
+        let (beta, other, fits) = (f(3, 2, "1.21.1"), f(2, 1, "1.21.4"), f(1, 1, "1.21.1"));
+        let id = |n: &[&cf::File], channel| pack_offer(n, "1.21.1", channel).map(|f| f.id);
+        assert_eq!(id(&[&beta, &other, &fits], 1), Some(1));
+        assert_eq!(id(&[&beta, &other], 1), None);
+        assert_eq!(id(&[&beta, &other, &fits], 2), Some(3));
     }
 }
 

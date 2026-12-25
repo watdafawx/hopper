@@ -18,11 +18,18 @@ export async function refreshPackUpdates() {
   }
 }
 
+/**
+ * The version a check offers as the update (a release for the server's own
+ * Minecraft), if any. An older panel sends none: its newest.
+ */
+export const packOffer = (check) => (check?.offer === undefined ? check?.newer?.[0] : check.newer?.find((v) => v.id === check.offer));
+
 /** One server's check answer (`/servers/{id}/pack/check`), or null when it has none. */
 export function notePackCheck(id, check) {
   const n = check?.newer || [];
+  const offer = packOffer(check);
   const next = { ...packUpdates.byId };
-  if (check?.pack && n.length) next[id] = { from: check.pack.current.name, to: n[0].name, count: n.length };
+  if (check?.pack && offer) next[id] = { from: check.pack.current.name, to: offer.name, count: n.length };
   else delete next[id];
   packUpdates.byId = next;
 }
