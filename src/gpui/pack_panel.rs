@@ -67,6 +67,8 @@ pub struct PackPanel {
     /// it goes to.
     from: String,
     to: String,
+    /// The pack file the instance had when this was worked out.
+    on: u64,
     /// To an older version, or the installed one again.
     back: bool,
     again: bool,
@@ -123,6 +125,7 @@ impl PackPanel {
             panel: widgets::SidePanel::new(widgets::DOCK),
             from: String::new(),
             to: crate::versions::version_label(&file),
+            on: 0,
             back,
             again: false,
             mc: None,
@@ -200,6 +203,7 @@ impl PackPanel {
         if let Some(old) = self.plan_job.take() {
             self.store.read(cx).jobs().cancel(old);
         }
+        self.on = pack.file_id;
         self.again = hopper::packdiff::is_reinstall(&pack, &self.file);
         self.mc = hopper::packdiff::mc_change(&inst, &self.file);
         self.from = pack.version.clone();
@@ -244,6 +248,30 @@ impl PackPanel {
             .ok();
         })
         .detach();
+    }
+
+    /// The instance may have moved to another version under the open panel (a
+    /// friend's update landed): works it out again from there, or closes when
+    /// the offer makes no sense any more. Not for what this panel did.
+    pub fn check_version(&mut self, cx: &mut Context<Self>) {
+        let s = self.store.read(cx);
+        let Some(pack) = s.instance(&self.root).and_then(|i| i.pack.as_ref()) else { return };
+        if pack.file_id == self.on || self.job.is_some() || self.undoing || s.pack_job(&self.root).is_some() {
+            return;
+        }
+        // This panel's own update went in: it shows how that went.
+        if self.done(cx).is_some() {
+            self.on = pack.file_id;
+            return;
+        }
+        // How it went is old news once the pack moves on: no new offer.
+        if self.on != self.file.id && crate::store::pack_offer_holds(&self.file, self.back, pack) {
+            self.start(cx);
+            cx.notify();
+        } else {
+            self.on = pack.file_id;
+            cx.emit(PackPanelEvent::Close);
+        }
     }
 
     fn want_icons(&self, p: &UpdatePlan, cx: &mut Context<Self>) {
@@ -1091,8 +1119,15 @@ impl PackPanel {
             })
             .when(group, |c| {
                 // Then one line per friend: who waits, and what stays as it is.
-                let friends = self.store.read(cx).sync_pack_friends(&self.root, self.file.id, &self.to, self.wipe, self.back);
-                let line = format!("Your group gets {} too. What they changed stays theirs.", self.to);
+                let friends = self.store.read(cx).sync_pack_friends(&self.root, &self.file, &self.to, self.wipe, self.back);
+                // Wiping is this PC's own: no choices go out with it, so
+                // each friend keeps what they changed.
+                let theirs = if self.wipe {
+                    "Mods they added and settings they changed stay theirs."
+                } else {
+                    "Mods they added, keybinds and video settings stay theirs. The pack's other settings will match yours, and History keeps their old ones."
+                };
+                let line = format!("Your group gets {} too. {theirs}", self.to);
                 c.child(
                     v_flex()
                         .gap_1()

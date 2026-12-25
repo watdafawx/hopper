@@ -1001,17 +1001,34 @@ impl UpdatePlan {
         }
     }
 
-    /// What a friend's update kept as this player's own, in plain words, for
-    /// the task's notes (nothing is asked).
-    pub fn follow_notes(&self, root: &Path, picks: &crate::packpicks::PackPicks) -> Vec<String> {
+    /// What a friend's update kept as this player's own and what of theirs it
+    /// replaced (`o`: what it does, after [`Self::follow_picks`]), in plain
+    /// words, for the task's notes (nothing is asked).
+    pub fn follow_notes(&self, root: &Path, o: &Overrides, picks: &crate::packpicks::PackPicks) -> Vec<String> {
+        use crate::packpicks::Follow;
         let mut notes = Vec::new();
+        // Only files they really edited: mods write many of the pack's
+        // files out again by themselves.
+        let replaced = self
+            .files
+            .iter()
+            .filter(|f| decided(f.action) || f.action == FileAction::KeepYours && self.your_edits.contains(&f.rel))
+            .filter(|f| o.backup.contains(&f.rel) && matches!(picks.follow(&f.rel, None), Follow::Pack | Follow::Write))
+            .count();
+        if replaced > 0 {
+            notes.push(if replaced == 1 {
+                "1 settings file you had changed is the group's now. Yours is in History.".to_string()
+            } else {
+                format!("{replaced} settings files you had changed are the group's now. Yours are in History.")
+            });
+        }
         let own = self
             .files
             .iter()
             .filter(|f| decided(f.action) || picked(f) && !crate::packpicks::player_own(&f.rel))
             .filter(|f| {
                 let mine = picks.left.contains_key(&f.rel).then(|| fs::read(root.join(&f.rel)).ok()).flatten();
-                picks.follow(&f.rel, mine.as_deref()) == crate::packpicks::Follow::Own
+                picks.follow(&f.rel, mine.as_deref()) == Follow::Own
             })
             .count();
         if own > 0 {
@@ -2852,7 +2869,8 @@ mod tests {
         }
         // Their JEI layout stays as their defaults have it.
         assert!(o.skip.contains(JEI) && !o.backup.iter().any(|r| r == JEI));
-        assert_eq!(p.follow_notes(&root, &picks), ["1 of your own settings files stayed as you had it."]);
+        // Said once: not the file this player never changed (RELIQ).
+        assert_eq!(p.follow_notes(&root, &o, &picks), ["3 settings files you had changed are the group's now. Yours are in History.", "1 of your own settings files stayed as you had it."]);
     }
 
     /// Big files travel as a hash: the friend whose copy already reads like
@@ -2878,7 +2896,7 @@ mod tests {
         p.follow_picks(&root, &mut o, &picks);
         assert!(o.skip.contains("config/quests.snbt"), "the same as the updater's: kept as it is");
         assert!(!o.skip.contains("config/other.snbt"), "different here: their own default");
-        assert_eq!(p.follow_notes(&root, &picks), ["1 of your own settings files stayed as you had it."]);
+        assert_eq!(p.follow_notes(&root, &o, &picks), ["1 of your own settings files stayed as you had it."]);
         let _ = fs::remove_dir_all(&root);
     }
 

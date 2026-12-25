@@ -40,7 +40,10 @@ Change {
   name:      "Mia"              shown name at the time
   lamport:   u64                max(lamport seen) + 1; orders concurrent updates
   seen:      {member: n}        the highest dot of each member the author had
-                                taken in when they made it (a version vector)
+                                taken in when they made it (a version vector);
+                                for a pack update, when they pressed Update:
+                                a friend's version that comes in while it runs
+                                was no part of the choice, so the two clash
   online_at: relay secs         relay time of the author's last contact before
                                 making it (0 = never online); for "was away"
   batch:     id                 one player action (Update all, a pack update)
@@ -77,7 +80,8 @@ each current record `c` of the same key:
 | Same | `x.now == c.now` | both kept as one value, no question |
 | Concurrent, both keep the mod (update vs update, on vs update, add vs add) | neither covers the other | the newer CurseForge file wins (file ids rise in upload order), then higher `(lamport, author)`, on every PC; so a friend coming back with an older file never rolls a newer one back. The loser's author is told ("Mia changed this too; hers is kept") |
 | Concurrent, one removes or turns off, the other keeps or updates | neither covers the other | **clash: ask and keep.** Every PC provisionally keeps the non-destructive side (the update), and a review card asks. The first answer from anyone is a new record whose `seen` covers both, so it is a follow-up everywhere and the clash closes for the whole group. |
-| Concurrent pack moves (two versions) | neither covers the other | clash: keep the newer version, ask |
+| Concurrent pack moves (two versions) | neither covers the other | clash: keep the newer version, ask. The record carries the version as players know it (`PackUpdate.to`), so the card names both: "You moved the pack to 14.2.0 and Mia to 14.1.2 at the same time." |
+| A pack move while a friend's is still asked about here | the new move covers the held one | the new move stands. What waited with the held one (its loader, mods and locks) goes out as this PC has it, in the same batch, so none of it lands on the other version |
 
 Properties the scenario tests pin down:
 
@@ -173,13 +177,15 @@ batch:
 ## 6. Pack update plan before Update (`plan.rs`)
 
 Each member publishes a small status with every packet:
-`MemberStatus { applied: Seen, pack, edited_configs, off_pack_mods,
-missing, game_running, waiting }`. The pack update dialog calls
+`MemberStatus { applied: Seen, pack, off_pack_mods, missing,
+game_running, waiting }`. The pack update dialog calls
 `Engine::pack_plan(target, mode)` before the player presses Update and
 shows one line per friend, from their last status:
 
-- "Your friends move to 8.6 too. Their own settings stay theirs."
-- "Mia: keeps her 3 changed settings files. Sodium stays off for her."
+- "Your group gets 8.6 too. Mods they added, keybinds and video settings
+  stay theirs. The pack's other settings will match yours, and History keeps
+  their old ones."
+- "Mia: 1 mod stays off."
 - "Noah: waits until his game closes."
 - Shared settings (configsync) line: "Shared JEI settings follow yours."
 

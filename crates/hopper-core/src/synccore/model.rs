@@ -273,6 +273,10 @@ pub enum Why {
         /// tell. Older Hoppers leave it out and skip it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         back: bool,
+        /// The version it went to as players know it ("14.2.0"): the ids of
+        /// the record say nothing to them. Missing from an older Hopper.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        to: String,
     },
     /// "Remove for everyone" on a disk difference.
     SharedDrift,
@@ -358,12 +362,12 @@ mod tests {
     fn pack_picks_travel_without_breaking_older_hoppers() {
         let old = r#"{"PackUpdate":{"mode":{"here":"Keep","friends":"Keep","keep_off":true}}}"#;
         let why: Why = serde_json::from_str(old).unwrap();
-        assert_eq!(why, Why::PackUpdate { mode: PackMode::default(), picks: PackPicks::default(), back: false });
+        assert_eq!(why, Why::PackUpdate { mode: PackMode::default(), picks: PackPicks::default(), back: false, to: String::new() });
         assert_eq!(serde_json::to_string(&why).unwrap(), old);
         let mut picks = PackPicks { sent: true, ..Default::default() };
         picks.add_all(vec![crate::packpicks::Picked { rel: "config/reliquary-common.toml".into(), bytes: Some(b"entityBlockList = []\n".to_vec()), pack: Vec::new() }]);
-        let new = serde_json::to_string(&Why::PackUpdate { mode: PackMode::default(), picks: picks.clone(), back: true }).unwrap();
-        assert_eq!(serde_json::from_str::<Why>(&new).unwrap(), Why::PackUpdate { mode: PackMode::default(), picks, back: true });
+        let new = serde_json::to_string(&Why::PackUpdate { mode: PackMode::default(), picks: picks.clone(), back: true, to: "14.2.0".into() }).unwrap();
+        assert_eq!(serde_json::from_str::<Why>(&new).unwrap(), Why::PackUpdate { mode: PackMode::default(), picks, back: true, to: "14.2.0".into() });
         // The shape 0.116 and older read.
         #[derive(Deserialize, Debug, PartialEq)]
         enum OldWhy {

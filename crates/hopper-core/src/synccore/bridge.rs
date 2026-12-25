@@ -814,6 +814,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Two-PC test 2026-12-25: a mod of a Modrinth pack, deleted from the
+    /// mods folder and put back, came back as a file only. The mod list on
+    /// disk didn't have it, so it kept reading as missing.
+    #[test]
+    fn a_modrinth_packs_mod_put_back_is_there_for_good() {
+        let root = dh_instance("put-back-mr", &[]);
+        let key = Key::Mod("mr:DHSEED01".into());
+        // The pack's own mod, as this PC applied it.
+        let mut inst = instances::load(&root).unwrap();
+        inst.addons[0].from_pack = true;
+        inst.save().unwrap();
+        let mut engine = super::super::Engine::new("c", "me", "Me");
+        engine.applied = super::super::local::snapshot(&inst).values;
+        assert_eq!(engine.applied.get(&key), Some(&Value::PackDefault));
+        install::remove(&mut inst, 0).unwrap();
+        let differs = || engine.drift(&super::super::local::snapshot(&instances::load(&root).unwrap())).len();
+        assert_eq!(differs(), 1, "it is missing");
+
+        let url = "https://cdn.modrinth.com/data/DHSEED01/versions/VERS0001/dh.jar";
+        let file: crate::modpack::MrIndexFile = serde_json::from_value(serde_json::json!({
+            "path": format!("mods/{DH}"), "hashes": {"sha1": modrinth::sha1(b"dh 0.9.1")}, "downloads": [url], "fileSize": 8,
+        }))
+        .unwrap();
+        let jobs = crate::jobs::Jobs::default();
+        let job = jobs.start("t");
+        let download = |_: &str, dest: &Path, _: &cf::Expect, _: &crate::jobs::Job| Ok(std::fs::write(dest, "dh 0.9.1")?);
+        let put = |inst: &mut Instance| crate::modpack::put_back_mr_file(inst, &file, &job, &download, &|_: &[String]| Default::default()).map(|()| true);
+        assert!(crate::groupkey::put_back_saved(&mut inst, put).unwrap());
+        assert_eq!(differs(), 0, "the app reads the instance again: nothing is missing");
+        assert_eq!(mods_of(&root), [DH]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A friend's add of a mod this PC has as a loose jar of the very same
     /// file under another name (a browser download, a copy by hand) leaves
     /// the mod in once: the tracked file, the copy in History.

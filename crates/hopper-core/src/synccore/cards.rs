@@ -71,6 +71,15 @@ fn file_of(v: &Value) -> &str {
     }
 }
 
+/// The version a pack move went to, as players know it ("" when its record
+/// doesn't say, or says more than a version: it is a friend's text).
+fn pack_to(c: &Change) -> &str {
+    match &c.why {
+        Why::PackUpdate { to, .. } if to.chars().count() <= 24 => to,
+        _ => "",
+    }
+}
+
 /// Where a link mod's file comes from, for a card: "GitHub: owner/repo",
 /// "a link on host". `None` for a file that isn't a link's.
 fn place_of(v: &Value) -> Option<String> {
@@ -260,17 +269,27 @@ pub fn cards(e: &Engine) -> Vec<Card> {
                 let other_by_me = other.is_some_and(|o| o.dot.author == e.me);
                 let who_clash = if other_by_me { "You".to_string() } else { who.clone() };
                 if pack {
-                    (
-                        format!("{who_clash} and {winner_name} moved the pack at the same time."),
-                        // Named by person: which version is newer can't be
-                        // told for every pack.
-                        format!("{} version stays for everyone until someone answers.", if by_me { "Your".to_string() } else { format!("{winner_name}'s") }),
-                        vec![
-                            btn(&if by_me { "Keep yours".to_string() } else { format!("Keep {winner_name}'s") }, Some(Answer::Keep), true),
-                            btn(&if other_by_me { "Use yours".to_string() } else { format!("Use {who}'s") }, Some(Answer::Take), false),
-                        ],
-                        None,
-                    )
+                    // By version, and by person where one isn't known (a
+                    // record from an older Hopper, an undo).
+                    let (kept, used) = (winner.map_or("", |c| pack_to(c)), other.map_or("", |c| pack_to(c)));
+                    let (headline, stays, keep, take) = if !kept.is_empty() && !used.is_empty() && kept != used {
+                        let went = if other_by_me { [(&who_clash, used), (&winner_name, kept)] } else { [(&winner_name, kept), (&who_clash, used)] };
+                        (
+                            format!("{} moved the pack to {} and {} to {} at the same time.", went[0].0, went[0].1, went[1].0, went[1].1),
+                            format!("{kept} stays for everyone until someone answers."),
+                            format!("Keep {kept}"),
+                            format!("Use {used}"),
+                        )
+                    } else {
+                        let (first, second) = if other_by_me { (&who_clash, &winner_name) } else { (&winner_name, &who_clash) };
+                        (
+                            format!("{first} and {second} moved the pack at the same time."),
+                            format!("{} version stays for everyone until someone answers.", if by_me { "Your".to_string() } else { format!("{winner_name}'s") }),
+                            if by_me { "Keep yours".to_string() } else { format!("Keep {winner_name}'s") },
+                            if other_by_me { "Use yours".to_string() } else { format!("Use {who}'s") },
+                        )
+                    };
+                    (headline, stays, vec![btn(&keep, Some(Answer::Keep), true), btn(&take, Some(Answer::Take), false)], None)
                 } else {
                     let verb = if off { "turned off" } else { "removed" };
                     (
@@ -792,6 +811,28 @@ mod tests {
         assert!(cards(&engine_with(ch(12), 200)).is_empty());
     }
 
+    #[test]
+    fn a_pack_clash_names_both_versions_and_you_first() {
+        let to = |v: &str| Why::PackUpdate { mode: Default::default(), picks: Default::default(), back: false, to: v.into() };
+        // Mine is recorded with the older file (it loses) or the newer one.
+        for (mine, my_v, headline, keep, take) in [
+            ("cf:9/300", "14.2.0", "You moved the pack to 14.2.0 and noah to 14.1.2 at the same time.", "Keep 14.2.0", "Use 14.1.2"),
+            ("cf:9/150", "14.1.1", "You moved the pack to 14.1.1 and noah to 14.1.2 at the same time.", "Keep 14.1.2", "Use 14.1.1"),
+        ] {
+            let mut e = Engine::new("c", "me", "Me");
+            e.applied.insert(Key::Pack, Value::Text("cf:9/100".into()));
+            e.record(Edit { key: Key::Pack, now: Value::Text(mine.into()), why: to(my_v), batch: String::new() }, 0);
+            let mut copies = std::collections::BTreeMap::new();
+            let theirs = Change { why: to("14.1.2"), ..pack_move("noah", 9, "cf:9/100", "cf:9/200") };
+            copies.insert("c".to_string(), (Body::Tail(vec![theirs]), Default::default(), String::new()));
+            e.receive(Packet { version: WIRE_VERSION, from: "noah".into(), group: "g".into(), copies }, Arrival { seq: 1, at: 10 });
+            let c = cards(&e).into_iter().find(|c| c.risk == Risk::Clash).expect("a clash card");
+            assert_eq!(c.headline, headline);
+            assert_eq!(c.stays, format!("{} stays for everyone until someone answers.", &keep[5..]));
+            assert_eq!(c.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), [keep, take]);
+        }
+    }
+
     fn pack_move(author: &str, n: u64, was: &str, now: &str) -> Change {
         Change { key: Key::Pack, ..change(author, n, "", Value::Text(was.into()), Value::Text(now.into()), "p", 100) }
     }
@@ -815,6 +856,7 @@ mod tests {
         copies.insert("c".to_string(), (Body::Tail(vec![pack_move("noah", 9, "cf:9/100", "cf:9/200")]), Default::default(), String::new()));
         e.receive(Packet { version: WIRE_VERSION, from: "noah".into(), group: "g".into(), copies }, Arrival { seq: 1, at: 10 });
         let c = cards(&e).into_iter().find(|c| c.risk == Risk::Clash).expect("a clash card");
+        assert_eq!(c.headline, "You and noah moved the pack at the same time.");
         assert_eq!(c.stays, "Your version stays for everyone until someone answers.");
         assert_eq!(c.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Keep yours", "Use noah's"]);
     }
@@ -989,9 +1031,9 @@ mod tests {
         assert_eq!(why_line(&e, &by_hand), None);
         let drift = Change { why: Why::SharedDrift, ..by_hand.clone() };
         assert_eq!(why_line(&e, &drift).as_deref(), Some("It was missing from noah's mods folder, and noah chose Remove for everyone."));
-        let pack = Change { why: Why::PackUpdate { mode: Default::default(), picks: Default::default(), back: false }, ..by_hand.clone() };
+        let pack = Change { why: Why::PackUpdate { mode: Default::default(), picks: Default::default(), back: false, to: String::new() }, ..by_hand.clone() };
         assert_eq!(why_line(&e, &pack).as_deref(), Some("It came with a pack update. Everyone kept their own settings files."));
-        let picked = Change { why: Why::PackUpdate { mode: Default::default(), picks: crate::packpicks::PackPicks { sent: true, ..Default::default() }, back: false }, ..by_hand.clone() };
+        let picked = Change { why: Why::PackUpdate { mode: Default::default(), picks: crate::packpicks::PackPicks { sent: true, ..Default::default() }, back: false, to: String::new() }, ..by_hand.clone() };
         assert!(why_line(&e, &picked).unwrap().contains("Everyone got the same files"));
         // An answer says whose change it answered.
         let theirs = change("noah", 2, "cf:9", file("s.jar"), Value::Gone, "x", 0);

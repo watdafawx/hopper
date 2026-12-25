@@ -13,11 +13,11 @@ fn packed() -> Group {
 const KEEP: PackMode = PackMode { here: ConfigMode::Keep, friends: ConfigMode::Keep, keep_off: true };
 const CLEAN_HERE: PackMode = PackMode { here: ConfigMode::Clean, friends: ConfigMode::Keep, keep_off: true };
 
-/// Covers W6, R4. B changed 3 config files. Before A presses Update, A's
-/// plan says B keeps those 3 files; after it, B is on the new version with
-/// the 3 files still B's, and never stuck at "Behind: needs you".
+/// Covers W6, R4. B changed 3 config files, and A's update carries no picks
+/// (an older Hopper, or A wiped their own changes): B ends on the new version
+/// with the 3 files still B's, and never stuck at "Behind: needs you".
 #[test]
-fn w06_keep_my_changes_is_stated_and_done_per_friend() {
+fn w06_an_update_without_picks_leaves_friends_files() {
     let mut g = packed();
     for f in ["config/a.toml", "config/b.toml", "config/c.toml"] {
         g.edit_config("B", f);
@@ -25,7 +25,6 @@ fn w06_keep_my_changes_is_stated_and_done_per_friend() {
     g.settle();
     let plan = g.pack_plan("A", "cf:100/8700", KEEP);
     let b = plan.friends.iter().find(|p| p.member == "B").unwrap();
-    assert_eq!(b.kept_files, 3);
     assert_eq!(b.configs, ConfigMode::Keep);
     g.update_pack("A", "cf:100/8700", KEEP);
     g.settle();
@@ -510,4 +509,118 @@ fn two_movers_a_later_move_does_not_bring_the_losing_mods_back() {
     g.settle();
     level_on(&g, "cf:925200/9000", &[7, 8, 10], &[9]);
     assert!(g.reviews("A").is_empty());
+}
+
+/// Two-PC test 2026-12-25: A and B, both online, press Update a second
+/// apart, to different versions. Whoever finishes last had the other's
+/// version come in meanwhile, but not when they pressed.
+fn two_pressers(first: (&str, &str), last: (&str, &str)) -> Group {
+    let mut g = Group::with(&["A", "B", "C"], &base());
+    g.pack_version(V85, &[m(7), m(8)], &[]);
+    g.pack_version(V87, &[m(7), m(9)], &[]);
+    g.pack_version(V89, &[m(7), m(8), m(10)], &[]);
+    g.press_update("A");
+    g.press_update("B");
+    g.update_pack_picking(first.0, first.1, KEEP, &[]);
+    g.settle();
+    g.update_pack_picking(last.0, last.1, KEEP, &[]);
+    g.settle();
+    g
+}
+
+/// The normal clash card, on every PC, with one whole version standing:
+/// nothing of the other lands, and no mod reads as added or missing.
+#[test]
+fn updates_pressed_together_ask_and_leave_one_whole_version() {
+    for (first, last) in [(("A", V87), ("B", V89)), (("B", V89), ("A", V87))] {
+        let g = two_pressers(first, last);
+        for who in ["A", "B", "C"] {
+            assert_eq!(g.reviews(who).first().map(|r| r.risk.clone()), Some(Risk::Clash), "{last:?} last, {who}");
+        }
+        level_on(&g, V89, &[7, 8, 10], &[9]);
+    }
+}
+
+#[test]
+fn updates_pressed_together_level_out_with_either_answer() {
+    let mut g = two_pressers(("B", V89), ("A", V87));
+    let id = g.reviews("A")[0].id;
+    g.answer("A", id, Answer::Keep, false);
+    g.settle();
+    level_on(&g, V89, &[7, 8, 10], &[9]);
+    let mut g = two_pressers(("B", V89), ("A", V87));
+    for who in ["A", "B", "C"] {
+        let id = g.reviews(who)[0].id;
+        g.answer(who, id, Answer::Take, false);
+        g.settle();
+    }
+    level_on(&g, V87, &[7, 9], &[8, 10]);
+    assert!(["A", "B", "C"].iter().all(|p| g.reviews(p).is_empty()));
+}
+
+/// An update pressed after a friend's version landed is just the newer move.
+#[test]
+fn an_update_pressed_after_a_friends_asks_nobody() {
+    let mut g = Group::with(&["A", "B", "C"], &base());
+    g.pack_version(V85, &[m(7), m(8)], &[]);
+    g.pack_version(V87, &[m(7), m(9)], &[]);
+    g.pack_version(V89, &[m(7), m(8), m(10)], &[]);
+    g.update_pack_picking("A", V87, KEEP, &[]);
+    g.settle();
+    g.press_update("B");
+    g.settle();
+    g.update_pack_picking("B", V89, KEEP, &[]);
+    g.settle();
+    assert!(["A", "B", "C"].iter().all(|p| g.reviews(p).is_empty()));
+    level_on(&g, V89, &[7, 8, 10], &[9]);
+}
+
+/// Two-PC test 2026-12-25: A moves the pack back and B, asked about it, moves
+/// it to a version in between instead. What A's version lacks isn't taken
+/// from B's.
+#[test]
+fn moving_the_pack_instead_of_answering_leaves_one_whole_version() {
+    let mut g = Group::with(&["A", "B"], &base());
+    g.pack_version(V89, &[m(7), m(8), m(10)], &[]);
+    g.pack_version(V87, &[m(7), m(8)], &[]);
+    g.pack_version(V85, &[m(7)], &[]);
+    g.update_pack_picking("A", V85, KEEP, &[]);
+    g.settle();
+    assert_eq!(g.reviews("B")[0].risk, Risk::PackBack);
+    g.update_pack_picking("B", V87, KEEP, &[]);
+    g.settle();
+    assert_eq!(g.value("B", &m(8)), Value::PackDefault);
+    let id = g.reviews("A")[0].id;
+    g.answer("A", id, Answer::Take, false);
+    g.settle();
+    for who in ["A", "B"] {
+        assert_eq!(g.value(who, &Key::Pack), Value::Text(V87.into()), "{who}");
+        assert_eq!(g.value(who, &m(8)), Value::PackDefault, "{who}");
+        assert!(g.value(who, &m(10)).is_away(), "{who}");
+        assert!(g.reviews(who).is_empty(), "{who}");
+    }
+}
+
+/// Two-PC test 2026-12-25: the update panel said "Moves to 14.1.2" of a
+/// friend already on it, as it named the version like CurseForge's.
+#[test]
+fn the_plan_says_who_is_already_on_a_modrinth_packs_version() {
+    use hopper_core::{cf, instances::PackRef, modrinth, synccore::local};
+    let on = |v: &str| PackRef { project_id: modrinth::num_id("PACK0001"), file_id: modrinth::num_id(v), mr_project: "PACK0001".into(), mr_version: v.into(), ..Default::default() };
+    let offer = |v: &str| cf::File {
+        id: modrinth::num_id(v),
+        mod_id: modrinth::num_id("PACK0001"),
+        modrinth: Some(modrinth::MrFile { project_id: "PACK0001".into(), version_id: v.into(), ..Default::default() }),
+        ..Default::default()
+    };
+    let mut mods = base();
+    mods.push((Key::Pack, Value::Text(local::pack_text(&on("VERS1411")).unwrap())));
+    let mut g = Group::with(&["A", "B"], &mods);
+    g.offline("A");
+    let new = local::pack_file_text(&on("VERS1411"), &offer("VERS1412"));
+    g.diverge("B", Key::Pack, Value::Text(local::pack_text(&on("VERS1412")).unwrap()));
+    g.online("A");
+    g.settle();
+    let plan = g.pack_plan("A", &new, KEEP);
+    assert!(plan.friends[0].says.starts_with("B: Already on "), "{}", plan.friends[0].says);
 }

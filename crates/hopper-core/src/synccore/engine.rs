@@ -101,8 +101,6 @@ pub struct Engine {
     pub outdated: BTreeSet<MemberId>,
     /// This PC's game is running (jar changes wait; the app sets it).
     pub game_running: bool,
-    /// Config files changed on this PC, for the pack plan (never shared).
-    pub edited_configs: Vec<String>,
     /// Keys whose last apply failed or was rate limited: not tried again
     /// until their time (relay seconds). Per key, so one never holds others.
     pub retry: BTreeMap<Key, Retry>,
@@ -276,6 +274,14 @@ impl Engine {
     /// last contact before it (0: the caller doesn't know, this engine's own
     /// last contact stands in; still 0 for a PC that never had contact).
     pub fn record(&mut self, edit: Edit, online_at: u64) -> Dot {
+        self.record_since(edit, online_at, None)
+    }
+
+    /// The same for a change that took a while (a pack update): `began` is
+    /// what this PC had seen when the player started it. A friend's change
+    /// that came in after that was no part of the choice, so the two clash
+    /// like any changes made at the same time.
+    pub fn record_since(&mut self, edit: Edit, online_at: u64, began: Option<&Seen>) -> Dot {
         // A pack's copy of a mod the pack ships twice is never removed for
         // the group: its removal is no change to send. (`n` 0: no record.)
         if pack_keeps_out(&self.pack_keeps, &edit.key, &edit.now) || !self.counts_here(&edit.key) {
@@ -312,6 +318,13 @@ impl Engine {
             self.applied.remove(&old);
         }
         let dot = Dot { author: self.me.clone(), n };
+        let mut seen = self.seen();
+        if let Some(began) = began {
+            seen.0.retain(|who, n| {
+                *n = if *who == self.me { *n } else { began.0.get(who).copied().unwrap_or(0) };
+                *n > 0
+            });
+        }
         let batch = if edit.batch.is_empty() { format!("{}:{n}", self.me) } else { edit.batch };
         // An undo from History names the record it undoes: the key's last.
         let why = match edit.why {
@@ -325,7 +338,7 @@ impl Engine {
             now: edit.now,
             name: self.name.clone(),
             lamport,
-            seen: self.seen(),
+            seen,
             online_at: if online_at == 0 { self.contact } else { online_at },
             batch,
             why,
@@ -1285,7 +1298,6 @@ impl Engine {
                 Some(Value::Text(t)) => t.clone(),
                 _ => String::new(),
             },
-            edited_configs: self.edited_configs.clone(),
             off_pack_mods: self
                 .applied
                 .iter()
@@ -1529,6 +1541,28 @@ impl Engine {
             .filter(|w| matches!(w.key, Key::Mod(_) | Key::Lock(_) | Key::Loader) && (register::is_put_back(w) || waiting.contains(&(w.dot.author.as_str(), w.batch.as_str()))))
             .map(|w| w.dot.clone())
             .collect()
+    }
+
+    /// The player moved the pack themselves while a friend's move was still
+    /// asked about here: what waited with that move, as this PC has it, goes
+    /// out with theirs. Left out, the friend's older loader and the mods
+    /// their version lacks landed on a version they don't belong to.
+    /// To call before the pack's own record; `moved`: this PC's version keys
+    /// after the move (one that changed is recorded by itself).
+    pub fn record_kept_from_move(&mut self, moved: &BTreeMap<Key, Value>, batch: &str, online_at: u64, began: Option<&Seen>) {
+        let j = self.judged();
+        let kept: Vec<Edit> = j
+            .regs
+            .values()
+            .map(|r| &r.winner)
+            .filter(|w| j.with_pack.contains(&w.dot))
+            .map(|w| (w, self.applied_of(&w.key, &w.now)))
+            .filter(|(w, here)| *here != w.now && moved.get(&w.key).is_none_or(|v| v == here))
+            .map(|(w, here)| Edit { key: w.key.clone(), now: here, why: Why::Player, batch: batch.to_string() })
+            .collect();
+        for e in kept {
+            self.record_since(e, online_at, began);
+        }
     }
 
     /// Tells this PC's player once about each of their updates that lost to
@@ -2035,7 +2069,7 @@ mod tests {
         }
         let back = |e: &mut Engine, n: u64, gone: Key| {
             let batch = format!("m{n}");
-            let why = Why::PackUpdate { mode: Default::default(), picks: Default::default(), back: true };
+            let why = Why::PackUpdate { mode: Default::default(), picks: Default::default(), back: true, to: String::new() };
             for (key, now) in [(gone, Value::PackRemoved), (Key::Loader, text(&format!("neoforge-{n}"))), (Key::Pack, text(&format!("cf:9/{n}00")))] {
                 act(e, Edit { key, now, why: why.clone(), batch: batch.clone() }, T0);
             }
@@ -2060,6 +2094,33 @@ mod tests {
         assert_eq!(b.plan().steps.into_iter().map(|s| s.key).collect::<Vec<_>>(), [Key::Pack]);
         b.applied.insert(Key::Pack, text("cf:9/100"));
         assert_eq!(b.plan().steps.len(), 4);
+    }
+
+    /// Two-PC test 2026-12-25: a friend moved the pack back, and instead of
+    /// answering the player moved it themselves, to a version with the loader
+    /// they had. The friend's older loader landed on it.
+    #[test]
+    fn moving_the_pack_instead_of_answering_keeps_this_pcs_loader() {
+        let text = |t: &str| Value::Text(t.into());
+        let mv = |now: &str| Edit {
+            key: Key::Pack,
+            now: text(now),
+            why: Why::PackUpdate { mode: Default::default(), picks: Default::default(), back: true, to: String::new() },
+            batch: now.into(),
+        };
+        let (mut a, mut b) = (pc("a"), pc("b"));
+        for e in [&mut a, &mut b] {
+            e.applied.insert(Key::Pack, text("cf:9/300"));
+            e.applied.insert(Key::Loader, text("fabric-0.20.1"));
+        }
+        act(&mut a, Edit { key: Key::Loader, now: text("fabric-0.19.5"), why: Why::Player, batch: "cf:9/100".into() }, T0);
+        act(&mut a, mv("cf:9/100"), T0);
+        send(&a, &mut b, T0);
+        assert!(b.lands().is_empty() && !b.reviews().is_empty());
+        b.record_kept_from_move(&b.applied.clone(), "cf:9/200", T0, None);
+        act(&mut b, mv("cf:9/200"), T0);
+        assert!(b.lands().is_empty(), "{:?}", b.lands());
+        assert_eq!(b.group_value(&Key::Loader).map(|c| c.now.clone()), Some(text("fabric-0.20.1")));
     }
 
     #[test]
@@ -2391,13 +2452,11 @@ mod tests {
     fn the_pack_plan_reads_the_members_last_status() {
         let (a, mut b, _d) = pair();
         let mut status = a.my_status();
-        status.edited_configs = vec!["a.toml".into(), "b.toml".into()];
         status.game_running = true;
         b.members.insert("A".into(), status);
         let mode = PackMode { here: ConfigMode::Keep, friends: ConfigMode::Keep, keep_off: true };
         let p = b.pack_plan("cf:100/8700", "8700", mode, false);
         assert_eq!(p.friends.len(), 1);
-        assert_eq!(p.friends[0].kept_files, 2);
         assert!(p.friends[0].waits_for_game);
     }
 
@@ -2406,12 +2465,10 @@ mod tests {
         let mut e = pc("A");
         e.applied.insert(Key::Pack, Value::Text("cf:100/8600".into()));
         e.applied.insert(mk(4), Value::PackOff);
-        e.edited_configs = vec!["c.toml".into()];
         e.game_running = true;
         let s = e.my_status();
         assert_eq!(s.pack, "cf:100/8600");
         assert_eq!(s.off_pack_mods, vec![mk(4)]);
-        assert_eq!(s.edited_configs, vec!["c.toml".to_string()]);
         assert!(s.game_running);
     }
 

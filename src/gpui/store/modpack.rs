@@ -99,6 +99,12 @@ fn newer_pack_file(offer: &hopper::cf::File, pack: &hopper::instances::PackRef) 
     unknown || offer.age().newer_than(&have)
 }
 
+/// Whether an open update panel for `file` (`back`: an older version than
+/// the installed one) still says something true once the instance is on `pack`.
+pub fn pack_offer_holds(file: &hopper::cf::File, back: bool, pack: &hopper::instances::PackRef) -> bool {
+    file.mod_id == pack.project_id && file.id != pack.file_id && newer_pack_file(file, pack) != back
+}
+
 impl Store {
     /// The instance's pack offer was looked up for the Minecraft version or
     /// release channel it had: drops it and looks again, so an "Update to"
@@ -201,6 +207,7 @@ impl Store {
             return None;
         };
         self.pack_done.remove(root);
+        self.sync_pack_pressed(root);
         let copy = self.is_sync_copy(root);
         let to = hopper::instance_ops::pack_version_label(&file.file_name);
         let doing = match () {
@@ -427,7 +434,7 @@ impl Store {
 
 #[cfg(test)]
 mod pack_offer_tests {
-    use super::{merge_pack_offers, newer_pack_file};
+    use super::{merge_pack_offers, newer_pack_file, pack_offer_holds};
     use hopper::{cf::File, instances::PackRef};
     use std::collections::HashMap;
     use std::path::PathBuf;
@@ -441,6 +448,19 @@ mod pack_offer_tests {
         assert!(!newer_pack_file(&offer, &at(90)));
         // The folder holds another pack now.
         assert!(!newer_pack_file(&offer, &PackRef { project_id: 8, file_id: 1, ..Default::default() }));
+    }
+
+    /// A friend's version landed under the open update panel.
+    #[test]
+    fn an_open_offer_holds_only_while_it_goes_the_same_way() {
+        let file = File { id: 86, mod_id: 7, ..Default::default() };
+        let at = |file_id| PackRef { project_id: 7, file_id, ..Default::default() };
+        assert!(pack_offer_holds(&file, false, &at(85)), "another older version: still an update");
+        assert!(!pack_offer_holds(&file, false, &at(90)), "past it");
+        assert!(!pack_offer_holds(&file, false, &at(86)), "on it");
+        assert!(pack_offer_holds(&file, true, &at(90)));
+        assert!(!pack_offer_holds(&file, true, &at(85)), "no way back any more");
+        assert!(!pack_offer_holds(&file, false, &PackRef { project_id: 8, file_id: 1, ..Default::default() }));
     }
 
     /// Modrinth's file ids are hashes: a newer version's can be the smaller.

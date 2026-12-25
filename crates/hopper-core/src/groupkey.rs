@@ -112,11 +112,21 @@ pub(crate) fn pinned_here(inst: &Instance, at: Option<usize>, pin: &crate::sourc
 /// CurseForge or Modrinth project `project` back, on and counted as the
 /// pack's again. False when the pack's version doesn't have the mod.
 pub fn put_back_pack_default(inst: &mut Instance, project: u64, job: &Job) -> anyhow::Result<bool> {
-    match pack_file(inst, &format!("p:{project}"), job) {
-        Some(PackFile::Curse(p, f)) => put_back_pack_file(inst, p, f, job).map(|pending| pending.is_none()),
-        Some(PackFile::Modrinth(f)) => put_back_mr_file(inst, &f, job).map(|()| true),
-        None => Ok(false),
+    let Some(file) = pack_file(inst, &format!("p:{project}"), job) else { return Ok(false) };
+    put_back_saved(inst, |inst| match &file {
+        PackFile::Curse(p, f) => put_back_pack_file(inst, *p, *f, job).map(|pending| pending.is_none()),
+        PackFile::Modrinth(f) => put_back_mr_file(inst, f, job).map(|()| true),
+    })
+}
+
+/// Saves what `put` put back. It only changes the list in memory: a merge
+/// saves once, after all its changes.
+pub(crate) fn put_back_saved(inst: &mut Instance, put: impl FnOnce(&mut Instance) -> anyhow::Result<bool>) -> anyhow::Result<bool> {
+    let back = put(inst)?;
+    if back {
+        inst.save()?;
     }
+    Ok(back)
 }
 
 /// A pack version's own file of one mod: what "as the pack has it" means.
