@@ -163,12 +163,8 @@ impl ServerPanel for LocalPanel {
             .unwrap_or(20);
         let (cpu, mem) = s.usage().unwrap_or((0.0, 0));
         let total = total_memory();
-        let started = s
-            .started_at()
-            .filter(|_| state.is_alive())
-            .and_then(|t| t.elapsed().ok())
-            .map(|d| format!("up {}", uptime(d.as_secs())))
-            .unwrap_or_default();
+        let up = s.started_at().filter(|_| state.is_alive()).and_then(|t| t.elapsed().ok()).map(|d| d.as_secs());
+        let started = up.map(|s| format!("up {}", uptime(s))).unwrap_or_default();
         Ok(PanelStats {
             running: state.is_alive(),
             crashed: matches!(state, ServerState::Crashed(_)),
@@ -183,6 +179,8 @@ impl ServerPanel for LocalPanel {
             version: t.version,
             world_size: String::new(),
             started,
+            uptime: up,
+            changed: Some(s.changed_since_start()),
             stuck: s.stuck(),
             stopping: state == ServerState::Stopping,
             start_blocked: super::process::start_blocked(&s.root()),

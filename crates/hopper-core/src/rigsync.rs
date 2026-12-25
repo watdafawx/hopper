@@ -7,7 +7,7 @@ use crate::model::{DiffAction, DiffEntry, DiffStatus, ModInfo, SyncOp, SyncResul
 use crate::serverpack::Annotation;
 use crate::server::ServerInfo;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 // ---- pairing -----------------------------------------------------------
 
@@ -1351,26 +1351,51 @@ pub fn run_on_report(ops: Ops, server: &ServerInfo, inst_root: &Path) -> (Vec<Sy
 #[derive(Clone, Debug, PartialEq)]
 pub enum RowStep {
     /// Under way: `done` of `total` (bytes for a copy, else one per file).
-    Moving { done: u64, total: u64 },
+    /// `server`: a Hopper Server is downloading it itself, so how far it is
+    /// isn't known.
+    Moving { done: u64, total: u64, server: bool },
     /// Through: `Err` with the first failure's reason.
     Finished(Result<(), String>),
 }
 
-/// [`run_on_report`] for several list rows, one after another, telling
-/// `each` how each row (by its index in `rows`) is going, so every row can
-/// show its own progress. It is still one sync: one History entry for it
-/// all, and the mods' sources go along once at the end.
+/// [`run_on_report`] for several list rows, telling `each` how each row (by
+/// its index in `rows`) is going, so every row can show its own progress.
+/// `line` gets the step under way ("Hopper Server is downloading mods · 1 of
+/// 7 files"). It is still one sync: one History entry for it all, and the
+/// mods' sources go along once at the end.
 pub fn run_rows(
     rows: Vec<Ops>,
     server: &ServerInfo,
-    inst_root: &Path,
+    inst: &Instance,
     each: &dyn Fn(usize, RowStep),
+    line: &dyn Fn(String),
 ) -> (Vec<SyncResult>, crate::sources::carry::CarryReport) {
     if let Some(r) = &server.remote {
         crate::hopperd::register(&server.root, r);
     }
-    let server_root = &server.root;
-    let (mut up, down) = run_rows_only(rows, server_root, inst_root, each);
+    let (server_root, inst_root) = (&server.root, inst.root.as_path());
+    // As Sync to server does: a Hopper Server downloads the jars that have a
+    // public link itself.
+    let links = if server.remote.is_some() {
+        let jars: Vec<PathBuf> = rows
+            .iter()
+            .flat_map(|r| &r.up)
+            .filter_map(|op| match op {
+                SyncOp::Copy { src, .. } => Some(src.clone()),
+                _ => None,
+            })
+            .collect();
+        if jars.is_empty() {
+            Default::default()
+        } else {
+            line("Looking up where the server can download the mods".to_string());
+            crate::modfetch::links(inst, &jars)
+        }
+    } else {
+        Default::default()
+    };
+    let remote = server.remote.is_some() || crate::remotefs::mirror_of(server_root).is_some();
+    let (mut up, down) = run_rows_only(rows, server_root, inst_root, &links, remote, each, line);
     crate::history::record(server_root, "server", server_root, &up);
     let mut report = crate::sources::carry::carry(inst_root, server_root, &crate::sources::carry::copied_jars(&up, server_root));
     crate::history::record(server_root, "client", inst_root, &down);
@@ -1380,22 +1405,94 @@ pub fn run_rows(
 }
 
 /// [`run_rows`]' file work, without History: (the server side's results,
-/// the client side's).
-fn run_rows_only(rows: Vec<Ops>, server_root: &Path, inst_root: &Path, each: &dyn Fn(usize, RowStep)) -> (Vec<SyncResult>, Vec<SyncResult>) {
-    let (mut up, mut down) = (Vec::new(), Vec::new());
-    for (i, ops) in rows.into_iter().enumerate() {
-        let r = crate::sync::execute_watch(ops.up, server_root, &|s| {
-            if s.op.is_some() || s.total > 0 {
-                each(i, RowStep::Moving { done: s.done, total: s.total });
+/// the client side's). The server side of every row goes as one run, so a
+/// Hopper Server can download several at once; then each row's pulls.
+fn run_rows_only(
+    rows: Vec<Ops>,
+    server_root: &Path,
+    inst_root: &Path,
+    links: &std::collections::HashMap<PathBuf, crate::modfetch::Link>,
+    remote: bool,
+    each: &dyn Fn(usize, RowStep),
+    line: &dyn Fn(String),
+) -> (Vec<SyncResult>, Vec<SyncResult>) {
+    let of: Vec<usize> = rows.iter().enumerate().flat_map(|(i, r)| std::iter::repeat_n(i, r.up.len())).collect();
+    let all: Vec<SyncOp> = rows.iter().flat_map(|r| r.up.clone()).collect();
+    let track = std::cell::RefCell::new(RowTrack::new(&all, of.iter().map(|&i| Some(i)).collect()));
+    let lines = std::cell::RefCell::new(crate::server_update::StepLines::new(&all, remote));
+    // Rows that were already told how they ended.
+    let told = std::cell::RefCell::new(vec![false; rows.len()]);
+    let up = crate::sync::execute_links(all, server_root, links, &|s| {
+        if let Some((row, step)) = track.borrow_mut().step(&s) {
+            // A row with pulls of its own isn't done yet.
+            if !matches!(step, RowStep::Finished(Ok(()))) || rows[row].down.is_empty() {
+                let ended = matches!(step, RowStep::Finished(_));
+                if !told.borrow()[row] {
+                    each(row, step);
+                }
+                told.borrow_mut()[row] |= ended;
             }
-        });
+        }
+        if let Some(l) = lines.borrow_mut().line(&s) {
+            line(l);
+        }
+    });
+    // How each row ended (what the sync said along the way can't know a
+    // failed push to an SFTP server, nor a row's pulls).
+    let mut down = Vec::new();
+    let told = told.into_inner();
+    let mut at = up.iter();
+    for (i, ops) in rows.into_iter().enumerate() {
+        let n = ops.up.len();
+        let mine: Vec<&SyncResult> = at.by_ref().take(n).collect();
+        if !ops.down.is_empty() && !told[i] {
+            each(i, RowStep::Moving { done: 0, total: 1, server: false });
+        }
         let d = crate::sync::execute(ops.down, inst_root);
-        let failed = r.iter().chain(&d).find(|r| !r.ok).map(|r| r.error.clone().unwrap_or_else(|| "It didn't go through.".into()));
-        each(i, RowStep::Finished(failed.map_or(Ok(()), Err)));
-        up.extend(r);
+        let failed = mine.iter().copied().chain(&d).find(|r| !r.ok).map(|r| r.error.clone().unwrap_or_else(|| "It didn't go through.".into()));
+        if !told[i] {
+            each(i, RowStep::Finished(failed.map_or(Ok(()), Err)));
+        }
         down.extend(d);
     }
     (up, down)
+}
+
+/// Turns a sync's [`crate::sync::Step`]s into each list row's progress: a
+/// row is moving while any of its files is, and done when they all are.
+pub(crate) struct RowTrack {
+    /// By operation: the row it belongs to.
+    of: Vec<Option<usize>>,
+    weight: Vec<u64>,
+    /// By operation: how much of it is through.
+    through: Vec<u64>,
+    ended: Vec<bool>,
+    failed: std::collections::HashMap<usize, String>,
+}
+
+impl RowTrack {
+    pub(crate) fn new(ops: &[SyncOp], of: Vec<Option<usize>>) -> Self {
+        let weight: Vec<u64> = ops.iter().map(crate::sync::op_weight).collect();
+        RowTrack { through: vec![0; ops.len()], ended: vec![false; ops.len()], of, weight, failed: Default::default() }
+    }
+
+    pub(crate) fn step(&mut self, s: &crate::sync::Step) -> Option<(usize, RowStep)> {
+        s.op?;
+        let row = (*self.of.get(s.index)?)?;
+        self.through[s.index] = s.part;
+        if let Some(why) = s.ended {
+            self.ended[s.index] = true;
+            if let Some(why) = why {
+                self.failed.entry(row).or_insert_with(|| why.to_string());
+            }
+        }
+        let mine = || (0..self.of.len()).filter(|&i| self.of[i] == Some(row));
+        if mine().all(|i| self.ended[i]) {
+            return Some((row, RowStep::Finished(self.failed.get(&row).map_or(Ok(()), |e| Err(e.clone())))));
+        }
+        let (done, total) = (mine().map(|i| self.through[i]).sum(), mine().map(|i| self.weight[i]).sum());
+        Some((row, RowStep::Moving { done, total, server: s.from.is_some() && s.ended.is_none() }))
+    }
 }
 
 /// "Done: 12 files; 3 kept in .hopper-backups." or the failures.
@@ -1546,7 +1643,7 @@ mod tests {
         // The middle row's jar is gone from the pack: that row fails, the others go on.
         let rows = vec![copy("a.jar"), copy("missing.jar"), copy("c.jar")];
         let seen = std::sync::Mutex::new(Vec::new());
-        let (up, down) = run_rows_only(rows, &srv, &dir.join("pack"), &|i, s| seen.lock().unwrap().push((i, s)));
+        let (up, down) = run_rows_only(rows, &srv, &dir.join("pack"), &Default::default(), false, &|i, s| seen.lock().unwrap().push((i, s)), &|_| {});
         let seen = seen.into_inner().unwrap();
         assert_eq!((up.len(), down.len()), (3, 0));
         assert!(srv.join("mods/a.jar").is_file() && srv.join("mods/c.jar").is_file());
@@ -1562,7 +1659,7 @@ mod tests {
         let first = seen.iter().position(|(i, s)| *i == 0 && matches!(s, RowStep::Moving { .. })).unwrap();
         let end0 = seen.iter().position(|(i, s)| *i == 0 && matches!(s, RowStep::Finished(_))).unwrap();
         assert!(first < end0);
-        assert!(seen.iter().any(|(i, s)| *i == 0 && *s == RowStep::Moving { done: 300, total: 300 }), "{seen:?}");
+        assert!(seen.iter().any(|(i, s)| *i == 0 && *s == RowStep::Moving { done: 0, total: 300, server: false }), "{seen:?}");
         assert!(seen.iter().any(|(i, s)| *i == 2 && matches!(s, RowStep::Moving { total: 50, .. })), "{seen:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }

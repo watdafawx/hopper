@@ -351,12 +351,13 @@ impl Store {
     /// Mods or configs were synced to the server while it ran: it needs a
     /// restart to load them. `started`: when it started, if known.
     pub fn note_live_sync(&mut self, server: &Path, started: String) {
-        self.live_syncs.entry(server.to_path_buf()).or_insert(started);
+        self.live_syncs.entry(server.to_path_buf()).or_insert((started, std::time::Instant::now()));
     }
 
-    /// Synced while running and not restarted since: when it had started.
-    pub fn live_sync(&self, server: &Path) -> Option<&str> {
-        self.live_syncs.get(server).map(String::as_str)
+    /// Synced while running and not restarted since: when it had started,
+    /// and when that sync was.
+    pub fn live_sync(&self, server: &Path) -> Option<(&str, std::time::Instant)> {
+        self.live_syncs.get(server).map(|(s, at)| (s.as_str(), *at))
     }
 
     /// The server stopped or restarted: what was synced has loaded.

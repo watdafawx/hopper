@@ -122,6 +122,8 @@ fn stats_from(v: &Value, total_mem: u64) -> PanelStats {
         finished: serde_json::from_value(v["finished"].clone()).ok(),
         version: v["version"].as_str().unwrap_or("").to_string(),
         world_size: String::new(),
+        uptime: v["uptime_secs"].as_u64(),
+        changed: v["changed_since_start"].as_bool(),
         started: v["uptime_secs"]
             .as_u64()
             .map(|s| format!("up {}", crate::hosting::local_panel::uptime(s)))

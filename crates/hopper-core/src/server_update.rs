@@ -326,6 +326,31 @@ pub fn step_line(op: &crate::model::SyncOp, remote: bool, from: Option<&str>, in
     format!("{what} · {} of {}", index + 1, crate::words::count(count, "file"))
 }
 
+/// [`step_line`] for a run whose files can finish out of order (a Hopper
+/// Server downloads several at once): counts the ones of each kind that are
+/// through.
+pub(crate) struct StepLines {
+    places: Vec<(usize, usize)>,
+    done: std::collections::HashMap<std::mem::Discriminant<crate::model::SyncOp>, usize>,
+    remote: bool,
+}
+
+impl StepLines {
+    pub(crate) fn new(ops: &[crate::model::SyncOp], remote: bool) -> Self {
+        StepLines { places: kind_places(ops), done: Default::default(), remote }
+    }
+
+    pub(crate) fn line(&mut self, s: &crate::sync::Step) -> Option<String> {
+        let op = s.op?;
+        let (_, of) = *self.places.get(s.index)?;
+        let done = self.done.entry(std::mem::discriminant(op)).or_default();
+        if s.ended.is_some() {
+            *done += 1;
+        }
+        Some(step_line(op, self.remote, s.from, (*done).min(of.saturating_sub(1)), of))
+    }
+}
+
 /// A server sync's copies as they go, for the line under its step: which
 /// the server downloads itself, and the bytes and speed of the uploads.
 #[derive(Default)]
@@ -336,8 +361,8 @@ struct Watch {
     sent: std::collections::HashMap<usize, u64>,
     /// Seconds spent on uploads before the current one.
     secs: f64,
-    /// The upload under way: its operation, when it began, where the run stood.
-    now: Option<(usize, std::time::Instant, u64)>,
+    /// The upload under way: its operation and when it began.
+    now: Option<(usize, std::time::Instant)>,
 }
 
 impl Watch {
@@ -347,14 +372,14 @@ impl Watch {
     fn step(&mut self, s: &crate::sync::Step, op: &crate::model::SyncOp) -> String {
         self.from.insert(s.index, s.from);
         if self.now.is_some_and(|n| n.0 != s.index || s.from.is_some()) {
-            let (_, t, _) = self.now.take().unwrap_or((0, std::time::Instant::now(), 0));
+            let (_, t) = self.now.take().unwrap_or((0, std::time::Instant::now()));
             self.secs += t.elapsed().as_secs_f64();
         }
         if let Some(from) = s.from {
             return format!("Hopper Server is downloading it from {from}");
         }
-        let (_, t, at) = *self.now.get_or_insert((s.index, std::time::Instant::now(), s.done));
-        let sent = s.done.saturating_sub(at);
+        let (_, t) = *self.now.get_or_insert((s.index, std::time::Instant::now()));
+        let sent = s.part;
         self.sent.insert(s.index, sent);
         let secs = self.secs + t.elapsed().as_secs_f64();
         let bytes: u64 = self.sent.values().sum();
@@ -545,6 +570,15 @@ pub fn sync_diff(
     diff
 }
 
+/// What a running [`update_server_watched`] tells about the comparison rows
+/// it changes, for a list that shows each one's progress.
+pub enum SyncRow<'a> {
+    /// The rows it will change, before anything moves.
+    Plan(Vec<&'a crate::model::DiffEntry>),
+    /// How one of them is going.
+    Step(&'a crate::model::DiffEntry, crate::rigsync::RowStep),
+}
+
 /// Brings `server` up to `inst`: loader first, then mods with the usual
 /// skip rules. Mods can change while it runs (they load on its restart);
 /// a NeoForge change can't, so that refuses while the server answers a
@@ -560,6 +594,21 @@ pub fn update_server(
     java: &Path,
     panel: Option<&dyn crate::panel::ServerPanel>,
     job: &Job,
+) -> anyhow::Result<Report> {
+    update_server_watched(server, inst, host, sync_anyway, hidden, java, panel, job, &|_| {})
+}
+
+/// [`update_server`], telling `rows` how each mod it changes is going.
+pub fn update_server_watched(
+    server: &ServerInfo,
+    inst: &Instance,
+    host: &str,
+    sync_anyway: &std::collections::HashSet<u64>,
+    hidden: &std::collections::HashSet<String>,
+    java: &Path,
+    panel: Option<&dyn crate::panel::ServerPanel>,
+    job: &Job,
+    rows: &dyn Fn(SyncRow),
 ) -> anyhow::Result<Report> {
     crate::remotefs::local_only(&server.root, "Updating the server's pack")?;
     let new_loader = server.remote.is_none()
@@ -631,21 +680,34 @@ pub fn update_server(
     };
     let who = owners(&diff);
     let watch = std::sync::Mutex::new(Watch::default());
-    let places = kind_places(&ops);
+    let lines = std::cell::RefCell::new(StepLines::new(&ops, remote));
+    let of: Vec<Option<usize>> = ops.iter().map(|o| who.get(&file_key(op_path(o))).copied()).collect();
+    let changing: std::collections::BTreeSet<usize> = of.iter().flatten().copied().collect();
+    rows(SyncRow::Plan(changing.iter().filter_map(|&i| diff.get(i)).collect()));
+    let track = std::cell::RefCell::new(crate::rigsync::RowTrack::new(&ops, of));
     let results = crate::sync::execute_links(ops, &server.root, &links, &|s| {
         // Two or more files: the bar counts them ("3 / 7 mods") and each
         // upload shows its own progress; one alone follows its bytes.
         if s.count >= 2 {
-            job.counted(s.index, s.count, crate::jobs::Unit::Mods);
+            job.counted(s.finished, s.count, crate::jobs::Unit::Mods);
         } else {
             job.progress(s.done as usize, s.total as usize);
+        }
+        if let Some((i, step)) = track.borrow_mut().step(&s)
+            && let Some(d) = diff.get(i)
+        {
+            rows(SyncRow::Step(d, step));
         }
         let Some(op) = s.op else {
             job.item(None);
             return;
         };
-        let (at, of) = places.get(s.index).copied().unwrap_or((s.index, s.count));
-        job.detail(step_line(op, remote, s.from, at, of));
+        if let Some(line) = lines.borrow_mut().line(&s) {
+            job.detail(line);
+        }
+        if s.ended.is_some() {
+            return;
+        }
         let (name, icon, project) = mod_of(&diff, &who, op_path(op));
         let info = match op {
             crate::model::SyncOp::Copy { .. } => {

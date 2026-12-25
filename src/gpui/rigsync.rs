@@ -203,55 +203,96 @@ enum RowRun {
     Waiting,
     /// Under way; how far (0..=1) when its size is known.
     Moving(Option<f32>),
+    /// Hopper Server is downloading it itself.
+    Downloading,
     Done,
     Failed(String),
 }
 
-/// A push under way: its rows, and their states (the push writes them,
-/// the ticker draws them).
+impl From<hopper::rigsync::RowStep> for RowRun {
+    fn from(step: hopper::rigsync::RowStep) -> Self {
+        use hopper::rigsync::RowStep;
+        match step {
+            RowStep::Moving { server: true, .. } => RowRun::Downloading,
+            RowStep::Moving { done, total, .. } => RowRun::Moving((total > 1).then(|| done as f32 / total as f32)),
+            RowStep::Finished(Ok(())) => RowRun::Done,
+            RowStep::Finished(Err(e)) => RowRun::Failed(e),
+        }
+    }
+}
+
+/// One row of a push under way.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct LiveRow {
+    key: String,
+    busy: &'static str,
+    done: &'static str,
+    run: RowRun,
+}
+
+impl LiveRow {
+    fn waiting(key: String, (busy, done): (&'static str, &'static str)) -> Self {
+        LiveRow { key, busy, done, run: RowRun::Waiting }
+    }
+}
+
+/// The rows of a push under way, written by the push (or the "Sync to
+/// server" task) as it goes and drawn by the tab's ticker.
+pub(crate) type LiveRows = std::sync::Arc<std::sync::Mutex<Vec<LiveRow>>>;
+
+fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A push under way.
 struct Push {
-    rows: Vec<PushRow>,
-    state: std::sync::Arc<std::sync::Mutex<Vec<RowRun>>>,
-    /// The states last drawn, whole percents, so the ticker only redraws
-    /// when a row moved on.
-    drawn: Vec<RowRun>,
+    live: LiveRows,
+    /// The step under way, in the task's words ("Hopper Server is
+    /// downloading mods · 1 of 7 files").
+    line: std::sync::Arc<std::sync::Mutex<String>>,
+    /// What was last drawn, whole percents, so the ticker only redraws when
+    /// something moved on.
+    drawn: Vec<LiveRow>,
+    drawn_line: String,
+    /// The "Sync to server" task this follows; `None` for the tab's own push.
+    job: Option<u64>,
 }
 
 impl Push {
     fn new(rows: &[PushRow]) -> Self {
-        let state = vec![RowRun::Waiting; rows.len()];
-        Push { rows: rows.to_vec(), drawn: state.clone(), state: std::sync::Arc::new(std::sync::Mutex::new(state)) }
+        let rows = rows.iter().map(|r| LiveRow::waiting(r.key.clone(), (r.busy, r.done))).collect();
+        Self::follow(None, std::sync::Arc::new(std::sync::Mutex::new(rows)))
     }
 
-    fn snapshot(&self) -> Vec<RowRun> {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.iter()
-            .map(|r| match r {
-                RowRun::Moving(Some(p)) => RowRun::Moving(Some((p * 100.0).floor() / 100.0)),
-                r => r.clone(),
-            })
-            .collect()
+    fn follow(job: Option<u64>, live: LiveRows) -> Self {
+        let drawn = lock(&live).clone();
+        Push { live, line: Default::default(), drawn, drawn_line: String::new(), job }
     }
 
-    /// Whether a row moved on since the last call.
+    /// Whether something moved on since the last call.
     fn changed(&mut self) -> bool {
-        let now = self.snapshot();
-        let changed = now != self.drawn;
-        self.drawn = now;
+        let mut now = lock(&self.live).clone();
+        for r in &mut now {
+            if let RowRun::Moving(Some(p)) = &mut r.run {
+                *p = (*p * 100.0).floor() / 100.0;
+            }
+        }
+        let line = lock(&self.line).clone();
+        let changed = now != self.drawn || line != self.drawn_line;
+        (self.drawn, self.drawn_line) = (now, line);
         changed
     }
 
     /// Row `key`'s state, with its words: (state, busy word, done word).
     fn of(&self, key: &str) -> Option<(RowRun, &'static str, &'static str)> {
-        let i = self.rows.iter().position(|r| r.key == key)?;
-        Some((self.drawn.get(i)?.clone(), self.rows[i].busy, self.rows[i].done))
+        let r = self.drawn.iter().find(|r| r.key == key)?;
+        Some((r.run.clone(), r.busy, r.done))
     }
 
-    /// (rows through, rows in all, the one under way from 1).
-    fn count(&self) -> (usize, usize, usize) {
-        let through = self.drawn.iter().filter(|r| matches!(r, RowRun::Done | RowRun::Failed(_))).count();
-        let n = self.rows.len();
-        (through, n, (through + 1).min(n))
+    /// (rows through, rows in all).
+    fn count(&self) -> (usize, usize) {
+        let through = self.drawn.iter().filter(|r| matches!(r.run, RowRun::Done | RowRun::Failed(_))).count();
+        (through, self.drawn.len())
     }
 }
 
@@ -343,7 +384,7 @@ pub struct SyncPanel {
     _crash_task: Option<Task<()>>,
     /// Rows whose own action runs now, by row key: (word while busy, word
     /// when done).
-    acting: HashMap<String, (&'static str, &'static str)>,
+    acting: HashMap<String, Push>,
     /// Rows whose action finished, with the word to show, until they go.
     acted: HashMap<String, &'static str>,
     /// Done rows fading out now: (since, keys).
@@ -435,6 +476,7 @@ impl SyncPanel {
                     }
                 }
                 this.check_restarted(cx);
+                this.follow_job(cx);
                 cx.notify();
             }),
             cx.subscribe_in(&search, window, |this, state, event, _, cx| {
@@ -768,7 +810,12 @@ impl SyncPanel {
             self.server_nf = None;
             self.show = None;
             self.card_ask = None;
+            // The other server's task is its own; this one's shows.
+            if self.push.as_ref().is_some_and(|p| p.job.is_some()) {
+                self.push = None;
+            }
         }
+        self.follow_job(cx);
         // Same server mid-sync: the sync rescans when it ends.
         if moved || !self.running {
             self.seen_rev = self.compare_key(cx);
@@ -1281,6 +1328,10 @@ impl SyncPanel {
         self.server_nf = None;
         self.show = None;
         self.card_ask = None;
+        if self.push.as_ref().is_some_and(|p| p.job.is_some()) {
+            self.push = None;
+        }
+        self.follow_job(cx);
         self.seen_rev = self.compare_key(cx);
         self.seen_pack = self.pack_key(cx);
         self.seen_files = self.files_rev(cx);
@@ -1367,13 +1418,12 @@ impl SyncPanel {
         Some(Chip { id: "server".into(), look, progress: None, sections: vec![Section { title: title.into(), line: line.into(), progress: None, body: None, actions }], auto_open: Vec::new(), width: None, on_click: None })
     }
 
-    /// The server page's Restart chip: mods were synced while it runs, so
-    /// they load after a restart. Same words as [`Self::restart_line`]
-    /// (which stays on the instance's Server tab).
-    pub fn restart_chip(&self, cx: &mut Context<Self>) -> Option<crate::sync_chip::Chip> {
-        use crate::sync_chip::{Action, Chip, Section};
+    /// Whether the running server still has to restart to load changes, and
+    /// whether Hopper can restart it. Hopper Server (and a server hosted on
+    /// this PC) knows that itself, so it holds across restarts of Hopper;
+    /// else a sync this run made while it ran counts.
+    fn restart_due(&self, cx: &App) -> Option<bool> {
         let r = self.server.as_ref()?;
-        self.store.read(cx).live_sync(r)?;
         if !self.online(cx) {
             return None;
         }
@@ -1384,8 +1434,24 @@ impl SyncPanel {
         ) {
             return None;
         }
-        let can = control.configured(cx) && control.ready();
-        let busy = control.busy().is_some();
+        let store = self.store.read(cx);
+        let changed = control.stats_of(r).or_else(|| store.panel_stats(r)).and_then(|s| s.changed) == Some(true);
+        (changed || store.live_sync(r).is_some()).then(|| control.configured(cx) && control.ready())
+    }
+
+    fn restart_text(can: bool) -> &'static str {
+        if can {
+            "Restart the server to apply the changes."
+        } else {
+            "Restart the server in its panel to apply the changes."
+        }
+    }
+
+    /// The server page's Restart chip, in the words of [`Self::restart_bar`].
+    pub fn restart_chip(&self, cx: &mut Context<Self>) -> Option<crate::sync_chip::Chip> {
+        use crate::sync_chip::{Action, Chip, Section};
+        let can = self.restart_due(cx)?;
+        let busy = self.control.read(cx).busy().is_some();
         let mut actions = Vec::new();
         if can {
             let control = self.control.clone();
@@ -1399,16 +1465,11 @@ impl SyncPanel {
                 }),
             });
         }
-        let line = if can {
-            "Mods were synced while it runs. Restart the server to load them."
-        } else {
-            "Mods were synced while it runs. Restart the server in its panel to load them."
-        };
         Some(Chip {
             id: "restart".into(),
             look: hopper::syncchip::restart_look(true, "server"),
             progress: None,
-            sections: vec![Section { title: "Synced while the server runs".into(), line: line.into(), progress: None, body: None, actions }],
+            sections: vec![Section { title: "Changed while the server runs".into(), line: Self::restart_text(can).into(), progress: None, body: None, actions }],
             auto_open: Vec::new(),
             width: None,
             on_click: None,
@@ -1427,13 +1488,23 @@ impl SyncPanel {
         }
     }
 
-    /// The server stopped or restarted since a sync while it ran: the
-    /// "restart to load" line goes.
+    /// The server stopped or restarted since a sync while it ran: what was
+    /// synced has loaded.
     fn check_restarted(&mut self, cx: &mut Context<Self>) {
         let Some(r) = self.server.clone() else { return };
-        let Some(was) = self.store.read(cx).live_sync(&r).map(str::to_string) else { return };
-        let now = server_started(self.store.read(cx), Some(self.control.read(cx)), &r);
-        let restarted = !was.is_empty() && !now.is_empty() && now != was;
+        let store = self.store.read(cx);
+        let Some((was, noted)) = store.live_sync(&r) else { return };
+        let control = self.control.read(cx);
+        let restarted = match control.stats_of(&r).or_else(|| store.panel_stats(&r)).and_then(|s| s.uptime) {
+            // Up for less time than since the sync (the slack covers a
+            // reading taken a while ago).
+            Some(up) => up + 30 < noted.elapsed().as_secs(),
+            // Else the panel says when it started.
+            None => {
+                let now = server_started(store, Some(control), &r);
+                !was.is_empty() && !now.is_empty() && now != was
+            }
+        };
         if restarted || !self.online(cx) {
             self.store.update(cx, |s, cx| {
                 s.clear_live_sync(&r);
@@ -1442,38 +1513,32 @@ impl SyncPanel {
         }
     }
 
-    /// "Synced while running: restart the server...", only after a sync while
-    /// it ran and before a restart/stop starts. The card or header above
-    /// already holds the Restart button when Hopper can restart it.
-    fn restart_line(&self, narrow: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let r = self.server.as_ref()?;
-        self.store.read(cx).live_sync(r)?;
-        if !self.online(cx) {
-            return None;
-        }
-        let control = self.control.read(cx);
-        if matches!(
-            control.busy(),
-            Some(hopper::panel::PanelAction::Restart | hopper::panel::PanelAction::Stop | hopper::panel::PanelAction::Kill)
-        ) {
-            return None;
-        }
-        let can = control.configured(cx) && control.ready();
-        let theme = cx.theme();
-        let text = if can {
-            "Synced while running: restart the server to load the changes"
-        } else {
-            "Synced while running: restart the server in its panel to load the changes"
-        };
+    /// The reminder over the tab that stays until the server restarts or
+    /// stops, with the button for it.
+    fn restart_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let can = self.restart_due(cx)?;
+        let busy = self.control.read(cx).busy().is_some();
+        let control = self.control.clone();
         Some(
-            h_flex()
-                .gap_2()
-                .items_start()
-                .when(narrow, |r| r.w_full().text_xs())
-                .when(!narrow, |r| r.items_center().text_sm())
-                .text_color(theme.muted_foreground)
-                .child(Icon::new(IconName::Info).small().flex_none().mt_0p5())
-                .child(div().flex_1().min_w_0().child(text))
+            widgets::notice_bar(cx.theme().warning, IconName::RotateCcw, cx)
+                .id("sync-restart-bar")
+                .flex_none()
+                .items_center()
+                .flex_wrap()
+                .child(widgets::notice_text(Self::restart_text(can)))
+                .when(can, |r| {
+                    r.child(
+                        Button::new("sync-restart")
+                            .small()
+                            .primary()
+                            .icon(IconName::RotateCcw)
+                            .label("Restart")
+                            .disabled(busy)
+                            .on_click(move |_, window, cx| {
+                                control.update(cx, |c, cx| c.request(hopper::panel::PanelAction::Restart, window, cx))
+                            }),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -1525,7 +1590,7 @@ impl SyncPanel {
             self.failed.remove(&r.key);
         }
         let push = Push::new(&rows);
-        let shared = push.state.clone();
+        let (shared, line) = (push.live.clone(), push.line.clone());
         self.push = Some(push);
         self.running = true;
         self.result = None;
@@ -1535,14 +1600,9 @@ impl SyncPanel {
         self._task = Some(cx.spawn(async move |this, cx| {
             let (results, carry) = cx
                 .background_spawn(async move {
-                    rigsync::run_rows(ops, &server, &inst.root, &|i, step| {
-                        let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
-                        s[i] = match step {
-                            hopper::rigsync::RowStep::Moving { done, total } => RowRun::Moving((total > 1).then(|| done as f32 / total as f32)),
-                            hopper::rigsync::RowStep::Finished(Ok(())) => RowRun::Done,
-                            hopper::rigsync::RowStep::Finished(Err(e)) => RowRun::Failed(e),
-                        };
-                    })
+                    rigsync::run_rows(ops, &server, &inst, &|i, step| {
+                        lock(&shared)[i].run = RowRun::from(step);
+                    }, &|l| *lock(&line) = l)
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -1550,16 +1610,7 @@ impl SyncPanel {
                 // Done rows show their check, then fade out with the other
                 // done rows; failed ones keep their reason and Try again.
                 if let Some(p) = this.push.take() {
-                    for (row, state) in p.rows.iter().zip(p.state.lock().unwrap_or_else(|e| e.into_inner()).iter()) {
-                        match state {
-                            RowRun::Failed(e) => {
-                                this.failed.insert(row.key.clone(), e.clone());
-                            }
-                            _ => {
-                                this.acted.insert(row.key.clone(), row.done);
-                            }
-                        }
-                    }
+                    this.settle_rows(&p, None);
                 }
                 this.result = Some(rigsync::summary(&results));
                 if matches!(this.result, Some(Ok(_))) {
@@ -1572,6 +1623,69 @@ impl SyncPanel {
             })
             .ok();
         }));
+        cx.notify();
+    }
+
+    /// A push ended: done rows show their check, then fade out with the
+    /// other done rows; failed ones keep their reason and Try again. Rows it
+    /// never finished failed with `why`, else count as done.
+    fn settle_rows(&mut self, p: &Push, why: Option<&str>) {
+        for row in lock(&p.live).iter() {
+            match (&row.run, why) {
+                (RowRun::Failed(e), _) => {
+                    self.failed.insert(row.key.clone(), e.clone());
+                }
+                (RowRun::Done, _) | (_, None) => {
+                    self.acted.insert(row.key.clone(), row.done);
+                }
+                (_, Some(why)) => {
+                    self.failed.insert(row.key.clone(), why.to_string());
+                }
+            }
+        }
+    }
+
+    /// Picks up a "Sync to server" task running for this server, wherever it
+    /// was started, so the rows, the footer and the Sync button show it.
+    fn follow_job(&mut self, cx: &mut Context<Self>) {
+        if self.running || self.push.is_some() {
+            return;
+        }
+        let Some(root) = self.server.clone() else { return };
+        let store = self.store.read(cx);
+        let Some((id, rows)) = store.server_update_rows(&root) else { return };
+        if store.job_state(id).is_none_or(|j| j.done) {
+            return;
+        }
+        self.failed.clear();
+        self.result = None;
+        self.carry = None;
+        self.push = Some(Push::follow(Some(id), rows));
+        self.ensure_ticker(cx);
+        cx.notify();
+    }
+
+    /// Draws the followed task's step, and settles the rows once it ends.
+    fn follow_tick(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.push.as_ref().and_then(|p| p.job) else { return };
+        let job = self.store.read(cx).job_state(id);
+        if let Some(j) = job.as_ref().filter(|j| !j.done) {
+            if let Some(p) = &self.push {
+                *lock(&p.line) = j.detail.clone();
+            }
+            return;
+        }
+        let Some(p) = self.push.take() else { return };
+        let error = job.as_ref().and_then(|j| j.error.clone()).map(hopper::plain_error::plain);
+        self.settle_rows(&p, error.as_deref());
+        self.result = job.map(|j| match error {
+            Some(e) => Err(vec![e]),
+            None if !j.notes.is_empty() => Err(j.notes),
+            None => Ok(j.detail),
+        });
+        self.files_changed(cx);
+        self.rescan(cx);
+        self.echo_until = Some(std::time::Instant::now() + SYNC_ECHO);
         cx.notify();
     }
 
@@ -1634,7 +1748,9 @@ impl SyncPanel {
         }
         self.settle.clicked();
         self.failed.remove(&key);
-        self.acting.insert(key.clone(), words);
+        let push = Push::new(&[PushRow { key: key.clone(), busy: words.0, done: words.1, ops: ops.clone() }]);
+        let shared = push.live.clone();
+        self.acting.insert(key.clone(), push);
         self.result = None;
         self.carry = None;
         self.ensure_ticker(cx);
@@ -1643,8 +1759,8 @@ impl SyncPanel {
             static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
             let (results, carry) = cx
                 .background_spawn(async move {
-                    let _g = ONE.lock().unwrap_or_else(|e| e.into_inner());
-                    rigsync::run_on_report(ops, &server, &inst.root)
+                    let _g = lock(&ONE);
+                    rigsync::run_rows(vec![ops], &server, &inst, &|_, step| lock(&shared)[0].run = RowRun::from(step), &|_| {})
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -1687,9 +1803,12 @@ impl SyncPanel {
     /// comparison that waited is shown.
     fn tick(&mut self, cx: &mut Context<Self>) -> bool {
         // The push's rows moved on: draw them (only when something changed).
-        if let Some(p) = &mut self.push
-            && p.changed()
-        {
+        self.follow_tick(cx);
+        let mut moved = self.push.as_mut().is_some_and(Push::changed);
+        for p in self.acting.values_mut() {
+            moved |= p.changed();
+        }
+        if moved {
             cx.notify();
         }
         if let Some((since, _)) = &self.leaving {
@@ -2161,7 +2280,6 @@ impl SyncPanel {
             .read(cx)
             .configured(cx)
             .then(|| self.control.update(cx, |c, cx| c.controls_compact(cx)));
-        let live = self.restart_line(true, cx);
         let online = self.online(cx);
         let (_, word) = self.state(cx);
         let (pill_color, pill) = {
@@ -2247,7 +2365,7 @@ impl SyncPanel {
             .when_some(reason, |c, r| c.child(div().text_xs().text_color(theme.danger).child(r)))
             .map(|c| match question {
                 Some(q) => c.child(q),
-                None => c.children(controls).children(live),
+                None => c.children(controls),
             });
 
         // The loader: a fix when it differs from the pack, else a quiet line.
@@ -2480,7 +2598,6 @@ impl SyncPanel {
                 .w(rems(if lv >= 2 { 10. } else { 14. }))
                 .child(self.pair_picker(&server.root, inst.name.clone(), Some(&inst.root), cx))
         });
-        let live = if in_server_page { None } else { self.restart_line(false, cx) };
         let in_instance = self.in_instance;
         let store = self.store.read(cx);
         let theme = cx.theme();
@@ -2597,7 +2714,6 @@ impl SyncPanel {
         v_flex()
             .gap_2()
             .child(self.head_fit.wrap("sync-head-fit", row, HEAD_FIT_MAX, key, cx.entity_id()))
-            .children(live)
     }
 
     /// Opens the Configs section on the files a drift group lists.
@@ -2924,9 +3040,23 @@ impl SyncPanel {
                 _ if to_change > 0 => format!("Sync {to_change} {}", if to_change == 1 { "mod" } else { "mods" }),
                 _ => "Sync mods".to_string(),
             };
-            Button::new("update-server")
+            let syncing = self.syncing(cx);
+            let count = self.push.as_ref().map(Push::count).filter(|(_, n)| *n > 0);
+            let button = Button::new("update-server")
                 .small()
-                .icon(IconName::ServerCog)
+                .icon(IconName::ServerCog);
+            if syncing {
+                let how = count.map(|(through, n)| format!("{through}/{n}"));
+                let label = match (&how, lv >= 2) {
+                    (Some(how), true) => how.clone(),
+                    (Some(how), false) => format!("Syncing {how}"),
+                    (None, true) => "…".to_string(),
+                    (None, false) => "Syncing…".to_string(),
+                };
+                let p = count.map(|(through, n)| through as f32 / n as f32);
+                return widgets::busy_button(button.label(label).tooltip("Sending to the server"), p, cx);
+            }
+            button
                 // Narrow: the icon and how many; the tooltip still says what.
                 .label(if lv >= 2 { if to_change > 0 { to_change.to_string() } else { String::new() } } else { label })
                 // Picked rows have their own filled button below.
@@ -2936,7 +3066,7 @@ impl SyncPanel {
                 } else {
                     SharedString::from(format!("Makes the server's mods match this instance (leaving client-only ones out), and installs the pack's NeoForge on it if needed. Asks first; replaced files go to {}.", self.kept_in()))
                 })
-                .disabled(held || self.running)
+                .disabled(held)
                 .on_click(cx.listener(|this, _, w, cx| this.confirm_update(w, cx)))
         });
         let key = widgets::fit_key([format!("{:?} {n_sel} {to_change}", picks.iter().map(|s| s.label()).collect::<Vec<_>>()).as_str()]);
@@ -3069,7 +3199,7 @@ impl SyncPanel {
                 .filter(|d| Group::of(d) == g && s.is_none_or(|s| d.status == s))
                 .count()
         };
-        let blocked = self.running;
+        let blocked = self.syncing(cx);
         let n_sel = picked.len();
         let n_remove = count(Group::ServerOnly, None);
         let (n_add, n_update) = (count(Group::Add, None) + count(Group::KeptOff, None), count(Group::Update, None));
@@ -3080,8 +3210,14 @@ impl SyncPanel {
         let todo = action_line(self.visible(cx).into_iter());
         let theme = cx.theme();
         let pushing = self.push.as_ref().map(Push::count);
-        let text = if let Some((_, n, at)) = pushing {
-            format!("Pushing {at} of {n}…")
+        let text = if let Some((through, n)) = pushing {
+            let line = self.push.as_ref().map(|p| p.drawn_line.clone()).unwrap_or_default();
+            match (line.is_empty(), n) {
+                (true, 0) => "Comparing with the server…".to_string(),
+                (true, _) => format!("{through} of {n} mods done"),
+                (false, 0) => line,
+                (false, _) => format!("{line} · {through} of {n} mods done"),
+            }
         } else if !parts.is_empty() {
             format!("{parts} on {}", server.name)
         } else if !todo.is_empty() {
@@ -3112,7 +3248,7 @@ impl SyncPanel {
                     .child(text),
             )
             // The rows say how each goes; the bar how many are through.
-            .when_some(pushing.filter(|(_, n, _)| *n > 0), |r, (through, n, _)| {
+            .when_some(pushing.filter(|(_, n)| *n > 0), |r, (through, n)| {
                 r.child(
                     div().w(rems(6.)).flex_none().child(
                         gpui_kit::component::progress::Progress::new("push-bar").xsmall().value(through as f32 * 100. / n as f32),
@@ -3562,7 +3698,7 @@ impl SyncPanel {
             return div().into_any_element();
         };
         let picked = g.pickable() && self.selected.contains(&key);
-        let blocked = self.running;
+        let blocked = self.running || self.push.is_some();
         let anyway = self.store.read(cx).settings().sync_anyway.clone();
         let pair = self.pair_header(cx);
         let kept = self.kept_in();
@@ -3839,7 +3975,7 @@ impl SyncPanel {
                 )
                 .into_any_element()
         };
-        let pushing = self.push.as_ref().and_then(|p| p.of(&key));
+        let pushing = self.push.as_ref().and_then(|p| p.of(&key)).or_else(|| self.acting.get(&key).and_then(|p| p.of(&key)));
         let action: AnyElement = if let Some((state, busy, done)) = pushing {
             match state {
                 // A plain muted mark, not a disabled button: a disabled
@@ -3865,6 +4001,11 @@ impl SyncPanel {
                     };
                     widgets::busy_button(Button::new(id("push-busy")).small().outline().label(label), p, cx).into_any_element()
                 }
+                RowRun::Downloading => {
+                    let b = Button::new(id("push-fetch")).small().outline().tooltip("Hopper Server is downloading it");
+                    let b = if compact { b.label("…") } else { b.label("Downloading…") };
+                    widgets::busy_button(b, None, cx).into_any_element()
+                }
                 RowRun::Done => widgets::done_mark(id("done"), done, false, cx).into_any_element(),
                 RowRun::Failed(why) => failed_cell(&why, busy, done, cx),
             }
@@ -3873,14 +4014,6 @@ impl SyncPanel {
         } else if let Some(why) = self.failed.get(&key).cloned() {
             let (busy, done) = push_words(g);
             failed_cell(&why, busy, done, cx)
-        } else if let Some((busy, _)) = self.acting.get(&key) {
-            Button::new(id("acting"))
-                .small()
-                .outline()
-                .icon(IconName::Hourglass)
-                .label(*busy)
-                .disabled(true)
-                .into_any_element()
         } else {
             action
         };
@@ -4184,6 +4317,7 @@ impl Render for SyncPanel {
         let matched = self.section == Section::Mods && self.matched(cx);
         let drift = self.drift_banner(cx).filter(|_| !matched);
         let version = self.version_notice(cx);
+        let restart = self.restart_bar(cx);
         let drift_chip = self.drift_chip(cx).filter(|_| !matched);
         // The console is a section where the panel is set up (in an
         // instance; the Servers page has its own).
@@ -4275,8 +4409,9 @@ impl Render for SyncPanel {
                 let count = self.items.len();
                 let toolbar = self.toolbar(window.rem_size(), cx);
                 let columns = self.column_header(cx);
-                // Beside the sidebar, the apply bar shows once something is picked.
-                let footer = (!side || !self.selected_rows(cx).is_empty()).then(|| self.footer(&server, cx));
+                // Beside the sidebar, the apply bar shows once something is
+                // picked, or while a sync runs (its overall progress).
+                let footer = (!side || self.push.is_some() || !self.selected_rows(cx).is_empty()).then(|| self.footer(&server, cx));
                 let slow = self.slow_note(cx);
                 let theme = cx.theme();
                 let result: Option<AnyElement> = self.result.as_ref().map(|r| match r {
@@ -4366,6 +4501,7 @@ impl Render for SyncPanel {
                         .pb_4()
                         .gap_3()
                         .child(sections)
+                        .children(restart)
                         .children(version)
                         .children(drift)
                         .child(v_flex().flex_1().min_h_0().child(body)),
@@ -4379,6 +4515,7 @@ impl Render for SyncPanel {
             .gap_3()
             .children(header)
             .child(sections)
+            .children(restart)
             .children(version)
             .children(drift)
             .child(v_flex().flex_1().min_h_0().child(body))
@@ -4629,8 +4766,22 @@ pub(crate) fn start_update(store: &Entity<Store>, server: ServerInfo, inst: Inst
     let panel = hopper::panel::for_server(s.settings(), &server);
     // Running: its pages offer a restart once this is done.
     let live = server_online(s, None, &server.root).then(|| server_started(s, None, &server.root));
+    let rows = LiveRows::default();
+    let shown = rows.clone();
     let id = s.spawn_job_id(format!("Updating {}", server.name), move |job| {
-        let r = hopper::server_update::update_server(&server, &inst, &host, &anyway, &hidden, &java, panel.as_deref(), job)?;
+        let r = hopper::server_update::update_server_watched(&server, &inst, &host, &anyway, &hidden, &java, panel.as_deref(), job, &|e| {
+            use hopper::server_update::SyncRow;
+            let mut rows = lock(&shown);
+            match e {
+                SyncRow::Plan(diff) => *rows = diff.iter().map(|d| LiveRow::waiting(row_key(d), push_words(Group::of(d)))).collect(),
+                SyncRow::Step(d, step) => {
+                    let key = row_key(d);
+                    if let Some(r) = rows.iter_mut().find(|r| r.key == key) {
+                        r.run = RowRun::from(step);
+                    }
+                }
+            }
+        })?;
         job.detail(r.summary());
         for f in &r.failed {
             job.note(f.clone());
@@ -4648,7 +4799,7 @@ pub(crate) fn start_update(store: &Entity<Store>, server: ServerInfo, inst: Inst
         })
     });
     store.update(cx, |s, cx| {
-        s.track_server_update(&server_root, id);
+        s.track_server_update(&server_root, id, rows);
         cx.notify();
     });
 }

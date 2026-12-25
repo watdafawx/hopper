@@ -45,8 +45,9 @@ pub struct Joins {
     /// Bumped when a pack's mods folder changed on disk outside `inst.addons`
     /// (such as loose jars added, removed or toggled, by pack root).
     pack_files: HashMap<PathBuf, u64>,
-    /// The last "Update server" job of each server (by server root).
-    updating: HashMap<PathBuf, u64>,
+    /// The last "Update server" job of each server (by server root), and the
+    /// comparison rows it is changing, for the Sync tab.
+    updating: HashMap<PathBuf, (u64, crate::rigsync::LiveRows)>,
     /// The last "Add to <server>" job of each server (by server root).
     adding: HashMap<PathBuf, u64>,
 }
@@ -81,13 +82,18 @@ impl Store {
     /// The last answer stays while a new comparison runs (see
     /// [`Self::pre_join_checking`]).
     /// Remembers the "Update server" job for `server_root`, for the banner.
-    pub fn track_server_update(&mut self, server_root: &Path, job: u64) {
-        self.joins.updating.insert(server_root.to_path_buf(), job);
+    pub(crate) fn track_server_update(&mut self, server_root: &Path, job: u64, rows: crate::rigsync::LiveRows) {
+        self.joins.updating.insert(server_root.to_path_buf(), (job, rows));
     }
 
     /// The last "Update server" job of `server_root`, while it runs or after.
     pub fn server_update_job(&self, server_root: &Path) -> Option<hopper::jobs::JobState> {
-        self.job_state(*self.joins.updating.get(server_root)?)
+        self.job_state(self.joins.updating.get(server_root)?.0)
+    }
+
+    /// That job and its rows.
+    pub(crate) fn server_update_rows(&self, server_root: &Path) -> Option<(u64, crate::rigsync::LiveRows)> {
+        self.joins.updating.get(server_root).cloned()
     }
 
     /// Copies the pack's mods the server lacks there ("Add to <server>" on

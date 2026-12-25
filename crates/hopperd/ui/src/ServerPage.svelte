@@ -412,6 +412,14 @@
   </div>
 
   <ServerAlerts server={s} part="banner" />
+  <!-- Stays until it restarts or stops, as desktop's Sync tab has it. -->
+  {#if s.changed_since_start && s.state !== 'stopping'}
+    <div class="restart-due">
+      <RotateCw size={14} />
+      <span class="grow">Restart the server to apply the changes.</span>
+      {#if session.role !== 'viewer'}<button class="btn sm pri" onclick={() => power('restart')}><RotateCw size={12} />Restart</button>{/if}
+    </div>
+  {/if}
   {#if !panel}<MovedBanner server={s} owner={session.owner} />{/if}
   <CrashStrip server={s} hidden={tab === 'logs'} seeWhy={(rel) => nav('logs', rel)} />
   <StuckStrip server={s} hidden={tab === 'logs'} seeWhy={(rel) => nav('logs', rel)} />
@@ -540,6 +548,8 @@
 {#if s && session.owner}<RemoveServer bind:this={removal} server={s} bind:inRoot={deletable} />{/if}
 <style>
   .pad { padding: 18px; }
+  .restart-due { display: flex; align-items: center; gap: 8px; margin: 0 18px 8px; padding: 6px 10px; border: 1px solid #eab30840; border-radius: var(--radius-lg); background: var(--gold-dim); color: var(--t-gold); }
+  .restart-due .grow { flex: 1; min-width: 0; }
   /* One line at any width, as desktop's header: chips and facts ellipsize,
      then the power buttons drop their words; the actions never move down. */
   .head { position: relative; display: flex; align-items: center; gap: 12px; padding: 16px 18px 12px; container: shead / inline-size; }

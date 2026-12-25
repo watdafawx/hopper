@@ -14,7 +14,7 @@ const ONE = {
   's-failed': () => [S({ kind: 'failed' }, 'Skyblock Crew Pack', 'Sync failed', 'Nothing was changed.', [act('Try again', true)])],
 };
 
-const RESTART = () => ({ look: restartLook(true, 'server'), title: 'Changed while the server runs', line: 'Restart it to load the changes.', actions: [act('Restart', true), act('Hide')] });
+const RESTART = () => ({ look: restartLook(true, 'server'), title: 'Changed while the server runs', line: 'Restart the server to apply the changes.', actions: [act('Restart', true), act('Hide')] });
 
 // The run state's problem, with its popover open the first time (like the real one's).
 const RUN = (problem, title, line, actions) => ({ id: `run:preview:${problem.kind}`, look: runLook(problem), title, line, actions, autoOpen: ['preview'] });
