@@ -4618,8 +4618,10 @@ impl BrowseView {
             })
             .collect();
         let classes: Vec<u32> = items.iter().map(|(m, _)| m.class_id.unwrap_or(browsing)).collect();
-        // A server takes the folder as a path inside it.
-        let rel = self.dest_for_class(&target, browsing, cx);
+        // A server takes what the picks are (one search, so all alike), not
+        // the tab's type, and a data pack's folder as a path inside it.
+        let kind = classes[0];
+        let rel = self.dest_for_class(&target, kind, cx);
         let what = hopper::browse::count_noun(&classes, items.len());
         let title = format!("Installing {what} into {}", target.name);
         let into = target.root.clone();
@@ -4634,7 +4636,7 @@ impl BrowseView {
                 let c = hopper::hopperd::Client::for_remote(&h)?;
                 let failed = format!("{what} didn't install");
                 job.toast(format!("Installed {what}."), failed.clone());
-                let mut body = server_install_body(&h.id, browsing, rel);
+                let mut body = server_install_body(&h.id, kind, rel);
                 body["projects"] = items.iter().map(|(m, _)| m.id.to_string()).collect::<Vec<_>>().into();
                 let v = c.run_job(SERVER_INSTALL, body, job)?;
                 if let Some(title) = v["title"].as_str() {
