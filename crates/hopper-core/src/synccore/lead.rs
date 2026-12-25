@@ -297,7 +297,10 @@ impl Engine {
     pub fn step_value(&self, key: &Key, by: &Dot) -> Option<Value> {
         match by.n {
             0 => self.pins.get(key).map(|p| p.group.clone()),
-            _ => self.log.changes.get(by).map(|(c, _)| c.now.clone()),
+            // The register's say, for a key put back to what it was before a
+            // pack move that lost ([`register::put_back`]).
+            _ => (self.registers().get(key).filter(|r| r.winner.dot == *by).map(|r| r.winner.now.clone()))
+                .or_else(|| self.log.changes.get(by).map(|(c, _)| c.now.clone())),
         }
     }
 

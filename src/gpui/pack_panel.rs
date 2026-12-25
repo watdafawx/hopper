@@ -1089,7 +1089,17 @@ impl PackPanel {
                         }))),
                 )
             })
-            .when(group, |c| c.child(widgets::fine_print(format!("Your group gets {} too. What they changed stays theirs.", self.to), cx)))
+            .when(group, |c| {
+                // Then one line per friend: who waits, and what stays as it is.
+                let friends = self.store.read(cx).sync_pack_friends(&self.root, self.file.id, &self.to, self.wipe, self.back);
+                let line = format!("Your group gets {} too. What they changed stays theirs.", self.to);
+                c.child(
+                    v_flex()
+                        .gap_1()
+                        .child(widgets::fine_print(line, cx))
+                        .children(friends.into_iter().map(|f| widgets::fine_print(f, cx))),
+                )
+            })
             .when_some(paired, |c, l| c.child(widgets::fine_print(l, cx)))
             .child(self.whats_new(cx));
         let (icon, label) = match () {
