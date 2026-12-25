@@ -214,6 +214,35 @@ fn archives(dir: &Path) -> Vec<BackupFile> {
     out
 }
 
+/// A Hopper Server's `/backupmods` reply as [`ModBackups`]. Paths are
+/// relative to the server folder there, for showing only.
+pub fn from_reply(v: &serde_json::Value) -> Vec<ModBackups> {
+    let s = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    v["mods"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| {
+            let dir = PathBuf::from(s(&m["dir"]));
+            let files = m["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|f| {
+                    let name = s(&f["name"]);
+                    BackupFile {
+                        path: dir.join(&name),
+                        size: f["size"].as_u64().unwrap_or(0),
+                        modified: f["modified"].as_i64().unwrap_or(0),
+                        name,
+                    }
+                })
+                .collect();
+            ModBackups { mod_name: s(&m["mod"]), command: m["command"].as_str().map(str::to_string), dir, files }
+        })
+        .collect()
+}
+
 /// The backup mods in `root` (a server or instance folder), with their
 /// backups. A mod's own folder counts even with no jar to match (its jar is
 /// gone after a pack update, or was renamed): the pack still has the zips.
@@ -420,6 +449,16 @@ mod tests {
             z.write_all(f.as_bytes()).unwrap();
         }
         z.finish().unwrap();
+    }
+
+    #[test]
+    fn reads_a_hopper_servers_list() {
+        let v = serde_json::json!({ "mods": [{ "mod": "SimpleBackups", "dir": "simplebackups", "command": null,
+            "files": [{ "name": "world/x.zip", "size": 7, "modified": 5 }] }] });
+        let m = from_reply(&v);
+        assert_eq!((m[0].mod_name.as_str(), m[0].command.as_deref()), ("SimpleBackups", None));
+        let f = &m[0].files[0];
+        assert_eq!((world_of(f), f.size, f.modified, f.restorable()), (Some("world"), 7, 5, true));
     }
 
     #[test]

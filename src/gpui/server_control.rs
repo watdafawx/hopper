@@ -79,6 +79,11 @@ pub struct ServerControl {
     backups: Option<Result<Vec<BackupSet>, String>>,
     /// Backups a backup mod in the server made, once looked for.
     mod_backups: Option<Vec<hopper::backupmods::ModBackups>>,
+    mod_loading: bool,
+    /// Why a Hopper Server's list didn't come.
+    mod_error: Option<String>,
+    /// Whether these may be deleted (on a Hopper Server, owners only).
+    mod_remove_ok: bool,
     command: Entity<InputState>,
     /// Commands sent from this console, newest first, for ↑ / ↓ in the
     /// command box (the web console keeps the same 50).
@@ -188,6 +193,9 @@ impl ServerControl {
             last_finished: None,
             backups: None,
             mod_backups: None,
+            mod_loading: false,
+            mod_error: None,
+            mod_remove_ok: true,
             command,
             sent: Vec::new(),
             sent_at: None,
@@ -309,6 +317,10 @@ impl ServerControl {
         self.history.clear();
         self.tps_history.clear();
         self.backups = None;
+        self.mod_backups = None;
+        self.mod_loading = false;
+        self.mod_error = None;
+        self.mod_remove_ok = true;
         self.console.clear();
         self.console_base = 0;
         self.console_visible = None;
@@ -1504,20 +1516,107 @@ impl ServerControl {
         .detach();
     }
 
-    /// Looks for a backup mod's backups in the server's folder.
-    fn load_mod_backups(&mut self, cx: &mut Context<Self>) {
+    /// Looks for a backup mod's backups in the server's folder, or asks the
+    /// Hopper Server it's on.
+    pub fn load_mod_backups(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
+        let remote = self.remote(cx);
         self.mod_backups = None;
+        self.mod_error = None;
+        self.mod_loading = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
+            let dir = root.clone();
             let found = cx
-                .background_spawn(async move { hopper::backupmods::detect(&root) })
+                .background_spawn(async move {
+                    let Some(r) = remote else {
+                        return Ok((hopper::backupmods::detect(&dir), true));
+                    };
+                    let path = hopper::hopperd::Client::server_path(&r.id, "/backupmods");
+                    let v = hopper::hopperd::Client::for_remote(&r)?.get(&path)?;
+                    anyhow::Ok((hopper::backupmods::from_reply(&v), v["can_remove"].as_bool().unwrap_or(false)))
+                })
                 .await;
             this.update(cx, |this, cx| {
-                this.mod_backups = Some(found);
+                // Another server may be picked by now.
+                if this.root.as_ref() != Some(&root) {
+                    return;
+                }
+                this.mod_loading = false;
+                match found {
+                    Ok((mods, may_remove)) => {
+                        this.mod_backups = Some(mods);
+                        this.mod_remove_ok = may_remove;
+                    }
+                    Err(e) => {
+                        this.mod_backups = Some(Vec::new());
+                        this.mod_error = Some(hopper::plain_error::plain(format!("{e:#}")));
+                    }
+                }
                 cx.notify();
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// Restores or removes (`what`) a backup on the Hopper Server, by the
+    /// mod's name and the file's: the panel looks both up again.
+    fn remote_mod_backup(&mut self, r: hopper::hopperd::Remote, what: &'static str, module: String, name: String, done: String, window: &mut Window, cx: &mut Context<Self>) {
+        let job = self.store.read(cx).start_job(format!("{} {name}", if what == "restore" { "Restoring" } else { "Deleting" }));
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    let res = (|| {
+                        let c = hopper::hopperd::Client::for_remote(&r)?;
+                        let path = hopper::hopperd::Client::server_path(&r.id, &format!("/backupmods/{what}"));
+                        let body = serde_json::json!({ "mod": module, "name": name });
+                        if what == "restore" { c.run_job(&path, body, &job) } else { c.post(&path, body) }
+                    })();
+                    job.finish(&res);
+                    res
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                let n = match res {
+                    Ok(_) => Notification::success(done),
+                    Err(e) => Notification::error(hopper::plain_error::plain(format!("{e:#}"))),
+                };
+                window.push_notification(n, cx);
+                this.load_mod_backups(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Saves a Hopper Server's mod backup where the player picks.
+    fn download_mod_backup(&mut self, r: hopper::hopperd::Remote, module: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = directories::UserDirs::new().and_then(|u| u.download_dir().map(|d| d.to_path_buf())).unwrap_or_default();
+        let file = name.rsplit('/').next().unwrap_or(&name).to_string();
+        let rx = cx.prompt_for_new_path(&dir, Some(&file));
+        let store = self.store.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(local))) = rx.await else { return };
+            let job = this.update(cx, |_, cx| store.read(cx).start_job(format!("Downloading {file}")));
+            let Ok(job) = job else { return };
+            let res = cx
+                .background_spawn(async move {
+                    let res = (|| {
+                        let q = format!("/backupmods/download?mod={}&name={}", hopper::hopperd::enc(&module), hopper::hopperd::enc(&name));
+                        let path = hopper::hopperd::Client::server_path(&r.id, &q);
+                        hopper::hopperd::Client::for_remote(&r)?.save_to(&path, &local)
+                    })();
+                    job.finish(&res);
+                    res
+                })
+                .await;
+            if let Err(e) = res {
+                this.update_in(cx, |_, window, cx| {
+                    window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
+                })
+                .ok();
+            }
         })
         .detach();
     }
@@ -1535,7 +1634,8 @@ impl ServerControl {
 
     /// Asks, then restores a backup mod's backup over the (stopped) hosted
     /// server's world.
-    fn ask_restore_mod(&mut self, file: hopper::backupmods::BackupFile, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_restore_mod(&mut self, module: String, file: hopper::backupmods::BackupFile, window: &mut Window, cx: &mut Context<Self>) {
+        let remote = self.remote(cx);
         let (Some(root), Some(world)) = (self.root.clone(), self.world_dir()) else {
             return;
         };
@@ -1543,6 +1643,7 @@ impl ServerControl {
         let view = cx.entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (view, root, world, file) = (view.clone(), root.clone(), world.clone(), file.clone());
+            let (remote, module) = (remote.clone(), module.clone());
             alert
                 .title(format!("Restore {name}'s world?"))
                 .description(format!(
@@ -1557,6 +1658,11 @@ impl ServerControl {
                 )
                 .on_ok(move |_, window, cx| {
                     let (root, world, file) = (root.clone(), world.clone(), file.clone());
+                    if let Some(r) = remote.clone() {
+                        let done = format!("Restored the world from {}.", file.name);
+                        view.update(cx, |this, cx| this.remote_mod_backup(r, "restore", module.clone(), file.name, done, window, cx));
+                        return true;
+                    }
                     view.update(cx, |_, cx| {
                         cx.spawn_in(window, async move |this, cx| {
                             let shown = file.name.clone();
@@ -1593,6 +1699,9 @@ impl ServerControl {
         let theme = cx.theme().clone();
         let dir = m.dir.clone();
         let command = m.command.clone();
+        // On a Hopper Server its folder isn't here to open; files download.
+        let remote = self.remote(cx);
+        let may_remove = self.mod_remove_ok;
         // One heading per world folder the backups hold, as the mod lays them
         // out (`simplebackups/world/…`): the world is what a restore replaces.
         let worlds: Vec<(String, Vec<AnyElement>)> = m
@@ -1606,6 +1715,7 @@ impl ServerControl {
                     .enumerate()
                     .map(|(fi, f)| {
                         let file = (*f).clone();
+                        let module = m.mod_name.clone();
                         let id = 500_000 + mi * 10_000 + wi * 1_000 + fi;
                         let why_not = if running {
                             Some("Stop the server first")
@@ -1648,11 +1758,23 @@ impl ServerControl {
                                     .disabled(why_not.is_some())
                                     .tooltip(why_not.unwrap_or("Replace the world with this backup"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.ask_restore_mod(file.clone(), window, cx)
+                                        this.ask_restore_mod(module.clone(), file.clone(), window, cx)
                                     })),
                             )
-                            .child({
+                            .children(remote.clone().map(|r| {
+                                let (module, name) = (m.mod_name.clone(), f.name.clone());
+                                Button::new(("mod-download", id))
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(IconName::Download)
+                                    .tooltip("Download")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.download_mod_backup(r.clone(), module.clone(), name.clone(), window, cx)
+                                    }))
+                            }))
+                            .children(may_remove.then(|| {
                                 let file = (*f).clone();
+                                let module = m.mod_name.clone();
                                 Button::new(("mod-remove", id))
                                     .xsmall()
                                     .ghost()
@@ -1664,9 +1786,9 @@ impl ServerControl {
                                         "Delete this backup (a copy is set aside)"
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.ask_remove_mod(file.clone(), window, cx)
+                                        this.ask_remove_mod(module.clone(), file.clone(), window, cx)
                                     }))
-                            })
+                            }))
                             .into_any_element()
                     })
                     .collect();
@@ -1694,14 +1816,16 @@ impl ServerControl {
                         .text_xs(),
                     )
                     .child(div().flex_1())
-                    .child(
-                        Button::new(("mod-backup-folder", mi))
-                            .small()
-                            .ghost()
-                            .icon(IconName::FolderOpen)
-                            .tooltip(format!("Open {}", dir.display()))
-                            .on_click(move |_, _, _| crate::store::open_path(&dir)),
-                    )
+                    .when(remote.is_none(), |row| {
+                        row.child(
+                            Button::new(("mod-backup-folder", mi))
+                                .small()
+                                .ghost()
+                                .icon(IconName::FolderOpen)
+                                .tooltip(format!("Open {}", dir.display()))
+                                .on_click(move |_, _, _| crate::store::open_path(&dir)),
+                        )
+                    })
                     .when_some(command, |row, line| {
                         row.child(
                             Button::new(("mod-backup-now", mi))
@@ -1748,12 +1872,14 @@ impl ServerControl {
 
     /// Asks, then deletes a backup mod's backup (it is moved under
     /// `.hopper-backups/removed`, so it can still be found by hand).
-    fn ask_remove_mod(&mut self, file: hopper::backupmods::BackupFile, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_remove_mod(&mut self, module: String, file: hopper::backupmods::BackupFile, window: &mut Window, cx: &mut Context<Self>) {
+        let remote = self.remote(cx);
         let Some(root) = self.root.clone() else { return };
         let name = self.server_name(cx);
         let view = cx.entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (view, root, file) = (view.clone(), root.clone(), file.clone());
+            let (remote, module) = (remote.clone(), module.clone());
             alert
                 .title(format!("Delete {name}'s backup?"))
                 .description(format!(
@@ -1768,6 +1894,11 @@ impl ServerControl {
                 )
                 .on_ok(move |_, window, cx| {
                     let (root, file) = (root.clone(), file.clone());
+                    if let Some(r) = remote.clone() {
+                        let done = format!("Deleted {}.", file.name);
+                        view.update(cx, |this, cx| this.remote_mod_backup(r, "remove", module.clone(), file.name, done, window, cx));
+                        return true;
+                    }
                     view.update(cx, |_, cx| {
                         cx.spawn_in(window, async move |this, cx| {
                             let shown = file.name.clone();
@@ -1864,8 +1995,10 @@ impl ServerControl {
     pub fn backups_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let hosted = self.hosted(cx);
+        // Its panel backups are the other sub-tab's: only the mod's here.
+        let remote = self.remote(cx).is_some();
         let running = matches!(&self.stats, Some(Ok(s)) if s.running);
-        if self.mod_backups.is_none() && self.root.is_some() {
+        if self.mod_backups.is_none() && !self.mod_loading && self.root.is_some() {
             self.load_mod_backups(cx);
         }
         // What a backup mod in the server keeps, listed first: it's what most
@@ -1893,9 +2026,12 @@ impl ServerControl {
                     .into_any_element(),
             ),
         };
+        if let Some(e) = &self.mod_error {
+            return div().text_sm().text_color(theme.danger).child(e.clone()).into_any_element();
+        }
         let no_mod = matches!(&mods, Some(f) if f.is_empty());
-        if hosted || !self.configured(cx) || self.id.is_none() {
-            let hint = if hosted {
+        if remote || hosted || !self.configured(cx) || self.id.is_none() {
+            let hint = if remote || hosted {
                 "No backup mod in this server. Most packs have one (SimpleBackups, FTB Backups, Advanced Backups…); add one in Content and its backups show here."
             } else {
                 "No backups found in this server: neither a backup mod (SimpleBackups, FTB Backups…) nor a `backups` or `simplebackups` folder."

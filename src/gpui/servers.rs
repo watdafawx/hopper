@@ -2667,7 +2667,7 @@ impl ServersView {
                 self.p_backups.update(cx, |v, cx| v.set_running(running, cx));
                 c
             })
-            .when(remote && matches!(self.tab, TAB_FILES | TAB_MODS | TAB_PLAYERS | TAB_BACKUPS | TAB_SCHEDULE | TAB_SETTINGS), |c| {
+            .when(remote && matches!(self.tab, TAB_FILES | TAB_MODS | TAB_PLAYERS | TAB_SCHEDULE | TAB_SETTINGS), |c| {
                 let body: AnyElement = match &self.target {
                     Some(Err(e)) => widgets::empty_state(IconName::TriangleAlert, "Can't reach this panel", Some(e.clone().into()), cx)
                         .into_any_element(),
@@ -2675,7 +2675,6 @@ impl ServersView {
                         TAB_FILES => crate::library::cached(self.p_files.clone()),
                         TAB_MODS => self.mods_area(s, cx),
                         TAB_PLAYERS => crate::library::cached(self.p_players.clone()),
-                        TAB_BACKUPS => crate::library::cached(self.p_backups.clone()),
                         TAB_SCHEDULE => crate::library::cached(self.p_schedule.clone()),
                         _ => crate::library::cached(self.p_settings.clone()),
                     },
@@ -2799,7 +2798,7 @@ impl ServersView {
                 };
                 c.child(div().flex_1().min_h_0().child(body))
             })
-            .when(self.tab == TAB_BACKUPS && !remote, |c| {
+            .when(self.tab == TAB_BACKUPS, |c| {
                 // Hopper's own backups (made here, scheduled, or from a world
                 // card), and beside them what a backup mod in the server keeps.
                 let tabs = TabBar::new("server-backups-sub")
@@ -2810,6 +2809,10 @@ impl ServersView {
                     .child(Tab::new().label("Backup mod"))
                     .on_click(cx.listener(|this, ix: &usize, _, cx| {
                         this.backups_mod = *ix == 1;
+                        // Read again: the mod writes them on its own.
+                        if this.backups_mod {
+                            this.control.update(cx, |c, cx| c.load_mod_backups(cx));
+                        }
                         cx.notify();
                     }));
                 let body: AnyElement = if self.backups_mod {
@@ -2820,7 +2823,10 @@ impl ServersView {
                         .overflow_y_scrollbar()
                         .into_any_element()
                 } else {
-                    crate::library::cached(self.p_backups.clone())
+                    match &self.target {
+                        Some(Err(e)) if remote => widgets::empty_state(IconName::TriangleAlert, "Can't reach this panel", Some(e.clone().into()), cx).into_any_element(),
+                        _ => crate::library::cached(self.p_backups.clone()),
+                    }
                 };
                 c.child(v_flex().flex_1().min_h_0().gap_2().child(tabs).child(div().flex_1().min_h_0().child(body)))
             })
