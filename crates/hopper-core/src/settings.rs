@@ -610,13 +610,17 @@ pub struct LauncherDir {
 }
 
 /// A window's place on screen, in logical pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SavedWindow {
     pub x: f32,
     pub y: f32,
     pub width: f32,
     pub height: f32,
     pub maximized: bool,
+    /// The monitor it was on (its system id): with monitors at different
+    /// scales the place alone can mean two of them. Empty from an older Hopper.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub display: String,
 }
 
 /// Folders found on this PC, for the defaults.

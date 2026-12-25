@@ -236,19 +236,20 @@ fn main() {
             // A test window (`HOPPER_TEST_WINDOW=1`) goes to a monitor the
             // player isn't working on; with one monitor it stays on the primary.
             let other = test_display(cx);
+            let (bounds, display_id) = match (other, dev_size()) {
+                (Some((id, room)), s) => {
+                    let want = s.unwrap_or(size(px(1440.), px(900.)));
+                    // Leaves a margin so the title bar and edges stay on that monitor.
+                    let fit = size(want.width.min(room.width - px(80.)), want.height.min(room.height - px(120.)));
+                    (WindowBounds::Windowed(Bounds::centered(Some(id), fit, cx)), Some(id))
+                }
+                (None, Some(s)) => (WindowBounds::Windowed(Bounds::centered(None, s, cx)), None),
+                (None, None) => app::start_bounds(saved.and_then(|s| s.window), cx),
+            };
             let options = WindowOptions {
                 window_background: theme::appearance(theme::backdrop(&name, mode, cx)),
-                window_bounds: Some(match (other, dev_size()) {
-                    (Some((id, room)), s) => {
-                        let want = s.unwrap_or(size(px(1440.), px(900.)));
-                        // Leaves a margin so the title bar and edges stay on that monitor.
-                        let fit = size(want.width.min(room.width - px(80.)), want.height.min(room.height - px(120.)));
-                        WindowBounds::Windowed(Bounds::centered(Some(id), fit, cx))
-                    }
-                    (None, Some(s)) => WindowBounds::Windowed(Bounds::centered(None, s, cx)),
-                    (None, None) => app::start_bounds(saved.and_then(|s| s.window), cx),
-                }),
-                display_id: other.map(|(id, _)| id),
+                window_bounds: Some(bounds),
+                display_id,
                 window_min_size: Some(size(px(960.), px(600.))),
                 focus: !no_focus(),
                 ..TitleBar::window_options()
