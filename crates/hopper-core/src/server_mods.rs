@@ -20,35 +20,23 @@ pub fn mc_for_neoforge(v: &str) -> Option<String> {
     }
 }
 
-/// What the server runs, from what Hopper recorded when making it, else
-/// its run script, else `console_version` (what its console said last).
+/// What the server runs: its run script and what Hopper recorded when
+/// making it ([`version_change::installed`](crate::hosting::version_change::installed)),
+/// else its files, else `console_version` (what its console said last).
 pub fn detect(root: &Path, console_version: &str) -> (String, String) {
-    if let Some(m) = crate::hosting::HostedMeta::load(root) {
-        let l = m.loader.to_lowercase();
-        let loader = if let Some(v) = l.strip_prefix("neoforge ") {
-            format!("neoforge-{v}")
-        } else if l.starts_with("fabric") {
-            "fabric".into()
-        } else if l.starts_with("quilt") {
-            "quilt".into()
-        } else {
-            String::new()
-        };
-        if !m.minecraft.is_empty() {
-            return (m.minecraft, loader);
-        }
+    let found = crate::hosting::version_change::installed(root);
+    let mut loader = found.instance_loader();
+    let mut minecraft = found.minecraft;
+    if loader.is_empty() && let Some(v) = crate::server_update::server_neoforge(root) {
+        loader = format!("neoforge-{v}");
     }
-    if let Some(v) = crate::server_update::server_neoforge(root) {
-        return (mc_for_neoforge(&v).unwrap_or_default(), format!("neoforge-{v}"));
+    if minecraft.is_empty() {
+        minecraft = loader.strip_prefix("neoforge-").and_then(mc_for_neoforge).unwrap_or_else(|| console_version.to_string());
     }
-    let loader = if root.join("fabric-server-launch.jar").is_file() {
-        "fabric"
-    } else if root.join("quilt-server-launch.jar").is_file() {
-        "quilt"
-    } else {
-        ""
-    };
-    (console_version.to_string(), loader.into())
+    if loader.is_empty() {
+        loader = ["fabric", "quilt"].into_iter().find(|l| root.join(format!("{l}-server-launch.jar")).is_file()).unwrap_or_default().into();
+    }
+    (minecraft, loader)
 }
 
 /// Fixes entries older panels saved wrong: a jar that was off saved as
@@ -88,15 +76,19 @@ pub fn load(root: &Path, name: &str, console_version: &str) -> anyhow::Result<(I
             log::info!("{name}: fixed the mod list's entries for jars that are off");
             i.save()?;
         }
-        // Saved before the version was known (a new server that hadn't run):
-        // fill it in now if it can be found.
-        if i.game_version.is_empty() {
+        // Saved before the version or loader was known (a new server not yet
+        // run, a Forge server): fill it in now if it can be found.
+        if i.game_version.is_empty() || i.loader.is_empty() {
             let (game_version, loader) = detect(root, console_version);
-            if !game_version.is_empty() {
+            let (version, filled) = (i.game_version.is_empty() && !game_version.is_empty(), i.loader.is_empty() && !loader.is_empty());
+            if version {
                 i.game_version = game_version;
-                if i.loader.is_empty() {
-                    i.loader = loader;
-                }
+            }
+            if filled {
+                i.loader = loader;
+            }
+            // Vanilla has no loader to fill: don't save on every load.
+            if version || filled {
                 i.save()?;
             }
         }
@@ -123,4 +115,20 @@ pub fn load(root: &Path, name: &str, console_version: &str) -> anyhow::Result<(I
     i.mark_unchanged();
     i.save()?;
     Ok((i, false))
+}
+
+#[cfg(test)]
+mod loader_tests {
+    #[test]
+    fn a_forge_server_has_its_loader() {
+        let root = std::env::temp_dir().join(format!("hopper-forge-loader-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        crate::hosting::HostedMeta { minecraft: "1.20.1".into(), loader: "Forge 47.3.0".into() }.save(&root).unwrap();
+        assert_eq!(super::detect(&root, ""), ("1.20.1".to_string(), "forge-47.3.0".to_string()));
+        // Saved with no loader: the next load fills it in.
+        crate::instances::Instance { name: "S".into(), root: root.clone(), game_version: "1.20.1".into(), format: crate::instances::FORMAT, ..Default::default() }.save().unwrap();
+        assert_eq!(super::load(&root, "S", "").unwrap().0.loader, "forge-47.3.0");
+        assert_eq!(crate::instances::load(&root).unwrap().loader, "forge-47.3.0");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
