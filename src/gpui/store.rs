@@ -102,6 +102,9 @@ pub enum Msg {
     PanelEvents(String, Vec<hopper::hopperd::PanelChange>),
     /// An instance changed on disk; reload it.
     InstanceChanged(PathBuf),
+    /// Jars sent to a Hopper Server that it has a copy of: asked about
+    /// (see `StoreEvent::ServerJarsAsk`).
+    ServerJarsAsk(PathBuf, Vec<(PathBuf, hopper::hopperd::ModConflict)>, bool),
     /// A mod was added or updated by the player (`Msg::added`): the inner
     /// message, then, in a group copy, what the new jars need and the pack
     /// lacks is asked about (`before`: the jars the mods folder had).
@@ -262,6 +265,10 @@ impl Msg {
 
 /// What the store tells the window about.
 pub enum StoreEvent {
+    /// Dropped jars a Hopper Server has a copy of already: replace, keep
+    /// both or skip each. `added`: others of the drop went in and are still
+    /// to be identified.
+    ServerJarsAsk { root: PathBuf, jars: Vec<(PathBuf, hopper::hopperd::ModConflict)>, added: bool },
     /// A game started (none was running).
     GameStarted,
     /// The last running game ended.

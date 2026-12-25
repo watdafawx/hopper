@@ -13,7 +13,7 @@
 
 use super::{Msg, Store, StoreEvent};
 use gpui_kit::*;
-use hopper::hopperd::{Client, Remote};
+use hopper::hopperd::{Client, ModUpload, Remote};
 use hopper::install::Update;
 use hopper::instances::Instance;
 use serde_json::{Value, json};
@@ -522,37 +522,43 @@ impl Store {
         });
     }
 
-    /// Jars dropped on a server's Mods tab. On this PC they're added like on
-    /// an instance (another version of a mod there is replaced, the old one
-    /// kept in History); on a Hopper Server they're uploaded and the panel
-    /// does the same.
+    /// Jars dropped on a Hopper Server's Mods tab (a server on this PC takes
+    /// them like an instance, `add_dropped`). Each is uploaded; one the
+    /// server has a copy of comes back to be asked about.
     pub fn add_server_jars(&self, root: &Path, jars: Vec<PathBuf>) {
-        let Some(r) = remote(root) else {
-            // Another version of a mod already there: the new one replaces it.
-            let old: Vec<String> = self
-                .instance(root)
-                .map(|inst| {
-                    jars.iter()
-                        .filter_map(|j| {
-                            let stem = hopper::serverpack::jar_stem(&j.file_name()?.to_string_lossy());
-                            inst.addons.iter().find(|a| a.folder() == "mods" && hopper::serverpack::jar_stem(&a.file_name) == stem).map(|a| a.file_name.clone())
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            self.add_dropped(jars, Some(root.to_path_buf()), "mods".into(), Vec::new(), old);
-            return;
-        };
+        let jars = jars.into_iter().map(|j| (j, "ask")).collect();
+        self.send_server_jars(root, jars, false);
+    }
+
+    /// Sends the jars asked about, each as answered: beside the copy there
+    /// (`both`) or in its place. `added`: others of the drop went in already.
+    pub fn answer_server_jars(&self, root: &Path, jars: Vec<PathBuf>, both: &[PathBuf], added: bool) {
+        let jars = jars.into_iter().map(|j| {
+            let how = if both.contains(&j) { "both" } else { "replace" };
+            (j, how)
+        });
+        self.send_server_jars(root, jars.collect(), added);
+    }
+
+    /// Uploads each jar with what to do about a copy there, then has the
+    /// panel identify the new ones, as its web page does.
+    fn send_server_jars(&self, root: &Path, jars: Vec<(PathBuf, &'static str)>, mut added: bool) {
+        let Some(r) = remote(root) else { return };
         let n = jars.len();
         let root2 = root.to_path_buf();
-        self.spawn_instance_job(root, format!("Adding {n} mod{} to the server", if n == 1 { "" } else { "s" }), move |job| {
+        let title = match n {
+            0 => "Identifying the new mods".to_string(),
+            _ => format!("Adding {n} mod{} to the server", if n == 1 { "" } else { "s" }),
+        };
+        self.spawn_instance_job(root, title, move |job| {
             let c = Client::for_remote(&r)?;
             // The bar follows the bytes sent, so a big jar on a slow link
             // looks slow, not stuck.
-            let sizes: Vec<u64> = jars.iter().map(|j| std::fs::metadata(j).map_or(1, |m| m.len().max(1))).collect();
+            let sizes: Vec<u64> = jars.iter().map(|(j, _)| std::fs::metadata(j).map_or(1, |m| m.len().max(1))).collect();
             let total: u64 = sizes.iter().sum();
             let mut before = 0u64;
-            for (i, j) in jars.iter().enumerate() {
+            let mut ask = Vec::new();
+            for (i, (j, how)) in jars.iter().enumerate() {
                 let name = j.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 job.detail(format!("Uploading {name} ({}/{n})", i + 1));
                 let at = before;
@@ -564,16 +570,32 @@ impl Store {
                 } else {
                     job.progress(at as usize, total as usize);
                 }
-                match c.upload_mod_with(&r.id, j, &|sent| {
+                let progress = |sent: u64| {
                     if n >= 2 {
                         job.progress(sent.min(sizes[i]) as usize, sizes[i] as usize)
                     } else {
                         job.progress((at + sent.min(sizes[i])) as usize, total as usize)
                     }
-                }) {
-                    Ok(true) => job.note(format!("{name} replaced an older version (kept in the server's backups)")),
-                    Ok(false) => {}
+                };
+                match c.upload_mod_with(&r.id, j, how, &progress) {
+                    Ok(ModUpload::Added { replaced }) => {
+                        added = true;
+                        if replaced {
+                            job.note(format!("{name} replaced an older version (kept in the server's backups)"));
+                        }
+                    }
+                    Ok(ModUpload::Conflict(found)) => ask.push((j.clone(), found)),
                     Err(e) => job.note(format!("{name}: {e:#}")),
+                }
+            }
+            // With a question still open, identify once it is answered.
+            if !ask.is_empty() {
+                return Ok(Msg::ServerJarsAsk(root2, ask, added));
+            }
+            if added {
+                job.detail("Identifying the new mods");
+                if let Err(e) = c.run_job(&Client::server_path(&r.id, "/mods/identify"), json!({}), job) {
+                    job.note(format!("The mods are added, but couldn't be identified: {e:#}"));
                 }
             }
             Ok(Msg::InstanceChanged(root2))

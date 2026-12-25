@@ -347,6 +347,35 @@ impl AppView {
                     });
                     window.push_notification(n, cx);
                 }
+                StoreEvent::ServerJarsAsk { root, jars, added } => {
+                    let conflicts = jars
+                        .iter()
+                        .map(|(path, c)| crate::drop_conflicts::Conflict {
+                            path: path.clone(),
+                            mod_name: c.mod_name.clone(),
+                            old_file: c.old_file.clone(),
+                            old_version: c.old_version.clone(),
+                            new_version: c.new_version.clone(),
+                            same_name: c.same_name,
+                            server: true,
+                        })
+                        .collect();
+                    let (store, root, added) = (this.store.clone(), root.clone(), *added);
+                    let paths: Vec<_> = jars.iter().map(|(p, _)| p.clone()).collect();
+                    crate::drop_conflicts::ask(
+                        conflicts,
+                        Default::default(),
+                        window,
+                        cx,
+                        std::rc::Rc::new(move |plan, _, cx| {
+                            let answered: Vec<_> = paths.iter().filter(|p| !plan.skip.contains(p)).cloned().collect();
+                            // All skipped: the jars added before the question still want identifying.
+                            if !answered.is_empty() || added {
+                                store.read(cx).answer_server_jars(&root, answered, &plan.both, added);
+                            }
+                        }),
+                    );
+                }
                 StoreEvent::Schedule(msg, bad) | StoreEvent::Notice(msg, bad) => {
                     let n = if *bad {
                         gpui_kit::component::notification::Notification::warning(msg.clone())
@@ -981,7 +1010,27 @@ impl AppView {
                     window.push_notification(gpui_kit::component::notification::Notification::info("Drop .jar files here to add them to the server."), cx);
                     return;
                 }
-                self.store.update(cx, |s, _| s.add_server_jars(&root, jars));
+                if hopper::hopperd::is_remote_root(&root) {
+                    // The panel says which mods it has already; asked then.
+                    self.store.read(cx).add_server_jars(&root, jars);
+                    return;
+                }
+                // On this PC: asked as for an instance.
+                let mut conflicts = crate::drop_conflicts::find(&jars, &root.join("mods"));
+                conflicts.iter_mut().for_each(|c| c.server = true);
+                let store = self.store.clone();
+                crate::drop_conflicts::ask(
+                    conflicts,
+                    Default::default(),
+                    window,
+                    cx,
+                    std::rc::Rc::new(move |plan, _, cx| {
+                        let kept: Vec<_> = jars.iter().filter(|p| !plan.skip.contains(p)).cloned().collect();
+                        if !kept.is_empty() {
+                            store.read(cx).add_dropped(kept, Some(root.clone()), "mods".into(), Vec::new(), plan.replace_old);
+                        }
+                    }),
+                );
                 return;
             }
             if let Some(files) = self.servers.read(cx).files_drop_target() {

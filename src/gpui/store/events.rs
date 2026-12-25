@@ -226,6 +226,10 @@ impl Store {
                 }
             }
             Msg::GroupNeeds(s) => self.on_group_needs(*s, cx),
+            Msg::ServerJarsAsk(root, jars, added) => {
+                self.handle(Msg::InstanceChanged(root.clone()), cx);
+                cx.emit(StoreEvent::ServerJarsAsk { root, jars, added });
+            }
             Msg::Jar(m) => self.on_jar_msg(*m, cx),
             Msg::Fetch(root, pages, by) => self.fetch_pages(&root, pages, by),
             Msg::WebFile(root, url, name) => {
