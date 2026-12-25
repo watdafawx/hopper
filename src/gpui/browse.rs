@@ -3915,6 +3915,8 @@ impl BrowseView {
             // Yours → offered, as the Mods tab's row says it.
             let change = listed.as_ref().map(|u| u.versions());
             let modrinth = m.modrinth.is_some();
+            let unlock = listed.as_ref().and_then(|u| self.unlock_button(id("unlock"), target?, m, &u.file, cx));
+            let vlocked = unlock.is_some();
             let lead = install_button(
                 widgets::split_lead(site_primary(Button::new(id("update")), m.modrinth.is_some(), cx).small().icon(IconName::Download)),
                 "Update",
@@ -3950,9 +3952,12 @@ impl BrowseView {
                 }
             }));
             let split = widgets::split(
-                lead,
+                match unlock {
+                    Some(b) => widgets::split_lead(b.small()),
+                    None => lead,
+                },
                 id("changes"),
-                site_tint(m.modrinth.is_some()),
+                if vlocked { widgets::Tint::Outline } else { site_tint(m.modrinth.is_some()) },
                 gpui_kit::component::Size::Small,
                 "What changed",
                 move |_, window, cx| {
@@ -3966,7 +3971,7 @@ impl BrowseView {
                 .when_some(change, |r, (old, new)| {
                     r.child(
                         // The site's colour, like the button beside it.
-                        widgets::chip(if modrinth { cx.theme().success } else { cx.theme().primary })
+                        widgets::chip(if vlocked { cx.theme().muted_foreground } else if modrinth { cx.theme().success } else { cx.theme().primary })
                             .max_w(rems(14.))
                             .child(format!("{old} → {new}")),
                     )
@@ -5235,7 +5240,8 @@ impl BrowseView {
                 // The newest file that would update the installed one gets
                 // the filled button; other newer ones say Update outlined.
                 let newest_file = target.and_then(|t| self.newest_update(m, t)).cloned();
-                let newest = newest_file.as_ref().map(|f| f.id);
+                // A version the player locked out isn't the one to press.
+                let newest = newest_file.as_ref().filter(|f| installed.is_none_or(|a| lock_line(a, f).is_none())).map(|f| f.id);
                 let installed_pack = is_pack
                     && target
                         .as_ref()
@@ -5361,6 +5367,9 @@ impl BrowseView {
                             .when(!can || locked || other_file, |b| b.disabled(true))
                             .when(other_file, |b| b.tooltip("Another version of it is installing"))
                             .when(locked, |b| b.tooltip("Locked: unlock it in the Mods tab to switch versions"))
+                            .when(!locked && installed.is_some_and(|a| a.locks_out(&f.file_name)), |b| {
+                                b.icon(IconName::Lock).tooltip("You locked this version out. Click to install it anyway.")
+                            })
                                 .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                                     this.install_click(m1.clone(), Some(f1.clone()), e, w, cx)
                                 }));
@@ -6304,6 +6313,28 @@ impl BrowseView {
             .max_by(|x, y| x.file_date.cmp(&y.file_date).then(x.id.cmp(&y.id)))
     }
 
+    /// `offered` is a version the player keeps out (or they ignore all the
+    /// mod's updates): what takes the lock off, where Update would be.
+    /// Its tooltip says why there's no Update.
+    fn unlock_button(&self, id: impl Into<ElementId>, t: &Instance, m: &cf::Mod, offered: &cf::File, cx: &Context<Self>) -> Option<Button> {
+        let a = t.addons.iter().find(|a| a.project_id == m.id)?;
+        let all = a.locked;
+        let label = if all { "Allow updates".to_string() } else { format!("Unlock {}", crate::versions::version_label(offered)) };
+        let (tip, root, file) = (lock_line(a, offered)?, t.root.clone(), a.file_name.clone());
+        Some(Button::new(id).outline().icon(IconName::LockOpen).label(label).tooltip(tip).on_click(cx.listener(move |this, _, window, cx| {
+            // Not a click on the card: the page stays as it is.
+            cx.stop_propagation();
+            let r = this.store.update(cx, |s, cx| {
+                cx.notify();
+                if all { s.set_locked_many(&root, std::slice::from_ref(&file), false) } else { s.set_version_lock(&root, &file, None) }
+            });
+            if let Err(e) = r {
+                window.push_notification(Notification::error(e), cx);
+            }
+            cx.notify();
+        })))
+    }
+
     /// The compact bar's button, in the same state as the page's own:
     /// Install while the Install bar shows, Update when a newer file fits,
     /// else Installed. Nothing where the page has no such button.
@@ -6342,6 +6373,9 @@ impl BrowseView {
             return Some(button(None, "Install", cx));
         }
         if let Some(f) = self.newest_update(m, t).cloned() {
+            if let Some(b) = self.unlock_button("sticky-unlock", t, m, &f, cx) {
+                return Some(b.small().flex_none().into_any_element());
+            }
             return Some(button(Some(f), "Update", cx));
         }
         // A pack with no record here: Update replaces its file, as in the panel.
@@ -6467,6 +6501,10 @@ impl BrowseView {
         // A pack with no record here: the Packs tab's update replaces its file.
         let loose = target.and_then(|t| self.loose_update(m, t));
         let state = hopper::browse::peek_install_state(m, class, target, load, update.is_some() || loose.is_some());
+        // The newer file is one the player keeps out: say so, and offer to
+        // take the lock off instead of a filled Update that ignores it.
+        let held = target.zip(update.as_ref()).and_then(|(t, f)| lock_line(t.addons.iter().find(|a| a.project_id == m.id)?, f));
+        let unlock = target.zip(update.as_ref()).filter(|_| held.is_some()).and_then(|(t, f)| self.unlock_button("panel-unlock", t, m, f, cx));
         let store = self.store.read(cx);
         let theme = cx.theme();
         let (pending, progress, fetch) = self.install_state(m.id, false, cx);
@@ -6499,8 +6537,12 @@ impl BrowseView {
             hopper::browse::PeekInstall::PickInstance => {
                 line(format!("Pick {} under Install into", self.pick_what(cx)), theme.muted_foreground)
             }
-            hopper::browse::PeekInstall::Installed { update } => line(
-                if *update { "A newer file fits" } else { "Already in this instance" }.into(),
+            hopper::browse::PeekInstall::Installed { update: newer } => line(
+                match (&held, *newer) {
+                    (Some(l), _) => l.clone(),
+                    (None, true) => "A newer file fits".into(),
+                    (None, false) => "Already in this instance".into(),
+                },
                 theme.muted_foreground,
             ),
             hopper::browse::PeekInstall::Checking => h_flex()
@@ -6604,6 +6646,7 @@ impl BrowseView {
                         .child(h_flex().gap_1().child(Icon::new(IconName::CircleCheck).xsmall()).child("Installed"))
                         .into_any_element(),
                 ),
+                _ if unlock.is_some() => unlock.map(|b| b.flex_none().into_any_element()),
                 s => {
                     let (label, file) = match (s, update) {
                         (hopper::browse::PeekInstall::Installed { .. }, f) => ("Update", f),
@@ -7722,6 +7765,15 @@ fn sort_level(room: f32) -> usize {
 /// Below this the count drops "on CurseForge": the site's color is on the
 /// page already.
 const COUNT_SHORT: f32 = 24.;
+
+/// Why the newer `offered` isn't pressed on the player, when they locked it
+/// out or ignore the mod's updates.
+fn lock_line(a: &hopper::instances::Addon, offered: &cf::File) -> Option<String> {
+    if a.locked {
+        return Some("You ignore its updates".to_string());
+    }
+    a.locks_out(&offered.file_name).then(|| format!("{} is locked: you keep your version", crate::versions::version_label(offered)))
+}
 
 /// A filled button in the site's color: the theme's primary for
 /// CurseForge, its green for Modrinth.

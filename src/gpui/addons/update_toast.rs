@@ -176,7 +176,7 @@ fn updated_text(changes: &[(String, String, String)], brought: &[String], failed
         }
     };
     if !brought.is_empty() {
-        text.push_str(&format!(", plus {}, needed for it", brought.join(" and ")));
+        text.push_str(&format!(", plus {}, needed for it", all_of(brought)));
     }
     if failed > 0 && why.is_none() {
         text.push_str(&format!(", {failed} not updated (the task list says why)"));
@@ -192,6 +192,15 @@ fn updated_text(changes: &[(String, String, String)], brought: &[String], failed
         }
     }
     text
+}
+
+/// Every name: "A", "A and B", "A, B and C".
+fn all_of(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
 }
 
 impl BulkSum {
@@ -366,5 +375,8 @@ mod tests {
             super::updated_text(&[c("Vista", "7.0.0", "7.1.0")], &["Moonlight Lib".to_string()], 0, None, 0),
             "Updated Vista 7.0.0 to 7.1.0, plus Moonlight Lib, needed for it."
         );
+        let brought = ["A", "B", "C", "D"].map(String::from);
+        assert_eq!(super::updated_text(&[c("Vista", "1", "2")], &brought[..2], 0, None, 0), "Updated Vista 1 to 2, plus A and B, needed for it.");
+        assert_eq!(super::updated_text(&[c("Vista", "1", "2")], &brought, 0, None, 0), "Updated Vista 1 to 2, plus A, B, C and D, needed for it.");
     }
 }

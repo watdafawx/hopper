@@ -355,7 +355,8 @@
   // The offers on the rows: the table, the review and the counts agree.
   // One per mod: a mod in twice has an offer on each copy.
   const offers = (list) => [...new Map(list.filter(pending).map((m) => [m.project_id, m.update])).values()];
-  const pendingUpdates = $derived(updates ? offers(mods) : []);
+  // A version locked out isn't part of Update all: it only installs on purpose.
+  const pendingUpdates = $derived(updates ? offers(mods.filter((m) => !versionLocked(m))) : []);
 
   async function load() {
     const b = base;

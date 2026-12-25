@@ -59,7 +59,7 @@ impl AddonsView {
                     issues.push(format!("needs {n}"));
                 }
                 // A version the user locked out is left out.
-                if a.is_some_and(|a| !a.locked_version.is_empty() && a.locked_version == u.file.file_name) {
+                if a.is_some_and(|a| a.locks_out(&u.file.file_name)) {
                     skip.insert(u.project_id);
                 }
                 // So is one whose new file would stop the game loading.

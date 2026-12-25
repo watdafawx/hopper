@@ -561,10 +561,10 @@ impl PackPanel {
             .into_any_element()
     }
 
-    fn stays(&self, p: &UpdatePlan, cx: &App) -> AnyElement {
-        let theme = cx.theme();
-        let (ok, muted, warning) = (theme.success, theme.muted_foreground, theme.warning);
-        let yes = |what: String, detail: String| Self::fact(IconName::Check, ok, what, detail, cx);
+    /// What of the player's the change leaves alone: each a line, and a
+    /// detail for before it.
+    fn yours(&self, p: &UpdatePlan) -> Vec<(String, String)> {
+        let yes = |what: String, detail: String| (what, detail);
         let y = p.yours();
         let added = hopper::packdiff::added_kinds(&p.your_mods);
         let mut rows = Vec::new();
@@ -595,6 +595,13 @@ impl PackPanel {
             let by = if n.by.is_empty() { "One of your mods" } else { n.by.as_str() };
             rows.push(yes(format!("{}, though {} drops it", n.name, self.to), format!("{by} needs it")));
         }
+        rows
+    }
+
+    fn stays(&self, p: &UpdatePlan, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, warning) = (theme.muted_foreground, theme.warning);
+        let mut rows: Vec<Div> = self.yours(p).into_iter().map(|(what, detail)| Self::fact(IconName::Check, theme.success, what, detail, cx)).collect();
         if rows.is_empty() {
             rows.push(Self::fact(IconName::Check, muted, "You haven't changed anything in this pack", "", cx));
         }
@@ -1205,13 +1212,22 @@ impl PackPanel {
             .collect()
         };
         let none = lists.is_empty();
+        // Nothing to tell of the files: what the player was told stays, did.
+        let kept = if none && !done.again { self.yours(&done.plan) } else { Vec::new() };
         let body = v_flex()
             .gap_4()
             .when(self.stops > 0, |c| {
                 let what = format!("{} will stop the game at loading", count(self.stops, "problem"));
                 c.child(Self::fact(IconName::CircleAlert, cx.theme().danger, what, "Fixes are at the bottom of the instance's page", cx))
             })
-            .when(none, |c| {
+            .when(!kept.is_empty(), |c| {
+                c.child(
+                    v_flex()
+                        .child(Self::head("Stayed yours", "", cx))
+                        .children(kept.iter().map(|(what, _)| Self::fact(IconName::Check, success, what.clone(), "", cx))),
+                )
+            })
+            .when(none && kept.is_empty(), |c| {
                 let (what, line) = if done.again { ("Pack files are the pack's again", "The ones you had changed are in History") } else { ("Nothing of yours was in the way", "") };
                 c.child(Self::fact(IconName::Check, success, what, line, cx))
             })

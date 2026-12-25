@@ -300,9 +300,21 @@ pub fn cards(e: &Engine) -> Vec<Card> {
                     )
                 }
             }
-            // A record names the version by its file's id, not its number.
+            // The value names a version by its file's id; the move's record
+            // says its number, and so does the earlier move to the one left.
             Risk::PackBack => (
-                format!("{who} moved the pack back to an older version."),
+                {
+                    let back = changes.iter().find(|c| c.key == Key::Pack);
+                    let to = back.map_or("", |c| pack_to(c));
+                    let from = back
+                        .and_then(|b| e.log.changes.values().map(|(c, _)| c).find(|c| c.key == Key::Pack && c.now == b.was && !pack_to(c).is_empty()))
+                        .map_or("", pack_to);
+                    match (from, to) {
+                        (_, "") => format!("{who} moved the pack back to an older version."),
+                        ("", to) => format!("{who} moved the pack back to {to}."),
+                        (from, to) => format!("{who} moved the pack back from {from} to {to}."),
+                    }
+                },
                 "Moving back changes mods here. History can undo it.".to_string(),
                 vec![btn("Stay here", None, true), btn("Move back too", Some(Answer::Take), false)],
                 None,
@@ -844,6 +856,20 @@ mod tests {
         assert_eq!(c.risk, Risk::PackBack);
         assert_eq!(c.headline, "noah moved the pack back to an older version.");
         assert_eq!(c.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Stay here", "Move back too"]);
+    }
+
+    #[test]
+    fn a_pack_moved_back_names_the_versions_it_knows() {
+        let to = |v: &str, back: bool| Why::PackUpdate { mode: Default::default(), picks: Default::default(), back, to: v.into() };
+        let back = Change { why: to("26.4.0", true), ..pack_move("noah", 2, "cf:9/200", "cf:9/100") };
+        let e = engine_with(vec![back.clone()], 200);
+        assert_eq!(cards(&e)[0].headline, "noah moved the pack back to 26.4.0.");
+        // The move to the version it left said its number.
+        let up = Change { why: to("26.7.0", false), ..pack_move("noah", 1, "cf:9/100", "cf:9/200") };
+        let mut e = engine_with(vec![up, back], 200);
+        e.applied.insert(Key::Pack, Value::Text("cf:9/200".into()));
+        let c = cards(&e).into_iter().find(|c| c.risk == Risk::PackBack).expect("the card");
+        assert_eq!(c.headline, "noah moved the pack back from 26.7.0 to 26.4.0.");
     }
 
     #[test]

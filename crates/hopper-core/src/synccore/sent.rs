@@ -5,7 +5,7 @@ use super::cards::{What, what_between};
 use super::engine::Engine;
 use super::model::{Change, Dot, Key, Value};
 use crate::groupkey::loader_label;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Changes made this close together are one send. A save in the app is
 /// recorded one change at a time, so the records alone don't say.
@@ -37,11 +37,19 @@ impl Engine {
     /// This PC's last `limit` sends, newest first. A send that was taken back
     /// within itself (a mod added and removed again) is not one. A send also
     /// ends where a friend's copy of this PC's changes does, so no row mixes
-    /// what they have with what they don't.
+    /// what they have with what they don't. What a friend has changed since
+    /// (they moved the pack back) is no longer this PC's doing and drops out.
     pub fn sends(&self, limit: usize) -> Vec<Sent> {
         // Ordered by record number: the log is keyed by (author, n).
         let mine: Vec<&Change> =
             self.log.changes.values().map(|(c, _)| c).filter(|c| c.dot.author == self.me && !matches!(c.key, Key::Unknown(_))).collect();
+        let mut taken_over: BTreeMap<&Key, u64> = BTreeMap::new();
+        for (c, _) in self.log.changes.values().filter(|(c, _)| c.dot.author != self.me) {
+            if let Some(&n) = c.seen.0.get(&self.me) {
+                let last = taken_over.entry(&c.key).or_default();
+                *last = n.max(*last);
+            }
+        }
         let marks: BTreeSet<u64> = self.members.values().filter_map(|m| m.seen.0.get(&self.me).copied()).collect();
         let mut out = Vec::new();
         let mut end = mine.len();
@@ -50,7 +58,8 @@ impl Engine {
             while start > 0 && !marks.contains(&mine[start - 1].dot.n) && mine[start].online_at.saturating_sub(mine[start - 1].online_at) <= ONE_SEND_SECS {
                 start -= 1;
             }
-            let changes = net(&mine[start..end]);
+            let mut changes = net(&mine[start..end]);
+            changes.retain(|c| taken_over.get(&c.key).is_none_or(|n| c.dot.n > *n));
             if !changes.is_empty() {
                 out.push(Sent { at: mine[end - 1].online_at, last: mine[end - 1].dot.n, changes });
             }
@@ -257,6 +266,27 @@ mod tests {
         assert_eq!(sends.len(), 2);
         assert_eq!((say_sent(&sends[0].changes, &name), e.has("mia", &sends[0])), ("Removed jei".into(), Has::NotYet));
         assert_eq!((say_sent(&sends[1].changes, &name), e.has("mia", &sends[1])), ("Added jade and 1 more".into(), Has::Yes));
+    }
+
+    #[test]
+    fn what_a_friend_changed_since_is_not_a_send_any_more() {
+        let mut e = me();
+        make(&mut e, mk("jei"), file("jei-1.jar"), 1_000);
+        make(&mut e, Key::Pack, Value::Text("cf:9/200".into()), 9_000);
+        make(&mut e, mk("jade"), file("jade-2.jar"), 9_001);
+        // Mia had both when she moved the pack back; jade she left alone.
+        let mut seen = crate::synccore::Seen::default();
+        seen.0.insert("me".into(), 3);
+        let back = Change { dot: Dot { author: "mia".into(), n: 1 }, name: "Mia".into(), seen, was: Value::Text("cf:9/200".into()), now: Value::Text("cf:9/100".into()), ..e.sends(1)[0].changes[0].clone() };
+        e.log.changes.insert(back.dot.clone(), (back.clone(), None));
+        assert_eq!(e.sends(3).iter().map(|s| say_sent(&s.changes, &name)).collect::<Vec<_>>(), ["Added jade", "Added jei"]);
+        // Jade too: the older send is the newest left.
+        let jade = Change { dot: Dot { author: "mia".into(), n: 2 }, key: mk("jade"), was: file("jade-2.jar"), now: Value::Gone, ..back };
+        e.log.changes.insert(jade.dot.clone(), (jade, None));
+        assert_eq!(e.sends(3).iter().map(|s| say_sent(&s.changes, &name)).collect::<Vec<_>>(), ["Added jei"]);
+        // Changed here again after hers: this PC's again.
+        make(&mut e, mk("jade"), file("jade-3.jar"), 20_000);
+        assert!(say_sent(&e.sends(1)[0].changes, &name).ends_with("jade"));
     }
 
     #[test]

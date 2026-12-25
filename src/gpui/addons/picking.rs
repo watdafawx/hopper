@@ -321,7 +321,7 @@ impl AddonsView {
             return None;
         }
         // Locked out, or it would stop another mod loading: only on purpose.
-        if !a.locked_version.is_empty() && a.locked_version == u.file.file_name {
+        if a.locks_out(&u.file.file_name) {
             return None;
         }
         let store = self.store.read(cx);

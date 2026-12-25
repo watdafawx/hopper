@@ -219,18 +219,20 @@ impl AddonsView {
             paused.as_ref().map(|p| div().min_w_0().truncate().child(widgets::caption(p.clone(), cx)).into_any_element())
         };
         let quiet = checking || error.is_some() || paused.is_some();
+        // A version the player locked out isn't part of it: it only installs
+        // on purpose, from its own row.
+        let open: Vec<Update> = shown_rows
+            .iter()
+            .filter(|a| updates.contains(a))
+            .filter_map(|a| updates.get(a).filter(|u| !a.locks_out(&u.file.file_name)).cloned())
+            .collect();
         let result: Option<AnyElement> = match listed {
-            true if updates.is_empty() => None,
+            true if updates.is_empty() || (open.is_empty() && n_up > 0) => None,
             true => {
                 let store = self.store.read(cx);
                 // What isn't already updating or queued, one per row shown
                 // (the same rows the header counts).
-                let all: Vec<Update> = shown_rows
-                    .iter()
-                    .filter(|a| updates.contains(a))
-                    .filter_map(|a| updates.get(a).cloned())
-                    .filter(|u| store.update_state(&inst.root, u.project_id).is_none())
-                    .collect();
+                let all: Vec<Update> = open.into_iter().filter(|u| store.update_state(&inst.root, u.project_id).is_none()).collect();
                 // The toolbar's one filled button: opens the review first.
                 let n = all.len();
                 Button::new("update-all")
