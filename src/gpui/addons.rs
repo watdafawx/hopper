@@ -712,6 +712,20 @@ impl Render for AddonsView {
         let _t = crate::frame_log::span("addons.render");
         // The rows' logos are marked again as they lay out.
         self.logos.clear(cx.entity_id());
+        self.tab(window, cx).unwrap_or_else(|other| {
+            // The table clears its marks as it draws. Left out, its last
+            // marks would go on being played over what took its place.
+            if let Some(table) = self.table_view() {
+                self.logos.clear(table);
+            }
+            other
+        })
+    }
+}
+
+impl AddonsView {
+    /// The tab with its table, or (`Err`) what shows when there is no table.
+    fn tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<AnyElement, AnyElement> {
         let peek_open = self.peek.read(cx).is_open();
         self.compact = false;
         self.tight = peek_open && self.global_dir().is_some();
@@ -746,23 +760,23 @@ impl Render for AddonsView {
             // A Hopper Server's list on its way the first time (nothing
             // kept from the last run): rows to come, not a blank area.
             if self.remote {
-                return div().px_6().pt_4().child(widgets::skeleton_rows(6, rems(ROW_H), cx)).into_any_element();
+                return Err(div().px_6().pt_4().child(widgets::skeleton_rows(6, rems(ROW_H), cx)).into_any_element());
             }
-            return div().into_any_element();
+            return Err(div().into_any_element());
         };
         // A Hopper Server's data packs: being read, or out of reach.
         match self.remote_waiting() {
             Some(Some(e)) => {
-                return widgets::empty_state(IconName::TriangleAlert, "Can't read this server's data packs", Some(e.into()), cx)
-                    .into_any_element();
+                return Err(widgets::empty_state(IconName::TriangleAlert, "Can't read this server's data packs", Some(e.into()), cx)
+                    .into_any_element());
             }
-            Some(None) => return div().px_6().pt_4().child(widgets::skeleton_rows(6, rems(ROW_H), cx)).into_any_element(),
+            Some(None) => return Err(div().px_6().pt_4().child(widgets::skeleton_rows(6, rems(ROW_H), cx)).into_any_element()),
             None => {}
         }
         // Nothing here at all (data packs: not even a folder for them): the
         // tab's empty state, with no toolbar or columns, like Worlds.
         if let Some(empty) = self.bare_empty(cx) {
-            return empty;
+            return Err(empty);
         }
         // A drag that ended anywhere: the headings stop saying "Drop here".
         if self.wh.dragging.is_some() && !cx.has_active_drag() {
@@ -801,6 +815,6 @@ impl Render for AddonsView {
             .child(toolbar)
             // The column's size is in the cache style (a cached view sizes by it).
             .child(AnyView::from(table).cached(StyleRefinement::default().flex_1().min_h_0().w_full()));
-        list.size_full().relative().children(bulk).into_any_element()
+        Ok(list.size_full().relative().children(bulk).into_any_element())
     }
 }
