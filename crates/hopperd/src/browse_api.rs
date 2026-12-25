@@ -558,8 +558,12 @@ pub(crate) fn datapack_dirs(inst: &Instance) -> Vec<(String, String)> {
         let level = hopper_core::hosting::worlds::level_name(&inst.root);
         out.push((format!("World: {level} (active)"), format!("{level}/datapacks")));
     }
-    // Global folders; a server's worlds aren't under saves/.
-    out.extend(instance_ops::datapack_targets(inst).into_iter().filter(|(_, d)| !d.starts_with("saves/")));
+    // Global folders; the worlds it also names are listed above.
+    let more: Vec<_> = instance_ops::datapack_targets(inst)
+        .into_iter()
+        .filter(|(_, d)| !d.starts_with("saves/") && !out.iter().any(|o| o.1 == *d))
+        .collect();
+    out.extend(more);
     out
 }
 
@@ -799,6 +803,21 @@ mod tests {
                 assert!(c.as_array().unwrap().iter().all(ok), "{r}");
             }
         }
+    }
+
+    #[test]
+    fn each_data_pack_folder_is_listed_once() {
+        let root = std::env::temp_dir().join(format!("hopperd-dpdirs-{}", std::process::id()));
+        for d in ["world", "extra"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+            std::fs::write(root.join(d).join("level.dat"), "x").unwrap();
+        }
+        std::fs::create_dir_all(root.join("config/paxi/datapacks")).unwrap();
+        std::fs::write(root.join("server.properties"), "level-name=world\n").unwrap();
+        let inst = Instance { root: root.clone(), ..Default::default() };
+        let dirs: Vec<String> = datapack_dirs(&inst).into_iter().map(|d| d.1).collect();
+        assert_eq!(dirs, ["world/datapacks", "extra/datapacks", "config/paxi/datapacks"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
