@@ -241,7 +241,9 @@ fn counts(s: &Suspect) -> bool {
 ///   single Likely family (shown as "most likely", never as sure).
 /// - **Unsure** otherwise (no Certain/Likely suspect, or more than three).
 pub fn pick(c: &Crash, kin: &dyn Kin) -> (Sureness, Vec<Picked>) {
-    if c.kind != CrashKind::Mods {
+    // A stuck start has no crash kind: its suspects (from the thread dump)
+    // count like a crash's, so the card says what the list row says.
+    if c.kind != CrashKind::Mods && !c.stuck {
         return (Sureness::Unsure, Vec::new());
     }
     let strong: Vec<usize> = (0..c.suspects.len()).filter(|&i| counts(&c.suspects[i]) && c.suspects[i].certainty <= Certainty::Likely).collect();
@@ -927,9 +929,10 @@ fn knock_ons(c: &Crash, v: &Verdict, mref: &dyn Fn(&str, &str) -> ModRef) -> Kno
     let mut failed: Vec<ModRef> = Vec::new();
     let mut nearby: Vec<ModRef> = Vec::new();
     for s in c.suspects.iter().filter(|s| !named.contains(&s.file_name.as_str())) {
-        if s.knock_on || only_read(s) {
+        // In a stuck start the others only wait: nothing failed.
+        if !c.stuck && (s.knock_on || only_read(s)) {
             failed.push(mref(&s.file_name, &s.mod_id));
-        } else if s.certainty == Certainty::Possible {
+        } else if c.stuck || s.certainty == Certainty::Possible {
             nearby.push(mref(&s.file_name, &s.mod_id));
         }
     }
@@ -1008,6 +1011,8 @@ fn evidence(c: &Crash, v: &Verdict, changes: &Changes, ex: Option<&Excerpt>, k: 
     let at = first_at.map(|t| format!(" ({t})")).unwrap_or_default();
     let after = if k.failed.is_empty() { String::new() } else { format!(" The {} {} that failed after it only followed.", k.failed.len(), if k.failed.len() == 1 { "mod" } else { "mods" }) };
     match v {
+        // Nothing threw: "it failed first" and "the error names" would be made up.
+        _ if c.stuck => out.push(Evidence { check: Check::NamesOne, yes: false, title: "Stuck, not crashed".into(), text: "The thread dump shows where loading waits. That doesn't prove which mod caused it.".into() }),
         Verdict::Sure { suspect } => {
             let n = &suspect.m.name;
             out.push(Evidence { check: Check::FirstToFail, yes: true, title: "It failed first".into(), text: format!("{} error came first{at}.{after}", poss(n)) });
@@ -1061,7 +1066,7 @@ fn evidence(c: &Crash, v: &Verdict, changes: &Changes, ex: Option<&Excerpt>, k: 
         out.push(Evidence { check: Check::Changed, yes: others > 0, title: format!("The {what} last worked on {}", crate::time::day_month(changes.since.unwrap_or_default())), text });
     }
     // The loader's own guess.
-    if let Some(id) = loader_named(report, log) {
+    if let Some(id) = loader_named(report, log).filter(|_| !c.stuck) {
         let is_cand = cands.iter().any(|cd| {
             cd.m.mod_id.eq_ignore_ascii_case(&id) || kin.ids(&cd.m.file_name).iter().any(|i| i.eq_ignore_ascii_case(&id)) || cd.add_ons.iter().any(|a| a.mod_id.eq_ignore_ascii_case(&id))
         });
@@ -1189,6 +1194,15 @@ mod tests {
         let mut mem = crash(vec![s("a.jar", "a", Certainty::Certain)]);
         mem.kind = CrashKind::Memory;
         assert_eq!(pick(&mem, &kin).0, Sureness::Unsure);
+    }
+
+    #[test]
+    fn a_stuck_start_names_what_its_dump_names() {
+        let kin = Jars(vec![("a.jar", "a", vec![]), ("b.jar", "b", vec![])]);
+        let stuck = |c: Certainty| Crash { stuck: true, suspects: vec![s("a.jar", "a", c), s("b.jar", "b", Certainty::Possible)], ..Default::default() };
+        let (v, p) = pick(&stuck(Certainty::Likely), &kin);
+        assert_eq!((v, files(&p)), (Sureness::Narrowed, vec!["a.jar"]));
+        assert_eq!(pick(&stuck(Certainty::Possible), &kin).0, Sureness::Unsure);
     }
 
     #[test]

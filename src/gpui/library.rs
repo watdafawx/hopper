@@ -1102,7 +1102,7 @@ impl LibraryView {
         let (color, word) = crate::server_control::state_of(stats, pinged, crash.is_some(), busy, cx);
         let reason = crash
             .filter(|_| word.starts_with("crashed"))
-            .map(|c| crate::rigsync::crash_reason(&c));
+            .map(|c| panel.crash_line(root, &c, cx));
         (color, word, reason)
     }
 

@@ -1,6 +1,6 @@
 //! Playing: launch, running games, crashes and changes under them.
 
-use super::{Msg, Store};
+use super::{Msg, Store, StoreEvent};
 use gpui_kit::*;
 use hopper::game::Running;
 use hopper::instances::{self, Instance};
@@ -200,16 +200,24 @@ impl Store {
         });
     }
 
-    /// The name of the mod a crash suspects most.
-    pub(super) fn top_suspect(&self, i: &Instance, c: &hopper::crashdetect::Crash) -> Option<String> {
-        c.suspects.first().map(|s| {
-            i.addons
-                .iter()
-                .find(|a| a.file_name.eq_ignore_ascii_case(s.file_name.trim_end_matches(".disabled")))
-                .map(|a| a.name.clone())
-                .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| hopper::crashdetect::jar_name(&i.mods_dir(), &s.file_name))
+    /// Says instance `root` crashed. The notification names a mod only when
+    /// the crash card is sure of it (reading the card opens jars: off the UI
+    /// thread).
+    pub(super) fn tell_crash(&self, root: &Path, c: &hopper::crashdetect::Crash, open: bool, cx: &mut Context<Self>) {
+        let Some(i) = self.instances.iter().find(|i| i.root == root) else { return };
+        let (name, addons, mods, root, c) = (i.name.clone(), i.addons.clone(), i.mods_dir(), root.to_path_buf(), c.clone());
+        cx.spawn(async move |this, cx| {
+            let top = cx
+                .background_spawn(async move {
+                    let hopper::crashdetect::Verdict::Sure { suspect } = hopper::crashdetect::card(&root, &c).verdict else { return None };
+                    let file = suspect.m.file_name;
+                    let listed = addons.iter().find(|a| a.file_name.eq_ignore_ascii_case(file.trim_end_matches(".disabled"))).map(|a| a.name.clone());
+                    Some(listed.filter(|n| !n.is_empty()).unwrap_or_else(|| hopper::crashdetect::jar_name(&mods, &file)))
+                })
+                .await;
+            this.update(cx, |_, cx| cx.emit(StoreEvent::GameCrashed(name, top, open))).ok();
         })
+        .detach();
     }
 
     /// Mods whose mixins failed in the instance's current or last game.

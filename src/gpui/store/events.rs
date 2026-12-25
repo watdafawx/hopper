@@ -384,10 +384,7 @@ impl Store {
             Msg::LiveCrash(root, c) => {
                 hopper::crashdetect::save(&root, &c);
                 self.live_told.insert(root.clone(), c.source.clone());
-                if let Some(i) = self.instances.iter().find(|i| i.root == root) {
-                    let top = self.top_suspect(i, &c);
-                    cx.emit(StoreEvent::GameCrashed(i.name.clone(), top, true));
-                }
+                self.tell_crash(&root, &c, true, cx);
                 self.crashes.insert(root, Some(c));
                 cx.notify();
             }
@@ -418,11 +415,10 @@ impl Store {
                         hopper::crashdetect::mark_good_run(&root);
                     }
                 }
-                if let (Some(c), Some(i)) = (&c, self.instances.iter().find(|i| i.root == root))
+                if let Some(c) = &c
                     && told.as_ref() != Some(&c.source)
                 {
-                    let top = self.top_suspect(i, c);
-                    cx.emit(StoreEvent::GameCrashed(i.name.clone(), top, false));
+                    self.tell_crash(&root, c, false, cx);
                 }
                 self.crashes.insert(root, c);
                 cx.notify();
