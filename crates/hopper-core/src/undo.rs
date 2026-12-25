@@ -332,6 +332,7 @@ pub fn undo(inst: &mut Instance, f: &Saved) -> anyhow::Result<PathBuf> {
         }
         _ => {
             crate::backups::materialize(&f.path)?;
+            let own = if jar { crate::backups::own_entry(f) } else { None };
             // What's there now goes to History, so this undo can be undone.
             if dest.exists() {
                 crate::sync::backup_into(&inst.root, &dest)?;
@@ -349,7 +350,8 @@ pub fn undo(inst: &mut Instance, f: &Saved) -> anyhow::Result<PathBuf> {
             }
             // A removed pack (or its Paxi copy) whose entry went with it:
             // the entry comes back too, or its row would be a nameless file.
-            if let Some(a) = f.src.as_ref().and_then(|r| r.addon.as_ref()) {
+            // So does that of a jar the modpack ships and no site knows.
+            if let Some(a) = f.src.as_ref().and_then(|r| r.addon.as_ref()).or(own.as_ref()) {
                 let newer = newer_pack_entry(inst, a, &dest);
                 if let Some(i) = newer {
                     // Like a mod's Undo: the old file takes the newer one's

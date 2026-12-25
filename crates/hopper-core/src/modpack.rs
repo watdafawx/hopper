@@ -24,6 +24,10 @@ const STAGING_DIR: &str = ".hopper-staging";
 pub const PENDING_FILE: &str = ".hopper-pending.json";
 
 fn cache_dir() -> PathBuf {
+    // Tests never read or write the player's packs.
+    if cfg!(test) {
+        return std::env::temp_dir().join("hopper-test-packs");
+    }
     crate::paths::dirs()
         .map(|d| d.cache_dir().join("packs"))
         .unwrap_or_else(|| std::env::temp_dir().join("hopper-packs"))
@@ -818,55 +822,82 @@ pub(crate) fn read_manifest(zip_path: &Path) -> anyhow::Result<PackManifest> {
     Ok(m)
 }
 
-/// The CurseForge projects a pack file's manifest lists: what the pack
-/// ships. From the cached pack zip, else a small list kept in the cache,
-/// else read from CurseForge (just the manifest, by range: a server never
-/// downloads the client pack). `None` when none of those work; a failed
-/// lookup isn't tried again for ten minutes.
-pub fn pack_project_ids(project_id: u64, file_id: u64) -> Option<HashSet<u64>> {
+/// What a CurseForge pack file ships: the projects its manifest lists and
+/// the jars in its own files ("mods/x.jar", lower case; empty when only the
+/// projects are known). From the cached pack zip, else small lists kept in
+/// the cache, else read from CurseForge (just the manifest and the zip's
+/// table of contents, by range: a server never downloads the client pack).
+/// `None` when none of those work; a failed lookup isn't tried again for ten
+/// minutes.
+fn pack_list(project_id: u64, file_id: u64) -> Option<(HashSet<u64>, HashSet<String>)> {
     static TRIED: Mutex<Option<HashMap<u64, std::time::Instant>>> = Mutex::new(None);
     if project_id == 0 || file_id == 0 || crate::modrinth::is_mr(project_id) {
         return None;
     }
     let ids = |m: PackManifest| m.files.iter().map(|f| f.project_id).collect::<HashSet<u64>>();
-    if let Ok(m) = read_manifest(&cache_dir().join(format!("{file_id}.zip"))) {
-        return Some(ids(m));
+    let zip = cache_dir().join(format!("{file_id}.zip"));
+    if let Ok(m) = read_manifest(&zip) {
+        return Some((ids(m), only_jars(shipped_set(&zip))));
     }
     let list = cache_dir().join(format!("{file_id}.mods.json"));
-    if let Some(v) = fs::read(&list).ok().and_then(|b| serde_json::from_slice::<Vec<u64>>(&b).ok()) {
-        return Some(v.into_iter().collect());
-    }
+    let jar_list = cache_dir().join(format!("{file_id}.jars.json"));
+    let kept = fs::read(&list).ok().and_then(|b| serde_json::from_slice::<HashSet<u64>>(&b).ok());
+    let jars = fs::read(&jar_list).ok().and_then(|b| serde_json::from_slice::<HashSet<String>>(&b).ok());
+    // An older Hopper kept the projects only: asked again for the jars, and
+    // the projects still stand when that doesn't work.
+    let kept = match (kept, jars) {
+        (Some(ids), Some(jars)) => return Some((ids, jars)),
+        (ids, _) => ids.map(|i| (i, HashSet::new())),
+    };
     if cf::api_key().is_none() {
-        return None;
+        return kept;
     }
     {
         let mut t = TRIED.lock().unwrap_or_else(|e| e.into_inner());
         let t = t.get_or_insert_with(HashMap::new);
         if t.get(&file_id).is_some_and(|at| at.elapsed() < Duration::from_secs(600)) {
-            return None;
+            return kept;
         }
         t.insert(file_id, std::time::Instant::now());
     }
-    let got = (|| -> anyhow::Result<HashSet<u64>> {
+    let got = (|| -> anyhow::Result<(HashSet<u64>, HashSet<String>)> {
         let f = cf::file(project_id, file_id)?;
         let url = cf::download_url(&f)?;
         let entries = crate::serverpack::remote_zip_entries(&url, f.file_length)?;
         let e = entries.iter().find(|e| e.name == "manifest.json").context("pack has no manifest.json")?;
         let m: PackManifest = serde_json::from_slice(&crate::serverpack::remote_zip_read(&url, e)?)?;
-        Ok(ids(m))
+        let prefix = overrides_prefix(&m);
+        let files = entries.iter().filter_map(|e| e.name.replace('\\', "/").strip_prefix(&prefix).map(str::to_lowercase)).collect();
+        Ok((ids(m), only_jars(files)))
     })();
     match got {
-        Ok(set) => {
-            let mut v: Vec<u64> = set.iter().copied().collect();
+        Ok((ids, jars)) => {
+            let mut v: Vec<u64> = ids.iter().copied().collect();
             v.sort_unstable();
+            let mut j: Vec<&String> = jars.iter().collect();
+            j.sort_unstable();
             let _ = fs::create_dir_all(cache_dir());
             let _ = fs::write(&list, serde_json::to_vec(&v).unwrap_or_default());
-            Some(set)
+            let _ = fs::write(&jar_list, serde_json::to_vec(&j).unwrap_or_default());
+            Some((ids, jars))
         }
         Err(e) => {
             log::warn!("reading pack {project_id}/{file_id}'s mod list: {e:#}");
-            None
+            kept
         }
+    }
+}
+
+/// Of a pack's files, the jars straight in `mods/`.
+fn only_jars(files: HashSet<String>) -> HashSet<String> {
+    files.into_iter().filter(|p| p.strip_prefix("mods/").is_some_and(|n| !n.contains('/') && n.ends_with(".jar"))).collect()
+}
+
+/// The folder of a pack zip its own files are in, with the slash.
+fn overrides_prefix(m: &PackManifest) -> String {
+    match m.overrides.trim_end_matches('/') {
+        "" => "overrides/".to_string(),
+        p => format!("{p}/"),
     }
 }
 
@@ -879,6 +910,9 @@ pub enum PackMods {
     /// Nothing is marked (a server set up from a server pack): the
     /// projects the pack's manifest lists.
     Listed(HashSet<u64>),
+    /// The same, and the pack ships jars in its own files too ("mods/x.jar",
+    /// lower case): those are the pack's whatever project they matched.
+    Files { projects: HashSet<u64>, jars: HashSet<String> },
 }
 
 impl PackMods {
@@ -888,6 +922,11 @@ impl PackMods {
         if inst.addons.iter().any(|a| a.from_pack) {
             return Some(PackMods::Marked);
         }
+        Self::listed(inst)
+    }
+
+    /// What the pack's own list says, marks or not.
+    pub(crate) fn listed(inst: &Instance) -> Option<Self> {
         let (pid, fid) = match &inst.pack {
             Some(p) => (p.project_id, p.file_id),
             None => {
@@ -895,15 +934,24 @@ impl PackMods {
                 (m.project_id, m.pack_file_id)
             }
         };
-        pack_project_ids(pid, fid).map(PackMods::Listed)
+        let (projects, jars) = pack_list(pid, fid)?;
+        Some(if jars.is_empty() { PackMods::Listed(projects) } else { PackMods::Files { projects, jars } })
+    }
+
+    /// Whether the pack's list names the jar `file` itself (one with no
+    /// record, say). Marks say nothing about a file.
+    pub fn ships(&self, file: &str) -> bool {
+        matches!(self, PackMods::Files { jars, .. } if crate::packjar::ships(jars, file))
     }
 
     pub fn has(&self, a: &crate::instances::Addon) -> bool {
         match self {
             PackMods::Marked => a.from_pack,
             // A followed mod keeps the project it had before following.
-            PackMods::Listed(ids) => {
-                ids.contains(&a.project_id) || a.source.as_ref().is_some_and(|s| ids.contains(&s.prev_project))
+            PackMods::Listed(ids) | PackMods::Files { projects: ids, .. } => {
+                ids.contains(&a.project_id)
+                    || a.source.as_ref().is_some_and(|s| ids.contains(&s.prev_project))
+                    || (a.folder() == "mods" && self.ships(&a.file_name))
             }
         }
     }
@@ -991,8 +1039,7 @@ pub fn claim_override_jars(inst: &mut Instance, shipped: &HashSet<String>, add: 
             let disk = e.file_name().to_string_lossy().into_owned();
             let off = disk.to_lowercase().ends_with(".disabled");
             let base = if off { disk[..disk.len() - ".disabled".len()].to_string() } else { disk.clone() };
-            let l = base.to_lowercase();
-            (l.ends_with(".jar") && shipped.contains(&format!("mods/{l}"))).then_some((disk, base, !off))
+            (base.to_lowercase().ends_with(".jar") && crate::packjar::ships(shipped, &base)).then_some((disk, base, !off))
         })
         .collect();
     if jars.is_empty() {
@@ -1034,6 +1081,20 @@ pub fn claim_override_jars(inst: &mut Instance, shipped: &HashSet<String>, add: 
         let a = &inst.addons[*i];
         let matched = a.project_id != 0 || !a.mr_project.is_empty();
         let cleared = !matched && a.shown_as == 0 && !a.name.is_empty();
+        if !matched && a.shown_as != 0 {
+            // An older Hopper left the stranger's side on it ("Client only":
+            // servers went without the mod) and wrote the jar's credits over
+            // the author.
+            let entry = inst.addons.iter().find(|p| p.from_pack && p.folder() == "mods" && p.project_id == a.shown_as);
+            if let Some((env, author)) = entry.map(|p| (p.env.clone(), p.author.clone()))
+                && (env != a.env || author != a.author)
+            {
+                let a = &mut inst.addons[*i];
+                (a.env, a.author) = (env, author);
+                changed = true;
+            }
+            continue;
+        }
         if !(matched || cleared) || a.source.is_some() {
             continue;
         }
@@ -1077,6 +1138,7 @@ pub fn claim_override_jars(inst: &mut Instance, shipped: &HashSet<String>, add: 
         a.icon = p.icon;
         a.page = p.page;
         a.author = p.author;
+        a.env = p.env;
         a.mr_project.clear();
         a.mr_version.clear();
         a.mr_sha1.clear();
@@ -1134,19 +1196,34 @@ pub fn fix_stranger_matches(
 ) -> bool {
     let dir = inst.mods_dir();
     // Projects the manifest lists are the pack's choice, never a stranger's.
-    let listed: HashSet<u64> = manifest_files(inst).map(|m| m.into_iter().map(|(p, _)| p).collect()).unwrap_or_default();
+    let listed: HashSet<u64> = match manifest_files(inst) {
+        Some(m) => m.into_iter().map(|(p, _)| p).collect(),
+        // A server made from a server pack has no manifest beside it.
+        None => match PackMods::listed(inst) {
+            Some(PackMods::Listed(ids) | PackMods::Files { projects: ids, .. }) => ids,
+            _ => HashSet::new(),
+        },
+    };
     let mut changed = false;
     for i in 0..inst.addons.len() {
         let a = &inst.addons[i];
-        let base = a.file_name.trim_end_matches(".disabled").to_lowercase();
-        if a.folder() != "mods"
-            || !a.from_pack
+        // One put right by an older Hopper kept the stranger's side.
+        if a.from_pack && a.was_project != 0 && a.project_id == 0 && matches!(a.env.as_str(), "client" | "server") {
+            let on = dir.join(&a.file_name);
+            let path = if on.is_file() { on } else { dir.join(format!("{}.disabled", a.file_name)) };
+            if crate::modsides::jar_side(&path) != a.env {
+                inst.addons[i].env.clear();
+                changed = true;
+            }
+            continue;
+        }
+        if !a.from_pack
             || a.project_id == 0
             || crate::modrinth::is_mr(a.project_id)
             || !a.mr_project.is_empty()
             || a.source.is_some()
             || listed.contains(&a.project_id)
-            || !shipped.contains(&format!("mods/{base}"))
+            || !crate::packjar::ships_row(shipped, a)
             || inst.addons.iter().enumerate().any(|(j, o)| j != i && o.project_id == a.project_id)
         {
             continue;
@@ -1170,6 +1247,8 @@ pub fn fix_stranger_matches(
         a.icon = real.icon().unwrap_or_default().to_string();
         a.page = real.page();
         a.author = real.author().to_string();
+        // The jar's own side, or Modrinth's, shows instead of the stranger's.
+        a.env.clear();
         a.mr_version.clear();
         a.mr_sha1.clear();
         a.requires.clear();
@@ -1226,8 +1305,7 @@ pub fn recheck_override_matches(root: &Path) -> anyhow::Result<bool> {
             return Ok(false);
         }
     }
-    let Some(shipped) = crate::pack_where::shipped(&inst) else { return Ok(false) };
-    if !fix_stranger_matches(&mut inst, &shipped, &find_real_project) {
+    if !crate::packjar::settle(&mut inst, false, &find_real_project) {
         return Ok(false);
     }
     let _quiet = crate::actor::quiet(root);
@@ -1357,18 +1435,87 @@ pub fn restore_shipped_jars(root: &Path, job: &Job) -> anyhow::Result<usize> {
     if missing_shipped_jars(&inst, &shipped).is_empty() {
         return Ok(0);
     }
-    // Looked up even when the zip is cached: jars come out of it, and only
-    // CurseForge can say it's still the pack's own file.
+    let zip_path = installed_pack_zip(&pack, job)?;
+    let n = restore_jars_from(&mut inst, &zip_path, &shipped)?;
+    if n > 0 {
+        inst.save()?;
+        // One whose record was gone too has no name yet, as after an update.
+        name_override_jars(&mut inst, job);
+    }
+    Ok(n)
+}
+
+/// The installed CurseForge pack's file. Looked up even when the zip is
+/// cached: jars come out of it, and only CurseForge can say it's still the
+/// pack's own file.
+fn installed_pack_zip(pack: &PackRef, job: &Job) -> anyhow::Result<PathBuf> {
     let f = cf::get_files(&[pack.file_id])?
         .into_iter()
         .find(|f| f.id == pack.file_id)
         .context("CurseForge doesn't have this pack version any more")?;
-    let zip_path = fetch_pack_zip(&f, job)?;
-    let n = restore_jars_from(&mut inst, &zip_path, &shipped)?;
-    if n > 0 {
-        inst.save()?;
+    fetch_pack_zip(&f, job)
+}
+
+/// For friends sync: puts back the one jar of the pack's own files that the
+/// group calls `id` ("src:<file name>", or "mr:<project>" for one Modrinth
+/// matched), on and the pack's again. The manifest lists no such jar, so
+/// looking the mod up there finds nothing. False when the pack has no such
+/// jar, or it is there. Saves the instance.
+pub(crate) fn put_back_shipped_jar(inst: &mut Instance, id: &str, job: &Job) -> anyhow::Result<bool> {
+    let Some(pack) = inst.pack.clone().filter(|_| crate::install::is_curseforge_pack(inst)) else { return Ok(false) };
+    let Some(shipped) = crate::pack_where::shipped(inst) else { return Ok(false) };
+    let missing = missing_shipped_jars(inst, &shipped);
+    let by_name = id.strip_prefix("src:").map(|f| format!("mods/{}", f.to_lowercase()));
+    if missing.is_empty() || by_name.as_ref().is_some_and(|f| !missing.contains(f)) || !(by_name.is_some() || id.starts_with("mr:")) {
+        return Ok(false);
     }
-    Ok(n)
+    let zip = installed_pack_zip(&pack, job)?;
+    put_back_shipped_from(inst, id, &zip, &missing, job, &|h| crate::modrinth::versions_by_sha1(h))
+}
+
+type VersionsBySha1<'a> = &'a dyn Fn(&[String]) -> anyhow::Result<HashMap<String, crate::modrinth::Version>>;
+
+/// [`put_back_shipped_jar`] from the pack zip on disk.
+fn put_back_shipped_from(inst: &mut Instance, id: &str, zip: &Path, missing: &HashSet<String>, job: &Job, versions: VersionsBySha1) -> anyhow::Result<bool> {
+    let rel = match (id.strip_prefix("src:"), id.strip_prefix("mr:")) {
+        (Some(f), _) => Some(format!("mods/{}", f.to_lowercase())),
+        (_, Some(project)) => {
+            let prefix = overrides_prefix(&read_manifest(zip)?);
+            let mut z = zip::ZipArchive::new(fs::File::open(zip)?)?;
+            let mut by_hash: HashMap<String, String> = HashMap::new();
+            for i in 0..z.len() {
+                let mut e = z.by_index(i)?;
+                let name = e.name().replace('\\', "/");
+                let Some(rel) = name.strip_prefix(&prefix).map(str::to_lowercase).filter(|r| missing.contains(r)) else { continue };
+                let mut b = Vec::new();
+                e.read_to_end(&mut b)?;
+                by_hash.insert(crate::modrinth::sha1(&b), rel);
+            }
+            let hashes: Vec<String> = by_hash.keys().cloned().collect();
+            let found = versions(&hashes)?;
+            by_hash.into_iter().find(|(h, _)| found.get(h).is_some_and(|v| v.project_id == project)).map(|(_, rel)| rel)
+        }
+        _ => None,
+    };
+    let Some(rel) = rel.filter(|r| missing.contains(r)) else { return Ok(false) };
+    if restore_jars_from(inst, zip, &HashSet::from([rel.clone()]))? == 0 {
+        return Ok(false);
+    }
+    let file = rel["mods/".len()..].to_string();
+    if id.starts_with("mr:") {
+        name_override_jars(inst, job);
+    }
+    if let Some(i) = inst.addons.iter().position(|a| a.folder() == "mods" && a.file_name.eq_ignore_ascii_case(&file)) {
+        // No site named it before, so it is called what the jar says.
+        if inst.addons[i].name.is_empty() {
+            inst.addons[i].name = crate::deps::own_ids(&inst.addon_path(&inst.addons[i])).1;
+        }
+        if !inst.addons[i].enabled {
+            crate::install::set_enabled_later(inst, i, true)?;
+        }
+    }
+    inst.save()?;
+    Ok(true)
 }
 
 /// The jars `shipped` puts straight in `mods/` (lower case, "mods/x.jar")
@@ -1395,13 +1542,20 @@ pub(crate) fn restore_jars_from(inst: &mut Instance, zip_path: &Path, shipped: &
         return Ok(0);
     }
     let manifest = read_manifest(zip_path)?;
-    let prefix = match manifest.overrides.trim_end_matches('/') {
-        "" => "overrides/".to_string(),
-        p => format!("{p}/"),
-    };
+    let prefix = overrides_prefix(&manifest);
     let mut z = zip::ZipArchive::new(fs::File::open(zip_path)?)?;
     let dir = inst.mods_dir();
     fs::create_dir_all(&dir)?;
+    // The mod ids of the pack's jars you updated: such a row is still the
+    // pack's, on a file the pack doesn't ship. The pack's own copy isn't
+    // gone, it was replaced, and putting it back would have the mod in twice.
+    let updated: Vec<Vec<String>> = inst
+        .addons
+        .iter()
+        .filter(|a| a.from_pack && a.folder() == "mods" && a.project_id != 0 && !crate::packjar::ships_row(shipped, a))
+        .filter(|a| !manifest.files.iter().any(|f| f.project_id == a.project_id))
+        .map(|a| crate::deps::own_ids(&inst.addon_path(a)).0)
+        .collect();
     let mut n = 0;
     for i in 0..z.len() {
         let mut e = z.by_index(i)?;
@@ -1423,6 +1577,12 @@ pub(crate) fn restore_jars_from(inst: &mut Instance, zip_path: &Path, shipped: &
             drop(f);
             let _ = fs::remove_file(&out);
             return Err(err).with_context(|| format!("writing {}", out.display()));
+        }
+        drop(f);
+        let ids = crate::deps::own_ids(&out).0;
+        if updated.iter().any(|u| u.iter().any(|id| ids.contains(id))) {
+            fs::remove_file(&out)?;
+            continue;
         }
         n += 1;
     }
@@ -1478,10 +1638,7 @@ pub fn override_files_in(zip_path: &Path) -> Option<Vec<String>> {
     let zip_path = zip_path.to_path_buf();
     let manifest = read_manifest(&zip_path).ok()?;
     let mut z = zip::ZipArchive::new(fs::File::open(&zip_path).ok()?).ok()?;
-    let prefix = match manifest.overrides.trim_end_matches('/') {
-        "" => "overrides/".to_string(),
-        p => format!("{p}/"),
-    };
+    let prefix = overrides_prefix(&manifest);
     let mut out = Vec::new();
     for i in 0..z.len() {
         let e = z.by_index_raw(i).ok()?;
@@ -2133,7 +2290,9 @@ fn apply_pack(
         (a.from_pack || overrides.is_some_and(|o| o.wipe))
             && !wanted.contains_key(&a.project_id)
             && !leaves(overrides, a)
-            && !shipped.contains(&format!("mods/{}", a.file_name.to_lowercase()))
+            // The pack's own jar, or your update of it that you keep.
+            && !crate::packjar::ships_row(&shipped, a)
+            && !keeps_mine(overrides, a.project_id)
     })?;
     drop(staging);
     note_pending(job, &pending);
@@ -3986,7 +4145,7 @@ fn apply_mrpack_with(
             && !keep.contains(&a.file_name.to_lowercase())
             && !keeps_mine(overrides, a.project_id)
             && !leaves(overrides, a)
-            && !shipped.contains(&format!("mods/{}", a.file_name.to_lowercase()))
+            && !crate::packjar::ships_row(&shipped, a)
     })?;
     drop(staging);
     note_pending(job, &pending);
@@ -5418,7 +5577,7 @@ pub(crate) mod cc_fixture {
         root
     }
 
-    fn row(file: &str, name: &str, project: u64, file_id: u64, from_pack: bool) -> Addon {
+    pub fn row(file: &str, name: &str, project: u64, file_id: u64, from_pack: bool) -> Addon {
         Addon {
             file_name: file.into(),
             name: name.into(),
@@ -5445,7 +5604,7 @@ pub(crate) mod cc_fixture {
         fs::write(root.join("minecraftinstance.json"), format!(r#"{{"modpackOverrides":[{}]}}"#, o.join(","))).unwrap();
     }
 
-    fn instance(root: &Path, pack: PackRef, addons: Vec<Addon>) -> Instance {
+    pub fn instance(root: &Path, pack: PackRef, addons: Vec<Addon>) -> Instance {
         Instance {
             root: root.to_path_buf(),
             name: "CC test".into(),
@@ -5624,6 +5783,11 @@ mod manifest_mark_sync_tests {
         let _ = fs::remove_dir_all(&root);
     }
 }
+
+/// One test pack with a loose jar in its own files, through every feature.
+#[cfg(test)]
+#[path = "packjar_tests.rs"]
+mod packjar_tests;
 
 #[cfg(test)]
 mod stranger_match_tests {

@@ -141,7 +141,7 @@ impl AddonsView {
         // Mods: Unknown, when there are any (or it is being viewed); Client-only
         // on server pages, where it says what a server can leave out.
         if self.class == cf::CLASS_MODS && !packs {
-            let n_unknown = of_class().filter(|a| a.shown_project() == 0 && a.source.is_none()).count();
+            let n_unknown = of_class().filter(|a| hopper::packjar::is_unknown(inst.pack.as_ref(), a)).count();
             if n_unknown > 0 || self.show == Show::Unknown {
                 rail.push(RailItem::show(Show::Unknown, "Unknown", IconName::Info, Some(n_unknown)));
             }
@@ -400,7 +400,7 @@ impl AddonsView {
                 (self.class == cf::CLASS_MODS && self.links_menu(cx))
                     .then(|| {
                         let inst = self.store.read(cx).instance(&inst.root)?;
-                        let n = inst.addons.iter().filter(|a| a.shown_project() == 0 && a.source.is_none() && a.folder() == "mods").count()
+                        let n = inst.addons.iter().filter(|a| a.folder() == "mods" && hopper::packjar::is_unknown(inst.pack.as_ref(), a)).count()
                             + self.loose_count();
                         (n > 0).then_some(n)
                     })

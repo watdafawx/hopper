@@ -342,7 +342,8 @@ pub(super) fn fill_with(inst: &mut Instance, cache: &Mutex<StampCache<Looks>>, o
     let mut wants: Vec<(usize, bool, bool)> = Vec::new();
     let mut paths: Vec<PathBuf> = Vec::new();
     for (i, a) in inst.addons.iter().enumerate().filter(|(_, a)| a.folder() == "mods") {
-        let ours = a.project_id == 0 || a.source.is_some();
+        // One that shows as the pack's mod has that mod's author and side.
+        let ours = a.shown_project() == 0 || a.source.is_some();
         // A logo that came from a jar (or the owner's picture standing in for
         // one) is re-read from the jar there now: an update may bring a new one.
         let needs_icon = a.icon.is_empty() || is_jar_logo(&a.icon) || (ours && a.icon.starts_with("https://github.com/") && a.icon.ends_with(".png?size=128"));

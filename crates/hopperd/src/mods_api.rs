@@ -484,6 +484,8 @@ async fn list(
                 // Came with a sync or pack and not confirmed here yet: no updates until it is.
                 "src_trusted": a.source.as_ref().map(hopper_core::sources::trusted), "src_publisher": a.source.as_ref().map(|s| s.publisher.clone()),
                 "from_pack": no_list || pack_mod(&pack, a), "page": a.page, "author": a.author,
+                // Not from "from_pack": with no list of the pack's that says yes to every mod.
+                "unknown": hopper_core::packjar::is_unknown(inst.pack.as_ref(), &Addon { from_pack: pack_mod(&pack, a), ..a.clone() }),
                 // No Modrinth tag on a jar a CurseForge pack ships.
                 "cf_shipped": hopper_core::instances::ships_with_cf_pack(inst.pack.as_ref(), pack_mod(&pack, a)),
                 "locked": a.locked, "file_id": id_str(a.file_id), "release_type": a.release_type,
@@ -524,10 +526,11 @@ async fn list(
             let s = scanned.get(&base.to_lowercase());
             // Its own logo and authors (else its GitHub owner's picture).
             let looks = hopper_core::sources::looks::loose(&dir.join(&name));
+            let packs = pack.as_ref().is_some_and(|p| p.ships(&base));
             rows.push(json!({
                 "file": base, "name": s.map(|s| s.mod_name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| base.clone()),
                 "version": s.map(|s| s.version.clone()).unwrap_or_default(), "icon": icon_url(&looks.icon), "enabled": enabled,
-                "side": s.map(|s| s.side.clone()).unwrap_or_default(), "project_id": "0", "source": "", "from_pack": false, "page": "", "author": looks.authors,
+                "side": s.map(|s| s.side.clone()).unwrap_or_default(), "project_id": "0", "source": "", "from_pack": packs, "unknown": !packs, "page": "", "author": looks.authors,
                 "short_version": hopper_core::scan::short_version(&base),
             }));
         }
@@ -556,11 +559,19 @@ async fn list(
 /// pack). `removable` lists the copies that may be offered for removal:
 /// never one the pack lists, and never the copy that loads.
 fn duplicate_rows(inst: &Instance, pack: &Option<PackMods>, no_list: bool) -> Vec<Value> {
-    install::duplicates(inst)
+    // A server made from a server pack has no marks: the note reads them.
+    let mut marked = inst.clone();
+    marked.addons.iter_mut().for_each(|a| a.from_pack = pack_mod(pack, a));
+    // Nor has a jar of the pack's that nothing has a record of yet.
+    for f in install::loose_jars(inst).into_iter().filter(|f| pack.as_ref().is_some_and(|p| p.ships(f))) {
+        let name = hopper_core::deps::own_ids(&inst.mods_dir().join(&f)).1;
+        marked.addons.push(Addon { file_name: f.trim_end_matches(".disabled").into(), name, enabled: !f.ends_with(".disabled"), from_pack: true, ..Default::default() });
+    }
+    install::duplicates(&marked)
         .into_iter()
         .filter(|d| d.is_shown())
         .map(|d| {
-            let packed = |f: &str| no_list || inst.addon_by_file(f).is_some_and(|a| pack_mod(pack, a));
+            let packed = |f: &str| no_list || marked.addon_by_file(f).is_some_and(|a| a.from_pack);
             // The copy that loads stays (when the game won't start with both,
             // either may go), and never one the pack lists.
             let mut removable: Vec<&String> = d.files.iter().enumerate().filter(|(i, f)| (*i > 0 || d.is_problem()) && !packed(f)).map(|(_, f)| f).collect();
@@ -1034,6 +1045,13 @@ async fn updates(
         return Ok(Json(json!({ "updates": v, "betas": betas_of(&id), "archived": archived, "cached": true, "curseforge": cf::api_key().is_some(), "github_paused": hopper_core::sources::http::pause().map(|p| p.paused_note()) })));
     }
     let (v, archived, betas) = blocking(move || {
+        // A pack's own jar matched to a stranger's re-upload gets its real
+        // name first, as on desktop: no update may come from the stranger.
+        if cf::api_key().is_some()
+            && let Err(err) = hopper_core::modpack::recheck_override_matches(&e.root)
+        {
+            log::warn!("{}: pack jar names: {err:#}", e.name);
+        }
         let inst = instance(&e)?;
         let archived = archived_ids(&inst);
         let pack = PackMods::of(&inst);
@@ -1448,6 +1466,48 @@ version=\"{version}\"
         // Neither is the pack's: one stays.
         inst.addons[0] = add("cc-tweaked-1.113.1.jar", 5, false);
         assert_eq!(super::duplicate_rows(&inst, &None, false)[0]["removable"].as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A server set up from a server pack has no marks, only the pack's own
+    /// list: a jar the pack ships loose is the pack's there too, in the
+    /// "in twice" note, its removal offer and Update all.
+    #[test]
+    fn a_jar_the_pack_ships_loose_is_the_packs_on_an_unmarked_server() {
+        use hopper_core::instances::{Addon, Instance};
+        use hopper_core::modpack::PackMods;
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("hopperd-shipped-loose-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        for v in ["1.2.0", "1.3.0"] {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(root.join(format!("mods/gadgets-{v}.jar"))).unwrap());
+            z.start_file::<_, ()>("META-INF/neoforge.mods.toml", Default::default()).unwrap();
+            write!(z, "[[mods]]\nmodId=\"gadgets\"\nversion=\"{v}\"\n").unwrap();
+            z.finish().unwrap();
+        }
+        let pack = Some(PackMods::Files { projects: [7].into(), jars: ["mods/gadgets-1.2.0.jar".to_string()].into() });
+        // No site knows it, or Modrinth matched it by its checksum.
+        for project in [0, hopper_core::modrinth::num_id("GADGET01")] {
+            let add = |file: &str| Addon { file_name: file.into(), name: "Gadgets".into(), project_id: project, enabled: true, ..Default::default() };
+            let inst = Instance {
+                root: root.clone(),
+                loader: "neoforge-21.1.200".into(),
+                game_version: "1.21.1".into(),
+                addons: vec![add("gadgets-1.2.0.jar"), add("gadgets-1.3.0.jar")],
+                ..Default::default()
+            };
+            assert!(super::pack_mod(&pack, &inst.addons[0]) && !super::pack_mod(&pack, &inst.addons[1]));
+            let rows = super::duplicate_rows(&inst, &pack, false);
+            assert_eq!(rows[0]["note"], "Gadgets is in twice. Only 1.3.0 loads; the modpack's own copy stays and does nothing.");
+            assert_eq!(rows[0]["removable"], serde_json::json!([]));
+        }
+        // The pack lists the older one and ships the newer, which nothing has
+        // a record of: both are the pack's, so there is nothing to say.
+        let pack = Some(PackMods::Files { projects: [7].into(), jars: ["mods/gadgets-1.3.0.jar".to_string()].into() });
+        let listed = Addon { file_name: "gadgets-1.2.0.jar".into(), name: "Gadgets".into(), project_id: 7, enabled: true, ..Default::default() };
+        let inst = Instance { root: root.clone(), loader: "neoforge-21.1.200".into(), game_version: "1.21.1".into(), addons: vec![listed], ..Default::default() };
+        assert!(super::duplicate_rows(&inst, &pack, false).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

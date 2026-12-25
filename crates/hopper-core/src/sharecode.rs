@@ -523,6 +523,9 @@ pub fn make(inst: &Instance, job: &Job) -> anyhow::Result<Made> {
     let mut kept_cf: HashSet<u64> = HashSet::new();
     let mut kept_sha1: HashSet<String> = HashSet::new();
     let pack_project = inst.pack.as_ref().map_or(0, |p| p.project_id);
+    // The jars in the pack's own files: the pack brings them, whatever
+    // project they were matched to, so only turning one off is the player's.
+    let ships = crate::groupkey::pack_ships(inst);
     for a in &inst.addons {
         // CurseForge lists the pack's own zip among an instance's files.
         if a.class_id == cf::CLASS_MODPACKS || (pack_project != 0 && a.project_id == pack_project) {
@@ -538,6 +541,8 @@ pub fn make(inst: &Instance, job: &Job) -> anyhow::Result<Made> {
                 Some(Target::Curse(a.project_id))
             } else if let Some(h) = addon_sha1(inst, a).filter(|h| pf.sha1.contains_key(h)) {
                 kept_sha1.insert(h);
+                Some(Target::Named(a.file_name.clone()))
+            } else if a.from_pack && crate::groupkey::ships_jar(&ships, a) {
                 Some(Target::Named(a.file_name.clone()))
             } else {
                 None
@@ -571,7 +576,7 @@ pub fn make(inst: &Instance, job: &Job) -> anyhow::Result<Made> {
     let pack_names: HashSet<String> = pack.iter().flat_map(|pf| pf.sha1.values().map(|n| n.to_lowercase())).collect();
     for jar in crate::install::loose_jars(inst) {
         let name = jar.strip_suffix(".disabled").unwrap_or(&jar).to_string();
-        if !pack_names.contains(&name.to_lowercase()) && !left_out.iter().any(|n: &String| n.eq_ignore_ascii_case(&name)) {
+        if !pack_names.contains(&name.to_lowercase()) && !crate::packjar::ships(&ships, &name) && !left_out.iter().any(|n: &String| n.eq_ignore_ascii_case(&name)) {
             left_out.push(name);
         }
     }
@@ -1012,8 +1017,10 @@ pub fn apply_existing(inst: &mut Instance, share: &Share, prev: Option<&Share>, 
     // the last code listed as theirs, so mods added on this PC stay.
     let (gone, back_on) = follow_changes(&was, &now);
     let gone: Vec<Who> = to_remove(&gone, unsure).iter().filter(|w| !kept(inst, w)).cloned().collect();
+    // Their older code may have listed a jar the pack ships as their own.
+    let ships = crate::groupkey::pack_ships(inst);
     for who in &gone {
-        if let Some(i) = inst.addons.iter().position(|a| !a.from_pack && who.is(a)) {
+        if let Some(i) = inst.addons.iter().position(|a| !a.from_pack && !crate::groupkey::ships_jar(&ships, a) && who.is(a)) {
             let name = inst.addons[i].name.clone();
             crate::actor::claim_addon(&inst.addons[i]);
             if let Err(e) = crate::install::remove(inst, i) {

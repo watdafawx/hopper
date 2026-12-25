@@ -1125,7 +1125,7 @@ pub fn unknown_mods(inst: &Instance) -> Vec<Unknown> {
     let mut files: Vec<String> = inst
         .addons
         .iter()
-        .filter(|a| a.project_id == 0 && a.source.is_none() && a.folder() == "mods")
+        .filter(|a| a.folder() == "mods" && crate::packjar::is_unknown(inst.pack.as_ref(), a))
         .map(|a| a.file_name.clone())
         .collect();
     for f in crate::install::loose_jars(inst) {
