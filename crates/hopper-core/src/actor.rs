@@ -1383,7 +1383,7 @@ mod tests {
     fn waiting_files_from_before_who_asked_still_read() {
         let p: crate::modpack::Pending = serde_json::from_str(r#"{"name":"X","file_name":"x.jar","url":"u"}"#).unwrap();
         assert_eq!(p.asked, None);
-        let a = Asked { who: Who::friend("Mia", "mb1", "g1", ""), batch: "b1".into(), quiet: false, undo: true };
+        let a = Asked { who: Who::friend("Mia", "mb1", "g1", ""), batch: "b1".into(), quiet: false, undo: true, mark: None };
         let back: Asked = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
         assert_eq!(back, a);
     }
@@ -1646,6 +1646,7 @@ mod tests {
             via: String::new(),
             note: String::new(),
             put: true,
+            mark: None,
         };
         for (when, r) in [(1000, rec("x.jar", Did::Added)), (1004, rec("y.jar", Did::Off)), (1009, rec("z.jar", Did::Off))] {
             let d = root.join(crate::sync::BACKUP_DIR).join(when.to_string());
