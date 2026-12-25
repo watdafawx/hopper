@@ -1,9 +1,13 @@
-//! A Hopper Server server's Settings tab, like the panel's: a section list
-//! on the left (with "Find a setting"), one page of settings on the right.
-//! server.properties fields, memory and the Java arguments, and the address
-//! players join by wait in one save bar; start files are edited in place.
+//! A server's Settings tab, on a Hopper Server or on this PC, like the
+//! panel's: a section list on the left (with "Find a setting"), one page of
+//! settings on the right. server.properties fields, memory and the Java
+//! arguments, and the address players join by wait in one save bar; start
+//! files are edited in place. What only a Hopper Server does (addresses,
+//! sleep, copies) shows only there; what only a server Hopper hosts or
+//! Crafty and MCSS have (which Java, the panel's options), only for those.
 
 use super::motd_editor::{MotdChanged, MotdEditor};
+use super::version::{VersionEvent, VersionPage};
 use super::{Load, Target};
 use crate::java_form::JavaForm;
 use crate::store::Store;
@@ -22,10 +26,11 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hopper::configedit::secret_key;
-use hopper::hopperd::Client;
+use hopper::hopperd::PanelApi;
 use hopper::hosting::jvm::ARGS_FILE;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 /// The pages: id, label, icon, and groups of server.properties keys on
@@ -37,6 +42,7 @@ const PAGES: &[(&str, &str, IconName, &[(&str, &[&str])])] = &[
         IconName::SlidersHorizontal,
         &[("Server list", &["motd"]), ("Game", &["difficulty", "gamemode", "hardcore", "pvp", "enable-command-block"])],
     ),
+    ("version", "Version", IconName::ArrowRightLeft, &[]),
     (
         "players",
         "Players & access",
@@ -53,10 +59,10 @@ const UNITS: &[(&str, &str)] =
     &[("view-distance", "chunks"), ("simulation-distance", "chunks"), ("spawn-protection", "blocks"), ("max-players", "players")];
 
 /// Words that find a page by what's on it besides server.properties keys,
-/// and what its button in the results says. As the panel's Settings, for the
-/// pages here.
+/// and what its button in the results says. As the panel's Settings.
 const PAGE_WORDS: &[(&str, &str, &str)] = &[
     ("general", "sleep wake idle asleep clone copy template duplicate remove delete", "Sleep, clone, save as template, remove"),
+    ("version", "version minecraft loader neoforge forge fabric quilt paper purpur upgrade downgrade update", "Change Minecraft or loader version"),
     (
         "java",
         "java memory ram xmx xms gc garbage aikar zgc generator start files run.bat start.bat user_jvm_args flags jvm args arguments script command",
@@ -65,9 +71,11 @@ const PAGE_WORDS: &[(&str, &str, &str)] = &[
 ];
 
 /// The pages (index in [`PAGES`], hint) a search `q` (lower case) finds.
-fn page_hits(q: &str) -> Vec<(usize, &'static str)> {
+/// `local`: a server on this PC, whose General has no sleep or copies.
+fn page_hits(q: &str, local: bool) -> Vec<(usize, &'static str)> {
     PAGE_WORDS
         .iter()
+        .filter(|(id, ..)| !(local && *id == "general"))
         .filter(|(_, words, _)| words.split(' ').any(|w| w.starts_with(q)))
         .filter_map(|(id, _, hint)| Some((PAGES.iter().position(|p| p.0 == *id)?, *hint)))
         .collect()
@@ -202,19 +210,17 @@ struct Data {
     name: String,
     /// "2/20" for the message preview.
     players: String,
+    /// What a server on this PC runs, for ranking the Javas here.
+    minecraft: Option<String>,
 }
 
 impl Data {
     fn spec(&self, k: &str) -> Option<&Spec> {
         self.specs.iter().find(|s| s.key == k)
     }
-
-    fn alive(&self) -> bool {
-        matches!(self.state.as_str(), "running" | "starting" | "stopping")
-    }
 }
 
-fn s(v: &Value, k: &str) -> String {
+pub(super) fn s(v: &Value, k: &str) -> String {
     v[k].as_str().unwrap_or_default().to_string()
 }
 
@@ -340,9 +346,23 @@ struct Editor {
     saving: bool,
 }
 
+pub enum SettingsEvent {
+    /// A mod's page, beside the tab.
+    Peek(u64),
+}
+
+impl EventEmitter<SettingsEvent> for SettingsTab {}
+
 pub struct SettingsTab {
     store: Entity<Store>,
     target: Option<Target>,
+    /// The Servers page's controls, for the options Crafty and MCSS keep.
+    control: Entity<crate::server_control::ServerControl>,
+    /// Whether the server runs, as the Servers page knows it (None: ask
+    /// what the last load said).
+    running: Option<bool>,
+    /// The Version page.
+    version: Option<Entity<VersionPage>>,
     /// Bumped on every load, so a late answer for an old one is dropped.
     ticket: u64,
     data: Load<Data>,
@@ -359,6 +379,8 @@ pub struct SettingsTab {
     /// What the form started with: -Xmx and the arguments line (memory first).
     xmx_orig: u32,
     args_orig: String,
+    /// Another Java picked for a server Hopper hosts here.
+    java: Option<PathBuf>,
     addr_inputs: Vec<Entity<InputState>>,
     sleep_on: bool,
     sleep_min: Entity<InputState>,
@@ -383,7 +405,7 @@ pub struct SettingsTab {
 }
 
 impl SettingsTab {
-    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, control: Entity<crate::server_control::ServerControl>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a setting"));
         let sleep_min = cx.new(|cx| InputState::new(window, cx).placeholder("15"));
         let sleep_msg = cx.new(|cx| InputState::new(window, cx));
@@ -392,10 +414,23 @@ impl SettingsTab {
                 cx.notify();
             }
         };
-        let subs = vec![cx.subscribe(&search, notify), cx.subscribe(&sleep_min, notify), cx.subscribe(&sleep_msg, notify)];
+        let subs = vec![
+            cx.subscribe(&search, notify),
+            cx.subscribe(&sleep_min, notify),
+            cx.subscribe(&sleep_msg, notify),
+            // Its options are drawn on General.
+            cx.observe(&control, |this, _, cx| {
+                if this.local() && !this.hosted(cx) {
+                    cx.notify();
+                }
+            }),
+        ];
         Self {
             store,
             target: None,
+            control,
+            running: None,
+            version: None,
             ticket: 0,
             data: Load::Waiting,
             page: 0,
@@ -406,6 +441,7 @@ impl SettingsTab {
             java_form: None,
             xmx_orig: 0,
             args_orig: String::new(),
+            java: None,
             addr_inputs: Vec::new(),
             sleep_on: false,
             sleep_min,
@@ -427,15 +463,60 @@ impl SettingsTab {
         }
     }
 
-    /// Shows `target`'s Settings (again when it's the same server: a refresh).
+    /// Shows `target`'s Settings. Again when it's the same server: the form
+    /// is read again, unless it has edits not saved yet.
     pub fn show(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
-        if self.target.as_ref() != Some(&target) {
+        // The same server at another address of its panel is the same one.
+        let same = self
+            .target
+            .as_ref()
+            .is_some_and(|t| (&t.remote.id, &t.remote.panel, &t.local) == (&target.remote.id, &target.remote.panel, &target.local));
+        self.target = Some(target);
+        if !same {
             self.data = Load::Waiting;
             self.editor = None;
-            self.page = 0;
+            self.version = None;
+        } else if self.unsaved(cx) {
+            return;
         }
-        self.target = Some(target);
         self.load(window, cx);
+    }
+
+    /// The Servers page's word on whether the server runs.
+    pub fn set_running(&mut self, running: Option<bool>, cx: &mut Context<Self>) {
+        if self.running != running {
+            self.running = running;
+            self.tell_version(cx);
+            cx.notify();
+        }
+    }
+
+    fn alive(&self) -> bool {
+        self.running.unwrap_or_else(|| self.data.ready().is_some_and(|d| matches!(d.state.as_str(), "running" | "starting" | "stopping")))
+    }
+
+    fn tell_version(&self, cx: &mut Context<Self>) {
+        let alive = self.alive();
+        if let Some(v) = &self.version {
+            v.update(cx, |v, cx| v.set_alive(alive, cx));
+        }
+    }
+
+    /// A server folder on this PC, not one on a Hopper Server.
+    fn local(&self) -> bool {
+        self.target.as_ref().is_some_and(|t| t.local.is_some())
+    }
+
+    /// Hopper runs it on this PC.
+    fn hosted(&self, cx: &App) -> bool {
+        self.target.as_ref().and_then(|t| t.local.as_ref()).is_some_and(|r| self.store.read(cx).is_hosted(r))
+    }
+
+    /// Opens the page `id` (one of [`PAGES`]).
+    pub fn open_page_named(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(i) = PAGES.iter().position(|p| p.0 == id) {
+            self.open_page(i, window, cx);
+        }
     }
 
     /// Runs `work` off the UI thread with the panel's client, then `done`
@@ -444,31 +525,39 @@ impl SettingsTab {
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        work: impl FnOnce(&Client) -> anyhow::Result<T> + Send + 'static,
+        work: impl FnOnce(&dyn PanelApi) -> anyhow::Result<T> + Send + 'static,
         done: impl FnOnce(&mut Self, Result<T, String>, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let Some(t) = &self.target else { return };
-        super::call_in(window, cx, t, move |c| work(super::http(c)?), done);
+        super::call_in(window, cx, t, work, done);
     }
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.target.clone() else { return };
         self.ticket += 1;
         let ticket = self.ticket;
-        let (props, jvm, addr, summary) = (t.sp("/properties"), t.sp("/jvm"), t.sp("/address"), t.sp(""));
+        let (props, jvm, addr, summary, version) = (t.sp("/properties"), t.sp("/jvm"), t.sp("/address"), t.sp(""), t.sp("/version"));
+        let local = t.local.is_some();
+        if let Some(v) = &self.version {
+            v.update(cx, |v, cx| v.load(cx));
+        }
         self.work(
             window,
             cx,
             move |c| {
                 let p = c.get(&props)?;
-                Ok((p, c.get(&jvm).ok(), c.get(&addr).ok(), c.get("/router").ok(), c.get(&summary).ok()))
+                // Addresses are a Hopper Server's; which Minecraft it's for only
+                // matters where the Java is picked.
+                let (addr, router) = if local { (None, None) } else { (c.get(&addr).ok(), c.get("/router").ok()) };
+                let minecraft = if local { c.get(&version).ok().map(|v| s(&v["installed"], "minecraft")) } else { None };
+                Ok((p, c.get(&jvm).ok(), addr, router, c.get(&summary).ok(), minecraft.filter(|m| !m.is_empty())))
             },
             move |this, r, window, cx| {
                 if this.ticket != ticket {
                     return;
                 }
                 match r {
-                    Ok((p, jvm, addr, router, summary)) => {
+                    Ok((p, jvm, addr, router, summary, minecraft)) => {
                         let specs = parse_specs(&p);
                         let mut orig = strings(&p["values"]);
                         for sp in &specs {
@@ -495,11 +584,14 @@ impl SettingsTab {
                                     format!("{on}/{}", v["max_players"].as_u64().unwrap_or(20))
                                 })
                                 .unwrap_or_default(),
+                            minecraft,
                         };
                         this.data = Load::Ready(data);
                         this.error = None;
                         this.dns = None;
                         this.reset_form(window, cx);
+                        this.want_version(window, cx);
+                        this.tell_version(cx);
                     }
                     Err(e) => {
                         if this.data.ready().is_none() {
@@ -513,12 +605,28 @@ impl SettingsTab {
         );
     }
 
-    /// The form back to what the panel has.
+    /// Makes the Version page once the server's name is known.
+    fn want_version(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (None, Some(t), Some(d)) = (&self.version, self.target.clone(), self.data.ready()) else { return };
+        let (store, name, alive) = (self.store.clone(), d.name.clone(), self.alive());
+        let page = cx.new(|cx| VersionPage::new(store, t, name, alive, cx));
+        cx.subscribe_in(&page, window, |this, _, e: &VersionEvent, window, cx| match e {
+            // Its start files may be others now; edits here stay.
+            VersionEvent::Changed if !this.edited(cx) => this.load(window, cx),
+            VersionEvent::Changed => {}
+            VersionEvent::Peek(project) => cx.emit(SettingsEvent::Peek(*project)),
+        })
+        .detach();
+        self.version = Some(page);
+    }
+
+    /// The form back to what the server has.
     fn reset_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.data.ready() else { return };
         self.values = d.orig.clone();
         self.port_clash = None;
         self.port_ticket += 1;
+        self.java = None;
         let mut subs = Vec::new();
         let mut inputs = HashMap::new();
         for k in d.orig.keys() {
@@ -613,8 +721,9 @@ impl SettingsTab {
         self.addr_inputs.push(input);
     }
 
-    /// Asks the panel whether a new port clashes with another server there (or
-    /// anything listening), once typing pauses.
+    /// Asks whether a new port clashes with another server on the same machine
+    /// (or anything listening), once typing pauses: the panel, or this PC for a
+    /// server Hopper hosts here.
     fn check_port(&mut self, cx: &mut Context<Self>) {
         self.port_clash = None;
         self.port_ticket += 1;
@@ -622,6 +731,12 @@ impl SettingsTab {
         let was = self.data.ready().and_then(|d| d.orig.get("server-port")).and_then(|p| p.trim().parse().ok());
         let port = self.values.get("server-port").and_then(|p| p.trim().parse::<u16>().ok()).filter(|p| *p > 0 && Some(*p) != was);
         let (Some(port), Some(t)) = (port, self.target.clone()) else { return };
+        let here = match &t.local {
+            Some(root) if self.store.read(cx).is_hosted(root) => Some(self.store.read(cx).hosted_ports(Some(root))),
+            // Run by something else, maybe on another PC: Hopper can't tell.
+            Some(_) => return,
+            None => None,
+        };
         let path = port_check_path(t.id(), port);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
@@ -629,12 +744,22 @@ impl SettingsTab {
                 if this.port_ticket != ticket {
                     return;
                 }
-                super::get(cx, &t, path, move |this, r, _| {
+                let work = move |c: &dyn PanelApi| match here {
+                    Some(used) => {
+                        let c = hopper::hosting::ports::check_here(port, &used);
+                        Ok(c.message(port, "this PC").map(|m| (m, c.suggest)))
+                    }
+                    None => {
+                        let v = c.get(&path)?;
+                        Ok(v["message"].as_str().map(|m| (m.to_string(), v["suggest"].as_u64().map(|p| p as u16))))
+                    }
+                };
+                super::call(cx, &t, work, move |this, r, _| {
                     // A panel too old to check says nothing.
                     if this.port_ticket == ticket
-                        && let Ok(v) = r
+                        && let Ok(clash) = r
                     {
-                        this.port_clash = v["message"].as_str().map(|m| (m.to_string(), v["suggest"].as_u64().map(|p| p as u16)));
+                        this.port_clash = clash;
                     }
                 });
             })
@@ -723,10 +848,22 @@ impl SettingsTab {
         }
     }
 
-    /// Edits not saved yet (or an editor open): a change made elsewhere
-    /// doesn't replace them.
+    /// Edits not saved yet, an editor open, or a version picked or being
+    /// changed to: a change made elsewhere doesn't replace them, and leaving
+    /// the server keeps them.
     pub fn unsaved(&self, cx: &App) -> bool {
+        self.edited(cx) || self.version.as_ref().is_some_and(|v| v.read(cx).pending())
+    }
+
+    fn edited(&self, cx: &App) -> bool {
         self.editor.is_some() || !self.changes(cx).is_empty()
+    }
+
+    /// Ctrl+S: what the save bar's button does, when there is something to save.
+    pub fn save_if_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.saving && !self.changes(cx).is_empty() {
+            self.save(window, cx);
+        }
     }
 
     /// Names of everything unsaved, for the save bar.
@@ -735,6 +872,9 @@ impl SettingsTab {
         let (mem, args) = self.jvm_changed(cx);
         if mem {
             out.push("memory".into());
+        }
+        if self.java.is_some() {
+            out.push("Java".into());
         }
         if args {
             out.push("Java arguments".into());
@@ -774,6 +914,9 @@ impl SettingsTab {
                 let text = flags.iter().map(|f| hopper::hosting::jvm::quote(f)).collect::<Vec<_>>().join("\n");
                 jvm.insert("flags_text".into(), json!(text));
             }
+        }
+        if let Some(java) = &self.java {
+            jvm.insert("java".into(), json!(java));
         }
         let (a, sl) = self.addr_changed(cx);
         // Wake settings only to a Hopper Server that has them.
@@ -817,8 +960,12 @@ impl SettingsTab {
                 this.saving = false;
                 match r {
                     Ok(restart) => {
+                        if this.local() {
+                            // The header and the other servers' port checks read it from the list.
+                            this.store.update(cx, |s, _| s.rediscover_servers());
+                        }
                         window.push_notification(
-                            Notification::success(if restart { "Saved. Restart the server to apply." } else { "Saved." }),
+                            Notification::success(if restart || this.alive() { "Saved. Restart the server to apply." } else { "Saved." }),
                             cx,
                         );
                         this.load(window, cx);
@@ -889,6 +1036,9 @@ impl SettingsTab {
 
     fn pick_icon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.target.clone() else { return };
+        if let Some(root) = target.local {
+            return crate::icon_pick::open_server_of(self.store.clone(), root, window, cx);
+        }
         // The panel's next report brings the new picture to every view.
         crate::icon_pick::open_server(target, |_, _, _| {}, window, cx);
     }
@@ -944,14 +1094,15 @@ impl SettingsTab {
                 match r {
                     Ok(v) => match v["result"].as_str().unwrap_or_default() {
                         "conflict" => {
-                            ed.error = Some("It changed on the panel since you opened it. Save again to overwrite it.".into());
+                            let at = if this.target.as_ref().is_some_and(|t| t.local.is_some()) { "" } else { " on the panel" };
+                            ed.error = Some(format!("It changed{at} since you opened it. Save again to overwrite it."));
                             ed.force = true;
                         }
                         "invalid" => ed.error = Some(s(&v, "error")),
                         _ => {
                             let name = ed.path.clone();
                             this.editor = None;
-                            let running = this.data.ready().is_some_and(|d| d.alive());
+                            let running = this.alive();
                             window.push_notification(
                                 Notification::success(if running {
                                     format!("Saved {name}. Restart the server to apply.")
@@ -1022,7 +1173,7 @@ impl SettingsTab {
     }
 
     /// A dropdown of `items` (label, checked, enabled).
-    fn dropdown(
+    pub(super) fn dropdown(
         id: ElementId,
         label: String,
         items: Vec<(String, bool, bool)>,
@@ -1171,9 +1322,9 @@ impl SettingsTab {
                     .pb_2()
                     .child(widgets::search_input(&self.search).small().prefix(Icon::new(IconName::Search).small()).cleanable(true)),
             )
-            .children(PAGES.iter().enumerate().map(|(i, (id, label, icon, _))| {
+            .children(PAGES.iter().enumerate().map(|(i, (id, _, icon, _))| {
                 let active = !searching && i == self.page;
-                let label = if *id == "all" && all > 0 { format!("{label} {all}") } else { label.to_string() };
+                let label = if *id == "all" && all > 0 { format!("{} {all}", self.page_label(i)) } else { self.page_label(i).to_string() };
                 h_flex()
                     .id(ElementId::Name(format!("settings-page:{id}").into()))
                     .h(rems(2.))
@@ -1193,7 +1344,7 @@ impl SettingsTab {
     /// A page the search found, as a button that opens it.
     fn page_hit(&self, i: usize, hint: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let (id, label, icon, _) = &PAGES[i];
+        let (id, _, icon, _) = &PAGES[i];
         h_flex()
             .id(ElementId::Name(format!("settings-hit:{id}").into()))
             .mb_1p5()
@@ -1207,10 +1358,23 @@ impl SettingsTab {
             .clickable(cx)
             .hover(|s| widgets::row_hover(s, cx))
             .child(Icon::new(icon.clone()).small().flex_none().text_color(theme.muted_foreground))
-            .child(div().flex_none().child(*label))
+            .child(div().flex_none().child(self.page_label(i)))
             .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(hint))
             .on_click(cx.listener(move |this, _, window, cx| this.open_page(i, window, cx)))
             .into_any_element()
+    }
+
+    /// Page `i`'s name: a server on this PC has no addresses there.
+    fn page_label(&self, i: usize) -> &'static str {
+        match PAGES[i].0 {
+            "network" if self.local() => "Network",
+            _ => PAGES[i].1,
+        }
+    }
+
+    /// Not on an SFTP or FTP site, whose folder here is only a copy.
+    fn can_change_icon(&self, cx: &App) -> bool {
+        self.target.as_ref().and_then(|t| t.local.as_ref()).is_none_or(|r| crate::icon_pick::server_can_change(self.store.read(cx), r))
     }
 
     fn open_page(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1250,7 +1414,7 @@ impl SettingsTab {
     fn java_page(&self, d: &Data, rem: Pixels, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let Some(j) = d.jvm.clone() else {
-            return vec![sentence("The panel didn't say how this server starts.", cx).into_any_element()];
+            return vec![sentence("Hopper can't tell how this server starts.", cx).into_any_element()];
         };
         let mut out = vec![Self::heading("Memory", cx).into_any_element()];
         let parts = self.java_form.as_ref().map(|f| f.update(cx, |f, cx| f.parts(rem, cx)));
@@ -1284,28 +1448,7 @@ impl SettingsTab {
                 .into_any_element()
         });
         out.push(Self::heading("Java", cx).into_any_element());
-        let java = j.java.clone().unwrap_or_else(|| "java on PATH".into());
-        out.push(
-            Self::row(
-                Self::label("Java"),
-                Some(match j.java_major {
-                    Some(m) => format!("Java {m}: the one the server starts with"),
-                    None => "Version unknown: the one the server starts with".into(),
-                }),
-                None,
-                div()
-                    .max_w(rems(24.))
-                    .truncate()
-                    .text_sm()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_color(theme.muted_foreground)
-                    .child(java)
-                    .into_any_element(),
-                false,
-                cx,
-            )
-            .into_any_element(),
-        );
+        out.push(if self.hosted(cx) { self.java_pick(d, &j, rem, cx) } else { self.java_shown(&j, cx) });
         out.push(Self::heading("Java arguments", cx).into_any_element());
         out.push(
             div()
@@ -1320,10 +1463,72 @@ impl SettingsTab {
         out
     }
 
+    /// Which Java the server starts with, where Hopper can't change it.
+    fn java_shown(&self, j: &Jvm, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        Self::row(
+            Self::label("Java"),
+            Some(match j.java_major {
+                Some(m) => format!("Java {m}: the one the server starts with"),
+                None => "Version unknown: the one the server starts with".into(),
+            }),
+            None,
+            div()
+                .max_w(rems(24.))
+                .truncate()
+                .text_sm()
+                .font_family(theme.mono_font_family.clone())
+                .text_color(theme.muted_foreground)
+                .child(j.java.clone().unwrap_or_else(|| "java on PATH".into()))
+                .into_any_element(),
+            false,
+            cx,
+        )
+        .into_any_element()
+    }
+
+    /// Which Java a server Hopper hosts here starts with, to pick another.
+    fn java_pick(&self, d: &Data, j: &Jvm, rem: Pixels, cx: &mut Context<Self>) -> AnyElement {
+        let saved = j.java.clone().map(PathBuf::from);
+        let view = cx.entity();
+        let on_pick = Rc::new(move |java: PathBuf, _: &mut Window, cx: &mut App| view.update(cx, |this, cx| this.set_java(java, cx)));
+        let p = crate::host_dialog::java_pick(&self.store, self.java.clone().or(saved), d.minecraft.clone(), rem, on_pick, cx);
+        Self::row(Self::label("Java"), Some(p.note), None, p.control, self.java.is_some(), cx)
+            .when_some(p.warning, |r, w| r.flex_wrap().gap_y_2().child(div().w_full().text_sm().text_color(cx.theme().warning).child(w)))
+            .into_any_element()
+    }
+
+    fn set_java(&mut self, java: PathBuf, cx: &mut Context<Self>) {
+        use hopper::hosting::script::console_java;
+        let Some(j) = self.data.ready().and_then(|d| d.jvm.as_ref()) else { return };
+        let saved = j.java.as_deref().map(|p| console_java(std::path::Path::new(p)));
+        let picked = Some(console_java(&java)) != saved;
+        // The generator writes for the picked one.
+        let target = if picked {
+            self.store.read(cx).javas().and_then(|l| l.iter().find(|i| i.exe == java)).map(hopper::jvm_args::Target::of)
+        } else {
+            Some(j.target)
+        };
+        self.java = picked.then_some(java);
+        if let (Some(f), Some(t)) = (&self.java_form, target) {
+            f.update(cx, |f, cx| f.set_target(Some(t), cx));
+        }
+        cx.notify();
+    }
+
+    /// Crafty's and MCSS's own options for a server they run.
+    fn panel_options(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if !self.local() || self.hosted(cx) {
+            return Vec::new();
+        }
+        let Some((panel, body)) = self.control.update(cx, |c, cx| c.options_view(window, cx)) else { return Vec::new() };
+        vec![Self::heading(panel, cx).into_any_element(), div().px_2().pt_2().child(body).into_any_element()]
+    }
+
     fn files_page(&self, d: &Data, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let Some(j) = d.jvm.clone() else {
-            return vec![sentence("The panel didn't say how this server starts.", cx).into_any_element()];
+            return Vec::new();
         };
         let mut out = vec![Self::heading("How the server starts", cx).into_any_element()];
         let mut shown: Vec<&str> = Vec::new();
@@ -1669,7 +1874,7 @@ impl SettingsTab {
             out.push(div().px_2().child(sentence("This panel doesn't have server addresses.", cx)).into_any_element());
             return out;
         };
-        let alive = d.alive();
+        let alive = self.alive();
         let mut col = v_flex().gap_2().px_2();
         if router.enabled && a.port == a.router_port {
             col = col.child(
@@ -1835,6 +2040,10 @@ impl Render for SettingsTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rem = window.rem_size();
         let theme = cx.theme().clone();
+        if let (true, Load::Failed(e)) = (self.local(), &self.data) {
+            let e = widgets::empty_state(IconName::TriangleAlert, "Can't read this server's settings", Some(e.clone().into()), cx);
+            return div().size_full().p_4().child(e).into_any_element();
+        }
         if let Some(e) = super::load_state(&self.data, cx) {
             return div().size_full().p_4().child(e).into_any_element();
         }
@@ -1854,7 +2063,7 @@ impl Render for SettingsTab {
                         .contains(&query)
                 })
                 .collect();
-            let pages = page_hits(&query);
+            let pages = page_hits(&query, self.local());
             let raw = self.search.read(cx).value().trim().to_string();
             // "0 settings" over a page that has it would say it isn't there.
             if !hits.is_empty() || pages.is_empty() {
@@ -1876,24 +2085,27 @@ impl Render for SettingsTab {
                 body.push(self.field(&k, rem, cx));
             }
         } else {
-            let (id, label, _, groups) = PAGES[self.page.min(PAGES.len() - 1)];
-            body.push(div().px_2().text_lg().font_semibold().child(label).into_any_element());
+            let (id, _, _, groups) = PAGES[self.page.min(PAGES.len() - 1)];
+            body.push(div().px_2().text_lg().font_semibold().child(self.page_label(self.page.min(PAGES.len() - 1))).into_any_element());
             for (heading, keys) in groups {
                 body.push(Self::heading(heading, cx).into_any_element());
                 for k in *keys {
                     body.push(self.field(k, rem, cx));
                 }
-                if id == "general" && *heading == "Server list" {
+                if id == "general" && *heading == "Server list" && self.can_change_icon(cx) {
                     body.push(self.icon_row(cx));
                 }
             }
             match id {
                 "general" => {
                     body.extend(self.sleep(&d, cx));
-                    if let Some(t) = self.target.clone() {
-                        body.extend(super::copy_remove::rows(&t, &self.store, d.alive(), cx));
+                    if let Some(t) = self.target.clone().filter(|t| t.local.is_none()) {
+                        body.extend(super::copy_remove::rows(&t, &self.store, self.alive(), cx));
                     }
+                    body.extend(self.panel_options(window, cx));
                 }
+                "version" => body.extend(self.version.clone().map(IntoElement::into_any_element)),
+                "network" if self.local() => {}
                 "network" => {
                     body.extend(self.address(&d, cx));
                     body.extend(self.sleep_pointer(&d, cx));
@@ -1915,7 +2127,7 @@ impl Render for SettingsTab {
             }
         }
         let changes = self.changes(cx);
-        let alive = self.data.ready().is_some_and(|d| d.alive());
+        let alive = self.alive();
         let bar = (!changes.is_empty()).then(|| self.save_bar(&changes, alive, cx));
 
         h_flex()
@@ -1957,10 +2169,13 @@ mod tests {
 
     #[test]
     fn a_search_finds_the_pages_that_arent_properties() {
-        let ids = |q: &str| page_hits(q).iter().map(|(i, _)| PAGES[*i].0).collect::<Vec<_>>();
+        let ids = |q: &str| page_hits(q, false).iter().map(|(i, _)| PAGES[*i].0).collect::<Vec<_>>();
         assert_eq!(ids("memory"), ["java"]);
         assert_eq!(ids("sleep"), ["general"]);
         assert_eq!(ids("clon"), ["general"]);
+        assert_eq!(ids("neoforge"), ["version"]);
+        // Nothing sleeps or is copied on this PC.
+        assert!(page_hits("sleep", true).is_empty() && page_hits("minecraft", true).len() == 1);
         assert!(ids("view-distance").is_empty());
         // Every page named here exists.
         assert!(PAGE_WORDS.iter().all(|(id, ..)| PAGES.iter().any(|p| p.0 == *id)));

@@ -470,7 +470,7 @@
   {:else if tab === 'schedule'}
     <div class="full scroll"><Schedule server={s} /></div>
   {:else if tab === 'settings'}
-    <div class="full scroll">{#key path}<Settings server={s} start={path} />{/key}</div>
+    <div class="full scroll"><Settings server={s} start={path} /></div>
   {:else}
   <div class="split">
     <div class="main">

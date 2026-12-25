@@ -613,7 +613,7 @@ fn start_zip_job(app: &Arc<App>, b: ZipBody) -> ApiResult<u64> {
             _ => anyhow::bail!("Hopper can't tell which Minecraft and loader this zip is for: pick them."),
         };
         let name = if b.name.trim().is_empty() { info.name.clone() } else { b.name.clone() };
-        let java = crate::manage_api::java_for(&mc, job)?;
+        let java = hopper_core::hosting::settings_api::java_for(&mc, job)?;
         let memory = b.memory_mb.or(info.target.as_ref().map(|t| t.recommended_mb).filter(|m| *m >= 2048).map(|m| hopper_core::hosting::default_memory_mb(true, m)));
         let mut o = options(&c, &name, &mc, ServerLoader::from_instance(&loader)?, &java, memory, b.port, &b.motd);
         o.icon = crate::manage_api::sent_icon(&b.icon);
@@ -810,7 +810,7 @@ async fn create_from_pack(State(app): State<Arc<App>>, headers: HeaderMap, metho
         };
         if let Some(files) = files {
             let t = hopper_core::hosting::pack_target(&files, job)?;
-            let java = crate::manage_api::java_for(&t.mc_version, job)?;
+            let java = hopper_core::hosting::settings_api::java_for(&t.mc_version, job)?;
             let memory = b.memory_mb.or(Some(t.recommended_mb).filter(|m| *m >= 2048).map(|m| hopper_core::hosting::default_memory_mb(true, m)));
             let mut o = options(&c, &b.name, &t.mc_version, ServerLoader::from_instance(&t.loader)?, &java, memory, b.port, &b.motd);
             o.icon = crate::manage_api::sent_icon(&b.icon);
@@ -834,7 +834,7 @@ async fn create_from_pack(State(app): State<Arc<App>>, headers: HeaderMap, metho
             return Err(cf::WebsiteOnly::of(&pack, &file).into());
         }
         let mc = mc_of(&file.game_versions);
-        let java = crate::manage_api::java_for(&mc, job)?;
+        let java = hopper_core::hosting::settings_api::java_for(&mc, job)?;
         // The pack's own Minecraft and loader replace these.
         // A client pack is modded: its default memory, not vanilla's.
         let memory = b.memory_mb.or(Some(hopper_core::hosting::default_memory_mb(true, 0)));

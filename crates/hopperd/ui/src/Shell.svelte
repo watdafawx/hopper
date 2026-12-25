@@ -316,7 +316,7 @@
       }
       const to = location.hash.slice(1) || '/';
       const g = leave.guard;
-      if (g?.blocked() && to !== route) {
+      if (to !== route && g?.blocked(to)) {
         const at = history.state?.hopperNav;
         restoring = true;
         if (typeof at === 'number' && at !== navPos) history.go(navPos - at);

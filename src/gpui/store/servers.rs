@@ -483,6 +483,12 @@ impl Store {
         !h.trim().is_empty() && root.starts_with(h.trim())
     }
 
+    /// The servers Hopper hosts on this PC and their ports, but the one in
+    /// `skip`: what a port typed here can clash with.
+    pub fn hosted_ports(&self, skip: Option<&Path>) -> Vec<(String, u16)> {
+        self.servers.iter().filter(|s| Some(s.root.as_path()) != skip && self.is_hosted(&s.root)).map(|s| (s.name.clone(), s.port())).collect()
+    }
+
     /// Why crash restarts stopped for a hosted server, if they did.
     pub fn schedule_gave_up(&self, root: &Path) -> Option<String> {
         self.scheduler.as_ref()?.gave_up(root)

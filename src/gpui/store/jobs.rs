@@ -238,6 +238,11 @@ impl Store {
         self.jobs.start(title)
     }
 
+    /// [`Self::start_job`] kept off the task list unless it fails.
+    pub fn start_quiet_job(&self, title: impl Into<String>) -> Job {
+        self.jobs.start_quiet(title)
+    }
+
     /// A job's progress (0..=1, when known) and whether it ended (and how).
     pub fn job_state(&self, id: u64) -> Option<hopper::jobs::JobState> {
         self.jobs.get(id)

@@ -35,6 +35,7 @@ pub mod router;
 pub mod schedule;
 pub mod script;
 pub mod server_pack;
+pub mod settings_api;
 pub mod version_change;
 pub mod voice_mods;
 pub mod worlds;

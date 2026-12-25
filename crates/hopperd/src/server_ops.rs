@@ -17,7 +17,8 @@ use axum::http::{HeaderMap, Method};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use hopper_core::hosting::clone;
-use hopper_core::hosting::version_change::{self as vc, ModFit};
+use hopper_core::hosting::settings_api::{self, Pick, VersionChange};
+use hopper_core::hosting::version_change as vc;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path as FsPath, PathBuf};
@@ -225,29 +226,7 @@ async fn from_template(State(app): State<Arc<App>>, headers: HeaderMap, method: 
 async fn version(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
     let root = e.root.clone();
-    let v = blocking(move || {
-        let have = vc::installed(&root);
-        let java = hopper_core::hosting::script::read_launch(&root).ok().map(|(l, _)| l.java);
-        let major = java.as_deref().and_then(hopper_core::java::inspect).map(|j| j.major);
-        let record = vc::Record::load(&root).map(|r| {
-            let ran = r.ran_since(&root);
-            let mut v = serde_json::to_value(&r).unwrap_or_default();
-            v["ran_since"] = json!(ran);
-            v["ok"] = json!(r.ok());
-            v["can_undo"] = json!(r.can_undo());
-            v
-        });
-        Ok(json!({
-            "installed": have,
-            "label": have.label(),
-            "pack": hopper_core::server_pack_update::recorded(&root).is_some(),
-            "risk": { "title": hopper_core::mc_change::RISK_TITLE, "points": hopper_core::mc_change::RISKS, "ack": hopper_core::mc_change::RISK_ACK, "button": hopper_core::mc_change::RISK_BUTTON },
-            "java": java.map(|j| j.to_string_lossy().into_owned()),
-            "java_major": major,
-            "record": record,
-        }))
-    })
-    .await?;
+    let v = blocking(move || Ok(settings_api::version(&root))).await?;
     Ok(Json(v))
 }
 
@@ -288,124 +267,26 @@ async fn loader_log(State(app): State<Arc<App>>, headers: HeaderMap, method: Met
     Ok(Json(v))
 }
 
-#[derive(Deserialize)]
-struct VersionBody {
-    minecraft: String,
-    #[serde(default)]
-    loader_version: String,
-}
-
-fn target(have: &vc::Installed, b: &VersionBody) -> ApiResult<hopper_core::hosting::ServerLoader> {
-    // A server whose Minecraft Hopper can't tell sends none.
-    let ok = |v: &str| v.is_empty() || hopper_core::hosting::create::valid_version(v);
-    if !ok(b.loader_version.trim()) || !ok(&b.minecraft) {
-        return Err(bad("That isn't a version."));
-    }
-    if have.kind.is_empty() {
-        return Err(bad("Hopper can't tell what this server runs, so it can't change its version."));
-    }
-    vc::loader_for(&have.kind, b.loader_version.trim()).map_err(|e| bad(format!("{e:#}")))
-}
-
 /// What changing would mean: Java, the loader's changelog, mods.
-async fn version_check(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>, Json(b): Json<VersionBody>) -> ApiResult<Json<Value>> {
+async fn version_check(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>, Json(b): Json<Pick>) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
-    let have = vc::installed(&e.root);
-    target(&have, &b)?;
+    settings_api::version_target(&vc::installed(&e.root), &b).map_err(|e| bad(format!("{e:#}")))?;
     let instance = crate::mods_api::instance_of(&e).ok();
     let root = e.root.clone();
     let job = crate::pack_api::spawn(&app, format!("Checking {} on Minecraft {}", e.name, b.minecraft), move |job| {
-        let need = hopper_core::java::recommended_major(&b.minecraft);
-        let java = hopper_core::hosting::script::read_launch(&root).ok().map(|(l, _)| l.java);
-        let bare = java.as_deref().is_some_and(hopper_core::hosting::script::is_bare_java);
-        let major = java.as_deref().and_then(hopper_core::java::inspect).map(|j| j.major);
-        let installed_java = hopper_core::java::best(&hopper_core::java::detect(FsPath::new("")), &b.minecraft, hopper_core::java::Side::Server)
-            .map(|r| r.install.major);
-        let to_version = b.loader_version.trim().to_string();
-        let changes = if b.minecraft == have.minecraft && !have.version.is_empty() && !to_version.is_empty() && matches!(have.kind.as_str(), "neoforge" | "forge" | "fabric") {
-            job.detail("Reading the loader's changelog");
-            hopper_core::loader_changes::between(&have.kind, &have.minecraft, &have.version, &to_version)
-                .map(|v| v.into_iter().map(|c| json!({ "version": c.version, "text": c.text })).collect::<Vec<_>>())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let mods: Vec<ModFit> = match &instance {
-            Some(inst) if b.minecraft != have.minecraft => {
-                job.detail("Looking up mods for the new version");
-                let to = vc::Installed { minecraft: b.minecraft.clone(), kind: have.kind.clone(), version: to_version.clone() };
-                vc::mod_check_with(inst, &b.minecraft, &to.instance_loader(), &|i, n| job.progress(i, n))
-            }
-            _ => Vec::new(),
-        };
-        let jars = std::fs::read_dir(root.join("mods")).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".jar")).count();
-        let sizes = hopper_core::hosting::clone::sizes(&root);
-        Ok(json!({
-            "same_minecraft": b.minecraft == have.minecraft,
-            "java": { "need": need, "have": major, "bare": bare, "ok": bare || major.is_some_and(|m| m >= need), "installed": installed_java },
-            "changes": changes,
-            "mods": mods,
-            "mod_count": jars,
-            "backup_size": sizes.total,
-        }))
+        settings_api::version_check(&root, instance.as_ref(), &b, job)
     });
     Ok(Json(json!({ "job": job })))
 }
 
-#[derive(Deserialize)]
-struct ChangeBody {
-    minecraft: String,
-    #[serde(default)]
-    loader_version: String,
-    /// The mod check's answer (Minecraft changes).
-    #[serde(default)]
-    mods: Vec<ModFit>,
-    #[serde(default)]
-    update_mods: bool,
-    #[serde(default)]
-    off_none: bool,
-    #[serde(default)]
-    off_unknown: bool,
-    /// Back the whole server up first (the "Back up the server first"
-    /// tick; off unless the person asks). Without it a Minecraft change
-    /// can't be undone.
-    #[serde(default)]
-    backup_first: bool,
-    /// Ticked "I understand" (a modpack's own Minecraft changes).
-    #[serde(default)]
-    pack_ack: bool,
-}
-
-async fn version_change(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>, Json(b): Json<ChangeBody>) -> ApiResult<Json<Value>> {
+async fn version_change(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>, Json(b): Json<VersionChange>) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
     stopped(&e)?;
-    let have = vc::installed(&e.root);
-    let vb = VersionBody { minecraft: b.minecraft.clone(), loader_version: b.loader_version.clone() };
-    let loader = target(&have, &vb)?;
-    if hopper_core::server_pack_update::recorded(&e.root).is_some() && b.minecraft != have.minecraft && !b.pack_ack {
-        return Err(bad(format!("Tick \"{}\" first: this changes a modpack's own Minecraft.", hopper_core::mc_change::RISK_ACK)));
-    }
+    settings_api::check_change(&e.root, &b).map_err(|e| bad(format!("{e:#}")))?;
     let by = crate::mods_api::changer(&app, &headers, &method);
     let (root, sid, name, a) = (e.root.clone(), e.id.clone(), e.name.clone(), app.clone());
-    let same_mc = b.minecraft == have.minecraft;
     let job = crate::pack_api::spawn(&app, format!("Changing {name}'s version"), move |job| {
-        let java = crate::manage_api::java_for(&b.minecraft, job)?;
-        let change = vc::Change { minecraft: b.minecraft.clone(), loader, version: b.loader_version.trim().to_string(), java, backup: b.backup_first };
-        let mut r = vc::change(&root, &change, job)?;
-        if !same_mc && !b.mods.is_empty() {
-            // History's Undo all puts this back: the server's loader as a
-            // kind and version ("neoforge-21.1.200", "vanilla-").
-            let mark = hopper_core::backups::McMark {
-                to: r.to.minecraft.clone(),
-                to_loader: format!("{}-{}", r.to.kind, r.to.version),
-                from: r.from.minecraft.clone(),
-                from_loader: format!("{}-{}", r.from.kind, r.from.version),
-                undone: false,
-            };
-            let done = vc::apply_mods(&root, &mark, &b.mods, b.update_mods, b.off_none, b.off_unknown, by, job);
-            r.notes.extend(done.notes());
-            r.save(&root)?;
-        }
+        let r = settings_api::change_version(&root, b, by, job)?;
         crate::mods_api::forget_updates(&sid);
         a.servers.reload_info(&sid);
         a.refresh.notify_one();
@@ -415,44 +296,18 @@ async fn version_change(State(app): State<Arc<App>>, headers: HeaderMap, method:
     Ok(Json(json!({ "job": job })))
 }
 
-/// History's Undo all on a Minecraft change of the stopped server in
-/// `root`: installs the version and loader it was on before (`m.from`),
-/// as the Version page changes it, without a backup. `Moved` when the
-/// server was changed again since, `Unknown` when History doesn't know what
-/// it was on.
-pub(crate) fn put_minecraft_back(root: &FsPath, m: &hopper_core::backups::McMark, job: &hopper_core::jobs::Job) -> anyhow::Result<hopper_core::undo::PackRestore> {
-    use hopper_core::undo::PackRestore;
-    if !m.can_put_back() {
-        return Ok(PackRestore::Unknown);
-    }
-    let have = vc::installed(root);
-    if have.minecraft != m.to {
-        return Ok(PackRestore::Moved { version: have.minecraft });
-    }
-    let (kind, version) = m.from_loader.split_once('-').unwrap_or((m.from_loader.as_str(), ""));
-    let loader = vc::loader_for(kind, version)?;
-    let java = crate::manage_api::java_for(&m.from, job)?;
-    let change = vc::Change { minecraft: m.from.clone(), loader, version: version.to_string(), java, backup: false };
-    vc::change(root, &change, job)?;
-    Ok(PackRestore::Restored { version: m.from.clone() })
-}
-
 async fn version_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
     stopped(&e)?;
-    match vc::Record::load(&e.root) {
-        None => return Err(bad("There's no version change to undo.")),
-        Some(r) if !r.can_undo() => return Err(bad("No backup was made before this Minecraft change, so it can't be undone.")),
-        Some(_) => {}
-    }
+    settings_api::check_undo(&e.root).map_err(|e| bad(format!("{e:#}")))?;
     let (root, sid, name, a) = (e.root.clone(), e.id.clone(), e.name.clone(), app.clone());
     let job = crate::pack_api::spawn(&app, format!("Undoing {name}'s version change"), move |job| {
-        let r = vc::undo(&root, job)?;
+        let r = settings_api::undo_version(&root, job)?;
         crate::mods_api::forget_updates(&sid);
         a.servers.reload_info(&sid);
         a.refresh.notify_one();
-        log::info!("{name}: back to {} on {}", r.from.label(), r.from.minecraft);
-        Ok(json!({ "label": r.from.label(), "minecraft": r.from.minecraft }))
+        log::info!("{name}: back to {} on {}", r["label"], r["minecraft"]);
+        Ok(r)
     });
     Ok(Json(json!({ "job": job })))
 }
@@ -460,17 +315,6 @@ async fn version_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: M
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_versions_are_changed_to() {
-        let have = vc::Installed { kind: "neoforge".into(), ..Default::default() };
-        let to = |mc: &str, v: &str| target(&have, &VersionBody { minecraft: mc.into(), loader_version: v.into() }).is_ok();
-        assert!(to("1.21.1", "21.1.256") && to("26.1", " 26.1.0.0-alpha.1+snapshot-1 ") && to("", "21.1.256"));
-        for v in ["..", "21.1/../x", "21.1..1", "-21.1", "21.1\"", "21.1 & calc", "21.1\nx"] {
-            assert!(!to("1.21.1", v), "{v}");
-            assert!(!to(v, "21.1.256"), "{v}");
-        }
-    }
 
     /// Every route that takes a version refuses one that could be a path,
     /// before it starts anything.

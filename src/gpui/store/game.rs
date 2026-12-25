@@ -571,7 +571,10 @@ impl Store {
         if was.is_none_or(|was| was == (inst.game_version.clone(), inst.loader.clone())) {
             return;
         }
-        self.install_loader(inst.clone());
+        // A server on this PC got its own version back already (`queue_undo`).
+        if self.server(root).is_none() {
+            self.install_loader(inst.clone());
+        }
         self.recheck_pack(root);
     }
 
