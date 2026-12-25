@@ -809,6 +809,9 @@ async fn search(
 struct InstallBody {
     #[serde(deserialize_with = "de_id")]
     project_id: u64,
+    /// The version picked (Browse › Files); none takes the newest that fits.
+    #[serde(default)]
+    file: Option<String>,
 }
 
 async fn install_mod(
@@ -819,6 +822,7 @@ async fn install_mod(
     Json(b): Json<InstallBody>,
 ) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
+    let picked: Option<u64> = b.file.as_deref().map(|f| f.trim().parse().map_err(|_| bad("Which version?"))).transpose()?;
     forget_updates(&id);
     let by = changer(&app, &headers, &method);
     let job = crate::pack_api::spawn(&app, format!("Adding a mod to {}", e.name), move |job| {
@@ -827,11 +831,14 @@ async fn install_mod(
         known_version(&inst)?;
         let m = hopper_core::source::get_mod(b.project_id)?;
         job.detail(format!("Finding {} for Minecraft {}", m.name, inst.game_version));
-        let file = install::best_file(m.id, m.class_id, &inst)?
-            .ok_or_else(|| anyhow::anyhow!("{} has no file for Minecraft {} with this loader.", m.name, inst.game_version))?;
+        let file = match picked {
+            Some(f) => hopper_core::source::file(m.id, f)?,
+            None => install::best_file(m.id, m.class_id, &inst)?
+                .ok_or_else(|| anyhow::anyhow!("{} has no file for Minecraft {} with this loader.", m.name, inst.game_version))?,
+        };
         let added = install::install(&mut inst, &m, &file, job)?;
         log::info!("{}: added {}", e.name, added.join(", "));
-        Ok(json!({ "added": added }))
+        Ok(json!({ "added": added, "file": file.file_name }))
     });
     Ok(Json(json!({ "job": job })))
 }

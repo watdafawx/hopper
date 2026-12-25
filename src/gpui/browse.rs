@@ -2918,6 +2918,7 @@ impl BrowseView {
         let browsing = m.class_id.unwrap_or(self.class);
         let pack = hopper::browse::is_modpack(&m, browsing);
         let picked = file.as_ref().map(|f| f.id);
+        let picked_name = file.as_ref().map(|f| f.file_name.clone());
         let (pending, _, fetch) = self.install_state(m.id, pack, cx);
         // The download window is on it (or it failed there): show the
         // window, or try again.
@@ -2954,7 +2955,8 @@ impl BrowseView {
         let into = target.as_ref().filter(|_| !pack).map(|t| t.root.clone());
         let project = m.id;
         let pack_name = m.name.clone();
-        // Into a server on a Hopper Server: its panel installs the best file.
+        // Into a server on a Hopper Server: its panel installs the picked
+        // file, else the best one.
         let remote = into.as_ref().and_then(|r| crate::store::on_hopper_server(r).map(|h| (r.clone(), h)));
         let local = move |job: &hopper::jobs::Job| {
             if pack {
@@ -2979,9 +2981,14 @@ impl BrowseView {
         let work: Work = match remote {
             Some((at, h)) => Box::new(move |job: &hopper::jobs::Job| {
                 let c = hopper::hopperd::Client::for_remote(&h)?;
-                let v = c.run_job(&hopper::hopperd::Client::server_path(&h.id, "/mods/install"), serde_json::json!({ "project_id": project.to_string() }), job)?;
+                let body = serde_json::json!({ "project_id": project.to_string(), "file": picked.map(|f| f.to_string()) });
+                let v = c.run_job(&hopper::hopperd::Client::server_path(&h.id, "/mods/install"), body, job)?;
                 let added: Vec<&str> = v["added"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect();
                 job.detail(format!("Added {}", added.join(", ")));
+                // A Hopper Server from before picks were sent takes the newest.
+                if let Some(want) = picked_name.filter(|n| v["file"].as_str() != Some(n.as_str())) {
+                    job.note(format!("{want} wasn't the file installed. Update Hopper Server to pick versions from here."));
+                }
                 Ok(Msg::InstanceChanged(at))
             }),
             None => Box::new(local),
