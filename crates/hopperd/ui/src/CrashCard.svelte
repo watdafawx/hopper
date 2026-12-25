@@ -23,6 +23,7 @@
   import { exactLabel, fullDate } from './lib/worlds.js';
   import { canShareLog } from './lib/nodes.js';
   import { crashEpoch, cardPlayed, markCardPlayed } from './lib/crashseen.svelte.js';
+  import { onChange } from './lib/changes.svelte.js';
   import { SERVER_LABELS, STAGES, whileWhat, stopAt, tickerEnd, passing, changeText, sureWhy, offLabel, removedText, withGaps, openable } from './lib/crashcard.js';
   import CrashTurnOff from './CrashTurnOff.svelte';
 
@@ -104,6 +105,9 @@
     ids.reset();
     untrack(load);
   });
+  // Mods changed (the card's own fixes, a toast's Undo, someone else): the
+  // card says how they are now.
+  $effect(() => onChange(sid, ['mods'], load, { own: true }));
 
   // ---- mods -------------------------------------------------------------
   const bare = (f) => (f || '').toLowerCase().replace(/\.disabled$/, '');

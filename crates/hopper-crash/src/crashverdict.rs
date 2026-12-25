@@ -735,13 +735,13 @@ pub fn card_with(env: &Env, root: &Path, c: &Crash) -> Card {
     let (report, run) = crash_texts(root, c);
     // Mods removed since the crash still count, as its report names them.
     let present: Vec<String> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-    let gone = crate::crashdetect::gone_mods(&env.with_facts(&memo), root, &present, &report);
+    let before = modified_secs(&c.source).unwrap_or(c.when);
+    let gone = crate::crashdetect::gone_mods(&env.with_facts(&memo), root, &present, &report, before);
     let with_gone = crate::modfacts::WithGone::new(&memo, &dir, &gone);
     let env = &env.with_facts(&with_gone);
     let mut folder = Folder::new(env.facts, &dir);
     folder.gone = gone.keys().cloned().collect();
     folder.gone.sort();
-    let before = modified_secs(&c.source).unwrap_or(c.when);
     let history = std::cell::OnceCell::new();
     let mref = |file: &str, id: &str| {
         let version = env.facts.own_version(&dir.join(file));
@@ -1700,6 +1700,37 @@ mod tnp {
         let Verdict::Sure { suspect } = &card.verdict else { panic!("{:?} from {:?}", card.verdict, c.suspects) };
         assert_eq!((suspect.m.mod_id.as_str(), suspect.m.name.as_str(), suspect.m.now), ("soph_upgrade_addons", "Soph Upgrade Addons", ModNow::Gone));
         assert!(suspect.m.gone_since.is_some(), "History says when");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The card's own fix for a client-only mod is removing it: the card
+    /// still names it then, as the list row does. No mod list in the report,
+    /// only its class.
+    #[test]
+    fn a_removed_client_only_mod_is_still_named() {
+        let root = std::env::temp_dir().join(format!("hopper-verdict-clientgone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["crash-reports", "logs", "mods", "backup/removed"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let report = "---- Minecraft Crash Report ----\nDescription: Exception in server tick loop\n\n\
+java.lang.RuntimeException: Attempted to load class com/example/fancyhud/client/HudScreen for invalid dist DEDICATED_SERVER\n\
+\tat MC-BOOTSTRAP/net.neoforged.fml.loading.RuntimeDistCleaner.processClassWithFlags(RuntimeDistCleaner.java:57) ~[loader-4.0.45.jar%23107!/:4.0] {}\n\
+\tat java.base/java.lang.Thread.run(Thread.java:1583) [?:?] {}\n";
+        std::fs::write(root.join("crash-reports/crash-2026-10-31_12.00.03-server.txt"), report).unwrap();
+        std::fs::write(root.join("logs/latest.log"), "[12:00:03] [Server thread/ERROR] [minecraft/MinecraftServer]: This crash report has been saved to: crash-reports/crash-2026-10-31_12.00.03-server.txt\n").unwrap();
+        let file = "FancyHud-2.1.jar";
+        jar(&root.join("mods").join(file), "fancyhud", "Fancy HUD", "2.1", &[], &["com.example.fancyhud.client.HudScreen"]);
+        let before = crate::crashdetect::server_with(&ENV, &root).unwrap();
+        assert!(before.suspects[0].client_only);
+        let at = modified_secs(&before.source).unwrap() + 60;
+        std::fs::rename(root.join("mods").join(file), root.join("backup/removed").join(file)).unwrap();
+        std::fs::write(root.join("backup/removed").join(format!("{file}.when")), at.to_string()).unwrap();
+        let c = crate::crashdetect::server_with(&ENV, &root).unwrap();
+        assert!(c.suspects.first().is_some_and(|s| s.client_only && s.file_name == file), "{:?}", c.suspects);
+        let card = card_with(&ENV, &root, &c);
+        let Verdict::Sure { suspect } = &card.verdict else { panic!("{:?}", card.verdict) };
+        assert_eq!((suspect.m.name.as_str(), suspect.m.now, suspect.m.gone_since), ("Fancy HUD", ModNow::Gone, Some(at)));
         let _ = std::fs::remove_dir_all(&root);
     }
 

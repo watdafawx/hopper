@@ -549,6 +549,16 @@ pub fn run_traced(root: &Path, op: Op) -> anyhow::Result<(String, Vec<TrashItem>
             if !dest.is_dir() {
                 bail!("{to} isn't a folder.");
             }
+            // All of them or none: one taken name leaves the rest where they are.
+            for path in &paths {
+                let p = resolve(root, path)?;
+                if let Some(name) = p.file_name()
+                    && dest.join(name) != p
+                    && dest.join(name).exists()
+                {
+                    bail!("{} already exists in {to}.", name.to_string_lossy());
+                }
+            }
             let mut n = 0;
             for path in &paths {
                 let p = resolve(root, path)?;
@@ -948,6 +958,12 @@ mod tests {
         run(&root, Op::Rename { path: "mods/disabled/a (2).jar".into(), name: "b.jar".into() }).unwrap();
         assert!(run(&root, Op::Rename { path: "mods/a.jar".into(), name: "../x".into() }).is_err());
         assert!(run(&root, Op::Move { paths: vec!["mods".into()], to: "mods/disabled".into() }).is_err());
+        // A taken name moves nothing, the other files of the paste included.
+        std::fs::write(root.join("mods/disabled/a.jar"), "x").unwrap();
+        std::fs::write(root.join("mods/c.jar"), "c").unwrap();
+        assert!(run(&root, Op::Move { paths: vec!["mods/c.jar".into(), "mods/a.jar".into()], to: "mods/disabled".into() }).is_err());
+        assert!(root.join("mods/c.jar").exists());
+        std::fs::remove_file(root.join("mods/disabled/a.jar")).unwrap();
         run(&root, Op::Trash { paths: vec!["mods/disabled".into()] }).unwrap();
         assert!(!root.join("mods/disabled").exists());
         let t = list_trash(&root).unwrap();

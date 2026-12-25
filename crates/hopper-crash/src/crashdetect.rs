@@ -1345,7 +1345,7 @@ pub fn server_with(env: &Env, root: &Path) -> Option<Crash> {
     let loading = if log_names_report { loading_lines(&log_path) } else { String::new() };
     let when = report.as_deref().or(native.as_deref()).and_then(modified_secs).unwrap_or(log_end);
     let (mut suspects, stopped) = analyze(env, root, &text, log, &loading, when, &mods, &ids);
-    client_only(root, &text, log, &mut suspects, &mods, &ids);
+    client_only(env, root, &text, log, when, &mut suspects, &mods, &ids);
     for s in &mut suspects {
         s.why = s
             .why
@@ -1826,14 +1826,27 @@ static DUMP_FRAME: LazyLock<Regex> = LazyLock::new(|| re(r"^at\s+(?:[\w-]+/)?([\
 /// crash report and the log's last lines before it (a client class loaded
 /// on the server, a client mixin that failed, a client class missing; see
 /// `crashscan`): certain, and they go from the server rather than off.
-fn client_only(root: &Path, text: &str, log: &str, suspects: &mut Vec<Suspect>, mods: &[String], ids: &impl Fn(&str) -> Vec<String>) {
+#[allow(clippy::too_many_arguments)]
+fn client_only(env: &Env, root: &Path, text: &str, log: &str, before: i64, suspects: &mut Vec<Suspect>, mods: &[String], ids: &impl Fn(&str) -> Vec<String>) {
     let mut last: Vec<&str> = log.lines().rev().take(800).collect();
     last.reverse();
     let last = last.join("\n");
+    let hits: Vec<_> = [text, last.as_str()].into_iter().flat_map(|t| crate::crashscan::hits(t).0).filter(|h| h.reason.contains("client")).collect();
+    let server_dist = headline(text).contains("for invalid dist DEDICATED_SERVER");
+    if hits.is_empty() && !server_dist {
+        return;
+    }
+    // A mod removed since the crash (this card's own fix) is still the one.
+    let gone = gone_mods(env, root, mods, text, before);
+    let present = mods;
+    let all: Vec<String> = mods.iter().cloned().chain(gone.keys().cloned()).collect();
+    let mods = all.as_slice();
+    let listed_ids = |f: &str| gone.get(f).map(|l| vec![l.id.clone()]).unwrap_or_else(|| ids(f));
+    let ids = &listed_ids;
     let mut files: Vec<String> = Vec::new();
     let mut index: Option<PackageIndex> = None;
-    for t in [text, last.as_str()] {
-        for h in crate::crashscan::hits(t).0.into_iter().filter(|h| h.reason.contains("client")) {
+    {
+        for h in hits {
             // A mod's own client class (`com/x/client/XScreen`) names its
             // jar by the package; the game's own client classes don't.
             let class = h.class.replace('/', ".");
@@ -1842,8 +1855,11 @@ fn client_only(root: &Path, text: &str, log: &str, suspects: &mut Vec<Suspect>, 
                 if class.is_empty() || LIBRARY_PACKAGES.iter().any(|p| class.starts_with(p)) {
                     return None;
                 }
-                let idx = index.get_or_insert_with(|| PackageIndex::build(&root.join("mods"), mods));
-                idx.jar_of(&class).map(str::to_string)
+                let idx = index.get_or_insert_with(|| PackageIndex::build(&root.join("mods"), present));
+                idx.jar_of(&class).map(str::to_string).or_else(|| {
+                    let entry = format!("{}.class", class.replace('.', "/"));
+                    gone.values().find(|l| l.kept.as_deref().is_some_and(|p| jar_has(p, &entry))).map(|l| l.file.clone())
+                })
             };
             if let Some(f) = match_jar(&r, mods, ids).or_else(by_package)
                 && !files.contains(&f)
@@ -1854,7 +1870,7 @@ fn client_only(root: &Path, text: &str, log: &str, suspects: &mut Vec<Suspect>, 
     }
     // The report's own error is a client class on the server: the mod
     // whose code asked for it (the first in its trace) is the one.
-    if files.is_empty() && headline(text).contains("for invalid dist DEDICATED_SERVER") {
+    if files.is_empty() && server_dist {
         files.extend(suspects.iter().find(|s| s.certainty == Certainty::Likely).map(|s| s.file_name.clone()));
     }
     for f in files {
@@ -1905,7 +1921,7 @@ fn analyze(
     // Mods the report lists that are gone from the folder since still
     // count, as the report names them: deleting one later never makes an
     // old crash look surer.
-    let gone = gone_mods(&env.with_facts(&memo), root, mods, text);
+    let gone = gone_mods(&env.with_facts(&memo), root, mods, text, before);
     let with_gone = crate::modfacts::WithGone::new(&memo, &root.join("mods"), &gone);
     let env = &env.with_facts(&with_gone);
     let all: Vec<String> = mods.iter().cloned().chain(gone.keys().cloned()).collect();
@@ -2172,22 +2188,50 @@ fn analyze(
 }
 
 /// The mods `report` lists that are gone from the folder since (see
-/// [`crate::modfacts::gone`]), each with History's kept copy when it has one.
-pub(crate) fn gone_mods(env: &Env, root: &Path, present: &[String], report: &str) -> std::collections::HashMap<String, crate::modfacts::Listed> {
-    let mut gone = crate::modfacts::gone(env.facts, &root.join("mods"), present, crate::crashengine::report_mods(report));
-    if !gone.is_empty() {
-        for f in (env.history)(root).into_iter().flat_map(|s| s.files) {
+/// [`crate::modfacts::gone`]), each with History's kept copy when it has one,
+/// and the ones History removed after `after` (not every report lists its
+/// mods).
+pub(crate) fn gone_mods(env: &Env, root: &Path, present: &[String], report: &str, after: i64) -> std::collections::HashMap<String, crate::modfacts::Listed> {
+    let mut listed = crate::crashengine::report_mods(report);
+    let mut removed: Vec<crate::modfacts::Listed> = Vec::new();
+    let mut kept: Vec<(String, PathBuf)> = Vec::new();
+    for set in (env.history)(root) {
+        for f in set.files {
+            let file = f.name.trim_end_matches(".hopper-ref").trim_end_matches(".disabled").to_string();
             // The copy, or the note History keeps instead of it (`.hopper-ref`).
             let note = PathBuf::from(format!("{}.hopper-ref", f.path.display()));
-            let kept = if f.path.is_file() { Some(f.path) } else { note.is_file().then_some(note) };
-            if let Some(l) = gone.get_mut(f.name.trim_end_matches(".hopper-ref").trim_end_matches(".disabled"))
-                && l.kept.is_none()
-            {
-                l.kept = kept;
+            let copy = if f.path.is_file() { Some(f.path) } else { note.is_file().then_some(note) };
+            if let Some(c) = &copy {
+                kept.push((file.clone(), c.clone()));
+            }
+            if set.when > after && matches!(f.change, crate::crashengine::HistoryChange::Removed) && f.restore_to.starts_with("mods/") && file.ends_with(".jar") {
+                let jar = copy.as_ref().filter(|p| p.extension().is_some_and(|e| e == "jar"));
+                let (ids, name) = jar.map(|p| env.facts.own_ids(p)).unwrap_or_default();
+                let version = jar.map(|p| env.facts.own_version(p)).unwrap_or_default();
+                let name = if name.is_empty() { f.title } else { name };
+                removed.push(crate::modfacts::Listed { file, name, id: ids.into_iter().next().unwrap_or_default(), version, kept: None });
             }
         }
     }
+    for r in removed {
+        if !listed.iter().any(|l| l.file == r.file) {
+            listed.push(r);
+        }
+    }
+    let mut gone = crate::modfacts::gone(env.facts, &root.join("mods"), present, listed);
+    for (file, path) in kept {
+        if let Some(l) = gone.get_mut(&file)
+            && l.kept.is_none()
+        {
+            l.kept = Some(path);
+        }
+    }
     gone
+}
+
+/// Whether the jar at `path` has the file `entry`.
+fn jar_has(path: &Path, entry: &str) -> bool {
+    fs::File::open(path).ok().and_then(|f| zip::ZipArchive::new(f).ok()).is_some_and(|mut z| z.by_name(entry).is_ok())
 }
 
 /// The one jar whose mod id a mixin's package names (`hephaestus` in

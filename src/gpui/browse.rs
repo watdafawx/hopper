@@ -3643,16 +3643,21 @@ impl BrowseView {
             .child(Self::section("TYPE", cx).child(classes))
             // A modpack installs as its own new instance.
             .when(self.class != cf::CLASS_MODPACKS || self.bookmarked, |r| {
-                r.child(Self::section("INSTALL INTO", cx).child(widgets::picker_with(
-                    "target",
-                    target
-                        .as_ref()
-                        .map_or("Pick an instance".into(), |t| t.name.clone()),
-                    None,
-                    target_items,
-                    rem,
-                    pick_target,
-                )))
+                let section = Self::section("INSTALL INTO", cx);
+                r.child(if target_items.is_empty() {
+                    section.child(widgets::caption("You have no instances yet.", cx))
+                } else {
+                    section.child(widgets::picker_with(
+                        "target",
+                        target
+                            .as_ref()
+                            .map_or("Pick an instance".into(), |t| t.name.clone()),
+                        None,
+                        target_items,
+                        rem,
+                        pick_target,
+                    ))
+                })
             })
             .when(!self.bookmarked, |r| r.children(dest_picker))
             .when(!self.bookmarked, |r| r.child(Self::section("MINECRAFT", cx).child(widgets::picker(
