@@ -151,13 +151,40 @@ const ROW_LEVELS: [RowFit; 5] = [
 struct RowParts {
     /// Characters of the time ("31 min ago", "2026-11-12 14:30").
     time: usize,
-    /// Characters of the kind chip ("scheduled"); 0 for none.
+    /// Characters of the kind chip ("auto"); 0 for none.
     kind: usize,
     zip: bool,
     /// Characters of the copies chip; 0 for none.
     copies: usize,
     /// Characters of the size ("19 KB").
     size: usize,
+}
+
+/// The chip on a backup Hopper made itself, as on Hopper Server.
+const AUTO: &str = "auto";
+
+fn automatic(kind: &str) -> bool {
+    !kind.is_empty() && kind != "manual"
+}
+
+/// What a backup without a note is called, in Hopper Server's words.
+fn kind_title(kind: &str) -> &'static str {
+    match kind {
+        "scheduled" => "Scheduled backup",
+        "safety" => "Before a change",
+        _ => "Backup",
+    }
+}
+
+/// What a whole restore does, in the words Hopper Server's dialog uses.
+/// `full`: the backup holds everything, not just the worlds. `trashes`:
+/// files an earlier restore added go, so only the "other" ones stay.
+fn restore_text(full: bool, trashes: bool) -> String {
+    let mut t = "Files in the backup replace the ones on the server. Worlds in it are replaced whole; the current ones are moved aside, not deleted. The server has to be stopped.".to_string();
+    if full {
+        t.push_str(if trashes { " Other files added since then outside the worlds stay." } else { " Files added since then outside the worlds stay." });
+    }
+    t
 }
 
 /// Whether a page `room` rem wide (None: not known yet) is too narrow for
@@ -652,9 +679,9 @@ impl BackupsTab {
             format!("Restore {} item{} from the backup?", paths.len(), if paths.len() == 1 { "" } else { "s" })
         };
         let body = if paths.is_empty() {
-            "Files in the backup replace the ones on the server. Worlds in it are replaced whole; the current ones are moved aside, not deleted. The server has to be stopped."
+            restore_text(b.full, ch.as_ref().is_some_and(|c| !c.to_trash.is_empty()))
         } else {
-            "Those files replace the ones on the server. The server has to be stopped."
+            "Those files replace the ones on the server. The server has to be stopped.".to_string()
         };
         // What goes back, in the panel's words, when it was compared.
         let what_changes = ch.map(|c| {
@@ -697,7 +724,7 @@ impl BackupsTab {
                         .track_focus(&safe)
                         .on_action(|_: &gpui_kit::component::dialog::Confirm, _, _| {})
                         .gap_2()
-                        .child(body)
+                        .child(body.clone())
                         .children(what_changes.clone())
                         .child(
                             Checkbox::new("restore-backup-first")
@@ -1249,7 +1276,7 @@ impl BackupsTab {
         let copies = self.copies_state(b, cx).map_or(0, |(_, _, t)| t.chars().count());
         let parts = RowParts {
             time: when(b.at).chars().count(),
-            kind: if !b.kind.is_empty() && b.kind != "manual" { b.kind.chars().count() } else { 0 },
+            kind: if automatic(&b.kind) { AUTO.len() } else { 0 },
             zip: b.zip,
             copies,
             size: bytes(b.size).chars().count(),
@@ -1270,20 +1297,21 @@ impl BackupsTab {
         let fit = self.row_fit(b, cx);
         let copies = self.copies_chip(b, i, fit.copies_words, cx);
         let mode = if b.full { "Everything" } else { "Worlds only" };
-        let kind = (!b.kind.is_empty() && b.kind != "manual").then(|| b.kind.clone());
+        let kind = automatic(&b.kind).then_some(AUTO);
         let size = bytes(b.size);
         let warn_text = (!b.warnings.is_empty()).then(|| b.warnings.join("\n"));
         let pinned = b.pinned;
-        // The second line: the note (or file name); with no room for the
-        // chips or the size beside the buttons, they join it here.
+        // The second line: the note (or what made the backup); with no room
+        // for the chips or the size beside the buttons, they join it here.
         let mut second = Vec::new();
-        if !fit.chips {
-            second.extend(kind.clone());
+        // Without a note the words below already say what made it.
+        if !fit.chips && !b.note.is_empty() {
+            second.extend(kind.map(str::to_string));
         }
         if !fit.size_beside {
             second.push(size.clone());
         }
-        second.push(if b.note.is_empty() { b.name.clone() } else { b.note.clone() });
+        second.push(if b.note.is_empty() { kind_title(&b.kind).to_string() } else { b.note.clone() });
         let (v1, v2, v3, v4) = (cx.entity(), cx.entity(), cx.entity(), cx.entity());
         let row = h_flex()
             .id(("backup", i))
@@ -1329,7 +1357,18 @@ impl BackupsTab {
                             .child(div().flex_none().text_sm().whitespace_nowrap().child(when(b.at)))
                             .when(fit.chips, |r| {
                                 r.child(widgets::chip(theme.muted_foreground).child(mode)).children(
-                                    kind.clone().map(|k| widgets::chip(theme.muted_foreground).child(k)),
+                                    kind.map(|k| {
+                                        let tip = if b.kind == "safety" {
+                                            "Made before a reset, restore or update; stays until you delete it"
+                                        } else {
+                                            "Made on the schedule; the keep rules thin these out"
+                                        };
+                                        div()
+                                            .id(("kind", i))
+                                            .flex_none()
+                                            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx))
+                                            .child(widgets::chip(theme.muted_foreground).child(k))
+                                    }),
                                 )
                             })
                             .when(fit.chips && b.zip, |r| {
@@ -1480,7 +1519,7 @@ impl BackupsTab {
             let b = &d.backups[i];
             crate::lazy_rows::Kind::from(copies && !b.zip)
                 | crate::lazy_rows::Kind::from(b.zip) << 1
-                | crate::lazy_rows::Kind::from(!b.kind.is_empty() && b.kind != "manual") << 2
+                | crate::lazy_rows::Kind::from(automatic(&b.kind)) << 2
         });
         let last = n - 1;
         crate::lazy_rows::lazy_rows(
@@ -1860,7 +1899,22 @@ fn since_row(mark: &str, color: Hsla, path: &str, what: &str, mono: &SharedStrin
 
 #[cfg(test)]
 mod tests {
-    use super::{ROW_LEVELS, RowParts, row_level, row_need, stacked_at};
+    use super::{ROW_LEVELS, RowParts, kind_title, restore_text, row_level, row_need, stacked_at};
+
+    #[::core::prelude::v1::test]
+    fn a_backup_is_named_in_plain_words() {
+        assert_eq!(kind_title("manual"), "Backup");
+        assert_eq!(kind_title(""), "Backup");
+        assert_eq!(kind_title("scheduled"), "Scheduled backup");
+        assert_eq!(kind_title("safety"), "Before a change");
+    }
+
+    #[::core::prelude::v1::test]
+    fn only_a_full_restore_says_newer_files_stay() {
+        assert!(restore_text(true, false).ends_with("Files added since then outside the worlds stay."));
+        assert!(restore_text(true, true).ends_with("Other files added since then outside the worlds stay."));
+        assert!(!restore_text(false, false).contains("stay"));
+    }
 
     fn worst() -> RowParts {
         RowParts { time: 16, kind: 9, zip: true, copies: 8, size: 9 }

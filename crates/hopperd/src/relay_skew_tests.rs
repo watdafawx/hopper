@@ -150,7 +150,7 @@ async fn update_runs_the_nodes_own_update() {
     assert_eq!(s, StatusCode::OK, "{b}");
     let u = settled(&main, &n.node.id).await;
     assert_eq!(u["state"], "done", "{u}");
-    assert!(u["message"].as_str().unwrap().contains("Installed hopperd"), "{u}");
+    assert!(u["message"].as_str().unwrap().contains("Installed Hopper Server"), "{u}");
     assert_eq!(u["target"], crate::nodes::main_version());
     assert_eq!(n.asked.load(Ordering::SeqCst), 1);
 }
@@ -179,7 +179,7 @@ async fn update_is_done_when_the_node_is_back_on_the_new_version() {
     let _feed = crate::nodes::attach_for_test_as(&main.app, &n.node, m.handle.clone(), &crate::nodes::main_version(), all_caps());
     let u = settled(&main, &n.node.id).await;
     assert_eq!(u["state"], "done", "{u}");
-    assert!(u["message"].as_str().unwrap().contains("runs hopperd"), "{u}");
+    assert!(u["message"].as_str().unwrap().contains("runs Hopper Server"), "{u}");
     drop((m, d));
 }
 

@@ -8,7 +8,7 @@ import { removePanel } from './panels.svelte.js';
 // Updating a node runs its own update; this panel only asks and follows
 // it (design/multi-panel.md, A3).
 export async function updateNode(n, version) {
-  if (!(await confirmIt(`Update ${n.name} to hopperd ${version}?`, { body: 'It downloads the new Hopper Server from GitHub and restarts into it, as its own update does. Its servers keep running.', ok: 'Update' }))) return false;
+  if (!(await confirmIt(`Update ${n.name} to Hopper Server ${version}?`, { body: 'It downloads the new Hopper Server from GitHub and restarts into it, as its own update does. Its servers keep running.', ok: 'Update' }))) return false;
   try {
     await post(`/nodes/${encodeURIComponent(n.id)}/update`, {}, { home: true });
     say(`Updating ${n.name}`);

@@ -64,7 +64,7 @@ export function panelLine(p, role = '', now = Date.now()) {
   if (p.off) return { text: 'Turned off on this page · nothing asks it anything', bad: false };
   switch (p.state) {
     case 'ok':
-      return { text: ['Connected', p.version && `hopperd ${p.version}`, p.ping != null && `${p.ping} ms`, role && `you're its ${role}`].filter(Boolean).join(' · '), bad: false };
+      return { text: ['Connected', p.version && `Hopper Server ${p.version}`, p.ping != null && `${p.ping} ms`, role && `you're its ${role}`].filter(Boolean).join(' · '), bad: false };
     case 'loading':
       return { text: 'Connecting…', bad: false };
     // Amber while it still tries on its own; red once it has given up.

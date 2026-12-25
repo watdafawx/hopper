@@ -177,8 +177,8 @@ mod tests {
         assert_eq!(t(json!({ "state": "update_needed" })).as_deref(), Some("Update needed · update it on the node itself"));
         assert_eq!(t(json!({ "state": "main_older" })).as_deref(), Some("Newer than this panel · update this panel first"));
         assert_eq!(
-            t(json!({ "state": "connected", "update": { "state": "updating", "message": "Downloading hopperd 0.63.0" } })).as_deref(),
-            Some("Updating · Downloading hopperd 0.63.0")
+            t(json!({ "state": "connected", "update": { "state": "updating", "message": "Downloading Hopper Server 0.63.0" } })).as_deref(),
+            Some("Updating · Downloading Hopper Server 0.63.0")
         );
         assert_eq!(t(json!({ "state": "connected", "update": { "state": "failed", "message": "vm: the download failed." } })).as_deref(), Some("Update failed: vm: the download failed."));
         assert_eq!(t(json!({ "state": "offline", "last_seen": 400 })).as_deref(), Some("Offline · last seen 600 s ago"));

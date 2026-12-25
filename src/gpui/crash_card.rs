@@ -148,6 +148,13 @@ pub trait CardHost: Host {
     fn card_switch(&mut self, files: Vec<String>, on: bool, toast: Option<String>, window: &mut Window, cx: &mut Context<Self>);
     /// Puts back the older copies History kept.
     fn card_put_back(&mut self, changes: Vec<Changed>, window: &mut Window, cx: &mut Context<Self>);
+    /// The jar `file` is on a server and can be removed from it (a
+    /// player's game keeps its client-only mods).
+    fn card_can_remove(&self, _file: &str, _cx: &App) -> bool {
+        false
+    }
+    /// Takes `file` off the server; History keeps it.
+    fn card_remove(&mut self, _file: String, _window: &mut Window, _cx: &mut Context<Self>) {}
     /// The folder's mods changed under the card (Undo those changes): read
     /// them again.
     fn card_files_changed(&mut self, _cx: &mut Context<Self>) {}
@@ -891,7 +898,9 @@ fn sure_buttons<V: CardHost>(this: &mut V, card: &Card, s: &Shown, c: &Candidate
     if files.is_empty() {
         return h_flex()
             .gap_3()
+            .flex_wrap()
             .child(widgets::done_mark("crash-card-off-done", not_on_line(&c.m, &name), false, cx))
+            .children(remove_button(this, s, "crash-card-remove", &c.m.file_name, cx))
             .child(widgets::caption(if card.server { "Start the server to try again." } else { "Play to try again." }, cx))
             .into_any_element();
     }
@@ -907,6 +916,7 @@ fn sure_buttons<V: CardHost>(this: &mut V, card: &Card, s: &Shown, c: &Candidate
             }
         }
     }
+    row = row.children(remove_button(this, s, "crash-card-remove", &c.m.file_name, cx));
     let said = update_said(this, s, c, &name, cx).map(|t| div().text_sm().text_color(theme.muted_foreground).child(t));
     v_flex().gap_2().child(row).children(said).into_any_element()
 }
@@ -939,6 +949,26 @@ fn update_said<V: CardHost>(this: &V, s: &Shown, c: &Candidate, name: &str, cx: 
         Found::Said(t) => Some(t),
         _ => None,
     }
+}
+
+/// "Remove from server" for a mod the crash says only works on a player's
+/// PC, as Hopper Server's card offers it.
+fn remove_button<V: CardHost>(this: &V, s: &Shown, id: impl Into<ElementId>, file: &str, cx: &mut Context<V>) -> Option<AnyElement> {
+    let client_only = s.latest && s.crash.suspects.iter().any(|x| x.file_name == file && x.client_only);
+    if !client_only || !this.card_can_remove(file, cx) {
+        return None;
+    }
+    let file = file.to_string();
+    Some(
+        Button::new(id)
+            .outline()
+            .icon(IconName::Trash)
+            .label("Remove from server")
+            .tooltip("Moves it to History, so you can undo this there.")
+            .disabled(s.blocked)
+            .on_click(cx.listener(move |this, _, window, cx| this.card_remove(file.clone(), window, cx)))
+            .into_any_element(),
+    )
 }
 
 /// "Check for an update", then "Update X" when one is out.
@@ -988,6 +1018,9 @@ fn narrowed_buttons<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, 
                 }
             };
             row = row.child(main).child(ai_button(this, s, k, false, cx));
+            if one {
+                row = row.children(remove_button(this, s, "crash-card-remove", &candidates[0].m.file_name, cx));
+            }
         }
         None => {
             row = row.child(ai_button(this, s, k, !s.needs.missing, cx));
@@ -996,6 +1029,7 @@ fn narrowed_buttons<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, 
                 let c = &candidates[0];
                 let name = name_of(s, c, cx);
                 row = row.child(turn_off_button("crash-card-off", going(s, c, cx), &c.m, name, false, s.blocked, cx));
+                row = row.children(remove_button(this, s, "crash-card-remove", &c.m.file_name, cx));
             }
         }
     }
@@ -1005,7 +1039,7 @@ fn narrowed_buttons<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, 
 
 /// A Narrowed card's mod: icon and name, "changed" when it changed since
 /// the last good start, and its own Turn off.
-fn candidate_tile<V: CardHost>(_this: &mut V, s: &Shown, all: &[Candidate], c: &Candidate, i: usize, cx: &mut Context<V>) -> AnyElement {
+fn candidate_tile<V: CardHost>(this: &mut V, s: &Shown, all: &[Candidate], c: &Candidate, i: usize, cx: &mut Context<V>) -> AnyElement {
     let theme = cx.theme().clone();
     let (label, files, toast) = going(s, c, cx);
     // Just "Turn off" when it goes alone; the whole label when mods go with it.
@@ -1036,7 +1070,7 @@ fn candidate_tile<V: CardHost>(_this: &mut V, s: &Shown, all: &[Candidate], c: &
         )
         .child(div().flex_1())
         // Already off: a quiet mark, not a dead button.
-        .child(h_flex().child(if files.is_empty() {
+        .child(h_flex().gap_2().flex_wrap().child(if files.is_empty() {
             widgets::done_mark(SharedString::from(format!("crash-card-tile-is-off:{i}")), not_on_word(&c.m), false, cx).into_any_element()
         } else {
             Button::new(SharedString::from(format!("crash-card-tile-off:{i}")))
@@ -1049,7 +1083,7 @@ fn candidate_tile<V: CardHost>(_this: &mut V, s: &Shown, all: &[Candidate], c: &
                     this.card_switch(files.clone(), false, Some(toast.clone()), window, cx);
                 }))
                 .into_any_element()
-        }))
+        }).children(remove_button(this, s, SharedString::from(format!("crash-card-tile-remove:{i}")), &c.m.file_name, cx)))
         .into_any_element()
 }
 

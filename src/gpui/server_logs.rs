@@ -93,6 +93,8 @@ pub struct ServerLogsView {
     pane: Pane,
     /// Shown now: polls run only then.
     active: bool,
+    /// [`Store::server_files_rev`] the card was last read at.
+    files_rev: u64,
     /// The crash reports, the older logs and sharing (shared with an
     /// instance's tab).
     crashes: CrashList,
@@ -202,6 +204,14 @@ impl crate::crash_card::CardHost for ServerLogsView {
         }
     }
 
+    fn card_can_remove(&self, file: &str, cx: &App) -> bool {
+        self.root.as_ref().is_some_and(|r| jar_on_server(self.store.read(cx), r, file).is_some())
+    }
+
+    fn card_remove(&mut self, file: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.remove_mod(file, window, cx);
+    }
+
     fn card_put_back(&mut self, changes: Vec<hopper::crashdetect::Changed>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rel) = self.crashes.picked.clone() else { return };
         self.run_fix_then(
@@ -224,17 +234,33 @@ impl crate::crash_card::CardHost for ServerLogsView {
 impl ServerLogsView {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search this log"));
-        let subs = vec![cx.subscribe(&query, |this, _, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::Change) {
-                this.scroll_to_end();
-                cx.notify();
-            }
-        })];
+        let subs = vec![
+            cx.subscribe(&query, |this, _, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::Change) {
+                    this.scroll_to_end();
+                    cx.notify();
+                }
+            }),
+            // The card shows the server's mod list and its update check as
+            // they arrive.
+            cx.observe(&store, |this, store, cx| {
+                // A mod removed, or put back by Undo: the card reads again.
+                let rev = this.root.as_ref().map_or(0, |r| store.read(cx).server_files_rev(r));
+                if rev != this.files_rev {
+                    this.files_rev = rev;
+                    crate::crash_card::CardHost::card_files_changed(this, cx);
+                }
+                if this.active && this.pane == Pane::Crashes {
+                    cx.notify();
+                }
+            }),
+        ];
         Self {
             store,
             root: None,
             pane: Pane::Crashes,
             active: false,
+            files_rev: 0,
             crashes: CrashList::new(true, cx),
             cards: HashMap::new(),
             card: Default::default(),
@@ -259,12 +285,14 @@ impl ServerLogsView {
             return;
         }
         if new_root {
+            self.files_rev = self.store.read(cx).server_files_rev(&root);
             self.root = Some(root);
             self.crashes.reset();
             self.cards.clear();
             self.card.reset();
         }
         self.active = true;
+        self.open_mods(cx);
         crash_list::watch(self, cx);
         let pane = self.pane;
         self.log = None;
@@ -273,6 +301,112 @@ impl ServerLogsView {
         if pane == Pane::Crashes && !new_root {
             crash_list::open_newest(self, cx);
         }
+    }
+
+    /// Reads the server's mod list, as its Mods tab does: the card's update
+    /// check and "Remove from server" work on it. A server reached over SFTP
+    /// / FTP has none.
+    fn open_mods(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        self.store.update(cx, |s, cx| {
+            if s.is_server_list(&root) {
+                return;
+            }
+            let Some(name) = s.server(&root).filter(|sv| sv.remote.is_some() || s.site_of(&root).is_none()).map(|sv| sv.name.clone()) else { return };
+            s.open_server_mods(&root, &name);
+            cx.notify();
+        });
+    }
+
+    /// Takes the client-only mod `file` off the server, with an Undo, as the
+    /// Mods tab's Remove does: History keeps the jar.
+    fn remove_mod(&mut self, file: String, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::addons::Removed;
+        use crate::addons_remove::{Undo, undo_items};
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::component::notification::Notification;
+        use crate::widgets::ToastAction as _;
+        let (Some(root), Some(rel)) = (self.root.clone(), self.crashes.picked.clone()) else { return };
+        let store = self.store.clone();
+        // The jar's name in the list (a hand-added one is only a file).
+        let Some((jar, addon)) = jar_on_server(store.read(cx), &root, &file) else { return };
+        let name = match self.cards.get(&rel) {
+            Some(Some(Ok(c))) => c.names.get(&file).cloned(),
+            _ => None,
+        }
+        .unwrap_or_else(|| jar.clone());
+        // A Hopper Server removes it itself; a folder here moves it to History.
+        let remote = hopper::hopperd::is_remote_root(&root);
+        let slot = if remote { None } else { store.read(cx).queue_remove(&root, vec![jar.clone()]) };
+        if !remote && slot.is_none() {
+            return;
+        }
+        self.fix_busy = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let done: anyhow::Result<Option<Undo>> = match slot {
+                None => {
+                    let (r, f) = (root.clone(), vec![jar.clone()]);
+                    cx.background_spawn(async move {
+                        let got = crate::store::remote_remove(&r, &f)?;
+                        match got.stopped {
+                            Some((why, _)) => Err(anyhow::anyhow!(why)),
+                            None => Ok(got.undo.map(Undo::Panel)),
+                        }
+                    })
+                    .await
+                }
+                Some(slot) => match crate::store::work_done(cx.background_executor().clone(), slot).await {
+                    Some(mut got) => {
+                        cx.update(|_, cx| store.update(cx, |s, cx| s.removed(&root, &got, cx))).ok();
+                        match got.error.take() {
+                            Some(e) => Err(anyhow::anyhow!(e)),
+                            None => Ok(got.kept.pop().map(|(original, backup)| Undo::Local(Removed { original, backup, addon }))),
+                        }
+                    }
+                    // Cancelled while it waited its turn: nothing went.
+                    None => {
+                        this.update(cx, |this, cx| {
+                            this.fix_busy = false;
+                            cx.notify();
+                        })
+                        .ok();
+                        return;
+                    }
+                },
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.fix_busy = false;
+                if remote {
+                    store.update(cx, |s, _| {
+                        s.reload_server_mods(&root);
+                        s.server_files_changed(&root);
+                    });
+                }
+                match done {
+                    Ok(undo) => {
+                        let mut note = Notification::success(format!("Removed {name}. It's in History.")).autohide(true);
+                        if let Some(undo) = undo {
+                            let (store, root, used) = (store.clone(), root.clone(), Rc::new(std::cell::Cell::new(false)));
+                            note = note.action_below(move |_, _, cx| {
+                                let (store, root, used, undo) = (store.clone(), root.clone(), used.clone(), undo.clone());
+                                Button::new("crash-card-remove-undo").label("Undo").disabled(used.get()).on_click(cx.listener(move |note, _, window, cx| {
+                                    if !used.replace(true) {
+                                        undo_items(&store, None, root.clone(), vec![undo.clone()], window, cx);
+                                    }
+                                    note.dismiss(window, cx);
+                                }))
+                            });
+                        }
+                        window.push_notification(note, cx);
+                    }
+                    Err(e) => window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Opens the crash reports on `rel` (the newest when none): where the
@@ -736,23 +870,43 @@ impl ServerLogsView {
             .filter(|m| m.now != hopper::crashdetect::ModNow::On)
             .map(|m| m.file_name.trim_end_matches(".disabled").to_string())
             .collect();
+        // The server's own mod list knows where each jar came from; the update
+        // check and the mod's page go by it, else by the pack it runs.
+        let own_root = self.store.read(cx).is_server_list(root).then(|| root.to_path_buf());
         let info = {
             let (store, addons, names, pack, mods) = (self.store.clone(), addons.clone(), names.clone(), pack_root.clone(), root.join("mods"));
+            let own_root = own_root.clone();
             move |file: &str, cx: &App| -> crate::crash_card::ModInfo {
                 let (name, a) = named(&addons, &names, file);
                 let bare = file.trim_end_matches(".disabled");
                 crate::crash_card::ModInfo {
                     name: Some(name),
                     icon: a.and_then(|a| store.read(cx).image(&a.icon)).map(Path::to_path_buf),
-                    project: if pack.is_some() { a.map_or(0, |a| a.project_id) } else { 0 },
+                    project: own_root
+                        .as_ref()
+                        .and_then(|r| store.read(cx).instance(r)?.addon_by_file(file))
+                        .map(|a| a.project_id)
+                        .filter(|p| *p != 0)
+                        .unwrap_or_else(|| if pack.is_some() { a.map_or(0, |a| a.project_id) } else { 0 }),
                     on: if remote { !off.iter().any(|f| f == bare) } else { mods.join(bare).is_file() },
                 }
             }
         };
-        let (store_p, pack_p) = (self.store.clone(), pack_root.clone());
-        let history: Option<Rc<dyn Fn(&mut Window, &mut App)>> = (!remote).then(|| {
+        let (store_p, pack_p) = (self.store.clone(), own_root.clone().or_else(|| pack_root.clone()));
+        let panel = self.store.read(cx).server(root).and_then(|s| s.remote.clone());
+        let history: Option<Rc<dyn Fn(&mut Window, &mut App)>> = (!remote || panel.is_some()).then(|| {
             let (store, root) = (self.store.clone(), root.to_path_buf());
-            Rc::new(move |w: &mut Window, cx: &mut App| crate::backups_view::open(store.clone(), root.clone(), w, cx)) as Rc<dyn Fn(&mut Window, &mut App)>
+            Rc::new(move |w: &mut Window, cx: &mut App| match panel.clone() {
+                // A Hopper Server's History is its panel's.
+                Some(r) => match crate::panel_tabs::Target::new(r) {
+                    Ok(t) => crate::backups_view::open_panel(store.clone(), root.clone(), t, w, cx),
+                    Err(e) => {
+                        use gpui_kit::component::WindowExt as _;
+                        w.push_notification(gpui_kit::component::notification::Notification::error(hopper::plain_error::plain(e)), cx);
+                    }
+                },
+                None => crate::backups_view::open(store.clone(), root.clone(), w, cx),
+            }) as Rc<dyn Fn(&mut Window, &mut App)>
         });
         let shown = crate::crash_card::Shown {
             root,
@@ -766,7 +920,7 @@ impl ServerLogsView {
             head_buttons: Vec::new(),
             extras,
             needs,
-            updates_root: None,
+            updates_root: own_root,
             history,
             peek: Rc::new(move |project, _, cx| {
                 if let Some(root) = pack_p.clone() {
@@ -993,6 +1147,23 @@ fn read_card(root: &Path, rel: &str) -> Result<Card, String> {
     }
     let needs = crash.as_ref().map(|c| hopper::crashdetect::need_statuses(&mods, c)).unwrap_or_default();
     Ok(Card { crash, names, needs, card: None })
+}
+
+/// The jar `file` on the server `root`: its name for a remove, and its
+/// entry when the mod list tracks it (a jar added by hand may not be).
+fn jar_on_server(store: &Store, root: &Path, file: &str) -> Option<(String, Option<Addon>)> {
+    let inst = store.instance(root)?;
+    if let Some(a) = inst.addon_by_file(file) {
+        return Some((a.file_name.clone(), Some(a.clone())));
+    }
+    let bare = file.trim_end_matches(".disabled");
+    let off = format!("{bare}.disabled");
+    if hopper::hopperd::is_remote_root(root) {
+        let loose = store.remote_loose(root).iter().find(|l| l.file.eq_ignore_ascii_case(bare) || l.file.eq_ignore_ascii_case(&off))?;
+        return Some((loose.file.clone(), None));
+    }
+    let mods = root.join("mods");
+    [bare.to_string(), off].into_iter().find(|n| mods.join(n).is_file()).map(|n| (n, None))
 }
 
 /// A log's text: its end (`from` 0), or what was written since `from`.

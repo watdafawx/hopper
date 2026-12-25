@@ -20,6 +20,11 @@ export function plainError(raw) {
   }
   const low = text.toLowerCase();
   if (OFFLINE.some((m) => low.includes(m))) return "Couldn't connect. Check your internet connection, then try again.";
+  // Windows' own words for it, whatever language they are in.
+  if (low.includes('(os error 32)')) {
+    const at = text.lastIndexOf(': ');
+    return `${at < 0 ? '' : `${text.slice(0, at)}: `}it's open in another program. Close that program, then try again.`;
+  }
   return text;
 }
 
