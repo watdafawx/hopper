@@ -16,7 +16,7 @@
   import { session } from './lib/me.svelte.js';
   import { bytes } from './lib/format.js';
   import { say } from './lib/toast.svelte.js';
-  import { ask, confirmIt, dialog } from './lib/dialog.svelte.js';
+  import { ask, choose, confirmIt, dialog } from './lib/dialog.svelte.js';
   import { queueUploads, onUploaded, download } from './lib/transfers.svelte.js';
   import { panelImg } from './lib/panelfiles.svelte.js';
   import { historyOf, clip, prefs, store, jump, TEXT, ARCHIVE, PACKED, IMAGE } from './lib/files.svelte.js';
@@ -520,11 +520,17 @@
     const clash = [...new Set(items.map((i) => i.rel.split('/')[0]))].filter((n) => names.has(n));
     let overwrite = false;
     if (clash.length) {
-      overwrite = await confirmIt(`Replace ${clash.length === 1 ? clash[0] : `${clash.length} items`}?`, {
+      // Cancel (or Esc) uploads nothing, so leaving just the clashing ones
+      // out has its own button when there are others.
+      const rest = items.filter((i) => !clash.includes(i.rel.split('/')[0]));
+      const answer = await choose(`Replace ${clash.length === 1 ? clash[0] : `${clash.length} items`}?`, {
         body: `${clash.slice(0, 5).join(', ')}${clash.length > 5 ? '…' : ''} already exist there. The old copies go to the trash.`,
         ok: 'Replace',
+        alt: rest.length ? 'Skip these' : '',
       });
-      if (!overwrite) items = items.filter((i) => !clash.includes(i.rel.split('/')[0]));
+      if (!answer) return;
+      overwrite = answer === 'ok';
+      if (!overwrite) items = rest;
     }
     queueUploads(server.id, items.map((i) => ({ file: i.file, path: join(i.rel, dir) })), overwrite);
   }
