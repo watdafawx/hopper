@@ -562,11 +562,16 @@ fn duplicate_rows(inst: &Instance, pack: &Option<PackMods>, no_list: bool) -> Ve
     // A server made from a server pack has no marks: the note reads them.
     let mut marked = inst.clone();
     marked.addons.iter_mut().for_each(|a| a.from_pack = pack_mod(pack, a));
+    // Nor has a jar of the pack's that nothing has a record of yet.
+    for f in install::loose_jars(inst).into_iter().filter(|f| pack.as_ref().is_some_and(|p| p.ships(f))) {
+        let name = hopper_core::deps::own_ids(&inst.mods_dir().join(&f)).1;
+        marked.addons.push(Addon { file_name: f.trim_end_matches(".disabled").into(), name, enabled: !f.ends_with(".disabled"), from_pack: true, ..Default::default() });
+    }
     install::duplicates(&marked)
         .into_iter()
         .filter(|d| d.is_shown())
         .map(|d| {
-            let packed = |f: &str| no_list || inst.addon_by_file(f).is_some_and(|a| pack_mod(pack, a));
+            let packed = |f: &str| no_list || marked.addon_by_file(f).is_some_and(|a| a.from_pack);
             // The copy that loads stays (when the game won't start with both,
             // either may go), and never one the pack lists.
             let mut removable: Vec<&String> = d.files.iter().enumerate().filter(|(i, f)| (*i > 0 || d.is_problem()) && !packed(f)).map(|(_, f)| f).collect();
@@ -1472,7 +1477,7 @@ version=\"{version}\"
         use hopper_core::instances::{Addon, Instance};
         use hopper_core::modpack::PackMods;
         use std::io::Write;
-        let root = std::env::temp_dir().join(format!("hopperd-loose-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("hopperd-shipped-loose-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("mods")).unwrap();
         for v in ["1.2.0", "1.3.0"] {
@@ -1497,6 +1502,12 @@ version=\"{version}\"
             assert_eq!(rows[0]["note"], "Gadgets is in twice. Only 1.3.0 loads; the modpack's own copy stays and does nothing.");
             assert_eq!(rows[0]["removable"], serde_json::json!([]));
         }
+        // The pack lists the older one and ships the newer, which nothing has
+        // a record of: both are the pack's, so there is nothing to say.
+        let pack = Some(PackMods::Files { projects: [7].into(), jars: ["mods/gadgets-1.3.0.jar".to_string()].into() });
+        let listed = Addon { file_name: "gadgets-1.2.0.jar".into(), name: "Gadgets".into(), project_id: 7, enabled: true, ..Default::default() };
+        let inst = Instance { root: root.clone(), loader: "neoforge-21.1.200".into(), game_version: "1.21.1".into(), addons: vec![listed], ..Default::default() };
+        assert!(super::duplicate_rows(&inst, &pack, false).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

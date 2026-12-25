@@ -1081,6 +1081,20 @@ pub fn claim_override_jars(inst: &mut Instance, shipped: &HashSet<String>, add: 
         let a = &inst.addons[*i];
         let matched = a.project_id != 0 || !a.mr_project.is_empty();
         let cleared = !matched && a.shown_as == 0 && !a.name.is_empty();
+        if !matched && a.shown_as != 0 {
+            // An older Hopper left the stranger's side on it ("Client only":
+            // servers went without the mod) and wrote the jar's credits over
+            // the author.
+            let entry = inst.addons.iter().find(|p| p.from_pack && p.folder() == "mods" && p.project_id == a.shown_as);
+            if let Some((env, author)) = entry.map(|p| (p.env.clone(), p.author.clone()))
+                && (env != a.env || author != a.author)
+            {
+                let a = &mut inst.addons[*i];
+                (a.env, a.author) = (env, author);
+                changed = true;
+            }
+            continue;
+        }
         if !(matched || cleared) || a.source.is_some() {
             continue;
         }
@@ -1124,6 +1138,7 @@ pub fn claim_override_jars(inst: &mut Instance, shipped: &HashSet<String>, add: 
         a.icon = p.icon;
         a.page = p.page;
         a.author = p.author;
+        a.env = p.env;
         a.mr_project.clear();
         a.mr_version.clear();
         a.mr_sha1.clear();
@@ -1192,6 +1207,16 @@ pub fn fix_stranger_matches(
     let mut changed = false;
     for i in 0..inst.addons.len() {
         let a = &inst.addons[i];
+        // One put right by an older Hopper kept the stranger's side.
+        if a.from_pack && a.was_project != 0 && a.project_id == 0 && matches!(a.env.as_str(), "client" | "server") {
+            let on = dir.join(&a.file_name);
+            let path = if on.is_file() { on } else { dir.join(format!("{}.disabled", a.file_name)) };
+            if crate::modsides::jar_side(&path) != a.env {
+                inst.addons[i].env.clear();
+                changed = true;
+            }
+            continue;
+        }
         if !a.from_pack
             || a.project_id == 0
             || crate::modrinth::is_mr(a.project_id)
@@ -1222,6 +1247,8 @@ pub fn fix_stranger_matches(
         a.icon = real.icon().unwrap_or_default().to_string();
         a.page = real.page();
         a.author = real.author().to_string();
+        // The jar's own side, or Modrinth's, shows instead of the stranger's.
+        a.env.clear();
         a.mr_version.clear();
         a.mr_sha1.clear();
         a.requires.clear();

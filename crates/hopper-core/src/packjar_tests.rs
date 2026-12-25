@@ -165,15 +165,56 @@ fn a_strangers_match_is_put_right_on_an_instance_and_a_server() {
         let a = &mut f.inst.addons[0];
         (a.project_id, a.file_id, a.name) = (666, 6660, "Totally Other Thing".into());
         a.page = "https://www.curseforge.com/minecraft/mc-mods/totally-other-thing".into();
+        a.env = "client".into();
         if server {
             as_server(&mut f);
         }
         assert!(settle(&mut f.inst, false, &|_, _, _| Some(real.clone())), "server {server}");
         let a = at(&f.inst, LOOSE);
         assert_eq!((a.project_id, a.was_project, a.shown_as, a.name.as_str()), (0, 666, 5150, "Gadgets"));
+        assert_eq!(a.env, "", "not the stranger's side: servers would go without it");
         let marks = f.inst.addons.iter().filter(|a| a.from_pack).count();
         assert_eq!(marks, if server { 0 } else { 2 }, "a server gets no marks: one alone would make the rest yours");
     }
+}
+
+/// The pack lists an older version of the mod too, and the stranger's upload
+/// is tagged client only: the loose jar gets the pack's entry's side and
+/// author, now or on the next check of what an older Hopper saved.
+#[test]
+fn its_side_and_author_are_the_mods_not_the_strangers() {
+    let none = |_: &Path, _: &str, _: &[String]| None;
+    let mut f = fixture("side", State::Bare);
+    jar(&f.root.join("mods/gadgets-1.0.0.jar"), "gadgets", "1.0.0", "Gadgets");
+    let listed = Addon { author: "Maker".into(), env: "both".into(), ..row("gadgets-1.0.0.jar", "Gadgets", 5150, 51500, true) };
+    f.inst.addons.push(listed);
+    let a = &mut f.inst.addons[0];
+    (a.project_id, a.file_id, a.name, a.author, a.env) = (666, 6660, "Totally Other Thing".into(), "Someone".into(), "client".into());
+    let right = |i: &Instance| {
+        let a = at(i, LOOSE);
+        assert_eq!((a.project_id, a.shown_as, a.name.as_str(), a.author.as_str(), a.env.as_str()), (0, 5150, "Gadgets", "Maker", "both"));
+    };
+    assert!(settle(&mut f.inst, false, &none));
+    right(&f.inst);
+    let a = &mut f.inst.addons[0];
+    (a.author, a.env) = ("Everyone, In The Credits".into(), "client".into());
+    assert!(settle(&mut f.inst, false, &none));
+    right(&f.inst);
+    assert!(!settle(&mut f.inst, false, &none));
+    // Reading the jars' own looks leaves it alone.
+    crate::sources::looks::fill(&mut f.inst);
+    right(&f.inst);
+}
+
+#[test]
+fn a_side_an_older_hopper_kept_from_the_stranger_goes() {
+    let mut f = fixture("oldside", State::Bare);
+    let a = &mut f.inst.addons[0];
+    (a.was_project, a.env) = (666, "client".into());
+    let none = |_: &Path, _: &str, _: &[String]| None;
+    assert!(settle(&mut f.inst, false, &none));
+    assert_eq!(at(&f.inst, LOOSE).env, "");
+    assert!(!settle(&mut f.inst, false, &none));
 }
 
 #[test]
