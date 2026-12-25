@@ -332,6 +332,10 @@ pub trait ServerPanel: Send + Sync {
     fn console(&self, id: &str) -> anyhow::Result<Vec<String>>;
     /// Sends a console command (without the leading slash).
     fn command(&self, id: &str, line: &str) -> anyhow::Result<()>;
+    /// Whether [`ServerPanel::log_file`] reads the run's whole log file.
+    fn has_log_file(&self) -> bool {
+        false
+    }
     /// The whole log file of the current run, where the panel reads it;
     /// else the console's latest lines.
     fn log_file(&self, id: &str) -> anyhow::Result<Vec<String>> {
@@ -1059,6 +1063,10 @@ impl ServerPanel for Crafty {
 
     fn console(&self, id: &str) -> anyhow::Result<Vec<String>> {
         Ok(log_lines(&self.call("GET", &format!("/servers/{id}/logs"), None)?))
+    }
+
+    fn has_log_file(&self) -> bool {
+        true
     }
 
     fn log_file(&self, id: &str) -> anyhow::Result<Vec<String>> {

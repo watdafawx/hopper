@@ -8,15 +8,18 @@ use serde_json::Value;
 
 pub struct HopperServer {
     client: Client,
+    /// The whole log read so far, by server id, so each read fetches only
+    /// what was added.
+    logs: std::sync::Mutex<std::collections::HashMap<String, (u64, Vec<String>)>>,
 }
 
 impl HopperServer {
     pub fn new(url: &str, token: &str, ca: &str) -> Self {
-        HopperServer { client: Client::new(url, token, ca) }
+        Self::from_client(Client::new(url, token, ca))
     }
 
     pub fn from_client(client: Client) -> Self {
-        HopperServer { client }
+        HopperServer { client, logs: Default::default() }
     }
 
     /// Every server's stats in two calls (the list and the host), by id.
@@ -175,6 +178,24 @@ impl ServerPanel for HopperServer {
     fn console(&self, id: &str) -> anyhow::Result<Vec<String>> {
         let v = self.client.get(&format!("/servers/{}/console?since=0", enc(id)))?;
         Ok(v["lines"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect())
+    }
+
+    fn has_log_file(&self) -> bool {
+        true
+    }
+
+    fn log_file(&self, id: &str) -> anyhow::Result<Vec<String>> {
+        let from = self.logs.lock().unwrap_or_else(|e| e.into_inner()).get(id).map_or(0, |l| l.0);
+        let v = self.client.get(&format!("/servers/{}/console/log?from={from}", enc(id)))?;
+        let tail: crate::hosting::logshare::Tail = serde_json::from_value(v).context("reading the log")?;
+        let mut logs = self.logs.lock().unwrap_or_else(|e| e.into_inner());
+        let (end, lines) = logs.entry(id.to_string()).or_default();
+        // Another read got here first: what it added is already in.
+        if tail.reset || *end == from {
+            crate::hosting::logshare::add_tail(lines, &tail);
+            *end = tail.end;
+        }
+        Ok(lines.clone())
     }
 
     fn command(&self, id: &str, line: &str) -> anyhow::Result<()> {

@@ -104,6 +104,11 @@ pub struct ServerControl {
     /// The console shows the whole log file of the run, not just the
     /// panel's latest lines.
     console_full: bool,
+    /// The console's "Share on mclo.gs": None before, `Some(None)` while
+    /// uploading, then the link or why it failed.
+    log_shared: Option<Option<Result<String, String>>>,
+    /// Share with user and folder names left in.
+    log_keep_names: bool,
     /// How the panel runs the server, once read (`None` inside when the
     /// panel has no such settings).
     options: Option<Result<Option<PanelOptions>, String>>,
@@ -205,6 +210,8 @@ impl ServerControl {
             lines: crate::line_select::LineSelect::new(cx),
             console_base: 0,
             console_full: false,
+            log_shared: None,
+            log_keep_names: false,
             options: None,
             opts: PanelOptions::default(),
             opts_loading: false,
@@ -321,6 +328,7 @@ impl ServerControl {
         self.mod_loading = false;
         self.mod_error = None;
         self.mod_remove_ok = true;
+        self.log_shared = None;
         self.console.clear();
         self.console_base = 0;
         self.console_visible = None;
@@ -2208,8 +2216,14 @@ impl ServerControl {
         }
         let running = matches!(&self.stats, Some(Ok(s)) if s.running);
         let empty = widgets::caption("No console output yet.", cx).into_any_element();
-        // Crafty can also read the run's whole log file.
-        let has_file = self.panel.as_ref().is_some_and(|(_, p)| p.name() == "Crafty");
+        let has_file = self.panel.as_ref().is_some_and(|(_, p)| p.has_log_file());
+        // Sharing reads the server's own files: Hopper Server and this PC.
+        let share = self
+            .panel
+            .as_ref()
+            .is_some_and(|(_, p)| matches!(p.name(), "Hopper" | "Hopper Server"))
+            .then(|| self.share_log(cx));
+        let live = if self.hosted(cx) { "The latest lines, live." } else { "The panel's latest lines, live." };
         let full = self.console_full;
         v_flex()
             .flex_1()
@@ -2218,6 +2232,7 @@ impl ServerControl {
             .when(has_file, |c| {
                 c.child(
                     h_flex()
+                        .flex_wrap()
                         .gap_3()
                         .child(
                             widgets::Segmented::new("console-source")
@@ -2227,13 +2242,11 @@ impl ServerControl {
                                 .on_click(cx.listener(|this, ix: &usize, _, cx| this.set_console_full(*ix == 1, cx))),
                         )
                         .child(widgets::caption(
-                            if full {
-                                "This run's latest.log from the start, read every few seconds."
-                            } else {
-                                "The panel's latest lines, live."
-                            },
+                            if full { "This run's latest.log from the start, read every few seconds." } else { live },
                             cx,
-                        )),
+                        ))
+                        .child(div().flex_1())
+                        .children(share),
                 )
             })
             .when(!self.console.is_empty(), |c| c.child(self.console_toolbar(cx)))
@@ -2288,6 +2301,59 @@ impl ServerControl {
         self.lines.clear();
         self.poll_now(cx);
         cx.notify();
+    }
+
+    /// Uploads this run's latest.log to mclo.gs, cleaned first.
+    fn upload_log(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        let keep = self.log_keep_names;
+        self.log_shared = Some(None);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let r = root.clone();
+            let got = cx
+                .background_spawn(async move {
+                    crate::crash_list::share_file(&r, "logs/latest.log", keep, None).map_err(|e| hopper::plain_error::plain(format!("{e:#}")))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.root.as_ref() == Some(&root) {
+                    this.log_shared = Some(Some(got));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The console's "Share on mclo.gs" with its outcome, as Logs & crashes.
+    fn share_log(&self, cx: &mut Context<Self>) -> AnyElement {
+        let status = crate::crash_list::share_status(self.log_shared.as_ref(), cx);
+        let (view, keep) = (cx.entity(), self.log_keep_names);
+        let button = Button::new("console-share")
+            .small()
+            .outline()
+            .icon(IconName::Share2)
+            .label("Share on mclo.gs")
+            .tooltip("Upload this run's latest.log and get a link for Discord or a bug report. The log becomes public.")
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                let (v1, v2) = (view.clone(), view.clone());
+                crate::crash_list::share_items(
+                    menu,
+                    keep,
+                    "Keep user and folder names",
+                    move |cx| v1.update(cx, |this, cx| this.upload_log(cx)),
+                    move |keep, cx| {
+                        v2.update(cx, |this, cx| {
+                            this.log_keep_names = keep;
+                            cx.notify();
+                        })
+                    },
+                )
+            });
+        h_flex().gap_2().min_w_0().items_center().children(status).child(button).into_any_element()
     }
 
     /// The rows the console shows (all its lines, or the filtered ones).
