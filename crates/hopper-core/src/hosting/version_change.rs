@@ -750,6 +750,8 @@ fn apply_mods_in(root: &Path, fits: &[ModFit], update: bool, off_none: bool, off
 fn turn_off(inst: &mut Instance, file: &str) -> anyhow::Result<()> {
     let mut at = inst.addons.iter().position(|a| a.file_name.eq_ignore_ascii_case(file));
     if at.is_none() {
+        // The list comes back from the browser: only a file in the mods folder.
+        anyhow::ensure!(crate::instances::is_plain_name(file), "{file:?} isn't a mod's file name");
         // A jar Hopper doesn't list: it gets an entry first (not noted: it
         // was there all along), so turning it off is a switch History notes
         // like any other.
@@ -821,6 +823,22 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn only_a_file_in_the_mods_folder_is_turned_off() {
+        let d = temp("off");
+        fs::create_dir_all(d.join("mods")).unwrap();
+        fs::write(d.join("mods/a.jar"), "a").unwrap();
+        fs::write(d.join("server.properties"), "x").unwrap();
+        let mut inst = Instance { root: d.clone(), ..Default::default() };
+        for f in ["../server.properties", "..\\server.properties", "", ".."] {
+            assert!(turn_off(&mut inst, f).is_err(), "{f}");
+        }
+        assert!(inst.addons.is_empty() && d.join("server.properties").is_file());
+        turn_off(&mut inst, "a.jar").unwrap();
+        assert!(d.join("mods/a.jar.disabled").is_file());
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

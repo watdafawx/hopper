@@ -593,6 +593,11 @@ async fn set_meta(
     Json(b): Json<MetaBody>,
 ) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
+    // They become part of the addresses mods are looked up at.
+    let ok = |v: &str| v.is_empty() || hopper_core::hosting::create::valid_version(v);
+    if !ok(b.game_version.trim()) || !ok(b.loader.trim()) {
+        return Err(bad("That isn't a version."));
+    }
     blocking(move || {
         instance(&e)?;
         Instance::update_on_disk(&e.root, |i| {

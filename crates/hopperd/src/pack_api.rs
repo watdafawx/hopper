@@ -3,8 +3,9 @@
 //! `/jobs/{job}` for progress and the result.
 //!
 //! Two kinds of callers:
-//! - Hopper desktop sends the instance and the pack file itself, and gets
-//!   the whole [`ServerPlan`] back to review and send to `apply`.
+//! - Hopper desktop sends the instance and the pack file, and gets the
+//!   whole [`ServerPlan`] back to review and send to `apply`. Only the
+//!   file's id is used: its record is looked up here.
 //! - The web panel asks `/servers/{id}/pack/check` which pack the server
 //!   runs and which versions are newer, then plans with just a file id.
 //!   The plan stays here; the browser gets a summary, picks the files
@@ -23,7 +24,7 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use hopper_core::cf;
-use hopper_core::instances::{self, Instance, PackRef};
+use hopper_core::instances::{self, Addon, Instance, PackRef};
 use hopper_core::packdiff::FileAction;
 use hopper_core::server_pack_update::{self as spu, ServerPlan};
 use hopper_core::{modrinth, source};
@@ -378,13 +379,31 @@ fn with_plan<T>(job: u64, server: &str, f: impl FnOnce(&ServerPlan) -> T) -> Opt
     (s == server).then(|| f(p))
 }
 
+/// The instance a desktop sends with a plan. It sends all of it; these are
+/// the pack it runs (ids) and what the plan calls the mods.
+#[derive(Deserialize)]
+struct SentInstance {
+    #[serde(default)]
+    pack: Option<PackRef>,
+    #[serde(default)]
+    addons: Vec<Addon>,
+}
+
+/// The pack file a desktop sends. It sends the whole record; anything but
+/// the id is left unread, as a download address from a client could be any
+/// address, saved as that pack's file for every later update.
+#[derive(Deserialize)]
+struct SentFile {
+    id: u64,
+}
+
 #[derive(Deserialize)]
 struct PlanBody {
     /// Desktop: the instance the server runs and the pack file.
     #[serde(default)]
-    inst: Option<Instance>,
+    inst: Option<SentInstance>,
     #[serde(default)]
-    pack: Option<cf::File>,
+    pack: Option<SentFile>,
     /// Web: the pack file id to update to (the server's own pack).
     #[serde(default)]
     file: Option<String>,
@@ -404,6 +423,35 @@ struct PlanBody {
 /// Days a downloaded pack stays here when the desktop doesn't say.
 const KEEP_DAYS: u32 = 30;
 
+/// CurseForge's own record of `file`, a version of pack `pid` to update to.
+fn pack_file(pid: u64, file: u64, job: &hopper_core::jobs::Job) -> anyhow::Result<cf::File> {
+    job.detail("Looking the pack up");
+    let pack = cf::file(pid, file)?;
+    updates_from(pid, &pack)?;
+    Ok(pack)
+}
+
+fn updates_from(pid: u64, pack: &cf::File) -> anyhow::Result<()> {
+    anyhow::ensure!(pack.mod_id == pid, "That file isn't from this server's pack.");
+    anyhow::ensure!(
+        pack.server_pack_file_id.is_some_and(|i| i != 0),
+        "The author of {} didn't publish a server pack for it, so Hopper can't update the server from it.",
+        pack.display_name
+    );
+    Ok(())
+}
+
+/// Why a pack can't be planned at all, before a job starts.
+fn plannable(modrinth: bool) -> ApiResult<()> {
+    if modrinth {
+        return Err(bad("Modrinth packs don't publish server packs, so Hopper can't update this server in place."));
+    }
+    if cf::api_key().is_none() {
+        return Err(bad("CurseForge needs an API key: add one in Settings › Mod sources."));
+    }
+    Ok(())
+}
+
 async fn plan(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -416,9 +464,21 @@ async fn plan(
     ensure_cf_key(&b.cf_key);
     let keep_days = b.keep_days.unwrap_or(KEEP_DAYS);
     let compare = b.compare.unwrap_or(true);
-    if let (Some(inst), Some(pack)) = (b.inst, b.pack) {
-        let title = format!("Comparing {} with {}", e.name, pack.display_name);
+    let title = format!("Comparing {} with its pack's update", e.name);
+    if let (Some(sent), Some(SentFile { id: file })) = (b.inst, b.pack) {
+        let from = sent.pack.unwrap_or_default();
+        let pid = from.project_id;
+        if pid == 0 || file == 0 {
+            return Err(bad("Which pack version?"));
+        }
+        plannable(modrinth::is_mr(pid))?;
+        let inst = Instance {
+            pack: Some(PackRef { project_id: pid, server_pack_file_id: from.server_pack_file_id, ..Default::default() }),
+            addons: sent.addons,
+            ..Default::default()
+        };
         let job = spawn(&app, title, move |job| {
+            let pack = pack_file(pid, file, job)?;
             let server = hopper_core::server::load(&e.root);
             let r = spu::plan(&server, &inst, &pack, compare, job);
             hopper_core::modpack::prune_packs_older_than(keep_days);
@@ -432,23 +492,10 @@ async fn plan(
     }
     let file: u64 = b.file.as_deref().map(str::trim).and_then(|f| f.parse().ok()).ok_or_else(|| bad("Which pack version?"))?;
     let link = pack_of(&e.root).ok_or_else(|| bad(format!("{} isn't linked to a modpack.", e.name)))?;
-    if link.mr() {
-        return Err(bad("Modrinth packs don't publish server packs, so Hopper can't update this server in place."));
-    }
-    if cf::api_key().is_none() {
-        return Err(bad("CurseForge needs an API key: add one in Settings › Mod sources."));
-    }
-    let title = format!("Comparing {} with its pack's update", e.name);
+    plannable(link.mr())?;
     let job = spawn(&app, title, move |job| {
         let (pid, cur) = link.ids()?;
-        job.detail("Looking the pack up");
-        let pack = cf::file(pid, file)?;
-        anyhow::ensure!(pack.mod_id == pid, "That file isn't from this server's pack.");
-        anyhow::ensure!(
-            pack.server_pack_file_id.is_some_and(|i| i != 0),
-            "The author of {} didn't publish a server pack for it, so Hopper can't update the server from it.",
-            pack.display_name
-        );
+        let pack = pack_file(pid, file, job)?;
         let mut inst = crate::mods_api::instance_of(&e)?;
         // The pack the server runs, as recorded (hopper.json may be older).
         let marker = spu::recorded(&e.root).filter(|m| m.project_id == pid && m.server_pack_file_id != 0);
@@ -1049,6 +1096,83 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         panic!("the update didn't finish");
+    }
+
+    /// What a desktop of any version sends: the whole instance and record.
+    fn sent_plan(url: &str, project: u64, file: u64) -> Value {
+        let inst = Instance {
+            pack: Some(PackRef { project_id: project, file_id: 7, server_pack_file_id: 8, ..Default::default() }),
+            addons: vec![Addon { file_name: "a.jar".into(), name: "A".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let pack = cf::File {
+            id: file,
+            mod_id: project,
+            display_name: "sent name".into(),
+            file_name: "../../x.zip".into(),
+            download_url: Some(url.into()),
+            server_pack_file_id: Some(9),
+            ..Default::default()
+        };
+        json!({ "inst": inst, "pack": pack, "compare": true, "cf_key": "", "keep_days": 30 })
+    }
+
+    #[test]
+    fn a_plan_reads_only_ids_from_a_sent_record() {
+        let b: PlanBody = serde_json::from_value(sent_plan("http://127.0.0.1:1/x.zip", 5, 6)).unwrap();
+        // No room for an address: the type holds nothing else.
+        let SentFile { id } = b.pack.unwrap();
+        let inst = b.inst.unwrap();
+        let from = inst.pack.unwrap();
+        assert_eq!((id, from.project_id, from.server_pack_file_id, inst.addons.len()), (6, 5, 8, 1));
+    }
+
+    #[test]
+    fn only_a_file_of_the_pack_with_server_files_is_planned() {
+        let f = |mod_id, sp| cf::File { mod_id, server_pack_file_id: sp, ..Default::default() };
+        assert!(updates_from(5, &f(5, Some(9))).is_ok());
+        assert!(updates_from(5, &f(6, Some(9))).is_err());
+        assert!(updates_from(5, &f(5, Some(0))).is_err() && updates_from(5, &f(5, None)).is_err());
+    }
+
+    /// The address in a sent record is never asked, whoever sends it, and
+    /// planning takes at least an Admin.
+    #[tokio::test]
+    async fn a_plan_never_asks_a_sent_address() {
+        use crate::auth::Role;
+        let _turn = TURN.lock().await;
+        let t = panel();
+        let path = || format!("/api/v1/servers/{}/pack/plan", t.server);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/x.zip", listener.local_addr().unwrap());
+        // Ids CurseForge has nothing for.
+        let sent = || sent_plan(&url, 4_000_000_001, 4_000_000_002);
+
+        let (s, _, _) = call("POST", path()).origin(OWN).h("x-hopperd", "1").json(sent()).send(&t).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        for (name, role) in [("vi", Role::Viewer), ("op", Role::Operator)] {
+            t.app.auth.user_create(name, "userpass12", role, vec![]).unwrap();
+            let c = user_cookie(&t, name, "userpass12").await;
+            assert_eq!(send(&t, &c, "POST", path(), sent()).await.0, StatusCode::FORBIDDEN, "{name}");
+        }
+
+        let owner = cookie_login(&t).await;
+        // No pack, or a Modrinth one: refused before any lookup.
+        assert_eq!(send(&t, &owner, "POST", path(), sent_plan(&url, 0, 6)).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&t, &owner, "POST", path(), sent_plan(&url, 1 << 63 | 5, 6)).await.0, StatusCode::BAD_REQUEST);
+        // Without a CurseForge key on this PC it's refused at once; with
+        // one, the lookup finds nothing.
+        let (s, v) = send(&t, &owner, "POST", path(), sent()).await;
+        if s == StatusCode::OK {
+            let job = v["job"].as_u64().or_else(|| v["job"].as_str()?.parse().ok()).unwrap();
+            let v = finished(&t, &owner, job).await;
+            assert!(v["error"].as_str().is_some_and(|e| !e.is_empty()), "{v}");
+            assert!(plan_of(job, &t.server).is_none());
+        } else {
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+        }
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "the sent address was asked");
     }
 
     /// The whole clean update through the router, then "Put back ticked":

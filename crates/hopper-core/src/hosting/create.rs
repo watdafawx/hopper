@@ -53,9 +53,9 @@ impl ServerLoader {
         } else if low.starts_with("forge-") {
             ServerLoader::Forge(ver("forge-"))
         } else if low.starts_with("fabric-") {
-            ServerLoader::Fabric(Some(ver("fabric-")))
+            ServerLoader::Fabric(Some(ver("fabric-")).filter(|v| !v.is_empty()))
         } else if low.starts_with("quilt-") {
-            ServerLoader::Quilt(Some(ver("quilt-")))
+            ServerLoader::Quilt(Some(ver("quilt-")).filter(|v| !v.is_empty()))
         } else if low.starts_with("paper-") {
             ServerLoader::Paper(Some(ver("paper-")).filter(|v| !v.is_empty()))
         } else if low.starts_with("purpur-") {
@@ -298,6 +298,19 @@ fn fill(root: &Path, opts: &CreateOptions, job: &Job) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether `v` can be a Minecraft or loader version ("1.21.1",
+/// "21.0.0-beta", "26.1.0.0-alpha.1+snapshot-1"). Versions become part of
+/// download addresses, folder names and the start script, and come from
+/// clients and packs, so nothing else may pass.
+pub fn valid_version(v: &str) -> bool {
+    let end = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+    v.len() <= 64
+        && end(v.chars().next())
+        && end(v.chars().last())
+        && !v.contains("..")
+        && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_'))
+}
+
 /// Puts the loader's server files in `root`; returns what run.bat starts.
 pub fn install_loader(
     root: &Path,
@@ -306,6 +319,11 @@ pub fn install_loader(
     java: &Path,
     job: &Job,
 ) -> anyhow::Result<LaunchTarget> {
+    let (kind, version) = loader.panel_kind();
+    anyhow::ensure!(version.is_empty() || valid_version(&version), "{version:?} isn't a {} version", loader.name());
+    // Vanilla only looks its version up in Mojang's list (old snapshots have
+    // spaces in their names), and NeoForge's own version says which it is.
+    anyhow::ensure!(matches!(kind, "vanilla" | "neoforge") || valid_version(mc), "{mc:?} isn't a Minecraft version");
     match loader {
         ServerLoader::Vanilla => {
             install_vanilla(root, mc, job)?;
@@ -1248,6 +1266,8 @@ mod tests {
     fn plugin_server_loaders() {
         assert_eq!(ServerLoader::from_instance("paper-133").unwrap(), ServerLoader::Paper(Some("133".into())));
         assert_eq!(ServerLoader::from_instance("paper-").unwrap(), ServerLoader::Paper(None));
+        assert_eq!(ServerLoader::from_instance("fabric-").unwrap(), ServerLoader::Fabric(None));
+        assert_eq!(ServerLoader::from_instance("quilt-").unwrap(), ServerLoader::Quilt(None));
         assert_eq!(ServerLoader::from_instance("Purpur-2329").unwrap(), ServerLoader::Purpur(Some("2329".into())));
         assert!(!ServerLoader::Paper(None).is_modded() && ServerLoader::Purpur(None).runs_plugins());
         assert!(ServerLoader::Forge("47.4.10".into()).is_modded() && !ServerLoader::Forge(String::new()).runs_plugins());
@@ -1333,6 +1353,52 @@ mod tests {
         assert!(matches!(forge_target(&dir, "1.20.1-47.3.0").unwrap(), LaunchTarget::ArgsFile(_)));
         assert_eq!(copy_tree(&dir.join("libraries"), &dir.join("copy")).unwrap(), 1);
         assert!(dir.join("copy/net/minecraftforge/forge/1.20.1-47.3.0/win_args.txt").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn versions_are_only_versions() {
+        for v in [
+            "1.21.1", "26.1", "24w14a", "1.21.5-pre1", "21.1.256", "21.0.0-beta", "14.23.5.2860", "10.13.4.1614-1.7.10",
+            "0.20.0-beta.9", "26.1.0.0-alpha.1+snapshot-1", "2329", "1.7.10_pre4",
+        ] {
+            assert!(valid_version(v), "{v}");
+        }
+        let long = "1".repeat(65);
+        for v in [
+            "", ".", "..", "../x", "21.1..256", "a/b", "a\\b", "21.1 256", "21.1\"", "21.1'", "21.1&calc", "21.1|x", "%PATH%", "$(x)",
+            "21.1\n", "21.1\r\nx", "21.1^", "21.1;x", "C:x", "-21.1", ".21.1", "21.1.", "21.1-", "21.1?x", "21.1#x", "21.1\0", "２1.1", &long,
+        ] {
+            assert!(!valid_version(v), "{v:?}");
+        }
+    }
+
+    /// Refused before anything is downloaded or written.
+    #[test]
+    fn a_loader_with_a_bad_version_is_not_installed() {
+        let dir = std::env::temp_dir().join(format!("hopper-badver-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let job = crate::jobs::Jobs::default().start("t");
+        let bad = || "../../x".to_string();
+        let on = |mc: &str, l: ServerLoader| install_loader(&dir, mc, &l, Path::new("no-java"), &job).unwrap_err().to_string();
+        for l in [
+            ServerLoader::NeoForge(bad()),
+            ServerLoader::NeoForge("21.1.1 & calc".into()),
+            ServerLoader::Forge(bad()),
+            ServerLoader::Fabric(Some(bad())),
+            ServerLoader::Quilt(Some(bad())),
+            ServerLoader::Paper(Some(bad())),
+            ServerLoader::Purpur(Some(bad())),
+        ] {
+            let e = on("1.21.1", l.clone());
+            assert!(e.contains(&format!("isn't a {} version", l.name())), "{e}");
+        }
+        for l in [ServerLoader::Forge("47.4.10".into()), ServerLoader::Fabric(None), ServerLoader::Quilt(None), ServerLoader::Paper(None), ServerLoader::Purpur(None)] {
+            let e = on("1.21.1/../x", l);
+            assert!(e.contains("isn't a Minecraft version"), "{e}");
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         let _ = fs::remove_dir_all(&dir);
     }
 

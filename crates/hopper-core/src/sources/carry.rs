@@ -94,13 +94,19 @@ pub fn apply(root: &Path, pins: &[Pin]) -> anyhow::Result<usize> {
     Ok(n)
 }
 
+/// Whether a page sent along with a record can be a link: it's opened with
+/// a click, and `javascript:` and the like would run in Hopper Server's page.
+fn web_link(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
 /// [`apply`] on an instance in memory (the caller saves it).
 pub fn attach(inst: &mut Instance, pins: &[Pin]) -> usize {
     let mods = inst.mods_dir();
     let mut n = 0;
     for p in pins {
         let file = p.file.rsplit(['/', '\\']).next().unwrap_or(&p.file).trim_end_matches(".disabled").to_string();
-        if !crate::instances::is_plain_name(&file) {
+        if !crate::instances::is_plain_name(&file) || !web_link(&p.source.page()) {
             continue;
         }
         let (path, on) = match (mods.join(&file), mods.join(format!("{file}.disabled"))) {
@@ -404,6 +410,12 @@ pub fn attach_ids(inst: &mut Instance, pins: &[IdPin]) -> usize {
         a.file_name = file;
         a.enabled = on;
         a.source = None;
+        if !web_link(&a.page) {
+            a.page.clear();
+        }
+        if !web_link(&a.icon) {
+            a.icon.clear();
+        }
         a.class_id = crate::cf::CLASS_MODS;
         a.found = !crate::actor::written_since(&path, crate::time::now());
         if a.date_added.is_empty() {

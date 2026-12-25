@@ -296,9 +296,9 @@ struct VersionBody {
 }
 
 fn target(have: &vc::Installed, b: &VersionBody) -> ApiResult<hopper_core::hosting::ServerLoader> {
-    if !b.loader_version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_'))
-        || !b.minecraft.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-    {
+    // A server whose Minecraft Hopper can't tell sends none.
+    let ok = |v: &str| v.is_empty() || hopper_core::hosting::create::valid_version(v);
+    if !ok(b.loader_version.trim()) || !ok(&b.minecraft) {
         return Err(bad("That isn't a version."));
     }
     if have.kind.is_empty() {
@@ -455,4 +455,56 @@ async fn version_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: M
         Ok(json!({ "label": r.from.label(), "minecraft": r.from.minecraft }))
     });
     Ok(Json(json!({ "job": job })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_versions_are_changed_to() {
+        let have = vc::Installed { kind: "neoforge".into(), ..Default::default() };
+        let to = |mc: &str, v: &str| target(&have, &VersionBody { minecraft: mc.into(), loader_version: v.into() }).is_ok();
+        assert!(to("1.21.1", "21.1.256") && to("26.1", " 26.1.0.0-alpha.1+snapshot-1 ") && to("", "21.1.256"));
+        for v in ["..", "21.1/../x", "21.1..1", "-21.1", "21.1\"", "21.1 & calc", "21.1\nx"] {
+            assert!(!to("1.21.1", v), "{v}");
+            assert!(!to(v, "21.1.256"), "{v}");
+        }
+    }
+
+    /// Every route that takes a version refuses one that could be a path,
+    /// before it starts anything.
+    #[tokio::test]
+    async fn no_route_takes_a_path_for_a_version() {
+        use crate::cross_origin_tests::{OWN, body, call, cookie_login, panel_with};
+        let t = panel_with(crate::TlsInfo { fingerprint: "AA:BB".into(), ca_pem: String::new() });
+        t.app.cfg.write().unwrap().servers_root = Some(t.dir.join("made"));
+        let root = t.app.servers.get(&t.server).unwrap().root.clone();
+        std::fs::write(root.join("run.bat"), "java @libraries/net/neoforged/neoforge/21.1.200/win_args.txt nogui\r\n").unwrap();
+        let zip = t.dir.join("a.zip");
+        std::fs::write(&zip, "x").unwrap();
+        let cookie = cookie_login(&t).await;
+        let on = |p: &str| format!("/api/v1/servers/{}{p}", t.server);
+        let new = |mc: &str, v: &str| json!({ "name": "x", "accept_eula": true, "mc_version": mc, "loader": "neoforge", "loader_version": v });
+        let from_zip = |mc: &str, l: &str| json!({ "path": zip, "accept_eula": true, "mc_version": mc, "loader": l });
+        for (method, path, sent) in [
+            ("POST", on("/version/check"), json!({ "minecraft": "1.21.1", "loader_version": "21.1/../.." })),
+            ("POST", on("/version/change"), json!({ "minecraft": "1.21.1", "loader_version": ".." })),
+            ("POST", on("/version/change"), json!({ "minecraft": "../x", "loader_version": "21.1.256" })),
+            ("PUT", on("/mods/meta"), json!({ "game_version": "../x", "loader": "neoforge-21.1.256" })),
+            ("PUT", on("/mods/meta"), json!({ "game_version": "1.21.1", "loader": "neoforge-../x" })),
+            ("POST", "/api/v1/servers/create".to_string(), new("1.21.1", "..")),
+            ("POST", "/api/v1/servers/create".to_string(), new("1.21.1/../x", "21.1.256")),
+            ("POST", "/api/v1/servers/import-zip".to_string(), from_zip("1.21.1", "neoforge-../x")),
+            ("POST", "/api/v1/servers/import-zip".to_string(), from_zip("../x", "neoforge-21.1.256")),
+            ("GET", "/api/v1/meta/loaders/..%2Fx".to_string(), Value::Null),
+        ] {
+            let c = call(method, path.clone()).origin(OWN).h("cookie", format!("hopperd_session={cookie}")).h("x-hopperd", "1");
+            let (s, _, b) = if sent.is_null() { c.send(&t).await } else { c.json(sent.clone()).send(&t).await };
+            let v = body(&b);
+            assert_eq!(s, axum::http::StatusCode::BAD_REQUEST, "{path} {sent}: {v}");
+            assert!(v.to_string().contains("version."), "{path} {sent}: {v}");
+        }
+        assert!(!t.dir.join("made").exists());
+    }
 }
