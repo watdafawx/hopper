@@ -675,10 +675,8 @@ pub fn plan(
     let (mods, kept, mods_note) = if new.mods_included {
         let (m, mut k, a) = mod_changes(&server.mods_dir(), &new.jars, base.as_ref().map(|b| &b.jars));
         added = a;
-        let (mut m, held) = split_versions(m, |jar| {
-            let jar = jar.trim_end_matches(".disabled");
-            inst.addons.iter().any(|a| a.file_name.trim_end_matches(".disabled").eq_ignore_ascii_case(jar))
-        });
+        let dir = server.mods_dir();
+        let (mut m, held) = split_versions(m, |jar| own_version(&dir, base.as_ref().map(|b| &b.jars), inst, jar));
         k.yours = held.len();
         kept_versions = held;
         // The instance knows these mods: their projects and icons.
@@ -798,15 +796,26 @@ pub fn plan(
     })
 }
 
-/// Splits off the updates that would move a server mod off the version the
-/// instance runs (`client(jar)`: the instance has that file): the server
-/// keeps those unless you reset to the pack's versions. Additions,
-/// removals, and same-name refreshes stay in.
-fn split_versions(mods: Vec<ModChange>, client: impl Fn(&str) -> bool) -> (Vec<ModChange>, Vec<ModChange>) {
+/// Splits off the updates that would move a server mod off a version of its
+/// own (`own(jar)`, see [`own_version`]): the server keeps those unless you
+/// reset to the pack's versions. Additions, removals, and same-name
+/// refreshes stay in.
+fn split_versions(mods: Vec<ModChange>, own: impl Fn(&str) -> bool) -> (Vec<ModChange>, Vec<ModChange>) {
     mods.into_iter().partition(|m| {
         let renamed = !m.from.trim_end_matches(".disabled").eq_ignore_ascii_case(&m.to);
-        !(m.action == ModAction::Update && renamed && client(&m.from))
+        !(m.action == ModAction::Update && renamed && own(&m.from))
     })
+}
+
+/// Whether the server's `jar` (in `dir`) is a version someone chose: the
+/// instance runs it, and the installed server pack (`base`, when it could be
+/// read) didn't ship that file. Hopper Server's instance is the server folder
+/// itself, so being in the instance alone says nothing there.
+fn own_version(dir: &Path, base: Option<&HashMap<String, u64>>, inst: &Instance, jar: &str) -> bool {
+    let name = jar.trim_end_matches(".disabled");
+    let size = fs::metadata(dir.join(jar)).map(|m| m.len()).ok();
+    let shipped = base.is_some_and(|b| b.iter().any(|(k, v)| k.eq_ignore_ascii_case(name) && Some(*v) == size));
+    !shipped && inst.addons.iter().any(|a| a.file_name.trim_end_matches(".disabled").eq_ignore_ascii_case(name))
 }
 
 /// The server pack to compare against (0: none): the recorded one, else the
@@ -1467,6 +1476,29 @@ mod tests {
         let froms = |v: &[ModChange]| v.iter().map(|m| m.from.clone()).collect::<Vec<_>>();
         assert_eq!(froms(&held), ["GeOre-1.21.1-6.2.4.jar", "off-1.0.jar.disabled"]);
         assert_eq!(froms(&go), ["old-1.0.jar", "same-1.0.jar", ""]);
+    }
+
+    #[test]
+    fn what_the_installed_pack_shipped_is_not_the_servers_own_version() {
+        // An untouched server read as its own instance, as Hopper Server does.
+        let dir = server_dir("own", &[("a-1.0.jar", 1), ("b-1.5.jar", 1), ("c-1.0.jar", 2), ("d-1.0.jar.disabled", 1)]);
+        let inst = Instance {
+            addons: ["a-1.0.jar", "b-1.5.jar", "c-1.0.jar", "d-1.0.jar"]
+                .into_iter()
+                .map(|f| crate::instances::Addon { file_name: f.into(), ..Default::default() })
+                .collect(),
+            ..Default::default()
+        };
+        let base = jars(&[("a-1.0.jar", 1), ("b-1.0.jar", 1), ("c-1.0.jar", 1), ("D-1.0.jar", 1)]);
+        let new = jars(&[("a-2.0.jar", 1), ("b-2.0.jar", 1), ("c-2.0.jar", 1), ("d-2.0.jar", 1)]);
+        let (ch, _, _) = mod_changes(&dir, &new, Some(&base));
+        let (go, held) = split_versions(ch, |j| own_version(&dir, Some(&base), &inst, j));
+        let froms = |v: &[ModChange]| v.iter().map(|m| m.from.clone()).collect::<Vec<_>>();
+        // Shipped by the installed pack (on or off): updated.
+        assert_eq!(froms(&go), ["a-1.0.jar", "d-1.0.jar.disabled"]);
+        // Another version, or the same name with other bytes: the server's.
+        assert_eq!(froms(&held), ["b-1.5.jar", "c-1.0.jar"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
