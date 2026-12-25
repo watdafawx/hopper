@@ -26,6 +26,9 @@ use std::rc::Rc;
 pub struct ServerSettings {
     store: Entity<Store>,
     root: Option<PathBuf>,
+    /// The page was left since the form read the files: they may have
+    /// changed, so it reads them again once nothing here is unsaved.
+    stale: bool,
     /// As read from disk.
     props: Properties,
     jvm: JvmArgs,
@@ -96,6 +99,7 @@ impl ServerSettings {
             max_crashes,
             store,
             root: None,
+            stale: false,
             props: Properties::default(),
             jvm: JvmArgs::default(),
             values: HashMap::new(),
@@ -111,9 +115,15 @@ impl ServerSettings {
         }
     }
 
+    /// The page is opened again (or left): the next [`Self::show`] reads the
+    /// files again, unless there are edits not saved yet.
+    pub fn mark_stale(&mut self) {
+        self.stale = true;
+    }
+
     /// Shows (and reads) the server in `root`.
     pub fn show(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if self.root.as_ref() == Some(&root) {
+        if self.root.as_ref() == Some(&root) && (!self.stale || self.changed(cx)) {
             return;
         }
         self.root = Some(root);
@@ -123,6 +133,7 @@ impl ServerSettings {
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
         self.error = None;
+        self.stale = false;
         self.props = Properties::load(&root.join("server.properties")).unwrap_or_default();
         self.jvm = JvmArgs::load(&root).unwrap_or_default();
         self.java = None;
@@ -236,26 +247,7 @@ impl ServerSettings {
                 return;
             }
         }
-        let mut props = self.props.clone();
-        for spec in COMMON {
-            if spec.key == "motd" {
-                continue;
-            }
-            if let Some(v) = self.values.get(spec.key) {
-                let on_disk = self.props.get(spec.key);
-                // Leave keys the file doesn't have alone unless changed.
-                if on_disk != Some(v.as_str()) && !(on_disk.is_none() && v == spec.default) {
-                    props.set(spec.key, v.trim());
-                }
-            }
-        }
-        // The form's line into the file: -Xms / -Xmx from the slider, the
-        // rest one per line (comments kept).
         let (mb, args) = self.form_args(cx);
-        let typed = JvmArgs::parse(&hopper::jvm_args::without_memory(&args));
-        let mut jvm = self.jvm.clone();
-        jvm.flags = typed.flags;
-        jvm.set_memory_range(hopper::jvm_args::memory(&args).0, mb);
         let java = self.java.clone();
         let hosted = self.store.read(cx).is_hosted(&root);
         if hosted && let Err(e) = self.sched.validate() {
@@ -263,18 +255,33 @@ impl ServerSettings {
             cx.notify();
             return;
         }
-        let sched = (hosted && self.sched != self.schedule).then(|| self.sched.clone());
+        let sched_changed = hosted && self.sched != self.schedule;
         let motd = self.values.get("motd").filter(|v| **v != self.motd_orig).cloned();
         let r = (|| -> anyhow::Result<()> {
-            if let Some(s) = &sched {
+            // The files as they are now, with only what changed here on top:
+            // the Schedule tab, Files or the server may have saved them since
+            // the form read them. One that can't be read stops the save.
+            let path = root.join("server.properties");
+            let mut props = Properties::load(&path)?;
+            let props_changed = merge_props(&mut props, &self.props, &self.values);
+            let mut jvm = JvmArgs::load(&root)?;
+            let was = (self.jvm.xmx_mb.unwrap_or(4096), self.args_orig.as_str());
+            let jvm_changed = merge_jvm(&mut jvm, was, (mb, &args));
+            if sched_changed {
+                let mut s = hopper::hosting::Schedule::read(&root)?;
+                merge_schedule(&mut s, &self.schedule, &self.sched);
                 s.save(&root)?;
             }
-            props.save(&root.join("server.properties"))?;
+            if props_changed {
+                props.save(&path)?;
+            }
             // After the rest: {difficulty} and the like fill in from the new values.
             if let Some(t) = &motd {
                 hopper::hosting::motd::save(&root, t)?;
             }
-            jvm.save(&root)?;
+            if jvm_changed {
+                jvm.save(&root)?;
+            }
             if let Some(j) = java {
                 let bat = root.join("run.bat");
                 let text = std::fs::read_to_string(&bat)?;
@@ -413,6 +420,57 @@ impl ServerSettings {
             },
         };
         field_help(Field::new().label(spec.label).child(control), spec.description)
+    }
+}
+
+/// Puts the keys whose form value isn't what the form `read` into `now`.
+/// The message has its own save. True when there were any.
+fn merge_props(now: &mut Properties, read: &Properties, values: &HashMap<&'static str, String>) -> bool {
+    let mut any = false;
+    for spec in COMMON.iter().filter(|s| s.key != "motd") {
+        // A key the file didn't have shows its default: not a change.
+        if let Some(v) = values.get(spec.key)
+            && v != read.get(spec.key).unwrap_or(spec.default)
+        {
+            now.set(spec.key, v.trim());
+            any = true;
+        }
+    }
+    any
+}
+
+/// Puts the memory and the other arguments into `now`, each only when the
+/// form's (`-Xmx` MB, arguments line) isn't what it `was`. True when either did.
+fn merge_jvm(now: &mut JvmArgs, was: (u32, &str), form: (u32, &str)) -> bool {
+    use hopper::jvm_args::{memory, without_memory};
+    let mem = form.0 != was.0 || memory(form.1).0 != memory(was.1).0;
+    let flags = without_memory(form.1) != without_memory(was.1);
+    if flags {
+        now.flags = JvmArgs::parse(&without_memory(form.1)).flags;
+    }
+    if mem {
+        now.set_memory_range(memory(form.1).0, form.0);
+    }
+    mem || flags
+}
+
+/// Puts this form's schedule fields that aren't what it `read` into `now`.
+/// The backup fields are the Schedule tab's.
+fn merge_schedule(now: &mut hopper::hosting::Schedule, read: &hopper::hosting::Schedule, form: &hopper::hosting::Schedule) {
+    if form.daily_restart != read.daily_restart {
+        now.daily_restart = form.daily_restart.clone();
+    }
+    if form.warn_minutes != read.warn_minutes {
+        now.warn_minutes = form.warn_minutes.clone();
+    }
+    if form.auto_restart_on_crash != read.auto_restart_on_crash {
+        now.auto_restart_on_crash = form.auto_restart_on_crash;
+    }
+    if form.max_crash_restarts != read.max_crash_restarts {
+        now.max_crash_restarts = form.max_crash_restarts;
+    }
+    if form.start_with_hopper != read.start_with_hopper {
+        now.start_with_hopper = form.start_with_hopper;
     }
 }
 
@@ -579,5 +637,53 @@ impl Render for ServerSettings {
                     }),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{merge_jvm, merge_props, merge_schedule};
+    use hopper::hosting::properties::COMMON;
+    use hopper::hosting::{JvmArgs, Properties, Schedule};
+    use std::collections::HashMap;
+
+    #[test]
+    fn a_save_keeps_properties_changed_since_the_form_read_them() {
+        let read = Properties::parse("max-players=20\npvp=true\n");
+        let mut values: HashMap<&'static str, String> =
+            COMMON.iter().map(|s| (s.key, read.get(s.key).unwrap_or(s.default).to_string())).collect();
+        // Nothing edited: nothing to write, not even the defaults shown.
+        let mut now = Properties::parse("max-players=50\npvp=true\n#new\n");
+        let before = now.clone();
+        assert!(!merge_props(&mut now, &read, &values));
+        assert_eq!(now, before);
+        values.insert("pvp", "false".into());
+        assert!(merge_props(&mut now, &read, &values));
+        assert_eq!(now.to_text(), "max-players=50\npvp=false\n#new\n");
+    }
+
+    #[test]
+    fn a_save_keeps_java_arguments_changed_since_the_form_read_them() {
+        let was = (4096, "-Xmx4G -Da=1");
+        let mut now = JvmArgs::parse("-Xmx4G\n-Da=2\n");
+        assert!(!merge_jvm(&mut now, was, was));
+        // Only the memory: the newer flag stays.
+        assert!(merge_jvm(&mut now, was, (8192, "-Xmx8G -Da=1")));
+        assert_eq!((now.xmx_mb, now.flags.clone()), (Some(8192), vec!["-Da=2".to_string()]));
+        // Only the flags: the newer memory stays.
+        let mut now = JvmArgs::parse("-Xms2G\n-Xmx6G\n-Da=1\n");
+        assert!(merge_jvm(&mut now, was, (4096, "-Xmx4G -Da=3")));
+        assert_eq!((now.xms_mb, now.xmx_mb, now.flags), (Some(2048), Some(6144), vec!["-Da=3".to_string()]));
+    }
+
+    #[test]
+    fn a_save_keeps_the_schedule_tabs_backups() {
+        let read = Schedule::default();
+        let mut now = Schedule { backup_keep: 30, daily_restart: Some("05:00".into()), ..Schedule::default() };
+        now.set_backup_interval_minutes(120);
+        let form = Schedule { start_with_hopper: true, ..read.clone() };
+        merge_schedule(&mut now, &read, &form);
+        assert!(now.start_with_hopper);
+        assert_eq!((now.backup_interval_minutes(), now.backup_keep, now.daily_restart.as_deref()), (120, 30, Some("05:00")));
     }
 }

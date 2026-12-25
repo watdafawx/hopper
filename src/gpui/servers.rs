@@ -1593,6 +1593,9 @@ impl ServersView {
         if tab == TAB_WORLDS {
             self.show_worlds(true, cx);
         }
+        if tab == TAB_SETTINGS && was != tab {
+            self.settings_view.update(cx, |v, _| v.mark_stale());
+        }
         if tab == TAB_DATAPACKS {
             self.dp_shown = None;
             self.show_datapacks(cx);
@@ -1662,6 +1665,9 @@ impl ServersView {
         self.p_players.update(cx, |v, _| v.pause());
         if self.tab == TAB_PLAYERS {
             self.p_shown = None;
+        }
+        if self.tab == TAB_SETTINGS {
+            self.settings_view.update(cx, |v, _| v.mark_stale());
         }
         if self.tab == TAB_SYNC {
             self.sync.update(cx, |p, cx| p.hidden(cx));
