@@ -1172,12 +1172,21 @@ impl BackupsView {
         } else {
             let root = self.root.clone();
             let s = self.store.read(cx);
-            let Some(mut inst) = s.instance(&root).cloned() else { return };
+            let inst = s.instance(&root).cloned();
+            if inst.is_none() && s.site_of(&root).is_none() {
+                return;
+            }
             let name = f.src.as_ref().map(|r| r.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| f.name.clone());
             let r2 = root.clone();
             s.spawn_instance_job(&root, format!("Rolling back {name}"), move |job| {
-                crate::store::fresh(&mut inst);
-                hopper::undo::put_back_as(&mut inst, &f, &file, Some(job))?;
+                hopper::remotefs::synced(&r2, || {
+                    let mut inst = match inst {
+                        Some(i) => i,
+                        None => site_instance(&r2)?,
+                    };
+                    crate::store::fresh(&mut inst);
+                    hopper::undo::put_back_as(&mut inst, &f, &file, Some(job))
+                })?;
                 job.detail(format!("Rolled back {}", file.file_name));
                 Ok(crate::store::Msg::InstanceChanged(r2))
             });
@@ -1418,6 +1427,11 @@ pub(crate) fn get_from_website(
         return;
     };
     let s = store.read(cx);
+    // Over SFTP / FTP Hopper can't watch for the download: the player adds it.
+    if s.site_of(root).is_some() {
+        window.push_notification(Notification::error(hopper::undo::website_message(&w, false)), cx);
+        return;
+    }
     let Some(inst) = s.instance(root).cloned() else {
         window.push_notification(Notification::error("That instance is gone."), cx);
         return;
@@ -1474,7 +1488,12 @@ pub(crate) fn queue_undo(
     pack: Option<hopper::backups::PackMark>,
     mc: Option<hopper::backups::McMark>,
 ) -> Option<std::sync::Arc<std::sync::Mutex<Option<UndoDone>>>> {
-    let mut inst = s.instance(root).cloned()?;
+    let inst = s.instance(root).cloned();
+    // A server reached over SFTP / FTP has no mod list loaded here: it is
+    // read in the task.
+    if inst.is_none() && s.site_of(root).is_none() {
+        return None;
+    }
     // A server folder on this PC: its Minecraft is what its start files run,
     // not only what hopper.json says.
     let server = s.server(root).filter(|x| x.remote.is_none()).map(|_| {
@@ -1486,11 +1505,19 @@ pub(crate) fn queue_undo(
         [one] => format!("{verb} {}", one.name),
         many => format!("{verb} {}", hopper::words::count(many.len(), "file")),
     };
+    let at = root.to_path_buf();
     Some(s.queue_work(root, title, move |job| {
+        let failed = |e: anyhow::Error| UndoDone { done: Vec::new(), gone: None, website: Vec::new(), errors: vec![format!("{e:#}")], pack_said: None, mc_said: None };
+        // Over SFTP / FTP what Undo changes here is then sent to the server.
+        hopper::remotefs::synced(&at, || {
+        let mut inst = match inst {
+            Some(i) => i,
+            None => site_instance(&at)?,
+        };
         crate::store::fresh(&mut inst);
         if let Err(e) = hopper::undo::get_ready(&inst, &files, job) {
             let errors = if job.is_cancelled() { Vec::new() } else { vec![format!("{e:#}")] };
-            return UndoDone { done: Vec::new(), gone: None, website: Vec::new(), errors, pack_said: None, mc_said: None };
+            return Ok(UndoDone { done: Vec::new(), gone: None, website: Vec::new(), errors, pack_said: None, mc_said: None });
         }
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         // A server's version is installed again first, as on Hopper Server:
@@ -1505,7 +1532,7 @@ pub(crate) fn queue_undo(
                     }
                     server_back = Some(r);
                 }
-                Err(e) => return UndoDone { done: Vec::new(), gone: None, website: Vec::new(), errors: vec![format!("{e:#}")], pack_said: None, mc_said: None },
+                Err(e) => return Ok(UndoDone { done: Vec::new(), gone: None, website: Vec::new(), errors: vec![format!("{e:#}")], pack_said: None, mc_said: None }),
             }
         }
         let mut done = Vec::new();
@@ -1560,8 +1587,17 @@ pub(crate) fn queue_undo(
                 None
             }
         }));
-        UndoDone { done, gone, website, errors, pack_said, mc_said }
+        Ok(UndoDone { done, gone, website, errors, pack_said, mc_said })
+        })
+        .unwrap_or_else(failed)
     }))
+}
+
+/// The mod list of the server folder at `root`, for a server the app has no
+/// list loaded for.
+fn site_instance(root: &std::path::Path) -> anyhow::Result<hopper::instances::Instance> {
+    let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(hopper::server_mods::load(root, &name, "")?.0)
 }
 
 /// "Undo update" in the update panel: Undo all on the History entry of the

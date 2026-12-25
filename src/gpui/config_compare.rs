@@ -68,7 +68,8 @@ fn write_server(server: &ServerInfo, rel: &str, base: &str, edits: &[Edit]) -> a
             Ok(())
         }
         Some(Err(e)) => Err(e),
-        None => configedit::save_edits(&server.root, rel, base, edits).map(|_| ()),
+        // Over SFTP / FTP the saved file is then sent to the server.
+        None => hopper::remotefs::synced(&server.root, || configedit::save_edits(&server.root, rel, base, edits).map(|_| ())),
     }
 }
 

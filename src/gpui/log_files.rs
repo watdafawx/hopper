@@ -32,7 +32,7 @@ pub fn delete(root: &Path, rels: &[String], running: bool) -> anyhow::Result<usi
             let (c, id, _) = r?;
             c.delete_logs(&id, rels)
         }
-        None => hopper::crashfiles::delete(root, rels, running),
+        None => hopper::remotefs::synced(root, || hopper::crashfiles::delete(root, rels, running)),
     }
 }
 
@@ -43,7 +43,7 @@ pub fn clear(root: &Path, kind: Kind) -> anyhow::Result<usize> {
             let (c, id, _) = r?;
             c.clear_logs(&id, if kind == Kind::Crashes { "crashes" } else { "logs" })
         }
-        None => hopper::crashfiles::clear(root, kind),
+        None => hopper::remotefs::synced(root, || hopper::crashfiles::clear(root, kind)),
     }
 }
 
@@ -90,8 +90,26 @@ pub fn confirm(window: &mut Window, cx: &mut App, title: String, body: String, g
     });
 }
 
+/// Runs a delete off the UI thread (a server reached over SFTP or FTP is
+/// told too), says how it went, then calls `done` when it worked.
+pub fn run(window: &mut Window, cx: &mut App, delete: impl FnOnce() -> anyhow::Result<usize> + Send + 'static, done: impl FnOnce(&mut App) + 'static) {
+    window
+        .spawn(cx, async move |cx| {
+            let r = cx.background_executor().spawn(async move { delete() }).await;
+            cx.update(|window, cx| {
+                let ok = r.is_ok();
+                report(window, cx, r);
+                if ok {
+                    done(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+}
+
 /// Tells how a delete went.
-pub fn report(window: &mut Window, cx: &mut App, r: anyhow::Result<usize>) {
+fn report(window: &mut Window, cx: &mut App, r: anyhow::Result<usize>) {
     match r {
         Ok(0) => {}
         Ok(1) => window.push_notification(Notification::success("Deleted 1 file. It's in the trash."), cx),
