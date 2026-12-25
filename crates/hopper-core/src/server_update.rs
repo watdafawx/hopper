@@ -123,6 +123,8 @@ pub fn install_neoforge_server(
     job: &Job,
 ) -> anyhow::Result<()> {
     crate::remotefs::local_only(server_root, "Installing NeoForge")?;
+    // Before anything uses it as a path: a pack's manifest names it too.
+    anyhow::ensure!(crate::hosting::create::valid_version(version), "{version:?} isn't a NeoForge version");
     if args_file(server_root, version).exists() {
         return Ok(());
     }
@@ -722,6 +724,22 @@ mod tests {
         assert!(out.contains("\"G:\\graalvm\\bin\\java.exe\""));
         assert!(out.contains("nogui%*"));
         assert!(rewrite_version(BAT, "9.9.9", "1").is_none());
+    }
+
+    /// With `..` in it, the file it would start could already be there: that
+    /// must not pass for an installed version.
+    #[test]
+    fn a_bad_neoforge_version_is_refused_before_its_files_are_looked_for() {
+        let dir = std::env::temp_dir().join(format!("hopper-neover-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("libraries/net/neoforged/neoforge/21.1.1")).unwrap();
+        fs::write(dir.join("libraries/net/neoforged/win_args.txt"), "x").unwrap();
+        let job = crate::jobs::Jobs::default().start("t");
+        for v in ["..", "21.1.1/../..", "21.1.1\" & calc", ""] {
+            let e = install_neoforge_server(&dir, v, Path::new("no-java"), &job).unwrap_err().to_string();
+            assert!(e.contains("isn't a NeoForge version"), "{v}: {e}");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn jar(file: &str) -> crate::model::ModInfo {

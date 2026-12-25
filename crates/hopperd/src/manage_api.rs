@@ -521,6 +521,10 @@ async fn loader_versions(
 ) -> ApiResult<Json<Value>> {
     use hopper_core::hosting::create;
     require(&app, &headers, &method)?;
+    // It becomes part of the lists' addresses.
+    if !create::valid_version(&mc) {
+        return Err(bad("That isn't a Minecraft version."));
+    }
     // The mod loaders' lists, Paper's and Purpur's builds and Forge's
     // recommended version, fetched at once. A list that fails is left out
     // (old Minecraft versions have no NeoForge, Paper starts at 1.8...).
@@ -599,11 +603,10 @@ pub(crate) fn sent_icon(base64: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(base64).ok().filter(|b| !b.is_empty())
 }
 
-/// The server type a create body asks for. Versions end up in download
-/// URLs, so they may only hold version characters.
+/// The server type a create body asks for.
 fn server_loader(kind: &str, version: &str) -> Result<hopper_core::hosting::ServerLoader, String> {
     use hopper_core::hosting::ServerLoader;
-    if !version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_')) {
+    if !version.is_empty() && !hosting::create::valid_version(version) {
         return Err(format!("{version} isn't a version."));
     }
     let opt = (!version.is_empty()).then(|| version.to_string());
@@ -641,6 +644,10 @@ async fn create(State(app): State<Arc<App>>, headers: HeaderMap, method: Method,
         return Err(bad("Set the servers folder first (hopperd --servers-root)."));
     };
     let loader = server_loader(&b.loader, b.loader_version.trim()).map_err(bad)?;
+    // Vanilla's is looked up in Mojang's list, where old snapshots have spaces.
+    if b.loader != "vanilla" && !hosting::create::valid_version(&b.mc_version) {
+        return Err(bad("That isn't a Minecraft version."));
+    }
     let address = match b.address.trim() {
         "" => None,
         a => Some(hopper_core::hosting::router::clean_address(a).map_err(bad)?),
@@ -706,6 +713,8 @@ mod tests {
         assert_eq!(super::server_loader("forge", "47.4.10").unwrap(), ServerLoader::Forge("47.4.10".into()));
         assert!(super::server_loader("forge", "").is_err());
         assert!(super::server_loader("forge", "47/../x").is_err());
+        assert!(super::server_loader("neoforge", "..").is_err());
+        assert!(super::server_loader("neoforge", "21.1.1\" & calc").is_err());
         assert!(super::server_loader("bukkit", "").is_err());
     }
 }

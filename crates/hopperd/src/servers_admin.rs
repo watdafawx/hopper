@@ -596,6 +596,11 @@ fn start_zip_job(app: &Arc<App>, b: ZipBody) -> ApiResult<u64> {
         (_, Some(p)) => PathBuf::from(p),
         _ => return Err(bad("Which zip?")),
     };
+    // "fabric-" is a loader without a version: the newest.
+    let ok = |v: &str| v.is_empty() || hopper_core::hosting::create::valid_version(v);
+    if !ok(b.mc_version.trim()) || !ok(b.loader.as_deref().unwrap_or_default().trim().trim_end_matches('-')) {
+        return Err(bad("That isn't a version."));
+    }
     let c = common(app, &b.address, b.port, b.accept_eula)?;
     let a = app.clone();
     let title = format!("Making a server from {}", zip.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
