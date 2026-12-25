@@ -590,13 +590,21 @@ impl Store {
     }
 }
 
+/// What a [`remote_remove`] did.
+pub struct RemoteRemoved {
+    /// The token its Undo takes, if the panel gave one.
+    pub undo: Option<String>,
+    /// Stopped partway: why, and the files that did go (without `.disabled`).
+    pub stopped: Option<(String, Vec<String>)>,
+}
+
 /// Removes mods from a Hopper Server; they go to its `.hopper-backups`.
-/// Answers the token its Undo takes, if the panel gave one.
-pub fn remote_remove(root: &Path, files: &[String]) -> anyhow::Result<Option<String>> {
+pub fn remote_remove(root: &Path, files: &[String]) -> anyhow::Result<RemoteRemoved> {
     let r = remote(root).ok_or_else(|| anyhow::anyhow!("That server isn't on a Hopper Server."))?;
     let c = Client::for_remote(&r)?;
     let v = c.post(&Client::server_path(&r.id, "/mods/remove-many"), json!({ "files": bases(files) }))?;
-    Ok(v["undo"].as_str().map(str::to_string))
+    let stopped = v["error"].as_str().map(|e| (e.to_string(), serde_json::from_value(v["files"].clone()).unwrap_or_default()));
+    Ok(RemoteRemoved { undo: v["undo"].as_str().map(str::to_string), stopped })
 }
 
 /// What the server's jars need, for the Remove dialog (the jars are there,

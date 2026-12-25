@@ -43,13 +43,17 @@ export async function removeMods(base, mods, alive, { onUndo = () => {} } = {}) 
   try {
     const r = await post(`${base}/mods/remove-many`, { files: mods.map((m) => m.file) });
     modsChanged(base);
+    // It stopped partway: say why, and offer Undo for the ones that went.
+    if (r.error) {
+      say(r.error, true);
+      mods = mods.filter((m) => r.files.includes(m.file));
+    }
     if (r.undo) noteRemoved({ base, mods, info, token: r.undo, alive, onUndo });
     else say(`Removed ${what(mods)}. It's in Mods › History.${restart(alive)}`);
     return true;
   } catch (e) {
     say(e.message, true);
-    // Some may have gone before the one that failed.
-    return /removed \d+ before/i.test(e.message);
+    return false;
   }
 }
 
@@ -57,6 +61,7 @@ export async function removeMods(base, mods, alive, { onUndo = () => {} } = {}) 
 export async function takeOut(base, files) {
   try {
     const r = await post(`${base}/mods/remove-many`, { files });
+    if (r.error) throw new Error(r.error);
     say(`Took out ${r.removed === 1 ? 'the mod' : `${r.removed} mods`}. Undo in Mods › History.`);
     return true;
   } catch (e) {

@@ -232,11 +232,12 @@ pub(crate) fn undo_since() -> u64 {
 /// file that went to History: its path before, where History keeps it, and
 /// its entry (a jar the running server holds open is only queued to go, and
 /// isn't in it). The token, or none when nothing can be undone.
-pub(crate) fn remember_removed(server: &str, gone: Vec<(PathBuf, PathBuf, Addon)>, since: u64) -> Option<String> {
+pub(crate) fn remember_removed(server: &str, gone: Vec<(PathBuf, PathBuf, Option<Addon>)>, since: u64) -> Option<String> {
     let items: Vec<Removed> = gone
         .into_iter()
-        // A jar Hopper didn't know comes back as one it doesn't know.
-        .map(|(original, backup, addon)| Removed { original, backup, addon: (addon.project_id != 0).then_some(addon) })
+        // A listed jar's entry comes back with it (a pack's own jar has no
+        // project, but its pack mark and lock).
+        .map(|(original, backup, addon)| Removed { original, backup, addon })
         .collect();
     if items.is_empty() {
         return None;

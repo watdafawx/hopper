@@ -513,15 +513,20 @@ impl AddonsView {
                     }
                     cx.notify();
                 });
-                let token = match r {
-                    Ok(t) => t,
+                let done = match r {
+                    Ok(d) => d,
                     Err(e) => {
                         window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx);
                         return;
                     }
                 };
+                let mut mods = mods;
+                if let Some((why, went)) = done.stopped {
+                    window.push_notification(Notification::error(hopper::plain_error::plain(why)), cx);
+                    mods.retain(|(f, _)| went.iter().any(|w| w.eq_ignore_ascii_case(f.trim_end_matches(".disabled"))));
+                }
                 // The panel may have kept no way back: then it says so and there is no Undo.
-                let undo = token.map(Undo::Panel);
+                let undo = done.undo.map(Undo::Panel);
                 let mut taken = Taken { graph, ..Default::default() };
                 taken.names = mods.iter().map(|(_, n)| (n.clone(), Noun::Mod)).collect();
                 taken.mods = mods.into_iter().map(|(f, n)| (f, n, undo.clone())).collect();
