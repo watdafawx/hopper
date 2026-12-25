@@ -990,6 +990,7 @@ impl Store {
                                 // A changed friend list is read on the next
                                 // publish tick (half a second).
                                 s.friend_reads.heard(friends);
+                                s.sync_feed_answered();
                                 let handled = s.settings.mailbox_handled;
                                 let newest = events.iter().map(|e| e.seq).max().unwrap_or(0);
                                 for e in newest_codes_only(events) {
