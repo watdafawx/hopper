@@ -283,13 +283,26 @@ async fn backup_list(State(app): State<Arc<App>>, headers: HeaderMap, method: Me
     }
     let total: u64 = sets.iter().map(|s| s.size()).sum();
     // History: what happened, the mod, its versions (shared with Hopper desktop).
-    let rows: Vec<Value> = sets.iter().map(backups::Set::to_json).collect();
+    let mut rows: Vec<Value> = sets.iter().map(backups::Set::to_json).collect();
+    rows.iter_mut().for_each(browser_icons);
     Ok(Json(json!({
         "sets": rows, "total_size": total, "copies": copies,
         // The whole folder (snapshots and world zips too) and the clean up rules.
         "usage": { "total": u.total(), "limited": u.limited(), "frees": would.freed, "removes": would.count(),
                    "keep_actions": r.keep_actions, "keep_days": r.keep_days, "max_mb": r.max_mb },
     })))
+}
+
+/// A History row's icons as a browser (or a paired desktop) can show them: a
+/// logo read out of a jar is a file on this PC, so it goes as its picture.
+fn browser_icons(set: &mut Value) {
+    for f in set["files"].as_array_mut().into_iter().flatten() {
+        for icon in ["/icon", "/src/addon/icon"] {
+            if let Some(v) = f.pointer_mut(icon) {
+                *v = crate::mods_api::icon_url(v.as_str().unwrap_or_default()).into();
+            }
+        }
+    }
 }
 
 /// The sizes the History list shows, kept per server folder: what the
@@ -653,6 +666,19 @@ async fn backup_delete(State(app): State<Arc<App>>, headers: HeaderMap, method: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_icons_never_leave_as_file_paths() {
+        let mut set = json!({ "files": [
+            { "icon": "C:/cache/logo.png", "src": { "addon": { "icon": "C:/cache/logo.png" } } },
+            { "icon": "https://example.com/a.png", "src": null },
+        ] });
+        browser_icons(&mut set);
+        assert_eq!(set["files"][0]["icon"], "");
+        assert_eq!(set["files"][0]["src"]["addon"]["icon"], "");
+        assert_eq!(set["files"][1]["icon"], "https://example.com/a.png");
+        assert_eq!(set["files"][1]["src"], Value::Null);
+    }
 
     fn folder(tag: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("hopperd-sizes-{tag}-{}", std::process::id()));

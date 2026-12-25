@@ -364,6 +364,8 @@ struct Editor {
 }
 
 pub enum SettingsEvent {
+    /// The Version page's "Start and watch".
+    StartAndWatch,
     /// A mod's page, beside the tab.
     Peek(u64),
 }
@@ -394,6 +396,10 @@ pub struct SettingsTab {
     inputs: HashMap<String, Entity<InputState>>,
     /// The server list message's editor (it has two lines and a preview).
     motd: Option<Entity<MotdEditor>>,
+    /// The server's `server-icon.png` on this PC, for the message's preview.
+    icon: Option<PathBuf>,
+    /// Start, as the Version page offers it.
+    start: Option<Option<String>>,
     /// Memory and the Java arguments, as an instance has them.
     java_form: Option<Entity<JavaForm>>,
     /// What the form started with: -Xmx and the arguments line (memory first).
@@ -458,6 +464,8 @@ impl SettingsTab {
             values: BTreeMap::new(),
             inputs: HashMap::new(),
             motd: None,
+            icon: None,
+            start: None,
             java_form: None,
             xmx_orig: 0,
             args_orig: String::new(),
@@ -502,6 +510,25 @@ impl SettingsTab {
         self.load(window, cx);
     }
 
+    pub fn set_icon(&mut self, icon: Option<PathBuf>, cx: &mut Context<Self>) {
+        if self.icon != icon {
+            self.icon = icon;
+            if let Some(ed) = &self.motd {
+                ed.update(cx, |e, cx| e.set_icon(self.icon.clone(), cx));
+            }
+            cx.notify();
+        }
+    }
+
+    /// [`ServerControl::start_offer`](crate::server_control::ServerControl),
+    /// for the Version page's "Start and watch".
+    pub fn set_start(&mut self, start: Option<Option<String>>, cx: &mut Context<Self>) {
+        if self.start != start {
+            self.start = start;
+            self.tell_version(cx);
+        }
+    }
+
     /// The Servers page's word on whether the server runs.
     pub fn set_running(&mut self, running: Option<bool>, cx: &mut Context<Self>) {
         if self.running != running {
@@ -518,7 +545,11 @@ impl SettingsTab {
     fn tell_version(&self, cx: &mut Context<Self>) {
         let alive = self.alive();
         if let Some(v) = &self.version {
-            v.update(cx, |v, cx| v.set_alive(alive, cx));
+            let start = self.start.clone();
+            v.update(cx, |v, cx| {
+                v.set_alive(alive, cx);
+                v.set_start(start, cx);
+            });
         }
     }
 
@@ -634,10 +665,12 @@ impl SettingsTab {
             // Its start files may be others now; edits here stay.
             VersionEvent::Changed if !this.edited(cx) => this.load(window, cx),
             VersionEvent::Changed => {}
+            VersionEvent::StartAndWatch => cx.emit(SettingsEvent::StartAndWatch),
             VersionEvent::Peek(project) => cx.emit(SettingsEvent::Peek(*project)),
         })
         .detach();
         self.version = Some(page);
+        self.tell_version(cx);
     }
 
     /// The form back to what the server has.
@@ -681,6 +714,7 @@ impl SettingsTab {
             this.values.insert("motd".into(), e.0.clone());
             cx.notify();
         }));
+        editor.update(cx, |e, cx| e.set_icon(self.icon.clone(), cx));
         self.motd = Some(editor);
 
         self.java_form = None;

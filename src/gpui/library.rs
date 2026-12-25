@@ -1128,7 +1128,7 @@ impl LibraryView {
             let (dot, word, reason) = self.server_state(&s.root, cx);
             let tip = match (&reason, word) {
                 (Some(r), "unreachable") => r.clone(),
-                (Some(r), _) => format!("{name}: {word}, {r}. Opens the Server tab."),
+                (Some(r), _) => crashed_tip(&name, word, r),
                 (None, "") => format!("{name}: its mods compared with this instance's (the Server tab)"),
                 (None, w) => format!("{name} is {w}{players}. Opens the Server tab."),
             };
@@ -3690,6 +3690,12 @@ fn pack_version_label(v: &str) -> String {
     if v.starts_with(|c: char| c.is_ascii_digit()) { format!("v{v}") } else { v.to_string() }
 }
 
+/// The Server tab's hover words for a crashed server. `why` may be a whole
+/// sentence already.
+fn crashed_tip(name: &str, word: &str, why: &str) -> String {
+    format!("{name}: {word}, {}. Opens the Server tab.", why.trim_end_matches('.'))
+}
+
 /// A loader's name without its version ("NeoForge 21.1.259" to "NeoForge").
 fn loader_name(label: &str) -> &str {
     label.split_whitespace().next().unwrap_or(label)
@@ -3752,7 +3758,14 @@ fn ram_label(mb: u32) -> String {
 
 #[cfg(test)]
 mod header_tests {
-    use super::{bar_level, bar_opens, fact_fold, ram_label, FactFold, InstTab, BAR, EARLY_FOLDS, FOLD_FIRST};
+    use super::{bar_level, bar_opens, crashed_tip, fact_fold, ram_label, FactFold, InstTab, BAR, EARLY_FOLDS, FOLD_FIRST};
+
+    #[test]
+    fn crashed_server_tip_has_one_full_stop() {
+        for why in ["It ran out of memory.", "It ran out of memory"] {
+            assert_eq!(crashed_tip("Survival", "crashed", why), "Survival: crashed, It ran out of memory. Opens the Server tab.");
+        }
+    }
 
     #[test]
     fn grouped_pages_share_a_bar_tab_and_keep_their_keys() {

@@ -296,6 +296,12 @@ impl ServerControl {
         self.panel_key(cx).is_some()
     }
 
+    /// Whether Start can be offered for the shown server (None: Hopper
+    /// can't start it), and why it's off for now.
+    pub fn start_offer(&self, cx: &App) -> Option<Option<String>> {
+        self.configured(cx).then(|| self.stats.as_ref().and_then(|s| s.as_ref().ok()).and_then(|s| s.start_blocked.clone()))
+    }
+
     /// Shows the server in `root`.
     pub fn show(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         if self.root.as_ref() == Some(&root) {

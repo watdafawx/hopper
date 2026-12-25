@@ -31,6 +31,8 @@ const MOD_ROW: f32 = 2.25;
 const MOD_ROWS: usize = 8;
 
 pub enum VersionEvent {
+    /// Start the server and show its console.
+    StartAndWatch,
     /// The server runs another version now (its Java may have changed too).
     Changed,
     /// A mod's page, beside the tab.
@@ -162,6 +164,9 @@ pub struct VersionPage {
     name: String,
     /// The server runs: nothing can change until it stops.
     alive: bool,
+    /// Start as the page's header offers it (None: not at all), and why
+    /// it's off for now.
+    start: Option<Option<String>>,
     data: Load<Data>,
     versions: Vec<String>,
     /// The loader's builds for `mc`, newest first.
@@ -207,6 +212,7 @@ impl VersionPage {
             target,
             name,
             alive,
+            start: None,
             data: Load::Waiting,
             versions: Vec::new(),
             loaders: Vec::new(),
@@ -244,6 +250,13 @@ impl VersionPage {
     pub fn set_alive(&mut self, alive: bool, cx: &mut Context<Self>) {
         if self.alive != alive {
             self.alive = alive;
+            cx.notify();
+        }
+    }
+
+    pub fn set_start(&mut self, start: Option<Option<String>>, cx: &mut Context<Self>) {
+        if self.start != start {
+            self.start = start;
             cx.notify();
         }
     }
@@ -586,6 +599,18 @@ impl VersionPage {
                     .child(div().text_sm().font_semibold().child(format!("Now {} · Minecraft {}", label(&r.to.kind, &r.to.version), r.to.minecraft)))
                     .child(div().text_xs().text_color(theme.muted_foreground).child(format!("was {from} · {}", r.from.minecraft)))
                     .child(div().flex_1())
+                    .when_some(self.start.clone().filter(|_| !self.alive), |row, blocked| {
+                        row.child(
+                            Button::new("version-start")
+                                .success()
+                                .small()
+                                .icon(IconName::Play)
+                                .label("Start and watch")
+                                .disabled(self.working.is_some() || blocked.is_some())
+                                .when_some(blocked, |b, why| b.tooltip(why))
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(VersionEvent::StartAndWatch))),
+                        )
+                    })
                     .when(r.can_undo(), |row| {
                         row.child(
                             Button::new("version-undo")

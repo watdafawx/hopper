@@ -20,6 +20,7 @@ use hopper::hosting::motd_edit::{self, Line, Style};
 use lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -47,6 +48,8 @@ pub struct MotdEditor {
     vars: BTreeMap<String, String>,
     name: String,
     players: String,
+    /// The server's `server-icon.png`, on this PC.
+    icon: Option<PathBuf>,
     _subs: Vec<Subscription>,
 }
 
@@ -101,6 +104,7 @@ impl MotdEditor {
             vars,
             name,
             players,
+            icon: None,
             _subs: subs,
         };
         this.paint(0, cx);
@@ -110,6 +114,15 @@ impl MotdEditor {
 
     fn line_value(&self, i: usize, cx: &App) -> String {
         if self.raw { self.lines[i].read(cx).value().to_string() } else { self.models[i].borrow().0.to_codes() }
+    }
+
+    /// The picture the preview draws: the server's own, as the game's list
+    /// does (none: its first letter).
+    pub fn set_icon(&mut self, icon: Option<PathBuf>, cx: &mut Context<Self>) {
+        if self.icon != icon {
+            self.icon = icon;
+            cx.notify();
+        }
     }
 
     pub fn value(&self, cx: &App) -> String {
@@ -474,19 +487,10 @@ impl Render for MotdEditor {
             h_flex()
                 .items_start()
                 .gap_1p5()
-                .child(
-                    div()
-                        .size(px(64.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(theme.primary)
-                        .text_2xl()
-                        .font_bold()
-                        .text_color(rgb(0x1a1a1f))
-                        .child(letter),
-                )
+                .child(div().size(px(64.)).flex_none().map(|d| match &self.icon {
+                    Some(p) => d.child(img(crate::thumbs::source_in(crate::thumbs::Cat::ServerArt, p, crate::thumbs::Want::Px(64.), cx)).size_full().object_fit(ObjectFit::Cover)),
+                    None => d.flex().items_center().justify_center().bg(theme.primary).text_2xl().font_bold().text_color(rgb(0x1a1a1f)).child(letter),
+                }))
                 .child(
                     v_flex()
                         .flex_none()
