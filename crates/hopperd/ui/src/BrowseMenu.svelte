@@ -15,10 +15,12 @@
   const y = $derived(Math.max(8, Math.min(at.y, innerHeight - H - 8)));
   let el = $state();
 
-  /** Closes the menu, then does `f`. */
+  /** Closes the menu, then does `f` with its project (the page's own menu
+   *  state is gone by then). */
   function act(f) {
+    const r = at.r;
     onClose();
-    f();
+    f(r);
   }
 
   async function copy() {
