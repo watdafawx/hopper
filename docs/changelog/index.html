@@ -148,6 +148,24 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-129-1"><div class="relhead"><h2>Hopper 0.129.1 · Hopper Server 0.105.1</h2><span class="when">25 Dec 2026</span></div>
+<article class="cl">
+      <h3>Sync to server shows what it is doing</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>Pressing Sync gave no sign beyond a task icon, mods could arrive slowly, and nothing kept reminding you to restart.</dd><dt>After</dt><dd>Progress on the button and each mod, faster downloads, and a bar with a Restart button until the server restarts.</dd></dl>
+      <div><span class="tag ok">seen on screen</span><ul class="tested"><li>With a throwaway server.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Friends: pack changes on two PCs</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>Two people updating at once could end with different mods, and undoing an update for yourself left it marked as only yours.</dd><dt>After</dt><dd>You are asked which version to keep, put-back mods stay, and Undo removes its marks.</dd></dl>
+      <div><span class="tag ok">seen on screen</span><ul class="tested"><li>Tried between two real PCs.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Updates and packs</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>An update needing a new library was skipped, History could call an updated mod removed, and a jar shipped by a pack was treated differently from screen to screen.</dd><dt>After</dt><dd>The library comes with the update, History is right, and pack jars look and behave the same everywhere.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Seen on screen with throwaway packs; some pack paths only by tests.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Smaller fixes</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>SFTP and FTP changes could stay on your PC, right-click menus on the web did nothing, and quitting could drop server settings.</dd><dt>After</dt><dd>Changes reach the server, the menus work, and Hopper asks before quitting.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>SFTP tried on a throwaway server.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-129-0"><div class="relhead"><h2>Hopper 0.129.0 · Hopper Server 0.105.0</h2><span class="when">25 Dec 2026</span></div>
 <article class="cl">
       <h3>The desktop can do what the web panel does</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>Changing a server's Minecraft version, moving files or reading the whole log meant opening the web panel.</dd><dt>After</dt><dd>Version and loader changes with Undo, one Settings view for every server, new, copy, move and folder upload in Files, the whole log with Share, and <strong>Keep using this copy</strong>.</dd></dl>
