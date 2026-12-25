@@ -61,7 +61,9 @@
   /** Words that find a page (things on it that aren't server.properties keys). */
   const PAGE_WORDS = { java: 'java memory ram xmx xms gc garbage aikar zgc generator start files run.bat start.bat user_jvm_args flags jvm args arguments script command', version:'version minecraft loader neoforge forge fabric quilt paper purpur upgrade downgrade update', general: 'sleep wake idle asleep clone copy template duplicate remove delete' };
   const PAGE_HINT = { version: 'Change Minecraft or loader version', general: 'Sleep, clone, save as template, remove', java: 'Memory, Java arguments, generator and start files' };
-  const SECRET = ['rcon.password', 'management-server-secret'];
+  // The keys desktop masks too: RCON's password, the management server's
+  // secret and its keystore password, and any later key named like them.
+  const SECRET = /password|secret|token/i;
   let shown = $state({});
   const UNITS = { 'view-distance': 'chunks', 'simulation-distance': 'chunks', 'spawn-protection': 'blocks', 'max-players': 'players' };
 
@@ -213,7 +215,7 @@
 
 <!-- Passwords stay hidden until asked for (the panel may have made them). -->
 {#snippet text(k)}
-  {#if SECRET.includes(k)}
+  {#if SECRET.test(k)}
     <div class="input wide"><input type={shown[k] ? 'text' : 'password'} autocomplete="off" bind:value={values[k]} /><button class="btn sm ghost icon" title={shown[k] ? 'Hide' : 'Show'} onclick={() => (shown[k] = !shown[k])}>{#if shown[k]}<EyeOff size={13} />{:else}<Eye size={13} />{/if}</button></div>
   {:else}
     <div class="input wide"><input bind:value={values[k]} /></div>
