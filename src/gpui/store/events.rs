@@ -333,6 +333,7 @@ impl Store {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
                 for (root, started) in ended {
+                    self.settings_game_closed(&root);
                     // Files the game held open during an update can go now.
                     if hopper::locked::flush(&root) > 0 {
                         self.handle(Msg::InstanceChanged(root.clone()), cx);

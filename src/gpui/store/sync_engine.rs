@@ -95,6 +95,10 @@ struct Slot {
     hidden: HashMap<u64, u64>,
     /// "While you were away" notes, one per friend, until the player is done.
     away: Vec<AwayNote>,
+    /// This PC's last contact when the feed answer being taken in came (or
+    /// when the copy was opened): what "while you were away" is measured
+    /// from. Taking in one friend's changes moves the engine's own contact on.
+    before: u64,
     /// How many of this PC's own changes the friends service has not taken
     /// yet (`Engine::unsent`), as of the last tick or post. Read by the chip
     /// and by the close dialog.
@@ -166,6 +170,33 @@ pub struct AwayNote {
     /// Relay time of this PC's last contact before them: "Since you were away".
     pub since: u64,
 }
+
+/// Takes a friend's packet in. After a day or more out of contact (`before`:
+/// when that was) what it brings is a note for the player, with a way to put
+/// it back.
+fn take_in(engine: &mut Engine, away: &mut Vec<AwayNote>, before: u64, packet: wire::Packet, at: Arrival) -> synccore::engine::Received {
+    let got = engine.receive(packet, at);
+    if before == 0 || at.at <= before + AWAY_SECS {
+        return got;
+    }
+    let people = synccore::cards::authors(engine);
+    for (name, n) in &got.by_author {
+        let Some((id, _)) = people.iter().find(|(_, shown)| shown == name) else { continue };
+        // Nothing of the others' came in here.
+        if engine.led() && *id != engine.lead {
+            continue;
+        }
+        match away.iter_mut().find(|a| a.id == *id) {
+            Some(a) => a.changes += n,
+            None => away.push(AwayNote { id: id.clone(), name: name.clone(), changes: *n, since: before }),
+        }
+    }
+    got
+}
+
+/// The feed is asked again at least once a minute: an answer older than this
+/// (the PC slept, or the first one hasn't come) is no contact now.
+const HEARD_SECS: u64 = 120;
 
 /// How long this PC must have been out of contact for what arrives to be a
 /// "while you were away" note (the same 24 hours as a friend's away card).
@@ -296,6 +327,7 @@ impl Store {
         // goes through is the proof the service is back.
         let force = std::mem::take(&mut self.sync.force);
         let now = unix_now();
+        let heard = self.mailbox_checked.is_some_and(|t| now.saturating_sub(t) < HEARD_SECS);
         for (local_id, copy, group) in wanted {
             let Some(inst) = self.instances.iter().find(|i| i.id == local_id) else { continue };
             let root = inst.root.clone();
@@ -308,7 +340,7 @@ impl Store {
                 let engine = self.sync_open(&copy, &me, &my_name, &f.snap);
                 local::watch(&root);
                 let jars = Self::sync_dir().map(|dir| synccore::store::load_jars(&dir, &copy)).unwrap_or_default();
-                let mut slot = Slot { engine, root: root.clone(), group: group.clone(), dirty: true, posting: false, applying: false, snap: f.snap.clone(), jars, jars_dirty: false, known: HashSet::new(), said: HashSet::new(), shrink: 0, pack_mode: None, newer: BTreeSet::new(), hidden: HashMap::new(), away: Vec::new(), unsent: 0, to: Vec::new(), seen: None };
+                let mut slot = Slot { before: engine.contact, engine, root: root.clone(), group: group.clone(), dirty: true, posting: false, applying: false, snap: f.snap.clone(), jars, jars_dirty: false, known: HashSet::new(), said: HashSet::new(), shrink: 0, pack_mode: None, newer: BTreeSet::new(), hidden: HashMap::new(), away: Vec::new(), unsent: 0, to: Vec::new(), seen: None };
                 // A swap the last run stopped in the middle is finished now.
                 match apply::recover(&root) {
                     Ok(Some(report)) => slot.engine.applied(&report),
@@ -374,7 +406,7 @@ impl Store {
             // ended): its versions aren't recorded from the stale copy, and
             // nothing goes out until they are, with the mods.
             let ahead = local::disk_ahead(&root, snap);
-            if healthy {
+            if healthy && heard {
                 slot.engine.touch(now);
             }
             slot.engine.game_running = playing;
@@ -406,6 +438,7 @@ impl Store {
             // between two versions until it ends.
             let moving = local::is_pack_moving(&root);
             let edits = if slot.applying || moving { Vec::new() } else { local::take(&root) };
+            let dropped_in = edits.iter().find(|e| matches!(e.why, Why::PackUpdate { .. })).map(|e| e.batch.clone());
             for edit in edits {
                 // The disk already matched this at the last apply: nothing
                 // here changed, so there is no change of the player's to send
@@ -425,6 +458,14 @@ impl Store {
             // hook of their own: a change of them here, not made by an apply,
             // is the player's.
             if !slot.applying && !ahead && !moving {
+                // The pack's version and its loader go out as the action its
+                // mods came in: a friend who is asked about the move waits
+                // with all of it.
+                let pack_moved = matches!((slot.engine.applied.get(&Key::Pack), snap.values.get(&Key::Pack)), (Some(v), Some(now)) if v != now);
+                let mut moved = pack_moved.then(|| local::take_pack_moved(&root)).flatten().unwrap_or_default();
+                if pack_moved && moved.batch.is_empty() {
+                    moved.batch = dropped_in.unwrap_or_else(|| format!("{me}:pack:{now}"));
+                }
                 for key in local::VERSION_KEYS {
                     let Some(now_v) = snap.values.get(&key).cloned() else { continue };
                     match slot.engine.applied.get(&key) {
@@ -435,11 +476,11 @@ impl Store {
                         Some(v) if *v != now_v => {
                             let why = if key == Key::Pack {
                                 let (mode, picks) = slot.pack_mode.take().unwrap_or_default();
-                                Why::PackUpdate { mode, picks }
+                                Why::PackUpdate { mode, picks, back: moved.back }
                             } else {
                                 Why::Player
                             };
-                            slot.engine.record(Edit { key: key.clone(), now: now_v.clone(), why, batch: String::new() }, 0);
+                            slot.engine.record(Edit { key: key.clone(), now: now_v.clone(), why, batch: moved.batch.clone() }, 0);
                             slot.engine.applied.insert(key, now_v);
                             slot.dirty = true;
                         }
@@ -652,6 +693,14 @@ impl Store {
         cx.notify();
     }
 
+    /// The feed answered: every event of this answer is measured from the
+    /// contact before it.
+    pub(super) fn sync_feed_answered(&mut self) {
+        for s in self.sync.slots.values_mut() {
+            s.before = s.engine.contact;
+        }
+    }
+
     /// An event of the feed: a part of a friend's packet for one of the
     /// copies here. Taken in at once; what it changes lands on the next tick.
     pub(super) fn sync_receive(&mut self, e: Event, cx: &mut Context<Self>) {
@@ -703,25 +752,8 @@ impl Store {
         if packet.from == mb_id {
             return;
         }
-        // Out of contact for a day or more: what arrives now is a note for
-        // the player, per friend, with a way to put it back.
-        let before = slot.engine.contact;
-        let got = slot.engine.receive(packet, Arrival { seq: e.seq, at: e.at });
+        let got = take_in(&mut slot.engine, &mut slot.away, slot.before, packet, Arrival { seq: e.seq, at: e.at });
         slot.newer.retain(|m| slot.engine.outdated.contains(m));
-        if before > 0 && e.at > before + AWAY_SECS {
-            let people = synccore::cards::authors(&slot.engine);
-            for (name, n) in &got.by_author {
-                let Some((id, _)) = people.iter().find(|(_, shown)| shown == name) else { continue };
-                // Nothing of the others' came in here.
-                if slot.engine.led() && *id != slot.engine.lead {
-                    continue;
-                }
-                match slot.away.iter_mut().find(|a| a.id == *id) {
-                    Some(a) => a.changes += n,
-                    None => slot.away.push(AwayNote { id: id.clone(), name: name.clone(), changes: *n, since: before }),
-                }
-            }
-        }
         slot.dirty = true;
         Self::sync_save(slot);
         let notes = got.notes;
@@ -768,6 +800,7 @@ impl Store {
                 match r {
                     Ok(feed) => {
                         s.mailbox_checked = Some(unix_now());
+                        s.sync_feed_answered();
                         for e in feed.events.into_iter().filter(|e| e.kind() == Kind::Recipe && e.inst.starts_with(PREFIX)) {
                             s.sync_receive(e, cx);
                         }
@@ -1353,7 +1386,7 @@ impl Store {
         // What was kept here under a lead goes out as it is here: done in
         // Hopper, so as the player's own change, not one made outside it.
         edits.extend(slot.engine.apart().into_iter().filter(|a| keys.as_ref().is_some_and(|k| k.contains(&a.key))).map(|a| {
-            let why = if a.key == Key::Pack { Why::PackUpdate { mode: PackMode::default(), picks: PackPicks::default() } } else { Why::Player };
+            let why = if a.key == Key::Pack { Why::PackUpdate { mode: PackMode::default(), picks: PackPicks::default(), back: false } } else { Why::Player };
             Edit { key: a.key, now: a.here, why, batch: batch.clone() }
         }));
         for e in edits {
@@ -1763,7 +1796,7 @@ fn failed(plan: &ApplyPlan, why: &str) -> ApplyReport {
 #[cfg(test)]
 mod tests {
     // Named imports: the glob would bring in gpui's own `test` attribute.
-    use super::{Fresh, PREFIX, mod_name, parse_inst};
+    use super::{AWAY_SECS, Fresh, PREFIX, mod_name, parse_inst, take_in};
     use hopper::instances::Addon;
     use hopper::modnames::{Found, Names};
     use hopper::synccore;
@@ -1786,6 +1819,33 @@ mod tests {
         assert_eq!(seen.kept.len(), 1);
         inst.game_version = "1.21.1".into();
         assert!(!seen.is(&inst));
+    }
+
+    /// Two friends changed things while this PC was off for five days: each
+    /// gets a note, though the first one's changes are taken in first.
+    #[test]
+    fn every_friend_gets_a_while_you_were_away_note() {
+        use synccore::{Arrival, Edit, Engine, Key, Value, Why};
+        let day = AWAY_SECS;
+        let now = 100 * day;
+        let packet = |who: &str, mod_key: &str| {
+            let mut e = Engine::new("c", who, who);
+            e.record(Edit { key: Key::Mod(mod_key.into()), now: Value::Gone, why: Why::Player, batch: String::new() }, 0);
+            let body = synccore::wire::Body::Tail(e.unacked_by("me"));
+            let copies = [("c".to_string(), (body, e.my_status(), e.hash()))].into();
+            synccore::wire::Packet { version: synccore::wire::WIRE_VERSION, from: who.into(), group: "g".into(), copies }
+        };
+        let (mut me, mut away) = (Engine::new("c", "me", "Me"), Vec::new());
+        me.touch(now - 5 * day);
+        let before = me.contact;
+        take_in(&mut me, &mut away, before, packet("mia", "cf:1"), Arrival { seq: 1, at: now - 3 * day });
+        take_in(&mut me, &mut away, before, packet("noah", "cf:2"), Arrival { seq: 2, at: now - 5 * day / 2 });
+        let notes: Vec<_> = away.iter().map(|a| (a.id.as_str(), a.changes, a.since)).collect();
+        assert_eq!(notes, [("mia", 1, before), ("noah", 1, before)]);
+        // In contact all along: no note.
+        away.clear();
+        take_in(&mut me, &mut away, now, packet("sam", "cf:3"), Arrival { seq: 3, at: now + 60 });
+        assert!(away.is_empty());
     }
 
     #[test]

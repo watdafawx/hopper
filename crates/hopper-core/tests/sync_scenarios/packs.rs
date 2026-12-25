@@ -1,7 +1,7 @@
 //! Group modpack updates: one stated plan, shown before Update (design §6).
 
 use super::*;
-use hopper_core::synccore::{ConfigMode, Key, PackMode, Risk, Status, Value};
+use hopper_core::synccore::{Answer, ConfigMode, Key, PackMode, Risk, Status, Value};
 
 fn packed() -> Group {
     let mut mods = base();
@@ -61,6 +61,46 @@ fn w08_moving_the_pack_back_asks() {
     g.settle();
     assert_eq!(g.value("B", &Key::Pack), Value::Text("cf:100/8600".into()));
     assert_eq!(g.reviews("B")[0].risk, Risk::PackBack);
+}
+
+/// Audit F1. A moves the pack back in the app: the mods the older version
+/// lacks and the ones only it has are A's records too. Nothing of them lands
+/// on B before B answers, and what A changes later still does.
+#[test]
+fn nothing_of_a_pack_moved_back_lands_before_the_answer() {
+    let start = || {
+        let mut g = Group::with(&["A", "B"], &base());
+        g.pack_version(V87, &[m(7), m(9)], &[]);
+        g.pack_version(V85, &[m(7), m(8)], &[]);
+        g.update_pack_picking("A", V85, KEEP, &[]);
+        g.settle();
+        g
+    };
+    let mut g = start();
+    assert_eq!(g.value("B", &Key::Pack), Value::Text(V87.into()));
+    assert_eq!((g.value("B", &m(9)), g.value("B", &m(8))), (Value::PackDefault, Value::Gone));
+    assert!(g.drift("B").is_empty() && g.engine("B").retry.is_empty());
+    assert_eq!(g.reviews("B").len(), 1);
+    // B stays (no answer): A's later change of a mod goes in as ever.
+    g.edit("A", m(1), f(19));
+    g.settle();
+    assert_eq!(g.value("B", &m(1)), f(19));
+    assert_eq!((g.value("B", &m(9)), g.value("B", &m(8))), (Value::PackDefault, Value::Gone));
+    // A goes forward again: B is level, with nothing left to ask.
+    g.update_pack_picking("A", V87, KEEP, &[]);
+    g.settle();
+    assert_eq!(g.status("B"), Status::InSync);
+    assert!(g.reviews("B").is_empty());
+    assert_eq!((g.value("B", &m(9)), g.value("B", &m(8)).is_away()), (Value::PackDefault, true));
+
+    // "Move back too" brings the whole version.
+    let mut g = start();
+    let id = g.reviews("B")[0].id;
+    g.answer("B", id, Answer::Take, false);
+    g.settle();
+    assert_eq!(g.value("B", &Key::Pack), Value::Text(V85.into()));
+    assert_eq!((g.value("B", &m(9)).is_away(), g.value("B", &m(8))), (true, Value::PackDefault));
+    assert_eq!(g.status("B"), Status::InSync);
 }
 
 /// Covers W19. A switches the instance to another modpack. B is offered

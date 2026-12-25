@@ -172,10 +172,32 @@ fn rank(r: &Risk) -> u8 {
     }
 }
 
-fn version(v: &Value) -> Option<&str> {
-    match v {
-        Value::Text(t) if !t.is_empty() => Some(t),
-        _ => None,
+/// "2 mods, the mod loader and the pack version": what records changed, so a
+/// card about something else than a mod still names it.
+fn changed_what(changes: &[&Change]) -> String {
+    let count = |f: fn(&Key) -> bool| changes.iter().filter(|c| f(&c.key)).count();
+    let mut parts = Vec::new();
+    let mods = count(|k| matches!(k, Key::Mod(_)));
+    if mods > 0 {
+        parts.push(count_mods(mods));
+    }
+    match count(|k| matches!(k, Key::Lock(_))) {
+        0 => {}
+        1 => parts.push("the version lock of 1 mod".to_string()),
+        n => parts.push(format!("the version locks of {n} mods")),
+    }
+    let others: [(fn(&Key) -> bool, &str); 5] = [
+        (|k| *k == Key::Loader, "the mod loader"),
+        (|k| *k == Key::Game, "the Minecraft version"),
+        (Key::is_java, "the Java settings"),
+        (|k| matches!(k, Key::Unknown(_)), "a setting this Hopper is too old for"),
+        (|k| *k == Key::Pack, "the pack version"),
+    ];
+    parts.extend(others.into_iter().filter(|(is, _)| count(*is) > 0).map(|(_, says)| says.to_string()));
+    match parts.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
     }
 }
 
@@ -240,9 +262,11 @@ pub fn cards(e: &Engine) -> Vec<Card> {
                 if pack {
                     (
                         format!("{who_clash} and {winner_name} moved the pack at the same time."),
-                        "The newer version stays for everyone until someone answers.".to_string(),
+                        // Named by person: which version is newer can't be
+                        // told for every pack.
+                        format!("{} version stays for everyone until someone answers.", if by_me { "Your".to_string() } else { format!("{winner_name}'s") }),
                         vec![
-                            btn("Keep the newer one", Some(Answer::Keep), true),
+                            btn(&if by_me { "Keep yours".to_string() } else { format!("Keep {winner_name}'s") }, Some(Answer::Keep), true),
                             btn(&if other_by_me { "Use yours".to_string() } else { format!("Use {who}'s") }, Some(Answer::Take), false),
                         ],
                         None,
@@ -257,20 +281,13 @@ pub fn cards(e: &Engine) -> Vec<Card> {
                     )
                 }
             }
-            Risk::PackBack => {
-                let to = changes.first().and_then(|c| version(&c.now)).map(str::to_string);
-                let here = changes.first().and_then(|c| version(&c.was)).map(str::to_string);
-                let stay = here.as_deref().map_or("Stay here".to_string(), |v| format!("Stay on {v}"));
-                (
-                    match &to {
-                        Some(v) => format!("{who} moved the pack back to {v}."),
-                        None => format!("{who} moved the pack back to an older version."),
-                    },
-                    "Moving back changes mods here. History can undo it.".to_string(),
-                    vec![btn(&stay, None, true), btn("Move back too", Some(Answer::Take), false)],
-                    None,
-                )
-            }
+            // A record names the version by its file's id, not its number.
+            Risk::PackBack => (
+                format!("{who} moved the pack back to an older version."),
+                "Moving back changes mods here. History can undo it.".to_string(),
+                vec![btn("Stay here", None, true), btn("Move back too", Some(Answer::Take), false)],
+                None,
+            ),
             Risk::MovedBack => {
                 let one = mods.len() == 1;
                 (
@@ -305,10 +322,9 @@ pub fn cards(e: &Engine) -> Vec<Card> {
             // Built by `differs_card` above; its review carries no records.
             Risk::Differs => (String::new(), String::new(), Vec::new(), None),
             Risk::AskFirst => {
-                let n = r.changes.len();
                 let take = Btn { label: "Take them".into(), answer: Some(Answer::Take), lead: true, needs_tick: big, ticked: big.then(|| format!("Remove {}", count_mods(removes))) };
                 (
-                    format!("{who} changed {}.", if n == 1 { "1 mod".to_string() } else { format!("{n} mods") }),
+                    format!("{who} changed {}.", changed_what(&changes)),
                     format!("You asked to check {who}'s changes first."),
                     vec![take, btn("Keep ours", Some(Answer::Keep), false)],
                     big.then(|| tick_label(removes)),
@@ -615,7 +631,7 @@ pub fn why_line_with(e: &Engine, c: &Change, now_file: Option<&str>) -> Option<S
                 None => format!("{} answered a question about it.", name(c)),
             })
         }
-        Why::PackUpdate { mode, picks } => Some(match mode.friends {
+        Why::PackUpdate { mode, picks, .. } => Some(match mode.friends {
             super::model::ConfigMode::Keep if picks.sent => {
                 "It came with a pack update. Everyone got the same files; their own keybinds, video and minimap settings stayed theirs.".to_string()
             }
@@ -776,6 +792,45 @@ mod tests {
         assert!(cards(&engine_with(ch(12), 200)).is_empty());
     }
 
+    fn pack_move(author: &str, n: u64, was: &str, now: &str) -> Change {
+        Change { key: Key::Pack, ..change(author, n, "", Value::Text(was.into()), Value::Text(now.into()), "p", 100) }
+    }
+
+    #[test]
+    fn a_pack_moved_back_shows_no_file_ids() {
+        let e = engine_with(vec![pack_move("noah", 1, "cf:925200/6100000", "cf:925200/6000085")], 200);
+        let c = &cards(&e)[0];
+        assert_eq!(c.risk, Risk::PackBack);
+        assert_eq!(c.headline, "noah moved the pack back to an older version.");
+        assert_eq!(c.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Stay here", "Move back too"]);
+    }
+
+    #[test]
+    fn a_pack_clash_names_whose_version_stays() {
+        let mut e = Engine::new("c", "me", "Me");
+        let was = Value::Text("cf:9/100".into());
+        e.applied.insert(Key::Pack, was.clone());
+        e.record(Edit { key: Key::Pack, now: Value::Text("cf:9/300".into()), why: Why::Player, batch: String::new() }, 0);
+        let mut copies = std::collections::BTreeMap::new();
+        copies.insert("c".to_string(), (Body::Tail(vec![pack_move("noah", 9, "cf:9/100", "cf:9/200")]), Default::default(), String::new()));
+        e.receive(Packet { version: WIRE_VERSION, from: "noah".into(), group: "g".into(), copies }, Arrival { seq: 1, at: 10 });
+        let c = cards(&e).into_iter().find(|c| c.risk == Risk::Clash).expect("a clash card");
+        assert_eq!(c.stays, "Your version stays for everyone until someone answers.");
+        assert_eq!(c.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Keep yours", "Use noah's"]);
+    }
+
+    #[test]
+    fn a_card_to_check_first_names_what_isnt_a_mod() {
+        let text = |t: &str| Value::Text(t.into());
+        let loader = Change { key: Key::Loader, ..change("noah", 1, "", text("neoforge-1"), text("neoforge-2"), "b", 100) };
+        let c = &cards(&asking(vec![loader.clone()]))[0];
+        assert_eq!((c.headline.as_str(), c.mods.len()), ("noah changed the mod loader.", 0));
+        let mods = (2..=3).map(|i| change("noah", i, &format!("cf:{i}"), Value::Gone, file("a.jar"), "b", 100));
+        let pack = Change { batch: "b".into(), ..pack_move("noah", 4, "cf:9/100", "cf:9/200") };
+        let c = &cards(&asking([loader].into_iter().chain(mods).chain([pack]).collect()))[0];
+        assert_eq!((c.headline.as_str(), c.mods.len()), ("noah changed 2 mods, the mod loader and the pack version.", 2));
+    }
+
     #[test]
     fn a_pack_mod_turned_off_is_named_by_its_key() {
         // PackOff carries no file, so the card row falls back to the key id.
@@ -934,9 +989,9 @@ mod tests {
         assert_eq!(why_line(&e, &by_hand), None);
         let drift = Change { why: Why::SharedDrift, ..by_hand.clone() };
         assert_eq!(why_line(&e, &drift).as_deref(), Some("It was missing from noah's mods folder, and noah chose Remove for everyone."));
-        let pack = Change { why: Why::PackUpdate { mode: Default::default(), picks: Default::default() }, ..by_hand.clone() };
+        let pack = Change { why: Why::PackUpdate { mode: Default::default(), picks: Default::default(), back: false }, ..by_hand.clone() };
         assert_eq!(why_line(&e, &pack).as_deref(), Some("It came with a pack update. Everyone kept their own settings files."));
-        let picked = Change { why: Why::PackUpdate { mode: Default::default(), picks: crate::packpicks::PackPicks { sent: true, ..Default::default() } }, ..by_hand.clone() };
+        let picked = Change { why: Why::PackUpdate { mode: Default::default(), picks: crate::packpicks::PackPicks { sent: true, ..Default::default() }, back: false }, ..by_hand.clone() };
         assert!(why_line(&e, &picked).unwrap().contains("Everyone got the same files"));
         // An answer says whose change it answered.
         let theirs = change("noah", 2, "cf:9", file("s.jar"), Value::Gone, "x", 0);

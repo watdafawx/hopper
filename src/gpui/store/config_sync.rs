@@ -37,6 +37,9 @@ pub struct CfgState {
     /// switch's confirm line; None inside: the pack ships none of its files.
     differs: HashMap<(PathBuf, String), Option<usize>>,
     differs_asked: HashSet<(PathBuf, String)>,
+    /// Goes up when the counts are forgotten: a count asked for before that
+    /// is dropped.
+    differs_gen: u64,
     /// The mailbox passes shared settings on (None: not asked yet).
     relay: Option<bool>,
     relay_asked: bool,
@@ -133,6 +136,22 @@ impl Store {
         self.instance(root).is_some_and(|i| self.cfg.too_big.contains(&i.id))
     }
 
+    /// The game at `root` closed: it may have made settings files, so the
+    /// copy's list of them is read again.
+    pub(super) fn settings_game_closed(&mut self, root: &Path) {
+        if let Some(i) = self.instances.iter().find(|i| i.root == root) {
+            self.cfg.files.remove(&i.id);
+        }
+    }
+
+    /// The share switch's confirm opens: count again, the settings may have
+    /// changed since the last time.
+    pub fn recount_settings_differ(&mut self) {
+        self.cfg.differs.clear();
+        self.cfg.differs_asked.clear();
+        self.cfg.differs_gen += 1;
+    }
+
     /// How many of mod `m`'s settings differ from the pack's own copy, for
     /// "Sends the N settings you changed from the pack": None while it's
     /// being counted; Some(None) when the pack ships none of its files.
@@ -143,12 +162,15 @@ impl Store {
         }
         if self.cfg.differs_asked.insert(k.clone()) {
             let inst = self.instance(root)?.clone();
+            let asked = self.cfg.differs_gen;
             cx.spawn(async move |this, cx| {
                 let m = k.1.clone();
                 let n = cx.background_spawn(async move { configsync::count_differs(&inst, &m) }).await;
                 this.update(cx, |s, cx| {
-                    s.cfg.differs.insert(k, n);
-                    cx.notify();
+                    if s.cfg.differs_gen == asked {
+                        s.cfg.differs.insert(k, n);
+                        cx.notify();
+                    }
                 })
                 .ok();
             })

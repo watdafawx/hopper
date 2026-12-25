@@ -647,7 +647,7 @@ impl InstFetch<'_> {
         // update here never cleans theirs unless it said "for everyone".
         let none = PackPicks::default();
         let (mode, picks) = match &step.why {
-            Why::PackUpdate { mode, picks } => (*mode, picks),
+            Why::PackUpdate { mode, picks, .. } => (*mode, picks),
             _ => (PackMode::default(), &none),
         };
         self.job.detail("Updating the pack");

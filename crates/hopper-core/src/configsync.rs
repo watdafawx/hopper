@@ -653,6 +653,10 @@ pub struct Wrote {
 pub struct Local {
     /// Mod -> file -> setting -> the value as last seen here.
     pub snap: BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>,
+    /// Mod -> the number of the switch `snap` was last read under, to notice a
+    /// friend turning it off and on again ([`Local::turned`]).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub since: BTreeMap<String, u64>,
     /// Mods whose friends' settings are remembered but not written here.
     pub keep: BTreeSet<String>,
     /// Single settings kept the same way ("<file>\n<setting>").
@@ -706,6 +710,19 @@ impl Local {
         }
     }
 
+    /// A friend turned a mod's sharing off and on again since the snapshot:
+    /// what changed here in between was never the group's, so the snapshot
+    /// starts again from the files and the group's values win. Read from the
+    /// switch itself, so it holds however the switch arrived.
+    pub fn turned(&mut self, state: &Configs, me: &str) {
+        for (m, c) in state.shared() {
+            let was = self.since.insert(m.clone(), c.shared.seq);
+            if c.shared.by != me && was.is_some_and(|s| s != c.shared.seq) {
+                self.snap.remove(m);
+            }
+        }
+    }
+
     /// Sharing `m` starts here (this PC turned it on): the snapshot is the
     /// pack's own copy of each file where the pack ships one, so the
     /// settings the player changed from the pack are the first to go out;
@@ -713,6 +730,7 @@ impl Local {
     /// how many settings that is.
     pub fn start(&mut self, m: &str, files: &[FileNow], pack: &BTreeMap<String, Settings>) -> usize {
         self.snap.remove(m);
+        self.since.insert(m.to_string(), 0);
         let snap = self.snap.entry(m.to_string()).or_default();
         for f in files {
             if let Some(p) = pack.get(&f.rel) {
@@ -1048,6 +1066,7 @@ pub fn tick(
     let before = local.clone();
     let mods = read_mods(root, state, files);
     local.shared = shared_rels(&mods, &local.keep);
+    local.turned(state, me);
     let mut out = Ticked::default();
     let s = scan(state, &mut local, &mods);
     out.own = s.own;
@@ -1715,6 +1734,40 @@ mod tests {
         // The player set 12 a moment ago; not scanned yet.
         let now = TOML.replace("maxColumns = 9", "maxColumns = 12");
         assert!(plan(&state, &local, &files("p:1", vec![FileNow::of(rel, &now)]), "me").files.is_empty());
+    }
+
+    /// Audit F3: what this player changed while a friend had sharing off went
+    /// to the whole group once the friend turned it on again.
+    #[test]
+    fn changes_made_while_sharing_was_off_stay_here() {
+        let rel = "config/m.toml";
+        let mut state = st(&[("p:1", &[(rel, "general/maxColumns", "9", 10, "mia")])]);
+        let now = |text: &str| files("p:1", vec![FileNow::of(rel, text)]);
+        let mut local = Local::default();
+        local.turned(&state, "me");
+        assert!(scan(&state, &mut local, &now(TOML)).own.is_empty());
+        let mine = TOML.replace("maxColumns = 9", "maxColumns = 12");
+        // The same switch: a change to send, as ever.
+        let mut same = local.clone();
+        same.turned(&state, "me");
+        assert_eq!(scan(&state, &mut same, &now(&mine)).own.len(), 1);
+        for (seq, on) in [(20, false), (30, true)] {
+            let mut theirs = Configs::default();
+            theirs.mods.entry("p:1".into()).or_default().shared = Turn { on, seq, by: "mia".into(), ..Default::default() };
+            assert_eq!(take(&mut state, "mia", "Mia", seq, seq, &theirs, "me", |_| String::new()).turned.len(), 1);
+        }
+        local.turned(&state, "me");
+        assert!(scan(&state, &mut local, &now(&mine)).own.is_empty());
+        // Later changes go out again.
+        let later = TOML.replace("maxColumns = 9", "maxColumns = 13");
+        local.turned(&state, "me");
+        assert_eq!(scan(&state, &mut local, &now(&later)).own.len(), 1);
+        // This player's own switch getting its number changes nothing.
+        let mut own = Local::default();
+        own.start("p:1", &[FileNow::of(rel, TOML)], &BTreeMap::new());
+        state.mods.get_mut("p:1").unwrap().shared.by = "me".into();
+        own.turned(&state, "me");
+        assert_eq!(scan(&state, &mut own, &now(&mine)).own.len(), 1);
     }
 
     #[test]
