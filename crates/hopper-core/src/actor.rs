@@ -1332,6 +1332,22 @@ mod tests {
     }
 
     #[test]
+    fn switching_an_unlisted_jar_is_in_history() {
+        record_in_tests();
+        let root = std::env::temp_dir().join(format!("hopper-actor-unlisted-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("mods")).unwrap();
+        fs::write(root.join("mods/mine.jar"), "x").unwrap();
+        Instance { name: "S".into(), root: root.clone(), format: crate::instances::FORMAT, ..Default::default() }.save().unwrap();
+        let mut inst = crate::instances::read_saved(&root).unwrap();
+        crate::install::set_enabled_many_later(&mut inst, &["mine.jar".to_string()], false).unwrap();
+        assert!(root.join("mods/mine.jar.disabled").is_file());
+        let changes: Vec<_> = crate::backups::history(&root).iter().flat_map(|s| &s.files).map(|f| f.change).collect();
+        assert_eq!(changes, [crate::backups::Change::TurnedOff]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn curseforges_record_of_a_jar_is_not_adding_it() {
         record_in_tests();
         let root = std::env::temp_dir().join(format!("hopper-actor-cf-{}", std::process::id()));

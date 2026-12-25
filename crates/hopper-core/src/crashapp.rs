@@ -412,6 +412,13 @@ fn switch_one(inst: Option<&mut crate::instances::Instance>, root: &Path, file: 
     let bare = file.trim_end_matches(".disabled");
     let (jar, off) = (root.join("mods").join(bare), root.join("mods").join(format!("{bare}.disabled")));
     anyhow::ensure!(jar.is_file() || off.is_file(), "It isn't in the mods folder any more.");
+    let inst = match inst {
+        Some(i) => {
+            crate::install::list_jar(i, bare)?;
+            Some(i)
+        }
+        None => None,
+    };
     let listed = inst.and_then(|i| Some((i.addons.iter().position(|a| a.file_name.eq_ignore_ascii_case(bare) && a.folder() == "mods")?, i)));
     match listed {
         Some((idx, i)) => crate::install::set_enabled(i, idx, on).map_err(crate::install::explain_locked)?,

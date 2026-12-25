@@ -9,6 +9,7 @@ use crate::store::Store;
 use crate::widgets::{self, Clickable as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
@@ -884,23 +885,42 @@ impl FilesTab {
             .filter(|(_, rel)| !clash.iter().any(|c| rel.split('/').next() == Some(c.as_str())))
             .cloned()
             .collect();
-        let (v2, dir2) = (view.clone(), dir.clone());
-        confirm(
-            window,
-            cx,
-            title,
-            format!("{list} already {} there. The old copies go to the trash.", if clash.len() == 1 { "exists" } else { "exist" }),
-            "Replace",
-            false,
-            move |_, cx| {
-                let (items, dir) = (items.clone(), dir.clone());
-                view.update(cx, |this, cx| this.start_upload(items, dir, cx))
-            },
-            Some(Rc::new(move |_, cx| {
-                let (rest, dir) = (rest.clone(), dir2.clone());
-                v2.update(cx, |this, cx| this.start_upload(rest, dir, cx))
-            })),
-        );
+        let body = format!("{list} already {} there. The old copies go to the trash.", if clash.len() == 1 { "exists" } else { "exist" });
+        let dir2 = dir.clone();
+        let replace = move |_: &mut Window, cx: &mut App| {
+            let (items, dir) = (items.clone(), dir2.clone());
+            view.update(cx, |this, cx| this.start_upload(items, dir, cx))
+        };
+        // Cancel (or Esc) uploads nothing, so leaving just the clashing
+        // files out has its own button when there are others.
+        if rest.is_empty() {
+            confirm(window, cx, title, body, "Replace", false, replace, None);
+            return;
+        }
+        let (view, replace) = (cx.entity(), Rc::new(replace));
+        window.open_dialog(cx, move |dialog, window, _| {
+            let (view, rest, dir, replace) = (view.clone(), rest.clone(), dir.clone(), replace.clone());
+            let skip = Button::new("upload-skip").outline().label("Skip these").on_click(move |_, window, cx| {
+                window.close_dialog(cx);
+                let (rest, dir) = (rest.clone(), dir.clone());
+                view.update(cx, |this, cx| this.start_upload(rest, dir, cx))
+            });
+            dialog
+                .title(title.clone())
+                .w(rems(32.).to_pixels(window.rem_size()))
+                .margin_top(rems(crate::widgets::DIALOG_TOP).to_pixels(window.rem_size()))
+                .child(div().text_sm().child(body.clone()))
+                .footer(
+                    DialogFooter::new()
+                        .child(DialogClose::new().child(Button::new("upload-cancel").outline().label("Cancel")))
+                        .child(div().size_full().child(skip))
+                        .child(DialogAction::new().child(Button::new("upload-replace").primary().label("Replace"))),
+                )
+                .on_ok(move |_, window, cx| {
+                    replace(window, cx);
+                    true
+                })
+        });
     }
 
     fn start_upload(&mut self, items: Vec<(PathBuf, String)>, dir: String, cx: &mut Context<Self>) {

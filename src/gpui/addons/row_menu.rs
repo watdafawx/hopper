@@ -71,7 +71,7 @@ impl AddonsView {
         page: String,
         update_file: Option<hopper::cf::File>,
         reset_cfg: Option<(Entity<Store>, PathBuf, u64, String, Option<(bool, String)>)>,
-        (pid_menu, locked, mr, has_project, global, on, elsewhere): (u64, bool, bool, bool, bool, bool, bool),
+        (pid_menu, browse, locked, mr, has_project, global, on, elsewhere): (u64, u64, bool, bool, bool, bool, bool, bool),
         // The offered update's (versions, file name, locked out).
         vlock: Option<((String, String), String, bool)>,
         src_menu: Option<SrcMenu>,
@@ -87,7 +87,7 @@ impl AddonsView {
     ) -> Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu> {
             // A source-tracked mod isn't on either site.
             let followed = src_menu.as_ref().is_some_and(|s| s.source.is_some());
-            let has_site = has_project && !followed;
+            let has_site = browse != 0 && !followed;
             Rc::new(move |menu, window, cx| {
                 let f = f_menu.clone();
                 let (v1, v2, v3, v4, v5) = (
@@ -158,7 +158,7 @@ impl AddonsView {
                             .on_click(move |_, _, cx| {
                                 v7.update(cx, |this, cx| {
                                     if let Some(root) = this.root.clone() {
-                                        cx.emit(AddonsEvent::OpenProject { root, project: pid_menu });
+                                        cx.emit(AddonsEvent::OpenProject { root, project: browse });
                                     }
                                 })
                             }),

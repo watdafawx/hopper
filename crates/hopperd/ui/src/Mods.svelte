@@ -1063,7 +1063,7 @@ Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><spa
       </div>
       {#if authorFor}<AuthorPeek project={authorFor.pid} name={authorFor.name} source={authorFor.source} {mods} onClose={() => (authorFor = null)} onOpenMod={(m) => { authorFor = null; picked = peekOf(m); }} />
       {:else if cfgFor && cfgMod}<ModConfigPanel {server} mod={cfgFor} cmod={cfgMod} onClose={() => (cfgFor = null)} onOpenPage={openConfigs ? () => openConfigs(cfgMod.key) : null} />
-      {:else if pickedMod}<ModPeek {server} mod={pickedMod} onClose={() => (picked = null)} onChanged={changed} onUpdate={(m) => applyUpdates([m.project_id])} onFollow={(m) => (sourceFor = { follow: m })} onAuthor={authorLink(pickedMod) ? () => openAuthor(pickedMod) : null} onConfig={cfg.sid === sid && modForFile(pickedMod.file) ? () => openCfg(pickedMod) : null} />{/if}
+      {:else if pickedMod}<ModPeek {server} mod={pickedMod} onClose={() => (picked = null)} onChanged={changed} onUpdate={(m) => updateOne(m)} onFollow={(m) => (sourceFor = { follow: m })} onAuthor={authorLink(pickedMod) ? () => openAuthor(pickedMod) : null} onConfig={cfg.sid === sid && modForFile(pickedMod.file) ? () => openCfg(pickedMod) : null} />{/if}
     </div>
 
     {#if selMods.length}

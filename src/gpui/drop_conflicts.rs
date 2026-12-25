@@ -19,6 +19,8 @@ pub struct Conflict {
     pub mod_name: String,
     pub old_file: String,
     pub old_version: String,
+    /// Further copies of the mod under other names: Replace takes them too.
+    pub more_old: Vec<String>,
     pub new_version: String,
     /// The old jar has the dropped file's name: both can't stay.
     pub same_name: bool,
@@ -54,16 +56,19 @@ pub fn find(paths: &[PathBuf], mods_dir: &Path) -> Vec<Conflict> {
     jars.into_iter()
         .filter_map(|p| {
             let new = scan::scan_file(p);
-            let old = have
+            let mut copies = have
                 .iter()
-                .find(|m| m.file_name.eq_ignore_ascii_case(&new.file_name) || (!new.mod_id.is_empty() && m.mod_id == new.mod_id))?;
+                .filter(|m| m.file_name.eq_ignore_ascii_case(&new.file_name) || (!new.mod_id.is_empty() && m.mod_id == new.mod_id));
+            let old = copies.next()?;
+            let more_old: Vec<String> = copies.map(|m| m.file_name.clone()).collect();
             Some(Conflict {
                 path: p.clone(),
                 mod_name: new.mod_name.clone(),
                 old_file: old.file_name.clone(),
                 old_version: version_of(old),
                 new_version: version_of(&new),
-                same_name: old.file_name.eq_ignore_ascii_case(&new.file_name),
+                same_name: std::iter::once(&old.file_name).chain(&more_old).any(|f| f.eq_ignore_ascii_case(&new.file_name)),
+                more_old,
                 server: false,
             })
         })
@@ -133,12 +138,45 @@ pub fn ask(conflicts: Vec<Conflict>, plan: Plan, window: &mut Window, cx: &mut A
             .on_ok(move |_, window, cx| {
                 let mut p = p3.clone();
                 // The same name is replaced by the copy itself (the old one is kept aside).
-                if !c3.same_name {
-                    p.replace_old.push(c3.old_file.clone());
-                }
+                let new_name = c3.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                p.replace_old.extend(
+                    std::iter::once(&c3.old_file).chain(&c3.more_old).filter(|f| !f.eq_ignore_ascii_case(&new_name)).cloned(),
+                );
                 let (r, t) = (r3.clone(), t3.clone());
                 window.defer(cx, move |window, cx| ask(r, p, window, cx, t));
                 true
             })
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+
+    /// A jar of the Fabric mod "m".
+    fn jar(path: &std::path::Path) {
+        let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        z.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(br#"{"id":"m","name":"M","version":"1"}"#).unwrap();
+        z.finish().unwrap();
+    }
+
+    #[test]
+    fn a_dropped_mod_names_every_copy_there() {
+        let root = std::env::temp_dir().join(format!("hopper-copies-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mods = root.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        jar(&mods.join("m-1.jar"));
+        jar(&mods.join("m-2.jar.disabled"));
+        jar(&root.join("m-2.jar"));
+        let found = super::find(&[root.join("m-2.jar")], &mods);
+        assert_eq!(found.len(), 1);
+        let mut old: Vec<&str> = std::iter::once(&found[0].old_file).chain(&found[0].more_old).map(String::as_str).collect();
+        old.sort();
+        assert_eq!(old, ["m-1.jar", "m-2.jar"]);
+        // One of them has the dropped name, so both can't stay.
+        assert!(found[0].same_name);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

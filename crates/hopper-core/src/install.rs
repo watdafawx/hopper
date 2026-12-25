@@ -1053,6 +1053,24 @@ pub fn remove(inst: &mut Instance, idx: usize) -> anyhow::Result<()> {
     inst.save()
 }
 
+/// Gives a jar in `mods/` that the mod list doesn't have an entry (not noted:
+/// it was there all along), so switching it is a change History notes like
+/// any other. Nothing for a name that is listed or isn't such a jar.
+pub fn list_jar(inst: &mut Instance, file: &str) -> anyhow::Result<()> {
+    let bare = file.trim_end_matches(".disabled");
+    let listed = inst.addons.iter().any(|a| a.folder() == "mods" && a.file_name.eq_ignore_ascii_case(bare));
+    if listed || !bare.to_ascii_lowercase().ends_with(".jar") || !crate::instances::is_plain_name(bare) {
+        return Ok(());
+    }
+    let on = inst.mods_dir().join(bare).is_file();
+    if !on && !inst.mods_dir().join(format!("{bare}.disabled")).is_file() {
+        return Ok(());
+    }
+    let _quiet = crate::actor::quiet(&inst.root);
+    inst.addons.push(Addon { file_name: bare.to_string(), name: bare.to_string(), enabled: on, class_id: crate::cf::CLASS_MODS, found: true, ..Default::default() });
+    inst.save()
+}
+
 /// [`set_enabled_later`] for many files with one save at the end: a save
 /// each rewrote hopper.json once per file (Select all, Disable on a
 /// 600-mod pack froze the window for seconds). Stops at the first error;
@@ -1061,7 +1079,14 @@ pub fn set_enabled_many_later(inst: &mut Instance, files: &[String], enabled: bo
     let mut changed = false;
     let mut r = Ok(());
     for f in files {
-        let Some(i) = inst.addons.iter().position(|a| &a.file_name == f) else { continue };
+        if !inst.addons.iter().any(|a| &a.file_name == f) {
+            r = list_jar(inst, f);
+            if r.is_err() {
+                break;
+            }
+        }
+        let bare = f.trim_end_matches(".disabled");
+        let Some(i) = inst.addons.iter().position(|a| &a.file_name == f || (a.folder() == "mods" && a.file_name == bare)) else { continue };
         let a = inst.addons[i].clone();
         // This switch replaces one still waiting for the game.
         crate::locked::unqueue_rename(&inst.root, &inst.addon_path(&a));

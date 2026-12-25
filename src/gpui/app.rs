@@ -355,6 +355,8 @@ impl AppView {
                             mod_name: c.mod_name.clone(),
                             old_file: c.old_file.clone(),
                             old_version: c.old_version.clone(),
+                            // The panel replaces every copy by itself.
+                            more_old: Vec::new(),
                             new_version: c.new_version.clone(),
                             same_name: c.same_name,
                             server: true,

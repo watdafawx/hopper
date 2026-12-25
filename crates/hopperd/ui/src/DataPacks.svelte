@@ -8,13 +8,18 @@
   // it; dragging a row by its grip to another group does the same, and
   // inside Paxi sets its load order. Moving deletes nothing: a copy that stops
   // counting is switched off (".disabled"). Remove puts every copy in the
-  // server's trash, with Undo.
-  import { GripVertical, ChevronDown, ChevronUp, Check, FolderOpen, Package, Search, X, Plus, Layers, Globe, Map as MapIcon, CircleOff, Database, Trash2 } from '@lucide/svelte';
+  // server's trash, with Undo. Rows tick, drag-tick and Ctrl / Shift pick as
+  // on the Mods tab, with the same selection bar.
+  import { GripVertical, ChevronDown, ChevronUp, Check, FolderOpen, Package, Search, X, Plus, Layers, Globe, Map as MapIcon, CircleCheck, CircleOff, Database, Trash2 } from '@lucide/svelte';
   import { api, post } from './lib/api.js';
   import { say } from './lib/toast.svelte.js';
   import { browseHash, seedBrowse } from './lib/browse.js';
   import { rightClear } from './lib/rightclear.js';
   import { noteTrashed } from './lib/modsremove.svelte.js';
+  import { wordsMatch } from './lib/modops.js';
+  import { startPick, clickSwallowed, tickLabel } from './lib/dragpick.svelte.js';
+  import { Selection, addKey } from './lib/selection.svelte.js';
+  import SelectionBar from './lib/SelectionBar.svelte';
 
   let { server, openFiles, reloadKey = 0 } = $props();
   // The live feed hands over a new `server` object every second; effects key on the id.
@@ -29,6 +34,9 @@
   let drag = $state(null); // { file, group }
   let over = $state(''); // the group key or file a drag is over
   let listW = $state(0);
+  let listEl = $state();
+  let selected = $state(new Set());
+  const sel = new Selection({ get: () => selected, set: (s) => (selected = s) });
 
   async function load() {
     try {
@@ -97,17 +105,25 @@
     e.preventDefault();
   }
 
-  const matches = (e) => (!query.trim() || e.file.toLowerCase().includes(query.trim().toLowerCase())) && fits[show](e);
+  const matches = (e) => (!query.trim() || wordsMatch(query, [e.file])) && fits[show](e);
   const rowsOf = (g) => entries.filter((e) => gkey(e.group) === gkey(g) && matches(e)).sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9));
   const filtered = $derived(!!query.trim() || show !== 'all');
   const anyShown = $derived(entries.some(matches));
+  // The rows as listed, group after group: what picking runs over.
+  const shown = $derived(groups.flatMap(rowsOf));
+  const order = $derived(shown.map((e) => e.file));
+  const picked = $derived(entries.filter((e) => selected.has(e.file)));
+  const allShownPicked = $derived(shown.length > 0 && shown.every((e) => selected.has(e.file)));
 
-  async function setWhere(e, to) {
+  async function moveMany(list, toOf) {
     menu = '';
+    if (!list.length) return;
     busy = true;
+    const what = list.length === 1 ? list[0].file : `${list.length} data packs`;
     try {
-      const r = await post(`${base}/datapacks/where`, { file: e.file, to });
-      say(r.reload ? `${e.file} moved. The server picks it up after /reload or a restart.` : `${e.file} moved.`);
+      let reload = false;
+      for (const e of list) reload = (await post(`${base}/datapacks/where`, { file: e.file, to: toOf(e) })).reload || reload;
+      say(reload ? `${what} moved. The server picks it up after /reload or a restart.` : `${what} moved.`);
     } catch (err) {
       say(err.message, true);
     } finally {
@@ -115,17 +131,29 @@
       load();
     }
   }
+  const setWhere = (e, to) => moveMany([e], () => to);
+  // Enable: back to the loader folder that has a copy, else its worlds
+  // (every world when it was in none), as desktop's on_target.
+  function onTarget(e) {
+    const c = (e.copies || []).find((c) => !c.key.startsWith('world:'));
+    return c ? { kind: 'global', key: c.key } : targetOf({ kind: 'in_worlds' }, e);
+  }
+  const enable = () => moveMany(picked.filter((e) => e.group.kind === 'off'), onTarget);
+  const disable = () => moveMany(picked.filter((e) => e.group.kind !== 'off'), () => ({ kind: 'off' }));
   // As desktop's Remove: every copy to the server's trash, no question, one
   // toast with Undo (it's in Files › Trash too).
-  async function removePack(e) {
+  async function removePacks(list) {
     menu = '';
+    if (!list.length) return;
     busy = true;
-    const paths = (e.copies || []).map((c) => `${locs.find((l) => l.key === c.key)?.dir}/${e.file}${c.on ? '' : '.disabled'}`);
+    const paths = list.flatMap((e) => (e.copies || []).map((c) => `${locs.find((l) => l.key === c.key)?.dir}/${e.file}${c.on ? '' : '.disabled'}`));
+    const names = list.map((e) => e.file);
     try {
       const r = await post(`/fs/${encodeURIComponent(sid)}/ops`, { ops: [{ op: 'trash', paths }] });
       const ids = (r.trashed || []).map((t) => t.id);
-      if (ids.length) noteTrashed({ base, name: e.file, ids, onUndo: load });
-      else say(`${e.file} moved to the trash (Files › Trash).`);
+      if (ids.length) noteTrashed({ base, names, ids, onUndo: load });
+      else say(`${names.length === 1 ? names[0] : `${names.length} data packs`} moved to the trash (Files › Trash).`);
+      selected = new Set();
     } catch (err) {
       say(err.message, true);
     } finally {
@@ -169,6 +197,30 @@
   }
   const groupLen = (g) => entries.filter((x) => gkey(x.group) === gkey(g)).length;
 
+  // ---- picking, as the Mods tab ----
+  function tickDown(ev, e, ix) {
+    if (ev.shiftKey) return;
+    const on = !selected.has(e.file);
+    startPick(ev, { list: 'datapacks', kind: 'tick', ix, on, selected, keyAt: (i) => order[i] ?? null, onTick: (s) => (selected = s), label: tickLabel(on) });
+  }
+  function check(e, ev) {
+    ev.stopPropagation();
+    if (clickSwallowed()) return ev.preventDefault();
+    const box = ev.currentTarget;
+    sel.tick(e.file, ev, order);
+    // The box flipped itself: put it back in step with the picks.
+    setTimeout(() => (box.checked = selected.has(e.file)));
+  }
+  function rowClick(e, ev) {
+    if (clickSwallowed() || ev.target.closest('button, input, a, .menu')) return;
+    listEl?.focus({ preventScroll: true });
+    if (ev.shiftKey || addKey(ev)) sel.click(e.file, ev, order);
+    else sel.mark(e.file);
+  }
+  const listKey = (ev) => {
+    if (!ev.target.closest('button, a, .menu')) sel.onKey(ev, order, { arrows: false, onDelete: () => removePacks(picked) });
+  };
+
   // ---- dragging: to another group, or to another place in Paxi ----
   function start(ev, e) {
     drag = { file: e.file, group: gkey(e.group) };
@@ -209,7 +261,11 @@
   $effect(() => onChange(sid, ['worlds', 'mods'], load));
 </script>
 
-<svelte:window onclick={() => (menu = '')} onkeydown={(e) => e.key === 'Escape' && menu && (menu = '')} />
+<svelte:window onclick={() => (menu = '')} onkeydown={(e) => {
+  if (e.key !== 'Escape') return;
+  if (menu) menu = '';
+  else if (!document.querySelector('.dialog-back') && !e.target.closest?.('input, textarea')) sel.clear();
+}} />
 
 <div class="card">
   <nav class="subtabs">
@@ -239,9 +295,9 @@
       </div>
     </div>
 
-    <div class="list" class:narrow bind:clientWidth={listW}>
+    <div class="list" class:narrow role="grid" tabindex="-1" data-pick-list="datapacks" bind:this={listEl} bind:clientWidth={listW} onkeydown={listKey}>
       <div class="tr th" role="row">
-        <span></span>
+        <span class="c-ck"><input type="checkbox" checked={allShownPicked} onchange={() => (selected = allShownPicked ? new Set() : new Set(order))} title="Select all shown" /></span>
         <span></span>
         <span class="c-name">Name</span>
         <span>Where</span>
@@ -271,19 +327,25 @@
           </div>
           {#each rows as e (e.file)}
             {@const rk = ranked(e)}
+            {@const ix = order.indexOf(e.file)}
             <div
               class="tr dp row-hover"
               class:over={over === e.file}
               class:off={e.group.kind === 'off'}
               class:menu={menu === e.file}
+              class:row-sel={selected.has(e.file)}
+              data-pick-ix={ix}
               role="row"
               tabindex="-1"
+              onclick={(ev) => rowClick(e, ev)}
+              onkeydown={() => {}}
               ondragover={(ev) => allow(ev, e.file)}
               ondragleave={() => over === e.file && (over = '')}
               ondrop={(ev) => { ev.preventDefault(); dropOnRow(e); }}
             >
-              <!-- The grip shows on hover, in Mods' tick column, so the name sits where Mods' does. -->
+              <!-- The grip shows on hover at the row's left edge, as desktop's; the tick is in Mods' column. -->
               <button class="grip" draggable="true" title={rk ? 'Drag to change the load order, or to another group' : 'Drag to another group'} aria-label="Drag {e.file}" ondragstart={(ev) => start(ev, e)} ondragend={end}><GripVertical size={14} /></button>
+              <span class="c-ck"><input type="checkbox" aria-label="Select {e.file}" checked={selected.has(e.file)} onpointerdown={(ev) => tickDown(ev, e, ix)} onclick={(ev) => check(e, ev)} /></span>
               <span class="ph"><Package size={15} /></span>
               <div class="c-name">
                 <div class="nm"><span class="ell" title={e.file}>{e.file}</span></div>
@@ -322,7 +384,7 @@
                       {#if loaders.some((l) => l.key === 'paxi')}<div class="menu-label">New worlds: use Always on (Paxi)</div>{/if}
                     {/if}
                     <div class="menu-sep"></div>
-                    <button class="menu-item bad" role="menuitem" disabled={busy} onclick={() => removePack(e)}><span class="menu-ck"><Trash2 size={13} /></span>Remove</button>
+                    <button class="menu-item bad" role="menuitem" disabled={busy} onclick={() => removePacks([e])}><span class="menu-ck"><Trash2 size={13} /></span>Remove</button>
                   </div>
                 {/if}
               </div>
@@ -337,6 +399,13 @@
         {/if}
       {/each}
     </div>
+
+    {#if picked.length}
+      <SelectionBar n={picked.length} {busy} onDelete={() => removePacks(picked)} deleteLabel="Remove" deleteTitle="To the server's trash (Files › Trash)" onClear={() => (selected = new Set())}>
+        <button class="btn sm ghost" disabled={busy} onclick={enable}><CircleCheck size={13} />Enable</button>
+        <button class="btn sm ghost" disabled={busy} onclick={disable}><CircleOff size={13} />Disable</button>
+      </SelectionBar>
+    {/if}
   {/if}
 </div>
 
@@ -364,7 +433,9 @@
   .dp { height: 52px; font-size: 12.5px; }
   .dp.over { background: var(--blue-dim); }
   .dp.off .c-name, .dp.off .ph { opacity: 0.55; }
-  .grip { color: var(--muted); cursor: grab; display: grid; place-items: center; width: 22px; height: 28px; border-radius: var(--radius-sm); visibility: hidden; }
+  .grip { position: absolute; left: 0; top: 50%; translate: 0 -50%; color: var(--muted); cursor: grab; display: grid; place-items: center; width: 10px; height: 28px; border-radius: var(--radius-sm); visibility: hidden; }
+  .c-ck { display: grid; place-items: center; }
+  .c-ck input { width: 15px; height: 15px; accent-color: var(--acc); }
   .dp:hover .grip, .dp.menu .grip, .grip:focus-visible { visibility: visible; }
   .grip:hover { color: var(--text); background: #ffffff10; }
   .ph { width: 30px; height: 30px; border-radius: var(--radius); background: var(--raise); display: grid; place-items: center; color: var(--muted); }
