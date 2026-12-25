@@ -13,6 +13,13 @@ use gpui_kit::*;
 use hopper::jobs::{JobState, ToastKind};
 use std::path::PathBuf;
 
+/// Marks a finished job's toast so its timer can close it.
+struct JobDone;
+
+/// How long a finished job's toast with a button stays, as the "Updated"
+/// toast does (a button turns the kit's own autohide off).
+const DONE_SECS: u64 = 15;
+
 /// Marks the "waiting for you" toasts, one per file page, so the one for a
 /// page closes when the page moves on.
 struct WaitingOnPlayer;
@@ -29,10 +36,25 @@ pub fn ended(store: &Entity<Store>, j: &JobState, window: &mut Window, cx: &mut 
         (None, Some(root)) if kind == ToastKind::Done => with_show(n, store.clone(), root.clone()),
         _ => n,
     };
+    let timed = hides_later(kind, undo.is_some(), pack.is_some());
+    let push = |n: Notification, window: &mut Window, cx: &mut App| {
+        if !timed {
+            window.push_notification(n, cx);
+            return;
+        }
+        let key = SharedString::from(j.id.to_string());
+        window.push_notification(n.id1::<JobDone>(key.clone()), cx);
+        window
+            .spawn(cx, async move |cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(DONE_SECS)).await;
+                cx.update(|window, cx| window.remove_notification1::<JobDone>(key, cx)).ok();
+            })
+            .detach();
+    };
     // With nothing more to say, the title alone is the message: a title over
     // an empty body leaves a blank line in the toast.
     if body.is_empty() && kind == ToastKind::Done {
-        window.push_notification(with_undo(Notification::success(title)), cx);
+        push(with_undo(Notification::success(title)), window, cx);
         return;
     }
     let n = match kind {
@@ -49,7 +71,18 @@ pub fn ended(store: &Entity<Store>, j: &JobState, window: &mut Window, cx: &mut 
             }
         }
     };
-    window.push_notification(with_undo(n), cx);
+    push(with_undo(n), window, cx);
+}
+
+/// Whether a finished job's toast needs its own timer: with an Undo or Show
+/// button the kit keeps it up for good. Without one it hides by itself
+/// already, and a "files didn't come" toast stays, as it wants something done.
+fn hides_later(kind: ToastKind, undo: bool, show: bool) -> bool {
+    match kind {
+        ToastKind::Done => undo || show,
+        ToastKind::Info => undo,
+        ToastKind::Failed | ToastKind::Missing => false,
+    }
 }
 
 /// Undo takes out the files the install brought in, all together.
@@ -122,4 +155,21 @@ pub fn waiting(inst: &str, url: &str, file: &str, window: &mut Window, cx: &mut 
 /// Closes the "waiting for you" toast of a page that moved on.
 pub fn not_waiting(url: &str, window: &mut Window, cx: &mut App) {
     window.remove_notification1::<WaitingOnPlayer>(SharedString::from(url.to_string()), cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ToastKind, hides_later};
+
+    #[::core::prelude::v1::test]
+    fn a_done_toast_with_a_button_hides_later() {
+        assert!(hides_later(ToastKind::Done, true, false));
+        assert!(hides_later(ToastKind::Done, false, true));
+        assert!(hides_later(ToastKind::Info, true, false));
+        // No button: the kit hides it.
+        assert!(!hides_later(ToastKind::Done, false, false));
+        // Files still to get: it stays.
+        assert!(!hides_later(ToastKind::Missing, true, false));
+        assert!(!hides_later(ToastKind::Failed, false, false));
+    }
 }

@@ -1558,6 +1558,17 @@ impl ServersView {
         }
     }
 
+    /// A server whose Settings form holds unsaved changes, the picked one
+    /// first, leaving out the forms in `skip` (already answered).
+    pub(crate) fn unsaved_settings(&self, skip: &[EntityId], cx: &App) -> Option<(PathBuf, Entity<panel_tabs::settings::SettingsTab>)> {
+        self.settings_of
+            .iter()
+            .map(|root| (root, &self.p_settings))
+            .chain(self.settings_kept.iter())
+            .find(|(_, v)| !skip.contains(&v.entity_id()) && v.read(cx).has_changes(cx))
+            .map(|(root, v)| (root.clone(), v.clone()))
+    }
+
     fn new_settings(
         store: &Entity<Store>,
         control: &Entity<ServerControl>,

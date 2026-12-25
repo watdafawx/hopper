@@ -1338,6 +1338,8 @@ impl AppView {
                 let store = this.store.read(cx);
                 matches!(store.self_update(), Some(crate::store::SelfUpdate::Ready(_)))
                     && store.busy_reason().is_none()
+                    // Waits too while server settings aren't saved.
+                    && this.servers.read(cx).unsaved_settings(&[], cx).is_none()
             });
             match go {
                 Ok(true) => {
@@ -1602,7 +1604,7 @@ impl AppView {
             .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if ready {
-                    crate::settings_page::restart(cx);
+                    restart_ask(window, cx);
                 } else {
                     crate::hopper_versions::open(this.store.clone(), window, cx);
                 }
@@ -2058,14 +2060,104 @@ impl Render for AppView {
     }
 }
 
-/// Whether quitting can go ahead now. With tasks running or servers hosted
-/// here up, asks instead (and quits from the dialog) and returns false.
+/// Restarts into an installed update, asking about unsaved server settings
+/// first. Deferred: it reads the app, which may be handling the click.
+pub(crate) fn restart_ask(window: &mut Window, cx: &mut App) {
+    window.defer(cx, |window, cx| restart_unless_unsaved(Vec::new(), window, cx));
+}
+
+fn restart_unless_unsaved(skip: Vec<EntityId>, window: &mut Window, cx: &mut App) {
+    if settled(skip, window, cx, std::rc::Rc::new(restart_unless_unsaved)) {
+        crate::settings_page::restart(cx);
+    }
+}
+
+fn app_view(window: &mut Window, cx: &mut App) -> Option<Entity<AppView>> {
+    window.root::<gpui_kit::component::Root>().flatten().and_then(|r| r.read(cx).view().clone().downcast::<AppView>().ok())
+}
+
+/// Whether no server's Settings holds unsaved changes (but those in `skip`).
+/// Otherwise asks, as the web panel does on leaving Settings, and runs
+/// `then` once saved or discarded.
+fn settled(
+    skip: Vec<EntityId>,
+    window: &mut Window,
+    cx: &mut App,
+    then: std::rc::Rc<dyn Fn(Vec<EntityId>, &mut Window, &mut App)>,
+) -> bool {
+    use gpui_kit::component::button::{Button, ButtonVariants as _};
+    use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
+    let Some(app) = app_view(window, cx) else { return true };
+    let Some((root, tab)) = app.read(cx).servers.read(cx).unsaved_settings(&skip, cx) else { return true };
+    let name = app.read(cx).store.read(cx).server(&root).map_or_else(|| "the server".to_string(), |s| widgets::short_label(&s.name, 40));
+    let mut done = skip;
+    done.push(tab.entity_id());
+    // The tray's Quit can come while Hopper is behind other windows.
+    crate::activate(window);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let (app, root, tab, then, done) = (app.downgrade(), root.clone(), tab.clone(), then.clone(), done.clone());
+        let discard = {
+            let (then, done) = (then.clone(), done.clone());
+            Button::new("leave-discard").outline().label("Discard changes").on_click(move |_, window, cx| {
+                window.close_dialog(cx);
+                let (then, done) = (then.clone(), done.clone());
+                window.defer(cx, move |window, cx| then(done, window, cx));
+            })
+        };
+        dialog
+            .title(format!("Save {name}'s settings before leaving?"))
+            .w(rems(30.).to_pixels(window.rem_size()))
+            .margin_top(rems(widgets::DIALOG_TOP).to_pixels(window.rem_size()))
+            .child(div().text_sm().text_color(cx.theme().muted_foreground).child("Your changes are dropped unless you save them."))
+            .footer(
+                DialogFooter::new()
+                    .child(DialogClose::new().child(Button::new("leave-cancel").outline().label("Cancel")))
+                    .child(discard)
+                    .child(DialogAction::new().child(Button::new("leave-save").primary().label("Save"))),
+            )
+            .on_ok(move |_, window, cx| {
+                let (app, root, then, done) = (app.clone(), root.clone(), then.clone(), done.clone());
+                tab.update(cx, |v, cx| {
+                    let saved = std::rc::Rc::new(move |ok: bool, window: &mut Window, cx: &mut App| {
+                        if ok {
+                            return then(done.clone(), window, cx);
+                        }
+                        // Stay, and show the form with what went wrong.
+                        app.update(cx, |a, cx| {
+                            a.open_server(root.clone(), cx);
+                            a.servers.update(cx, |s, cx| s.set_tab_named("Settings", cx));
+                        })
+                        .ok();
+                    });
+                    v.save_then(saved, window, cx);
+                });
+                true
+            })
+    });
+    false
+}
+
+/// Whether quitting can go ahead now. With unsaved server settings, tasks
+/// running or servers hosted here up, asks instead (and quits from the
+/// dialog) and returns false.
 fn quit_ok(window: &mut Window, cx: &mut App) -> bool {
-    let Some(app) = window.root::<gpui_kit::component::Root>().flatten().and_then(|r| {
-        r.read(cx).view().clone().downcast::<AppView>().ok()
-    }) else {
-        return true;
+    quit_after(Vec::new(), window, cx)
+}
+
+fn quit_after(skip: Vec<EntityId>, window: &mut Window, cx: &mut App) -> bool {
+    let Some(app) = app_view(window, cx) else { return true };
+    let store = app.read(cx).store.clone();
+    let then = {
+        let store = store.clone();
+        std::rc::Rc::new(move |skip, window: &mut Window, cx: &mut App| {
+            if quit_after(skip, window, cx) {
+                quit_now(&store, cx);
+            }
+        })
     };
+    if !settled(skip, window, cx, then) {
+        return false;
+    }
     let store = app.read(cx).store.clone();
     let tasks = store.read(cx).jobs().snapshot().iter().filter(|j| !j.done).count();
     let servers = store.read(cx).local_panel().all().iter().filter(|s| s.state().is_alive()).count();

@@ -370,6 +370,9 @@ pub enum SettingsEvent {
 
 impl EventEmitter<SettingsEvent> for SettingsTab {}
 
+/// What runs after [`SettingsTab::save_then`], with whether it saved.
+pub type Saved = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
 pub struct SettingsTab {
     store: Entity<Store>,
     target: Option<Target>,
@@ -876,10 +879,21 @@ impl SettingsTab {
         self.editor.is_some() || !self.changes(cx).is_empty()
     }
 
+    /// The save bar holds something: quitting would drop it.
+    pub fn has_changes(&self, cx: &App) -> bool {
+        !self.changes(cx).is_empty()
+    }
+
+    /// Saves as the save bar does, then says whether it went through. Not
+    /// called when the player says no to "Save anyway?".
+    pub fn save_then(&mut self, then: Saved, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(Some(then), window, cx);
+    }
+
     /// Ctrl+S: what the save bar's button does, when there is something to save.
     pub fn save_if_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.saving && !self.changes(cx).is_empty() {
-            self.save(window, cx);
+            self.save(None, window, cx);
         }
     }
 
@@ -910,11 +924,11 @@ impl SettingsTab {
 
     /// Saves, asking first when a setting changed here was also changed in
     /// server.properties since it was read, as the panel's page does.
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn save(&mut self, then: Option<Saved>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.target.clone() else { return };
         let keys = self.changed_props();
         let Some(orig) = self.data.ready().map(|d| d.orig.clone()).filter(|_| !keys.is_empty()) else {
-            return self.write(window, cx);
+            return self.write(then, window, cx);
         };
         self.saving = true;
         cx.notify();
@@ -932,7 +946,7 @@ impl SettingsTab {
                 // Unreadable: the save itself says what's wrong.
                 let clash = r.map(|p| clashes(&keys, &strings(&p["values"]), &orig)).unwrap_or_default();
                 if clash.is_empty() {
-                    return this.write(window, cx);
+                    return this.write(then, window, cx);
                 }
                 let view = cx.entity().downgrade();
                 super::confirm(
@@ -945,7 +959,7 @@ impl SettingsTab {
                     move |window, cx| {
                         view.update(cx, |this, cx| {
                             if this.target.as_ref() == Some(&t) {
-                                this.write(window, cx);
+                                this.write(then.clone(), window, cx);
                             }
                         })
                         .ok();
@@ -956,7 +970,7 @@ impl SettingsTab {
         );
     }
 
-    fn write(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn write(&mut self, then: Option<Saved>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.target.clone() else { return };
         let props: serde_json::Map<String, Value> = self
             .changed_props()
@@ -1023,6 +1037,11 @@ impl SettingsTab {
             },
             |this, r, window, cx| {
                 this.saving = false;
+                if let Some(then) = then {
+                    // After this update: what comes next reads this form.
+                    let ok = r.is_ok();
+                    window.defer(cx, move |window, cx| then(ok, window, cx));
+                }
                 match r {
                     Ok(restart) => {
                         if this.local() {
@@ -2096,7 +2115,7 @@ impl SettingsTab {
                     .icon(IconName::Save)
                     .label(format!("Save {n}"))
                     .disabled(self.saving)
-                    .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.save(None, window, cx))),
             )
     }
 }

@@ -629,11 +629,9 @@ impl AddonsView {
 
     /// Re-lists untracked jars when the mods folder changed.
     fn refresh_loose(&mut self, inst: &Instance, cx: &mut Context<Self>) {
+        // On every tab: the Mods count includes these jars, whichever list
+        // the table shows.
         let _t = crate::frame_log::span("addons.loose");
-        if self.class != cf::CLASS_MODS {
-            self.loose = (None, Vec::new());
-            return;
-        }
         let mtime = std::fs::metadata(inst.mods_dir())
             .and_then(|m| m.modified())
             .ok();
