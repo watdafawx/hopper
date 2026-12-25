@@ -6,13 +6,15 @@
   // Laid out as the Mods tab (toolbar, columns, row height, name at the same
   // spot) so every content tab reads the same. Each row's Where pill moves
   // it; dragging a row by its grip to another group does the same, and
-  // inside Paxi sets its load order. Nothing is deleted: a copy that stops
-  // counting is switched off (".disabled").
-  import { GripVertical, ChevronDown, ChevronUp, Check, FolderOpen, Package, Search, X, Plus, Layers, Globe, Map as MapIcon, CircleOff, Database } from '@lucide/svelte';
+  // inside Paxi sets its load order. Moving deletes nothing: a copy that stops
+  // counting is switched off (".disabled"). Remove puts every copy in the
+  // server's trash, with Undo.
+  import { GripVertical, ChevronDown, ChevronUp, Check, FolderOpen, Package, Search, X, Plus, Layers, Globe, Map as MapIcon, CircleOff, Database, Trash2 } from '@lucide/svelte';
   import { api, post } from './lib/api.js';
   import { say } from './lib/toast.svelte.js';
   import { browseHash, seedBrowse } from './lib/browse.js';
   import { rightClear } from './lib/rightclear.js';
+  import { noteTrashed } from './lib/modsremove.svelte.js';
 
   let { server, openFiles, reloadKey = 0 } = $props();
   // The live feed hands over a new `server` object every second; effects key on the id.
@@ -106,6 +108,24 @@
     try {
       const r = await post(`${base}/datapacks/where`, { file: e.file, to });
       say(r.reload ? `${e.file} moved. The server picks it up after /reload or a restart.` : `${e.file} moved.`);
+    } catch (err) {
+      say(err.message, true);
+    } finally {
+      busy = false;
+      load();
+    }
+  }
+  // As desktop's Remove: every copy to the server's trash, no question, one
+  // toast with Undo (it's in Files › Trash too).
+  async function removePack(e) {
+    menu = '';
+    busy = true;
+    const paths = (e.copies || []).map((c) => `${locs.find((l) => l.key === c.key)?.dir}/${e.file}${c.on ? '' : '.disabled'}`);
+    try {
+      const r = await post(`/fs/${encodeURIComponent(sid)}/ops`, { ops: [{ op: 'trash', paths }] });
+      const ids = (r.trashed || []).map((t) => t.id);
+      if (ids.length) noteTrashed({ base, name: e.file, ids, onUndo: load });
+      else say(`${e.file} moved to the trash (Files › Trash).`);
     } catch (err) {
       say(err.message, true);
     } finally {
@@ -301,6 +321,8 @@
                       {#if worlds.length > 1}<button class="menu-item" onclick={() => setWhere(e, { kind: 'worlds', key: worlds.map((w) => w.key) })}><span class="menu-ck"></span>Every world</button>{/if}
                       {#if loaders.some((l) => l.key === 'paxi')}<div class="menu-label">New worlds: use Always on (Paxi)</div>{/if}
                     {/if}
+                    <div class="menu-sep"></div>
+                    <button class="menu-item bad" role="menuitem" disabled={busy} onclick={() => removePack(e)}><span class="menu-ck"><Trash2 size={13} /></span>Remove</button>
                   </div>
                 {/if}
               </div>
@@ -366,6 +388,7 @@
   .pill-w.running { color: var(--ink-green); background: var(--green-dim); }
   .pop { position: absolute; z-index: 70; top: calc(100% + 4px); right: 0; width: 290px; display: flex; flex-direction: column; }
   .d { display: block; }
+  .pop .menu-item.bad { color: var(--red-text); }
   .c-end { gap: 2px; justify-content: flex-end; }
   .ib { color: var(--muted); padding: 3px; border-radius: var(--radius); display: grid; }
   .ib:hover:not(:disabled) { color: var(--text); background: #ffffff10; }

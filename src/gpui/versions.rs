@@ -346,12 +346,30 @@ impl VersionsView {
             crate::pack_update::open(store, root, file, &all, window, cx);
             return;
         } else {
+            // A mod the server's pack ships: asked first, like its row's
+            // Update. One with an ordinary offer isn't the pack's.
+            let older = v.have.newer_than(&file.age());
+            let s = store.read(cx);
+            let ships = crate::store::on_hopper_server(&root).is_some()
+                && file.id != v.installed_file
+                && s.instance(&root).is_some_and(|i| i.addons.iter().any(|a| a.project_id == project_id && a.from_pack))
+                && !s.updates(&root).and_then(|u| u.ready()).is_some_and(|l| l.iter().any(|u| u.project_id == project_id));
             let u = Update {
                 project_id,
                 name,
                 from,
                 file,
             };
+            if ships {
+                let (from, to) = u.versions();
+                // Over this dialog: Cancel comes back to it.
+                crate::addons::ask_pack_change(u.name.clone(), from, to, older, window, cx, move |window, cx| {
+                    crate::addons::run_updates_toasted(&store, &root, vec![u.clone()], window, cx);
+                    // Then this one, once the question has closed itself.
+                    window.defer(cx, |window, cx| window.close_dialog(cx));
+                });
+                return;
+            }
             crate::addons::run_updates_toasted(&store, &root, vec![u], window, cx);
         }
         window.close_dialog(cx);

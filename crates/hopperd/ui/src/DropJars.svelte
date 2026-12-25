@@ -103,7 +103,7 @@
         const v = (x) => (x ? ` ${x}` : '');
         const same = c.old_version && c.old_version === c.new_version;
         const a = await choose(`Replace ${c.mod}${v(c.old_version)} with${v(c.new_version) || ' this file'}?`, {
-          body: `${c.old_file} is on the server${same ? ' with the same version' : ''}. The old jar goes to Backups, where it can be put back. Cancel skips ${f.name}.`,
+          body: `${c.old_file} is on the server${same ? ' with the same version' : ''}. The old jar goes to History (Mods › History), where it can be put back. Cancel skips ${f.name}.`,
           ok: 'Replace',
           alt: c.same_name ? '' : 'Keep both',
         });

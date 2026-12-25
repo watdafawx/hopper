@@ -18,3 +18,7 @@ export function packModsLabel(n, newer, short = false) {
 export function packUpdateNote(ships) {
   return `The pack ships ${ships}. Players on the pack keep ${ships}; the server will differ until the pack updates.`;
 }
+
+/** The confirm's sentence before a pack mod goes back to an older version. */
+export const packRollbackNote =
+  "This mod comes with the pack. The server will differ from players' copies unless this is the version the pack ships.";
