@@ -1,6 +1,7 @@
 //! A Hopper Server server's Files tab: browse the server folder, edit text
-//! files, upload, download, rename, make folders, search inside files, and
-//! the trash (restore or delete for good). Like the panel's Files page.
+//! files, upload files and folders, download, rename, move, copy, cut and
+//! paste, make files and folders, search inside files, and the trash
+//! (restore or delete for good). Like the panel's Files page.
 
 use super::{Load, Target, bytes, call_in, confirm, q};
 use crate::selection::{self, KeyAct, Selection};
@@ -9,7 +10,7 @@ use crate::widgets::{self, Clickable as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
@@ -119,8 +120,19 @@ struct History {
 /// What the name bar is asking for.
 #[derive(Clone)]
 enum Naming {
+    File,
     Folder,
     Rename(String),
+    /// The folder to move (or, with `copy`, copy) `names` to.
+    To { copy: bool, names: Vec<String> },
+}
+
+/// Files cut or copied, to paste into a folder of the same server.
+struct Clip {
+    copy: bool,
+    on: Target,
+    from: String,
+    paths: Vec<String>,
 }
 
 pub struct FilesTab {
@@ -144,6 +156,7 @@ pub struct FilesTab {
     open: Option<Open>,
     naming: Option<Naming>,
     name_input: Entity<InputState>,
+    clip: Option<Clip>,
     /// The last action's outcome.
     note: Option<Result<String, String>>,
     list_scroll: UniformListScrollHandle,
@@ -205,6 +218,48 @@ fn parent_of(path: &str) -> String {
     path.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default()
 }
 
+/// What was typed as a path in the server folder: `/` between parts, none
+/// at the ends.
+fn typed_path(s: &str) -> String {
+    s.trim().replace('\\', "/").trim_matches('/').to_string()
+}
+
+/// The files to upload for what was picked or dropped, each with its path
+/// under the folder they go into: a folder keeps its name and layout. Links
+/// inside a folder are left out (they can loop back).
+fn upload_items(picked: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    fn walk(path: PathBuf, rel: String, out: &mut Vec<(PathBuf, String)>) {
+        if !path.is_dir() {
+            out.push((path, rel));
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(&path) else { return };
+        let mut entries: Vec<_> = rd.flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_symlink())).collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            walk(e.path(), format!("{rel}/{}", e.file_name().to_string_lossy()), out);
+        }
+    }
+    let mut out = Vec::new();
+    for p in picked {
+        if let Some(name) = p.file_name() {
+            walk(p.clone(), name.to_string_lossy().into_owned(), &mut out);
+        }
+    }
+    out
+}
+
+/// The top names of `items` that are already among `there`, each once.
+fn clashes(items: &[(PathBuf, String)], there: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (_, rel) in items {
+        let top = rel.split('/').next().unwrap_or(rel);
+        if there.iter().any(|n| n == top) && !out.iter().any(|n| n == top) {
+            out.push(top.to_string());
+        }
+    }
+    out
+}
 
 
 impl FilesTab {
@@ -242,6 +297,7 @@ impl FilesTab {
             open: None,
             naming: None,
             name_input,
+            clip: None,
             note: None,
             list_scroll: UniformListScrollHandle::new(),
             _subs: subs,
@@ -575,8 +631,10 @@ impl FilesTab {
 
     fn start_naming(&mut self, n: Naming, window: &mut Window, cx: &mut Context<Self>) {
         let (value, placeholder) = match &n {
+            Naming::File => (String::new(), "name.toml"),
             Naming::Folder => (String::new(), "Folder name"),
             Naming::Rename(name) => (name.clone(), "New name"),
+            Naming::To { .. } => (self.path.clone(), "Server folder"),
         };
         self.name_input.update(cx, |s, cx| {
             s.set_placeholder(placeholder, window, cx);
@@ -587,21 +645,23 @@ impl FilesTab {
         cx.notify();
     }
 
-    fn submit_name(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn submit_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(n) = self.naming.clone() else { return };
         let name = self.name_input.read(cx).value().trim().to_string();
-        if name.is_empty() {
+        // An empty destination is the server folder.
+        if name.is_empty() && !matches!(n, Naming::To { .. }) {
             return;
         }
         self.naming = None;
+        cx.notify();
         match n {
+            Naming::File => self.new_file(typed_path(&name), window, cx),
             Naming::Folder => {
                 let p = self.join(&name);
                 self.ops(json!([{ "op": "mkdir", "path": p }]), format!("Made {name}"), cx);
             }
             Naming::Rename(old) => {
                 if old == name {
-                    cx.notify();
                     return;
                 }
                 let p = self.join(&old);
@@ -610,7 +670,107 @@ impl FilesTab {
                 }
                 self.ops(json!([{ "op": "rename", "path": p, "name": name }]), format!("Renamed to {name}"), cx);
             }
+            Naming::To { copy, names } => {
+                let paths = names.iter().map(|n| self.join(n)).collect();
+                self.move_or_copy(copy, paths, typed_path(&name), cx);
+            }
         }
+    }
+
+    /// Makes empty file `rel` (from the folder shown) and opens it. A name
+    /// that's taken opens that file; it's never emptied.
+    fn new_file(&mut self, typed: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = self.target.clone() else { return };
+        if typed.is_empty() {
+            return;
+        }
+        let rel = self.join(&typed);
+        let (dir, leaf) = (parent_of(&rel), name_of(&rel));
+        let list = t.fp(&format!("/list?path={}", q(&dir)));
+        let text = t.fp(&format!("/text?path={}", q(&rel)));
+        let save = t.fp("/text");
+        let path = rel.clone();
+        call_in(
+            window,
+            cx,
+            &t,
+            move |c| {
+                // Some(true): a folder has the name; Some(false): a file.
+                let there = match c.get(&list) {
+                    Ok(v) => list_of(&v, "entries", entry)
+                        .iter()
+                        .find(|e| e.name.to_lowercase() == leaf.to_lowercase())
+                        .map(|e| e.dir),
+                    // No such folder yet, unless the file reads after all.
+                    Err(_) => c.get(&text).is_ok().then_some(false),
+                };
+                if there.is_none() {
+                    // Empty text isn't valid JSON or TOML yet, hence force.
+                    c.put(&save, json!({ "path": path, "content": "", "force": true }))?;
+                }
+                Ok(there)
+            },
+            move |this, r, window, cx| match r {
+                Ok(Some(true)) => this.note = Some(Ok(format!("{} is a folder.", name_of(&rel)))),
+                Ok(there) => {
+                    this.note = there.map(|_| Ok(format!("{} already exists, so it opened as it is.", name_of(&rel))));
+                    this.load(cx);
+                    this.edit(rel, window, cx);
+                }
+                Err(e) => this.note = Some(Err(e)),
+            },
+        );
+    }
+
+    /// Moves (or copies) `paths` into folder `to`.
+    fn move_or_copy(&mut self, copy: bool, paths: Vec<String>, to: String, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        // A moved file's editor would save it back where it was.
+        if !copy
+            && self.open.as_ref().is_some_and(|o| {
+                !o.dirty && paths.iter().any(|p| o.path == *p || o.path.starts_with(&format!("{p}/")))
+            })
+        {
+            self.open = None;
+        }
+        let (op, done) = if copy { ("copy", "Copied") } else { ("move", "Moved") };
+        let message = format!("{done} {}", paths.len());
+        self.ops(json!([{ "op": op, "paths": paths, "to": to }]), message, cx);
+    }
+
+    // ---- cut, copy, paste --------------------------------------------------
+
+    fn cut_copy(&mut self, copy: bool, names: Vec<String>, cx: &mut Context<Self>) {
+        let Some(on) = self.target.clone() else { return };
+        if names.is_empty() {
+            return;
+        }
+        let what = if copy { "Copied" } else { "Cut" };
+        self.note = Some(Ok(format!("{what} {}: paste into another folder with Ctrl+V.", names.len())));
+        let paths = names.iter().map(|n| self.join(n)).collect();
+        self.clip = Some(Clip { copy, on, from: self.path.clone(), paths });
+        cx.notify();
+    }
+
+    /// What's on the clipboard for the server shown.
+    fn clip(&self) -> Option<&Clip> {
+        self.clip.as_ref().filter(|c| self.target.as_ref() == Some(&c.on))
+    }
+
+    fn paste(&mut self, to: String, cx: &mut Context<Self>) {
+        let Some(c) = self.clip() else { return };
+        if !c.copy && c.from == to {
+            self.note = Some(Ok("They are in this folder already.".into()));
+            cx.notify();
+            return;
+        }
+        let (copy, paths) = (c.copy, c.paths.clone());
+        if !copy {
+            self.clip = None;
+        }
+        self.move_or_copy(copy, paths, to, cx);
     }
 
     fn trash_entry(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -661,10 +821,11 @@ impl FilesTab {
 
     // ---- transfers ---------------------------------------------------------
 
-    fn pick_upload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Picks files, or with `folders` whole folders, to upload.
+    fn pick_upload(&mut self, folders: bool, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
+            files: !folders,
+            directories: folders,
             multiple: true,
             prompt: Some("Upload".into()),
         });
@@ -675,48 +836,55 @@ impl FilesTab {
         .detach();
     }
 
-    /// Files dropped on the window while this tab is open go into the folder
-    /// shown, as with Upload. Only with that folder on screen and listed, so
-    /// nothing is replaced without asking.
+    /// Files and folders dropped on the window while this tab is open go into
+    /// the folder shown, as with Upload. Only with that folder on screen and
+    /// listed, so nothing is replaced without asking.
     pub fn drop_files(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let files: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
-        let why = if self.view != View::List || self.entries.ready().is_none() {
-            "Open a folder first, then drop the files."
-        } else if files.is_empty() {
-            "Folders can't be dropped here. Drop files."
-        } else {
-            return self.upload(files, window, cx);
-        };
-        window.push_notification(Notification::info(why), cx);
-    }
-
-    /// Uploads `files` into the folder shown, asking first before replacing.
-    fn upload(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        if files.is_empty() {
+        if self.view != View::List || self.entries.ready().is_none() {
+            window.push_notification(Notification::info("Open a folder first, then drop the files."), cx);
             return;
         }
-        let names: Vec<String> = self.entries.ready().map(|l| l.iter().map(|e| e.name.clone()).collect()).unwrap_or_default();
-        let clash: Vec<String> = files
-            .iter()
-            .filter_map(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .filter(|n| names.contains(n))
-            .collect();
+        self.upload(paths, window, cx);
+    }
+
+    /// Uploads `picked` into the folder shown, asking first before replacing.
+    fn upload(&mut self, picked: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if picked.is_empty() {
+            return;
+        }
+        let dir = self.path.clone();
+        let there: Vec<String> = self.entries.ready().map(|l| l.iter().map(|e| e.name.clone()).collect()).unwrap_or_default();
+        // A big folder takes a moment to read.
+        cx.spawn_in(window, async move |this, cx| {
+            let items = cx.background_spawn(async move { upload_items(&picked) }).await;
+            this.update_in(cx, |this, window, cx| this.upload_asking(items, dir, there, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn upload_asking(&mut self, items: Vec<(PathBuf, String)>, dir: String, there: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if items.is_empty() {
+            self.note = Some(Err("There are no files to upload there.".into()));
+            cx.notify();
+            return;
+        }
+        let clash = clashes(&items, &there);
         if clash.is_empty() {
-            self.start_upload(files, cx);
+            self.start_upload(items, dir, cx);
             return;
         }
         let view = cx.entity();
-        let title = if clash.len() == 1 { format!("Replace {}?", clash[0]) } else { format!("Replace {} files?", clash.len()) };
+        let title = if clash.len() == 1 { format!("Replace {}?", clash[0]) } else { format!("Replace {} items?", clash.len()) };
         let mut list = clash.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
         if clash.len() > 5 {
             list.push('…');
         }
-        let rest: Vec<PathBuf> = files
+        let rest: Vec<(PathBuf, String)> = items
             .iter()
-            .filter(|f| f.file_name().is_none_or(|n| !clash.contains(&n.to_string_lossy().into_owned())))
+            .filter(|(_, rel)| !clash.iter().any(|c| rel.split('/').next() == Some(c.as_str())))
             .cloned()
             .collect();
-        let v2 = view.clone();
+        let (v2, dir2) = (view.clone(), dir.clone());
         confirm(
             window,
             cx,
@@ -725,28 +893,23 @@ impl FilesTab {
             "Replace",
             false,
             move |_, cx| {
-                let files = files.clone();
-                view.update(cx, |this, cx| this.start_upload(files, cx))
+                let (items, dir) = (items.clone(), dir.clone());
+                view.update(cx, |this, cx| this.start_upload(items, dir, cx))
             },
             Some(Rc::new(move |_, cx| {
-                let rest = rest.clone();
-                v2.update(cx, |this, cx| this.start_upload(rest, cx))
+                let (rest, dir) = (rest.clone(), dir2.clone());
+                v2.update(cx, |this, cx| this.start_upload(rest, dir, cx))
             })),
         );
     }
 
-    fn start_upload(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn start_upload(&mut self, items: Vec<(PathBuf, String)>, dir: String, cx: &mut Context<Self>) {
         let Some(t) = self.target.clone() else { return };
-        if files.is_empty() {
+        if items.is_empty() {
             return;
         }
-        let dir = self.path.clone();
-        let n = files.len();
-        let title = if n == 1 {
-            format!("Uploading {}", files[0].file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())
-        } else {
-            format!("Uploading {n} files")
-        };
+        let n = items.len();
+        let title = if n == 1 { format!("Uploading {}", name_of(&items[0].1)) } else { format!("Uploading {n} files") };
         let job = self.store.read(cx).start_job(title);
         let id = t.id().to_string();
         let to = dir.clone();
@@ -755,12 +918,11 @@ impl FilesTab {
             &t,
             move |c| {
                 let r: anyhow::Result<()> = (|| {
-                    for (i, f) in files.iter().enumerate() {
+                    for (i, (f, rel)) in items.iter().enumerate() {
                         job.check_cancelled()?;
-                        let name = f.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                        job.detail(name.clone());
+                        job.detail(rel.clone());
                         job.counted(i, n, hopper::jobs::Unit::Files);
-                        let rel = if to.is_empty() { name } else { format!("{to}/{name}") };
+                        let rel = if to.is_empty() { rel.clone() } else { format!("{to}/{rel}") };
                         c.upload(&id, f, &rel)?;
                     }
                     job.progress(n, n);
@@ -1020,6 +1182,14 @@ impl FilesTab {
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
             .child(
+                Button::new("files-new")
+                    .ghost()
+                    .small()
+                    .icon(IconName::FilePlus)
+                    .tooltip("New file")
+                    .on_click(cx.listener(|this, _, window, cx| this.start_naming(Naming::File, window, cx))),
+            )
+            .child(
                 Button::new("files-mkdir")
                     .ghost()
                     .small()
@@ -1028,12 +1198,20 @@ impl FilesTab {
                     .on_click(cx.listener(|this, _, window, cx| this.start_naming(Naming::Folder, window, cx))),
             )
             .child(
+                Button::new("files-upload-folder")
+                    .ghost()
+                    .small()
+                    .icon(IconName::FolderUp)
+                    .tooltip("Upload a folder")
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_upload(true, window, cx))),
+            )
+            .child(
                 Button::new("files-upload")
                     .primary()
                     .small()
                     .icon(IconName::Upload)
                     .label("Upload")
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_upload(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_upload(false, window, cx))),
             )
             .child(
                 Button::new("files-trash")
@@ -1056,11 +1234,23 @@ impl FilesTab {
     fn name_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let n = self.naming.as_ref()?;
         let (label, action) = match n {
+            Naming::File => ("New file in this folder".to_string(), "Create"),
             Naming::Folder => ("New folder in this folder".to_string(), "Create"),
             Naming::Rename(name) => (format!("Rename {name}"), "Rename"),
+            Naming::To { copy, names } => {
+                let verb = if *copy { "Copy" } else { "Move" };
+                let what = match names.as_slice() {
+                    [one] => one.clone(),
+                    many => format!("{} items", many.len()),
+                };
+                (format!("{verb} {what} to…"), verb)
+            }
         };
+        let hint = matches!(n, Naming::To { .. })
+            .then(|| "A folder in this server, like mods/disabled. Leave empty for the server folder.");
         Some(
             h_flex()
+                .flex_wrap()
                 .gap_2()
                 .child(widgets::caption(label, cx))
                 .child(div().w_64().child(Input::new(&self.name_input).small()))
@@ -1074,7 +1264,8 @@ impl FilesTab {
                 .child(Button::new("name-cancel").small().ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
                     this.naming = None;
                     cx.notify();
-                }))),
+                })))
+                .when_some(hint, |r, h| r.child(widgets::caption(h, cx).text_xs())),
         )
     }
 
@@ -1084,6 +1275,8 @@ impl FilesTab {
         let picked = self.sel.in_order(&order);
         let view = cx.entity();
         let zip_name = self.zip_name(cx);
+        let cut: Vec<String> = self.clip().filter(|c| !c.copy).map(|c| c.paths.clone()).unwrap_or_default();
+        let can_paste = self.clip().is_some();
         range
             .filter_map(|i| shown.get(i).cloned().map(|e| (i, e)))
             .map(|(i, e)| {
@@ -1103,6 +1296,7 @@ impl FilesTab {
                     .rounded(theme.radius)
                     .when(selected, |r| widgets::row_selected(r, cx))
                     .when(!selected, |r| r.hover(|s| widgets::row_hover(s, cx)))
+                    .when(cut.contains(&self.join(&e.name)), |r| r.opacity(0.5))
                     .child(
                         Icon::new(icon(&e))
                             .small()
@@ -1137,8 +1331,7 @@ impl FilesTab {
                             let (v, v_zip) = (v.clone(), v.clone());
                             let n = names.len();
                             let (zip_names, zip_name) = (names.clone(), zip_name.clone());
-                            return menu
-                                .item(
+                            let menu = menu.item(
                                     PopupMenuItem::new(format!("Download {n} as zip"))
                                         .icon(IconName::Download)
                                         .on_click(move |_, w, cx| {
@@ -1149,7 +1342,8 @@ impl FilesTab {
                                             })
                                         }),
                                 )
-                                .separator()
+                                .separator();
+                            return clip_items(menu, &v, &names)
                                 .item(
                                     PopupMenuItem::new(format!("Move {n} to trash"))
                                         .icon(IconName::Trash)
@@ -1162,7 +1356,7 @@ impl FilesTab {
                         let e = e.clone();
                         let (v1, v2, v3, v4) = (v.clone(), v.clone(), v.clone(), v.clone());
                         let (e1, e2, e3, e4) = (e.clone(), e.clone(), e.clone(), e.clone());
-                        menu.item(
+                        let menu = menu.item(
                             PopupMenuItem::new(if e.dir { "Open" } else if is_text(&e.name) || e.size < 64 * 1024 { "Edit" } else { "Open" })
                                 .icon(if e.dir { IconName::FolderOpen } else { IconName::Pencil })
                                 .on_click(move |_, w, cx| v1.update(cx, |this, cx| this.open_entry(&e1, w, cx))),
@@ -1181,7 +1375,22 @@ impl FilesTab {
                                     })
                                 }),
                         )
-                        .item(PopupMenuItem::new("Rename").icon(IconName::Pencil).on_click(move |_, w, cx| {
+                        .separator();
+                        let mut menu = clip_items(menu, &v, std::slice::from_ref(&e.name));
+                        if e.dir && can_paste {
+                            let (v, name) = (v.clone(), e.name.clone());
+                            menu = menu.item(
+                                PopupMenuItem::new(format!("Paste into {}", e.name))
+                                    .icon(IconName::ClipboardPaste)
+                                    .on_click(move |_, _, cx| {
+                                        v.update(cx, |this, cx| {
+                                            let to = this.join(&name);
+                                            this.paste(to, cx)
+                                        })
+                                    }),
+                            );
+                        }
+                        menu.item(PopupMenuItem::new("Rename").icon(IconName::Pencil).on_click(move |_, w, cx| {
                             v3.update(cx, |this, cx| {
                                 this.sel.set_one(e3.name.clone());
                                 this.start_naming(Naming::Rename(e3.name.clone()), w, cx)
@@ -1204,64 +1413,110 @@ impl FilesTab {
             return el;
         }
         let n = self.shown().len();
-        if n == 0 {
+        let theme = cx.theme();
+        let body = if n == 0 {
             let (title, body) = if self.query.is_empty() {
-                ("This folder is empty", Some("Upload files into it with Upload.".into()))
+                ("This folder is empty", Some("Upload files into it, or make a new file or folder.".into()))
             } else {
                 ("Nothing matches", Some("Press Enter to search inside the files too.".into()))
             };
-            return widgets::empty_state(IconName::FolderOpen, title, body, cx).into_any_element();
-        }
-        let theme = cx.theme();
-        v_flex()
+            widgets::empty_state(IconName::FolderOpen, title, body, cx).into_any_element()
+        } else {
+            v_flex()
+                .size_full()
+                .child(
+                    h_flex()
+                        .px_3()
+                        .gap_3()
+                        .h_7()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(div().w_4().flex_none())
+                        .child(div().flex_1().child("Name"))
+                        .child(div().w_32().flex_none().child("Changed"))
+                        .child(div().w_20().flex_none().text_right().child("Size")),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            uniform_list("files-list", n, cx.processor(|this, range: Range<usize>, _, cx| this.rows(range, cx)))
+                                .track_scroll(&self.list_scroll)
+                                .size_full(),
+                        )
+                        .vertical_scrollbar(&self.list_scroll)
+                        .children(self.files_bar(cx)),
+                )
+                .into_any_element()
+        };
+        let view = cx.entity();
+        let pasting = self.clip().map(|c| c.paths.len());
+        div()
+            .id("files-pane")
             .size_full()
-            .child(
-                h_flex()
-                    .px_3()
-                    .gap_3()
-                    .h_7()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(div().w_4().flex_none())
-                    .child(div().flex_1().child("Name"))
-                    .child(div().w_32().flex_none().child("Changed"))
-                    .child(div().w_20().flex_none().text_right().child("Size")),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .track_focus(&self.focus)
-                    .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                        let order = this.order();
-                        match selection::on_key(&mut this.sel, e, &order, cx) {
-                            KeyAct::None => return,
-                            KeyAct::Delete => {
-                                let names = this.sel.in_order(&order);
-                                this.trash_entries(names, window, cx)
-                            }
-                            KeyAct::Moved(name) => {
-                                if let Some(ix) = order.iter().position(|n| *n == name) {
-                                    this.list_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-                                }
-                            }
-                            KeyAct::Changed => {}
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                let order = this.order();
+                if e.keystroke.modifiers.secondary() {
+                    match e.keystroke.key.as_str() {
+                        k @ ("x" | "c") => {
+                            let names = this.sel.in_order(&order);
+                            return this.cut_copy(k == "c", names, cx);
                         }
-                        cx.notify();
-                    }))
-                    .child(
-                        uniform_list("files-list", n, cx.processor(|this, range: Range<usize>, _, cx| this.rows(range, cx)))
-                            .track_scroll(&self.list_scroll)
-                            .size_full(),
-                    )
-                    .vertical_scrollbar(&self.list_scroll)
-                    .children(self.files_bar(cx)),
-            )
+                        "v" => return this.paste(this.path.clone(), cx),
+                        _ => {}
+                    }
+                }
+                match selection::on_key(&mut this.sel, e, &order, cx) {
+                    KeyAct::None => return,
+                    KeyAct::Delete => {
+                        let names = this.sel.in_order(&order);
+                        this.trash_entries(names, window, cx)
+                    }
+                    KeyAct::Moved(name) => {
+                        if let Some(ix) = order.iter().position(|n| *n == name) {
+                            this.list_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+                        }
+                    }
+                    KeyAct::Changed => {}
+                }
+                cx.notify();
+            }))
+            .child(body)
+            // Right-click off the rows (a row's own menu wins on it).
+            .context_menu(move |menu, _, _| {
+                let item = |label: String, icon: IconName, run: fn(&mut FilesTab, &mut Window, &mut Context<FilesTab>)| {
+                    let v = view.clone();
+                    PopupMenuItem::new(label).icon(icon).on_click(move |_, w, cx| v.update(cx, |this, cx| run(this, w, cx)))
+                };
+                let paste = match pasting {
+                    Some(n) => format!("Paste {n}"),
+                    None => "Paste".into(),
+                };
+                menu.item(
+                    item(paste, IconName::ClipboardPaste, |this, _, cx| this.paste(this.path.clone(), cx))
+                        .disabled(pasting.is_none()),
+                )
+                .separator()
+                .item(item("New file".into(), IconName::FilePlus, |this, w, cx| this.start_naming(Naming::File, w, cx)))
+                .item(item("New folder".into(), IconName::FolderPlus, |this, w, cx| this.start_naming(Naming::Folder, w, cx)))
+                .item(item("Upload files".into(), IconName::Upload, |this, w, cx| this.pick_upload(false, w, cx)))
+                .item(item("Upload a folder".into(), IconName::FolderUp, |this, w, cx| this.pick_upload(true, w, cx)))
+                .separator()
+                .item(item("Refresh".into(), IconName::RefreshCw, |this, _, cx| this.refresh(cx)))
+            })
             .into_any_element()
+    }
+
+    /// Asks where to move or copy the picked rows.
+    fn ask_to(&mut self, copy: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let names = self.sel.in_order(&self.order());
+        self.start_naming(Naming::To { copy, names }, window, cx);
     }
 
     /// The bulk bar over the folder list, with several rows picked.
@@ -1288,6 +1543,20 @@ impl FilesTab {
                             let name = this.zip_name(cx);
                             this.download_zip(rels, name, window, cx)
                         }))
+                        .into_any_element(),
+                    Button::new("files-bar-copy")
+                        .small()
+                        .ghost()
+                        .icon(IconName::Copy)
+                        .label("Copy to…")
+                        .on_click(cx.listener(|this, _, window, cx| this.ask_to(true, window, cx)))
+                        .into_any_element(),
+                    Button::new("files-bar-move")
+                        .small()
+                        .ghost()
+                        .icon(IconName::Scissors)
+                        .label("Move to…")
+                        .on_click(cx.listener(|this, _, window, cx| this.ask_to(false, window, cx)))
                         .into_any_element(),
                 ],
                 Some((
@@ -1768,6 +2037,23 @@ impl FilesTab {
     }
 }
 
+/// A row menu's Cut, Copy, Copy to… and Move to… for `names`.
+fn clip_items(menu: PopupMenu, view: &Entity<FilesTab>, names: &[String]) -> PopupMenu {
+    let item = |label: &'static str, icon: IconName, run: fn(&mut FilesTab, Vec<String>, &mut Window, &mut Context<FilesTab>)| {
+        let (v, names) = (view.clone(), names.to_vec());
+        PopupMenuItem::new(label)
+            .icon(icon)
+            .on_click(move |_, w, cx| {
+                let names = names.clone();
+                v.update(cx, |this, cx| run(this, names, w, cx))
+            })
+    };
+    menu.item(item("Cut", IconName::Scissors, |this, names, _, cx| this.cut_copy(false, names, cx)))
+        .item(item("Copy", IconName::Copy, |this, names, _, cx| this.cut_copy(true, names, cx)))
+        .item(item("Copy to…", IconName::Copy, |this, names, w, cx| this.start_naming(Naming::To { copy: true, names }, w, cx)))
+        .item(item("Move to…", IconName::Scissors, |this, names, w, cx| this.start_naming(Naming::To { copy: false, names }, w, cx)))
+}
+
 impl Render for FilesTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let main = match self.view {
@@ -1815,5 +2101,31 @@ impl Render for FilesTab {
                     )
                     .children(editor),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clashes, typed_path, upload_items};
+
+    #[test]
+    fn typed_paths() {
+        assert_eq!(typed_path(" /mods\\disabled/ "), "mods/disabled");
+        assert_eq!(typed_path("/"), "");
+    }
+
+    #[test]
+    fn folder_upload_keeps_layout_and_finds_clashes() {
+        let root = std::env::temp_dir().join(format!("hopper-upload-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("pack/sub")).unwrap();
+        std::fs::write(root.join("pack/a.txt"), "a").unwrap();
+        std::fs::write(root.join("pack/sub/b.txt"), "b").unwrap();
+        std::fs::write(root.join("one.txt"), "1").unwrap();
+        let items = upload_items(&[root.join("pack"), root.join("one.txt")]);
+        let rels: Vec<&str> = items.iter().map(|i| i.1.as_str()).collect();
+        assert_eq!(rels, ["pack/a.txt", "pack/sub/b.txt", "one.txt"]);
+        let there = vec!["pack".to_string(), "other".to_string()];
+        assert_eq!(clashes(&items, &there), ["pack"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

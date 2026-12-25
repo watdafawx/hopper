@@ -11,7 +11,7 @@ use crate::widgets;
 use crate::widgets::Clickable as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
@@ -1223,10 +1223,10 @@ pub fn share_menu_labeled<V: Host>(this: &V, rel: &str, report: Option<&str>, la
     share_button(this, rel, report, Some(label), false, cx)
 }
 
-fn share_button<V: Host>(this: &V, rel: &str, report: Option<&str>, label: Option<&'static str>, outline: bool, cx: &mut Context<V>) -> AnyElement {
-    let icon_only = label.is_none();
-    let theme = cx.theme();
-    let status: Option<AnyElement> = match this.list().shared.get(rel) {
+/// A share's outcome beside its button: uploading, the link and Copy, or
+/// why it failed. `None` outside: nothing shared yet.
+pub fn share_status(shared: Option<&Option<Result<String, String>>>, cx: &App) -> Option<AnyElement> {
+    match shared {
         Some(None) => Some(h_flex().gap_2().child(Spinner::new().small()).child(widgets::caption("Uploading", cx)).into_any_element()),
         Some(Some(Ok(url))) => {
             let (u1, u2) = (url.clone(), url.clone());
@@ -1246,9 +1246,28 @@ fn share_button<V: Host>(this: &V, rel: &str, report: Option<&str>, label: Optio
                     .into_any_element(),
             )
         }
-        Some(Some(Err(e))) => Some(div().text_sm().text_color(theme.danger).line_clamp(2).child(e.clone()).into_any_element()),
+        Some(Some(Err(e))) => Some(div().text_sm().text_color(cx.theme().danger).line_clamp(2).child(e.clone()).into_any_element()),
         None => None,
-    };
+    }
+}
+
+/// The share menu's items: share, the tick box for what's kept, and what
+/// becomes of the file.
+pub fn share_items(
+    menu: PopupMenu,
+    keep: bool,
+    keep_label: &'static str,
+    share: impl Fn(&mut App) + 'static,
+    set_keep: impl Fn(bool, &mut App) + 'static,
+) -> PopupMenu {
+    menu.item(PopupMenuItem::new("Share on mclo.gs").icon(IconName::Share2).on_click(move |_, _, cx| share(cx)))
+        .item(PopupMenuItem::new(keep_label).checked(keep).on_click(move |_, _, cx| set_keep(!keep, cx)))
+        .label("It becomes public. IPs and passwords are always hidden first.")
+}
+
+fn share_button<V: Host>(this: &V, rel: &str, report: Option<&str>, label: Option<&'static str>, outline: bool, cx: &mut Context<V>) -> AnyElement {
+    let icon_only = label.is_none();
+    let status = share_status(this.list().shared.get(rel), cx);
     let view = cx.entity();
     let (p, keep, keep_label) = (rel.to_string(), this.list().keep_names, this.keep_label());
     let title = report.map(|h| {
@@ -1265,18 +1284,21 @@ fn share_button<V: Host>(this: &V, rel: &str, report: Option<&str>, label: Optio
         .dropdown_caret(!icon_only)
         .dropdown_menu(move |menu, _, _| {
             let (v1, v2, p1) = (view.clone(), view.clone(), p.clone());
-            let menu = menu
-                .item(PopupMenuItem::new("Share on mclo.gs").icon(IconName::Share2).on_click(move |_, _, cx| {
+            let menu = share_items(
+                menu,
+                keep,
+                keep_label,
+                move |cx| {
                     let p = p1.clone();
                     v1.update(cx, |this, cx| share(this, p, cx));
-                }))
-                .item(PopupMenuItem::new(keep_label).checked(keep).on_click(move |_, _, cx| {
+                },
+                move |keep, cx| {
                     v2.update(cx, |this, cx| {
-                        this.list_mut().keep_names = !keep;
+                        this.list_mut().keep_names = keep;
                         cx.notify();
                     })
-                }))
-                .label("It becomes public. IPs and passwords are always hidden first.");
+                },
+            );
             match title.clone() {
                 Some(t) => menu.separator().item(PopupMenuItem::new("Report a wrong cause to Hopper").icon(IconName::Bug).on_click(move |_, _, cx| {
                     use hopper::report::{App, issue_url};

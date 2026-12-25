@@ -208,6 +208,16 @@ impl ServerPanel for LocalPanel {
         super::write_eula(self.server(id)?.root(), true)
     }
 
+    fn has_log_file(&self) -> bool {
+        true
+    }
+
+    fn log_file(&self, id: &str) -> anyhow::Result<Vec<String>> {
+        let mut lines = Vec::new();
+        super::logshare::add_tail(&mut lines, &super::logshare::tail(self.server(id)?.root(), 0)?);
+        Ok(lines)
+    }
+
     fn console(&self, id: &str) -> anyhow::Result<Vec<String>> {
         Ok(self.server(id)?.console())
     }

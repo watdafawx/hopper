@@ -4,9 +4,9 @@
 //! and the Windows user name. Player names stay; they help read a log.
 
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Read as _;
+use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -165,6 +165,69 @@ pub fn redact_as(text: &str, root: Option<&Path>, keep_names: bool) -> (String, 
     (s, h)
 }
 
+/// The most of latest.log one read sends (its end, when it's longer).
+const MAX_TAIL: u64 = 8 << 20;
+
+/// A read of this run's latest.log from a byte offset.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Tail {
+    /// Whole lines only.
+    pub text: String,
+    /// Where they end: the next read's `from`.
+    pub end: u64,
+    /// The file started over (a new run) or its start is left out: drop
+    /// what was read before.
+    pub reset: bool,
+    pub cut: bool,
+    pub missing: bool,
+}
+
+/// The lines of `logs/latest.log` after `from` (0: from the start), for the
+/// console's "Whole log file" view.
+pub fn tail(root: &Path, from: u64) -> anyhow::Result<Tail> {
+    // Inside the server folder, also when logs is a link (resolve follows
+    // links and refuses one that leads out).
+    let path = super::files::resolve(root, "logs/latest.log")?;
+    let Ok(mut f) = fs::File::open(&path) else {
+        return Ok(Tail { reset: from > 0, missing: true, ..Default::default() });
+    };
+    let len = f.metadata()?.len();
+    // A new run truncates the file: read it again from the start. A run
+    // that already wrote past `from` is caught too: every read ends on a
+    // whole line, so the byte before `from` must be a newline.
+    let mut reset = from == 0 || from > len;
+    if !reset {
+        let mut b = [0u8; 1];
+        f.seek(SeekFrom::Start(from - 1))?;
+        reset = f.read_exact(&mut b).is_err() || b[0] != b'\n';
+    }
+    let mut start = if reset { 0 } else { from };
+    let cut = len - start > MAX_TAIL;
+    if cut {
+        start = len - MAX_TAIL;
+    }
+    f.seek(SeekFrom::Start(start))?;
+    let mut buf = Vec::with_capacity((len - start) as usize);
+    f.take(len - start).read_to_end(&mut buf)?;
+    // The last line may still be being written.
+    let keep = buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    buf.truncate(keep);
+    let mut text = String::from_utf8_lossy(&buf).into_owned();
+    if cut {
+        // Starts mid-line: drop the partial first line.
+        text = text.split_once('\n').map(|(_, r)| r.to_string()).unwrap_or_default();
+    }
+    Ok(Tail { text, end: start + keep as u64, reset: reset || cut, cut, missing: false })
+}
+
+/// Adds `tail` to the lines read so far.
+pub fn add_tail(lines: &mut Vec<String>, tail: &Tail) {
+    if tail.reset {
+        lines.clear();
+    }
+    lines.extend(tail.text.lines().map(str::to_string));
+}
+
 /// A game's or server's log or crash report as it goes to mclo.gs: IPs and
 /// secrets hidden, and unless `keep_names`, the user folder, the folder it
 /// is in and the player's name (`player`) too. Both apps share this way.
@@ -176,6 +239,35 @@ pub fn for_share(text: &str, root: Option<&Path>, keep_names: bool, player: Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tail_follows_latest_log_and_starts_over() {
+        let root = std::env::temp_dir().join(format!("hopper-tail-{}", std::process::id()));
+        fs::create_dir_all(root.join("logs")).unwrap();
+        let log = root.join("logs/latest.log");
+        let mut lines = vec!["old".to_string()];
+        let missing = tail(&root, 3).unwrap();
+        assert!(missing.missing && missing.reset);
+
+        fs::write(&log, "one\r\ntwo\nhal").unwrap();
+        let a = tail(&root, 0).unwrap();
+        add_tail(&mut lines, &a);
+        assert_eq!(lines, ["one", "two"]);
+
+        fs::write(&log, "one\r\ntwo\nhalf\n").unwrap();
+        let b = tail(&root, a.end).unwrap();
+        assert!(!b.reset);
+        add_tail(&mut lines, &b);
+        assert_eq!(lines, ["one", "two", "half"]);
+
+        // A new run that already wrote past the old end.
+        fs::write(&log, "a new run with a longer first line\n").unwrap();
+        let c = tail(&root, b.end).unwrap();
+        assert!(c.reset);
+        add_tail(&mut lines, &c);
+        assert_eq!(lines, ["a new run with a longer first line"]);
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn keep_names_keeps_user_folders_but_never_ips() {
