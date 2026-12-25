@@ -1,8 +1,8 @@
 //! A jar dropped on an instance that is a mod the instance already has (a
 //! newer or different version, matched by the mod id inside the jar, not by
 //! file name): ask whether to replace the old one, keep both, or skip the
-//! dropped file. Replaced jars go where a removal puts them (Backups). The
-//! Hopper Server web UI asks the same thing.
+//! dropped file. Replaced jars go where a removal puts them (Backups).
+//! Servers ask the same, as does the Hopper Server web UI.
 
 use crate::widgets;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -22,6 +22,8 @@ pub struct Conflict {
     pub new_version: String,
     /// The old jar has the dropped file's name: both can't stay.
     pub same_name: bool,
+    /// The copy is on a server rather than in an instance.
+    pub server: bool,
 }
 
 /// What the answers add up to.
@@ -31,6 +33,8 @@ pub struct Plan {
     pub skip: Vec<PathBuf>,
     /// Jars already in mods/ that the dropped ones replace.
     pub replace_old: Vec<String>,
+    /// Dropped files that go in beside the copy there.
+    pub both: Vec<PathBuf>,
 }
 
 type Then = Rc<dyn Fn(Plan, &mut Window, &mut App)>;
@@ -60,6 +64,7 @@ pub fn find(paths: &[PathBuf], mods_dir: &Path) -> Vec<Conflict> {
                 old_version: version_of(old),
                 new_version: version_of(&new),
                 same_name: old.file_name.eq_ignore_ascii_case(&new.file_name),
+                server: false,
             })
         })
         .collect()
@@ -77,6 +82,7 @@ pub fn ask(conflicts: Vec<Conflict>, plan: Plan, window: &mut Window, cx: &mut A
         let (c1, c3) = (c.clone(), c.clone());
         let (r1, r2, r3) = (rest.clone(), rest.clone(), rest.clone());
         let (p1, p2, p3) = (plan.clone(), plan.clone(), plan.clone());
+        let c2 = c.clone();
         let (t1, t2, t3) = (then.clone(), then.clone(), then.clone());
         let v = |s: &str| if s.is_empty() { String::new() } else { format!(" {s}") };
         let title = format!(
@@ -89,7 +95,8 @@ pub fn ask(conflicts: Vec<Conflict>, plan: Plan, window: &mut Window, cx: &mut A
         if !c.same_name {
             footer = footer.child(div().child(Button::new("drop-both").outline().label("Keep both").on_click(move |_, window, cx| {
                 window.close_dialog(cx);
-                let (r, p, t) = (r2.clone(), p2.clone(), t2.clone());
+                let (r, mut p, t) = (r2.clone(), p2.clone(), t2.clone());
+                p.both.push(c2.path.clone());
                 window.defer(cx, move |window, cx| ask(r, p, window, cx, t));
             })));
         }
@@ -102,8 +109,9 @@ pub fn ask(conflicts: Vec<Conflict>, plan: Plan, window: &mut Window, cx: &mut A
                 v_flex()
                     .gap_2()
                     .child(div().text_sm().child(format!(
-                        "{} is in this instance already{}. You can undo replacing it from History.",
+                        "{} is {} already{}. You can undo replacing it from History.",
                         c.old_file,
+                        if c.server { "on the server" } else { "in this instance" },
                         if same { " with the same version" } else { "" }
                     )))
                     .child(
