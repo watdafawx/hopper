@@ -75,7 +75,7 @@ pub fn fit(inst: &Instance, share: &Share) -> Fit {
         && family(&inst.loader) != family(l)
     {
         return Fit::Different(format!(
-            "This recipe runs on {l}, but this instance runs {}.",
+            "This pack runs on {l}, but this instance runs {}.",
             inst.loader
         ));
     }
@@ -86,19 +86,19 @@ pub fn fit(inst: &Instance, share: &Share) -> Fit {
         } => {
             if let Some(p) = &inst.pack {
                 return Fit::Different(format!(
-                    "This recipe makes a plain instance, but this one is the pack {}. Install it as a new instance with its share code.",
+                    "This pack is a plain instance, but this one is the modpack {}. Install it as a new instance with its share code.",
                     p.name
                 ));
             }
             if inst.game_version != *game_version {
                 return Fit::Different(format!(
-                    "This recipe is for Minecraft {game_version}, but this instance is {}.",
+                    "This pack is for Minecraft {game_version}, but this instance is {}.",
                     inst.game_version
                 ));
             }
             if !loader.is_empty() && family(&inst.loader) != family(loader) {
                 return Fit::Different(format!(
-                    "This recipe uses {loader}, but this instance uses {}.",
+                    "This pack uses {loader}, but this instance uses {}.",
                     inst.loader
                 ));
             }
@@ -107,16 +107,12 @@ pub fn fit(inst: &Instance, share: &Share) -> Fit {
         Base::Curse { project, file } => {
             let Some(p) = &inst.pack else {
                 return Fit::Different(
-                    "This recipe starts from a modpack, but this instance isn't one. Install it as a new instance with its share code."
+                    "This pack is based on a modpack, but this instance isn't one. Install it as a new instance with its share code."
                         .into(),
                 );
             };
             if crate::modrinth::is_mr(p.project_id) || p.project_id != *project {
-                return Fit::Different(format!(
-                    "This recipe starts from {}, but this instance is {}.",
-                    p.name,
-                    pack_name(p)
-                ));
+                return Fit::Different(format!("This pack is based on another modpack, but this instance is {}.", pack_name(p)));
             }
             if p.file_id == *file {
                 Fit::Same
@@ -130,18 +126,14 @@ pub fn fit(inst: &Instance, share: &Share) -> Fit {
         Base::Modrinth { project, version } => {
             let Some(p) = &inst.pack else {
                 return Fit::Different(
-                    "This recipe starts from a modpack, but this instance isn't one. Install it as a new instance with its share code."
+                    "This pack is based on a modpack, but this instance isn't one. Install it as a new instance with its share code."
                         .into(),
                 );
             };
             let same_project = (!p.mr_project.is_empty() && p.mr_project == *project)
                 || (p.project_id != 0 && p.project_id == crate::modrinth::num_id(project));
             if !same_project {
-                return Fit::Different(format!(
-                    "This recipe starts from {}, but this instance is {}.",
-                    p.name,
-                    pack_name(p)
-                ));
+                return Fit::Different(format!("This pack is based on another modpack, but this instance is {}.", pack_name(p)));
             }
             let same_version = (!p.mr_version.is_empty() && p.mr_version == *version)
                 || (p.file_id != 0 && p.file_id == crate::modrinth::num_id(version));
