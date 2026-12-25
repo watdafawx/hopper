@@ -305,6 +305,11 @@ impl Store {
             return false;
         };
         let listed = list.iter().find(|u| u.project_id == project_id).map(|u| &u.file);
+        // A Hopper Server's pack mods are offered apart (`pack_offers`) and
+        // asked about first: listed here, the panel would skip them.
+        if listed.is_none() && server_mods::remote(root).is_some() && inst.addons.iter().any(|a| a.project_id == project_id && a.from_pack) {
+            return false;
+        }
         let Some(new) = hopper::update_list::missed_offer(&inst, project_id, files, listed) else {
             return false;
         };
