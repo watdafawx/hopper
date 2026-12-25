@@ -466,8 +466,10 @@ impl Store {
         for u in picked {
             let body = json!({ "file": u.from.trim_end_matches(".disabled"), "file_id": u.file.id.to_string() });
             let pid = u.project_id;
-            self.remote_job(root, format!("Switching {} to {}", u.name, u.file.file_name), "/mods/version", body, move |root, _| {
-                Msg::Updated(root, vec![pid], Vec::new(), None)
+            self.remote_job(root, format!("Switching {} to {}", u.name, u.file.file_name), "/mods/version", body, move |root, v| {
+                // A website-only file changed nothing yet.
+                let done = if v["web"] == true { Vec::new() } else { vec![pid] };
+                Msg::Updated(root, done, Vec::new(), None)
             });
         }
         if offers.is_empty() {

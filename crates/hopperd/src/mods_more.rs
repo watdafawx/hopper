@@ -149,10 +149,21 @@ async fn set_version(
         let mut inst = crate::mods_api::instance_of(&e)?;
         let before = inst.addons.clone();
         let a = inst.addons[addon_index(&inst, &b.file)?].clone();
-        let name = install::install_file(&mut inst, a.project_id, file_id, job)?;
-        crate::mods_api::follow_switch(&e.id, &a.file_name, &before, &inst);
-        log::info!("{}: {} is now {name}", e.name, a.name);
-        Ok(json!({ "file": name }))
+        // Checked as an update is, so a pick can't leave the server unable
+        // to start.
+        let file = source::file(a.project_id, file_id)?;
+        match install::change_version(&mut inst, &a, file, job)? {
+            install::FileInstall::Installed(name) => {
+                crate::mods_api::follow_switch(&e.id, &a.file_name, &before, &inst);
+                log::info!("{}: {} is now {name}", e.name, a.name);
+                Ok(json!({ "file": name }))
+            }
+            // Website-only: nothing changed yet, it waits on the task's list.
+            install::FileInstall::Pending(p) => {
+                job.note(format!("{}: {} only downloads from CurseForge's website: get it on its page and drop it in mods/.", a.name, p.file_name));
+                Ok(json!({ "file": p.file_name, "web": true }))
+            }
+        }
     });
     Ok(Json(json!({ "job": job })))
 }

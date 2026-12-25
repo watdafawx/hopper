@@ -1143,7 +1143,8 @@ fn wanted<'a>(
                 .and_then(|u| u["from_file"].as_str())
                 .and_then(|f| inst.addons.iter().find(|a| a.file_name == f))
                 .or_else(|| inst.addons.iter().find(|a| a.project_id == *pid))?;
-            may_change(pack, a, allow_pack).then(|| (*pid, a, offer.and_then(|u| u["file_id"].as_str()?.parse::<u64>().ok())))
+            // A locked mod stays, whichever button or newer offer asks.
+            (!a.locked && may_change(pack, a, allow_pack)).then(|| (*pid, a, offer.and_then(|u| u["file_id"].as_str()?.parse::<u64>().ok())))
         })
         .collect()
 }

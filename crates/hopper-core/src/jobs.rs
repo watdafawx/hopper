@@ -881,6 +881,11 @@ impl Job {
         });
     }
 
+    /// What [`Job::note`] said so far.
+    pub fn notes(&self) -> Vec<String> {
+        self.jobs.get(self.id).map(|j| j.notes).unwrap_or_default()
+    }
+
     pub fn note(&self, n: impl Into<String>) {
         let n = n.into();
         self.jobs.update(self.id, |j| j.notes.push(n));

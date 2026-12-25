@@ -171,7 +171,11 @@ export async function switchSource(base, mod, alive, onStatus = () => {}) {
 export async function installVersion(base, mod, fileId, label, alive, onStatus = () => {}) {
   try {
     const { job } = await post(`${base}/mods/version`, { file: mod.file, file_id: fileId });
-    await followJob(job, (st) => onStatus(st.detail || `${label} ${mod.name}`));
+    const r = await followJob(job, (st) => onStatus(st.detail || `${label} ${mod.name}`));
+    if (r.web) {
+      say(`${mod.name} only downloads from CurseForge's website: get ${r.file} on its page and drop it in mods/.`, true);
+      return false;
+    }
     say(`${mod.name}: ${label.toLowerCase()} done.${restart(alive)} The old jar is in Backups.`);
     return true;
   } catch (e) {
