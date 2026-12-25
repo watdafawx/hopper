@@ -11,7 +11,7 @@
   // Space turns on or off, Enter opens. Unknown jars are identified in the
   // background and updates are checked on CurseForge and Modrinth.
   import { untrack } from 'svelte';
-  import { browseHash } from './lib/browse.js';
+  import { browseHash, seedBrowse } from './lib/browse.js';
   import { isShown, isUnknown, shownBrowse } from './lib/shown.js';
   import CfKey from './CfKey.svelte';
   import Notice from './lib/Notice.svelte';
@@ -41,7 +41,7 @@
   import SourceFind from './SourceFind.svelte';
   import { showSourcesHint } from './lib/sourcehint.js';
   import { api, post, here } from './lib/api.js';
-  import { say } from './lib/toast.svelte.js';
+  import { say, hush } from './lib/toast.svelte.js';
   import { ask, confirmIt } from './lib/dialog.svelte.js';
   import { packModsLabel } from './lib/packmods.js';
   import { followJob } from './lib/jobs.js';
@@ -448,9 +448,15 @@
     updating = new Set([...updating].filter((i) => !ids.includes(i)));
     if (r) {
       const n = r.updated.length;
-      const bad = r.failed?.length ? ` ${r.failed.length} not updated: ${r.failed.slice(0, 3).join(', ')}${r.failed.length > 3 ? '…' : ''}.` : '';
+      const along = r.brought?.length ? `, plus ${r.brought.join(' and ')}, needed for it` : '';
+      // One held for a mod it needs says so, with a way to get that mod.
+      const held = r.held?.[0];
+      const rest = (r.failed || []).filter((f) => f !== held?.mod);
+      const bad = (held ? ` ${held.why}.` : '') + (rest.length ? ` ${rest.length} ${held ? 'more ' : ''}not updated: ${rest.slice(0, 3).join(', ')}${rest.length > 3 ? '…' : ''}.` : '');
       const web = r.web ? ` ${r.web} only download from CurseForge's website: get them on its page and drop them in mods/.` : '';
-      say(`${n === 1 && ids.length === 1 ? `Updated ${r.updated[0]}` : `Updated ${n}`}.${bad}${web}${n && alive ? ' Restart the server to load them.' : ''}${n ? ' Undo from History.' : ''}`, !n);
+      const done1 = !n && held && !rest.length && !web;
+      const text = done1 ? `${held.why}.` : `${n === 1 && ids.length === 1 ? `Updated ${r.updated[0]}` : `Updated ${n}`}${along}.${bad}${web}${n && alive ? ' Restart the server to load them.' : ''}${n ? ' Undo from History.' : ''}`;
+      say(text, !n, held ? { label: `Find ${held.name}`, run: () => { hush(); seedBrowse(held.search); location.hash = browseHash('mods', server.id); } } : null);
       // The quiet green "Updated" mark, on the rows that did (the job
       // names them as the server knows them).
       const names = new Set(r.updated);
@@ -992,7 +998,7 @@
                   {#each cats.slice(0, 2) as c (c)}<span class="chip tag">{c}</span>{/each}
                   {#if cats.length > 2}<span class="tiny muted" title={cats.slice(2).join(', ')}>+{cats.length - 2}</span>{/if}
                 {/if}
-                {#if m.source === 'modrinth'}<span class="chip tag mr">Modrinth</span>{/if}
+                {#if m.source === 'modrinth' && !m.cf_shipped}<span class="chip tag mr">Modrinth</span>{/if}
                 {#if m.src_label}<span class="chip tag info">{m.src_label}</span>{/if}
                 <!-- An older copy kept turned off beside this one: the mod used to list twice. -->
                 {#if m.extra_files?.length}<button class="chip tag warnc" title={`Also here, turned off: ${m.extra_files.join(', ')}. It's an older copy of this mod, so the list showed the mod twice. Click to remove ${m.extra_files.length === 1 ? 'it' : 'them'}.`} onclick={async (e) => { e.stopPropagation(); if (await drop(m.extra_files.map((f) => ({ file: f, name: `${m.name} (old copy)` })))) changed(true); }}>{m.extra_files.length === 1 ? 'Old copy' : `${m.extra_files.length} old copies`}</button>{/if}

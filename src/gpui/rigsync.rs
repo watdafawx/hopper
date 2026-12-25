@@ -4075,7 +4075,11 @@ impl RowTags {
                 .is_some_and(|t| now - t < 3 * 86_400),
             added: inst.is_some_and(|i| i.pack.is_some()) && a.is_some_and(|a| !a.from_pack),
             // The pack's record, else what came with the row (a server-only mod).
-            modrinth: a.map_or(!m.mr_project.is_empty(), |a| !a.mr_project.is_empty()),
+            modrinth: hopper::instances::modrinth_tag(
+                inst.and_then(|i| i.pack.as_ref()),
+                a.map_or(&m.mr_project, |a| &a.mr_project),
+                a.map_or(m.from_pack, |a| a.from_pack),
+            ),
             source: a.map_or(m.source.as_ref(), |a| a.source.as_ref()).map(|s| s.kind.label()),
         }
     }

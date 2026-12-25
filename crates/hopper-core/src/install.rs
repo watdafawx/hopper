@@ -35,19 +35,7 @@ pub fn addon_from(m: &cf::Mod, f: &cf::File, from_pack: bool) -> Addon {
         locked: false,
         cf_locked: false,
         locked_version: String::new(),
-        requires: match &f.modrinth {
-            Some(mr) => mr
-                .requires
-                .iter()
-                .map(|p| crate::modrinth::num_id(p))
-                .collect(),
-            None => f
-                .dependencies
-                .iter()
-                .filter(|d| d.relation_type == cf::DEP_REQUIRED)
-                .map(|d| d.mod_id)
-                .collect(),
-        },
+        requires: required_of(f),
         mr_project: f
             .modrinth
             .as_ref()
@@ -66,6 +54,14 @@ pub fn addon_from(m: &cf::Mod, f: &cf::File, from_pack: bool) -> Addon {
         source: f.source.as_ref().map(|s| s.source.clone()),
         checking: false,
         found: false,
+    }
+}
+
+/// The projects the site lists as required by a file.
+fn required_of(f: &cf::File) -> Vec<u64> {
+    match &f.modrinth {
+        Some(mr) => mr.requires.iter().map(|p| crate::modrinth::num_id(p)).collect(),
+        None => f.dependencies.iter().filter(|d| d.relation_type == cf::DEP_REQUIRED).map(|d| d.mod_id).collect(),
     }
 }
 
@@ -1353,28 +1349,16 @@ pub fn version_nums(v: &str) -> Vec<u64> {
 /// What would stop the game loading with `file` in place, known before it
 /// downloads: from the dependencies the site lists for it. Returns the
 /// problems with a name (an installed mod turned off, or one it refuses to
-/// load beside) and the required projects the instance lacks, by id.
+/// load beside). A mod the instance lacks isn't one: the update brings it.
 ///
 /// A newer loader or Minecraft the file needs is only in the jar, so it
 /// shows after the update.
-pub fn load_problems(inst: &Instance, file: &cf::File) -> (Vec<String>, Vec<u64>) {
-    let required: Vec<u64> = match &file.modrinth {
-        Some(mr) => mr.requires.iter().map(|p| crate::modrinth::num_id(p)).collect(),
-        None => file
-            .dependencies
-            .iter()
-            .filter(|d| d.relation_type == cf::DEP_REQUIRED)
-            .map(|d| d.mod_id)
-            .collect(),
-    };
-    let (mut issues, mut missing) = (Vec::new(), Vec::new());
-    for dep in required {
-        // Updates don't add mods, nor turn them on.
-        match inst.addons.iter().find(|a| a.project_id == dep) {
-            Some(a) if !a.enabled => issues.push(format!("needs {}, which is turned off", a.name)),
-            Some(_) => {}
-            None if !missing.contains(&dep) => missing.push(dep),
-            None => {}
+pub fn load_problems(inst: &Instance, file: &cf::File) -> Vec<String> {
+    let mut issues = Vec::new();
+    for dep in required_of(file) {
+        // Updates don't turn mods on.
+        if let Some(a) = inst.addons.iter().find(|a| a.project_id == dep && !a.enabled) {
+            issues.push(format!("needs {}, which is turned off", a.name));
         }
     }
     for d in file.dependencies.iter().filter(|d| d.relation_type == cf::DEP_INCOMPATIBLE) {
@@ -1382,7 +1366,7 @@ pub fn load_problems(inst: &Instance, file: &cf::File) -> (Vec<String>, Vec<u64>
             issues.push(format!("won't load beside {}", a.name));
         }
     }
-    (issues, missing)
+    issues
 }
 
 /// The part of two file names that differs, widened to whole
@@ -1731,7 +1715,50 @@ pub fn apply_updates_with(
     job: &Job,
     on: &(dyn Fn(u64, Option<f32>) + Sync),
 ) -> anyhow::Result<Vec<String>> {
-    Ok(apply_updates_pulling(inst, updates, &|_| None, job, on)?.0)
+    Ok(apply_updates_pulling(inst, updates, &|_| None, job, on)?.pages)
+}
+
+/// What an update did beyond the updates asked for.
+#[derive(Default, Debug)]
+pub struct Applied {
+    /// Download pages of website-only files, for the user to open.
+    pub pages: Vec<String>,
+    /// Updates of installed mods taken along.
+    pub taken: Vec<Update>,
+    /// Mods that weren't installed and came with a new version.
+    pub added: Vec<Added>,
+    /// What each held-back update is short of.
+    pub needs: Vec<Need>,
+}
+
+/// A mod a new version needed that the instance didn't have.
+#[derive(Clone, Debug)]
+pub struct Added {
+    pub project_id: u64,
+    pub name: String,
+    pub file_name: String,
+    /// The updates (by project) that wouldn't go in without it.
+    pub needed_by: Vec<u64>,
+}
+
+/// Why an update waits: the other mod it needs.
+#[derive(Clone, Debug)]
+pub struct Need {
+    /// The update waiting, by project.
+    pub for_project: u64,
+    /// That mod's name, or its mod id when no page is known.
+    pub name: String,
+    /// Its project; 0 when none is known.
+    pub project: u64,
+    /// What to type in Browse for it.
+    pub search: String,
+}
+
+/// Why `name`'s update was left out, from the note its job wrote.
+pub fn held_reason(notes: &[String], name: &str) -> Option<String> {
+    let why = notes.iter().find_map(|n| n.strip_prefix(name)?.strip_prefix(": not updated, because "))?;
+    let why = why.strip_prefix(name).map_or_else(|| why.to_string(), |rest| format!("it{rest}"));
+    Some(format!("{name} wasn't updated: {}", why.trim_end_matches('.')))
 }
 
 /// The other mods an update may take along: turned-on ones providing a mod
@@ -1752,15 +1779,29 @@ fn pulled(inst: &Instance, wanted: &HashSet<String>, going: &HashSet<u64>, spare
 
 /// [`apply_updates_with`] that, rather than leave an update out because
 /// another mod is too old (or too tied to the old one), takes that mod's
-/// update too. `spare` gives the update on offer for a project, if the
-/// caller may apply it. Also returns the ones it took along.
+/// update too, and installs one a new version needs that isn't there at all.
+/// `spare` gives the update on offer for a project, if the caller may apply
+/// it.
 pub fn apply_updates_pulling(
     inst: &mut Instance,
     updates: &[Update],
     spare: &dyn Fn(u64) -> Option<Update>,
     job: &Job,
     on: &(dyn Fn(u64, Option<f32>) + Sync),
-) -> anyhow::Result<(Vec<String>, Vec<Update>)> {
+) -> anyhow::Result<Applied> {
+    apply_batch(inst, updates, spare, &HashSet::new(), job, on)
+}
+
+/// [`apply_updates_pulling`]; a mod added only for updates in `for_me` is
+/// marked "Only on this PC", as those are.
+fn apply_batch(
+    inst: &mut Instance,
+    updates: &[Update],
+    spare: &dyn Fn(u64) -> Option<Update>,
+    for_me: &HashSet<u64>,
+    job: &Job,
+    on: &(dyn Fn(u64, Option<f32>) + Sync),
+) -> anyhow::Result<Applied> {
     let todo: Vec<(cf::Mod, Update, bool)> = updates
         .iter()
         .filter(|u| {
@@ -1826,30 +1867,165 @@ pub fn apply_updates_pulling(
     let mut fetched = fetch(todo, true);
     let asked = fetched.len();
     // A few rounds: a mod taken along can need one of its own.
-    for _ in 0..3 {
-        let (held, wanted) = holds(inst, &fetched);
-        if held.is_empty() || job.is_cancelled() {
+    // The mod ids looked up so far, and the page of each that was found.
+    let mut looked: HashMap<String, Option<cf::Mod>> = HashMap::new();
+    for _ in 0..5 {
+        let found = holds(inst, &fetched, None);
+        if found.held.is_empty() || job.is_cancelled() {
             break;
         }
         let going: HashSet<u64> = fetched.iter().map(|(_, u, _, _)| u.project_id).collect();
-        let more = pulled(inst, &wanted, &going, spare);
-        if more.is_empty() {
+        let before = fetched.len();
+        fetched.extend(fetch(pulled(inst, &found.wanted, &going, spare), false));
+        let replaced: Vec<std::path::PathBuf> = inst.addons.iter().filter(|a| going.contains(&a.project_id)).map(|a| seen_state(inst, a).0).collect();
+        for (i, id, range) in found.lacks {
+            let Some(range) = range else { continue };
+            if looked.contains_key(&id) || crate::deps::installed_provider(&inst.mods_dir(), &id, &replaced).is_some() {
+                continue;
+            }
+            let file = fetched[i].1.file.clone();
+            let going: HashSet<u64> = fetched.iter().map(|(_, u, _, _)| u.project_id).collect();
+            let (page, got) = library_for(inst, &file, &id, &range, &going, stage.path(), job);
+            looked.insert(id, page);
+            fetched.extend(got);
+        }
+        if fetched.len() == before {
             break;
         }
-        fetched.extend(fetch(more, false));
     }
     // Nothing the player didn't ask for goes in unless it lets something through.
-    if fetched.len() > asked {
-        let stuck = |f: &[Download]| holds(inst, f).0.into_iter().map(|(i, _)| i).filter(|&i| i < asked).count();
-        if stuck(&fetched) >= stuck(&fetched[..asked]) {
-            fetched.truncate(asked);
+    let stuck = |f: &[Download], skip: Option<usize>| -> HashSet<u64> {
+        holds(inst, f, skip).held.into_iter().map(|(i, _)| i).filter(|&i| i < asked).map(|i| f[i].1.project_id).collect()
+    };
+    let mut i = fetched.len();
+    while i > asked {
+        i -= 1;
+        if stuck(&fetched, Some(i)).len() <= stuck(&fetched, None).len() {
+            let _ = fetched.remove(i);
+            // Another may have been there only for this one.
+            i = fetched.len();
         }
     }
-    let taken: Vec<Update> = fetched[asked..].iter().map(|f| f.1.clone()).collect();
+    let now_stuck = stuck(&fetched, None);
+    let mut added: Vec<Added> = Vec::new();
+    let mut taken: Vec<Update> = Vec::new();
+    for (i, (m, u, _, _)) in fetched.iter().enumerate().skip(asked) {
+        if !u.from.is_empty() {
+            taken.push(u.clone());
+            continue;
+        }
+        let needed_by: Vec<u64> = stuck(&fetched, Some(i)).difference(&now_stuck).copied().collect();
+        added.push(Added { project_id: u.project_id, name: m.name.clone(), file_name: u.file.file_name.clone(), needed_by });
+    }
+    let found = holds(inst, &fetched, None);
+    let mut needs: Vec<Need> = Vec::new();
+    for (i, id, _) in found.lacks {
+        if i >= asked || needs.iter().any(|n| n.for_project == fetched[i].1.project_id) {
+            continue;
+        }
+        // The page found for it, else the installed mod that is it.
+        let page = looked.get(&id).cloned().flatten().map(|m| (m.id, m.name)).or_else(|| {
+            let jar = crate::deps::installed_provider(&inst.mods_dir(), &id, &[])?;
+            let a = inst.addons.iter().find(|a| a.project_id != 0 && same_path(&seen_state(inst, a).0, &jar))?;
+            Some((a.project_id, a.name.clone()))
+        });
+        let search = page.as_ref().map_or_else(|| search_text_for_mod_id(&id), |p| name_head(&p.1).to_lowercase());
+        let (project, name) = page.unwrap_or((0, id));
+        needs.push(Need { for_project: fetched[i].1.project_id, name, project, search });
+    }
+    // Kept from friends with the update they came for, before a file lands.
+    let mine: Vec<(u64, String)> = added.iter().filter(|a| !a.needed_by.is_empty() && a.needed_by.iter().all(|p| for_me.contains(p))).map(|a| (a.project_id, a.name.clone())).collect();
+    if !mine.is_empty() {
+        let _edit = crate::instances::edit_lock(&inst.root);
+        crate::instances::reload(inst);
+        crate::onlyhere::mark_projects(inst, &mine);
+        inst.save()?;
+    }
+    for a in &added {
+        if let Some((_, u, _, _)) = fetched[..asked].iter().find(|f| a.needed_by.contains(&f.1.project_id)) {
+            crate::actor::via(&a.file_name, &u.name);
+        }
+    }
+    // What the others need goes in before them.
+    fetched.rotate_left(asked);
     let pages = place_fetched(inst, fetched, job, on)?;
     job.check_cancelled()?;
-    let taken = taken.into_iter().filter(|u| inst.addons.iter().any(|a| a.project_id == u.project_id && a.file_name.trim_end_matches(".disabled") == u.file.file_name)).collect();
-    Ok((pages, taken))
+    let landed = |project: u64, file: &str| inst.addons.iter().any(|a| a.project_id == project && a.file_name.trim_end_matches(".disabled") == file);
+    taken.retain(|u| landed(u.project_id, &u.file.file_name));
+    added.retain(|a| landed(a.project_id, &a.file_name));
+    Ok(Applied { pages, taken, added, needs })
+}
+
+/// The mod `id` for a new version (`file`) that needs it at `range` while the
+/// instance lacks it, downloaded and read to be it. The projects the file
+/// lists as required are tried first, then the page Browse finds for the id.
+/// Also the page to send the player to when it can't be fetched.
+fn library_for(
+    inst: &Instance,
+    file: &cf::File,
+    id: &str,
+    range: &str,
+    going: &HashSet<u64>,
+    stage: &std::path::Path,
+    job: &Job,
+) -> (Option<cf::Mod>, Option<Download>) {
+    job.detail(format!("Looking up {id}"));
+    let want = squash_id(id);
+    let named = |m: &cf::Mod| hit_is_mod_id(&want, &m.slug, &m.name) || is_prefixed_mod_id(&want, &m.slug, &m.name);
+    let new = |m: &cf::Mod| {
+        !going.contains(&m.id) && m.class_id.unwrap_or(cf::CLASS_MODS) == cf::CLASS_MODS && crate::browse::installed_addon(inst, m).is_none()
+    };
+    let have: HashSet<u64> = inst.addons.iter().map(|a| a.project_id).collect();
+    let mut listed: Vec<cf::Mod> = required_of(file).into_iter().filter(|p| !have.contains(p)).filter_map(|p| crate::source::get_mod(p).ok()).filter(new).collect();
+    listed.sort_by_key(|m| !named(m));
+    let only = listed.len() == 1;
+    let mut page: Option<cf::Mod> = None;
+    let mut tried = HashSet::new();
+    // Looking the id up asks the sites several times: only when the file's
+    // own list didn't give it.
+    let searched = std::iter::once_with(|| project_for_mod_id(inst, id).ok().flatten().filter(new)).flatten().map(|m| (m, true));
+    for (m, by_id) in listed.into_iter().map(|m| (m, false)).chain(searched) {
+        if job.is_cancelled() || !tried.insert(m.id) {
+            continue;
+        }
+        // A page worth sending the player to: it is the mod by name, not
+        // merely some other requirement of the file.
+        if page.is_none() && (by_id || only || named(&m)) {
+            page = Some(m.clone());
+        }
+        match fetch_library(inst, &m, id, range, stage, job) {
+            Ok(Some(d)) => return (Some(m), Some(d)),
+            Ok(None) => {}
+            Err(e) => log::warn!("getting {} for {id}: {e:#}", m.name),
+        }
+    }
+    (page, None)
+}
+
+/// The file of `m` for this instance that is mod `id` at `range`: the one
+/// Browse would install, else the newest of any kind. `None`: no such file,
+/// or only the website gives it.
+fn fetch_library(inst: &Instance, m: &cf::Mod, id: &str, range: &str, stage: &std::path::Path, job: &Job) -> anyhow::Result<Option<Download>> {
+    let Some(best) = best_file(m.id, m.class_id, inst)? else { return Ok(None) };
+    let get = |f: cf::File| -> anyhow::Result<Option<Download>> {
+        let Fetched::File(dest) = fetch_file(&stage.join(format!("{}-{}", m.id, f.id)), m, &f, false, job, true, &|_| {})? else {
+            return Ok(None);
+        };
+        if !crate::deps::fits(&dest, id, range) {
+            return Ok(None);
+        }
+        let u = Update { project_id: m.id, name: m.name.clone(), from: String::new(), file: f };
+        Ok(Some((m.clone(), u, false, Ok(Fetched::File(dest)))))
+    };
+    let first = best.id;
+    if let Some(d) = get(best)? {
+        return Ok(Some(d));
+    }
+    let newest = crate::source::files(m.id, &inst.game_version, loader_of(inst))?.into_iter().next();
+    match newest.filter(|f| f.id != first) {
+        Some(f) => get(f),
+        None => Ok(None),
+    }
 }
 
 /// [`apply_updates_with`], where the projects in `for_me` ("Update for me
@@ -1865,7 +2041,7 @@ pub fn apply_updates_marking(
     spare: &dyn Fn(u64) -> Option<Update>,
     job: &Job,
     on: &(dyn Fn(u64, Option<f32>) + Sync),
-) -> anyhow::Result<(Vec<String>, Vec<Update>)> {
+) -> anyhow::Result<Applied> {
     if !updates.iter().any(|u| for_me.contains(&u.project_id)) {
         return apply_updates_pulling(inst, updates, spare, job, on);
     }
@@ -1880,7 +2056,7 @@ pub fn apply_updates_marking(
         before
     };
     // "For me only" takes nothing along: it would reach friends unmarked.
-    let r = apply_updates_pulling(inst, updates, &|_| None, job, on);
+    let r = apply_batch(inst, updates, &|_| None, for_me, job, on);
     let _edit = crate::instances::edit_lock(&inst.root);
     crate::onlyhere::rollback_marks(inst, &marks, &files);
     let _ = inst.save();
@@ -1892,17 +2068,22 @@ pub fn apply_updates_marking(
 type Download = (cf::Mod, Update, bool, anyhow::Result<Fetched>);
 
 /// The downloads that can't go in as the folder would be, by index and why,
-/// and the mod ids behind it (see [`crate::deps::holds`]).
-fn holds(inst: &Instance, fetched: &[Download]) -> (Vec<(usize, String)>, HashSet<String>) {
+/// and what's behind it (see [`crate::deps::holds`]), judged without the one
+/// at `skip`.
+fn holds(inst: &Instance, fetched: &[Download], skip: Option<usize>) -> crate::deps::Holds {
     // Which of `fetched` each change is, so a held one can be skipped.
     let (mut at, mut changes) = (Vec::new(), Vec::new());
     for (i, (m, u, from_pack, result)) in fetched.iter().enumerate() {
         let Ok(Fetched::File(dest)) = result else { continue };
+        if skip == Some(i) {
+            continue;
+        }
         // A jar `place_file` will refuse isn't going in: it says why there.
         if moved_on(inst, u).is_some() || m.class_id != Some(cf::CLASS_MODS) || check_mixed_era(inst, &u.file, *from_pack, dest).is_err() {
             continue;
         }
-        let (mut old, mut enabled) = (Vec::new(), false);
+        // A mod that wasn't installed comes in turned on.
+        let (mut old, mut enabled) = (Vec::new(), u.from.is_empty() && !inst.addons.iter().any(|a| a.project_id == u.project_id));
         for a in inst.addons.iter().filter(|a| a.project_id == u.project_id) {
             let (path, on) = seen_state(inst, a);
             old.push(path);
@@ -1911,8 +2092,10 @@ fn holds(inst: &Instance, fetched: &[Download]) -> (Vec<(usize, String)>, HashSe
         at.push(i);
         changes.push(crate::deps::Change { old, new: enabled.then(|| dest.clone()) });
     }
-    let (held, wanted) = crate::deps::holds(inst, &changes);
-    (held.into_iter().map(|(c, why)| (at[c], why)).collect(), wanted)
+    let mut found = crate::deps::holds(inst, &changes);
+    found.held.iter_mut().for_each(|h| h.0 = at[h.0]);
+    found.lacks.iter_mut().for_each(|l| l.0 = at[l.0]);
+    found
 }
 
 /// Puts downloaded updates in place and saves. The instance is read again
@@ -1930,7 +2113,7 @@ fn place_fetched(
     crate::instances::reload(inst);
     job.check_cancelled()?;
     let mut held = HashSet::new();
-    for (i, why) in holds(inst, &fetched).0 {
+    for (i, why) in holds(inst, &fetched, None).held {
         job.note(format!("{}: not updated, because {why}.", fetched[i].1.name));
         held.insert(i);
     }
@@ -2001,7 +2184,7 @@ pub fn change_version(inst: &mut Instance, a: &Addon, file: cf::File, job: &Job)
     let name = file.file_name.clone();
     let u = Update { project_id: a.project_id, name: a.name.clone(), from: a.file_name.clone(), file };
     let notes = job.notes().len();
-    let (web, _) = apply_updates_pulling(inst, &[u], &|_| None, job, &|_, _| {})?;
+    let web = apply_updates_pulling(inst, &[u], &|_| None, job, &|_, _| {})?.pages;
     if inst.addons.iter().any(|x| x.project_id == a.project_id && x.file_name.trim_end_matches(".disabled") == name) {
         return Ok(FileInstall::Installed(name));
     }
@@ -4107,11 +4290,38 @@ mod stale_copy_tests {
             (m, u, false, Ok(Fetched::File(tmp.path().join(name))))
         };
         let mut fetched = vec![download(1, "vista-7.1.jar")];
-        let (held, wanted) = super::holds(&inst, &fetched);
-        assert_eq!(held, [(0, "Vista only works with Moonlight Lib 3.9.7 or newer; you have 3.9.6".to_string())]);
-        assert!(crate::deps::provides_any(&mods.join("moonlight-3.9.6.jar"), &wanted));
+        let found = super::holds(&inst, &fetched, None);
+        assert_eq!(found.lacks, [(0, "moonlight".to_string(), None)]);
+        assert_eq!(found.held, [(0, "Vista only works with Moonlight Lib 3.9.7 or newer; you have 3.9.6".to_string())]);
+        assert!(crate::deps::provides_any(&mods.join("moonlight-3.9.6.jar"), &found.wanted));
         fetched.push(download(2, "moonlight-3.9.7.jar"));
-        assert!(super::holds(&inst, &fetched).0.is_empty());
+        assert!(super::holds(&inst, &fetched, None).held.is_empty());
+
+        // Without the library at all: held, and said which versions it takes;
+        // a new one (no version replaced) lets it through.
+        let _ = std::fs::remove_file(mods.join("moonlight-3.9.6.jar"));
+        make(&mods.join("vista-7.0.jar"), "vista", "Vista", "7.0", "");
+        inst.addons.truncate(1);
+        fetched.truncate(1);
+        let found = super::holds(&inst, &fetched, None);
+        assert_eq!(found.lacks, [(0, "moonlight".to_string(), Some("[1.21.1-3.9.7,)".to_string()))]);
+        assert!(crate::deps::installed_provider(&mods, "moonlight", &[]).is_none());
+        fetched.push(download(2, "moonlight-3.9.7.jar"));
+        assert!(super::holds(&inst, &fetched, None).held.is_empty());
+        assert_eq!(super::holds(&inst, &fetched, Some(1)).held.len(), 1);
+        let lib = tmp.path().join("moonlight-3.9.7.jar");
+        assert!(crate::deps::fits(&lib, "moonlight", "[1.21.1-3.9.7,)"));
+        assert!(!crate::deps::fits(&lib, "moonlight", "[1.21.1-4.0,)"));
+        assert!(!crate::deps::fits(&lib, "other", "*"));
+        // One turned off still counts as installed: no second copy.
+        std::fs::copy(&lib, mods.join("moonlight.jar.disabled")).unwrap();
+        assert!(crate::deps::installed_provider(&mods, "moonlight", &[]).is_some());
+    }
+
+    #[test]
+    fn a_held_updates_reason_names_it_once() {
+        let notes = vec!["Vista: not updated, because Vista needs moonlight [1.4.0,).".to_string()];
+        assert_eq!(super::held_reason(&notes, "Vista").unwrap(), "Vista wasn't updated: it needs moonlight [1.4.0,)");
     }
 
     fn place(inst: &mut Instance, from: &str, to: &str, job: &crate::jobs::Job) {

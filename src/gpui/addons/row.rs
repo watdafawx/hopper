@@ -183,7 +183,7 @@ impl AddonsView {
                 env_from: resolved.as_ref().map(|s| s.from),
                 // Narrow, the categories give the version chip room.
                 categories: if self.compact { &[] } else { store.categories(a) },
-                modrinth: !a.mr_project.is_empty(),
+                modrinth: hopper::instances::modrinth_tag(self.root.as_ref().and_then(|r| store.instance(r)).and_then(|i| i.pack.as_ref()), &a.mr_project, a.from_pack),
                 // Packs say which site named them; mods keep the quiet default.
                 curseforge: a.is_pack_class() && a.on_curseforge(),
                 crashed: self.crashed.get(&a.file_name.trim_end_matches(".disabled").to_lowercase()).map(String::as_str),

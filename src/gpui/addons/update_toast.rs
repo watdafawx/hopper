@@ -1,15 +1,14 @@
 //! The toast after an update, and its Undo.
 
-use crate::store::Store;
-use crate::widgets::ToastAction as _;
+use crate::store::{Store, StoreEvent};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
-    Disableable as _, WindowExt as _,
+    Disableable as _, Sizable as _, WindowExt as _, h_flex,
 };
 use gpui_kit::*;
 use hopper::cf;
-use hopper::install::Update;
+use hopper::install::{Added, Need, Update, held_reason};
 use hopper::instances::Addon;
 use hopper::pack_where::row_key;
 use hopper::update_list::in_class;
@@ -42,6 +41,7 @@ impl UpdateWatch {
     pub(crate) fn capture(store: &Store, root: &Path, updates: &[Update], global: bool) -> Self {
         // What the toast names once it's done.
         let asked: HashSet<u64> = updates.iter().map(|u| u.project_id).collect();
+        store.forget_update_extras(root, &asked);
         let listed: Vec<&Update> = store.updates(root).and_then(|u| u.ready()).map(|l| l.iter().filter(|u| !asked.contains(&u.project_id)).collect()).unwrap_or_default();
         let all: Vec<&Update> = updates.iter().chain(listed).collect();
         // Each mod as it is now, where its file is, and what the toast calls
@@ -86,8 +86,13 @@ impl UpdateWatch {
                 }
                 // The saved instance says which files changed.
                 let r2 = root.clone();
+                let Ok((mut added, mut needs)) = cx.update(|_, cx| store.read(cx).update_extras(&root)) else { return };
+                added.retain(|a| a.needed_by.iter().any(|p| asked.contains(p)));
+                needs.retain(|n| asked.contains(&n.for_project));
                 let sum = cx.background_spawn(async move { BulkSum::read(&r2, olds, since, &labels, &asked) }).await;
-                let Some(sum) = sum else { return };
+                let Some(mut sum) = sum else { return };
+                sum.brought.extend(added.iter().map(|a| a.name.clone()));
+                (sum.added, sum.need) = (added, needs.into_iter().next());
                 cx.update(|window, cx| sum.notify(store, root, window, cx)).ok();
             })
             .detach();
@@ -134,13 +139,10 @@ struct BulkSum {
     brought: Vec<String>,
     /// The names of the ones asked for that didn't update.
     stayed: Vec<String>,
-}
-
-/// Why `name`'s update was left out, from the note its job wrote.
-fn held_reason(notes: &[String], name: &str) -> Option<String> {
-    let why = notes.iter().find_map(|n| n.strip_prefix(name)?.strip_prefix(": not updated, because "))?;
-    let why = why.strip_prefix(name).map_or_else(|| why.to_string(), |rest| format!("it{rest}"));
-    Some(format!("{name} wasn't updated: {}", why.trim_end_matches('.')))
+    /// Installed because a new version needs it.
+    added: Vec<Added>,
+    /// A mod a held update is short of, to go and get.
+    need: Option<Need>,
 }
 
 /// Marks the "Updated ..." toast so its timer can close it.
@@ -200,7 +202,7 @@ impl BulkSum {
     fn read(root: &Path, olds: Vec<(Addon, PathBuf)>, since: u64, labels: &HashMap<u64, (String, String, String)>, asked: &HashSet<u64>) -> Option<Self> {
         let after = hopper::instances::load(root)?;
         let web: HashSet<u64> = hopper::modpack::pending_downloads(&after).iter().map(|p| p.project_id).collect();
-        let mut sum = BulkSum { updated: 0, failed: 0, web: 0, replaced: Vec::new(), changes: Vec::new(), brought: Vec::new(), stayed: Vec::new() };
+        let mut sum = BulkSum { updated: 0, failed: 0, web: 0, replaced: Vec::new(), changes: Vec::new(), brought: Vec::new(), stayed: Vec::new(), added: Vec::new(), need: None };
         for (old, original) in olds {
             let now = after.addons.iter().find(|a| a.project_id == old.project_id);
             match now {
@@ -248,31 +250,49 @@ impl BulkSum {
                 cx.update(|window, cx| window.remove_notification1::<UpdatedToast>(timer_key, cx)).ok();
             })
             .detach();
-        let replaced = self.replaced;
-        if replaced.is_empty() {
+        let (replaced, added, need) = (self.replaced, self.added, self.need);
+        if replaced.is_empty() && need.is_none() {
             window.push_notification(note, cx);
             return;
         }
         let undone = Rc::new(std::cell::Cell::new(false));
-        let note = note.action_below(move |_, _, cx| {
-            let (store, root, replaced, undone) = (store.clone(), root.clone(), replaced.clone(), undone.clone());
-            Button::new("undo-update")
-                .label("Undo")
-                .disabled(undone.get())
-                .on_click(cx.listener(move |note, _, window, cx| {
-                    if !undone.replace(true) {
-                        undo_update(&store, root.clone(), replaced.clone(), window, cx);
-                    }
+        let note = note.content(move |_, _, cx| {
+            let find = need.clone().map(|n| {
+                let (store, root) = (store.clone(), root.clone());
+                Button::new("find-needed").small().label(format!("Find {}", crate::widgets::short_label(&n.name, 28))).on_click(cx.listener(move |note, _, window, cx| {
+                    let (root, text) = (root.clone(), n.search.clone());
+                    store.update(cx, |_, cx| {
+                        cx.emit(match n.project {
+                            0 => StoreEvent::Find { root, text },
+                            project => StoreEvent::Peek { root, project },
+                        })
+                    });
                     note.dismiss(window, cx);
                 }))
+            });
+            let undo = (!replaced.is_empty()).then(|| {
+                let (store, root, replaced, added, undone) = (store.clone(), root.clone(), replaced.clone(), added.clone(), undone.clone());
+                Button::new("undo-update")
+                    .small()
+                    .label("Undo")
+                    .disabled(undone.get())
+                    .on_click(cx.listener(move |note, _, window, cx| {
+                        if !undone.replace(true) {
+                            undo_update(&store, root.clone(), replaced.clone(), added.clone(), window, cx);
+                        }
+                        note.dismiss(window, cx);
+                    }))
+            });
+            h_flex().w_full().flex_wrap().justify_end().gap_2().pt_2().children(find).children(undo).into_any_element()
         });
         window.push_notification(note, cx);
     }
 }
 
-/// Puts the old files of an Update all back. The new files go to backups
-/// too, so nothing is lost either way.
-fn undo_update(store: &Entity<Store>, root: PathBuf, items: Vec<Replaced>, window: &mut Window, cx: &mut App) {
+/// Puts the old files of an Update all back, and takes out the mods that came
+/// only for those. The new files go to backups too, so nothing is lost either
+/// way.
+fn undo_update(store: &Entity<Store>, root: PathBuf, items: Vec<Replaced>, added: Vec<Added>, window: &mut Window, cx: &mut App) {
     let s = store.read(cx);
     let Some(mut inst) = s.instance(&root).cloned() else {
         window.push_notification(Notification::error("That instance is gone."), cx);
@@ -281,6 +301,7 @@ fn undo_update(store: &Entity<Store>, root: PathBuf, items: Vec<Replaced>, windo
     s.spawn_instance_job(&root, "Undoing update", move |job| {
         crate::store::fresh(&mut inst);
         let mut back = 0;
+        let mut restored = HashSet::new();
         for it in &items {
             if !hopper::backups::exists(&it.backup) {
                 job.note(format!("{}: it isn't in History any more", it.old.name));
@@ -310,7 +331,19 @@ fn undo_update(store: &Entity<Store>, root: PathBuf, items: Vec<Replaced>, windo
             }
             inst.addons.retain(|a| !a.file_name.eq_ignore_ascii_case(&it.old.file_name));
             inst.addons.push(it.old.clone());
+            restored.insert(it.old.project_id);
             back += 1;
+        }
+        // One whose update stays still needs it.
+        for new in added.iter().filter(|a| !a.needed_by.is_empty() && a.needed_by.iter().all(|p| restored.contains(p))) {
+            let Some(i) = inst.addons.iter().position(|a| a.project_id == new.project_id) else { continue };
+            let path = inst.addon_path(&inst.addons[i]);
+            if path.exists() {
+                hopper::sync::backup_into(&inst.root, &path)?;
+            }
+            let keys = [hopper::groupkey::addon_key(&inst.addons[i]), format!("p:{}", new.project_id)];
+            hopper::onlyhere::share(&mut inst, &keys);
+            inst.addons.remove(i);
         }
         inst.save()?;
         job.detail(format!("Rolled back {back} files"));
@@ -372,7 +405,7 @@ mod tests {
         assert_eq!(super::updated_text(&[c("Iris", "", "")], &[], 1, None, 2), "Updated Iris, 1 not updated (the task list says why), 2 coming from the website.");
         assert_eq!(super::updated_text(&[], &[], 2, None, 0), "Updated 0 mods, 2 not updated (the task list says why).");
         let notes = vec!["Vista: not updated, because Vista only works with Moonlight Lib 3.9.7 or newer; you have 3.9.6.".to_string()];
-        let why = super::held_reason(&notes, "Vista").unwrap();
+        let why = hopper::install::held_reason(&notes, "Vista").unwrap();
         assert_eq!(super::updated_text(&[], &[], 1, Some(&why), 0), "Vista wasn't updated: it only works with Moonlight Lib 3.9.7 or newer; you have 3.9.6.");
         assert_eq!(
             super::updated_text(&[c("Vista", "7.0.0", "7.1.0")], &["Moonlight Lib".to_string()], 0, None, 0),
