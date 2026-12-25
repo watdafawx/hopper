@@ -5,7 +5,8 @@
 // list (see modsremove.svelte.js).
 import { api, post } from './api.js';
 import { say } from './toast.svelte.js';
-import { confirmIt } from './dialog.svelte.js';
+import { confirmIt, confirmGate } from './dialog.svelte.js';
+import { packRollbackNote, packUpdateNote } from './packmods.js';
 import { followJob } from './jobs.js';
 import { plainError } from './plainError.js';
 import { removing, loadGraph, modsChanged, noteRemoved, noteOff } from './modsremove.svelte.js';
@@ -152,7 +153,7 @@ export async function resetConfig(base, mod) {
   }
 }
 
-/** The same mod from the other site; the old jar goes to Backups. */
+/** The same mod from the other site; the old jar goes to History. */
 export async function switchSource(base, mod, alive, onStatus = () => {}) {
   try {
     const { job } = await post(`${base}/mods/switch`, { file: mod.file });
@@ -167,12 +168,28 @@ export async function switchSource(base, mod, alive, onStatus = () => {}) {
   }
 }
 
+/**
+ * One of the pack's own mods changing version on the server alone: says the
+ * server will differ, and only goes once that's ticked (desktop's words, its
+ * ask_pack_change). `from` and `to` are versions; `older` is a roll back.
+ */
+export function confirmPackChange(name, from, to, older = false) {
+  const verb = older ? 'Roll back' : 'Update';
+  return confirmGate(`${verb} ${name} on the server only?`, {
+    body: older ? packRollbackNote : packUpdateNote(from),
+    note: "It's recorded in the server's History, where you can undo it.",
+    check: 'Let the server differ from the pack',
+    ok: `Tick the box to ${verb.toLowerCase()}`,
+    okTicked: `${verb} ${name} to ${to}`,
+  });
+}
+
 /** Installs one version of a mod (update, roll back or reinstall). */
 export async function installVersion(base, mod, fileId, label, alive, onStatus = () => {}) {
   try {
     const { job } = await post(`${base}/mods/version`, { file: mod.file, file_id: fileId });
     await followJob(job, (st) => onStatus(st.detail || `${label} ${mod.name}`));
-    say(`${mod.name}: ${label.toLowerCase()} done.${restart(alive)} The old jar is in Backups.`);
+    say(`${mod.name}: ${label.toLowerCase()} done.${restart(alive)} The old jar is in History.`);
     return true;
   } catch (e) {
     say(e.message, true);

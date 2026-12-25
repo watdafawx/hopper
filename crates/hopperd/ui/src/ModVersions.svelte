@@ -11,7 +11,7 @@
   import Changelog from './lib/Changelog.svelte';
   import FilesChanges from './lib/FilesChanges.svelte';
   import { dialog as question } from './lib/dialog.svelte.js';
-  import { installVersion, resetConfig, setLocked } from './lib/modops.js';
+  import { confirmPackChange, installVersion, resetConfig, setLocked } from './lib/modops.js';
   import { isShown } from './lib/shown.js';
 
   let { server, mod, dialog = false, onChanged = () => {}, onClose = () => {} } = $props();
@@ -117,6 +117,9 @@
   }
 
   async function install(v, label) {
+    // A mod the pack ships: asked first, like its row's Update. One with an
+    // ordinary offer isn't the pack's; the same file again changes nothing.
+    if (mod.from_pack && !mod.update && !v.installed && !(await confirmPackChange(mod.name, installed?.version || stem(mod.file), v.version, v.older))) return;
     busy = `${label} ${mod.name}`;
     if (await installVersion(base, mod, v.file_id, label, alive, (s) => (busy = s))) {
       onChanged(true);

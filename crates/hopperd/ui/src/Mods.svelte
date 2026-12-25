@@ -42,11 +42,11 @@
   import { showSourcesHint } from './lib/sourcehint.js';
   import { api, post, here } from './lib/api.js';
   import { say } from './lib/toast.svelte.js';
-  import { ask, confirmIt, confirmGate } from './lib/dialog.svelte.js';
-  import { packModsLabel, packUpdateNote } from './lib/packmods.js';
+  import { ask, confirmIt } from './lib/dialog.svelte.js';
+  import { packModsLabel } from './lib/packmods.js';
   import { followJob } from './lib/jobs.js';
   import {
-    setOn, removeMods, problems, setLocked, resetConfig, switchSource, setVersionLock, configFiles, versionLocked, wordsMatch, ago, dateOf,
+    setOn, removeMods, problems, setLocked, resetConfig, switchSource, setVersionLock, configFiles, versionLocked, wordsMatch, ago, dateOf, confirmPackChange,
   } from './lib/modops.js';
   import { pick, startPick, swept, sweeping, clickSwallowed, tickLabel, countLabel } from './lib/dragpick.svelte.js';
   import { settled } from './lib/settle.svelte.js';
@@ -437,13 +437,7 @@
    * server will differ from players' copies (the same words as desktop). */
   async function updatePackMod(m) {
     const u = m.pack_update;
-    const ok = await confirmGate(`Update ${m.name} on the server only?`, {
-      body: packUpdateNote(u.from),
-      note: "It's recorded in the server's History, where you can undo it.",
-      check: 'Let the server differ from the pack',
-      ok: 'Tick the box to update',
-      okTicked: `Update ${m.name} to ${u.to}`,
-    });
+    const ok = await confirmPackChange(m.name, u.from, u.to);
     if (ok) applyUpdates([m.project_id], true);
   }
 
@@ -1045,7 +1039,7 @@ Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><spa
             <span class="c-end row">
               {#if cfg.sid === sid}{@const cm = modForFile(m.file)}{#if cm}<button class="ib cfg" class:chg={cm.changed > 0} class:on={cfgFor?.file === m.file} title={cm.changed ? `Config: ${cm.changed} setting${cm.changed === 1 ? '' : 's'} not at default` : 'Config'} aria-label="{m.name} config" onclick={(e) => openCfg(m, e)}><SlidersHorizontal size={13} /></button>{/if}{/if}
               <button class="ib more" title="More" onclick={(e) => openMenu(m, e)}><Ellipsis size={14} /></button>
-              {#if !foldDel}<button class="ib del" title="Remove (kept in .hopper-backups)" onclick={async (e) => { e.stopPropagation(); if (await drop([m])) changed(true); }}><Trash2 size={13} /></button>{/if}
+              {#if !foldDel}<button class="ib del" title="Remove (undo from History)" onclick={async (e) => { e.stopPropagation(); if (await drop([m])) changed(true); }}><Trash2 size={13} /></button>{/if}
             </span>
           </div>
         {/each}

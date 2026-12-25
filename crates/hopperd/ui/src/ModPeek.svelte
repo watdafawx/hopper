@@ -66,7 +66,7 @@
     {#if sitePage}<a class="btn sm ghost icon" href={sitePage} target="_blank" rel="noreferrer" title={site ? `Open on ${site}` : 'Open link'}><ExternalLink size={13} /></a>{/if}
     {#if mod.source && !linked}<button class="btn sm ghost icon" title="Switch to {mod.source === 'modrinth' ? 'CurseForge' : 'Modrinth'}" disabled={!!busy} onclick={async () => (await switchSource(base, mod, alive, (s) => (busy = s))) && onChanged(true)}><Shuffle size={13} /></button>{/if}
     {#if onFollow && !shown}<button class="btn sm ghost icon" title={mod.source === 'link' ? 'Change source…' : 'Follow a source…'} onclick={() => onFollow(mod)}><Link size={13} /></button>{/if}
-    <button class="btn sm ghost icon bad" title="Remove (kept in Backups)" onclick={async () => { if (await removeMods(base, [mod], alive, { onUndo: () => onChanged(true) })) { onChanged(true); onClose(); } }}><Trash2 size={13} /></button>
+    <button class="btn sm ghost icon bad" title="Remove (undo from History)" onclick={async () => { if (await removeMods(base, [mod], alive, { onUndo: () => onChanged(true) })) { onChanged(true); onClose(); } }}><Trash2 size={13} /></button>
   </div>
   {#if mod.update && !mod.locked && problems(mod.update).length}
     <div class="warnline small row"><TriangleAlert size={13} /><span>{mod.update.to} stops the server loading: {problems(mod.update).join('; ')}</span></div>

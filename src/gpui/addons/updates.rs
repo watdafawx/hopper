@@ -88,6 +88,55 @@ fn pack_update_note(ships: &str) -> String {
     format!("The pack ships {ships}. Players on the pack keep {ships}; the server will differ until the pack updates.")
 }
 
+/// The same confirm for a pack mod moved to an older version: what the pack
+/// ships isn't known then (it may be the version picked).
+fn pack_rollback_note() -> &'static str {
+    "This mod comes with the pack. The server will differ from players' copies unless this is the version the pack ships."
+}
+
+/// Asked before one of the pack's own mods changes version on the server
+/// alone: says so, and the button only goes once that's ticked (no typing).
+/// `from` and `to` are version labels; `older` is a roll back.
+pub(crate) fn ask_pack_change(
+    name: String,
+    from: String,
+    to: String,
+    older: bool,
+    window: &mut Window,
+    cx: &mut App,
+    on_ok: impl Fn(&mut Window, &mut App) + Clone + 'static,
+) {
+    let note = if older { pack_rollback_note().to_string() } else { pack_update_note(&from) };
+    let verb = if older { "Roll back" } else { "Update" };
+    let form = cx.new(|_| PackUpdateAsk { note, ticked: false });
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let ticked = form.read(cx).ticked;
+        let (f, on_ok) = (form.clone(), on_ok.clone());
+        dialog
+            .title(format!("{verb} {name} on the server only?"))
+            .w(rems(30.).to_pixels(window.rem_size()))
+            .margin_top(rems(crate::widgets::DIALOG_TOP).to_pixels(window.rem_size()))
+            .child(form.clone())
+            .footer(
+                DialogFooter::new()
+                    .child(DialogClose::new().child(Button::new("pack-up-cancel").outline().label("Cancel")))
+                    .child(DialogAction::new().child(
+                        Button::new("pack-up-ok")
+                            .primary()
+                            .disabled(!ticked)
+                            .label(if ticked { format!("{verb} {name} to {to}") } else { format!("Tick the box to {}", verb.to_lowercase()) }),
+                    )),
+            )
+            .on_ok(move |_, window, cx| {
+                if !f.read(cx).ticked {
+                    return false;
+                }
+                on_ok(window, cx);
+                true
+            })
+    });
+}
+
 /// Updated rows fade out over this long, then the rows below slide up.
 const LEAVE: std::time::Duration = widgets::FADE;
 pub(super) const SLIDE: std::time::Duration = std::time::Duration::from_millis(220);
@@ -288,9 +337,9 @@ impl AddonsView {
         cx.notify();
     }
 
-    /// One mod the server's pack ships, updated alone: says the server will
-    /// differ from players' copies, and the button only goes once that's
-    /// ticked (no typing). The panel records it in History, so it can be undone.
+    /// One mod the server's pack ships, updated alone (its row's Update),
+    /// once the owner agreed the server will differ from players' copies. The
+    /// panel records it in History, so it can be undone.
     pub(crate) fn confirm_pack_update(&mut self, u: Update, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
         let name = self
@@ -300,33 +349,9 @@ impl AddonsView {
             .and_then(|i| i.addons.iter().find(|a| a.project_id == u.project_id))
             .map_or(u.name.clone(), |a| a.name.clone());
         let (ships, to) = u.versions();
-        let form = cx.new(|_| PackUpdateAsk { note: pack_update_note(&ships), ticked: false });
         let store = self.store.clone();
-        window.open_dialog(cx, move |dialog, window, cx| {
-            let ticked = form.read(cx).ticked;
-            let (f, store, root, u) = (form.clone(), store.clone(), root.clone(), u.clone());
-            dialog
-                .title(format!("Update {name} on the server only?"))
-                .w(rems(30.).to_pixels(window.rem_size()))
-                .margin_top(rems(crate::widgets::DIALOG_TOP).to_pixels(window.rem_size()))
-                .child(form.clone())
-                .footer(
-                    DialogFooter::new()
-                        .child(DialogClose::new().child(Button::new("pack-up-cancel").outline().label("Cancel")))
-                        .child(DialogAction::new().child(
-                            Button::new("pack-up-ok")
-                                .primary()
-                                .disabled(!ticked)
-                                .label(if ticked { format!("Update {name} to {to}") } else { "Tick the box to update".to_string() }),
-                        )),
-                )
-                .on_ok(move |_, _, cx| {
-                    if !f.read(cx).ticked {
-                        return false;
-                    }
-                    store.read(cx).run_remote_pack_update(&root, u.clone());
-                    true
-                })
+        ask_pack_change(name, ships, to, false, window, cx, move |_, cx| {
+            store.read(cx).run_remote_pack_update(&root, u.clone());
         });
     }
 

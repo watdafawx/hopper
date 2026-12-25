@@ -325,7 +325,7 @@ async fn remove_many(
             }
         }
         let undo = crate::parity_mods::remember_removed(&sid, gone, since);
-        // The ones that went can still be undone from Backups.
+        // The ones that went can still be undone from History.
         if let Some(e) = err {
             return Err(if n > 0 { e.context(format!("removed {n} before this one")) } else { e });
         }

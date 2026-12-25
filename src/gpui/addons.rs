@@ -19,6 +19,7 @@ pub(crate) use columns::{Col, col_action, col_active, col_author, col_check, col
 pub(crate) use model::Offers;
 pub use picking::{RowPickAll, RowPickNone, bind_keys};
 pub(crate) use update_toast::run_updates_toasted;
+pub(crate) use updates::ask_pack_change;
 
 use crate::drag_pick::PickState;
 use crate::notice_slot::{Notice, Tier};

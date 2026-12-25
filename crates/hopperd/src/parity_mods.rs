@@ -271,7 +271,7 @@ async fn undo_remove(
         let at = u
             .iter()
             .position(|(t, s, _)| *t == b.token && *s == id)
-            .ok_or_else(|| bad("That remove can't be undone any more. Put the mods back from Mods › Backups."))?;
+            .ok_or_else(|| bad("That remove can't be undone any more. Put the mods back from Mods › History."))?;
         u.remove(at).2
     };
     let root = e.root.clone();
