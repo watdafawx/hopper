@@ -118,20 +118,24 @@ pub fn merge(current: &Change, incoming: &Change) -> Merge {
 /// of a mod, made before they saw someone's newer one, never rolls the newer
 /// one back (user report 2026-11-26: the higher member id won a tie and five
 /// FTB mods went back a version). CurseForge numbers files in upload order,
-/// so for one mod in one instance the higher id is the later release. Other
+/// so for one mod in one instance the higher id is the later release. The
+/// same goes for the pack: of two moves at once the newer one stays. Other
 /// values (Modrinth versions, the pack's own file) have no such order and
 /// rank 0, so between them the old order stands. It is a function of the
 /// records alone, so every PC still picks the same winner.
 fn rank(a: &Change, b: &Change) -> Ordering {
-    (cf_file(&a.now), a.lamport, &a.dot.author, a.dot.n).cmp(&(cf_file(&b.now), b.lamport, &b.dot.author, b.dot.n))
+    (cf_file(a), a.lamport, &a.dot.author, a.dot.n).cmp(&(cf_file(b), b.lamport, &b.dot.author, b.dot.n))
 }
 
-/// A CurseForge file's id, 0 for anything else.
-fn cf_file(v: &Value) -> u64 {
-    match v {
-        Value::File { file, .. } => file.strip_prefix("cf:").and_then(|n| n.parse().ok()).unwrap_or(0),
-        _ => 0,
-    }
+/// The id of the CurseForge file a record moves a mod or the pack to
+/// ("cf:<file>", "cf:<project>/<file>"), 0 for anything else.
+fn cf_file(c: &Change) -> u64 {
+    let id = match &c.now {
+        Value::File { file, .. } => file.strip_prefix("cf:"),
+        Value::Text(t) if c.key == Key::Pack => t.strip_prefix("cf:").and_then(|t| t.rsplit_once('/')).map(|(_, f)| f),
+        _ => None,
+    };
+    id.and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
 /// One key's register from all its records (at least one).
@@ -417,6 +421,11 @@ mod tests {
         let r = fold(&log_of(&[a.clone(), b.clone()])).remove(&Key::Pack).unwrap();
         assert_eq!(r.winner, b);
         assert_eq!(r.open, vec![a]);
+        assert!(r.is_clash());
+        // The older file was moved to later: the newer one stays all the same.
+        let (new, old) = (mk("mia", "cf:9/8700", 3), mk("noah", "cf:9/8600", 5));
+        let r = fold(&log_of(&[new.clone(), old])).remove(&Key::Pack).unwrap();
+        assert_eq!(r.winner, new);
         assert!(r.is_clash());
     }
 

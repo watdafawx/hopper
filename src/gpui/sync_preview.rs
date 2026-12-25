@@ -121,10 +121,10 @@ pub fn cards(name: &str) -> Vec<Card> {
         5,
         Risk::PackBack,
         "Mia",
-        "Mia moved the pack back to 5.9.1.",
+        "Mia moved the pack back to an older version.",
         "Moving back changes mods here. History can undo it.",
         mods(2, What::Other),
-        vec![btn("Stay on 6.0.4", None, true), btn("Move back too", Some(Answer::Take), false)],
+        vec![btn("Stay here", None, true), btn("Move back too", Some(Answer::Take), false)],
     );
     let source = card(
         6,

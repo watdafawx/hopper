@@ -1561,8 +1561,8 @@ fn clash_says(reg: &Register, other: &Change) -> String {
     let w = &reg.winner;
     if w.key == Key::Pack {
         return format!(
-            "{} and {} moved the pack at the same time. The newer version stays until someone answers.",
-            w.name, other.name
+            "{} and {} moved the pack at the same time. {}'s version stays until someone answers.",
+            w.name, other.name, w.name
         );
     }
     let verb = if matches!(other.now, Value::File { on: false, .. } | Value::PackOff) {
