@@ -972,7 +972,19 @@ async fn crash(
     require(&app, &headers, &method)?;
     let e = app.servers.get(&id).ok_or_else(|| not_found("server"))?;
     let root = e.root.clone();
-    let v = tokio::task::spawn_blocking(move || crash_json(&id, &root, hopper_core::crashdetect::server(&root))).await.map_err(bad)?;
+    let v = tokio::task::spawn_blocking(move || {
+        let c = hopper_core::crashdetect::server(&root);
+        // What the notice says, as sure as the card under Logs & crashes.
+        let notice = c.as_ref().map(|c| {
+            let card = hopper_core::crashdetect::card(&root, c);
+            hopper_core::crashdetect::crash_notice(&card, c, &|f| hopper_core::crashdetect::jar_name(&root.join("mods"), f))
+        });
+        let mut v = crash_json(&id, &root, c);
+        v["notice"] = json!(notice);
+        v
+    })
+    .await
+    .map_err(bad)?;
     Ok(Json(v))
 }
 

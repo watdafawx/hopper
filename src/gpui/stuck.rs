@@ -234,10 +234,43 @@ pub fn stuck_bar<V: 'static>(
 }
 
 impl Store {
-    /// Hides a server's stuck strip for this report (the server watches
-    /// itself and reports again if it's still stuck later).
-    pub fn hide_server_stuck(&mut self, root: &Path, when: i64) {
+    /// "Wait" on a server's stuck strip: hides it and tells the server to
+    /// ask again after [`SNOOZE_SECS`] more quiet time, as Hopper Server's
+    /// page does.
+    pub fn snooze_server_stuck(&mut self, root: &Path, when: i64, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::component::notification::Notification;
         self.stuck.hidden.insert((root.to_path_buf(), when));
+        let local = self.local_panel().get(&hopper::hosting::local_api::LocalApi::id_of(root));
+        let root = root.to_path_buf();
+        let handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let r = root.clone();
+            let done = cx
+                .background_spawn(async move {
+                    if let Some(l) = hopper::hopperd::locate(&r) {
+                        let (c, id, _) = l?;
+                        c.post(&hopper::hopperd::Client::server_path(&id, "/stuck/snooze"), serde_json::json!({}))?;
+                    } else {
+                        local.ok_or_else(|| anyhow::anyhow!("The server isn't running."))?.snooze_stuck(SNOOZE_SECS);
+                    }
+                    anyhow::Ok(())
+                })
+                .await;
+            if done.is_err() {
+                this.update(cx, |this, cx| {
+                    this.stuck.hidden.remove(&(root.clone(), when));
+                    cx.notify();
+                })
+                .ok();
+            }
+            let note = match done {
+                Ok(()) => Notification::success("Hopper asks again in 5 minutes if it is still stuck."),
+                Err(e) => Notification::warning(format!("{e:#}")),
+            };
+            let _ = handle.update(cx, |_, window, cx| window.push_notification(note, cx));
+        })
+        .detach();
     }
 
     fn server_stuck_hidden(&self, root: &Path, when: i64) -> bool {
@@ -285,16 +318,16 @@ pub fn server_stuck_bar(
                 .on_click(move |_, window, cx| ctl.update(cx, |c, cx| c.request(hopper::panel::PanelAction::Restart, window, cx)))
         })
         .action(Button::new("srv-stuck-see").small().outline().label("See why →").on_click(move |_, w, cx| see(rel.clone(), w, cx)))
-        // The server keeps starting: hiding is waiting, not dismissing a fix.
+        // Not a dismiss: it asks again if the server is still stuck.
         .action(
             Button::new("srv-stuck-hide")
                 .small()
                 .ghost()
                 .label("Wait")
-                .tooltip("Hides this: the server keeps starting")
-                .on_click(move |_, _, cx| {
+                .tooltip("Hides this and asks again in 5 minutes if it's still stuck")
+                .on_click(move |_, window, cx| {
                     st.update(cx, |s, cx| {
-                        s.hide_server_stuck(&rt, when);
+                        s.snooze_server_stuck(&rt, when, window, cx);
                         cx.notify();
                     })
                 }),

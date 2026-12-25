@@ -18,6 +18,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hopper::crashdetect::{Candidate, Card, ChangeEntry, ChangeKind, Changed, Crash, Stage, Verdict};
+pub use hopper::crashdetect::verdict_line;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -64,6 +65,11 @@ impl CardState {
         *self = Self::default();
     }
 
+    /// The folder's mods changed: read the cards again.
+    pub fn forget_cards(&mut self) {
+        self.cards.clear();
+    }
+
     /// Another crash picked: details close, answers go.
     pub fn picked(&mut self) {
         self.details_open = false;
@@ -90,6 +96,12 @@ pub struct ModInfo {
 pub struct Shown<'a> {
     pub root: &'a Path,
     pub crash: &'a Crash,
+    /// The card as a Hopper Server read it (it has the files); `None`: read
+    /// here.
+    pub read: Option<Rc<Card>>,
+    /// "Undo those changes" may be offered: it undoes what led to the last
+    /// crash, so not on an older report.
+    pub latest: bool,
     /// The crash report under the folder (Share, Open report).
     pub rel: Option<String>,
     /// The game or server runs: fixes wait.
@@ -176,20 +188,6 @@ pub fn turned_off_text(name: &str, others: &[String]) -> String {
     }
 }
 
-/// The verdict in one sentence, for a notice ("Soph Upgrade Addons stopped
-/// the game.", "It stopped in one of 3 mods.").
-pub fn verdict_line(card: &Card, name: &dyn Fn(&str) -> String) -> String {
-    let what = if card.server { "server" } else { "game" };
-    match &card.verdict {
-        Verdict::Sure { suspect } => format!("{} stopped the {what}.", name(&suspect.m.file_name)),
-        Verdict::Narrowed { candidates, .. } if candidates.len() == 1 => {
-            format!("Most likely {}, but Hopper isn't sure.", name(&candidates[0].m.file_name))
-        }
-        Verdict::Narrowed { candidates, .. } => format!("It stopped in one of {} mods.", candidates.len()),
-        Verdict::Unsure => "Hopper can't tell which mod this was.".to_string(),
-    }
-}
-
 /// The card's head: "The game crashed while starting".
 pub fn title(c: &Crash, stage: Option<Stage>) -> String {
     let what = if c.server { "server" } else { "game" };
@@ -228,7 +226,7 @@ fn card_of<V: CardHost>(this: &mut V, root: &Path, c: &Crash, cx: &mut Context<V
 
 /// The whole card.
 pub fn render<V: CardHost>(this: &mut V, mut s: Shown, cx: &mut Context<V>) -> AnyElement {
-    let card = card_of(this, s.root, s.crash, cx);
+    let card = s.read.clone().or_else(|| card_of(this, s.root, s.crash, cx));
     let k = key(s.crash);
     // Narrowed and Unsure carry Copy for AI in the answer itself.
     let ai_in_answer = card.as_ref().is_some_and(|c| !matches!(c.verdict, Verdict::Sure { .. }));
@@ -564,7 +562,7 @@ fn answer<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, cx: &mut C
             let changed: Vec<ChangeEntry> = card.changes.entries.clone();
             // Only with a start that worked to go back to: "the two weeks
             // before" can be hundreds of changes that had nothing to do with it.
-            let undo = card.changes.since.is_some() && changed.iter().any(|e| undoable(e, s));
+            let undo = s.latest && card.changes.since.is_some() && changed.iter().any(|e| undoable(e, s));
             let blocked = s.blocked;
             let mut row = h_flex().gap_3().flex_wrap().child(ai_button(this, s, k, true, cx));
             if !changed.is_empty() {
@@ -583,6 +581,7 @@ fn answer<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, cx: &mut C
             if undo {
                 let entries: Vec<ChangeEntry> = changed.iter().filter(|e| undoable(e, s)).cloned().collect();
                 let root = s.root.to_path_buf();
+                let server = card.server;
                 row = row.child(
                     Button::new("crash-card-undo-changes")
                         .outline()
@@ -590,7 +589,7 @@ fn answer<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, cx: &mut C
                         .label("Undo those changes")
                         .tooltip("Puts back the older copies History kept, turns added mods off and switched mods back, as one History entry you can undo.")
                         .disabled(blocked)
-                        .on_click(cx.listener(move |this, _, window, cx| undo_changes(this, root.clone(), entries.clone(), window, cx))),
+                        .on_click(cx.listener(move |this, _, window, cx| undo_changes(this, root.clone(), server, entries.clone(), window, cx))),
                 );
             }
             v_flex()
@@ -708,14 +707,16 @@ fn unsure_line(card: &Card, c: &Crash) -> String {
     }
 }
 
-/// A change "Undo those changes" can undo (a Hopper Server's folder isn't
-/// here to change).
+/// History still has the older copy at `backup` (on a Hopper Server, the
+/// panel only says whether it kept one).
+fn kept(backup: &Path, remote: bool) -> bool {
+    remote || hopper::backups::exists(backup)
+}
+
+/// A change "Undo those changes" can undo.
 fn undoable(e: &ChangeEntry, s: &Shown) -> bool {
-    if hopper::hopperd::is_remote_root(s.root) {
-        return false;
-    }
     match e.kind {
-        ChangeKind::Updated | ChangeKind::RolledBack | ChangeKind::Removed => e.backup.as_ref().is_some_and(|b| hopper::backups::exists(b)),
+        ChangeKind::Updated | ChangeKind::RolledBack | ChangeKind::Removed => e.backup.as_ref().is_some_and(|b| kept(b, hopper::hopperd::is_remote_root(s.root))),
         ChangeKind::Added | ChangeKind::TurnedOn | ChangeKind::TurnedOff => true,
     }
 }
@@ -726,29 +727,32 @@ fn as_changed(e: &ChangeEntry) -> Option<Changed> {
 
 /// "Undo those changes": older copies back, added mods off, switched mods
 /// back, as one History row; the toast names what couldn't be undone.
-fn undo_changes<V: CardHost>(this: &mut V, root: PathBuf, entries: Vec<ChangeEntry>, window: &mut Window, cx: &mut Context<V>) {
+fn undo_changes<V: CardHost>(_this: &mut V, root: PathBuf, server: bool, entries: Vec<ChangeEntry>, window: &mut Window, cx: &mut Context<V>) {
     let handle = window.window_handle();
     cx.spawn(async move |view: WeakEntity<V>, cx: &mut AsyncApp| {
-        let r = root.clone();
-        let done = cx.background_spawn(async move { hopper::crashdetect::undo_changes(&r, &entries) }).await;
+        let done = cx.background_spawn(async move { crate::server_crash::undo(&root, server, &entries) }).await;
         view.update(cx, |this, cx| {
             this.card_files_changed(cx);
-            let mut text = match done.done {
-                0 => "Nothing was undone.".to_string(),
-                1 => "Undid 1 change. Start again to check; History can undo this.".to_string(),
-                n => format!("Undid {n} changes. Start again to check; History can undo this."),
+            let note = match done {
+                Ok(done) => {
+                    let mut text = match done.done.len() {
+                        0 => "Nothing was undone.".to_string(),
+                        1 => "Undid 1 change. Start again to check; History can undo this.".to_string(),
+                        n => format!("Undid {n} changes. Start again to check; History can undo this."),
+                    };
+                    for l in &done.left {
+                        text.push_str(&format!(" {}: {}", l.name, l.why));
+                    }
+                    if done.left.is_empty() { Notification::success(text) } else { Notification::warning(text) }
+                }
+                Err(e) => Notification::warning(format!("{e:#}")),
             };
-            if !done.kept.is_empty() {
-                text.push_str(&format!(" History no longer keeps the older copy of {}, so {} as {} now.", and_list(&done.kept), if done.kept.len() == 1 { "it stays" } else { "they stay" }, if done.kept.len() == 1 { "it is" } else { "they are" }));
-            }
-            let note = if done.kept.is_empty() { Notification::success(text) } else { Notification::warning(text) };
             let _ = handle.update(cx, |_, window, cx| window.push_notification(note.id::<CardHostToast>(), cx));
             cx.notify();
         })
         .ok();
     })
     .detach();
-    let _ = this;
 }
 
 /// "A", "A and B", "A, B and C".
@@ -796,10 +800,11 @@ fn off_files(s: &Shown, c: &Candidate, cx: &App) -> Vec<String> {
 
 /// A candidate's change as History's undo takes it, while History still
 /// has the older copy (an update or a removal).
-fn rollback_of(c: &Candidate) -> Option<Changed> {
+fn rollback_of(c: &Candidate, root: &Path) -> Option<Changed> {
     let e = c.changed.as_ref()?;
     matches!(e.kind, ChangeKind::Updated | ChangeKind::Removed).then_some(())?;
-    as_changed(e).filter(|ch| hopper::backups::exists(&ch.backup) || put_back_done(ch).is_some())
+    let remote = hopper::hopperd::is_remote_root(root);
+    as_changed(e).filter(|ch| kept(&ch.backup, remote) || put_back_done(ch).is_some())
 }
 
 /// Already put back: the older copy left History for the mods folder.
@@ -870,7 +875,7 @@ fn sure_buttons<V: CardHost>(this: &mut V, card: &Card, s: &Shown, c: &Candidate
             .into_any_element();
     }
     let mut row = h_flex().gap_3().flex_wrap().items_center();
-    let rollback = rollback_of(c);
+    let rollback = rollback_of(c, s.root);
     row = row.child(turn_off_button("crash-card-off", going(s, c, cx), &c.m, name.clone(), true, s.blocked, cx));
     match rollback {
         Some(ch) => row = row.child(rollback_button("crash-card-rollback", ch, false, s.blocked, cx)),
@@ -953,7 +958,7 @@ fn narrowed_buttons<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, 
     let mut row = h_flex().gap_3().flex_wrap().items_center();
     match lead {
         Some(c) => {
-            let main: AnyElement = match rollback_of(c) {
+            let main: AnyElement = match rollback_of(c, s.root) {
                 Some(ch) => rollback_button("crash-card-act", ch, true, s.blocked, cx),
                 None => {
                     let name = name_of(s, c, cx);

@@ -13,12 +13,13 @@ use crate::store::{Store, StoreEvent};
 use crate::widgets;
 use gpui_kit::assets::IconName;
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 
 use gpui_kit::*;
-use hopper::crashdetect::Crash;
+use hopper::crashdetect::{Crash, NeedStatus};
 use hopper::instances::Addon;
 use hopper::logs::{Level, is_problem, level};
 use std::collections::HashMap;
@@ -38,6 +39,11 @@ const KEEP_LINES: usize = 200_000;
 struct Card {
     crash: Option<Crash>,
     names: HashMap<String, String>,
+    /// Where each mod id the crash says is missing stands now.
+    needs: std::collections::BTreeMap<String, NeedStatus>,
+    /// The crash card as a Hopper Server read it; `None` for a folder on
+    /// this PC (read by the card itself).
+    card: Option<Box<hopper::crashdetect::Card>>,
 }
 
 
@@ -185,7 +191,11 @@ impl crate::crash_card::CardHost for ServerLogsView {
     }
 
     fn card_files_changed(&mut self, cx: &mut Context<Self>) {
-        // The pack's own page and the server's mod list read again.
+        // The card, the pack's own page and the server's mod list read again.
+        self.card.forget_cards();
+        if let Some(rel) = self.crashes.picked.clone() {
+            self.reread(rel, cx);
+        }
         if let Some(root) = self.root.clone() {
             self.store.update(cx, |_, cx| cx.emit(StoreEvent::CrashesChanged(root)));
         }
@@ -299,9 +309,10 @@ impl ServerLogsView {
                 use gpui_kit::component::WindowExt as _;
                 use gpui_kit::component::notification::Notification;
                 this.fix_busy = false;
-                if done.is_ok() && reread {
-                    this.cards.remove(&rel);
-                    this.pick_report(rel.clone(), cx);
+                // A Hopper Server's card says what is on or back only when
+                // read again.
+                if done.is_ok() && (reread || hopper::hopperd::is_remote_root(&root)) {
+                    this.reread(rel.clone(), cx);
                 }
                 let _ = handle.update(cx, |_, window, cx| match (done, undo) {
                     (Ok(m), Some(files)) => crate::crash_card::undo_toast(view, m, files, window, cx),
@@ -349,6 +360,91 @@ impl ServerLogsView {
             .ok();
         })
         .detach();
+    }
+
+    /// Reads report `rel` again, keeping the card on screen meanwhile.
+    fn reread(&mut self, rel: String, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        cx.spawn(async move |this, cx| {
+            let (r, p) = (root.clone(), rel.clone());
+            let card = cx.background_spawn(async move { read_card(&r, &p) }).await;
+            this.update(cx, |this, cx| {
+                if this.root.as_ref() == Some(&root) {
+                    this.cards.insert(rel, Some(card));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Adds the mod the crash says is missing, with what it needs: on a
+    /// Hopper Server by its panel, else here. Shows in Tasks.
+    fn install_needed(&mut self, rel: String, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let job = self.store.read(cx).start_job(format!("Installing {id}"));
+        self.run_fix_then(
+            rel,
+            true,
+            move |root| {
+                let got = (|| -> anyhow::Result<Vec<String>> {
+                    if let Some(l) = hopper::hopperd::locate(root) {
+                        let (c, sid, _) = l?;
+                        let path = hopper::hopperd::Client::server_path(&sid, "/mods/install-needed");
+                        let v = c.run_job(&path, serde_json::json!({ "mod_id": id }), &job)?;
+                        return Ok(serde_json::from_value(v["added"].clone()).unwrap_or_default());
+                    }
+                    let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let (mut inst, _) = hopper::server_mods::load(root, &name, "")?;
+                    anyhow::ensure!(!inst.game_version.is_empty(), "Hopper doesn't know this server's Minecraft version yet. Start it once, or set the version in the Mods tab.");
+                    let _by = hopper::actor::batch(root, hopper::actor::Who::you());
+                    hopper::install::install_mod_id(&mut inst, &id, &job)
+                })();
+                job.finish(&got);
+                let added = got?;
+                Ok(format!("Added {}. Start the server to try again.", if added.is_empty() { id } else { added.join(", ") }))
+            },
+            None,
+            window,
+            cx,
+        );
+    }
+
+    /// "<mod> needs <id> [Install]", as the instance's card and Hopper
+    /// Server's show it.
+    fn needs_rows(&mut self, rel: &str, c: &Crash, needs: &std::collections::BTreeMap<String, NeedStatus>, link: &dyn Fn(&str, &str, &App) -> AnyElement, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (i, s) in c.suspects.iter().filter(|s| !s.knock_on).enumerate() {
+            for (k, (id, ver)) in s.needs.iter().enumerate() {
+                let label = if ver.is_empty() { format!("Needs {id}") } else { format!("Needs {id} {ver}") };
+                let row = h_flex()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .child(link(&s.file_name, &format!("needs{i}:{k}"), cx))
+                    .child(div().text_sm().font_family(theme.mono_font_family.clone()).text_color(crate::theme::chip_ink(theme.warning)).child(label));
+                let row = match needs.get(id) {
+                    Some(NeedStatus::Installed) => row.child(widgets::done_mark(ElementId::Name(format!("srv-crash-have:{i}:{k}").into()), "Installed", true, cx)),
+                    Some(NeedStatus::Loader) => row.child(widgets::caption("Change it in the loader versions", cx).text_xs()),
+                    _ => {
+                        let (rel, id) = (rel.to_string(), id.clone());
+                        row.child(
+                            Button::new(ElementId::Name(format!("srv-crash-need:{i}:{k}").into()))
+                                .small()
+                                .outline()
+                                .icon(IconName::Download)
+                                .label("Install")
+                                .tooltip("From Modrinth or CurseForge, with what it needs")
+                                .disabled(self.fix_busy)
+                                .on_click(cx.listener(move |this, _, window, cx| this.install_needed(rel.clone(), id.clone(), window, cx))),
+                        )
+                    }
+                };
+                rows.push(row.into_any_element());
+            }
+        }
+        (!rows.is_empty()).then(|| v_flex().gap_2().children(rows).into_any_element())
     }
 
     /// Shows pane `pane`, opening its log.
@@ -614,12 +710,25 @@ impl ServerLogsView {
                 .into_any_element()
             }
         };
+        let latest = self.crashes.newest() == Some(r.rel.as_str());
         let mut extras: Vec<AnyElement> = Vec::new();
+        if latest {
+            extras.extend(self.needs_rows(&r.rel, &c, &card.needs, &link, cx));
+        }
         extras.extend(self.switch_box(root, &r.rel, &c, running_now, &link, cx));
         if let Some(n) = c.lingered_note() {
             extras.push(crate::crash_view::note_text(n, cx).into_any_element());
         }
         extras.extend(crash_list::follow_up_note(&c, cx));
+        // On a Hopper Server the card says which of them are off or gone.
+        let off: Vec<String> = card
+            .card
+            .iter()
+            .flat_map(|k| k.verdict.candidates())
+            .flat_map(|x| std::iter::once(&x.m).chain(&x.add_ons).chain(&x.needed_by))
+            .filter(|m| m.now != hopper::crashdetect::ModNow::On)
+            .map(|m| m.file_name.trim_end_matches(".disabled").to_string())
+            .collect();
         let info = {
             let (store, addons, names, pack, mods) = (self.store.clone(), addons.clone(), names.clone(), pack_root.clone(), root.join("mods"));
             move |file: &str, cx: &App| -> crate::crash_card::ModInfo {
@@ -629,9 +738,7 @@ impl ServerLogsView {
                     name: Some(name),
                     icon: a.and_then(|a| store.read(cx).image(&a.icon)).map(Path::to_path_buf),
                     project: if pack.is_some() { a.map_or(0, |a| a.project_id) } else { 0 },
-                    // A Hopper Server's files aren't here to look at; it skips
-                    // a jar that is off already.
-                    on: remote || mods.join(bare).is_file(),
+                    on: if remote { !off.iter().any(|f| f == bare) } else { mods.join(bare).is_file() },
                 }
             }
         };
@@ -643,6 +750,8 @@ impl ServerLogsView {
         let shown = crate::crash_card::Shown {
             root,
             crash: &c,
+            read: card.card.clone().map(|k| Rc::new(*k)),
+            latest,
             rel: Some(r.rel.clone()),
             blocked: running_now || self.fix_busy,
             mod_count: None,
@@ -837,8 +946,28 @@ fn named<'a>(addons: &'a [Addon], names: &HashMap<String, String>, file: &str) -
 fn read_card(root: &Path, rel: &str) -> Result<Card, String> {
     if let Some(l) = hopper::hopperd::locate(root) {
         let (c, id, _) = l.map_err(|e| format!("{e:#}"))?;
-        let (crash, names) = c.crash_read(&id, rel).map_err(|e| format!("{e:#}"))?;
-        return Ok(Card { crash, names });
+        // The panel has the server's files: its card, not one read here.
+        return match c.crash_card(&id, rel) {
+            Ok(mut got) => {
+                // The report as a path of this folder (Copy for AI, Open report).
+                if let Some(crash) = &mut got.crash {
+                    crash.source = root.join(rel);
+                }
+                if let Some(card) = &mut got.card {
+                    card.report = root.join(rel);
+                }
+                Ok(Card { crash: got.crash, names: got.names, needs: got.needs, card: got.card.map(Box::new) })
+            }
+            // An older panel has no card route.
+            Err(e) => {
+                log::debug!("crash card: {e:#}");
+                let (mut crash, names) = c.crash_read(&id, rel).map_err(|e| format!("{e:#}"))?;
+                if let Some(crash) = &mut crash {
+                    crash.source = root.join(rel);
+                }
+                Ok(Card { crash, names, needs: Default::default(), card: None })
+            }
+        };
     }
     let crash = hopper::crashdetect::server_report(root, &root.join(rel));
     let mods = root.join("mods");
@@ -854,7 +983,8 @@ fn read_card(root: &Path, rel: &str) -> Result<Card, String> {
             names.insert(f, n);
         }
     }
-    Ok(Card { crash, names })
+    let needs = crash.as_ref().map(|c| hopper::crashdetect::need_statuses(&mods, c)).unwrap_or_default();
+    Ok(Card { crash, names, needs, card: None })
 }
 
 /// A log's text: its end (`from` 0), or what was written since `from`.

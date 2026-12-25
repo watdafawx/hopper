@@ -9,7 +9,7 @@
 //! The rule: the card points at ONE mod only when Hopper is sure. A false
 //! "Sure" is the worst answer, so anything in doubt is Narrowed.
 
-use crate::crashcard::{Certainty, Crash, CrashKind, Suspect};
+use crate::crashcard::{Certainty, Changed, Crash, CrashKind, Suspect};
 use crate::crashdetect::{Env, before_crash, changes_from, good_run_before, jar_name_with, only_read, side_note};
 use crate::crashengine::HistoryChange;
 use regex::Regex;
@@ -103,6 +103,49 @@ pub enum Verdict {
         act_on: Option<String>,
     },
     Unsure,
+}
+
+/// The verdict in one sentence, for a notice ("Soph Upgrade Addons stopped
+/// the game.", "It stopped in one of 3 mods."). `name` gives a jar's name
+/// for people.
+pub fn verdict_line(card: &Card, name: &dyn Fn(&str) -> String) -> String {
+    let what = if card.server { "server" } else { "game" };
+    match &card.verdict {
+        Verdict::Sure { suspect } => format!("{} stopped the {what}.", name(&suspect.m.file_name)),
+        Verdict::Narrowed { candidates, .. } if candidates.len() == 1 => {
+            format!("Most likely {}, but Hopper isn't sure.", name(&candidates[0].m.file_name))
+        }
+        Verdict::Narrowed { candidates, .. } => format!("It stopped in one of {} mods.", candidates.len()),
+        Verdict::Unsure => "Hopper can't tell which mod this was.".to_string(),
+    }
+}
+
+/// What a "The server crashed" notice says, the same in both apps. A mod is
+/// named, and a roll back offered, only when the card is sure of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CrashNotice {
+    pub line: String,
+    /// The jar Hopper is sure of.
+    pub file: Option<String>,
+    /// What follows that mod's name in `line`.
+    pub tail: Option<String>,
+    /// The update to roll back.
+    pub rollback: Option<Changed>,
+}
+
+pub fn crash_notice(card: &Card, c: &Crash, name: &dyn Fn(&str) -> String) -> CrashNotice {
+    match &card.verdict {
+        Verdict::Sure { suspect } => {
+            let file = &suspect.m.file_name;
+            let what = if card.server { "server" } else { "game" };
+            let tail = if c.stopped.as_ref().is_some_and(|s| &s.file_name == file) { "stopped it from starting".to_string() } else { format!("stopped the {what}.") };
+            let rollback = crate::crashdetect::lead_rollback(c).filter(|_| crate::crashdetect::lead(c).is_some_and(|l| &l.file_name == file)).cloned();
+            CrashNotice { line: format!("{} {tail}", name(file)), file: Some(file.clone()), tail: Some(tail), rollback }
+        }
+        // Unsure keeps the plain reason (out of memory, a broken config...).
+        Verdict::Unsure => CrashNotice { line: crate::crashdetect::verdict(c, &|s| name(&s.file_name)), file: None, tail: None, rollback: None },
+        Verdict::Narrowed { .. } => CrashNotice { line: verdict_line(card, name), file: None, tail: None, rollback: None },
+    }
 }
 
 impl Verdict {
@@ -1765,5 +1808,30 @@ java.lang.NullPointerException: Cannot invoke \"java.util.Collection.isEmpty()\"
         }
         assert!(card.knock_ons.nearby.is_empty(), "OBE must not be in nearby: {:?}", card.knock_ons.nearby);
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    /// A notice names a mod only when the card is sure of it.
+    #[test]
+    fn a_notice_names_a_mod_only_when_sure() {
+        let card = |verdict: serde_json::Value| -> Card {
+            serde_json::from_value(serde_json::json!({
+                "verdict": verdict, "stage": "mods", "server": true, "changes": { "since": null, "entries": [] },
+                "excerpt": null, "evidence": [], "knock_ons": { "because_of": null, "failed": [], "nearby": [] },
+                "report": "r.txt", "log_file": null
+            }))
+            .unwrap()
+        };
+        let mod_a = serde_json::json!({ "file_name": "a.jar", "mod_id": "a", "name": "A", "version": "1", "certainty": null, "why": "", "pair_of": null, "add_ons": [], "changed": null, "needed_by": [] });
+        let name = |_: &str| "A".to_string();
+        let c = Crash { server: true, ..Default::default() };
+        let likely = crash_notice(&card(serde_json::json!({ "case": "narrowed", "candidates": [mod_a], "act_on": null })), &c, &name);
+        assert_eq!((likely.line.as_str(), likely.file, likely.rollback), ("Most likely A, but Hopper isn't sure.", None, None));
+        let sure = crash_notice(&card(serde_json::json!({ "case": "sure", "suspect": mod_a })), &c, &name);
+        assert_eq!((sure.line.as_str(), sure.file.as_deref()), ("A stopped the server.", Some("a.jar")));
     }
 }

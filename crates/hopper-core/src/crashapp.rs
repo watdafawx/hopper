@@ -324,39 +324,60 @@ pub fn put_back(root: &Path, c: &Changed) -> anyhow::Result<PathBuf> {
     crate::backups::restore(root, &saved)
 }
 
-/// What "Undo those changes" did.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// What "Undo those changes" did: the mods whose change was undone, and
+/// those it couldn't undo, with why.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Undone {
-    /// Changes undone.
-    pub done: usize,
-    /// The mods whose change couldn't be undone: History no longer keeps
-    /// the older copy (or putting it back failed).
-    pub kept: Vec<String>,
+    pub done: Vec<String>,
+    pub left: Vec<LeftChange>,
 }
 
-/// The crash card's "Undo those changes" on a game or server folder: older
-/// copies back from History, added mods off, switched mods back. One
-/// History row for all of it.
-pub fn undo_changes(root: &Path, entries: &[ChangeEntry]) -> Undone {
-    let _one = crate::actor::batch(root, crate::actor::Who::you());
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LeftChange {
+    pub name: String,
+    pub why: String,
+}
+
+/// The crash card's "Undo those changes" on a game or server folder, the
+/// same in both apps: older copies back from History, removed mods back,
+/// added mods off, switched mods back, with the mod list in step. One
+/// History row for all of it, in `by`'s name.
+pub fn undo_changes(inst: &mut crate::instances::Instance, entries: &[ChangeEntry], by: crate::actor::Who) -> Undone {
+    let root = inst.root.clone();
+    let _one = crate::actor::batch(&root, by);
+    let sets = crate::backups::list(&root);
     let mut out = Undone::default();
+    let mut dirty = false;
     for e in entries {
-        let ok = match e.kind {
-            ChangeKind::Updated | ChangeKind::RolledBack | ChangeKind::Removed => match &e.backup {
-                Some(b) if crate::backups::exists(b) => {
-                    let c = Changed { file_name: e.file_name.clone(), name: e.name.clone(), from: e.from.clone(), to: e.to.clone(), when: e.when, backup: b.clone() };
-                    put_back(root, &c).is_ok()
+        let name = if e.name.is_empty() { e.file_name.clone() } else { e.name.clone() };
+        let no_copy = || anyhow::anyhow!("Hopper has no kept copy of the older one.");
+        let res: anyhow::Result<()> = match e.kind {
+            ChangeKind::Updated | ChangeKind::RolledBack => e.backup.clone().ok_or_else(no_copy).and_then(|backup| {
+                let c = Changed { file_name: e.file_name.clone(), name: e.name.clone(), from: e.from.clone(), to: e.to.clone(), when: e.when, backup };
+                let back = put_back(&root, &c)?;
+                // The mod list's entry follows the jar that's back.
+                if let Some(a) = inst.addons.iter_mut().find(|a| a.file_name == c.file_name) {
+                    a.file_name = back.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    dirty = true;
                 }
-                _ => false,
-            },
-            ChangeKind::Added | ChangeKind::TurnedOn => turn_off_in(root, std::slice::from_ref(&e.file_name)).is_ok(),
-            ChangeKind::TurnedOff => turn_on_in(root, std::slice::from_ref(&e.file_name)).is_ok(),
+                Ok(())
+            }),
+            ChangeKind::Removed => e.backup.as_ref().ok_or_else(no_copy).and_then(|kept| {
+                let f = sets.iter().flat_map(|s| &s.files).find(|f| &f.path == kept).ok_or_else(|| anyhow::anyhow!("The older copy isn't in History any more."))?;
+                crate::undo::undo(inst, f)?;
+                dirty = true;
+                Ok(())
+            }),
+            ChangeKind::Added | ChangeKind::TurnedOn => switch_one(Some(inst), &root, &e.file_name, false),
+            ChangeKind::TurnedOff => switch_one(Some(inst), &root, &e.file_name, true),
         };
-        if ok {
-            out.done += 1;
-        } else {
-            out.kept.push(if e.name.is_empty() { e.file_name.clone() } else { e.name.clone() });
+        match res {
+            Ok(()) => out.done.push(name),
+            Err(err) => out.left.push(LeftChange { name, why: format!("{err:#}") }),
         }
+    }
+    if dirty && let Err(e) = inst.save() {
+        log::warn!("{}: saving the mod list after an undo: {e:#}", root.display());
     }
     out
 }
@@ -376,18 +397,28 @@ pub fn turn_on_in(root: &Path, files: &[String]) -> anyhow::Result<()> {
 fn switch_in(root: &Path, files: &[String], on: bool) -> anyhow::Result<()> {
     let mut inst = crate::instances::load(root).filter(|i| i.unreadable.is_none());
     for f in files {
+        // A jar that isn't there any more has nothing to switch.
         let bare = f.trim_end_matches(".disabled");
-        let listed = inst
-            .as_mut()
-            .and_then(|i| Some((i.addons.iter().position(|a| a.file_name.eq_ignore_ascii_case(bare) && a.folder() == "mods")?, i)));
-        match listed {
-            Some((idx, i)) => crate::install::set_enabled(i, idx, on).map_err(crate::install::explain_locked)?,
-            None => {
-                let (jar, off) = (root.join("mods").join(bare), root.join("mods").join(format!("{bare}.disabled")));
-                let (from, to) = if on { (off, jar) } else { (jar, off) };
-                if from.is_file() {
-                    fs::rename(&from, &to)?;
-                }
+        if root.join("mods").join(bare).is_file() || root.join("mods").join(format!("{bare}.disabled")).is_file() {
+            switch_one(inst.as_mut(), root, f, on)?;
+        }
+    }
+    Ok(())
+}
+
+/// Switches one jar in `mods/`: through the mod list when it lists it, else
+/// by renaming it.
+fn switch_one(inst: Option<&mut crate::instances::Instance>, root: &Path, file: &str, on: bool) -> anyhow::Result<()> {
+    let bare = file.trim_end_matches(".disabled");
+    let (jar, off) = (root.join("mods").join(bare), root.join("mods").join(format!("{bare}.disabled")));
+    anyhow::ensure!(jar.is_file() || off.is_file(), "It isn't in the mods folder any more.");
+    let listed = inst.and_then(|i| Some((i.addons.iter().position(|a| a.file_name.eq_ignore_ascii_case(bare) && a.folder() == "mods")?, i)));
+    match listed {
+        Some((idx, i)) => crate::install::set_enabled(i, idx, on).map_err(crate::install::explain_locked)?,
+        None => {
+            let (from, to) = if on { (off, jar) } else { (jar, off) };
+            if from.is_file() {
+                fs::rename(&from, &to)?;
             }
         }
     }
@@ -450,6 +481,9 @@ mod tests {
         fake_jar(&set.join("forbidden_arcanus-2.6.1.jar"), "forbidden_arcanus", "Forbidden Arcanus", "2.6.1");
         fs::write(set.join(crate::backups::ORIGINS), r#"{"forbidden_arcanus-2.6.1.jar":"mods/forbidden_arcanus-2.6.1.jar"}"#).unwrap();
         fake_jar(&mods.join("newmod-1.0.jar"), "newmod", "New Mod", "1.0");
+        fake_jar(&mods.join("off-1.0.jar.disabled"), "off", "Off Mod", "1.0");
+        fake_jar(&set.join("removed-1.0.jar"), "removed", "Removed Mod", "1.0");
+        fs::write(set.join(crate::backups::ORIGINS), r#"{"forbidden_arcanus-2.6.1.jar":"mods/forbidden_arcanus-2.6.1.jar","removed-1.0.jar":"mods/removed-1.0.jar"}"#).unwrap();
         let entry = |kind, file: &str, name: &str, backup: Option<PathBuf>| ChangeEntry {
             kind,
             file_name: file.into(),
@@ -464,12 +498,16 @@ mod tests {
             entry(ChangeKind::Updated, "forbidden_arcanus-2.6.2.jar", "Forbidden Arcanus", Some(set.join("forbidden_arcanus-2.6.1.jar"))),
             entry(ChangeKind::Added, "newmod-1.0.jar", "New Mod", None),
             entry(ChangeKind::Updated, "gone-2.0.jar", "Gone Mod", Some(root.join(".hopper-backups/1/gone-1.0.jar"))),
+            entry(ChangeKind::TurnedOff, "off-1.0.jar", "Off Mod", None),
+            entry(ChangeKind::Removed, "removed-1.0.jar", "Removed Mod", Some(set.join("removed-1.0.jar"))),
         ];
-        let done = undo_changes(&root, &entries);
-        assert_eq!(done, Undone { done: 2, kept: vec!["Gone Mod".into()] });
+        let mut inst = crate::instances::Instance { root: root.clone(), ..Default::default() };
+        let done = undo_changes(&mut inst, &entries, crate::actor::Who::you());
+        assert_eq!(done.done, ["Forbidden Arcanus", "New Mod", "Off Mod", "Removed Mod"]);
+        assert_eq!(done.left.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Gone Mod"]);
         let mut jars: Vec<String> = fs::read_dir(&mods).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         jars.sort();
-        assert_eq!(jars, ["forbidden_arcanus-2.6.1.jar", "newmod-1.0.jar.disabled"]);
+        assert_eq!(jars, ["forbidden_arcanus-2.6.1.jar", "newmod-1.0.jar.disabled", "off-1.0.jar", "removed-1.0.jar"]);
         let _ = fs::remove_dir_all(&root);
     }
 
