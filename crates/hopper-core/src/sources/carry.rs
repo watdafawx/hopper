@@ -115,7 +115,7 @@ pub fn attach(inst: &mut Instance, pins: &[Pin]) -> usize {
         let i = match inst.addons.iter().position(|a| a.file_name.eq_ignore_ascii_case(&file)) {
             Some(i) => i,
             None => {
-                inst.addons.push(Addon {
+                let mut new = Addon {
                     file_name: file.clone(),
                     enabled: on,
                     class_id: crate::cf::CLASS_MODS,
@@ -123,7 +123,21 @@ pub fn attach(inst: &mut Instance, pins: &[Pin]) -> usize {
                     // Sent over just now, it's an add; else it was here.
                     found: !crate::actor::written_since(&path, crate::time::now()),
                     ..Default::default()
-                });
+                };
+                // The same mod under its old file name, that jar gone: this
+                // is its new version, so its lock and date go along.
+                let gone = |f: &str| !mods.join(f).exists() && !mods.join(format!("{f}.disabled")).exists();
+                if let Some(i) = inst.addons.iter().position(|a| a.folder() == "mods" && a.source.is_some() && a.project_id == id && gone(&a.file_name)) {
+                    let old = inst.addons.remove(i);
+                    crate::install::keep_history(&mut new, &old);
+                    // On or off is what the new jar on disk says.
+                    new.enabled = on;
+                    new.name = old.name;
+                    new.icon = old.icon;
+                    new.author = old.author;
+                    new.source = old.source;
+                }
+                inst.addons.push(new);
                 inst.addons.len() - 1
             }
         };
@@ -612,5 +626,35 @@ mod auto_skip_tests {
         assert_eq!(to_ask(all.clone(), &[]), others);
         // Skipped before: still the player's say.
         assert_eq!(to_ask(all.clone(), &[crate::recipe::pin_key(&release)]), all);
+    }
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::*;
+
+    #[test]
+    fn a_renamed_jar_of_the_same_source_keeps_its_lock_and_date() {
+        let root = std::env::temp_dir().join(format!("hopper-carry-rename-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        std::fs::write(root.join("mods/a-2.jar"), b"2").unwrap();
+        let source = ModSource { url: "hopper-test/a".into(), publisher: "hopper-test/a".into(), ..Default::default() };
+        let old = Addon {
+            file_name: "a-1.jar".into(),
+            name: "A".into(),
+            project_id: project_id(&source),
+            source: Some(source.clone()),
+            class_id: crate::cf::CLASS_MODS,
+            locked: true,
+            date_added: "2020-01-01T00:00:00Z".into(),
+            ..Default::default()
+        };
+        let mut inst = Instance { root: root.clone(), addons: vec![old], ..Default::default() };
+        assert_eq!(attach(&mut inst, &[Pin { file: "a-2.jar".into(), source }]), 1);
+        assert_eq!(inst.addons.len(), 1);
+        let a = &inst.addons[0];
+        assert_eq!((a.file_name.as_str(), a.name.as_str(), a.locked, a.enabled), ("a-2.jar", "A", true, true));
+        assert_eq!(a.date_added, "2020-01-01T00:00:00Z");
+        let _ = std::fs::remove_dir_all(root);
     }
 }
