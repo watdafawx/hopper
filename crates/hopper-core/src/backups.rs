@@ -951,6 +951,9 @@ pub struct Saved {
     /// A record-only entry (added, turned on or off): what it was and the
     /// mod's key. Nothing was set aside; Undo switches it back.
     pub record: Option<(crate::actor::Did, String)>,
+    /// The mod's "Only on this PC" mark before this change, when the change
+    /// made it or took it off: Undo puts that back too.
+    pub mark: Option<crate::actor::MarkWas>,
 }
 
 /// Where a mod's file comes from, as History says it: "GitHub", "Maven",
@@ -1614,6 +1617,8 @@ impl Set {
                 via: s(f, "via"),
                 put_back: f["put_back"].as_bool().unwrap_or(false),
                 record: serde_json::from_value(f["record"]["did"].clone()).ok().map(|d| (d, s(&f["record"], "key"))),
+                // The panel undoes its own entries.
+                mark: None,
             })
             .collect();
         // Sets are told apart by their time; there is no folder here.
@@ -1727,6 +1732,7 @@ pub fn list(root: &Path) -> Vec<Set> {
                     f.who = Some(t.who.clone());
                     f.batch = t.batch.clone();
                     f.put_back = t.undo;
+                    f.mark = t.mark.clone();
                 }
                 let fixed = verdicts.contains_key(&f.name);
                 judge(root, inst.as_ref(), &verdicts, f);
@@ -1892,6 +1898,7 @@ fn record_entry(dir: &Path, r: &crate::actor::Record) -> Saved {
             via: String::new(),
             put_back: false,
             record: Some((r.did, r.key.clone())),
+            mark: None,
         };
     }
     let file = a.file_name.trim_end_matches(".disabled").to_string();
@@ -1937,6 +1944,7 @@ fn record_entry(dir: &Path, r: &crate::actor::Record) -> Saved {
         via: r.via.clone(),
         put_back: false,
         record: Some((r.did, r.key.clone())),
+        mark: r.mark.clone(),
     }
 }
 
@@ -2058,6 +2066,7 @@ fn walk(
             via: String::new(),
             put_back: false,
             record: None,
+            mark: None,
         });
     }
 }
@@ -2405,7 +2414,7 @@ mod tests {
             fs::write(d.join("mods").join(format!("m{k}.jar")), format!("jar {k}")).unwrap();
             if k % 4 == 0 {
                 let a = crate::instances::Addon { project_id: 7, file_name: format!("r{k}.jar"), enabled: true, ..Default::default() };
-                let r = crate::actor::Record { did: crate::actor::Did::Added, key: format!("k{k}"), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false };
+                let r = crate::actor::Record { did: crate::actor::Did::Added, key: format!("k{k}"), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false, mark: None };
                 fs::write(d.join(crate::actor::RECORDS_FILE), serde_json::to_vec(&vec![r]).unwrap()).unwrap();
             }
         }
@@ -2413,7 +2422,7 @@ mod tests {
         let only = base.join("5000");
         fs::create_dir_all(&only).unwrap();
         let a = crate::instances::Addon { project_id: 8, file_name: "only.jar".into(), enabled: true, ..Default::default() };
-        let r = crate::actor::Record { did: crate::actor::Did::Off, key: "only".into(), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false };
+        let r = crate::actor::Record { did: crate::actor::Did::Off, key: "only".into(), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false, mark: None };
         fs::write(only.join(crate::actor::RECORDS_FILE), serde_json::to_vec(&vec![r]).unwrap()).unwrap();
         fs::create_dir_all(base.join("6000")).unwrap();
 
@@ -2899,6 +2908,7 @@ mod tests {
             via: String::new(),
             put_back: false,
             record: None,
+            mark: None,
         }
     }
 
@@ -3069,7 +3079,7 @@ mod tests {
         let old = github_addon(old_name);
         note_ids(&dir.join(old_name), &cand_of(&old), true);
         let a = crate::instances::Addon { file_name: new_name.into(), ..old.clone() };
-        let r = crate::actor::Record { did: crate::actor::Did::Added, key: "p".into(), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false };
+        let r = crate::actor::Record { did: crate::actor::Did::Added, key: "p".into(), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false, mark: None };
         fs::write(dir.join(crate::actor::RECORDS_FILE), serde_json::to_vec(&vec![r]).unwrap()).unwrap();
         let sets = history(&root);
         let set = sets.iter().find(|s| s.dir == dir).unwrap();
@@ -3141,6 +3151,7 @@ mod tests {
             via: String::new(),
             note: String::new(),
             put: false,
+            mark: None,
         };
         // The same mod's new file, and a mod the pack really added.
         fs::write(b.join(crate::actor::RECORDS_FILE), serde_json::to_vec(&vec![record(new_name, old.project_id), record("brand-new-1.0.jar", 77)]).unwrap()).unwrap();
@@ -3456,6 +3467,7 @@ mod tests {
                 via: String::new(),
                 put_back: false,
                 record: None,
+                mark: None,
             }],
             pack: None,
             minecraft: None,

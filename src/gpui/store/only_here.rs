@@ -131,10 +131,16 @@ impl Store {
     /// they were, and stay as they are now here. A mark made since stays.
     pub fn keep_only_here_as(&mut self, root: &Path, kept: BTreeMap<String, Kept>) -> Result<(), String> {
         let inst = self.inst_mut(root).ok_or("That instance is gone.")?;
+        let new: Vec<String> = kept.keys().filter(|k| !inst.only_here.contains_key(*k)).cloned().collect();
         for (k, v) in kept {
             inst.only_here.entry(k).or_insert(v);
         }
-        inst.save().map_err(|e| format!("{e:#}"))
+        inst.save().map_err(|e| format!("{e:#}"))?;
+        // Part of that change from here on: undoing it in History takes the
+        // marks off again.
+        let root = root.to_path_buf();
+        std::thread::spawn(move || hopper::actor::marks_join_last(&root, &new));
+        Ok(())
     }
 
     /// Marks these files' mods "Only on this PC", as they are now (before

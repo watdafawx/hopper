@@ -308,8 +308,74 @@ fn entry_of(r: &Ref) -> Addon {
 }
 
 /// Undoes one History entry in `inst`; returns where the file went back.
-/// The caller saves nothing: the instance is saved here.
+/// The mod's "Only on this PC" mark goes back too, when the change made it
+/// or took it off. The caller saves nothing: the instance is saved here.
 pub fn undo(inst: &mut Instance, f: &Saved) -> anyhow::Result<PathBuf> {
+    with_mark(inst, f, |inst| undo_entry(inst, f))
+}
+
+/// Runs `go`, which undoes `f`, with the mod's mark put back as it was before
+/// that change ([`Saved::mark`]). The mark is right before the first save, so
+/// the group never takes what `go` does for a change to share, and again
+/// after it (an entry that goes back can carry the mark to its own key). An
+/// Undo that fails leaves the marks alone.
+fn with_mark<R>(inst: &mut Instance, f: &Saved, go: impl FnOnce(&mut Instance) -> anyhow::Result<R>) -> anyhow::Result<R> {
+    let Some(m) = &f.mark else { return go(inst) };
+    let before = inst.only_here.clone();
+    let _undo = crate::actor::undoing_entry(&inst.root, f);
+    // Kept with what the Undo sets aside: undoing it brings the mark back.
+    let project = f.src.as_ref().map_or(0, |r| r.project_id);
+    let now = inst.addons.iter().find(|a| crate::groupkey::is_addon(a, &m.key) || (project != 0 && a.project_id == project));
+    let (key, file) = now.map_or((m.key.clone(), String::new()), |a| (crate::groupkey::addon_key(a), a.file_name.clone()));
+    let was = before.get(&key).cloned();
+    crate::actor::mark_was(&inst.root, crate::actor::MarkWas { key, was }, &file);
+    crate::onlyhere::put_mark_back(inst, m);
+    match go(inst) {
+        Ok(done) => {
+            crate::onlyhere::put_mark_back(inst, m);
+            if inst.only_here != before {
+                inst.save()?;
+            }
+            Ok(done)
+        }
+        Err(e) => {
+            inst.only_here = before;
+            Err(e)
+        }
+    }
+}
+
+/// The update toast's Undo: puts back the mods an update replaced (`replaced`:
+/// each one's project and its copy in History) and takes out the ones that
+/// came only for those (`added`), each as History's own Undo of that entry.
+/// Returns how many went back and what didn't, for the player.
+pub fn undo_update(inst: &mut Instance, replaced: &[(u64, PathBuf)], added: &[crate::install::Added]) -> (usize, Vec<String>) {
+    use crate::backups::Change;
+    let entries: Vec<Saved> = crate::backups::history(&inst.root).into_iter().flat_map(|s| s.files).collect();
+    let (mut back, mut notes) = (std::collections::HashSet::new(), Vec::new());
+    for (project, copy) in replaced {
+        let Some(f) = entries.iter().find(|f| f.path == *copy) else {
+            notes.push(format!("{}: it isn't in History any more", copy.file_name().unwrap_or_default().to_string_lossy()));
+            continue;
+        };
+        match undo(inst, f) {
+            Ok(_) => {
+                back.insert(*project);
+            }
+            Err(e) => notes.push(format!("{}: {e:#}", f.title())),
+        }
+    }
+    // One whose update stays still needs it.
+    for a in added.iter().filter(|a| !a.needed_by.is_empty() && a.needed_by.iter().all(|p| back.contains(p))) {
+        let Some(f) = entries.iter().find(|f| f.change == Change::Added && f.src.as_ref().is_some_and(|r| r.project_id == a.project_id)) else { continue };
+        if let Err(e) = undo(inst, f) {
+            notes.push(format!("{}: {e:#}", a.name));
+        }
+    }
+    (back.len(), notes)
+}
+
+fn undo_entry(inst: &mut Instance, f: &Saved) -> anyhow::Result<PathBuf> {
     if let Some((did, key)) = &f.record {
         return undo_record(inst, f, *did, key);
     }
@@ -501,9 +567,14 @@ fn put_entry(inst: &mut Instance, new: Addon, tmp: &Path, on: bool) -> anyhow::R
         new.enabled = on;
     }
     let (pid, file) = (new.project_id, new.file_name.clone());
+    // A mod kept only on this PC stays kept, also under the older file's key.
+    let keys = old.as_ref().map(|o| (crate::groupkey::addon_key(o), crate::groupkey::addon_key(&new)));
     if let Err(e) = crate::install::replace_addon(inst, old, new, tmp) {
         let _ = fs::remove_file(tmp);
         return Err(e);
+    }
+    if let Some((o, n)) = keys {
+        crate::onlyhere::rekey(inst, &o, &n);
     }
     if let Some(i) = inst.addons.iter().position(|a| a.project_id == pid && (!beside || a.file_name.eq_ignore_ascii_case(&file)))
         && inst.addons[i].enabled != on
@@ -516,6 +587,10 @@ fn put_entry(inst: &mut Instance, new: Addon, tmp: &Path, on: bool) -> anyhow::R
 /// Puts `file` (one of [`Gone::choices`]) back for entry `f`, whose own
 /// version is gone.
 pub fn put_back_as(inst: &mut Instance, f: &Saved, file: &cf::File, job: Option<&Job>) -> anyhow::Result<PathBuf> {
+    with_mark(inst, f, |inst| put_back_file(inst, f, file, job))
+}
+
+fn put_back_file(inst: &mut Instance, f: &Saved, file: &cf::File, job: Option<&Job>) -> anyhow::Result<PathBuf> {
     let r = f.src.as_ref().ok_or_else(|| anyhow::anyhow!("{}: History doesn't know where it came from", f.name))?;
     let on = !f.restore_to.ends_with(".disabled");
     let mut new = entry_of(r);
@@ -755,6 +830,7 @@ mod tests {
             via: String::new(),
             put_back: false,
             record: None,
+            mark: None,
         }
     }
 

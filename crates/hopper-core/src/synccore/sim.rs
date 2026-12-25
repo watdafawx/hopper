@@ -531,6 +531,13 @@ impl Group {
         pc.only_here.insert(key.clone());
         pc.engine.kept_here.insert(key.clone());
     }
+    /// The mods this PC keeps only here are exactly `keys` now (a mark an
+    /// Undo took off or put back).
+    pub fn only_here_are(&mut self, who: &str, keys: BTreeSet<Key>) {
+        let pc = self.pc_mut(who);
+        pc.engine.kept_here = keys.clone();
+        pc.only_here = keys;
+    }
     /// This PC's pack ships these mods twice (the app's
     /// `local::pack_twins`): sync never removes them here, nor shares
     /// their removal.

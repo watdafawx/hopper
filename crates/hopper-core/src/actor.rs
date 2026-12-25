@@ -12,6 +12,7 @@
 //! kept. Undo removes an added mod and switches the others back.
 
 use crate::instances::{Addon, Instance};
+use crate::onlyhere::Kept;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -97,6 +98,16 @@ pub enum Did {
     Java,
 }
 
+/// A mod's "Only on this PC" mark ([`crate::onlyhere`]) as it was before a
+/// change that made it or took it off. Undo of that change puts it back.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MarkWas {
+    pub key: String,
+    /// `None`: the mod wasn't marked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<Kept>,
+}
+
 /// A change that set nothing aside, kept in a History folder's
 /// `.records.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -121,6 +132,9 @@ pub struct Record {
     /// Hopper noted it lack this and are judged by the jar ([`only_named`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub put: bool,
+    /// The mod's mark before this change, when the change touched it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<MarkWas>,
 }
 
 /// How long before an action a file it wrote may seem to be from.
@@ -168,7 +182,7 @@ pub fn note_move(root: &Path, did: Did, name: &str, note: &str, who: &Who) -> st
     fs::create_dir_all(&dir)?;
     let mut all = read_records(&dir);
     let addon = Addon { name: name.to_string(), ..Default::default() };
-    all.push(Record { did, key: format!("move:{}", crate::time::now()), addon, who: who.clone(), batch: String::new(), via: String::new(), note: note.to_string(), put: false });
+    all.push(Record { did, key: format!("move:{}", crate::time::now()), addon, who: who.clone(), batch: String::new(), via: String::new(), note: note.to_string(), put: false, mark: None });
     fs::write(dir.join(RECORDS_FILE), serde_json::to_vec_pretty(&all).unwrap_or_default())
 }
 
@@ -179,7 +193,7 @@ pub fn note_backup(root: &Path, did: Did, name: &str, note: &str, who: &Who) -> 
     fs::create_dir_all(&dir)?;
     let mut all = read_records(&dir);
     let addon = Addon { name: name.to_string(), ..Default::default() };
-    all.push(Record { did, key: format!("backup:{}:{name}", crate::time::now()), addon, who: who.clone(), batch: String::new(), via: String::new(), note: note.to_string(), put: false });
+    all.push(Record { did, key: format!("backup:{}:{name}", crate::time::now()), addon, who: who.clone(), batch: String::new(), via: String::new(), note: note.to_string(), put: false, mark: None });
     fs::write(dir.join(RECORDS_FILE), serde_json::to_vec_pretty(&all).unwrap_or_default())
 }
 
@@ -198,8 +212,12 @@ pub struct Tag {
     /// instead of guessing a verb from the files.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub undo: bool,
+    /// The mod's mark before this change, when the change touched it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark: Option<MarkWas>,
 }
 
+#[derive(Default)]
 struct Scope {
     root: String,
     batch: String,
@@ -220,6 +238,12 @@ struct Scope {
     /// History's Undo (not a new instance's first mods): what it changes in
     /// a group copy is still the player's change to share, as an undo.
     undo: bool,
+    /// The marks this work made or took off, as they were before it, each
+    /// with the mod's file name then (as in `files`; empty for a mod not here).
+    marks: Vec<(String, MarkWas)>,
+    /// Undo of an entry that touched a mark: the mark to put back, also when
+    /// its file only arrives later ([`Asked::mark`]).
+    back: Option<MarkWas>,
 }
 
 thread_local! {
@@ -263,13 +287,13 @@ fn push(s: Scope) -> Guard {
 /// sets aside are `who`'s when claimed, else `who` (when given) as the
 /// sync's own.
 pub fn begin(root: &Path, who: Option<Who>) -> Guard {
-    push(Scope { root: norm(root), batch: new_batch(), default: who, keys: HashMap::new(), files: HashMap::new(), via: HashMap::new(), all: false, quiet: false, undo: false })
+    push(Scope { root: norm(root), batch: new_batch(), default: who, ..Scope::default() })
 }
 
 /// One action of `who` (you, a panel user) that changes many mods: one
 /// History row for all of it.
 pub fn batch(root: &Path, who: Who) -> Guard {
-    push(Scope { root: norm(root), batch: new_batch(), default: Some(who), keys: HashMap::new(), files: HashMap::new(), via: HashMap::new(), all: true, quiet: false, undo: false })
+    push(Scope { root: norm(root), batch: new_batch(), default: Some(who), all: true, ..Scope::default() })
 }
 
 /// [`batch`] for `who`'s own action unless an action of `root` is already
@@ -306,7 +330,7 @@ pub fn via_of(root: &Path, file: &str) -> String {
 /// Changes on `root` that are nobody's to note (a new instance's first
 /// mods, jars that vanished outside Hopper): not recorded.
 pub fn quiet(root: &Path) -> Guard {
-    push(Scope { root: norm(root), batch: String::new(), default: None, keys: HashMap::new(), files: HashMap::new(), via: HashMap::new(), all: false, quiet: true, undo: false })
+    push(Scope { root: norm(root), quiet: true, ..Scope::default() })
 }
 
 /// History's Undo on `root`: History notes nothing new for it, but in a
@@ -314,7 +338,65 @@ pub fn quiet(root: &Path) -> Guard {
 /// undo. It used to stay out of the sync, so friends never followed an
 /// undo and this PC read as differing from the group.
 pub fn undoing(root: &Path) -> Guard {
-    push(Scope { root: norm(root), batch: new_batch(), default: None, keys: HashMap::new(), files: HashMap::new(), via: HashMap::new(), all: false, quiet: true, undo: true })
+    push(Scope { root: norm(root), batch: new_batch(), quiet: true, undo: true, ..Scope::default() })
+}
+
+/// [`undoing`] the entry `f`: a file of it that only arrives later (from the
+/// website) still puts the mod's mark back when it lands.
+pub fn undoing_entry(root: &Path, f: &crate::backups::Saved) -> Guard {
+    push(Scope { root: norm(root), batch: new_batch(), quiet: true, undo: true, back: f.mark.clone(), ..Scope::default() })
+}
+
+/// Notes that the work running on `root` on this thread makes or takes off a
+/// mark, `m` before it; `file` is the mod's file now (empty: not here). The
+/// first note of a mod counts. History keeps it with the mod's entry.
+pub(crate) fn mark_was(root: &Path, m: MarkWas, file: &str) {
+    let r = norm(root);
+    SCOPES.with(|v| {
+        if let Some(s) = v.borrow_mut().iter_mut().rev().find(|s| s.root == r)
+            && !s.marks.iter().any(|(_, x)| x.key == m.key)
+        {
+            s.marks.push((base(file), m));
+        }
+    });
+}
+
+/// [`mark_was`] for each mark that saving `new` over `old` makes or takes off.
+fn note_marks(old: &Instance, new: &Instance) {
+    let one_side = |k: &&String| old.only_here.contains_key(*k) != new.only_here.contains_key(*k);
+    for k in old.only_here.keys().chain(new.only_here.keys()).filter(one_side) {
+        let file = old.addons.iter().find(|a| crate::groupkey::is_addon(a, k)).map_or("", |a| a.file_name.as_str());
+        mark_was(&new.root, MarkWas { key: k.clone(), was: old.only_here.get(k).cloned() }, file);
+    }
+}
+
+/// "Just for me" on the toast of a change just made: the marks it makes on
+/// `keys` belong to that change, so its Undo in History takes them off again.
+/// Reads `.hopper-backups`: off the UI thread.
+pub fn marks_join_last(root: &Path, keys: &[String]) {
+    let sets = crate::backups::history(root);
+    for key in keys {
+        let is = |a: &Addon| crate::groupkey::is_addon(a, key);
+        let last = sets.iter().flat_map(|s| &s.files).find(|f| match &f.record {
+            Some((_, k)) => k == key,
+            None => f.src.as_ref().and_then(|r| r.addon.as_ref()).is_some_and(is) || crate::backups::own_entry(f).as_ref().is_some_and(is),
+        });
+        let Some((f, dir)) = last.and_then(|f| Some((f, f.path.parent()?))) else { continue };
+        let mark = Some(MarkWas { key: key.clone(), was: None });
+        match &f.record {
+            Some((did, k)) => {
+                let mut all = read_records(dir);
+                if let Some(r) = all.iter_mut().find(|r| r.did == *did && r.key == *k && r.mark.is_none()) {
+                    r.mark = mark;
+                    let _ = fs::write(dir.join(RECORDS_FILE), serde_json::to_vec_pretty(&all).unwrap_or_default());
+                }
+            }
+            None => crate::backups::edit_note(&dir.join(WHO_FILE), |map: &mut BTreeMap<String, Tag>| {
+                let t = map.entry(f.name.clone()).or_default();
+                t.mark = t.mark.take().or(mark);
+            }),
+        }
+    }
 }
 
 /// What a save of `root` on this thread is made as now: the player's own
@@ -332,13 +414,13 @@ fn settings_tag(root: &Path) -> Option<Tag> {
         let v = v.borrow();
         let Some(s) = v.iter().rev().find(|s| s.root == r) else { return Some(Tag::default()) };
         if s.undo {
-            return Some(Tag { who: Who::you(), batch: s.batch.clone(), undo: true });
+            return Some(Tag { who: Who::you(), batch: s.batch.clone(), undo: true, mark: None });
         }
         if s.quiet {
             return None;
         }
         let who = if s.all { s.default.clone().unwrap_or_default() } else { Who::you() };
-        Some(Tag { who, batch: s.batch.clone(), undo: false })
+        Some(Tag { who, batch: s.batch.clone(), ..Tag::default() })
     })
 }
 
@@ -351,7 +433,7 @@ pub fn note_java(root: &Path, what: &str, name: &str, before: &str, says: &str, 
     fs::create_dir_all(&dir)?;
     let mut all = read_records(&dir);
     let addon = Addon { name: name.to_string(), file_name: before.to_string(), ..Default::default() };
-    all.push(Record { did: Did::Java, key: format!("java:{what}"), addon, who: who.clone(), batch: String::new(), via: String::new(), note: says.to_string(), put: false });
+    all.push(Record { did: Did::Java, key: format!("java:{what}"), addon, who: who.clone(), batch: String::new(), via: String::new(), note: says.to_string(), put: false, mark: None });
     fs::write(dir.join(RECORDS_FILE), serde_json::to_vec_pretty(&all).unwrap_or_default())
 }
 
@@ -379,7 +461,7 @@ pub(crate) fn note_pack_added(root: &Path, path: &Path, m: &crate::cf::Mod, f: &
         ..Default::default()
     };
     let key = format!("{PACK_KEY}{}", rel.to_string_lossy().replace('\\', "/"));
-    write_records(root, vec![Record { did: Did::Added, key, addon, who: t.who, batch: t.batch, via: String::new(), note: String::new(), put: true }]);
+    write_records(root, vec![Record { did: Did::Added, key, addon, who: t.who, batch: t.batch, via: String::new(), note: String::new(), put: true, mark: None }]);
 }
 
 /// The batch of the Undo running on `root` on this thread, if one is.
@@ -407,7 +489,7 @@ pub fn claim(key: &str, file: Option<&str>, who: &Who) {
 /// the player's browser or Hopper's download window brings in, long after
 /// the task that asked for it ended). Kept with the waiting file, so it
 /// lands as part of that action: same person, same History row, same Undo.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Asked {
     pub who: Who,
@@ -420,6 +502,9 @@ pub struct Asked {
     /// History's Undo put it back.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub undo: bool,
+    /// The mark that Undo puts back once the file is in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark: Option<MarkWas>,
 }
 
 /// Who asked, on this thread, for the mod `key` / `file` in `root` that
@@ -432,10 +517,10 @@ pub fn asked_by(root: &Path, key: &str, file: &str) -> Option<Asked> {
         let v = v.borrow();
         let s = v.iter().rev().find(|s| s.root == r)?;
         if s.quiet {
-            return Some(Asked { who: Who::you(), batch: s.batch.clone(), quiet: true, undo: s.undo });
+            return Some(Asked { who: Who::you(), batch: s.batch.clone(), quiet: true, undo: s.undo, mark: s.back.clone() });
         }
         let who = s.keys.get(key).filter(|_| !key.is_empty()).or_else(|| s.files.get(&base(file))).cloned().or_else(|| s.all.then(|| s.default.clone().unwrap_or_default()))?;
-        Some(Asked { who, batch: s.batch.clone(), quiet: false, undo: false })
+        Some(Asked { who, batch: s.batch.clone(), ..Asked::default() })
     })
 }
 
@@ -443,7 +528,7 @@ pub fn asked_by(root: &Path, key: &str, file: &str) -> Option<Asked> {
 /// for a request made where no scope was up. `None` without a scope.
 pub fn asked_as(root: &Path, who: &Who) -> Option<Asked> {
     let r = norm(root);
-    SCOPES.with(|v| v.borrow().iter().rev().find(|s| s.root == r && !s.quiet).map(|s| Asked { who: who.clone(), batch: s.batch.clone(), quiet: false, undo: false }))
+    SCOPES.with(|v| v.borrow().iter().rev().find(|s| s.root == r && !s.quiet).map(|s| Asked { who: who.clone(), batch: s.batch.clone(), ..Asked::default() }))
 }
 
 /// The file `asked` for arrives, on this thread, until the guard drops:
@@ -453,12 +538,10 @@ pub fn arrive(root: &Path, asked: &Asked) -> Guard {
         root: norm(root),
         batch: asked.batch.clone(),
         default: Some(asked.who.clone()),
-        keys: HashMap::new(),
-        files: HashMap::new(),
-        via: HashMap::new(),
         all: true,
         quiet: asked.quiet,
         undo: asked.undo,
+        ..Scope::default()
     })
 }
 
@@ -506,16 +589,23 @@ pub(crate) fn tag_for_file(root: &Path, file: &str) -> Tag {
         let v = v.borrow();
         // Undo's own scope is innermost while it puts a file back.
         let undo = v.iter().rev().find(|s| s.root == r).is_some_and(|s| s.quiet);
-        let Some(s) = v.iter().rev().find(|s| s.root == r && !s.quiet) else { return Tag { undo, ..Tag::default() } };
-        let mine = |who: Who| Tag { who, batch: s.batch.clone(), undo };
+        let mark = v.iter().rev().filter(|s| s.root == r).flat_map(|s| &s.marks).find(|(file, _)| *file == f).map(|(_, m)| m.clone());
+        let Some(s) = v.iter().rev().find(|s| s.root == r && !s.quiet) else { return Tag { undo, mark, ..Tag::default() } };
+        let mine = |who: Who| Tag { who, batch: s.batch.clone(), undo, mark: mark.clone() };
         if let Some(w) = s.files.get(&f) {
             return mine(w.clone());
         }
         match &s.default {
             Some(w) => mine(w.clone()),
-            None => Tag { undo, ..Tag::default() },
+            None => Tag { undo, mark: mark.clone(), ..Tag::default() },
         }
     })
+}
+
+/// The mark of `a` before the work running on `root` on this thread touched it.
+fn mark_of_addon(root: &Path, a: &Addon) -> Option<MarkWas> {
+    let r = norm(root);
+    SCOPES.with(|v| v.borrow().iter().rev().filter(|s| s.root == r).flat_map(|s| &s.marks).find(|(_, m)| crate::groupkey::is_addon(a, &m.key)).map(|(_, m)| m.clone()))
 }
 
 /// Who changed the mod `a` in `root` just now; None when it isn't
@@ -528,7 +618,7 @@ fn tag_for_addon(root: &Path, a: &Addon) -> Option<Tag> {
         if s.quiet {
             return None;
         }
-        let mine = |who: Who| Some(Tag { who, batch: s.batch.clone(), undo: false });
+        let mine = |who: Who| Some(Tag { who, batch: s.batch.clone(), ..Tag::default() });
         if let Some(w) = s.keys.get(&crate::groupkey::addon_key(a)).or_else(|| s.files.get(&base(&a.file_name))) {
             return mine(w.clone());
         }
@@ -594,6 +684,7 @@ pub(crate) fn note_save(old: Option<&Instance>, new: &Instance) {
     // A group copy's tick waits for the app to read this save in.
     crate::synccore::local::note_disk(new);
     let Some(old) = old else { return };
+    note_marks(old, new);
     crate::synccore::local::note_pack_moved(old, new, own_batch(&new.root));
     note_swaps(&old.addons, &new.addons, &new.root);
     for o in removed(&old.addons, &new.addons) {
@@ -636,7 +727,8 @@ pub(crate) fn note_save(old: Option<&Instance>, new: &Instance) {
         .filter_map(|(did, a)| {
             let t = tag_for_addon(&new.root, &a)?;
             let via = if did == Did::Added { via_of(&new.root, &a.file_name) } else { String::new() };
-            Some(Record { did, key: crate::groupkey::addon_key(&a), addon: a, who: t.who, batch: t.batch, via, note: String::new(), put: true })
+            let mark = mark_of_addon(&new.root, &a);
+            Some(Record { did, key: crate::groupkey::addon_key(&a), addon: a, who: t.who, batch: t.batch, via, note: String::new(), put: true, mark })
         })
         .collect();
     write_records(&new.root, recs);
@@ -672,7 +764,7 @@ pub fn note_switched_back(inst: &Instance, f: &crate::backups::Saved) {
     };
     let Some(a) = inst.addons.iter().find(|a| crate::groupkey::addon_key(a) == *key) else { return };
     let Some(t) = tag_for_addon(&inst.root, a) else { return };
-    write_records(&inst.root, vec![Record { did, key: key.clone(), addon: a.clone(), who: t.who, batch: t.batch, via: String::new(), note: String::new(), put: false }]);
+    write_records(&inst.root, vec![Record { did, key: key.clone(), addon: a.clone(), who: t.who, batch: t.batch, via: String::new(), note: String::new(), put: false, mark: None }]);
 }
 
 /// The mods whose file changed from `old` to `new` (an update, a roll back,

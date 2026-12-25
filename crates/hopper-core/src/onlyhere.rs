@@ -150,6 +150,20 @@ pub fn rollback_marks(inst: &mut Instance, before: &std::collections::BTreeMap<S
     }
 }
 
+/// Puts a mod's mark back the way it was before the change being undone. A
+/// mark that is there stays as it is: friends may have moved on since, and
+/// `theirs` follows them. Not saved.
+pub fn put_mark_back(inst: &mut Instance, m: &crate::actor::MarkWas) {
+    match &m.was {
+        Some(k) => {
+            inst.only_here.entry(m.key.clone()).or_insert_with(|| k.clone());
+        }
+        None => {
+            inst.only_here.remove(&m.key);
+        }
+    }
+}
+
 /// A mod's file was replaced (an update, a version switch) and its key
 /// changed (it gained or lost a link): the mark follows it to the new key.
 /// Not saved.
@@ -206,6 +220,9 @@ pub fn sync_again(inst: &mut Instance, keys: &[String], job: &Job) -> anyhow::Re
     // have finished since), so start from what's on disk.
     let _edit = crate::instances::edit_lock(&inst.root);
     crate::instances::reload(inst);
+    // One History row, which also keeps the marks this takes off: its Undo
+    // must not send this PC's version to friends.
+    let _row = crate::actor::ensure_batch(&inst.root, crate::actor::Who::you());
     let mut todo = Vec::new();
     for k in keys {
         let Some(kept) = inst.only_here.remove(k) else { continue };
