@@ -27,26 +27,22 @@ pub fn plan(diff: &[DiffEntry], client_mods: &Path, server_mods: &Path) -> Vec<S
                     let same_name = s.file_name.eq_ignore_ascii_case(&c.file_name);
                     ops.push(SyncOp::Copy { src, dst: dst.clone() });
                     if c.off {
-                        ops.push(SyncOp::Disable { path: dst });
+                        ops.push(SyncOp::Disable { path: dst.clone() });
                     }
                     // Turned off, the same name: the turn-off already set the old file aside.
                     if !(c.off && same_name) {
-                        ops.push(SyncOp::Delete { path: disabled_path(&server_mods.join(&s.file_name)) });
+                        ops.push(SyncOp::Retire { path: disabled_path(&server_mods.join(&s.file_name)), by: dst });
                     }
                     continue;
                 }
+                let dst = server_mods.join(&c.file_name);
+                ops.push(SyncOp::Copy { src, dst: dst.clone() });
                 // A version swap removes the old server file as well.
                 if let Some(s) = &d.server
                     && !s.file_name.eq_ignore_ascii_case(&c.file_name)
                 {
-                    ops.push(SyncOp::Delete {
-                        path: server_mods.join(&s.file_name),
-                    });
+                    ops.push(SyncOp::Retire { path: server_mods.join(&s.file_name), by: dst });
                 }
-                ops.push(SyncOp::Copy {
-                    src,
-                    dst: server_mods.join(&c.file_name),
-                });
             }
             DiffAction::DeleteFromServer => {
                 if let Some(s) = &d.server {
@@ -125,7 +121,7 @@ pub fn execute_links(
     // A server on a Hopper Server: its side goes over the panel's API.
     let remote = ops.iter().find_map(|op| match op {
         SyncOp::Copy { src, dst } => crate::hopperd::remote_of(dst).or_else(|| crate::hopperd::remote_of(src)),
-        SyncOp::Delete { path } | SyncOp::Disable { path } | SyncOp::Enable { path } => crate::hopperd::remote_of(path),
+        SyncOp::Delete { path } | SyncOp::Retire { path, .. } | SyncOp::Disable { path } | SyncOp::Enable { path } => crate::hopperd::remote_of(path),
     });
     if let Some((root, r)) = remote {
         // Local backups (a pull replacing a client file) stay local.
@@ -166,32 +162,30 @@ fn execute_local_watch(ops: Vec<SyncOp>, server_root: &Path, each: &dyn Fn(usize
     crate::retention::schedule(server_root);
     // A pack update sets hundreds of files aside: History's notes once.
     let _notes = crate::backups::batch_notes();
-    ops.into_iter()
-        .enumerate()
-        .map(|(i, op)| {
-            each(i, &op);
-            let r = match &op {
-                SyncOp::Copy { src, dst } => copy(src, dst, &backup_dir),
-                SyncOp::Delete { path } => backup(path, &backup_dir),
-                SyncOp::Disable { path } => disable(path, &backup_dir),
-                SyncOp::Enable { path } => enable(path, &backup_dir),
-            };
-            match r {
-                Ok(backup) => SyncResult {
-                    op,
-                    ok: true,
-                    error: None,
-                    backup,
-                },
-                Err(e) => SyncResult {
-                    op,
-                    ok: false,
-                    error: Some(format!("{e:#}")),
-                    backup: None,
-                },
-            }
-        })
-        .collect()
+    let mut out: Vec<SyncResult> = Vec::with_capacity(ops.len());
+    for (i, op) in ops.into_iter().enumerate() {
+        each(i, &op);
+        let r = match &op {
+            _ if keeps_old(&op, &out) => Err(anyhow::anyhow!(KEPT_OLD)),
+            SyncOp::Copy { src, dst } => copy(src, dst, &backup_dir),
+            SyncOp::Delete { path } | SyncOp::Retire { path, .. } => backup(path, &backup_dir),
+            SyncOp::Disable { path } => disable(path, &backup_dir),
+            SyncOp::Enable { path } => enable(path, &backup_dir),
+        };
+        out.push(match r {
+            Ok(backup) => SyncResult { op, ok: true, error: None, backup },
+            Err(e) => SyncResult { op, ok: false, error: Some(format!("{e:#}")), backup: None },
+        });
+    }
+    out
+}
+
+pub(crate) const KEPT_OLD: &str = "kept, as the new file didn't arrive";
+
+/// Whether `op` retires an old jar whose replacement failed in `done`.
+pub(crate) fn keeps_old(op: &SyncOp, done: &[SyncResult]) -> bool {
+    let SyncOp::Retire { by, .. } = op else { return false };
+    done.iter().any(|r| !r.ok && matches!(&r.op, SyncOp::Copy { dst, .. } if dst == by))
 }
 
 /// Moves `path` into a timestamped folder under `<root>/.hopper-backups`.
@@ -394,6 +388,34 @@ mod tests {
         assert_eq!(fs::read(mods.join("b.jar")).unwrap(), b"on");
         assert!(!mods.join("b.jar.disabled").exists());
         assert_eq!(fs::read(r[0].backup.as_ref().unwrap()).unwrap(), b"old");
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod swap_keeps_tests {
+    use super::*;
+
+    #[test]
+    fn a_swap_whose_new_file_fails_keeps_the_old_one() {
+        let root = std::env::temp_dir().join(format!("hopper-test-swap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mods = root.join("mods");
+        fs::create_dir_all(&mods).unwrap();
+        fs::write(mods.join("a-1.jar"), b"old").unwrap();
+        fs::write(mods.join("gone.jar"), b"x").unwrap();
+        let r = execute(
+            vec![
+                SyncOp::Copy { src: root.join("missing.jar"), dst: mods.join("a-2.jar") },
+                SyncOp::Retire { path: mods.join("a-1.jar"), by: mods.join("a-2.jar") },
+                // A plain removal after a failed copy still happens.
+                SyncOp::Delete { path: mods.join("gone.jar") },
+            ],
+            &root,
+        );
+        assert_eq!(r.iter().map(|r| r.ok).collect::<Vec<_>>(), [false, false, true]);
+        assert_eq!(fs::read(mods.join("a-1.jar")).unwrap(), b"old");
+        assert!(!mods.join("gone.jar").exists());
         let _ = fs::remove_dir_all(&root);
     }
 }

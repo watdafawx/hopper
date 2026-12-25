@@ -114,6 +114,10 @@ pub struct DiffEntry {
 pub enum SyncOp {
     Copy { src: PathBuf, dst: PathBuf },
     Delete { path: PathBuf },
+    /// [`SyncOp::Delete`] of a jar's old copy, left where it is when the copy
+    /// to `by` (planned before it) failed: a mod is never taken out without
+    /// its new file in place.
+    Retire { path: PathBuf, by: PathBuf },
     /// Turns a jar off (renames it to `<name>.disabled`).
     Disable { path: PathBuf },
     /// Turns a jar back on (renames `<name>.disabled` to `path`).

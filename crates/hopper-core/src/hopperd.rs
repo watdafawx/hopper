@@ -1945,6 +1945,7 @@ pub fn execute(
         let step = |done, from| crate::sync::Step { index, count, op: Some(&op), done, total, from };
         watch(step(at, None));
         let r: anyhow::Result<()> = match &op {
+            _ if crate::sync::keeps_old(&op, &out) => Err(anyhow::anyhow!(crate::sync::KEPT_OLD)),
             SyncOp::Copy { src, dst } if is_remote_root(dst) => match remote_rel(root, dst) {
                 Some(rel) => {
                     let fetched = links.get(src).map(|l| {
@@ -1967,22 +1968,22 @@ pub fn execute(
             SyncOp::Copy { src, dst } if is_remote_root(src) => match remote_rel(root, src) {
                 // Through a temp file and the local backups, like a copy.
                 Some(rel) => {
-                    let tmp = std::env::temp_dir().join(format!("hopper-pull-{}", std::process::id()));
-                    let staged = tmp.join(src.file_name().unwrap_or_default());
-                    let r = client.download(&remote.id, &rel, &staged).and_then(|_| {
+                    // A folder of its own: two pulls at once don't delete
+                    // each other's download.
+                    tempfile::tempdir().map_err(anyhow::Error::from).and_then(|tmp| {
+                        let staged = tmp.path().join(src.file_name().unwrap_or_default());
+                        client.download(&remote.id, &rel, &staged)?;
                         let res = crate::sync::execute_local(vec![SyncOp::Copy { src: staged.clone(), dst: dst.clone() }], local_root);
                         match res.into_iter().next() {
                             Some(r) if r.ok => Ok(()),
                             Some(r) => Err(anyhow::anyhow!(r.error.unwrap_or_default())),
                             None => Ok(()),
                         }
-                    });
-                    let _ = std::fs::remove_dir_all(&tmp);
-                    r
+                    })
                 }
                 None => Err(anyhow::anyhow!("{} isn't on this server", src.display())),
             },
-            SyncOp::Delete { path } if is_remote_root(path) => match remote_rel(root, path) {
+            SyncOp::Delete { path } | SyncOp::Retire { path, .. } if is_remote_root(path) => match remote_rel(root, path) {
                 Some(rel) => client.trash(&remote.id, &[rel]).map(|_| ()),
                 None => Err(anyhow::anyhow!("{} isn't on this server", path.display())),
             },
