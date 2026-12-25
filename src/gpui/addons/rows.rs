@@ -404,7 +404,7 @@ impl AddonsView {
                     let file = name.clone();
                     let menu = self.loose_menu(name, cx);
                     let menu2 = menu.clone();
-                    let problem = self.problem_marker(name, cx);
+                    let problem = self.row_problem(name, cx).map(|p| self.problem_marker(name, p, false, cx));
                     h_flex()
                         .id(ElementId::Name(format!("loose:{name}").into()))
                         .h(rems(ROW_H))

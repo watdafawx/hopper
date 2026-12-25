@@ -247,6 +247,12 @@ fn is_zero_u32(n: &u32) -> bool {
 }
 
 impl Addon {
+    /// Whether the player locked the offered `file` out ("Lock 1.2.3"): it
+    /// stays listed, and only installs on purpose.
+    pub fn locks_out(&self, file: &str) -> bool {
+        !self.locked_version.is_empty() && self.locked_version == file
+    }
+
     pub fn folder(&self) -> &'static str {
         folder_for_class(self.class_id)
     }
