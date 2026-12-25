@@ -332,6 +332,17 @@ fn plural(n: usize, one: &str) -> String {
     hopper::words::count(n, one)
 }
 
+/// What deleting `n` backups does, in the panel's words: they go to the
+/// server's trash.
+fn delete_text(n: usize, off_site: bool) -> String {
+    let (moves, it, of) = if n == 1 { ("It moves", "it", "it") } else { ("They move", "them", "them") };
+    let mut t = format!("{moves} to the server's trash (Files › Trash) for 30 days, where you can restore {it}. The server itself isn't touched.");
+    if off_site {
+        t.push_str(&format!(" Off-site copies of {of} go once a newer backup is copied."));
+    }
+    t
+}
+
 /// What a finished restore says: the files put back, what undoing it moved to
 /// the trash or left, and how to undo this one (when it made a copy first).
 fn restored_text(j: &Value) -> String {
@@ -721,12 +732,14 @@ impl BackupsTab {
         };
         let n = list.len();
         let title = if n == 1 { format!("Delete the backup from {}?", when(first.at)) } else { format!("Delete {n} backups?") };
+        // Off-site copies only matter where there are places to copy to.
+        let body = delete_text(n, self.data.ready().is_some_and(|d| !d.places.is_empty()));
         let this = cx.entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, list) = (this.clone(), list.clone());
             alert
                 .title(title.clone())
-                .description(if n == 1 { "It can't be brought back." } else { "They can't be brought back." })
+                .description(body.clone())
                 .confirm()
                 .ok_text("Delete")
                 .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
