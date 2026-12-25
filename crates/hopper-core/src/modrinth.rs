@@ -318,6 +318,21 @@ fn project_type_for(class_id: u32) -> &'static str {
     }
 }
 
+/// Modrinth lists data packs as mods too (project type "mod", loader
+/// "datapack"), so a project asked for from Data packs is taken as its data pack.
+pub fn browse_as(m: &mut cf::Mod, browsing: u32) {
+    if browsing == cf::CLASS_DATAPACKS && m.modrinth.is_some() && m.mr_loaders.iter().any(|l| l == "datapack") {
+        m.class_id = Some(browsing);
+    }
+}
+
+/// Keeps the files that are the data pack, not the same project's mod jars.
+pub fn only_data_pack_files(project: u64, class: u32, files: &mut Vec<cf::File>) {
+    if class == cf::CLASS_DATAPACKS && is_mr(project) {
+        files.retain(|f| f.game_versions.iter().any(|v| v == "datapack"));
+    }
+}
+
 /// "client" | "server" | "both" from Modrinth's side support.
 pub fn env(client_side: &str, server_side: &str) -> &'static str {
     match (client_side, server_side) {
@@ -573,6 +588,10 @@ pub fn search(s: &cf::Search) -> anyhow::Result<(Vec<cf::Mod>, cf::Pagination)> 
                     ..Default::default()
                 },
             );
+            // The search asked for data packs; the hit still says "mod".
+            if s.class_id == cf::CLASS_DATAPACKS {
+                m.class_id = Some(s.class_id);
+            }
             // The newest version, so a page of hits can be looked up at once.
             m.main_file_id = num_id(&latest);
             m
@@ -1224,6 +1243,35 @@ mod side_tests {
         assert!(same_title("AppleSkin", "appleskin"));
         assert!(!same_title("JEI", "Just Enough Items"));
         assert!(!same_title("Waystones", "Fabric Waystones Port"));
+    }
+
+    #[test]
+    fn a_data_pack_that_is_also_a_mod_is_its_data_pack_from_data_packs() {
+        let mr = |loaders: &[&str]| cf::Mod {
+            modrinth: Some("AAAA".into()),
+            class_id: Some(cf::CLASS_MODS),
+            mr_loaders: loaders.iter().map(|l| l.to_string()).collect(),
+            ..Default::default()
+        };
+        let mut m = mr(&["datapack", "fabric"]);
+        browse_as(&mut m, cf::CLASS_MODS);
+        assert_eq!(m.class_id, Some(cf::CLASS_MODS));
+        browse_as(&mut m, cf::CLASS_DATAPACKS);
+        assert_eq!(m.class_id, Some(cf::CLASS_DATAPACKS));
+        let mut only_mod = mr(&["fabric"]);
+        browse_as(&mut only_mod, cf::CLASS_DATAPACKS);
+        assert_eq!(only_mod.class_id, Some(cf::CLASS_MODS));
+
+        let file = |name: &str, tag: &str| cf::File { file_name: name.into(), game_versions: vec!["1.21.1".into(), tag.into()], ..Default::default() };
+        let all = vec![file("a.jar", "Fabric"), file("a.zip", "datapack")];
+        let id = num_id("AAAA");
+        let names = |class| {
+            let mut f = all.clone();
+            only_data_pack_files(id, class, &mut f);
+            f.into_iter().map(|f| f.file_name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(cf::CLASS_DATAPACKS), ["a.zip"]);
+        assert_eq!(names(cf::CLASS_MODS), ["a.jar", "a.zip"]);
     }
 
     #[test]

@@ -313,6 +313,80 @@ fn rel_in(m: &Mirror, p: &Path) -> Option<String> {
     (!s.is_empty() && !s.starts_with(crate::sync::BACKUP_DIR)).then_some(s)
 }
 
+const NOT_SENT: &str = "Changed in Hopper's copy but not on the server: ";
+
+/// Runs `edit`, a change to one file or the top files (settings, start
+/// scripts) of the server folder at `root`. For a server reached over SFTP
+/// or FTP it then sends what changed, the way Sync does: the old file is
+/// kept, History lists it, and a failed upload is an error that leaves
+/// Hopper's copy as the server has it. `file` is the path `edit` writes;
+/// `None` means any of the top files.
+pub fn edit_sent<T>(root: &Path, file: Option<&str>, edit: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    let Some(m) = mirror_of(root) else { return edit() };
+    let mut r = connect(&m.site).context("Couldn't save on the server")?;
+    let (out, results) = edit_with(&mut *r, &m, file, edit)?;
+    crate::history::record(&m.root, "server", &m.root, &results);
+    match results.iter().find(|x| !x.ok) {
+        Some(x) => bail!("Couldn't save on the server: {}", x.error.as_deref().unwrap_or_default().trim_start_matches(NOT_SENT)),
+        None => Ok(out),
+    }
+}
+
+fn edited_files(root: &Path, file: Option<&str>) -> BTreeMap<String, Vec<u8>> {
+    let names: Vec<String> = match file {
+        Some(f) => vec![f.replace('\\', "/").trim_start_matches('/').to_string()],
+        None => std::fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.metadata().is_ok_and(|m| m.is_file() && wanted(&e.file_name().to_string_lossy(), false, m.len())))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect(),
+    };
+    names.into_iter().filter_map(|n| std::fs::read(root.join(&n)).ok().map(|b| (n, b))).collect()
+}
+
+/// [`edit_sent`] over an open connection: what was sent, and how it went.
+fn edit_with<T>(
+    r: &mut dyn Remote,
+    m: &Mirror,
+    file: Option<&str>,
+    edit: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<(T, Vec<SyncResult>)> {
+    // Changed on top of what the server has now, not an old copy of it.
+    fetch(r, m, true).context("Couldn't read the server's files")?;
+    let before = edited_files(&m.root, file);
+    let out = edit()?;
+    let changed: Vec<(String, Vec<u8>)> = edited_files(&m.root, file).into_iter().filter(|(n, b)| before.get(n) != Some(b)).collect();
+    if changed.is_empty() {
+        return Ok((out, Vec::new()));
+    }
+    // Put back as it was, then changed like any synced file, so the old one
+    // is kept and History can show it.
+    let staged = m.root.join(crate::sync::BACKUP_DIR).join(format!("upload-{}", std::process::id()));
+    let restore = |name: &str| match before.get(name) {
+        Some(b) => std::fs::write(m.root.join(name), b),
+        None => std::fs::remove_file(m.root.join(name)),
+    };
+    let mut ops = Vec::new();
+    for (name, bytes) in &changed {
+        let src = staged.join(name);
+        std::fs::create_dir_all(src.parent().unwrap_or(&staged))?;
+        std::fs::write(&src, bytes)?;
+        restore(name)?;
+        ops.push(SyncOp::Copy { src, dst: m.root.join(name) });
+    }
+    let mut results = crate::sync::execute_local(ops, &m.root);
+    push_with(r, m, &mut results);
+    for ((name, _), x) in changed.iter().zip(&results) {
+        if !x.ok {
+            restore(name)?;
+        }
+    }
+    let _ = std::fs::remove_dir_all(&staged);
+    Ok((out, results))
+}
+
 /// Plays the sync's changes to the mirror back on the server. A result whose
 /// change didn't reach the server is marked failed and says so.
 pub fn push(m: &Mirror, results: &mut [SyncResult]) {
@@ -341,7 +415,7 @@ fn server_rel(m: &Mirror, op: &SyncOp) -> Option<String> {
 fn fail_all(m: &Mirror, results: &mut [SyncResult], why: &str) {
     for x in results.iter_mut().filter(|x| x.ok && server_rel(m, &x.op).is_some()) {
         x.ok = false;
-        x.error = Some(format!("Changed in Hopper's copy but not on the server: {why}"));
+        x.error = Some(format!("{NOT_SENT}{why}"));
     }
 }
 
@@ -366,6 +440,8 @@ pub fn push_with(r: &mut dyn Remote, m: &Mirror, results: &mut [SyncResult]) {
         let Some(rel) = server_rel(m, &x.op) else { continue };
         let remote = join(&m.folder, &rel);
         let dir = rel.rsplit_once('/').map(|d| d.0.to_string()).unwrap_or_default();
+        // Where the old file went, to take it back if the new one doesn't arrive.
+        let mut aside = None;
         let step = (|| -> anyhow::Result<()> {
             // Turned off: the jar stays, renamed; an old `.disabled` copy in
             // the way goes to the backups.
@@ -407,7 +483,7 @@ pub fn push_with(r: &mut dyn Remote, m: &Mirror, results: &mut [SyncResult]) {
                 }
                 let name = rel.replace('/', "_");
                 r.rename(&remote, &join(&backups, &name)).with_context(|| format!("keeping a backup of {rel}"))?;
-                idx.remove(&rel);
+                aside = Some((join(&backups, &name), idx.remove(&rel)));
             }
             if let SyncOp::Copy { dst, .. } = &x.op {
                 if !dir.is_empty() {
@@ -424,8 +500,15 @@ pub fn push_with(r: &mut dyn Remote, m: &Mirror, results: &mut [SyncResult]) {
                 }
             }
             Err(e) => {
+                if matches!(x.op, SyncOp::Copy { .. })
+                    && let Some((old, stamp)) = aside
+                    && r.rename(&old, &remote).is_ok()
+                    && let Some(stamp) = stamp
+                {
+                    idx.insert(rel.clone(), stamp);
+                }
                 x.ok = false;
-                x.error = Some(format!("Changed in Hopper's copy but not on the server: {e:#}"));
+                x.error = Some(format!("{NOT_SENT}{e:#}"));
             }
         }
     }
@@ -482,6 +565,7 @@ mod tests {
         dirs: std::collections::HashSet<String>,
         clock: u64,
         log: Vec<String>,
+        fail_put: bool,
     }
 
     impl Fake {
@@ -522,6 +606,7 @@ mod tests {
         }
         fn put(&mut self, local: &Path, path: &str) -> anyhow::Result<()> {
             self.log.push(format!("put {path}"));
+            anyhow::ensure!(!self.fail_put, "disk full");
             let body = std::fs::read_to_string(local)?;
             self.add(path, &body);
             Ok(())
@@ -715,5 +800,31 @@ mod tests {
         f.log.clear();
         assert_eq!(refresh_with(&mut f, &m).unwrap(), 0, "the renamed jar is known");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_saved_setting_reaches_the_server_and_a_failed_one_is_put_back() {
+        let base = std::env::temp_dir().join(format!("hopper-remotefs-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let m = Mirror { root: base.clone(), site: FileSite::default(), folder: "/srv".into() };
+        let mut r = Fake::default();
+        r.add("/srv/server.properties", "motd=old\n");
+        r.add("/srv/eula.txt", "eula=true\n");
+        let file = m.root.join("server.properties");
+
+        let (_, results) = edit_with(&mut r, &m, None, || Ok(std::fs::write(&file, "motd=new\n")?)).unwrap();
+        assert!(results.len() == 1 && results[0].ok, "{:?}", results.iter().map(|x| &x.error).collect::<Vec<_>>());
+        assert_eq!(r.files["/srv/server.properties"].0, b"motd=new\n");
+        let kept = std::fs::read_to_string(results[0].backup.as_ref().unwrap()).unwrap();
+        assert_eq!(kept, "motd=old\n");
+        assert!(!r.log.iter().any(|l| l == "put /srv/eula.txt"));
+
+        r.fail_put = true;
+        let (_, results) = edit_with(&mut r, &m, None, || Ok(std::fs::write(&file, "motd=lost\n")?)).unwrap();
+        assert!(!results[0].ok);
+        assert_eq!(r.files["/srv/server.properties"].0, b"motd=new\n");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "motd=new\n");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

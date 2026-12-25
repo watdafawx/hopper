@@ -562,6 +562,8 @@ pub struct BrowseView {
     hist_projects: HashMap<u64, cf::Mod>,
     /// Pack folders of the target, for (root, resource packs?, mod count).
     pack_targets: Option<(TargetsKey, Vec<(String, String)>)>,
+    /// A paired server's data pack folders, as its panel lists them.
+    server_folders: HashMap<PathBuf, Vec<(String, String)>>,
     /// Installs started here that are still running or just ended.
     pending: Vec<Pending>,
     searched: bool,
@@ -818,6 +820,7 @@ impl BrowseView {
             source_ui: false,
             hist_projects: HashMap::new(),
             pack_targets: None,
+            server_folders: HashMap::new(),
             pending: Vec::new(),
             searched: false,
             pending_query: None,
@@ -1455,8 +1458,32 @@ impl BrowseView {
             self.game_version = inst.game_version.clone();
             self.loader = hopper::install::loader_of(&inst);
         }
+        self.want_server_folders(&root, cx);
         self.target = Some(root);
         self.dest = None;
+    }
+
+    /// Asks a paired server's panel where its data packs can go (the folders
+    /// are on its machine), each time it's picked: worlds come and go.
+    fn want_server_folders(&mut self, root: &Path, cx: &mut Context<Self>) {
+        let Some(h) = crate::store::on_hopper_server(root) else { return };
+        let root = root.to_path_buf();
+        cx.spawn(async move |this, cx| {
+            let r = cx
+                .background_spawn(async move { hopper::hopperd::Client::for_remote(&h)?.datapack_folders(&h.id) })
+                .await;
+            this.update(cx, |this, cx| {
+                match r {
+                    Ok(dirs) => {
+                        this.server_folders.insert(root, dirs);
+                        cx.notify();
+                    }
+                    Err(e) => log::warn!("data pack folders: {e:#}"),
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The instance installs go to, shared with the store until it changes
@@ -2194,7 +2221,8 @@ impl BrowseView {
         // Files for the current Minecraft and loader filters (they follow the
         // target instance); the newest 50 overall are mostly other loaders.
         let gv = self.game_version.clone();
-        let loader = if m.class_id.unwrap_or(cf::CLASS_MODS) == cf::CLASS_MODS {
+        let class = m.class_id.unwrap_or(cf::CLASS_MODS);
+        let loader = if class == cf::CLASS_MODS {
             self.loader
         } else {
             Loader::Any
@@ -2317,7 +2345,8 @@ impl BrowseView {
                 .background_spawn(async move {
                     // The player opened this page: a GitHub mod's files are
                     // asked for again, not taken from a recent answer.
-                    let files = hopper::source::files_checked(id, &gv, loader, hopper::sources::Check::Manual)?;
+                    let mut files = hopper::source::files_checked(id, &gv, loader, hopper::sources::Check::Manual)?;
+                    hopper::modrinth::only_data_pack_files(id, class, &mut files);
                     // Dependencies of the newest release that fits, like
                     // CurseForge's Relations tab.
                     let deps = files
@@ -2918,6 +2947,7 @@ impl BrowseView {
         let browsing = m.class_id.unwrap_or(self.class);
         let pack = hopper::browse::is_modpack(&m, browsing);
         let picked = file.as_ref().map(|f| f.id);
+        let server_file = file.as_ref().map(|f| server_id(f.id, f.modrinth.as_ref().map(|v| v.version_id.as_str())));
         let (pending, _, fetch) = self.install_state(m.id, pack, cx);
         // The download window is on it (or it failed there): show the
         // window, or try again.
@@ -2952,6 +2982,7 @@ impl BrowseView {
         // changes it meanwhile. A modpack makes a new instance.
         let into = target.as_ref().filter(|_| !pack).map(|t| t.root.clone());
         let project = m.id;
+        let server_project = server_id(m.id, m.modrinth.as_deref());
         let pack_name = m.name.clone();
         // Into a server on a Hopper Server: its panel installs the picked
         // file, else the best one.
@@ -2980,8 +3011,8 @@ impl BrowseView {
             Some((at, h)) => Box::new(move |job: &hopper::jobs::Job| {
                 let c = hopper::hopperd::Client::for_remote(&h)?;
                 let mut body = server_install_body(&h.id, browsing, rel);
-                body["project"] = project.to_string().into();
-                body["file"] = picked.map(|f| f.to_string()).into();
+                body["project"] = server_project.into();
+                body["file"] = server_file.into();
                 let v = c.run_job(SERVER_INSTALL, body, job)?;
                 job.detail(v["line"].as_str().unwrap_or_default().to_string());
                 Ok(Msg::InstanceChanged(at))
@@ -3157,12 +3188,18 @@ impl BrowseView {
             .datapack_dest
             .get(&key)
             .cloned();
-        saved.or_else(|| self.pack_targets(inst, rp).first().map(|(_, d)| d.clone()))
+        let targets = self.pack_targets(inst, rp);
+        // A server takes only the folders it lists.
+        let gone = !rp && self.server_folders.contains_key(&inst.root) && !targets.iter().any(|(_, d)| Some(d) == saved.as_ref());
+        saved.filter(|_| !gone).or_else(|| targets.first().map(|(_, d)| d.clone()))
     }
 
     /// Where resource packs (`rp`) or data packs can go in `inst`. Reads
     /// the mods folder, so it is kept until the instance or class changes.
     fn pack_targets(&mut self, inst: &Instance, rp: bool) -> Vec<(String, String)> {
+        if !rp && crate::store::on_hopper_server(&inst.root).is_some() {
+            return self.server_folders.get(&inst.root).cloned().unwrap_or_default();
+        }
         let key = (inst.root.clone(), rp, inst.addons.len());
         if let Some((k, t)) = &self.pack_targets
             && *k == key
@@ -3433,6 +3470,12 @@ impl BrowseView {
                 _ => return None,
             };
             let mut targets = self.pack_targets(inst, rp);
+            // A server's folders are its own: none to browse to, and nothing
+            // to show before its panel has listed them.
+            let server = !rp && crate::store::on_hopper_server(&inst.root).is_some();
+            if server && targets.is_empty() {
+                return None;
+            }
             let current = self.dest_for(inst, cx);
             if let Some(c) = &current
                 && !targets.iter().any(|(_, d)| d == c)
@@ -3446,7 +3489,7 @@ impl BrowseView {
             let items: Vec<(String, bool)> = targets
                 .iter()
                 .map(|(l, d)| (l.clone(), current.as_ref() == Some(d)))
-                .chain([("Other folder…".to_string(), false)])
+                .chain((!server).then(|| ("Other folder…".to_string(), false)))
                 .collect();
             let (view, root, key) = (
                 view.clone(),
@@ -4637,7 +4680,7 @@ impl BrowseView {
                 let failed = format!("{what} didn't install");
                 job.toast(format!("Installed {what}."), failed.clone());
                 let mut body = server_install_body(&h.id, kind, rel);
-                body["projects"] = items.iter().map(|(m, _)| m.id.to_string()).collect::<Vec<_>>().into();
+                body["projects"] = items.iter().map(|(m, _)| server_id(m.id, m.modrinth.as_deref())).collect::<Vec<_>>().into();
                 let v = c.run_job(SERVER_INSTALL, body, job)?;
                 if let Some(title) = v["title"].as_str() {
                     job.toast(title.to_string(), failed);
@@ -7484,6 +7527,12 @@ fn class_label(class: u32) -> (IconName, &'static str) {
 
 /// The panel's install route, the one its own Browse page uses.
 const SERVER_INSTALL: &str = "/browse/install";
+
+/// A project or version as a server is told it: Modrinth's own id, since
+/// Hopper's number for one is only known where it was looked up.
+fn server_id(n: u64, modrinth: Option<&str>) -> String {
+    modrinth.map_or_else(|| n.to_string(), str::to_string)
+}
 
 /// What [`SERVER_INSTALL`] is asked for content of `class` going into server
 /// `id`; `dest` is a data pack's folder inside it (none: the panel's first).

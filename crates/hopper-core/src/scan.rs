@@ -378,6 +378,13 @@ fn looks_like_minecraft_version(s: &str) -> bool {
     minor.parse::<u32>().is_ok_and(|n| (7..=21).contains(&n))
 }
 
+/// "1.7.0" ("1.7.0+mc1.21.1"): Minecraft never names a release "1.N.0", so
+/// where nothing else in a name is a version, this is the mod's.
+fn ends_in_zero(s: &str) -> bool {
+    let n: Vec<&str> = s.split('+').next().unwrap_or("").split('.').collect();
+    n.len() == 3 && n[2] == "0"
+}
+
 /// "not_enough_glyphs-1.21.1-4.5.1.jar" -> "4.5.1",
 /// "ExtendedAE-1.21-2.2.36-neoforge.jar" -> "2.2.36".
 pub fn version_from_file_name(file_name: &str) -> String {
@@ -386,13 +393,17 @@ pub fn version_from_file_name(file_name: &str) -> String {
     let parts: Vec<&str> = name.split('-').collect();
     let noise =
         |s: &str| is_loader_token(s) || is_mc_version_token(s) || looks_like_minecraft_version(s);
-    let Some(start) = (1..parts.len()).find(|&i| looks_like_version(parts[i]) && !noise(parts[i]))
-    else {
+    let find = |noise: &dyn Fn(&str) -> bool| (1..parts.len()).find(|&i| looks_like_version(parts[i]) && !noise(parts[i]));
+    // A second look for "tool-1.21.1-1.7.0", whose own version reads as Minecraft's.
+    let zero = |s: &str| noise(s) && !(looks_like_minecraft_version(s) && ends_in_zero(s));
+    let Some(start) = find(&noise).or_else(|| find(&zero)) else {
         return String::new();
     };
     parts[start..]
         .iter()
-        .filter(|s| !noise(s))
+        .enumerate()
+        .filter(|&(i, s)| i == 0 || !noise(s))
+        .map(|(_, s)| s)
         .copied()
         .collect::<Vec<_>>()
         .join("-")
@@ -409,10 +420,14 @@ pub fn short_version(file_name: &str) -> String {
     };
     let v = v
         .split('+')
-        .filter(|p| {
+        .enumerate()
+        .filter(|&(i, p)| {
+            // The first is the version the name was read from.
+            let own = i == 0 && ends_in_zero(p);
             let p = p.strip_prefix("mc").unwrap_or(p);
-            !p.is_empty() && !is_loader_token(p) && !looks_like_minecraft_version(p)
+            !p.is_empty() && !is_loader_token(p) && (own || !looks_like_minecraft_version(p))
         })
+        .map(|(_, p)| p)
         .collect::<Vec<_>>()
         .join("+");
     // "TNP-Limitless-8-1.78.1" reads as "8-1.78.1": the pack's own number
@@ -710,6 +725,20 @@ displayTest=\"MATCH_VERSION\"
             version_from_file_name("integrateddynamics-1.21.1-neoforge-1.38.0-2266.jar"),
             "1.38.0-2266"
         );
+    }
+
+    #[test]
+    fn a_mod_version_like_1_7_0_is_not_taken_for_minecraft() {
+        for file in [
+            "tool-neoforge-1.21.1-1.7.0.jar",
+            "tool-1.7.0.jar",
+            "tool-1.7.0-neoforge-1.21.1.jar",
+            "tool-neoforge-1.7.0+mc1.21.1.jar",
+        ] {
+            assert_eq!(shown_version(file), "1.7.0", "{file}");
+        }
+        // Beside a plain mod version, "1.21.0" is still the Minecraft one.
+        assert_eq!(shown_version("tool-1.21.0-2.3.jar"), "2.3");
     }
 
     #[test]

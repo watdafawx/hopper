@@ -226,7 +226,8 @@ pub fn best_file(
 ) -> anyhow::Result<Option<cf::File>> {
     let is_mod = class_id.unwrap_or(cf::CLASS_MODS) == cf::CLASS_MODS;
     let loader = if is_mod { loader_of(inst) } else { Loader::Any };
-    let files = crate::source::files(project, &inst.game_version, loader)?;
+    let mut files = crate::source::files(project, &inst.game_version, loader)?;
+    crate::modrinth::only_data_pack_files(project, class_id.unwrap_or(cf::CLASS_MODS), &mut files);
     pick_best(&files, &inst.game_version)
         .map(|f| checked_pick(&files, f, inst, f.release_type, |f| {
             // Website-only/offline files retain their normal install path;

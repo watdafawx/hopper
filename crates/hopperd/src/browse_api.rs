@@ -425,6 +425,8 @@ async fn pack(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Q
                 (m, richtext::parse_description(&d))
             }
         };
+        let mut m = m;
+        modrinth::browse_as(&mut m, class);
         let packs = class == cf::CLASS_MODPACKS;
         if packs {
             anyhow::ensure!(m.class_id.is_none_or(|c| c == cf::CLASS_MODPACKS), "{} isn't a modpack.", m.name);
@@ -474,11 +476,14 @@ async fn versions(State(app): State<Arc<App>>, headers: HeaderMap, method: Metho
         "" => Loader::Any,
         l => Loader::from_loader_id(l),
     };
-    let packs = class_of(&q) == cf::CLASS_MODPACKS;
+    let class = class_of(&q);
+    let packs = class == cf::CLASS_MODPACKS;
     let v = blocking(move || {
         let rows: Vec<Value> = if mr {
             modrinth::versions(&id, &mc, loader)?
                 .iter()
+                // Data packs: not the same project's mod jars.
+                .filter(|v| class != cf::CLASS_DATAPACKS || v.loaders.iter().any(|l| l == "datapack"))
                 .take(200)
                 .map(|v| {
                     let f = modrinth::version_to_file(v);
@@ -553,8 +558,12 @@ pub(crate) fn datapack_dirs(inst: &Instance) -> Vec<(String, String)> {
         let level = hopper_core::hosting::worlds::level_name(&inst.root);
         out.push((format!("World: {level} (active)"), format!("{level}/datapacks")));
     }
-    // Global folders; a server's worlds aren't under saves/.
-    out.extend(instance_ops::datapack_targets(inst).into_iter().filter(|(_, d)| !d.starts_with("saves/")));
+    // Global folders; the worlds it also names are listed above.
+    let more: Vec<_> = instance_ops::datapack_targets(inst)
+        .into_iter()
+        .filter(|(_, d)| !d.starts_with("saves/") && !out.iter().any(|o| o.1 == *d))
+        .collect();
+    out.extend(more);
     out
 }
 
@@ -592,7 +601,12 @@ impl Id {
     fn num(&self) -> Option<u64> {
         match self {
             Id::N(n) => Some(*n),
-            Id::S(s) => s.trim().parse().ok(),
+            // A Modrinth id as Modrinth writes it: Hopper's number for one
+            // means nothing to a server that hasn't looked the project up.
+            Id::S(s) => {
+                let s = s.trim();
+                s.parse().ok().or_else(|| (s.len() == 8 && s.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| modrinth::num_id(s)))
+            }
         }
         .filter(|n| *n != 0)
     }
@@ -662,7 +676,8 @@ async fn install_into(State(app): State<Arc<App>>, headers: HeaderMap, method: M
             let mut items = Vec::new();
             for (i, id) in many.iter().enumerate() {
                 job.detail(format!("Looking up {} of {}", i + 1, many.len()));
-                let m = hopper_core::source::get_mod(*id)?;
+                let mut m = hopper_core::source::get_mod(*id)?;
+                modrinth::browse_as(&mut m, class);
                 anyhow::ensure!(m.class_id.unwrap_or(class) == class, "{} isn't a {}.", m.name, if class == cf::CLASS_MODS { "mod" } else { "data pack" });
                 items.push((m, dest.clone()));
             }
@@ -670,7 +685,8 @@ async fn install_into(State(app): State<Arc<App>>, headers: HeaderMap, method: M
             log::info!("{}: {}", e.name, done.title);
             return Ok(json!({ "title": done.title, "body": done.body, "restart_needed": e.server.state().is_alive(), "files": done.files }));
         }
-        let m = hopper_core::source::get_mod(project.unwrap_or_default())?;
+        let mut m = hopper_core::source::get_mod(project.unwrap_or_default())?;
+        modrinth::browse_as(&mut m, class);
         let kind = m.class_id.unwrap_or(class);
         anyhow::ensure!(kind == class, "{} isn't a {}.", m.name, if class == cf::CLASS_MODS { "mod" } else { "data pack" });
         let file = match file {
@@ -792,6 +808,30 @@ mod tests {
                 assert!(c.as_array().unwrap().iter().all(ok), "{r}");
             }
         }
+    }
+
+    #[test]
+    fn each_data_pack_folder_is_listed_once() {
+        let root = std::env::temp_dir().join(format!("hopperd-dpdirs-{}", std::process::id()));
+        for d in ["world", "extra"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+            std::fs::write(root.join(d).join("level.dat"), "x").unwrap();
+        }
+        std::fs::create_dir_all(root.join("config/paxi/datapacks")).unwrap();
+        std::fs::write(root.join("server.properties"), "level-name=world\n").unwrap();
+        let inst = Instance { root: root.clone(), ..Default::default() };
+        let dirs: Vec<String> = datapack_dirs(&inst).into_iter().map(|d| d.1).collect();
+        assert_eq!(dirs, ["world/datapacks", "extra/datapacks", "config/paxi/datapacks"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_modrinth_id_is_taken_as_written() {
+        let n = Id::S("8oi3bsk5".into()).num().unwrap();
+        assert!(modrinth::is_mr(n));
+        assert_eq!(modrinth::real_id(n).unwrap(), "8oi3bsk5");
+        assert_eq!(Id::S("238222".into()).num(), Some(238222));
+        assert_eq!(Id::S("not one".into()).num(), None);
     }
 
     #[test]
