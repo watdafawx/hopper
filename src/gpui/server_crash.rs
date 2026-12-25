@@ -233,6 +233,20 @@ impl CrashStrip {
         self.crash.as_ref().and_then(|c| c.as_ref())
     }
 
+    /// What the card says of crash `c` of the server in `root`, once read and
+    /// when it names mods: one line for the Server tab and the library.
+    pub fn card_line(&self, root: &Path, c: &Crash) -> Option<String> {
+        let card = self.card.as_ref().filter(|_| self.root.as_deref() == Some(root) && self.crash().is_some_and(|x| x.source == c.source && x.when == c.when))?;
+        if matches!(card.verdict, hopper::crashdetect::Verdict::Unsure) {
+            return None;
+        }
+        let name = |f: &str| {
+            let said = card.verdict.candidates().into_iter().find(|x| x.m.file_name == f && !x.m.name.is_empty());
+            said.map_or_else(|| f.trim_end_matches(".disabled").trim_end_matches(".jar").to_string(), |x| x.m.name.clone())
+        };
+        Some(hopper::crashdetect::crash_notice(card, c, &name).line)
+    }
+
     fn fix_back(&mut self, ch: Changed, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
         self.busy = true;

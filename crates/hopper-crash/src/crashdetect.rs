@@ -1644,7 +1644,8 @@ pub fn verdict(c: &Crash, name: &dyn Fn(&Suspect) -> String) -> String {
     if c.stuck {
         // A stuck start isn't a crash: say so first.
         let likely: Vec<String> = c.suspects.iter().filter(|s| s.certainty <= Certainty::Likely && !s.knock_on).map(|s| name(s)).collect();
-        return if likely.is_empty() { "Stuck start".into() } else { format!("Stuck start: likely {}", likely.join(", ")) };
+        // More than three is too many to name, as on the card.
+        return if likely.is_empty() || likely.len() > 3 { "Stuck start".into() } else { format!("Stuck start: likely {}", likely.join(", ")) };
     }
     // The lead first, so the row names the mod the card does.
     let lead = lead(c).filter(|s| s.certainty != Certainty::Possible);

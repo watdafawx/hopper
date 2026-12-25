@@ -140,6 +140,7 @@ impl Store {
             panel_stats: HashMap::new(),
             folder_servers: Vec::new(),
             panel_servers: HashMap::new(),
+            panel_last: HashMap::new(),
             panel_asked: HashMap::new(),
             node_heads: HashMap::new(),
             site_servers: HashMap::new(),

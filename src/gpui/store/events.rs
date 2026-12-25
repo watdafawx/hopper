@@ -388,10 +388,7 @@ impl Store {
             Msg::LiveCrash(root, c) => {
                 hopper::crashdetect::save(&root, &c);
                 self.live_told.insert(root.clone(), c.source.clone());
-                if let Some(i) = self.instances.iter().find(|i| i.root == root) {
-                    let top = self.top_suspect(i, &c);
-                    cx.emit(StoreEvent::GameCrashed(i.name.clone(), top, true));
-                }
+                self.tell_crash(&root, &c, true, cx);
                 self.crashes.insert(root, Some(c));
                 cx.notify();
             }
@@ -422,11 +419,10 @@ impl Store {
                         hopper::crashdetect::mark_good_run(&root);
                     }
                 }
-                if let (Some(c), Some(i)) = (&c, self.instances.iter().find(|i| i.root == root))
+                if let Some(c) = &c
                     && told.as_ref() != Some(&c.source)
                 {
-                    let top = self.top_suspect(i, c);
-                    cx.emit(StoreEvent::GameCrashed(i.name.clone(), top, false));
+                    self.tell_crash(&root, c, false, cx);
                 }
                 self.crashes.insert(root, c);
                 cx.notify();
@@ -641,6 +637,9 @@ impl Store {
                 self.panel_asked.remove(&panel);
                 // A panel turned off while it was asked: its answer is dropped.
                 if self.settings.hopper_panels_on().any(|p| p.id == panel) {
+                    if let Ok(list) = &list {
+                        self.panel_last.insert(panel.clone(), list.clone());
+                    }
                     self.panel_servers.insert(panel, list);
                 }
                 self.merge_servers(cx);

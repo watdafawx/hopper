@@ -651,13 +651,15 @@ impl ServerLogsView {
         let running_now = crate::rigsync::server_online(self.store.read(cx), None, root);
         let path = root.join(&r.rel);
         let times = self.crashes.times(&r.rel);
+        let stuck = hopper::stuckfile::is_stuck(&path);
+        let what_happened = if stuck { "The server got stuck starting" } else { "The server crashed" };
         let head = |title: &'static str, share: Option<AnyElement>, cx: &mut Context<Self>| {
             crash_list::card_head(title, r.modified, times, share.into_iter().chain([crash_list::open_button(path.clone())]).collect(), cx)
         };
         let card = match self.cards.get(&r.rel) {
             None | Some(None) => {
                 return crash_list::frame(cx)
-                    .child(head("The server crashed", None, cx))
+                    .child(head(what_happened, None, cx))
                     .child(h_flex().gap_2().child(Spinner::new().small()).child(widgets::caption("Reading the report", cx)))
                     .into_any_element();
             }
@@ -665,7 +667,7 @@ impl ServerLogsView {
                 let e = e.clone();
                 let share = crash_list::share_menu(self, &r.rel, Some(""), false, cx);
                 return crash_list::frame(cx)
-                    .child(head("The server crashed", Some(share), cx))
+                    .child(head(what_happened, Some(share), cx))
                     .child(crate::crash_view::note_text(format!("Hopper couldn't read this report: {e}"), cx))
                     .into_any_element();
             }
@@ -674,7 +676,7 @@ impl ServerLogsView {
         let Some(c) = card.crash else {
             let share = crash_list::share_menu(self, &r.rel, Some(""), false, cx);
             return crash_list::frame(cx)
-                .child(head("The server crashed", Some(share), cx))
+                .child(head(what_happened, Some(share), cx))
                 .child(div().text_xl().font_semibold().child("Hopper couldn't tell what went wrong"))
                 .child(widgets::caption("The report below has the details. Share it if you want help with it.", cx).whitespace_normal())
                 .into_any_element();

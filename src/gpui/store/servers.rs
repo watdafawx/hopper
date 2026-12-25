@@ -323,6 +323,7 @@ impl Store {
         let ids: Vec<String> = self.settings.hopper_panels_on().map(|p| p.id.clone()).collect();
         let before = self.panel_servers.len();
         self.panel_servers.retain(|k, _| ids.contains(k));
+        self.panel_last.retain(|k, _| ids.contains(k));
         self.panel_asked.retain(|k, _| ids.contains(k));
         self.node_heads.retain(|k, _| ids.contains(k));
         if self.panel_servers.len() != before {
@@ -337,6 +338,7 @@ impl Store {
                     self.spawn(move || panel_slow::list_servers(id, &client))
                 }
                 None => {
+                    self.panel_last.remove(&id);
                     self.panel_servers.insert(id, Err("Not paired. Pair it again in Settings › Servers.".into()));
                 }
             }
@@ -378,7 +380,7 @@ impl Store {
             .collect();
         let mut out: Vec<ServerInfo> = Vec::new();
         for p in self.settings.hopper_panels_on() {
-            if let Some(Ok(list)) = self.panel_servers.get(&p.id) {
+            if let Some(list) = self.panel_last.get(&p.id) {
                 out.extend(list.iter().cloned());
             }
         }

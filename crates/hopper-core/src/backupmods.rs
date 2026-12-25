@@ -134,6 +134,13 @@ pub fn world_of(file: &BackupFile) -> Option<&str> {
     (!head.is_empty()).then_some(head)
 }
 
+/// The folder under `root` a restore of `file` replaces: the world it was
+/// taken of, never whatever `level-name` points at now (another world by
+/// then would be lost under this one's name).
+pub fn world_dir(root: &Path, file: &BackupFile) -> Option<PathBuf> {
+    world_of(file).map(|w| root.join(w))
+}
+
 impl ModBackups {
     /// The backups by the world folder they hold, newest first, in the order
     /// each world first shows (its newest backup); "" for those lying
@@ -449,6 +456,14 @@ mod tests {
             z.write_all(f.as_bytes()).unwrap();
         }
         z.finish().unwrap();
+    }
+
+    #[test]
+    fn a_backup_restores_over_its_own_world() {
+        let f = |name: &str| BackupFile { path: PathBuf::new(), name: name.into(), size: 1, modified: 0 };
+        let root = Path::new("srv");
+        assert_eq!(world_dir(root, &f("old/2026.zip")), Some(root.join("old")));
+        assert_eq!(world_dir(root, &f("2026.zip")), None, "nothing says which world");
     }
 
     #[test]

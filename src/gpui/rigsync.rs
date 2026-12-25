@@ -665,6 +665,12 @@ impl SyncPanel {
         (self.server.as_deref() == Some(root) && self.diff.is_some() && !self.checking_crash).then_some(self.crash.as_ref())
     }
 
+    /// Why the server in `root` crashed, in one line: as sure as the card
+    /// once that is read ([`crash_reason`] until then).
+    pub fn crash_line(&self, root: &Path, c: &ServerCrash, cx: &App) -> String {
+        self.strip.read(cx).card_line(root, c).unwrap_or_else(|| crash_reason(c))
+    }
+
     /// The server's console, when a panel is set up.
     pub fn open_console(&mut self, cx: &mut Context<Self>) {
         let section = if self.control.read(cx).configured(cx) { Section::Console } else { Section::Mods };
@@ -2181,7 +2187,7 @@ impl SyncPanel {
         let question = (!busy).then(|| self.card_question(online, cx)).flatten();
         // The server: its name and state, why its last start crashed, and
         // its controls.
-        let reason = self.crash.as_ref().filter(|_| !online).map(crash_reason);
+        let reason = self.crash.as_ref().filter(|_| !online).map(|c| self.crash_line(&server.root, c, cx));
         let ping = self.store.read(cx).status(&server.root).and_then(|s| s.ms());
         let (tps, players) = self.live_figures(&server.root, cx);
         // While it runs: players, TPS and ping as three equal tiles, each
