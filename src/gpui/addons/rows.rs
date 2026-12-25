@@ -619,37 +619,32 @@ impl AddonsView {
                 "Add mods",
             ),
         };
-        // A Hopper Server's data packs are added in its web UI for now
-        // (Browse installs into it through its mods route only).
-        let can_add = !(self.remote && self.class == cf::CLASS_DATAPACKS);
         // With mods from links on, the empty tab offers that way too: the
         // Add content menu that holds it only shows once something is listed.
-        let links = can_add && self.links_menu(cx);
-        widgets::empty_state(icon, title, Some(body.into()), cx).when(can_add, |d| {
-            d.child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        Button::new("empty-add")
+        let links = self.links_menu(cx);
+        widgets::empty_state(icon, title, Some(body.into()), cx).child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .justify_center()
+                .child(
+                    Button::new("empty-add")
+                        .small()
+                        .primary()
+                        .icon(IconName::Plus)
+                        .label(add)
+                        .on_click(cx.listener(|this, _, _, cx| this.add_content(cx))),
+                )
+                .when(links, |r| {
+                    r.child(
+                        Button::new("empty-add-link")
                             .small()
-                            .primary()
-                            .icon(IconName::Plus)
-                            .label(add)
-                            .on_click(cx.listener(|this, _, _, cx| this.add_content(cx))),
+                            .outline()
+                            .icon(IconName::Link)
+                            .label("From GitHub or a link…")
+                            .on_click(cx.listener(|this, _, window, cx| this.add_from_link(window, cx))),
                     )
-                    .when(links, |r| {
-                        r.child(
-                            Button::new("empty-add-link")
-                                .small()
-                                .outline()
-                                .icon(IconName::Link)
-                                .label("From GitHub or a link…")
-                                .on_click(cx.listener(|this, _, window, cx| this.add_from_link(window, cx))),
-                        )
-                    }),
-            )
-        })
+                }),
+        )
     }
 }

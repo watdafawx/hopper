@@ -413,6 +413,18 @@ fn undo_record(inst: &mut Instance, f: &Saved, did: crate::actor::Did, key: &str
         return undo_java(inst, f, key);
     }
     let _quiet = crate::actor::undoing(&inst.root);
+    // A pack in a folder of its own: it goes to History like a removal.
+    if key.starts_with(crate::actor::PACK_KEY) {
+        let path = inst.root.join(&f.restore_to);
+        let off = PathBuf::from(format!("{}.disabled", path.display()));
+        if let Some(p) = [path.clone(), off].into_iter().find(|p| p.exists()) {
+            crate::sync::backup_into(&inst.root, &p)?;
+        }
+        if let Some(dir) = f.path.parent() {
+            crate::actor::forget_record(dir, key, did);
+        }
+        return Ok(path);
+    }
     let at = inst
         .addons
         .iter()
@@ -769,6 +781,36 @@ mod tests {
             set(100, vec![saved("towers-1.2.jar", Change::Switched, Some("towers-1.3.0.jar"))]),
         ];
         assert!(brought_by(&sets, "towers-1.3.0.jar").is_none());
+    }
+
+    /// A data pack isn't in the instance's mod list: History still has its
+    /// add, under its own folder, and Undo takes the file out again.
+    #[test]
+    fn an_added_data_pack_is_in_history_and_undoes() {
+        use crate::backups::Change;
+        crate::actor::record_in_tests();
+        let dir = std::env::temp_dir().join(format!("hopper-undo-pack-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let pack = dir.join("world/datapacks/Terra-1.0.zip");
+        fs::create_dir_all(pack.parent().unwrap()).unwrap();
+        fs::write(&pack, b"pack").unwrap();
+        let m = cf::Mod { id: 5, name: "Terra".into(), ..Default::default() };
+        let f = cf::File { id: 9, file_name: "Terra-1.0.zip".into(), ..Default::default() };
+        {
+            let _row = crate::actor::batch(&dir, crate::actor::Who::panel("sam"));
+            crate::actor::note_pack_added(&dir, &pack, &m, &f, cf::CLASS_DATAPACKS);
+        }
+        let sets = crate::backups::history(&dir);
+        let entry = &sets[0].files[0];
+        assert_eq!((entry.change, entry.restore_to.as_str()), (Change::Added, "world/datapacks/Terra-1.0.zip"));
+        assert_eq!(entry.who.as_ref().unwrap().name, "sam");
+        let mut inst = Instance { root: dir.clone(), ..Default::default() };
+        undo(&mut inst, entry).unwrap();
+        assert!(!pack.exists());
+        let after = crate::backups::history(&dir);
+        assert!(after.iter().flat_map(|s| &s.files).all(|f| f.record.is_none()), "{after:?}");
+        assert!(after.iter().flat_map(|s| &s.files).any(|f| f.restore_to == "world/datapacks/Terra-1.0.zip" && f.path.is_file()));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

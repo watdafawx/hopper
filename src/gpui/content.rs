@@ -589,26 +589,22 @@ impl WorldsView {
         rel: String,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        // Browse installs into folders on this PC only.
-        let can_add = self.target().is_none_or(|t| t.local.is_some());
         h_flex()
             .gap_2()
-            .when(can_add, |r| {
-                r.child(
-                    Button::new(ElementId::Name(format!("dp-add:{id}").into()))
-                        .xsmall()
-                        .outline()
-                        .icon(IconName::Plus)
-                        .label("Add data packs")
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(ContentEvent::Browse {
-                                class: hopper::cf::CLASS_DATAPACKS,
-                                dest: Some(rel.clone()),
-                            })
-                        })),
-                )
-            })
+            .child(
+                Button::new(ElementId::Name(format!("dp-add:{id}").into()))
+                    .xsmall()
+                    .outline()
+                    .icon(IconName::Plus)
+                    .label("Add data packs")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(ContentEvent::Browse {
+                            class: hopper::cf::CLASS_DATAPACKS,
+                            dest: Some(rel.clone()),
+                        })
+                    })),
+            )
             .child(
                 Button::new(ElementId::Name(format!("dp-open:{id}").into()))
                     .xsmall()

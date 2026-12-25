@@ -355,6 +355,33 @@ pub fn note_java(root: &Path, what: &str, name: &str, before: &str, says: &str, 
     fs::write(dir.join(RECORDS_FILE), serde_json::to_vec_pretty(&all).unwrap_or_default())
 }
 
+/// Starts the key of a pack added into a folder of its own (a world's
+/// `datapacks/`, Paxi's), followed by its path inside the instance: the
+/// instance doesn't list those, so History can't find them by mod.
+pub const PACK_KEY: &str = "pack:";
+
+/// Notes in History that the pack at `path` was added, as a mod install is.
+pub(crate) fn note_pack_added(root: &Path, path: &Path, m: &crate::cf::Mod, f: &crate::cf::File, class: u32) {
+    if !recording() {
+        return;
+    }
+    let (Ok(rel), Some(t)) = (path.strip_prefix(root), settings_tag(root)) else { return };
+    let addon = Addon {
+        name: m.name.clone(),
+        file_name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        project_id: m.id,
+        file_id: f.id,
+        class_id: class,
+        enabled: true,
+        mr_project: m.modrinth.clone().unwrap_or_default(),
+        mr_version: f.modrinth.as_ref().map(|v| v.version_id.clone()).unwrap_or_default(),
+        source: f.source.as_ref().map(|s| s.source.clone()),
+        ..Default::default()
+    };
+    let key = format!("{PACK_KEY}{}", rel.to_string_lossy().replace('\\', "/"));
+    write_records(root, vec![Record { did: Did::Added, key, addon, who: t.who, batch: t.batch, via: String::new(), note: String::new(), put: true }]);
+}
+
 /// The batch of the Undo running on `root` on this thread, if one is.
 fn undo_batch(root: &Path) -> Option<String> {
     let r = norm(root);
