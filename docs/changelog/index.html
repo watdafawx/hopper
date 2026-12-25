@@ -148,6 +148,25 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-129-0"><div class="relhead"><h2>Hopper 0.129.0 · Hopper Server 0.105.0</h2><span class="when">25 Dec 2026</span></div>
+<article class="cl">
+      <h3>The desktop can do what the web panel does</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>Changing a server's Minecraft version, moving files or reading the whole log meant opening the web panel.</dd><dt>After</dt><dd>Version and loader changes with Undo, one Settings view for every server, new, copy, move and folder upload in Files, the whole log with Share, and <strong>Keep using this copy</strong>.</dd></dl>
+      <p><a href="img/0.129.0-server-files-menu.jpg"><img src="img/t/0.129.0-server-files-menu.jpg" alt="The server Files tab with its new right-click menu" width="640" height="400" loading="lazy"></a></p>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Seen on screen with throwaway servers. No server or game was started.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Friends and pack updates</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>Two people changing a group's pack at once could mix their mods.</dd><dt>After</dt><dd>Nothing moves until you pick a version, and before a pack update you see what each friend gets.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Covered by tests. Not tried between two real PCs.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Browse, mods and crash cards</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>Data packs could land in the wrong folder, a cancelled replace still uploaded files, and a crash card had little to do.</dd><dt>After</dt><dd>Data packs go where you choose, Cancel uploads nothing, and the crash card can update or remove a mod with Undo.</dd></dl>
+      <div><span class="tag ok">seen on screen</span><ul class="tested"><li>With throwaway servers and made-up crash reports.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Stronger checks</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>A link could point Hopper Server at its own network, and a saved modpack was reused unchecked.</dd><dt>After</dt><dd>Private addresses are refused, saved modpacks and pack versions are checked, and backup locations are no longer sent out. Updating is recommended.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Link blocking tried on a throwaway server; the rest is covered by tests.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-128-2"><div class="relhead"><h2>Hopper 0.128.2 · Hopper Server 0.104.1</h2><span class="when">25 Dec 2026</span></div>
 <article class="cl">
       <h3>Replacing a mod keeps it safe</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>A failed copy could lose a mod, and a newer jar came back unlocked and on.</dd><dt>After</dt><dd>The old jar stays until the new one is in. Lock, off switch and date carry over, and dropping on a server asks what to do.</dd></dl>
