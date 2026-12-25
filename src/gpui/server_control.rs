@@ -818,6 +818,7 @@ impl ServerControl {
             (None, None) => (widgets::chip(cx.theme().muted_foreground), "…"),
         };
         let success = theme.success;
+        let blocked = stats.as_ref().and_then(|s| s.start_blocked.clone());
         h_flex()
             .gap_2()
             // The hero (its page's pill names the state): only a transition
@@ -861,7 +862,8 @@ impl ServerControl {
                             .icon(IconName::Play)
                             .label("Start")
                             .min_w_24()
-                            .disabled(busy.is_some())
+                            .disabled(busy.is_some() || blocked.is_some())
+                            .when_some(blocked.clone(), |b, why| b.tooltip(why))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.request(PanelAction::Start, window, cx)
                             })),
@@ -877,7 +879,8 @@ impl ServerControl {
                             .outline()
                             .icon(gpui_kit::component::Icon::new(IconName::Play).text_color(success))
                             .label("Start")
-                            .disabled(busy.is_some())
+                            .disabled(busy.is_some() || blocked.is_some())
+                            .when_some(blocked.clone(), |b, why| b.tooltip(why))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.request(PanelAction::Start, window, cx)
                             })),
@@ -913,6 +916,7 @@ impl ServerControl {
     fn card_controls(&self, busy: Option<PanelAction>, running: bool, cx: &mut Context<Self>) -> AnyElement {
         let success = cx.theme().success;
         let words = self.card_fit.level() == 0;
+        let blocked = self.stats.as_ref().and_then(|s| s.as_ref().ok()).and_then(|s| s.start_blocked.clone());
         let row = h_flex()
             .w_full()
             .gap_2()
@@ -945,7 +949,8 @@ impl ServerControl {
                             .outline()
                             .icon(gpui_kit::component::Icon::new(IconName::Play).text_color(success))
                             .label("Start")
-                            .disabled(busy.is_some())
+                            .disabled(busy.is_some() || blocked.is_some())
+                            .when_some(blocked, |b, why| b.tooltip(why))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ControlEvent::Card(PanelAction::Start)))),
                     )
                 }

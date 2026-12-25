@@ -71,6 +71,16 @@ fn mem(bytes: u64) -> String {
     }
 }
 
+/// Why Start is off for this server, in the panel page's words (the panel
+/// refuses it too).
+fn start_blocked(v: &Value) -> Option<String> {
+    if v["sending"].as_bool() == Some(true) {
+        return Some("Its files are being sent to another panel. Start it once that's done.".into());
+    }
+    let to = v["moved"].as_object()?.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).unwrap_or("another panel");
+    Some(format!("This copy was moved to {to}. Choose Keep using this copy to start it here."))
+}
+
 /// hopperd's server summary as Hopper's stats.
 fn stats_from(v: &Value, total_mem: u64) -> PanelStats {
     let state = v["state"].as_str().unwrap_or("stopped");
@@ -98,6 +108,7 @@ fn stats_from(v: &Value, total_mem: u64) -> PanelStats {
         via: None,
         icon: v["icon"].as_u64(),
         stopping: state == "stopping",
+        start_blocked: start_blocked(v),
         mods_stamp: v["mods_stamp"].as_u64(),
         // Older Hopper Servers don't say: no notice for them.
         rcon_off: v["rcon"].as_bool() == Some(false),
@@ -209,6 +220,18 @@ impl ServerPanel for HopperServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_is_off_for_a_sent_or_moved_server() {
+        use serde_json::json;
+        assert_eq!(start_blocked(&json!({ "moved": null, "sending": false })), None);
+        assert_eq!(start_blocked(&json!({})), None);
+        assert!(start_blocked(&json!({ "sending": true })).unwrap().contains("being sent"));
+        assert_eq!(
+            start_blocked(&json!({ "moved": { "to": "vm-a", "at": 1 } })).unwrap(),
+            "This copy was moved to vm-a. Choose Keep using this copy to start it here."
+        );
+    }
 
     #[test]
     fn tps_from_alerts() {

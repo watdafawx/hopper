@@ -35,6 +35,13 @@ fn parse(v: &Value) -> Loaded {
     }
 }
 
+pub enum ScheduleEvent {
+    /// Settings › Address, where sleep is set.
+    Address,
+}
+
+impl EventEmitter<ScheduleEvent> for ScheduleTab {}
+
 pub struct ScheduleTab {
     store: Entity<Store>,
     target: Option<Target>,
@@ -47,8 +54,9 @@ pub struct ScheduleTab {
     max_crashes: Entity<InputState>,
     backup_hours: Entity<InputState>,
     backup_unit_mins: bool,
-    backup_keep: Entity<InputState>,
     saving: bool,
+    /// The server sleeps after this many minutes with nobody on; 0: never.
+    sleep_minutes: u32,
     error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -62,9 +70,8 @@ impl ScheduleTab {
         let warn_at = mk(window, cx, "10, 5, 1");
         let max_crashes = mk(window, cx, "3");
         let backup_hours = mk(window, cx, "0");
-        let backup_keep = mk(window, cx, "12");
         let mut subs = Vec::new();
-        for (i, input) in [&restart_at, &warn_at, &max_crashes, &backup_hours, &backup_keep].into_iter().enumerate() {
+        for (i, input) in [&restart_at, &warn_at, &max_crashes, &backup_hours].into_iter().enumerate() {
             subs.push(cx.subscribe(input, move |this, state, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
                     let text = state.read(cx).value().trim().to_string();
@@ -84,8 +91,8 @@ impl ScheduleTab {
             max_crashes,
             backup_hours,
             backup_unit_mins: false,
-            backup_keep,
             saving: false,
+            sleep_minutes: 0,
             error: None,
             _subscriptions: subs,
         }
@@ -106,15 +113,10 @@ impl ScheduleTab {
                     self.sched.max_crash_restarts = n;
                 }
             }
-            3 => {
+            _ => {
                 if let Some(n) = n {
                     let mins = if self.backup_unit_mins { n.min(10_080) } else { n.min(168).saturating_mul(60) };
                     self.sched.set_backup_interval_minutes(mins);
-                }
-            }
-            _ => {
-                if let Some(n) = n {
-                    self.sched.backup_keep = n;
                 }
             }
         }
@@ -177,9 +179,8 @@ impl ScheduleTab {
             warn,
             s.max_crash_restarts.to_string(),
             iv_val.to_string(),
-            s.backup_keep.to_string(),
         ];
-        for (input, v) in [&self.restart_at, &self.warn_at, &self.max_crashes, &self.backup_hours, &self.backup_keep]
+        for (input, v) in [&self.restart_at, &self.warn_at, &self.max_crashes, &self.backup_hours]
             .into_iter()
             .zip(vals)
         {
@@ -211,6 +212,14 @@ impl ScheduleTab {
         self.error = None;
         self.fill_inputs(window, cx);
         cx.notify();
+    }
+
+    /// The Servers page's word on whether the server sleeps.
+    pub fn set_sleep(&mut self, minutes: u32, cx: &mut Context<Self>) {
+        if self.sleep_minutes != minutes {
+            self.sleep_minutes = minutes;
+            cx.notify();
+        }
     }
 
     /// Edits not saved yet: a change made elsewhere doesn't replace them.
@@ -352,12 +361,6 @@ impl Render for ScheduleTab {
                     ),
             )
             .child(
-                Field::new()
-                    .label("Backups kept")
-                    .description("Older scheduled backups are deleted.")
-                    .child(widgets::wheel_number(&self.backup_keep, Some(1.), Some(500.), 1., true, Input::new(&self.backup_keep).small()).w_24()),
-            )
-            .child(
                 Field::new().label("What they hold").child(div().w_48().child(widgets::picker(
                     "sched-backup-scope",
                     current.to_string(),
@@ -386,7 +389,11 @@ impl Render for ScheduleTab {
                                 cx.notify();
                             })),
                     ),
-            );
+            )
+            .child(Field::new().label("Which ones are kept").description(format!(
+                "Set in the Backups tab: latest {}, plus optional daily and weekly checkpoints.",
+                self.sched.backup_keep
+            )));
 
         // A server on this PC follows its schedule through Hopper itself.
         let here = self.target.as_ref().is_some_and(|t| t.local.is_some());
@@ -401,6 +408,24 @@ impl Render for ScheduleTab {
                     })),
             ),
         );
+
+        // Sleep is set with the server's address, as on the panel.
+        let startup = startup.when(self.sleep_minutes > 0, |f| {
+            f.child(
+                Field::new()
+                    .label("Sleep")
+                    .description(format!("Stops after {} min with nobody on, and starts when someone joins.", self.sleep_minutes))
+                    .child(
+                        h_flex().child(
+                            Button::new("schedule-sleep")
+                                .link()
+                                .small()
+                                .label("Settings › Address")
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(ScheduleEvent::Address))),
+                        ),
+                    ),
+            )
+        });
 
         let gave_up = l.gave_up.clone();
         let saving = self.saving;

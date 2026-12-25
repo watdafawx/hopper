@@ -155,6 +155,9 @@ pub struct PanelStats {
     pub icon: Option<u64>,
     /// Stopping (asked to, waiting for Java to end).
     pub stopping: bool,
+    /// Why Start is off: the server's files are being sent to another panel,
+    /// or it was moved away (Hopper Server, Hopper's own servers).
+    pub start_blocked: Option<String>,
     /// The mods folder's fingerprint ([`crate::server::mods_stamp`]), from
     /// panels that send it (Hopper Server, Hopper's own servers): mods
     /// changed there show up without a manual refresh.

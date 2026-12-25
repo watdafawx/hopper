@@ -146,7 +146,7 @@
         <button class:on={s.backup_scope === 'full'} onclick={() => (s.backup_scope = 'full')}>Everything</button>
       </div></div>
     <div class="f"><div><div>When idle</div><div class="tiny muted">Avoids churning keep slots overnight when nobody is on.</div></div>
-      <label class="row"><span class="switch"><input type="checkbox" bind:checked={s.backup_skip_idle} /><span></span></span><span class="small">Skip if nothing changed</span></label></div>
+      <label class="row"><span class="switch"><input type="checkbox" bind:checked={s.backup_skip_idle} /><span></span></span><span class="small">Skip if nobody played and nothing changed</span></label></div>
     <div class="f"><div><div>Which ones are kept</div><div class="tiny muted">Set in the Backups tab: latest {s.backup_keep}, plus optional daily and weekly checkpoints.</div></div></div>
 
     <div class="row foot">
