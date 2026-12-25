@@ -2267,7 +2267,7 @@ impl SettingsPage {
                     let offline = store.panel_error(&p.id).is_some();
                     let state = match store.panel_error(&p.id) {
                         _ if p.off => widgets::pill("Off", theme.muted_foreground, false),
-                        Some(e) => widgets::pill(e.to_string(), theme.danger, false),
+                        Some(e) => widgets::pill(hopper::plain_error::plain(e), theme.danger, false),
                         None if !has_token => widgets::pill("Not paired", theme.warning, false),
                         None if store.panel_listed(&p.id) => widgets::pill(
                             servers_text(

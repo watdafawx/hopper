@@ -305,7 +305,7 @@ impl Render for RelaysList {
         } else if self.panels.is_empty() {
             // Nothing to manage from here: the web shows nothing to a PC that may not.
             match &self.err {
-                Some(e) => widgets::caption(format!("Can't read the relays: {e}"), cx).text_xs().into_any_element(),
+                Some(e) => widgets::caption(format!("Can't read the relays: {}", hopper::plain_error::plain(e)), cx).text_xs().into_any_element(),
                 None => widgets::caption("Pair a Hopper Server this PC manages to see its relays here.", cx).text_xs().into_any_element(),
             }
         } else if !any {

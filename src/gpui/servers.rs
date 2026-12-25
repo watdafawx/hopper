@@ -700,7 +700,7 @@ fn group_head(
                 (Some(theme.warning), Some((format!("Hopper Server asked to slow down. Trying again in {n} s."), theme.muted_foreground)))
             }
             _ if slow.is_some() => (Some(theme.warning), slow.map(|w| (format!("Waiting for {}… ({} s)", g.name, w.as_secs()), theme.muted_foreground))),
-            Some(e) => (Some(theme.danger), Some((e.to_string(), theme.danger))),
+            Some(e) => (Some(theme.danger), Some((hopper::plain_error::plain(e), theme.danger))),
             None if s.panel_listed(id) => (Some(theme.success), None),
             None => (Some(theme.warning), None),
         },
