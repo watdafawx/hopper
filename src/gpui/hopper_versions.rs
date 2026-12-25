@@ -225,7 +225,7 @@ impl Render for HopperVersions {
                         .xsmall()
                         .primary()
                         .label("Restart now")
-                        .on_click(|_, _, cx| crate::settings_page::restart(cx)),
+                        .on_click(|_, window, cx| crate::app::restart_ask(window, cx)),
                 )
                 .into_any_element(),
             Some(SelfUpdate::UpToDate) => widgets::pill("Up to date", theme.success, true).into_any_element(),
