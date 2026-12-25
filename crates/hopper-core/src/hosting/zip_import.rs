@@ -7,6 +7,7 @@ use super::create::{CreateOptions, CreateReport, ServerLoader, create_from_insta
 use super::server_pack::{PackTarget, build_from_zip, check_folder, wrapper_prefix, zip_names};
 use crate::instances::Instance;
 use crate::jobs::Job;
+use crate::server_mods::mc_for_neoforge;
 use anyhow::{Context as _, bail};
 use std::collections::HashSet;
 use std::fs;
@@ -53,20 +54,6 @@ fn read_text(zip_path: &Path, name: &str) -> Option<String> {
     let mut s = String::new();
     f.read_to_string(&mut s).ok()?;
     Some(s)
-}
-
-/// Minecraft from a NeoForge version: 21.1.x is 1.21.1, 21.0.x is 1.21,
-/// and from 26.1 on the versions match Minecraft's.
-fn mc_for_neoforge(v: &str) -> Option<String> {
-    let mut p = v.split('.');
-    let (a, b): (u32, u32) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?);
-    Some(if a >= 26 {
-        format!("{a}.{b}")
-    } else if b == 0 {
-        format!("1.{a}")
-    } else {
-        format!("1.{a}.{b}")
-    })
 }
 
 fn loader_id(kind: &str, ver: &str) -> Option<String> {

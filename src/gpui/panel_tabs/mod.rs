@@ -1,5 +1,5 @@
-//! The tabs of a server on a Hopper Server (hopperd) that only a panel
-//! has: Files, Players, Backups, Schedule and Settings. Each talks to
+//! A server's Files, Players, Backups, Schedule and Settings tabs, on a
+//! Hopper Server (hopperd) or in a folder on this PC. Each talks to
 //! the panel's API (see crates/hopperd/README.md, "API (v1)") and looks like
 //! the same tab in the panel's web UI.
 //!
@@ -14,6 +14,7 @@ pub mod motd_editor;
 pub mod players;
 pub mod schedule;
 pub mod settings;
+pub mod version;
 
 use crate::store::Store;
 use gpui_kit::*;

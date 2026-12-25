@@ -193,16 +193,7 @@ pub fn loader_facts(loader: &str) -> (String, Option<String>) {
             Some((m, f)) if m.starts_with("1.") => (Some(m.to_string()), f),
             _ => (None, ver),
         },
-        // NeoForge 21.1.x is for Minecraft 1.21.1; 21.0.x for 1.21.
-        "neoforge" => {
-            let mut p = ver.split('.');
-            let mc = match (p.next().and_then(|a| a.parse::<u32>().ok()), p.next().and_then(|b| b.parse::<u32>().ok())) {
-                (Some(a), Some(0)) if a >= 20 => Some(format!("1.{a}")),
-                (Some(a), Some(b)) if a >= 20 => Some(format!("1.{a}.{b}")),
-                _ => None,
-            };
-            (mc, ver)
-        }
+        "neoforge" => (crate::server_mods::mc_for_neoforge(ver), ver),
         _ => (None, ver),
     };
     (format!("{name} {ver}").trim().to_string(), mc)

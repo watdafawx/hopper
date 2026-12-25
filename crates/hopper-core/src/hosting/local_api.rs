@@ -1,18 +1,20 @@
 //! Hopper Server's server routes, answered in process for a server folder
 //! on this PC. Hopper desktop's server tabs talk to a [`PanelApi`]; with
-//! this one, the same tabs (Worlds, Files, Players, Backups, Schedule) work
+//! this one, the same tabs (Worlds, Files, Players, Backups, Schedule,
+//! Settings) work
 //! on a local server without a panel running. Replies have the panel's
 //! shape (see crates/hopperd/README.md, "API (v1)"); the work is the same
 //! hopper-core code hopperd calls.
 //!
-//! Only the routes those tabs use are here. Anything else answers "Hopper
+//! Only the routes those tabs and Settings use are here. Anything else answers "Hopper
 //! can't do that for a server on this PC yet".
 
 use super::backup::{self, Kind, Scope};
 use super::files;
-use super::process::LocalServer;
+use super::process::{LocalServer, ServerState};
 use super::players;
 use super::schedule::{self, Schedule};
+use super::settings_api;
 use super::worlds;
 use crate::hopperd::{Client, PanelApi, enc};
 use crate::jobs::Job;
@@ -97,6 +99,28 @@ impl LocalApi {
             bail!("Stop the server before {what}.");
         }
         Ok(())
+    }
+
+    /// [`Self::stopped`] before the server's own jars change: one another
+    /// program runs is told by its port, since Hopper doesn't see it.
+    fn stopped_anywhere(&self, what: &str) -> anyhow::Result<()> {
+        self.stopped(what)?;
+        if self.server.is_none() && crate::remotefs::mirror_of(&self.root).is_none() {
+            let port = crate::server::load(&self.root).port();
+            if !super::port_free(port) {
+                bail!("Something is using port {port}, which this server runs on. Stop the server before {what}.");
+            }
+        }
+        Ok(())
+    }
+
+    /// History's Undo all on a Minecraft change of this server: the version it
+    /// was on is installed again ([`settings_api::put_minecraft_back`]).
+    pub fn put_minecraft_back(&self, m: &crate::backups::McMark, job: &Job) -> anyhow::Result<crate::undo::PackRestore> {
+        if m.can_put_back() {
+            self.stopped_anywhere("putting its Minecraft version back")?;
+        }
+        settings_api::put_minecraft_back(&self.root, m, job)
     }
 
     fn trash(&self) -> impl Fn(&str) -> anyhow::Result<()> + '_ {
@@ -203,6 +227,14 @@ impl LocalApi {
         if let Some(rest) = self.fs_route(path) {
             return self.files(m, rest, &q, body);
         }
+        if m == Method::Get && path == "/meta/minecraft" {
+            return Ok(json!({ "versions": super::create::release_versions()? }));
+        }
+        if m == Method::Get
+            && let Some(mc) = path.strip_prefix("/meta/loaders/")
+        {
+            return settings_api::loader_versions(&dec(mc));
+        }
         let Some(rest) = self.server_route(path) else {
             bail!("Hopper can't do that for a server on this PC yet.");
         };
@@ -210,6 +242,63 @@ impl LocalApi {
         let seg: Vec<&str> = seg.iter().map(String::as_str).collect();
         let root = &self.root;
         match (m, seg.as_slice()) {
+            (Method::Get, []) => {
+                let info = crate::server::load(root);
+                let state = self.server.as_ref().map(|s| s.state()).unwrap_or(ServerState::Stopped);
+                let state = match state {
+                    ServerState::Stopped => "stopped",
+                    ServerState::Starting => "starting",
+                    ServerState::Running => "running",
+                    ServerState::Stopping => "stopping",
+                    ServerState::Crashed(_) => "crashed",
+                };
+                Ok(json!({
+                    "id": self.id, "name": info.name, "state": state,
+                    "players": self.server.as_ref().filter(|s| s.state().is_alive()).map(|s| s.players()).unwrap_or_default(),
+                    "max_players": info.properties.get("max-players").and_then(|m| m.trim().parse::<u32>().ok()).unwrap_or(20),
+                }))
+            }
+            (Method::Get, ["properties"]) => {
+                settings_api::props(root, super::motd::vars(root, &Default::default()), &Default::default(), |_| false)
+            }
+            (Method::Put, ["properties"]) => {
+                let values = serde_json::from_value(body["values"].clone()).context("reading the settings")?;
+                settings_api::save_props(root, values, &Default::default())?;
+                Ok(json!({ "ok": true, "restart_needed": self.running() }))
+            }
+            (Method::Get, ["jvm"]) => settings_api::jvm(root, super::local_panel::total_memory()),
+            (Method::Put, ["jvm"]) => {
+                // Only here: a panel doesn't take a path to run over the network.
+                if let Some(java) = body["java"].as_str() {
+                    let java = super::script::console_java(Path::new(java));
+                    let same = super::script::read_launch(root).is_ok_and(|(l, _)| l.java == java);
+                    if !same && !super::version_change::repoint_java(root, &java)? {
+                        bail!("The server's start script has no java line to change.");
+                    }
+                }
+                settings_api::save_jvm(root, serde_json::from_value(body).context("reading the Java settings")?)?;
+                Ok(json!({ "ok": true, "restart_needed": self.running() }))
+            }
+            (Method::Get, ["version"]) => Ok(settings_api::version(root)),
+            (Method::Post, ["version", "check"]) => {
+                let pick = serde_json::from_value(body).context("reading the version")?;
+                let quiet = crate::jobs::Jobs::default().start("version");
+                let name = crate::server::load(root).name;
+                let inst = crate::server_mods::load(root, &name, "").ok().map(|(i, _)| i);
+                settings_api::version_check(root, inst.as_ref(), &pick, job.unwrap_or(&quiet))
+            }
+            (Method::Post, ["version", "change"]) => {
+                self.stopped_anywhere("changing its version")?;
+                let change = serde_json::from_value(body).context("reading the version")?;
+                let quiet = crate::jobs::Jobs::default().start("version");
+                let r = settings_api::change_version(root, change, crate::actor::Who::you(), job.unwrap_or(&quiet))?;
+                Ok(json!(r))
+            }
+            (Method::Post, ["version", "undo"]) => {
+                self.stopped_anywhere("undoing its version change")?;
+                let quiet = crate::jobs::Jobs::default().start("version");
+                settings_api::undo_version(root, job.unwrap_or(&quiet))
+            }
             (Method::Get, ["worlds"]) => {
                 let mut v = worlds::list_json(root);
                 v["running"] = json!(self.running());
@@ -679,6 +768,50 @@ mod tests {
         assert!(PanelApi::put(&api, &sp("/schedule"), json!({ "daily_restart": "25:99" })).is_err());
         // Another server's id isn't this one's.
         assert!(PanelApi::get(&api, &Client::server_path("elsewhere", "/worlds")).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn settings_and_version() {
+        let root = temp("settings");
+        std::fs::write(root.join("server.properties"), "#mine\nmax-players=8\nserver-port=1\n").unwrap();
+        std::fs::write(root.join("run.bat"), "@echo off\r\n\"C:\\old\\java.exe\" @user_jvm_args.txt -jar server.jar nogui\r\n").unwrap();
+        std::fs::write(root.join("user_jvm_args.txt"), "-Xmx4G\n-Da=1\n").unwrap();
+        crate::hosting::HostedMeta { minecraft: "1.21.1".into(), loader: "Paper 100".into() }.save(&root).unwrap();
+        let api = LocalApi::new(&root, None);
+        let sp = |r: &str| Client::server_path(&LocalApi::id_of(&root), r);
+        let v = PanelApi::get(&api, &sp("")).unwrap();
+        assert_eq!((v["state"].as_str(), v["max_players"].as_u64()), (Some("stopped"), Some(8)));
+        // server.properties: only what was sent changes.
+        let v = PanelApi::get(&api, &sp("/properties")).unwrap();
+        assert_eq!(v["values"]["max-players"], "8");
+        assert!(v["specs"].as_array().unwrap().iter().any(|s| s["key"] == "motd"));
+        PanelApi::put(&api, &sp("/properties"), json!({ "values": { "max-players": "9" } })).unwrap();
+        assert!(std::fs::read_to_string(root.join("server.properties")).unwrap().starts_with("#mine"));
+        assert_eq!(PanelApi::get(&api, &sp("/properties")).unwrap()["values"]["max-players"], "9");
+        // Memory and which Java the start script runs.
+        assert_eq!(PanelApi::get(&api, &sp("/jvm")).unwrap()["memory_mb"], 4096);
+        let java = root.join("jdk").join("java.exe");
+        PanelApi::put(&api, &sp("/jvm"), json!({ "java": java, "memory_mb": 6144 })).unwrap();
+        assert!(std::fs::read_to_string(root.join("run.bat")).unwrap().contains(&*java.to_string_lossy()));
+        let v = PanelApi::get(&api, &sp("/jvm")).unwrap();
+        assert_eq!((v["memory_mb"].as_u64(), v["flags"].clone()), (Some(6144), json!(["-Da=1"])));
+        // Version: what it runs, and refusing what isn't one.
+        let v = PanelApi::get(&api, &sp("/version")).unwrap();
+        assert_eq!(v["installed"], json!({ "minecraft": "1.21.1", "kind": "paper", "version": "100" }));
+        assert!(v["record"].is_null());
+        for to in ["../x", "1.21.1/.."] {
+            let e = PanelApi::post(&api, &sp("/version/check"), json!({ "minecraft": to, "loader_version": "1" })).unwrap_err();
+            assert_eq!(e.to_string(), "That isn't a version.");
+        }
+        assert!(PanelApi::get(&api, "/meta/loaders/..%2Fx").is_err());
+        assert!(PanelApi::post(&api, &sp("/version/undo"), Value::Null).unwrap_err().to_string().contains("no version change"));
+        // Something listens on its port: it may be this server, run elsewhere.
+        let busy = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = busy.local_addr().unwrap().port();
+        std::fs::write(root.join("server.properties"), format!("server-port={port}\n")).unwrap();
+        let e = PanelApi::post(&api, &sp("/version/change"), json!({ "minecraft": "1.21.4", "loader_version": "101" })).unwrap_err();
+        assert!(e.to_string().contains("Stop the server before changing its version."), "{e}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

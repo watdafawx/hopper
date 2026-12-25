@@ -2,7 +2,8 @@
 // with unsaved changes). Shell checks this on every address change: links,
 // tabs, the palette, back and forward.
 //
-// guard = { blocked(): bool, settle(): Promise<bool> }
-//   blocked: true while leaving would drop something.
+// guard = { blocked(to?): bool, settle(): Promise<bool> }
+//   blocked: true while leaving (to address `to`, when known) would drop
+//     something.
 //   settle: asks the user; true when it's fine to go on.
 export const leave = { guard: null };

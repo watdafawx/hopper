@@ -964,6 +964,8 @@ impl BackupsView {
                     this.say_pack(&name, &r, false, window, cx);
                 }
                 if let Some(r) = mc_said {
+                    // A server's page reads its version from the server list.
+                    this.store.update(cx, |s, _| s.rediscover_servers());
                     say_minecraft(&r, window, cx);
                 }
                 for e in errors {
@@ -1473,6 +1475,12 @@ pub(crate) fn queue_undo(
     mc: Option<hopper::backups::McMark>,
 ) -> Option<std::sync::Arc<std::sync::Mutex<Option<UndoDone>>>> {
     let mut inst = s.instance(root).cloned()?;
+    // A server folder on this PC: its Minecraft is what its start files run,
+    // not only what hopper.json says.
+    let server = s.server(root).filter(|x| x.remote.is_none()).map(|_| {
+        let id = hopper::hosting::local_api::LocalApi::id_of(root);
+        hopper::hosting::local_api::LocalApi::new(root, s.local_panel().get(&id))
+    });
     let verb = if all_updates(&files) { "Rolling back" } else { "Putting back" };
     let title = match files.as_slice() {
         [one] => format!("{verb} {}", one.name),
@@ -1485,6 +1493,21 @@ pub(crate) fn queue_undo(
             return UndoDone { done: Vec::new(), gone: None, website: Vec::new(), errors, pack_said: None, mc_said: None };
         }
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        // A server's version is installed again first, as on Hopper Server:
+        // when that fails, its mods stay as they are, made for the version it
+        // still runs.
+        let mut server_back = None;
+        if let (Some(api), Some(m)) = (&server, &mc) {
+            match api.put_minecraft_back(m, job) {
+                Ok(r) => {
+                    if matches!(r, hopper::undo::PackRestore::Restored { .. }) {
+                        crate::store::fresh(&mut inst);
+                    }
+                    server_back = Some(r);
+                }
+                Err(e) => return UndoDone { done: Vec::new(), gone: None, website: Vec::new(), errors: vec![format!("{e:#}")], pack_said: None, mc_said: None },
+            }
+        }
         let mut done = Vec::new();
         let mut gone: Option<(Saved, Gone)> = None;
         let mut website = Vec::new();
@@ -1524,15 +1547,19 @@ pub(crate) fn queue_undo(
                 Err(e) => errors.push(format!("{}'s pack version wasn't rolled back: {e:#}", m.name)),
             }
         }
+        if let (Some(hopper::undo::PackRestore::Restored { .. }), Some(m)) = (&server_back, &mc) {
+            // What this set aside reads as the change put back.
+            hopper::backups::mark_minecraft(&inst.root, since, &m.flipped());
+        }
         // Nothing came back (offline): the mods are still the new version's.
-        let mc = mc.filter(|_| !done.is_empty());
-        let mc_said = mc.and_then(|m| match hopper::undo::restore_minecraft(&mut inst, &m, since) {
+        let mc = mc.filter(|_| server.is_none() && !done.is_empty());
+        let mc_said = server_back.or_else(|| mc.and_then(|m| match hopper::undo::restore_minecraft(&mut inst, &m, since) {
             Ok(r) => Some(r),
             Err(e) => {
                 errors.push(format!("Minecraft wasn't put back to {}: {e:#}", m.from));
                 None
             }
-        });
+        }));
         UndoDone { done, gone, website, errors, pack_said, mc_said }
     }))
 }

@@ -34,7 +34,9 @@
   });
   // What players join at, as saved (default included).
   const live = $derived(info?.effective || []);
-  const dirty = $derived(JSON.stringify(body) !== saved);
+  const dirty = $derived(!!info && JSON.stringify(body) !== saved);
+  /** Something here isn't saved yet (Settings asks before leaving). */
+  export const unsaved = () => dirty;
   const clash = $derived(info && router?.config?.enabled && info.port === info.router_port);
   const alive = $derived(['running', 'starting', 'stopping'].includes(server.state));
   const chip = $derived(router && routerChip(router));
@@ -76,7 +78,7 @@
     off = false;
   }
 
-  async function save() {
+  export async function save() {
     saving = true;
     try {
       const r = await api(`${base}/address`, { method: 'PUT', body });

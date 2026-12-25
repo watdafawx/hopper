@@ -9,17 +9,15 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use hopper_core::hosting::backup;
-use hopper_core::hosting::motd;
-use hopper_core::hosting::properties::{self, PropKind, Properties};
-use hopper_core::hosting::{self, JvmArgs, JvmPreset, Schedule};
+use hopper_core::hosting::settings_api::{self, java_install, jvm_view, target_of};
+use hopper_core::hosting::{self, JvmArgs, Schedule};
 use hopper_core::java::Side;
 use hopper_core::jvm_advice;
-use hopper_core::jvm_args::{self, Options, Pick, Target};
+use hopper_core::jvm_args::{self, Pick, Target};
 use hopper_core::jvm_editor;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 pub fn routes() -> Router<Arc<App>> {
@@ -57,17 +55,6 @@ fn conflict(msg: impl Into<String>) -> ApiError {
 
 // ---- server.properties --------------------------------------------------------
 
-fn spec_json(s: &properties::PropSpec) -> Value {
-    let (kind, options, min, max) = match s.kind {
-        PropKind::Bool => ("bool", None, None, None),
-        PropKind::Int { min, max } => ("int", None, Some(min), Some(max)),
-        PropKind::Enum(o) => ("enum", Some(o), None, None),
-        PropKind::String => ("string", None, None, None),
-    };
-    json!({ "key": s.key, "label": s.label, "kind": kind, "options": options, "min": min, "max": max,
-            "description": s.description, "default": s.default })
-}
-
 async fn get_props(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -75,28 +62,13 @@ async fn get_props(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let (e, who) = entry_who(&app, &headers, &method, &id)?;
-    // The message as a template ({pack_version}…), with the values its
-    // variables have now for the preview.
-    let (p, motd, vars) = blocking(move || {
-        Ok((Properties::load(&e.root.join("server.properties"))?, motd::template(&e.root), crate::motd_live::vars(&e)))
-    })
-    .await?;
-    let mut values: BTreeMap<&str, &str> = p.entries().collect();
+    // Keys the relay set while the server checks accounts through it.
+    let locked = crate::vps::forward::locked_keys(&app, &id);
     // Passwords only for those who may change the server's files; the rest
     // get the settings without them (and can't save, so nothing is lost).
-    if !who.sees_secrets() {
-        values.retain(|k, _| !crate::secrets::is_secret_key(k));
-    }
-    if values.contains_key("motd") || !motd.is_empty() {
-        values.insert("motd", &motd);
-    }
-    Ok(Json(json!({
-        "values": values,
-        "specs": properties::COMMON.iter().map(spec_json).collect::<Vec<_>>(),
-        "motd_vars": vars,
-        // Keys the relay set while the server checks accounts through it.
-        "locked": crate::vps::forward::locked_keys(&app, &id),
-    })))
+    let all = who.sees_secrets();
+    let v = blocking(move || settings_api::props(&e.root, crate::motd_live::vars(&e), &locked, |k| !all && crate::secrets::is_secret_key(k))).await?;
+    Ok(Json(v))
 }
 
 #[derive(Deserialize)]
@@ -104,9 +76,6 @@ struct PropsBody {
     values: BTreeMap<String, String>,
 }
 
-/// Changes keys (others stay as they are, comments too). Known keys are
-/// checked first; nothing is written when one is wrong. A key left out
-/// keeps its value, so a page that wasn't shown a password never wipes it.
 async fn put_props(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -115,44 +84,11 @@ async fn put_props(
     Json(b): Json<PropsBody>,
 ) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
-    for (k, v) in &b.values {
-        // The message has two lines; nothing else may break a line.
-        let lines_ok = k == "motd" && v.lines().count() <= 2 && !v.contains('\r');
-        if k.trim().is_empty() || k.contains(['=', '\n', '\r']) || (!lines_ok && v.contains(['\n', '\r'])) {
-            return Err(bad(format!("\"{k}\" can't be saved")));
-        }
-        if let Some(s) = properties::spec(k) {
-            s.validate(v).map_err(bad)?;
-        }
-    }
     let running = e.server.state().is_alive();
     let name = e.name.clone();
     let sid = e.id.clone();
-    let mut values = b.values;
-    let motd_text = values.remove("motd");
     let locked = crate::vps::forward::locked_keys(&app, &sid);
-    blocking(move || {
-        let path = e.root.join("server.properties");
-        let mut p = Properties::load(&path)?;
-        // A key the relay set stays as it is (sending it unchanged is fine).
-        for (k, v) in &values {
-            if let Some(why) = locked.get(k.as_str())
-                && p.get(k).map(str::trim) != Some(v.trim())
-            {
-                anyhow::bail!("{k} can't be changed now. {why} Stop using the relay on this server, or play at home, to change it.");
-            }
-        }
-        for (k, v) in values {
-            p.set(&k, v.trim());
-        }
-        p.save(&path)?;
-        // After the rest: {difficulty} and the like fill in from the new values.
-        if let Some(t) = motd_text {
-            motd::save(&e.root, &t)?;
-        }
-        Ok(())
-    })
-    .await?;
+    blocking(move || settings_api::save_props(&e.root, b.values, &locked)).await?;
     crate::motd_live::forget(&sid);
     log::info!("{name}: server.properties saved");
     app.refresh.notify_one();
@@ -160,53 +96,6 @@ async fn put_props(
 }
 
 // ---- Java memory and flags -------------------------------------------------------
-
-/// The Java the server starts with (what the start script says, or the
-/// one Hopper puts in place of a plain `java`), and its major version.
-fn java_of(e: &Entry) -> (Option<String>, Option<u32>) {
-    let (java, install) = java_install(e);
-    (java, install.map(|j| j.major))
-}
-
-/// The Java the server starts with and what it is, when it can be run.
-fn java_install(e: &Entry) -> (Option<String>, Option<hopper_core::java::JavaInstall>) {
-    let java = hopper_core::hosting::script::launch_command(&e.root)
-        .ok()
-        .map(|l| l.java.to_string_lossy().into_owned())
-        .or_else(|| hopper_core::server::load(&e.root).java);
-    let install = java.as_deref().and_then(|j| hopper_core::java::inspect(std::path::Path::new(j)));
-    (java, install)
-}
-
-/// The Java the generator writes flags for: the server's, else Java 21
-/// (what a server Hopper makes gets).
-fn target_of(install: Option<&hopper_core::java::JavaInstall>) -> Target {
-    install.map(Target::of).unwrap_or(Target { major: Some(21), ..Target::default() })
-}
-
-/// What the Memory & Java page shows for these arguments: the generator's
-/// rows, the flags it doesn't cover and how the server would start (script
-/// line and args file). The problems are for the box's text, as the editor
-/// shows it. Desktop shows the same rows and problems.
-fn jvm_view(e: &Entry, a: &JvmArgs, target: Target) -> Value {
-    let line = a.args().iter().map(|f| hosting::jvm::quote(f)).collect::<Vec<_>>().join(" ");
-    let o = Options::parse(&jvm_args::without_memory(&line));
-    // The script's own line and the args file apart, as the files hold
-    // them, so the flags don't look written into both.
-    let start = hosting::script::start_preview(&e.root, a).ok();
-    json!({
-        "rows": o.rows(target), "extra": o.extra,
-        "problems": jvm_editor::problems(&a.flags.iter().map(|f| quote_arg(f)).collect::<Vec<_>>().join("\n"), target, jvm_editor::Memory::Dropped),
-        "advice": jvm_advice::advice(&line, target, Side::Server),
-        "start": start,
-        "target": { "major": target.major, "graalvm": target.graalvm, "oracle": target.oracle },
-    })
-}
-
-/// An argument as a line of the box: quoted when it has spaces (`flagsToText` in the page).
-fn quote_arg(f: &str) -> String {
-    if f.chars().any(char::is_whitespace) { format!("\"{f}\"") } else { f.to_string() }
-}
 
 /// The Java arguments editor's marks for `text` (the box's lines): each
 /// argument's parts, level, sentence and problems, from the same code as
@@ -224,16 +113,6 @@ fn editor_spans(text: &str, target: Target) -> Value {
     json!(spans)
 }
 
-/// The files that decide how the server starts and that exist: start
-/// scripts and the JVM arguments file.
-fn start_files(e: &Entry) -> Vec<&'static str> {
-    hopper_core::hosting::script::SCRIPTS
-        .into_iter()
-        .chain([hopper_core::hosting::jvm::ARGS_FILE])
-        .filter(|f| e.root.join(f).is_file())
-        .collect()
-}
-
 async fn get_jvm(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -242,47 +121,8 @@ async fn get_jvm(
 ) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
     let total = app.host.read().unwrap().mem_total;
-    let v = blocking(move || {
-        let a = JvmArgs::load(&e.root)?;
-        let (java, install) = java_install(&e);
-        let major = install.as_ref().map(|j| j.major);
-        let view = jvm_view(&e, &a, target_of(install.as_ref()));
-        let files = start_files(&e);
-        let major_n = major.unwrap_or(21);
-        let presets: Vec<Value> = [JvmPreset::Aikar, JvmPreset::Zgc, JvmPreset::Plain]
-            .into_iter()
-            .map(|p| json!({ "id": format!("{p:?}").to_lowercase(), "label": p.label(), "supported": p.supported(major_n) }))
-            .collect();
-        // The heap the server starts with: the last -Xmx on its command
-        // line, from user_jvm_args.txt or the start script (BCG's start.bat
-        // says -Xmx8G and has no args file). None: the JVM's default.
-        let memory = hopper_core::hosting::script::start_info(&e.root).max_memory_mb.or(a.xmx_mb);
-        let mut v = json!({
-            "memory_mb": memory, "preset": format!("{:?}", a.preset()).to_lowercase(), "flags": a.flags,
-            "presets": presets, "java": java, "java_major": major, "host_memory_mb": total / (1024 * 1024),
-            "files": files, "xms_mb": a.xms_mb, "xmx_mb": a.xmx_mb,
-            "memory_max_mb": jvm_args::memory_max_mb(total / (1024 * 1024)),
-            "catalog": jvm_args::catalog().iter().map(|(t, d)| json!({ "insert": t, "detail": d })).collect::<Vec<_>>(),
-        });
-        if let (Value::Object(v), Value::Object(more)) = (&mut v, view) {
-            v.extend(more);
-        }
-        Ok(v)
-    })
-    .await?;
+    let v = blocking(move || settings_api::jvm(&e.root, total)).await?;
     Ok(Json(v))
-}
-
-#[derive(Deserialize)]
-struct JvmBody {
-    memory_mb: Option<u32>,
-    preset: Option<String>,
-    /// The Java flags, one or more per line, replacing every flag in
-    /// user_jvm_args.txt. An -Xmx / -Xms in it sets memory too.
-    flags_text: Option<String>,
-    /// -Xms on its own (a two-thumb slider), applied last: 0 leaves it
-    /// out, above -Xmx it becomes -Xmx.
-    xms_mb: Option<u32>,
 }
 
 async fn put_jvm(
@@ -290,52 +130,11 @@ async fn put_jvm(
     headers: HeaderMap,
     method: Method,
     Path(id): Path<String>,
-    Json(b): Json<JvmBody>,
+    Json(b): Json<settings_api::JvmEdit>,
 ) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
     let running = e.server.state().is_alive();
-    blocking(move || {
-        let mut a = JvmArgs::load(&e.root)?;
-        if let Some(mb) = b.memory_mb {
-            anyhow::ensure!((512..=262_144).contains(&mb), "Memory must be between 512 MB and 256 GB.");
-            a.set_memory(mb);
-            // A start script with its own -Xmx (start.bat packs) gets it too.
-            hopper_core::hosting::script::set_script_memory(&e.root, mb)?;
-        }
-        if let Some(p) = b.preset {
-            let preset = match p.as_str() {
-                "aikar" => JvmPreset::Aikar,
-                "zgc" => JvmPreset::Zgc,
-                "plain" => JvmPreset::Plain,
-                other => anyhow::bail!("Unknown preset {other}"),
-            };
-            let major = java_of(&e).1.unwrap_or(21);
-            anyhow::ensure!(preset.supported(major), "{} needs a newer Java than this server's (Java {major}).", preset.label());
-            a.set_preset(preset, major);
-        }
-        if let Some(t) = b.flags_text {
-            let p = JvmArgs::parse(&t);
-            a.flags = p.flags;
-            if p.xmx_mb.is_some() {
-                a.xmx_mb = p.xmx_mb;
-            }
-            if p.xms_mb.is_some() {
-                a.xms_mb = p.xms_mb;
-            }
-        }
-        if let Some(xms) = b.xms_mb {
-            let xmx = a.xmx_mb.unwrap_or(xms.max(1024));
-            a.set_memory_range(Some(xms), xmx);
-        }
-        // Java won't start with a minimum heap above the maximum.
-        if let (Some(min), Some(max)) = (a.xms_mb, a.xmx_mb) {
-            if min > max {
-                a.xms_mb = Some(max);
-            }
-        }
-        a.save(&e.root)
-    })
-    .await?;
+    blocking(move || settings_api::save_jvm(&e.root, b)).await?;
     Ok(Json(json!({ "ok": true, "restart_needed": running })))
 }
 
@@ -373,7 +172,7 @@ async fn preview_jvm(
 ) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
     let v = blocking(move || {
-        let (_, install) = java_install(&e);
+        let (_, install) = java_install(&e.root);
         let target = target_of(install.as_ref());
         let fixed = b.fix.as_deref().map(|f| {
             jvm_advice::fix(&b.flags_text, target, Side::Server, (f != "all").then_some(f))
@@ -392,7 +191,7 @@ async fn preview_jvm(
             let line = a.flags.iter().map(|f| hosting::jvm::quote(f)).collect::<Vec<_>>().join(" ");
             a.flags = JvmArgs::parse(&jvm_args::regenerate(&line, target, &p.row, pick)).flags;
         }
-        let mut v = jvm_view(&e, &a, target);
+        let mut v = jvm_view(&e.root, &a, target);
         v["flags"] = json!(a.flags);
         if let Some(text) = fixed {
             v["text"] = json!(text);
@@ -417,7 +216,7 @@ async fn players(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
-    let props = Properties::load(&e.root.join("server.properties")).unwrap_or_default();
+    let props = hosting::Properties::load(&e.root.join("server.properties")).unwrap_or_default();
     let people = crate::player_ping::people(&app, &e).await;
     Ok(Json(json!({
         "online": e.server.players(),
@@ -519,56 +318,8 @@ async fn loader_versions(
     method: Method,
     Path(mc): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    use hopper_core::hosting::create;
     require(&app, &headers, &method)?;
-    // It becomes part of the lists' addresses.
-    if !create::valid_version(&mc) {
-        return Err(bad("That isn't a Minecraft version."));
-    }
-    // The mod loaders' lists, Paper's and Purpur's builds and Forge's
-    // recommended version, fetched at once. A list that fails is left out
-    // (old Minecraft versions have no NeoForge, Paper starts at 1.8...).
-    let (list, paper, purpur, forge_pick) = blocking(move || {
-        Ok(std::thread::scope(|s| {
-            let l = s.spawn(|| hopper_core::cf::loader_versions(&mc).unwrap_or_default());
-            let p = s.spawn(|| create::paper_builds(&mc).unwrap_or_default());
-            let u = s.spawn(|| create::purpur_builds(&mc).unwrap_or_default());
-            let f = s.spawn(|| create::forge_promoted(&mc));
-            (
-                l.join().unwrap_or_default(),
-                p.join().unwrap_or_default(),
-                u.join().unwrap_or_default(),
-                f.join().ok().flatten(),
-            )
-        }))
-    })
-    .await?;
-    let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for l in list {
-        if let Some((kind, v)) = l.name.split_once('-') {
-            by.entry(kind.to_string()).or_default().push(v.to_string());
-        }
-    }
-    for (kind, builds) in [("paper", paper), ("purpur", purpur)] {
-        if !builds.is_empty() {
-            by.insert(kind.to_string(), builds);
-        }
-    }
-    let mut recommended = serde_json::Map::new();
-    // Forge's recommended version goes first, so forms pick it by default.
-    if let (Some(pick), Some(forge)) = (forge_pick, by.get_mut("forge"))
-        && let Some(i) = forge.iter().position(|v| *v == pick)
-    {
-        let v = forge.remove(i);
-        forge.insert(0, v.clone());
-        recommended.insert("forge".into(), json!(v));
-    }
-    for kind in ["paper", "purpur"] {
-        if let Some(first) = by.get(kind).and_then(|b| b.first()) {
-            recommended.insert(kind.into(), json!(first));
-        }
-    }
-    Ok(Json(json!({ "loaders": by, "recommended": recommended })))
+    Ok(Json(blocking(move || settings_api::loader_versions(&mc)).await?))
 }
 
 #[derive(Deserialize)]
@@ -622,18 +373,6 @@ fn server_loader(kind: &str, version: &str) -> Result<hopper_core::hosting::Serv
     })
 }
 
-/// A Java that runs `mc`'s server: an installed one, else Temurin downloaded.
-pub(crate) fn java_for(mc: &str, job: &hopper_core::jobs::Job) -> anyhow::Result<PathBuf> {
-    use hopper_core::java;
-    job.detail("Finding Java");
-    let installs = java::detect(std::path::Path::new(""));
-    if let Some(r) = java::best(&installs, mc, java::Side::Server) {
-        return Ok(hopper_core::hosting::script::console_java(&r.install.exe));
-    }
-    let need = java::recommended_major(mc);
-    hopper_core::javadl::install_temurin(need, hopper_core::javadl::Package::Jdk, job)
-}
-
 async fn create(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Json(b): Json<CreateBody>) -> ApiResult<Json<Value>> {
     use hopper_core::hosting::CreateOptions;
     require(&app, &headers, &method)?;
@@ -666,7 +405,7 @@ async fn create(State(app): State<Arc<App>>, headers: HeaderMap, method: Method,
     let title = format!("Making {}", b.name.trim());
     let a = app.clone();
     let job = crate::pack_api::spawn(&app, title, move |job| {
-        let java = java_for(&b.mc_version, job)?;
+        let java = settings_api::java_for(&b.mc_version, job)?;
         let mut o = CreateOptions::new(b.name.trim(), &root, &b.mc_version, loader, &java);
         if let Some(m) = b.memory_mb {
             o.memory_mb = m;

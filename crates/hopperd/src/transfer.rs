@@ -1194,7 +1194,7 @@ fn commit_tree(app: &App, dir: &FsPath, plan: &Plan, port: u16) -> anyhow::Resul
     {
         let mc = hopper_core::hosting::script::start_info(&tree).minecraft.unwrap_or_default();
         let job = app.jobs.start_quiet(format!("Java for {}", plan.name));
-        match crate::manage_api::java_for(&mc, &job) {
+        match hopper_core::hosting::settings_api::java_for(&mc, &job) {
             Ok(j) => {
                 if let Err(e) = hopper_core::hosting::version_change::repoint_java(&tree, &j) {
                     log::warn!("{}: couldn't point its start script at {}: {e:#}", plan.name, j.display());

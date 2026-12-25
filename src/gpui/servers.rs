@@ -6,7 +6,6 @@ use crate::widgets::Clickable as _;
 use hopper::hopperd::is_remote_root;
 use crate::rigsync::SyncPanel;
 use crate::server_control::{ControlEvent, ServerControl};
-use crate::server_settings::ServerSettings;
 use crate::store::{Making, Store};
 use crate::widgets;
 use gpui_kit::assets::IconName;
@@ -1179,8 +1178,6 @@ pub struct ServersView {
     scroll: UniformListScrollHandle,
     /// Start, stop and the console, through the server panel.
     control: Entity<ServerControl>,
-    /// server.properties and JVM settings.
-    settings_view: Entity<ServerSettings>,
     /// The Sync tab: the server against its pack.
     sync: Entity<SyncPanel>,
     /// The Logs & crashes tab.
@@ -1217,6 +1214,13 @@ pub struct ServersView {
     p_backups: Entity<panel_tabs::backups::BackupsTab>,
     p_schedule: Entity<panel_tabs::schedule::ScheduleTab>,
     p_settings: Entity<panel_tabs::settings::SettingsTab>,
+    /// The server `p_settings` is for.
+    settings_of: Option<PathBuf>,
+    /// Settings of servers left with edits not saved yet, as they were:
+    /// picking the server again brings them back.
+    settings_kept: HashMap<PathBuf, Entity<panel_tabs::settings::SettingsTab>>,
+    /// The mod page docked beside the page was opened from Settings.
+    settings_peek: bool,
     /// The picked server's panel, when it's on a Hopper Server.
     target: Option<Result<panel_tabs::Target, String>>,
     /// The (server, tab) a panel tab was last shown for.
@@ -1360,7 +1364,6 @@ impl ServersView {
             c.set_active(true, cx);
             c
         });
-        let settings_view = cx.new(|cx| ServerSettings::new(store.clone(), window, cx));
         let sync = cx.new(|cx| {
             let mut p = SyncPanel::new(store.clone(), window, cx);
             p.set_in_server_page(true);
@@ -1463,7 +1466,7 @@ impl ServersView {
         let p_players = cx.new(|cx| panel_tabs::players::PlayersTab::new(store.clone(), window, cx));
         let p_backups = cx.new(|cx| panel_tabs::backups::BackupsTab::new(store.clone(), window, cx));
         let p_schedule = cx.new(|cx| panel_tabs::schedule::ScheduleTab::new(store.clone(), window, cx));
-        let p_settings = cx.new(|cx| panel_tabs::settings::SettingsTab::new(store.clone(), window, cx));
+        let p_settings = Self::new_settings(&store, &control, window, cx);
         let mut v = Self {
             store,
             list_panel: widgets::SidePanel::new(LIST_PANEL),
@@ -1474,7 +1477,6 @@ impl ServersView {
             query: String::new(),
             scroll: UniformListScrollHandle::new(),
             control,
-            settings_view,
             sync,
             logs,
             configs,
@@ -1493,6 +1495,9 @@ impl ServersView {
             p_backups,
             p_schedule,
             p_settings,
+            settings_of: None,
+            settings_kept: HashMap::new(),
+            settings_peek: false,
             target: None,
             p_shown: None,
             tab: 0,
@@ -1542,16 +1547,62 @@ impl ServersView {
         self.set_tab(tab, cx);
     }
 
-    /// Esc: closes the project page docked beside the Mods tab. False when
-    /// none is open.
-    /// Ctrl+S on a local server's Settings tab: saves its settings.
+    /// Ctrl+S on the Settings tab: saves its settings.
     pub(crate) fn save_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let remote = self.picked.as_ref().and_then(|r| self.store.read(cx).server(r)).is_some_and(|s| s.remote.is_some());
-        if self.tab == TAB_SETTINGS && !remote {
-            self.settings_view.update(cx, |v, cx| v.save_if_changed(window, cx));
+        if self.tab == TAB_SETTINGS && self.settings_of == self.picked {
+            self.p_settings.update(cx, |v, cx| v.save_if_changed(window, cx));
         }
     }
 
+    fn new_settings(
+        store: &Entity<Store>,
+        control: &Entity<ServerControl>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<panel_tabs::settings::SettingsTab> {
+        let (store, control) = (store.clone(), control.clone());
+        let v = cx.new(|cx| panel_tabs::settings::SettingsTab::new(store, control, window, cx));
+        cx.subscribe(&v, |this, _, e: &panel_tabs::settings::SettingsEvent, cx| match e {
+            panel_tabs::settings::SettingsEvent::Peek(project) => {
+                let Some(root) = this.picked.clone() else { return };
+                this.settings_peek = true;
+                let peek = this.mods_table.read(cx).peek().clone();
+                peek.update(cx, |p, cx| p.peek_project(root, Some(*project), cx));
+                cx.notify();
+            }
+        })
+        .detach();
+        v
+    }
+
+    /// Makes `p_settings` the one for the server in `root`. The last
+    /// server's stays aside while it has edits not saved yet.
+    fn settings_for(&mut self, root: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_of.as_deref() == Some(root) {
+            return;
+        }
+        let next = match self.settings_kept.remove(root) {
+            Some(v) => v,
+            None => Self::new_settings(&self.store, &self.control, window, cx),
+        };
+        let was = std::mem::replace(&mut self.p_settings, next);
+        if let Some(old) = self.settings_of.replace(root.to_path_buf())
+            && was.read(cx).unsaved(cx)
+        {
+            self.settings_kept.insert(old, was);
+        }
+    }
+
+    /// The header's version: Settings, on its Version page.
+    fn open_version(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.picked.clone() else { return };
+        self.set_tab(TAB_SETTINGS, cx);
+        self.settings_for(&root, window, cx);
+        self.p_settings.update(cx, |v, cx| v.open_page_named("version", window, cx));
+    }
+
+    /// Esc: closes the project page docked beside the Mods tab, or beside
+    /// Settings. False when none is open.
     pub(crate) fn close_peek(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(p) = self.mods_peek(cx) else { return false };
         p.update(cx, |p, cx| p.dismiss_peek(cx));
@@ -1567,6 +1618,7 @@ impl ServersView {
 
     pub(crate) fn pick(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         self.picked = Some(root.clone());
+        self.settings_peek = false;
         self.retarget(cx);
         self.scan(root.clone(), false, cx);
         self.control.update(cx, |c, cx| c.show(root.clone(), cx));
@@ -1593,8 +1645,12 @@ impl ServersView {
         if tab == TAB_WORLDS {
             self.show_worlds(true, cx);
         }
-        if tab == TAB_SETTINGS && was != tab {
-            self.settings_view.update(cx, |v, _| v.mark_stale());
+        if was != tab {
+            self.settings_peek = false;
+            // Opened again, it reads the files again.
+            if tab == TAB_SETTINGS {
+                self.p_shown = None;
+            }
         }
         if tab == TAB_DATAPACKS {
             self.dp_shown = None;
@@ -1663,11 +1719,9 @@ impl ServersView {
     pub(crate) fn hidden(&mut self, cx: &mut Context<Self>) {
         // Players' pings refresh only while the tab is on screen.
         self.p_players.update(cx, |v, _| v.pause());
-        if self.tab == TAB_PLAYERS {
+        // Back in view, Settings reads the files again.
+        if matches!(self.tab, TAB_PLAYERS | TAB_SETTINGS) {
             self.p_shown = None;
-        }
-        if self.tab == TAB_SETTINGS {
-            self.settings_view.update(cx, |v, _| v.mark_stale());
         }
         if self.tab == TAB_SYNC {
             self.sync.update(cx, |p, cx| p.hidden(cx));
@@ -1935,8 +1989,13 @@ impl ServersView {
         let t = match (&self.target, self.tab) {
             (Some(Ok(t)), _) => t.clone(),
             // A server on this PC: these tabs are answered here.
-            (None, TAB_FILES | TAB_PLAYERS | TAB_BACKUPS | TAB_SCHEDULE) => match self.local_target.clone() {
+            (None, TAB_FILES | TAB_PLAYERS | TAB_BACKUPS | TAB_SCHEDULE | TAB_SETTINGS) => match self.local_target.clone() {
                 Some(t) => t,
+                // Hopper's copy of a server on an SFTP or FTP site.
+                None if self.tab == TAB_SETTINGS => match &self.picked {
+                    Some(root) => panel_tabs::Target::local(root, None),
+                    None => return,
+                },
                 None => return,
             },
             _ => return,
@@ -1955,7 +2014,12 @@ impl ServersView {
             TAB_PLAYERS => self.p_players.update(cx, |v, cx| v.show(t, window, cx)),
             TAB_BACKUPS => self.p_backups.update(cx, |v, cx| v.show(t, window, cx)),
             TAB_SCHEDULE => self.p_schedule.update(cx, |v, cx| v.show(t, window, cx)),
-            TAB_SETTINGS => self.p_settings.update(cx, |v, cx| v.show(t, window, cx)),
+            TAB_SETTINGS => {
+                if let Some(root) = self.picked.clone() {
+                    self.settings_for(&root, window, cx);
+                }
+                self.p_settings.update(cx, |v, cx| v.show(t, window, cx))
+            }
             _ => {}
         }
     }
@@ -2059,10 +2123,12 @@ impl ServersView {
             .then(|| self.p_files.clone())
     }
 
-    /// The Mods table's project page, while it's open on the Mods tab.
+    /// The Mods table's project page, while it's open on the Mods tab, or
+    /// from a mod in Settings beside that.
     fn mods_peek(&self, cx: &App) -> Option<Entity<crate::browse::BrowseView>> {
         let p = self.mods_table.read(cx).peek().clone();
-        (self.tab == TAB_MODS && self.mods_shown.is_some() && self.mods_shown == self.picked && p.read(cx).is_open()).then_some(p)
+        let mods = self.tab == TAB_MODS && self.mods_shown.is_some() && self.mods_shown == self.picked;
+        ((mods || (self.tab == TAB_SETTINGS && self.settings_peek)) && p.read(cx).is_open()).then_some(p)
     }
 
     fn scan(&mut self, root: PathBuf, again: bool, cx: &mut Context<Self>) {
@@ -2439,9 +2505,20 @@ impl ServersView {
         .into_iter()
         .flatten()
         .collect();
+        // Both open Settings on the version, as in the web panel.
+        let version_fact = |id: &'static str, fact: Div, cx: &mut Context<Self>| {
+            let fg = theme.foreground;
+            fact.id(id)
+                .clickable(cx)
+                .hover(move |s| s.text_color(fg))
+                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Change Minecraft or loader version").build(window, cx))
+                .on_click(cx.listener(|this, _, window, cx| this.open_version(window, cx)))
+        };
         let facts = crate::hero::facts_row(cx)
-            .when_some(minecraft, |r, v| r.child(crate::hero::fact(IconName::Box, theme.success, format!("Minecraft {v}"))))
-            .when_some(loader_label, |r, l| r.child(crate::hero::fact(IconName::Blocks, theme.warning, l)))
+            .when_some(minecraft, |r, v| {
+                r.child(version_fact("server-minecraft", crate::hero::fact(IconName::Box, theme.success, format!("Minecraft {v}")), cx))
+            })
+            .when_some(loader_label, |r, l| r.child(version_fact("server-loader", crate::hero::fact(IconName::Blocks, theme.warning, l), cx)))
             .when_some(pack_version, |r, v| {
                 let v = if v.starts_with(|c: char| c.is_ascii_digit()) { format!("v{v}") } else { v };
                 // Opens the pack's versions and changelogs for this server,
@@ -2676,6 +2753,12 @@ impl ServersView {
                 self.p_backups.update(cx, |v, cx| v.set_running(running, cx));
                 c
             })
+            .when(self.tab == TAB_SETTINGS, |c| {
+                let ping = || self.store.read(cx).status(&s.root).map(|st| st.ms().is_some());
+                let running = pstats.as_ref().map(|p| p.running || p.starting).or_else(ping);
+                self.p_settings.update(cx, |v, cx| v.set_running(running, cx));
+                c
+            })
             .when(remote && matches!(self.tab, TAB_FILES | TAB_MODS | TAB_PLAYERS | TAB_SCHEDULE | TAB_SETTINGS), |c| {
                 let body: AnyElement = match &self.target {
                     Some(Err(e)) => widgets::empty_state(IconName::TriangleAlert, "Can't reach this panel", Some(e.clone().into()), cx)
@@ -2799,10 +2882,11 @@ impl ServersView {
                 self.logs.update(cx, |v, cx| v.show(root, cx));
                 c.child(div().flex_1().min_h_0().child(crate::library::cached(self.logs.clone())))
             })
-            .when(!remote && matches!(self.tab, TAB_FILES | TAB_PLAYERS | TAB_SCHEDULE), |c| {
+            .when(!remote && matches!(self.tab, TAB_FILES | TAB_PLAYERS | TAB_SCHEDULE | TAB_SETTINGS), |c| {
                 let body: AnyElement = match self.tab {
                     TAB_FILES => crate::library::cached(self.p_files.clone()),
                     TAB_PLAYERS => crate::library::cached(self.p_players.clone()),
+                    TAB_SETTINGS => crate::library::cached(self.p_settings.clone()),
                     _ => crate::library::cached(self.p_schedule.clone()),
                 };
                 c.child(div().flex_1().min_h_0().child(body))
@@ -2838,26 +2922,6 @@ impl ServersView {
                     }
                 };
                 c.child(v_flex().flex_1().min_h_0().gap_2().child(tabs).child(div().flex_1().min_h_0().child(body)))
-            })
-            .when(self.tab == TAB_SETTINGS && !remote, |c| {
-                let root = s.root.clone();
-                self.settings_view.update(cx, |v, cx| v.show(root, window, cx));
-                let panel = self.control.update(cx, |ctl, cx| ctl.options_view(window, cx));
-                c.child(
-                    div()
-                        .id("server-settings")
-                        .flex_1()
-                        .min_h_0()
-                        .child(
-                            v_flex()
-                                // Clear of the scrollbar drawn over the page's right edge.
-                                .pr_4()
-                                .gap_6()
-                                .children(panel)
-                                .child(self.settings_view.clone()),
-                        )
-                        .overflow_y_scrollbar(),
-                )
             })
             .when(self.tab == TAB_MODS && !remote && self.mods_table_for(s, cx), |c| {
                 let area = self.mods_area(s, cx);

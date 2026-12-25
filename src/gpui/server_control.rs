@@ -2443,8 +2443,9 @@ impl ServerControl {
 
     /// The panel's own settings for the server (Crafty's crash restart,
     /// auto start, stop command and log cleanup), for the Settings tab.
-    /// Nothing for panels without them and servers Hopper hosts.
-    pub fn options_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The panel's name and the form. Nothing for panels without them and
+    /// servers Hopper hosts.
+    pub fn options_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(&'static str, AnyElement)> {
         if self.hosted(cx) || self.id.is_none() || !self.configured(cx) {
             return None;
         }
@@ -2453,7 +2454,6 @@ impl ServerControl {
         }
         let theme = cx.theme().clone();
         let panel = self.panel.as_ref().map(|(_, p)| p.name()).unwrap_or("Panel");
-        let heading = div().text_lg().font_weight(FontWeight::SEMIBOLD).child(panel);
         let body: AnyElement = match &self.options {
             None => h_flex()
                 .gap_2()
@@ -2560,7 +2560,7 @@ impl ServerControl {
                     .into_any_element()
             }
         };
-        Some(v_flex().gap_3().child(heading).child(body).into_any_element())
+        Some((panel, body))
     }
 }
 

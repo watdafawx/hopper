@@ -102,7 +102,6 @@ mod crash_list;
 mod server_logs;
 mod server_progress;
 mod server_power;
-mod server_settings;
 mod panel_tabs;
 mod part;
 mod servers;

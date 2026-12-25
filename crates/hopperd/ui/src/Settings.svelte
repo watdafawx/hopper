@@ -1,6 +1,6 @@
 <script>
   import { onChange } from './lib/changes.svelte.js';
-  import { untrack } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import CopyServer from './CopyServer.svelte';
   import VersionPage from './VersionPage.svelte';
   import { session } from './lib/me.svelte.js';
@@ -10,9 +10,11 @@
   // server.properties, memory and the Java arguments all wait in one save
   // bar; Discard puts every one back.
   import { SlidersHorizontal, MemoryStick, Save, Search, Globe, Users, Map as MapIcon, ListTree, X, ImageUp, ArrowRightLeft, Eye, EyeOff } from '@lucide/svelte';
-  import { api } from './lib/api.js';
+  import { api, here } from './lib/api.js';
   import { say } from './lib/toast.svelte.js';
-  import { confirmIt } from './lib/dialog.svelte.js';
+  import { choose, confirmIt } from './lib/dialog.svelte.js';
+  import { leave } from './lib/leave.js';
+  import { inSettings, pageMatches, PAGE_HINT, portCheckPath, searchTitle } from './lib/serversettings.js';
   import { openIconPicker } from './lib/iconpick.svelte.js';
   import { onUploaded } from './lib/transfers.svelte.js';
   import Address from './Address.svelte';
@@ -47,6 +49,9 @@
   let filter = $state('');
   let saving = $state(false);
   let page = $state(untrack(() => start || 'general'));
+  /** The two cards that save on their own (Sleep, Address). */
+  let sleepCard = $state(null);
+  let addressCard = $state(null);
 
   /** Pages; groups of server.properties keys on each (a heading, keys). */
   const PAGES = [
@@ -58,9 +63,6 @@
     ['java', 'Memory & Java', MemoryStick, []],
     ['all', 'All properties', ListTree, []],
   ];
-  /** Words that find a page (things on it that aren't server.properties keys). */
-  const PAGE_WORDS = { java: 'java memory ram xmx xms gc garbage aikar zgc generator start files run.bat start.bat user_jvm_args flags jvm args arguments script command', version:'version minecraft loader neoforge forge fabric quilt paper purpur upgrade downgrade update', general: 'sleep wake idle asleep clone copy template duplicate remove delete' };
-  const PAGE_HINT = { version: 'Change Minecraft or loader version', general: 'Sleep, clone, save as template, remove', java: 'Memory, Java arguments, generator and start files' };
   // The keys desktop masks too: RCON's password, the management server's
   // secret and its keystore password, and any later key named like them.
   const SECRET = /password|secret|token/i;
@@ -77,7 +79,7 @@
     return `${k} ${s?.label || ''} ${s?.description || ''}`.toLowerCase().includes(q);
   };
   const hits = $derived(q ? allKeys.filter(match) : []);
-  const pageHits = $derived(q ? PAGES.filter(([id]) => PAGE_WORDS[id]?.split(' ').some((w) => w.startsWith(q))) : []);
+  const pageHits = $derived(q ? PAGES.filter(([id]) => pageMatches(id, q)) : []);
   // A cleared number box binds null: it's an empty value, not "null".
   const str = (v) => (v == null ? '' : String(v));
   const changed = $derived(Object.keys(values).filter((k) => str(values[k]) !== str(orig[k])));
@@ -91,6 +93,11 @@
   // General; Start files is part of Memory & Java now.
   const cur = $derived(PAGES.find((p) => p[0] === (page === 'files' ? 'java' : page)) || PAGES[0]);
   const pg = $derived(cur[0]);
+  // Sleep and Address stay on the page, hidden, while they hold something
+  // that isn't saved: another page or a search doesn't drop it.
+  const showSleep = $derived(!q && pg === 'general');
+  const showAddress = $derived(!q && pg === 'network');
+  const cards = $derived([sleepCard, addressCard].filter((c) => c?.unsaved()));
 
   /** Reads server.properties into the form (Minecraft's defaults for
    * keys the file doesn't have). */
@@ -172,6 +179,38 @@
     }
   }
 
+  // Leaving Settings by a tab, link, the palette or back/forward: ask first,
+  // as the file editor does (Shell puts the old address back meanwhile).
+  let leaving = false;
+  const unsaved = () => !viewOnly && !leaving && (changes.length > 0 || cards.length > 0);
+  const leaveGuard = {
+    blocked: (to = '') => unsaved() && !inSettings(to, `${here()}/server/${encodeURIComponent(sid)}/settings`),
+    async settle() {
+      const r = await choose(`Save ${server.name}'s settings before leaving?`, { body: 'Your changes are dropped unless you save them.', ok: 'Save', alt: 'Discard changes' });
+      if (r === 'alt') leaving = true;
+      else if (r === 'ok') {
+        for (const c of cards) await c.save();
+        if (changes.length) await saveAll();
+      }
+      return r != null && !unsaved();
+    },
+  };
+  leave.guard = leaveGuard;
+  function beforeClose(e) {
+    if (unsaved()) e.preventDefault();
+  }
+  onMount(() => addEventListener('beforeunload', beforeClose));
+  onDestroy(() => {
+    if (leave.guard === leaveGuard) leave.guard = null;
+    removeEventListener('beforeunload', beforeClose);
+  });
+
+  // The header's "Minecraft 1.21.1" while Settings is open already.
+  $effect(() => {
+    page = start || 'general';
+    filter = '';
+  });
+
   function discard() {
     values = { ...orig };
     xmx = xmxOrig;
@@ -196,7 +235,7 @@
     const id = sid;
     clearTimeout(portTimer);
     if (!props || !p || p === Number(orig['server-port'])) { portCheck = null; return; }
-    portTimer = setTimeout(() => api(`/servers/port-check?port=${p}&skip=${encodeURIComponent(id)}`).then((r) => { if (Number(values['server-port']) === p) portCheck = r; }, () => (portCheck = null)), 300);
+    portTimer = setTimeout(() => api(portCheckPath(id, p)).then((r) => { if (Number(values['server-port']) === p) portCheck = r; }, () => (portCheck = null)), 300);
   });
 
   const gb = (mb) => (mb >= 1024 ? `${(mb / 1024).toFixed(mb % 1024 ? 1 : 0)} GB` : `${mb} MB`);
@@ -274,9 +313,10 @@
     {#if !props}
       <div class="skel"><i></i></div><div class="skel"><i></i></div><div class="skel"><i></i></div><div class="skel"><i></i></div>
     {:else if q}
-      <h2>{hits.length} setting{hits.length === 1 ? '' : 's'} matching “{filter}”</h2>
+      <h2>{searchTitle(hits.length, pageHits.length, filter)}</h2>
       {#each pageHits as [id, label, Icon] (id)}<button class="pagehit row-hover" onclick={() => { filter = ''; page = id; }}><Icon size={14} />{label}<span class="tiny muted">{PAGE_HINT[id]}</span></button>{/each}
-      {#each hits as k (k)}{@render field(k)}{:else}<div class="small muted">Nothing matches. Try the key name, like view-distance.</div>{/each}
+      {#each hits as k (k)}{@render field(k)}{/each}
+      {#if !hits.length && !pageHits.length}<div class="small muted">Nothing matches. Try the key name, like view-distance.</div>{/if}
     {:else}
       <h2>{cur[1]}</h2>
       {#each cur[3] as [heading, keys] (heading)}
@@ -292,18 +332,10 @@
         {/if}
       {/each}
 
-      {#if pg === 'general'}
-        <h4>Sleep</h4>
-        <Sleep {server} />
-        <CopyServer {server} />
-      {/if}
       {#if pg === 'version'}
         <VersionPage {server} />
       {/if}
-      {#if pg === 'network'}
-        <h4>Address players join by</h4>
-        <Address {server} ongeneral={() => (page = 'general')} />
-      {:else if pg === 'java'}
+      {#if pg === 'java'}
         {#if jvm}
           <JavaPage {server} {jvm} bind:xms bind:xmx bind:flagsText dirty={{ memory: memDirty, flags: flagsDirty }} />
         {:else}
@@ -313,6 +345,19 @@
         <div class="tiny muted hint">Every key in server.properties. Keys without a description here are shown by name.</div>
         {#each allKeys as k (k)}{@render field(k)}{/each}
       {/if}
+    {/if}
+    {#if props && (showSleep || sleepCard?.unsaved())}
+      <div class="kept" hidden={!showSleep}>
+        <h4>Sleep</h4>
+        <Sleep bind:this={sleepCard} {server} />
+      </div>
+    {/if}
+    {#if props && showSleep}<CopyServer {server} />{/if}
+    {#if props && (showAddress || addressCard?.unsaved())}
+      <div class="kept" hidden={!showAddress}>
+        <h4>Address players join by</h4>
+        <Address bind:this={addressCard} {server} ongeneral={() => (page = 'general')} />
+      </div>
     {/if}
   </fieldset>
 </div>
@@ -339,6 +384,8 @@
   .form h2 { font-size: 17px; margin-bottom: 6px; }
   .form :global(h4) { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 18px 0 2px; }
   .hint { margin-bottom: 6px; }
+  .kept { display: flex; flex-direction: column; }
+  .kept[hidden] { display: none; }
   .pagehit { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-lg); margin-bottom: 6px; text-align: left; }
   .fl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px; align-items: center; padding: 10px 4px; border-bottom: 1px solid var(--line); }
   .fl.full { grid-template-columns: minmax(0, 1fr); gap: 8px; }

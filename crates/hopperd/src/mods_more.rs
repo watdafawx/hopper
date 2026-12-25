@@ -483,7 +483,7 @@ async fn history_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: M
         let mut minecraft = None;
         if let Some(m) = sets[0].minecraft.clone().filter(|_| whole) {
             let job = a.jobs.start(format!("Putting {} back on Minecraft {}", e.name, m.from));
-            let r = crate::server_ops::put_minecraft_back(&e.root, &m, &job);
+            let r = hopper_core::hosting::settings_api::put_minecraft_back(&e.root, &m, &job);
             job.finish(&r);
             let r = r?;
             if matches!(r, hopper_core::undo::PackRestore::Restored { .. }) {

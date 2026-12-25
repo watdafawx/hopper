@@ -32,7 +32,9 @@
     while_starting: starting,
     modded_players: modded,
   });
-  const dirty = $derived(info && JSON.stringify(body) !== saved);
+  const dirty = $derived(!!info && JSON.stringify(body) !== saved);
+  /** Something here isn't saved yet (Settings asks before leaving). */
+  export const unsaved = () => dirty;
   const shown = $derived(message.trim() || info?.default_sleep_message || '');
   const WHO = [
     ['anyone', 'Anyone'],
@@ -75,7 +77,7 @@
     }
   }
 
-  async function save() {
+  export async function save() {
     saving = true;
     try {
       await api(`${base}/address`, { method: 'PUT', body });

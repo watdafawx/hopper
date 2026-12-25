@@ -24,8 +24,16 @@ use std::rc::Rc;
 /// lines and boxes in it are held to this.
 const FIELD_W: Rems = Rems(30.);
 
-/// The Java a server should run: detected installs ranked for its
-/// Minecraft version, the picked one, and a download when none fits.
+/// Picking the Java a server runs ([`java_pick`]).
+pub struct JavaPick {
+    pub control: AnyElement,
+    /// Why the picked one fits, or what the server needs.
+    pub note: String,
+    /// Nothing here runs it yet.
+    pub warning: Option<String>,
+}
+
+/// [`java_pick`] as a form's field.
 pub fn java_field(
     store: &Entity<Store>,
     picked: Option<PathBuf>,
@@ -34,12 +42,27 @@ pub fn java_field(
     on_pick: Rc<dyn Fn(PathBuf, &mut Window, &mut App)>,
     cx: &App,
 ) -> Field {
-    let theme = cx.theme();
+    let p = java_pick(store, picked, game_version, rem, on_pick, cx);
+    let field = Field::new()
+        .label("Java")
+        .child(p.control)
+        .when_some(p.warning, |f, w| f.child(div().text_sm().text_color(cx.theme().warning).child(w)));
+    if p.note.is_empty() { field } else { crate::java_form::field_help(field, p.note) }
+}
+
+/// The Java a server should run: detected installs ranked for its
+/// Minecraft version, the picked one, and a download when none fits.
+pub fn java_pick(
+    store: &Entity<Store>,
+    picked: Option<PathBuf>,
+    game_version: Option<String>,
+    rem: Pixels,
+    on_pick: Rc<dyn Fn(PathBuf, &mut Window, &mut App)>,
+    cx: &App,
+) -> JavaPick {
     let s = store.read(cx);
     let Some(javas) = s.javas() else {
-        return Field::new()
-            .label("Java")
-            .child(widgets::caption("Looking for Java on this PC…", cx));
+        return JavaPick { control: widgets::caption("Looking for Java on this PC…", cx).into_any_element(), note: String::new(), warning: None };
     };
     let gv = game_version.unwrap_or_else(|| "1.21.1".into());
     // java.exe and javaw.exe in one folder are the same Java.
@@ -77,33 +100,22 @@ pub fn java_field(
         .unwrap_or_else(|| req.reason.clone());
     let none_fit = best.is_none();
     let major = req.major;
-    let field = Field::new()
-        .label("Java")
-        .child(
-            h_flex()
-                .gap_2()
-                .child(div().w_72().child(widgets::field_picker(
-                    "server-java",
-                    label,
-                    items,
-                    rem,
-                    Rc::new(move |ix, w, cx| {
-                        if let Some(e) = exes.get(ix) {
-                            pick(e.clone(), w, cx)
-                        }
-                    }),
-                )))
-                .children(crate::java_form::java_get(major, false, true, none_fit, cx)),
-        )
-        .when(none_fit, |f| {
-            f.child(
-                div()
-                    .text_sm()
-                    .text_color(theme.warning)
-                    .child(format!("No Java {major} on this PC yet: download it first.")),
-            )
-        });
-    crate::java_form::field_help(field, reason)
+    let control = h_flex()
+        .gap_2()
+        .child(div().w_72().child(widgets::field_picker(
+            "server-java",
+            label,
+            items,
+            rem,
+            Rc::new(move |ix, w, cx| {
+                if let Some(e) = exes.get(ix) {
+                    pick(e.clone(), w, cx)
+                }
+            }),
+        )))
+        .children(crate::java_form::java_get(major, false, true, none_fit, cx))
+        .into_any_element();
+    JavaPick { control, note: reason, warning: none_fit.then(|| format!("No Java {major} on this PC yet: download it first.")) }
 }
 
 /// The best Java on this PC for a server of `game_version`, if one fits.
@@ -463,19 +475,16 @@ impl HostForm {
             return;
         }
         let store = self.store.read(cx);
+        let Some(id) = self.place.clone() else {
+            self.port_check = Some((key, hopper::hosting::ports::check_here(port, &store.hosted_ports(None))));
+            return;
+        };
         let used: Vec<(String, u16)> = store
             .servers()
             .iter()
-            .filter(|s| match &self.place {
-                None => store.is_hosted(&s.root),
-                Some(id) => s.remote.as_ref().is_some_and(|r| &r.panel == id && hopper::hopperd::node_of(&r.id) == self.node.as_deref()),
-            })
+            .filter(|s| s.remote.as_ref().is_some_and(|r| r.panel == id && hopper::hopperd::node_of(&r.id) == self.node.as_deref()))
             .map(|s| (s.name.clone(), s.port()))
             .collect();
-        let Some(id) = self.place.clone() else {
-            self.port_check = Some((key, hopper::hosting::ports::check_here(port, &used)));
-            return;
-        };
         let client = store
             .settings()
             .hopper_panels
@@ -1775,32 +1784,12 @@ impl Render for HostForm {
             .map(|(msg, suggest)| {
                 // The form's field column doesn't shrink text to fit, so the
                 // box is held to the column's width (the dialog is 44rem).
-                h_flex()
-                    .w_full()
-                    .max_w(FIELD_W)
-                    .min_w_0()
-                    .gap_2()
-                    .p_2()
-                    .rounded(px(crate::theme::RADIUS))
-                    .bg(theme.warning.opacity(0.08))
-                    .text_sm()
-                    .items_start()
-                    .flex_wrap()
-                    .child(widgets::notice_words(msg))
-                    .when_some(suggest, |r, s| {
-                        r.child(
-                            Button::new("host-port-free")
-                                .flex_none()
-                                .outline()
-                                .small()
-                                .label(format!("Use {s}"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.port.update(cx, |i, cx| i.set_value(s.to_string(), window, cx));
-                                    this.check_port(cx);
-                                    cx.notify();
-                                })),
-                        )
-                    })
+                let use_free = cx.listener(|this, p: &u16, window, cx| {
+                    this.port.update(cx, |i, cx| i.set_value(p.to_string(), window, cx));
+                    this.check_port(cx);
+                    cx.notify();
+                });
+                crate::panel_tabs::port_notice(msg, suggest, use_free, cx).w_full().max_w(FIELD_W).min_w_0()
             });
         // This PC, then each paired Hopper Server.
         let panels: Vec<(String, String)> = self
