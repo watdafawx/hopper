@@ -1045,6 +1045,9 @@ pub fn match_jar(all: &[Candidate], sha: &str, file_name: &str, version: &str) -
 }
 
 fn jar_path(inst: &Instance, file_name: &str) -> Option<std::path::PathBuf> {
+    if !crate::instances::is_plain_name(file_name) {
+        return None;
+    }
     let mods = inst.mods_dir();
     [mods.join(file_name), mods.join(format!("{file_name}.disabled"))].into_iter().find(|p| p.is_file())
 }
@@ -1311,6 +1314,7 @@ fn follow_inner(inst: &mut Instance, file_name: &str, r: &Resolved, idx: usize, 
         Some(i) => i,
         None => {
             // A jar dropped in by hand that Hopper hasn't recorded yet.
+            anyhow::ensure!(crate::instances::is_plain_name(file_name), "that mod is no longer in the instance");
             let mods = inst.mods_dir();
             let on = mods.join(file_name).is_file();
             anyhow::ensure!(

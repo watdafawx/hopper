@@ -338,6 +338,28 @@ fn plan_of(job: u64, server: &str) -> Option<ServerPlan> {
     with_plan(job, server, ServerPlan::clone)
 }
 
+/// The plan kept for `server` (there is one at most).
+fn kept_for(server: &str) -> Option<ServerPlan> {
+    let g = PLANS.lock().unwrap();
+    g.as_ref()?.values().find(|(s, _)| s == server).map(|(_, p)| p.clone())
+}
+
+/// The update `sent` asks for, rebuilt from the panel's own comparison. A
+/// plan names files to move and write, so none of its paths are taken from
+/// a client: `sent` only says which of `kept`'s mod changes to make.
+fn chosen(mut kept: ServerPlan, sent: &ServerPlan) -> Option<ServerPlan> {
+    if kept.plan.file.id != sent.plan.file.id {
+        return None;
+    }
+    let wanted: HashSet<_> = sent.plan.mods.iter().map(|m| (m.from.as_str(), m.to.as_str())).collect();
+    let asked = |from: &str, to: &str| wanted.contains(&(from, to));
+    let (held, own): (Vec<_>, Vec<_>) = std::mem::take(&mut kept.kept_versions).into_iter().partition(|m| asked(&m.from, &m.to));
+    kept.kept_versions = own;
+    kept.plan.mods.retain(|m| asked(&m.from, &m.to));
+    kept.plan.mods.extend(held);
+    Some(kept)
+}
+
 fn drop_plan(job: u64) {
     if let Some(m) = PLANS.lock().unwrap().as_mut() {
         m.remove(&job);
@@ -627,7 +649,7 @@ async fn apply(
     let web = !b.report && b.plan.is_none();
     let plan_job = b.plan_id.as_deref().and_then(|p| p.trim().parse::<u64>().ok());
     let plan = match (b.plan, plan_job) {
-        (Some(p), _) => p,
+        (Some(p), _) => kept_for(&id).and_then(|k| chosen(k, &p)).ok_or_else(|| bad("That comparison is gone (Hopper Server restarted since?): compare again."))?,
         // Never another plan in its place: a retry applies what was reviewed.
         (None, Some(job)) => plan_of(job, &id).ok_or_else(|| bad("That comparison is gone (Hopper Server restarted since?): compare again."))?,
         (None, None) => return Err(bad("Which update?")),
@@ -980,6 +1002,26 @@ mod tests {
         v["plan"]["prefixes"] = json!([""]);
         keep_plan(plan_job, &t.server, serde_json::from_value(v).unwrap());
         root
+    }
+
+    /// A whole plan from a client only picks among the panel's own mod
+    /// changes: its paths and its pack zip are never used.
+    #[test]
+    fn a_sent_plan_brings_no_paths_of_its_own() {
+        use hopper_core::packdiff::{ModChange, UpdatePlan};
+        let change = |from: &str, to: &str| ModChange { from: from.into(), to: to.into(), ..Default::default() };
+        let mut up = UpdatePlan::sample(1, 0);
+        up.mods = vec![change("a-1.jar", "a-2.jar"), change("b.jar", "")];
+        let pack = up.file.clone();
+        let kept = ServerPlan { pack, plan: up, loader: None, base: None, base_assumed: false, mods_note: None, kept: Default::default(), kept_versions: vec![change("c-1.jar", "c-2.jar")], from_file_id: 0, plan_id: None };
+        let mut sent = kept.clone();
+        sent.plan.mods = vec![change("a-1.jar", "a-2.jar"), change("c-1.jar", "c-2.jar"), change("../x", "")];
+        sent.plan.files = vec![hopper_core::packdiff::FileChange { rel: "../x".into(), action: FileAction::Remove }];
+        let got = chosen(kept.clone(), &sent).unwrap();
+        assert_eq!(got.plan.mods.iter().map(|m| m.from.as_str()).collect::<Vec<_>>(), ["a-1.jar", "c-1.jar"]);
+        assert!(got.plan.files.iter().all(|f| f.rel != "../x"));
+        sent.plan.file.id += 1;
+        assert!(chosen(kept, &sent).is_none(), "another pack file's comparison");
     }
 
     async fn send(t: &T, cookie: &str, method: &'static str, path: String, json: Value) -> (StatusCode, Value) {

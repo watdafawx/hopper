@@ -686,8 +686,10 @@ struct FileBody {
 }
 
 /// The mod's index in the instance, adding an unknown jar as a bare entry
-/// so it can be turned off or removed too.
+/// so it can be turned off or removed too. `file` comes from the request:
+/// only a plain file name, or it would reach outside `mods/`.
 pub(crate) fn index_of(inst: &mut Instance, file: &str) -> anyhow::Result<usize> {
+    anyhow::ensure!(hopper_core::instances::is_plain_name(file), "{file} isn't in mods/");
     if let Some(i) = inst.addons.iter().position(|a| a.file_name.eq_ignore_ascii_case(file) && a.folder() == "mods") {
         return Ok(i);
     }
@@ -1281,6 +1283,31 @@ mod tests {
         let rows = hopper_core::backups::history(&root);
         assert!(!rows.iter().flat_map(|s| &s.files).any(|f| f.change == hopper_core::backups::Change::Added));
         assert!(root.join("mods/mine.jar.disabled").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A file name from a request can't reach outside `mods/`, not even
+    /// through an entry planted in hopper.json.
+    #[test]
+    fn only_plain_file_names_are_mods() {
+        use hopper_core::instances::{Addon, Instance};
+        let root = std::env::temp_dir().join(format!("hopperd-outside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("srv/mods/sub")).unwrap();
+        let outside = root.join("x.txt");
+        std::fs::write(&outside, "x").unwrap();
+        std::fs::write(root.join("srv/x.txt"), "x").unwrap();
+        std::fs::write(root.join("srv/mods/sub/a.jar"), "x").unwrap();
+        let srv = root.join("srv");
+        let planted = Addon { file_name: "../x.txt".into(), ..Default::default() };
+        Instance { name: "S".into(), root: srv.clone(), format: hopper_core::instances::FORMAT, addons: vec![planted], ..Default::default() }.save().unwrap();
+        let mut inst = hopper_core::instances::load(&srv).unwrap();
+        assert!(inst.addons.is_empty(), "the planted entry is dropped");
+        let absolute = outside.to_string_lossy().into_owned();
+        for bad in ["../x.txt", "..\\x.txt", "../../x.txt", "sub/a.jar", "..", ".", "", absolute.as_str()] {
+            assert!(super::index_of(&mut inst, bad).is_err(), "{bad:?}");
+        }
+        assert!(inst.addons.is_empty() && outside.is_file() && srv.join("x.txt").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 
