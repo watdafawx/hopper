@@ -1776,6 +1776,7 @@ impl ConfigView {
         let switch = Switch::new("cfg-share").checked(on || self.confirm_share).on_click(cx.listener(move |this, v: &bool, _, cx| {
             if *v {
                 this.confirm_share = true;
+                this.store.update(cx, |s, _| s.recount_settings_differ());
             } else if this.confirm_share {
                 this.confirm_share = false;
             } else {
