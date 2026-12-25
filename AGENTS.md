@@ -39,7 +39,7 @@ cargo run -p hopperd -- --portable --port 8799 --home <scratch> --data <scratch>
 
 - Never copy code from Crash Assistant or any non-MIT-compatible project.
 - Never test on real modpacks, worlds, or servers — use throwaway copies and delete after.
-- Never commit secrets (API keys, tokens, passwords, `.env`, `auth.json`). Public builds omit CurseForge keys.
+- Never commit secrets (API keys, tokens, passwords, `.env`, `auth.json`). Release builds embed Hopper's CurseForge key from the CI secret; never put a key in the repo.
 - Never weaken Hopper Server security (auth, roles, setup code, TLS, rate limits, file path checks).
 - Never run `cargo fmt` across the whole repo; match surrounding style by hand.
 - Never bump versions, tag, or edit release workflows in a PR.
