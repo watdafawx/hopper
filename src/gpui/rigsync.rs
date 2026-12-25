@@ -1424,7 +1424,8 @@ impl SyncPanel {
     /// else a sync this run made while it ran counts.
     fn restart_due(&self, cx: &App) -> Option<bool> {
         let r = self.server.as_ref()?;
-        if !self.online(cx) {
+        // Not mid-sync: restarting then would load half the changes.
+        if !self.online(cx) || self.syncing(cx) {
             return None;
         }
         let control = self.control.read(cx);
