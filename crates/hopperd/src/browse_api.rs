@@ -601,7 +601,12 @@ impl Id {
     fn num(&self) -> Option<u64> {
         match self {
             Id::N(n) => Some(*n),
-            Id::S(s) => s.trim().parse().ok(),
+            // A Modrinth id as Modrinth writes it: Hopper's number for one
+            // means nothing to a server that hasn't looked the project up.
+            Id::S(s) => {
+                let s = s.trim();
+                s.parse().ok().or_else(|| (s.len() == 8 && s.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| modrinth::num_id(s)))
+            }
         }
         .filter(|n| *n != 0)
     }
@@ -818,6 +823,15 @@ mod tests {
         let dirs: Vec<String> = datapack_dirs(&inst).into_iter().map(|d| d.1).collect();
         assert_eq!(dirs, ["world/datapacks", "extra/datapacks", "config/paxi/datapacks"]);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_modrinth_id_is_taken_as_written() {
+        let n = Id::S("8oi3bsk5".into()).num().unwrap();
+        assert!(modrinth::is_mr(n));
+        assert_eq!(modrinth::real_id(n).unwrap(), "8oi3bsk5");
+        assert_eq!(Id::S("238222".into()).num(), Some(238222));
+        assert_eq!(Id::S("not one".into()).num(), None);
     }
 
     #[test]

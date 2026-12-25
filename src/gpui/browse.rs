@@ -2947,6 +2947,7 @@ impl BrowseView {
         let browsing = m.class_id.unwrap_or(self.class);
         let pack = hopper::browse::is_modpack(&m, browsing);
         let picked = file.as_ref().map(|f| f.id);
+        let server_file = file.as_ref().map(|f| server_id(f.id, f.modrinth.as_ref().map(|v| v.version_id.as_str())));
         let (pending, _, fetch) = self.install_state(m.id, pack, cx);
         // The download window is on it (or it failed there): show the
         // window, or try again.
@@ -2981,6 +2982,7 @@ impl BrowseView {
         // changes it meanwhile. A modpack makes a new instance.
         let into = target.as_ref().filter(|_| !pack).map(|t| t.root.clone());
         let project = m.id;
+        let server_project = server_id(m.id, m.modrinth.as_deref());
         let pack_name = m.name.clone();
         // Into a server on a Hopper Server: its panel installs the picked
         // file, else the best one.
@@ -3009,8 +3011,8 @@ impl BrowseView {
             Some((at, h)) => Box::new(move |job: &hopper::jobs::Job| {
                 let c = hopper::hopperd::Client::for_remote(&h)?;
                 let mut body = server_install_body(&h.id, browsing, rel);
-                body["project"] = project.to_string().into();
-                body["file"] = picked.map(|f| f.to_string()).into();
+                body["project"] = server_project.into();
+                body["file"] = server_file.into();
                 let v = c.run_job(SERVER_INSTALL, body, job)?;
                 job.detail(v["line"].as_str().unwrap_or_default().to_string());
                 Ok(Msg::InstanceChanged(at))
@@ -4678,7 +4680,7 @@ impl BrowseView {
                 let failed = format!("{what} didn't install");
                 job.toast(format!("Installed {what}."), failed.clone());
                 let mut body = server_install_body(&h.id, kind, rel);
-                body["projects"] = items.iter().map(|(m, _)| m.id.to_string()).collect::<Vec<_>>().into();
+                body["projects"] = items.iter().map(|(m, _)| server_id(m.id, m.modrinth.as_deref())).collect::<Vec<_>>().into();
                 let v = c.run_job(SERVER_INSTALL, body, job)?;
                 if let Some(title) = v["title"].as_str() {
                     job.toast(title.to_string(), failed);
@@ -7525,6 +7527,12 @@ fn class_label(class: u32) -> (IconName, &'static str) {
 
 /// The panel's install route, the one its own Browse page uses.
 const SERVER_INSTALL: &str = "/browse/install";
+
+/// A project or version as a server is told it: Modrinth's own id, since
+/// Hopper's number for one is only known where it was looked up.
+fn server_id(n: u64, modrinth: Option<&str>) -> String {
+    modrinth.map_or_else(|| n.to_string(), str::to_string)
+}
 
 /// What [`SERVER_INSTALL`] is asked for content of `class` going into server
 /// `id`; `dest` is a data pack's folder inside it (none: the panel's first).
