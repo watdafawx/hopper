@@ -438,9 +438,18 @@ fn name_of(s: &Shown, c: &Candidate, cx: &App) -> String {
 }
 
 fn mod_name(s: &Shown, file: &str, own: &str, cx: &App) -> String {
-    (s.info)(file, cx).name.filter(|n| !n.is_empty()).unwrap_or_else(|| {
-        if own.is_empty() { file.trim_end_matches(".disabled").trim_end_matches(".jar").to_string() } else { own.to_string() }
-    })
+    pick_name((s.info)(file, cx).name, file, own)
+}
+
+/// The host's name, unless it is only the file's: for a jar removed since the
+/// crash it has nothing better, and the card's `own` still has the mod's name.
+fn pick_name(host: Option<String>, file: &str, own: &str) -> String {
+    let stem = file.trim_end_matches(".disabled").trim_end_matches(".jar");
+    match host.filter(|n| !n.is_empty() && (n != stem || own.is_empty())) {
+        Some(n) => n,
+        None if own.is_empty() => stem.to_string(),
+        None => own.to_string(),
+    }
 }
 
 /// A mod's icon and name, opening its page beside the card.
@@ -1533,7 +1542,15 @@ fn file_row(id: &str, label: &str, path: PathBuf, remote: bool, cx: &App) -> Any
 
 #[cfg(test)]
 mod tests {
-    use super::{thousands, turn_off_label, turned_off_text};
+    use super::{pick_name, thousands, turn_off_label, turned_off_text};
+
+    #[test]
+    fn a_removed_mod_keeps_its_name() {
+        let file = "fancyhud-1.0.jar";
+        assert_eq!(pick_name(Some("fancyhud-1.0".into()), file, "Fancy HUD"), "Fancy HUD");
+        assert_eq!(pick_name(Some("Fancy HUD Reborn".into()), file, "Fancy HUD"), "Fancy HUD Reborn");
+        assert_eq!(pick_name(None, "fancyhud-1.0.jar.disabled", ""), "fancyhud-1.0");
+    }
 
     #[test]
     fn counts_read_with_commas() {
