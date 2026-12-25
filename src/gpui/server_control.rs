@@ -1627,33 +1627,24 @@ impl ServerControl {
         .detach();
     }
 
-    /// The world folder of the shown server (server.properties' level-name).
-    fn world_dir(&self) -> Option<PathBuf> {
-        let root = self.root.as_ref()?;
-        let level = hopper::hosting::Properties::load(&root.join("server.properties"))
-            .ok()
-            .and_then(|p| p.get("level-name").map(str::to_string))
-            .filter(|l| !l.trim().is_empty())
-            .unwrap_or_else(|| "world".into());
-        Some(root.join(level))
-    }
-
-    /// Asks, then restores a backup mod's backup over the (stopped) hosted
-    /// server's world.
+    /// Asks, then restores a backup mod's backup over the world it was taken
+    /// of, on the (stopped) server.
     fn ask_restore_mod(&mut self, module: String, file: hopper::backupmods::BackupFile, window: &mut Window, cx: &mut Context<Self>) {
         let remote = self.remote(cx);
-        let (Some(root), Some(world)) = (self.root.clone(), self.world_dir()) else {
+        let Some(root) = self.root.clone() else { return };
+        let (Some(folder), Some(world)) = (hopper::backupmods::world_of(&file).map(str::to_string), hopper::backupmods::world_dir(&root, &file)) else {
             return;
         };
         let name = self.server_name(cx);
         let view = cx.entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (view, root, world, file) = (view.clone(), root.clone(), world.clone(), file.clone());
+            let folder = folder.clone();
             let (remote, module) = (remote.clone(), module.clone());
             alert
                 .title(format!("Restore {name}'s world?"))
                 .description(format!(
-                    "The world is replaced with {}. The world you have now is kept first, so you can go back.",
+                    "The {folder} world is replaced with {}. The world you have now is kept first, so you can go back.",
                     file.name
                 ))
                 .button_props(

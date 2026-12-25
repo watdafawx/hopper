@@ -100,7 +100,7 @@ async fn restore(State(app): State<Arc<App>>, headers: HeaderMap, method: Method
         return Err(conflict(format!("Stop {} before restoring a backup.", e.name)));
     }
     let file = blocking(p.lookup(e.root.clone())).await?;
-    let Some(world) = backupmods::world_of(&file).map(str::to_string) else {
+    let (Some(world), Some(world_dir)) = (backupmods::world_of(&file).map(str::to_string), backupmods::world_dir(&e.root, &file)) else {
         return Err(conflict(
             "That backup isn't in a world folder, so Hopper can't tell which world it restores. Restore it with the mod.",
         ));
@@ -109,7 +109,6 @@ async fn restore(State(app): State<Arc<App>>, headers: HeaderMap, method: Method
         .ok_or_else(|| conflict(format!("{} is already being restored.", e.name)))?;
     log::info!("{}: restoring {} over {world}", e.name, file.name);
     let root = e.root.clone();
-    let world_dir = root.join(&world);
     let shown = file.name.clone();
     let who = crate::mods_api::changer(&app, &headers, &method);
     let job = crate::pack_api::spawn(&app, format!("Restoring {}", e.name), move |_job| {
