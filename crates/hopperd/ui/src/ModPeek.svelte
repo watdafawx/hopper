@@ -30,6 +30,8 @@
   // Its page in Browse (description, gallery, every file).
   const browse = $derived(shownAt ? `#${browseHash('mods', server.id)}/${shownAt.source}/${encodeURIComponent(shownAt.id)}` : mod.source && !linked ? `#${browseHash('mods', server.id)}/${mod.source}/${encodeURIComponent(mod.source === 'modrinth' ? mod.mr_project || '' : mod.project_id)}` : '');
   const vl = $derived(versionLocked(mod));
+  // The row's offer: its own update, else the pack's (which asks first).
+  const offer = $derived(mod.update || mod.pack_update);
   // CurseForge's comments (desktop's Comments tab): the first page is asked
   // for in the background, so the tab is ready (and shows its count).
   const hasComments = $derived(mod.source === 'curseforge' && !!mod.project_id);
@@ -57,7 +59,7 @@
     <button class="btn sm ghost icon" title="Close" onclick={onClose}><X size={14} /></button>
   </div>
   <div class="row wrap">
-    {#if mod.update && !mod.locked && !vl}<button class="btn sm pri" disabled={!!busy} onclick={() => onUpdate(mod)}><Download size={13} />Update to {mod.update.to}</button>{/if}
+    {#if offer && !mod.locked && !vl}<button class="btn sm pri" disabled={!!busy} onclick={() => onUpdate(mod)}><Download size={13} />Update to {offer.to}</button>{/if}
     {#if mod.source}<button class="btn sm" onclick={async () => (await setLocked(base, [mod], !mod.locked)) && onChanged(false)}>{#if mod.locked}<LockOpen size={13} />Allow updates{:else}<Lock size={13} />Ignore updates{/if}</button>{/if}
     {#if onConfig}<button class="btn sm" title="This mod's settings" onclick={onConfig}><SlidersHorizontal size={13} />Config</button>{/if}
     {#if mod.source}<button class="btn sm ghost" onclick={() => resetConfig(base, mod)}><Settings2 size={13} />Reset config…</button>{/if}
@@ -68,8 +70,8 @@
     {#if onFollow && !shown}<button class="btn sm ghost icon" title={mod.source === 'link' ? 'Change source…' : 'Follow a source…'} onclick={() => onFollow(mod)}><Link size={13} /></button>{/if}
     <button class="btn sm ghost icon bad" title="Remove (undo from History)" onclick={async () => { if (await removeMods(base, [mod], alive, { onUndo: () => onChanged(true) })) { onChanged(true); onClose(); } }}><Trash2 size={13} /></button>
   </div>
-  {#if mod.update && !mod.locked && problems(mod.update).length}
-    <div class="warnline small row"><TriangleAlert size={13} /><span>{mod.update.to} stops the server loading: {problems(mod.update).join('; ')}</span></div>
+  {#if offer && !mod.locked && problems(offer).length}
+    <div class="warnline small row"><TriangleAlert size={13} /><span>{offer.to} stops the server loading: {problems(offer).join('; ')}</span></div>
   {/if}
   {#if busy}<div class="busy small"><span class="spinner"></span>{busy}</div>{/if}
   <div class="tiny muted mono ell" title={mod.file}>{mod.file}</div>
