@@ -1593,6 +1593,9 @@ impl ServersView {
         if tab == TAB_WORLDS {
             self.show_worlds(true, cx);
         }
+        if tab == TAB_SETTINGS && was != tab {
+            self.settings_view.update(cx, |v, _| v.mark_stale());
+        }
         if tab == TAB_DATAPACKS {
             self.dp_shown = None;
             self.show_datapacks(cx);
@@ -1662,6 +1665,9 @@ impl ServersView {
         self.p_players.update(cx, |v, _| v.pause());
         if self.tab == TAB_PLAYERS {
             self.p_shown = None;
+        }
+        if self.tab == TAB_SETTINGS {
+            self.settings_view.update(cx, |v, _| v.mark_stale());
         }
         if self.tab == TAB_SYNC {
             self.sync.update(cx, |p, cx| p.hidden(cx));
@@ -2330,6 +2336,7 @@ impl ServersView {
                 pack_version = Some(v);
             }
         }
+        let relay_checks = self.control.read(cx).relay_checks(&s.root);
         // server.properties, in words (the MOTD is in the header).
         for (key, label) in [
             ("max-players", "Max players"),
@@ -2343,6 +2350,8 @@ impl ServersView {
             let Some(v) = s.properties.get(key).map(|v| v.trim()).filter(|v| !v.is_empty()) else { continue };
             let v = match key {
                 "view-distance" => format!("{v} chunks"),
+                // As the web panel's Overview: Off alone reads as if anyone could join.
+                "online-mode" if relay_checks => format!("{} · checked by the relay", if v == "true" { "On" } else { "Off" }),
                 "online-mode" | "white-list" => if v == "true" { "On" } else { "Off" }.to_string(),
                 "level-name" | "max-players" => hopper::instance_ops::strip_formatting(v),
                 // "hard" → "Hard", as the game's menus say it.

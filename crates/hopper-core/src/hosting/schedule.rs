@@ -83,14 +83,23 @@ impl Schedule {
     /// broken one, which is logged), so the settings form and the scheduler
     /// always agree on what applies.
     pub fn load(root: &Path) -> Self {
-        let path = root.join(SCHEDULE_FILE);
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return Self::default();
-        };
-        serde_json::from_str(&text).unwrap_or_else(|e| {
-            log::warn!("{}: {e}; using the default schedule", path.display());
+        Self::read(root).unwrap_or_else(|e| {
+            log::warn!("{e:#}; using the default schedule");
             Self::default()
         })
+    }
+
+    /// [`Self::load`] that says when the file is there but can't be read, so
+    /// a save on top of it doesn't replace it with the defaults.
+    pub fn read(root: &Path) -> anyhow::Result<Self> {
+        use anyhow::Context as _;
+        let path = root.join(SCHEDULE_FILE);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))
     }
 
     pub fn save(&self, root: &Path) -> anyhow::Result<()> {

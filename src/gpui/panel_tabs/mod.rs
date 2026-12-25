@@ -169,6 +169,36 @@ pub fn confirm(
     });
 }
 
+/// The warning under a port another server uses: what clashes, and "Use N"
+/// for a `free` one.
+pub fn port_notice(
+    msg: String,
+    free: Option<u16>,
+    on_use: impl Fn(&u16, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    use gpui_kit::component::button::Button;
+    use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
+    use gpui_kit::prelude::FluentBuilder as _;
+    h_flex()
+        .gap_2()
+        .p_2()
+        .rounded(px(crate::theme::RADIUS))
+        .bg(cx.theme().warning.opacity(0.08))
+        .text_sm()
+        .flex_wrap()
+        .child(crate::widgets::notice_words(msg))
+        .when_some(free, |r, s| {
+            r.child(
+                Button::new("settings-port-free")
+                    .outline()
+                    .small()
+                    .label(format!("Use {s}"))
+                    .on_click(move |_, window, cx| on_use(&s, window, cx)),
+            )
+        })
+}
+
 /// "12 KB", "3.4 GB".
 pub fn bytes(n: u64) -> String {
     hopper::instance_ops::human_bytes(n)

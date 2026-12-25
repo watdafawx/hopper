@@ -21,6 +21,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use hopper::configedit::secret_key;
 use hopper::hopperd::Client;
 use hopper::hosting::jvm::ARGS_FILE;
 use serde_json::{Value, json};
@@ -50,6 +51,27 @@ const PAGES: &[(&str, &str, IconName, &[(&str, &[&str])])] = &[
 
 const UNITS: &[(&str, &str)] =
     &[("view-distance", "chunks"), ("simulation-distance", "chunks"), ("spawn-protection", "blocks"), ("max-players", "players")];
+
+/// Words that find a page by what's on it besides server.properties keys,
+/// and what its button in the results says. As the panel's Settings, for the
+/// pages here.
+const PAGE_WORDS: &[(&str, &str, &str)] = &[
+    ("general", "sleep wake idle asleep clone copy template duplicate remove delete", "Sleep, clone, save as template, remove"),
+    (
+        "java",
+        "java memory ram xmx xms gc garbage aikar zgc generator start files run.bat start.bat user_jvm_args flags jvm args arguments script command",
+        "Memory, Java arguments, generator and start files",
+    ),
+];
+
+/// The pages (index in [`PAGES`], hint) a search `q` (lower case) finds.
+fn page_hits(q: &str) -> Vec<(usize, &'static str)> {
+    PAGE_WORDS
+        .iter()
+        .filter(|(_, words, _)| words.split(' ').any(|w| w.starts_with(q)))
+        .filter_map(|(id, _, hint)| Some((PAGES.iter().position(|p| p.0 == *id)?, *hint)))
+        .collect()
+}
 
 // ---- what the panel sends ----------------------------------------------------
 
@@ -168,6 +190,8 @@ struct Data {
     specs: Vec<Spec>,
     /// What the form started with: the file's values, else the defaults.
     orig: BTreeMap<String, String>,
+    /// Keys the relay through a VPS sets, and why they can't be changed.
+    locked: BTreeMap<String, String>,
     jvm: Option<Jvm>,
     addr: Option<Addr>,
     router: Option<Router>,
@@ -192,6 +216,23 @@ impl Data {
 
 fn s(v: &Value, k: &str) -> String {
     v[k].as_str().unwrap_or_default().to_string()
+}
+
+/// An object's string values by key.
+fn strings(v: &Value) -> BTreeMap<String, String> {
+    v.as_object()
+        .map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string())).collect())
+        .unwrap_or_default()
+}
+
+/// The panel's port check for `port` on server `id`, leaving out the server
+/// itself. One on a node behind the panel is asked about on that node, by
+/// the id it has there.
+fn port_check_path(id: &str, port: u16) -> String {
+    let node = hopper::hopperd::node_of(id);
+    let own = node.map_or(id, |n| &id[n.len() + 1..]);
+    let node = node.map(|n| format!("&node={}", super::q(n))).unwrap_or_default();
+    format!("/servers/port-check?port={port}&skip={}{node}", super::q(own))
 }
 
 fn parse_specs(v: &Value) -> Vec<Spec> {
@@ -330,6 +371,10 @@ pub struct SettingsTab {
     /// DNS check results by address: (points here, note).
     dns: Option<HashMap<String, (bool, String)>>,
     checking: bool,
+    /// What the panel says about the new port typed (what clashes, a free
+    /// one), and the check it's from: a late answer for an old one is dropped.
+    port_clash: Option<(String, Option<u16>)>,
+    port_ticket: u64,
     editor: Option<Editor>,
     saving: bool,
     error: Option<String>,
@@ -372,6 +417,8 @@ impl SettingsTab {
             sleep_msg,
             dns: None,
             checking: false,
+            port_clash: None,
+            port_ticket: 0,
             editor: None,
             saving: false,
             error: None,
@@ -423,24 +470,19 @@ impl SettingsTab {
                 match r {
                     Ok((p, jvm, addr, router, summary)) => {
                         let specs = parse_specs(&p);
-                        let mut orig: BTreeMap<String, String> = p["values"]
-                            .as_object()
-                            .map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string())).collect())
-                            .unwrap_or_default();
+                        let mut orig = strings(&p["values"]);
                         for sp in &specs {
                             orig.entry(sp.key.clone()).or_insert_with(|| sp.default.clone());
                         }
                         let data = Data {
                             specs,
                             orig,
+                            locked: strings(&p["locked"]),
                             jvm: jvm.as_ref().map(parse_jvm),
                             addr: addr.as_ref().map(parse_addr),
                             router: router.as_ref().map(parse_router),
                             state: summary.as_ref().map(|v| s(v, "state")).unwrap_or_default(),
-                            motd_vars: p["motd_vars"]
-                                .as_object()
-                                .map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string())).collect())
-                                .unwrap_or_default(),
+                            motd_vars: strings(&p["motd_vars"]),
                             name: summary.as_ref().map(|v| s(v, "name")).unwrap_or_default(),
                             players: summary
                                 .as_ref()
@@ -475,6 +517,8 @@ impl SettingsTab {
     fn reset_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.data.ready() else { return };
         self.values = d.orig.clone();
+        self.port_clash = None;
+        self.port_ticket += 1;
         let mut subs = Vec::new();
         let mut inputs = HashMap::new();
         for k in d.orig.keys() {
@@ -484,7 +528,8 @@ impl SettingsTab {
             let v = d.orig.get(k).cloned().unwrap_or_default();
             let placeholder = d.spec(k).map(|s| s.default.clone()).unwrap_or_default();
             let input = cx.new(|cx| {
-                let mut st = InputState::new(window, cx).placeholder(placeholder);
+                // Passwords stay hidden until asked for (the panel may have made them).
+                let mut st = InputState::new(window, cx).placeholder(placeholder).masked(secret_key(k));
                 st.set_value(v, window, cx);
                 st
             });
@@ -492,6 +537,9 @@ impl SettingsTab {
             subs.push(cx.subscribe(&input, move |this, st, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
                     this.values.insert(key.clone(), st.read(cx).value().to_string());
+                    if key == "server-port" {
+                        this.check_port(cx);
+                    }
                     cx.notify();
                 }
             }));
@@ -563,6 +611,36 @@ impl SettingsTab {
             }
         }));
         self.addr_inputs.push(input);
+    }
+
+    /// Asks the panel whether a new port clashes with another server there (or
+    /// anything listening), once typing pauses.
+    fn check_port(&mut self, cx: &mut Context<Self>) {
+        self.port_clash = None;
+        self.port_ticket += 1;
+        let ticket = self.port_ticket;
+        let was = self.data.ready().and_then(|d| d.orig.get("server-port")).and_then(|p| p.trim().parse().ok());
+        let port = self.values.get("server-port").and_then(|p| p.trim().parse::<u16>().ok()).filter(|p| *p > 0 && Some(*p) != was);
+        let (Some(port), Some(t)) = (port, self.target.clone()) else { return };
+        let path = port_check_path(t.id(), port);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+            this.update(cx, |this, cx| {
+                if this.port_ticket != ticket {
+                    return;
+                }
+                super::get(cx, &t, path, move |this, r, _| {
+                    // A panel too old to check says nothing.
+                    if this.port_ticket == ticket
+                        && let Ok(v) = r
+                    {
+                        this.port_clash = v["message"].as_str().map(|m| (m.to_string(), v["suggest"].as_u64().map(|p| p as u16)));
+                    }
+                });
+            })
+            .ok();
+        })
+        .detach();
     }
 
     // ---- what changed ------------------------------------------------------------
@@ -948,10 +1026,11 @@ impl SettingsTab {
         id: ElementId,
         label: String,
         items: Vec<(String, bool, bool)>,
+        disabled: bool,
         rem: Pixels,
         on_pick: Rc<dyn Fn(usize, &mut Window, &mut App)>,
     ) -> impl IntoElement {
-        Button::new(id).outline().small().w_full().label(label).dropdown_caret(true).dropdown_menu(
+        Button::new(id).outline().small().w_full().label(label).disabled(disabled).dropdown_caret(true).dropdown_menu(
             move |menu: PopupMenu, _, _| {
                 let mut menu = menu.min_w(rems(12.).to_pixels(rem)).max_h(rems(24.).to_pixels(rem)).scrollable(true);
                 for (ix, (l, checked, enabled)) in items.iter().enumerate() {
@@ -974,8 +1053,15 @@ impl SettingsTab {
         let value = self.values.get(k).cloned().unwrap_or_default();
         let dirty = d.orig.get(k).map(String::as_str).unwrap_or_default() != value;
         let theme = cx.theme().clone();
+        // Set by the relay: the reason instead of the usual line, and the control off.
+        let why = d.locked.get(k).cloned();
+        let locked = why.is_some();
         let input = |w: Rems| match self.inputs.get(k) {
-            Some(i) => div().w(w).min_w_0().child(Input::new(i).small()).into_any_element(),
+            Some(i) => div()
+                .w(w)
+                .min_w_0()
+                .child(Input::new(i).small().disabled(locked).when(secret_key(k), |i| i.mask_toggle()))
+                .into_any_element(),
             None => div().into_any_element(),
         };
         if k == "motd"
@@ -1006,12 +1092,13 @@ impl SettingsTab {
         }
         let Some(spec) = d.spec(k).cloned() else {
             let label = div().text_sm().font_family(theme.mono_font_family.clone()).child(k.to_string()).into_any_element();
-            return Self::row(label, None, None, input(rems(20.)), dirty, cx).into_any_element();
+            return Self::row(label, why, None, input(rems(20.)), dirty, cx).into_any_element();
         };
         let key = spec.key.clone();
         let control = match &spec.kind {
             Kind::Bool => Switch::new(ElementId::Name(format!("prop:{key}").into()))
                 .checked(value.trim() == "true")
+                .disabled(locked)
                 .on_click(cx.listener(move |this, v: &bool, _, cx| {
                     this.values.insert(key.clone(), v.to_string());
                     cx.notify();
@@ -1026,6 +1113,7 @@ impl SettingsTab {
                         ElementId::Name(format!("prop:{key}").into()),
                         value.clone(),
                         items,
+                        locked,
                         rem,
                         Rc::new(move |ix, _, cx| {
                             if let Some(o) = opts.get(ix).cloned() {
@@ -1048,7 +1136,20 @@ impl SettingsTab {
                 .into_any_element(),
             Kind::Text => input(rems(20.)),
         };
-        Self::row(Self::label(spec.label.clone()), Some(spec.description.clone()), Some(&spec.key), control, dirty, cx)
+        let clash = self.port_clash.clone().filter(|_| k == "server-port");
+        Self::row(Self::label(spec.label.clone()), Some(why.unwrap_or(spec.description.clone())), Some(&spec.key), control, dirty, cx)
+            .when_some(clash, |r, (msg, free)| {
+                let use_free = cx.listener(|this, p: &u16, window, cx| {
+                    if let Some(i) = this.inputs.get("server-port") {
+                        i.update(cx, |i, cx| i.set_value(p.to_string(), window, cx));
+                    }
+                    this.values.insert("server-port".into(), p.to_string());
+                    this.check_port(cx);
+                    cx.notify();
+                });
+                // On its own line: beside the field it runs over the description.
+                r.flex_wrap().gap_y_2().child(super::port_notice(msg, free, use_free, cx).w_full())
+            })
             .into_any_element()
     }
 
@@ -1085,12 +1186,37 @@ impl SettingsTab {
                     .when(!active, |r| r.hover(|s| widgets::row_hover(s, cx)))
                     .child(Icon::new(icon.clone()).small().text_color(if active { theme.primary } else { theme.muted_foreground }))
                     .child(div().flex_1().min_w_0().truncate().child(label))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.page = i;
-                        this.search.update(cx, |s, cx| s.set_value("", window, cx));
-                        cx.notify();
-                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_page(i, window, cx)))
             }))
+    }
+
+    /// A page the search found, as a button that opens it.
+    fn page_hit(&self, i: usize, hint: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (id, label, icon, _) = &PAGES[i];
+        h_flex()
+            .id(ElementId::Name(format!("settings-hit:{id}").into()))
+            .mb_1p5()
+            .px_2p5()
+            .py_2()
+            .gap_2p5()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .text_sm()
+            .clickable(cx)
+            .hover(|s| widgets::row_hover(s, cx))
+            .child(Icon::new(icon.clone()).small().flex_none().text_color(theme.muted_foreground))
+            .child(div().flex_none().child(*label))
+            .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(hint))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_page(i, window, cx)))
+            .into_any_element()
+    }
+
+    fn open_page(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = i;
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        cx.notify();
     }
 
     /// Every key: the known ones and whatever else the file has.
@@ -1728,17 +1854,22 @@ impl Render for SettingsTab {
                         .contains(&query)
                 })
                 .collect();
+            let pages = page_hits(&query);
             let raw = self.search.read(cx).value().trim().to_string();
-            body.push(
-                div()
-                    .px_2()
-                    .pb_1()
-                    .text_lg()
-                    .font_semibold()
-                    .child(format!("{} setting{} matching “{raw}”", hits.len(), if hits.len() == 1 { "" } else { "s" }))
-                    .into_any_element(),
-            );
-            if hits.is_empty() {
+            // "0 settings" over a page that has it would say it isn't there.
+            if !hits.is_empty() || pages.is_empty() {
+                body.push(
+                    div()
+                        .px_2()
+                        .pb_1()
+                        .text_lg()
+                        .font_semibold()
+                        .child(format!("{} setting{} matching “{raw}”", hits.len(), if hits.len() == 1 { "" } else { "s" }))
+                        .into_any_element(),
+                );
+            }
+            body.extend(pages.iter().map(|(i, hint)| self.page_hit(*i, hint, cx)));
+            if hits.is_empty() && pages.is_empty() {
                 body.push(div().px_2().child(sentence("Nothing matches. Try the key name, like view-distance.", cx)).into_any_element());
             }
             for k in hits {
@@ -1817,5 +1948,27 @@ impl Render for SettingsTab {
                     .children(bar),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PAGE_WORDS, PAGES, page_hits, port_check_path};
+
+    #[test]
+    fn a_search_finds_the_pages_that_arent_properties() {
+        let ids = |q: &str| page_hits(q).iter().map(|(i, _)| PAGES[*i].0).collect::<Vec<_>>();
+        assert_eq!(ids("memory"), ["java"]);
+        assert_eq!(ids("sleep"), ["general"]);
+        assert_eq!(ids("clon"), ["general"]);
+        assert!(ids("view-distance").is_empty());
+        // Every page named here exists.
+        assert!(PAGE_WORDS.iter().all(|(id, ..)| PAGES.iter().any(|p| p.0 == *id)));
+    }
+
+    #[test]
+    fn a_port_is_checked_on_the_machine_the_server_runs_on() {
+        assert_eq!(port_check_path("smp", 25566), "/servers/port-check?port=25566&skip=smp");
+        assert_eq!(port_check_path("f94a:smp", 25566), "/servers/port-check?port=25566&skip=smp&node=f94a");
     }
 }

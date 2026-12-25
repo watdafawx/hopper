@@ -1393,6 +1393,12 @@ impl ServerControl {
         )
     }
 
+    /// Whether players' accounts on the server in `root` are checked by the
+    /// relay (its server.properties says online-mode=false then).
+    pub fn relay_checks(&self, root: &std::path::Path) -> bool {
+        self.root.as_deref() == Some(root) && self.relay.as_ref().is_some_and(|r| r.mode == "relay")
+    }
+
     /// The relay card, for a server that uses its Hopper Server's "Relay
     /// through a VPS".
     pub fn relay_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
