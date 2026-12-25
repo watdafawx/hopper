@@ -85,12 +85,12 @@ export function noteRemoved({ base, mods, info, token, alive, onUndo }) {
  * it out of there. A second one while it's open joins it; it doesn't join a
  * mods toast (their ways back differ).
  */
-export function noteTrashed({ base, name, ids, onUndo }) {
+export function noteTrashed({ base, name, names = [name], ids, onUndo }) {
   const open = removing.undo?.base === base && removing.undo.trash ? removing.undo : null;
   removing.undo = {
     base,
     trash: [...(open?.trash || []), ...ids],
-    names: [...(open?.names || []), name],
+    names: [...(open?.names || []), ...names],
     noun: 'pack',
     tokens: [],
     files: [],
