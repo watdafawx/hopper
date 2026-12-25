@@ -972,7 +972,7 @@ pub fn plan_adopt(inst: &Instance, file_name: &str, link: &str, prerelease: bool
     let mut every = src.clone();
     every.prerelease = true;
     let all = list_all(&every, &inst.game_version, loader, Check::Manual)?;
-    let version = if info.version.is_empty() { crate::scan::version_from_file_name(file_name) } else { info.version.clone() };
+    let version = crate::scan::version_or_from_name(&info.version, file_name);
     let (mut matched, pattern) = match_jar(&all, &sha, file_name, &version);
     // Older than the recent list: ask GitHub for the release named after
     // the jar's version, and match its file by hash.

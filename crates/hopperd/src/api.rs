@@ -48,6 +48,11 @@ pub(crate) fn not_found(what: &str) -> ApiError {
 
 pub(crate) type ApiResult<T> = Result<T, ApiError>;
 
+/// Runs file or network work off the async threads; its error is the answer.
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> ApiResult<T> {
+    tokio::task::spawn_blocking(f).await.map_err(bad)?.map_err(|e| bad(format!("{e:#}")))
+}
+
 /// The session cookie or bearer token on a request.
 pub(crate) fn token(headers: &HeaderMap) -> (String, bool) {
     if let Some(b) = headers

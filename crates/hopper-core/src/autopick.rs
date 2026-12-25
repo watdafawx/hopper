@@ -55,17 +55,6 @@ impl AutoPick {
     }
 }
 
-/// The mod system's id as the loader lists and Modrinth write it.
-fn loader_id(l: Loader) -> &'static str {
-    match l {
-        Loader::NeoForge => "neoforge",
-        Loader::Fabric => "fabric",
-        Loader::Forge => "forge",
-        Loader::Quilt => "quilt",
-        Loader::Any => "",
-    }
-}
-
 /// A release id: digits and dots. Snapshots ("24w14a"), pre-releases and
 /// release candidates ("1.21-pre1", "1.21-rc1") are never picked.
 fn is_release(id: &str) -> bool {
@@ -112,7 +101,7 @@ pub fn try_pick(
         let few = scored.iter().filter(|(_, c)| c * 2 < best).map(|(m, _)| (*m).clone()).collect();
         return Some(AutoPick {
             mc: (*mc).clone(),
-            loader: loader_id(loader).to_string(),
+            loader: crate::modrinth::loader_name(loader).unwrap_or("").to_string(),
             checked: true,
             few,
         });
@@ -209,7 +198,7 @@ fn fetch() -> Option<AutoPick> {
     // NeoForge's counts at once; other mod systems only if they are needed.
     let memo: Mutex<std::collections::HashMap<(&'static str, String), Option<u64>>> = Mutex::default();
     let count = |l: Loader, mc: &str| -> Option<u64> {
-        let key = (loader_id(l), mc.to_string());
+        let key = (crate::modrinth::loader_name(l).unwrap_or(""), mc.to_string());
         if let Some(v) = memo.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return *v;
         }
@@ -223,7 +212,7 @@ fn fetch() -> Option<AutoPick> {
         }
     });
     let has_build = |l: Loader, mc: &str| {
-        let id = loader_id(l);
+        let id = crate::modrinth::loader_name(l).unwrap_or("");
         cf::loader_versions(mc).is_ok_and(|v| v.iter().any(|x| x.name.strip_prefix(id).is_some_and(|r| r.starts_with('-'))))
     };
     try_pick(&releases, &count, &has_build)

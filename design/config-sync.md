@@ -1,5 +1,8 @@
 # Config sync (shared mod settings)
 
+> `groupsync.rs`, named below, has since been replaced by the sync core
+> ([sync-rewrite.md](sync-rewrite.md)).
+
 Friends in a group already keep one pack in step, mod by mod. This note adds
 the same for a mod's settings: a player picks the mods whose settings the
 group shares, and from then on a setting one person changes reaches everyone
@@ -229,8 +232,8 @@ stop receiving uses "Keep mine" instead (below).
 wins, shows who, no Update click. Each applied batch is one History entry per
 mod ("Just Enough Items settings changed by Mia", the settings and their
 old and new values underneath) with the file's old copy, so Undo puts it
-back. Undo is a change of this player's and goes out as one, the same as
-undoing a mod change.
+back. Unlike undoing a mod change, it stays on this PC: the group keeps its
+values and this PC keeps the old ones (`configsync::undo`).
 
 **The opt-out is per mod on the receiver**: "Keep mine for this mod". It
 works like "Only on this PC" for mods: friends' settings for that mod are
@@ -289,7 +292,7 @@ an older Hopper still reads it and ignores the rest.
 }
 ```
 
-- Mods by the same key as everywhere (`groupsync::addon_key`), files by
+- Mods by the same key as everywhere (`groupkey::addon_key`), files by
   their path, settings by their section path and key (`/` joined, escaped).
 - `v` is the value as text in the file's own format, so it is written back
   the way the mod wrote it.

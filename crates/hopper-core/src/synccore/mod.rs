@@ -4,11 +4,8 @@
 //! now, who made it, and what they had already seen. Nothing here guesses
 //! a change from two mod lists. The pure parts (`model`, `register`,
 //! `gate`, `local`, `plan`, `wire`, `engine`) never touch the disk, the
-//! network or the clock; `apply` and `store` do the IO.
-//!
-//! Skeleton only: the bodies are `todo!()` until the phases in the design
-//! fill them in. The scenarios in `tests/sync_scenarios/` are written
-//! against this API and un-ignored phase by phase.
+//! network or the clock; `apply` and `store` do the IO. The scenarios in
+//! `tests/sync_scenarios/` are written against this API.
 
 pub mod apply;
 pub mod bridge;

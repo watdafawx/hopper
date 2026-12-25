@@ -4,7 +4,7 @@
 //! another Hopper Server copy its backups here.
 
 use crate::App;
-use crate::api::{ApiError, ApiResult, bad, not_found, require, require_owner};
+use crate::api::{ApiError, ApiResult, bad, blocking, not_found, require, require_owner};
 use crate::offsite::{self, Target};
 use crate::servers::Entry;
 use axum::body::{Body, Bytes};
@@ -49,10 +49,6 @@ pub fn routes() -> Router<Arc<App>> {
 fn entry(app: &App, headers: &HeaderMap, method: &Method, id: &str) -> ApiResult<Arc<Entry>> {
     require(app, headers, method)?;
     app.servers.get(id).ok_or_else(|| not_found("server"))
-}
-
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> ApiResult<T> {
-    tokio::task::spawn_blocking(f).await.map_err(bad)?.map_err(|e| bad(format!("{e:#}")))
 }
 
 fn conflict(msg: impl Into<String>) -> ApiError {

@@ -1,7 +1,7 @@
 //! `/api/v1/fs/{server}/...`: the file manager's routes. The work is in
 //! [`crate::files`]; this file is HTTP: auth, streaming, ranges, limits.
 
-use crate::api::{ApiError, ApiResult, bad, not_found, require};
+use crate::api::{ApiError, ApiResult, bad, blocking, not_found, require};
 use crate::files::{self, Op};
 use crate::servers::Entry;
 use crate::App;
@@ -66,10 +66,6 @@ fn server_who(app: &App, headers: &HeaderMap, method: &Method, id: &str) -> ApiR
 }
 
 /// Runs blocking file work off the async threads; errors become 400s.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> ApiResult<T> {
-    tokio::task::spawn_blocking(f).await.map_err(bad)?.map_err(|e| bad(format!("{e:#}")))
-}
-
 fn path_q(q: &HashMap<String, String>) -> String {
     q.get("path").cloned().unwrap_or_default()
 }

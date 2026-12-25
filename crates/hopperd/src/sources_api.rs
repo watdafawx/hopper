@@ -3,7 +3,7 @@
 //! stop following. The work is hopper-core's `sources`; updates come
 //! through the normal mod update check. Off until the owner turns it on.
 
-use crate::api::{ApiResult, bad, require, require_owner};
+use crate::api::{ApiResult, bad, blocking, require, require_owner};
 use crate::mods_api::{entry, forget_updates, instance};
 use crate::App;
 use axum::extract::{Path, Query, State};
@@ -45,7 +45,7 @@ async fn page(
     Query(q): Query<FileQuery>,
 ) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
-    let v = run(move || {
+    let v = blocking(move || {
         let inst = instance(&e)?;
         let a = inst
             .addon_by_file(&q.file)
@@ -236,10 +236,6 @@ async fn unfollow(
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn run<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> ApiResult<T> {
-    tokio::task::spawn_blocking(f).await.map_err(bad)?.map_err(|e| bad(format!("{e:#}")))
-}
-
 #[derive(Deserialize)]
 struct FileQuery {
     file: String,
@@ -254,7 +250,7 @@ async fn suggest(
     Query(q): Query<FileQuery>,
 ) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
-    let link = run(move || Ok(sources::suggest(&instance(&e)?, &q.file))).await?;
+    let link = blocking(move || Ok(sources::suggest(&instance(&e)?, &q.file))).await?;
     Ok(Json(json!({ "link": link })))
 }
 
@@ -288,7 +284,7 @@ async fn plan(
 ) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
     allowed(&app)?;
-    let v = run(move || Ok(adoption_json(&sources::plan_adopt(&instance(&e)?, &b.file, &b.link, b.prerelease)?))).await?;
+    let v = blocking(move || Ok(adoption_json(&sources::plan_adopt(&instance(&e)?, &b.file, &b.link, b.prerelease)?))).await?;
     Ok(Json(v))
 }
 
@@ -304,7 +300,7 @@ async fn adopt(
     allowed(&app)?;
     forget_updates(&id);
     let by = crate::mods_api::changer(&app, &headers, &method);
-    let v = run(move || {
+    let v = blocking(move || {
         let _by = hopper_core::actor::batch(&e.root, by);
         let mut inst = instance(&e)?;
         let a = sources::plan_adopt(&inst, &b.file, &b.link, b.prerelease)?;
@@ -319,7 +315,7 @@ async fn adopt(
 /// Unknown mods and the source each jar suggests, for "Find sources".
 async fn unknown(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
-    let list = run(move || Ok(sources::unknown_mods(&instance(&e)?))).await?;
+    let list = blocking(move || Ok(sources::unknown_mods(&instance(&e)?))).await?;
     Ok(Json(json!({ "mods": list })))
 }
 
@@ -384,7 +380,7 @@ async fn trust(
     let e = entry(&app, &headers, &method, &id)?;
     allowed(&app)?;
     forget_updates(&id);
-    run(move || {
+    blocking(move || {
         let inst = instance(&e)?;
         let a = inst
             .addons
@@ -420,7 +416,7 @@ async fn put_pins(
         return Ok(Json(json!({ "attached": 0, "off": true })));
     }
     forget_updates(&id);
-    let n = run(move || {
+    let n = blocking(move || {
         instance(&e)?;
         sources::carry::apply(&e.root, &b.pins)
     })
@@ -441,7 +437,7 @@ async fn pack_resolve(
 ) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
     allowed(&app)?;
-    let v = run(move || {
+    let v = blocking(move || {
         let inst = instance(&e)?;
         let r = sources::packs::resolve(&b.link, &inst.game_version, hopper_core::cf::CLASS_DATAPACKS, b.prerelease)?;
         let mut v = resolved_json(&r);

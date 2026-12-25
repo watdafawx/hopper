@@ -6,7 +6,7 @@
 //! counting is renamed ".disabled".
 
 use crate::App;
-use crate::api::{ApiResult, bad, not_found, require};
+use crate::api::{ApiResult, bad, blocking, not_found, require};
 use crate::servers::Entry;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method};
@@ -29,10 +29,6 @@ pub fn routes() -> Router<Arc<App>> {
 fn entry(app: &App, headers: &HeaderMap, method: &Method, id: &str) -> ApiResult<Arc<Entry>> {
     require(app, headers, method)?;
     app.servers.get(id).ok_or_else(|| not_found("server"))
-}
-
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> ApiResult<T> {
-    tokio::task::spawn_blocking(f).await.map_err(bad)?.map_err(|e| bad(format!("{e:#}")))
 }
 
 /// The server folder as the shared code's "instance".

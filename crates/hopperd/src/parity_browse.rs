@@ -6,7 +6,8 @@
 
 use crate::App;
 use crate::api::{ApiResult, bad, require};
-use crate::browse_api::{Have, Q, arg, blocking, card_of, has_cf_key};
+use crate::api::blocking;
+use crate::browse_api::{Have, Q, arg, card_of, has_cf_key};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method};
 use axum::routing::get;

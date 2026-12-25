@@ -15,7 +15,7 @@
 //!   from the jars here, so desktop shows the same banners for a server.
 
 use crate::App;
-use crate::api::{ApiResult, bad, not_found, require};
+use crate::api::{ApiResult, bad, blocking, not_found, require};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method};
 use axum::routing::{get, post};
@@ -137,10 +137,6 @@ async fn version_lock(
         return Err(not_found("mod"));
     }
     Ok(Json(json!({ "ok": true })))
-}
-
-fn same_file(a: &str, b: &str) -> bool {
-    a.trim_end_matches(".disabled").eq_ignore_ascii_case(b.trim_end_matches(".disabled"))
 }
 
 /// The server's [`removal::Graph`] (what each mod needs, what could go
@@ -275,47 +271,27 @@ async fn undo_remove(
             .ok_or_else(|| bad("That remove can't be undone any more. Put the mods back from Mods › History."))?;
         u.remove(at).2
     };
-    let root = e.root.clone();
-    let back = tokio::task::spawn_blocking(move || -> anyhow::Result<usize> {
+    let back = blocking(move || {
         let mut inst = crate::mods_api::instance_of(&e)?;
-        let sets = hopper_core::backups::list(&root);
-        let mut back = 0;
+        let (mut back, mut failed) = (0, None);
         for it in &items {
             // Put back some other way already: leave the backup alone.
             if it.original.exists() || !hopper_core::backups::exists(&it.backup) {
                 continue;
             }
-            // Kept as a note of where to get it: download it again first.
-            hopper_core::backups::materialize(&it.backup)?;
-            match sets.iter().flat_map(|s| s.files.iter()).find(|f| f.path == it.backup) {
-                // Also tidies the emptied backup folder away.
-                Some(f) if root.join(&f.restore_to) == it.original => {
-                    hopper_core::backups::restore(&root, f)?;
-                }
-                _ => {
-                    if let Some(p) = it.original.parent() {
-                        std::fs::create_dir_all(p)?;
-                    }
-                    if std::fs::rename(&it.backup, &it.original).is_err() {
-                        std::fs::copy(&it.backup, &it.original)?;
-                        std::fs::remove_file(&it.backup)?;
-                    }
-                }
-            }
-            back += 1;
-            if let Some(a) = &it.addon
-                && !inst.addons.iter().any(|x| same_file(&x.file_name, &a.file_name))
-            {
-                // Put back, not added.
-                inst.addons.push(Addon { found: true, ..a.clone() });
+            match hopper_core::backups::put_back_removed(&mut inst, &it.original, &it.backup, it.addon.as_ref()) {
+                Ok(()) => back += 1,
+                Err(x) => failed = failed.or(Some(x)),
             }
         }
+        // Saved first: what did come back keeps its entry.
         inst.save()?;
-        Ok(back)
+        match failed {
+            Some(x) => Err(x),
+            None => Ok(back),
+        }
     })
-    .await
-    .map_err(bad)?
-    .map_err(|e| bad(format!("{e:#}")))?;
+    .await?;
     crate::mods_api::forget_updates(&id);
     Ok(Json(json!({ "restored": back, "restart_needed": running && back > 0 })))
 }

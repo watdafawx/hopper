@@ -140,6 +140,10 @@ pub fn compare_full(
 
 /// The jars in `dir`, on and off: an off one (`foo.jar.disabled`) is listed
 /// as `foo.jar` with `off` set, unless the same jar is there on too.
+pub fn same_mod_jars<'a>(have: &'a [ModInfo], file_name: &'a str, mod_id: &'a str) -> impl Iterator<Item = &'a ModInfo> {
+    have.iter().filter(move |m| m.file_name.eq_ignore_ascii_case(file_name) || (!mod_id.is_empty() && m.mod_id == mod_id))
+}
+
 pub fn mods_with_off(dir: &Path) -> anyhow::Result<Vec<ModInfo>> {
     let mut mods = crate::scan::scan_folder(dir)?;
     let mut on: HashSet<String> = mods.iter().map(|m| m.file_name.to_ascii_lowercase()).collect();

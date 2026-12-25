@@ -16,7 +16,7 @@
 //! [`LINK`] written when the panel makes a server from a pack without
 //! one, else from the server's `hopper.json`.
 
-use crate::api::{ApiError, ApiResult, bad, not_found, require};
+use crate::api::{ApiError, ApiResult, bad, blocking, not_found, require};
 use crate::servers::Entry;
 use crate::App;
 use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
@@ -108,10 +108,6 @@ impl JobServers {
     pub(crate) fn of(&self, job: &str) -> Option<String> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).0.get(job).cloned()
     }
-}
-
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> ApiResult<T> {
-    tokio::task::spawn_blocking(f).await.map_err(bad)?.map_err(|e| bad(format!("{e:#}")))
 }
 
 fn entry(app: &App, headers: &HeaderMap, method: &Method, id: &str) -> ApiResult<Arc<Entry>> {

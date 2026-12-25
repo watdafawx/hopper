@@ -1,7 +1,7 @@
 //! How a group copy stands, in words a player can act on: the shared
 //! status type (a chip's label, tone and detail line) and the sentences
 //! Pull now and the notices say. The state itself is worked out by the
-//! sync core (`synccore`, `syncchip`); see `design/group-sync-status.md`.
+//! sync core (`synccore`, `syncchip`); see `design/sync-rewrite.md`.
 
 /// How one copy stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,8 +37,7 @@ pub enum Status {
     AfterYours { after: After, offline: bool },
     /// Everything is taken in, but the mods folder doesn't have what the
     /// group has: `mods` of them (`missing`: all plainly not here). The check
-    /// of the copy found it ([`crate::groupverify`]); "Make my copy match"
-    /// fixes it.
+    /// of the copy found it; "Make my copy match" fixes it.
     Behind { mods: usize, missing: bool },
     /// The check of the copy couldn't finish (a site didn't answer), so it
     /// can't say the copy matches.

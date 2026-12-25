@@ -1,5 +1,9 @@
 # Group sync: am I in step, and Pull now
 
+> Replaced by [sync-rewrite.md](sync-rewrite.md). The modules this note names
+> (`groupsync`, `groupverify`) and their "in step" marks are gone; it is kept
+> as history.
+
 Hopper desktop only. Hopper Server has no friends groups (nothing in
 `crates/hopperd` touches `groupsync`, `group_copies` or the mailbox).
 
