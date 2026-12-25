@@ -981,6 +981,7 @@ async fn crash(
         });
         let mut v = crash_json(&id, &root, c);
         v["notice"] = json!(notice);
+        crate::logs_api::hide_backup_paths(&mut v);
         v
     })
     .await
@@ -1008,6 +1009,7 @@ pub(crate) fn crash_json(id: &str, root: &std::path::Path, c: Option<hopper_core
     if let (Value::Object(card), Some(o)) = (card, v.as_object_mut()) {
         o.extend(card);
     }
+    crate::logs_api::hide_backup_paths(&mut v);
     v
 }
 

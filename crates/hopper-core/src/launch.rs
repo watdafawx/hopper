@@ -63,6 +63,8 @@ fn seed_profiles(launcher_dir: &Path) -> std::io::Result<()> {
 /// Makes sure `versions/<id>/<id>.json` exists for the instance's loader.
 pub fn ensure_loader(inst: &Instance, launcher_dir: &Path, job: &Job) -> anyhow::Result<String> {
     let id = version_id(&inst.loader, &inst.game_version);
+    // A folder and file name from here on.
+    anyhow::ensure!(crate::instances::is_plain_name(&id), "{id:?} isn't a Minecraft or loader version.");
     let json = launcher_dir
         .join("versions")
         .join(&id)
@@ -70,6 +72,9 @@ pub fn ensure_loader(inst: &Instance, launcher_dir: &Path, job: &Job) -> anyhow:
     if json.exists() || inst.loader.is_empty() {
         return Ok(id);
     }
+    // They become part of download addresses and the installer's file name,
+    // and can come from a pack, a friend's code or another launcher.
+    crate::hosting::create::check_versions(&inst.game_version, &inst.loader)?;
     let l = inst.loader.to_ascii_lowercase();
     let mc = &inst.game_version;
     if let Some(v) = l
@@ -433,5 +438,23 @@ mod tests {
                 .contains("-Xmx4096m")
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Whatever put the versions there (a pack, a friend's code, another
+    /// launcher), nonsense is refused before a folder or download is made.
+    #[test]
+    fn impossible_versions_are_not_installed() {
+        let dir = std::env::temp_dir().join(format!("hopper-badloader-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let jobs = crate::jobs::Jobs::default();
+        let job = jobs.start("t");
+        let of = |loader: &str, mc: &str| Instance { loader: loader.into(), game_version: mc.into(), ..Default::default() };
+        for (loader, mc) in [("neoforge-../../x", "1.21.1"), ("neoforge-21.1 x", "1.21.1"), ("fabric-0.16.9?x", "1.21.1"), ("forge-47.3.0", "1.20.1/.."), ("", "..\\x")] {
+            let e = ensure_loader(&of(loader, mc), &dir, &job).unwrap_err().to_string();
+            assert!(e.contains("isn't a Minecraft or loader version") || e.contains("can't be real"), "{e}");
+        }
+        assert!(!dir.exists());
+        // One that's installed already keeps starting, however it's named.
+        assert_eq!(ensure_loader(&of("", "1.14 Pre-Release 1"), &dir, &job).unwrap(), "1.14 Pre-Release 1");
     }
 }

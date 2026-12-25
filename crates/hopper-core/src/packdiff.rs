@@ -1632,14 +1632,13 @@ pub fn plan(inst: &Instance, file: &cf::File, job: &Job) -> anyhow::Result<Updat
     let old_zip = if reinstall {
         None
     } else {
-        // The cache first: no website lookup for a file that's here.
-        modpack::cached_pack(&pack).or_else(|| {
-            job.detail("Getting the installed version to compare");
-            crate::source::file(pack.project_id, pack.file_id)
-                .and_then(|f| fetch(&f))
-                .inspect_err(|e| log::warn!("installed pack version: {e:#}"))
-                .ok()
-        })
+        // Looked up even when it's in the cache: the site says which
+        // checksum the cached file must have.
+        job.detail("Getting the installed version to compare");
+        crate::source::file(pack.project_id, pack.file_id)
+            .and_then(|f| fetch(&f))
+            .inspect_err(|e| log::warn!("installed pack version: {e:#}"))
+            .ok()
     };
     job.check_cancelled()?;
     // A finished download's 100% isn't the comparing's.

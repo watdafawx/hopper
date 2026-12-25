@@ -48,7 +48,7 @@ pub struct Link {
 fn agent() -> &'static ureq::Agent {
     static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
     AGENT.get_or_init(|| {
-        crate::net::agent(
+        crate::net::web_agent(
             ureq::Agent::config_builder()
                 .timeout_connect(Some(Duration::from_secs(30)))
                 .timeout_recv_response(Some(Duration::from_secs(60)))

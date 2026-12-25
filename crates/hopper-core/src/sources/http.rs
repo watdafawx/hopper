@@ -297,13 +297,14 @@ pub fn get_text_fresh(url: &str, github: bool, fresh: u64) -> anyhow::Result<Str
     }
     let resp = match req.call() {
         Ok(r) => r,
-        // Offline: the last answer is better than none.
-        Err(e) => match cached {
+        // Offline: the last answer is better than none (but not for an
+        // address Hopper Server doesn't fetch from).
+        Err(e) => match cached.filter(|_| !matches!(&e, ureq::Error::Other(o) if o.is::<crate::net::PrivateAddress>())) {
             Some(c) => {
                 log::warn!("{url}: {e}; using the cached answer");
                 return Ok(c.body);
             }
-            None => return Err(anyhow::Error::new(e).context(format!("GET {url}"))),
+            None => return Err(crate::net::plain(anyhow::Error::new(e).context(format!("GET {url}")))),
         },
     };
     let status = resp.status().as_u16();
@@ -364,7 +365,8 @@ pub fn head(url: &str) -> anyhow::Result<(String, u64, Option<String>)> {
         .http_status_as_error(false)
         .build()
         .call()
-        .with_context(|| format!("HEAD {url}"))?;
+        .with_context(|| format!("HEAD {url}"))
+        .map_err(crate::net::plain)?;
     let status = resp.status().as_u16();
     if !(200..300).contains(&status) {
         bail!("{} answered {status}", super::host_of(url));

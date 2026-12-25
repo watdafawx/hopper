@@ -311,6 +311,17 @@ pub fn valid_version(v: &str) -> bool {
         && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_'))
 }
 
+/// Checks the Minecraft version and loader id ("neoforge-21.1.1") a pack
+/// or a friend's code names, before either is used for anything. Empty ones
+/// pass (a pack without a loader). Without a loader a Minecraft version is
+/// only looked up in Mojang's list, where old snapshots have spaces.
+pub fn check_versions(mc: &str, loader: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(loader.is_empty() || valid_version(loader), "This pack names a mod loader version that can't be real ({loader:?}), so Hopper didn't use it.");
+    let ok = mc.is_empty() || valid_version(mc) || (loader.is_empty() && crate::instances::is_plain_name(mc));
+    anyhow::ensure!(ok, "This pack names a Minecraft version that can't be real ({mc:?}), so Hopper didn't use it.");
+    Ok(())
+}
+
 /// Puts the loader's server files in `root`; returns what run.bat starts.
 pub fn install_loader(
     root: &Path,
@@ -1455,6 +1466,16 @@ mod tests {
             println!("kept {}", r.root.display());
         } else {
             let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn versions_a_pack_names_are_checked() {
+        for (mc, loader) in [("1.21.1", "neoforge-21.1.219"), ("1.20.1", "forge-47.3.0"), ("1.21.1", "fabric-0.16.9"), ("26.1.2", "neoforge-26.1.2.7-beta"), ("1.21.1", ""), ("", ""), ("1.14 Pre-Release 1", "")] {
+            check_versions(mc, loader).unwrap_or_else(|e| panic!("{mc} {loader}: {e}"));
+        }
+        for (mc, loader) in [("1.21.1", "neoforge-../x"), ("1.21.1", "neoforge-21.1 x"), ("../1.21.1", ""), ("1.21.1/x", "neoforge-21.1.1"), ("1.14 Pre-Release 1", "fabric-0.16.9"), ("C:\\x", "")] {
+            assert!(check_versions(mc, loader).is_err(), "{mc} {loader}");
         }
     }
 }

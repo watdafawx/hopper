@@ -579,6 +579,25 @@ fn cache_hit(path: &Path) -> bool {
     true
 }
 
+/// [`cache_hit`] for a file that must be `expect`, what the site says the
+/// download is: a cached copy that isn't (damaged or swapped on disk) is
+/// deleted, so the caller downloads it again and never uses it.
+fn checked_cache_hit(path: &Path, expect: &cf::Expect, job: &Job) -> anyhow::Result<bool> {
+    let Ok(md) = fs::metadata(path) else { return Ok(false) };
+    if md.is_file() && (expect.len == 0 || md.len() == expect.len) {
+        if expect.sha1.is_empty() {
+            return Ok(cache_hit(path));
+        }
+        job.detail("Checking the saved pack file");
+        if crate::backups::sha1_of(path).is_ok_and(|h| h.eq_ignore_ascii_case(&expect.sha1)) {
+            return Ok(cache_hit(path));
+        }
+    }
+    log::warn!("{} isn't the file the site lists; downloading it again", path.display());
+    fs::remove_file(path).context("The saved copy of this pack is damaged and Hopper couldn't delete it. Close other apps that may be using it and try again.")?;
+    Ok(false)
+}
+
 /// Frees the pack download cache: files unused for longer than `max_age`
 /// go, then the least recently used until the rest fits in `keep_bytes`.
 /// Files in use are skipped. Returns the bytes freed.
@@ -723,10 +742,16 @@ pub fn fetch_from_website(url: &str, name: &str, dir: &Path, expect: &cf::Expect
     Ok(true)
 }
 
+/// The pack file from Hopper's cache when it still is what CurseForge
+/// lists, else downloaded.
 pub(crate) fn fetch_pack_zip(pack_file: &cf::File, job: &Job) -> anyhow::Result<PathBuf> {
+    fetch_pack_zip_in(&cache_dir(), pack_file, job)
+}
+
+fn fetch_pack_zip_in(cache: &Path, pack_file: &cf::File, job: &Job) -> anyhow::Result<PathBuf> {
     // CurseForge file ids are unique, so they make the cache key.
-    let zip_path = cache_dir().join(format!("{}.zip", pack_file.id));
-    if !cache_hit(&zip_path) {
+    let zip_path = cache.join(format!("{}.zip", pack_file.id));
+    if !checked_cache_hit(&zip_path, &pack_file.expect(), job)? {
         let url = match cf::download_url(pack_file) {
             Ok(u) => u,
             // Say where to get it by hand, with the project's page.
@@ -788,7 +813,9 @@ pub(crate) fn read_manifest(zip_path: &Path) -> anyhow::Result<PackManifest> {
     z.by_name("manifest.json")
         .context("pack has no manifest.json")?
         .read_to_string(&mut s)?;
-    Ok(serde_json::from_str(&s)?)
+    let m: PackManifest = serde_json::from_str(&s)?;
+    crate::hosting::create::check_versions(&m.minecraft.version, &m.loader())?;
+    Ok(m)
 }
 
 /// The CurseForge projects a pack file's manifest lists: what the pack
@@ -1330,14 +1357,13 @@ pub fn restore_shipped_jars(root: &Path, job: &Job) -> anyhow::Result<usize> {
     if missing_shipped_jars(&inst, &shipped).is_empty() {
         return Ok(0);
     }
-    let mut zip_path = cache_dir().join(format!("{}.zip", pack.file_id));
-    if !cache_hit(&zip_path) {
-        let f = cf::get_files(&[pack.file_id])?
-            .into_iter()
-            .find(|f| f.id == pack.file_id)
-            .context("CurseForge doesn't have this pack version any more")?;
-        zip_path = fetch_pack_zip(&f, job)?;
-    }
+    // Looked up even when the zip is cached: jars come out of it, and only
+    // CurseForge can say it's still the pack's own file.
+    let f = cf::get_files(&[pack.file_id])?
+        .into_iter()
+        .find(|f| f.id == pack.file_id)
+        .context("CurseForge doesn't have this pack version any more")?;
+    let zip_path = fetch_pack_zip(&f, job)?;
     let n = restore_jars_from(&mut inst, &zip_path, &shipped)?;
     if n > 0 {
         inst.save()?;
@@ -1471,18 +1497,14 @@ pub fn override_files_in(zip_path: &Path) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// The CurseForge pack zip of `file_id` when it's already in Hopper's
-/// cache (nothing is downloaded).
-pub(crate) fn cached_pack_zip(file_id: u64) -> Option<PathBuf> {
-    let p = cache_dir().join(format!("{file_id}.zip"));
-    (file_id != 0 && cache_hit(&p)).then_some(p)
-}
-
 /// The installed pack version's file when it's in Hopper's cache, from
-/// either site (nothing is downloaded or looked up).
+/// either site, unchecked: the app goes through [`fetch_pack_zip`] and
+/// [`fetch_mrpack`].
+#[cfg(test)]
 pub(crate) fn cached_pack(pack: &PackRef) -> Option<PathBuf> {
     if !crate::modrinth::is_mr(pack.project_id) {
-        return cached_pack_zip(pack.file_id);
+        let p = cache_dir().join(format!("{}.zip", pack.file_id));
+        return (pack.file_id != 0 && cache_hit(&p)).then_some(p);
     }
     let file = cf::File { modrinth: Some(crate::modrinth::MrFile { version_id: pack.mr_version.clone(), ..Default::default() }), ..Default::default() };
     let p = cache_dir().join(mrpack_cache_name(&file));
@@ -3424,9 +3446,13 @@ fn mrpack_cache_name(file: &cf::File) -> String {
 }
 
 pub(crate) fn fetch_mrpack(file: &cf::File, job: &Job) -> anyhow::Result<PathBuf> {
+    fetch_mrpack_in(&cache_dir(), file, job)
+}
+
+fn fetch_mrpack_in(cache: &Path, file: &cf::File, job: &Job) -> anyhow::Result<PathBuf> {
     let url = file.download_url.clone().context("pack has no download")?;
-    let zip_path = cache_dir().join(mrpack_cache_name(file));
-    if !cache_hit(&zip_path) {
+    let zip_path = cache.join(mrpack_cache_name(file));
+    if !checked_cache_hit(&zip_path, &file.expect(), job)? {
         job.detail(format!("Downloading {}", file.file_name));
         let total = file.file_length as usize;
         cf::download_checked(&url, &zip_path, &file.expect(), Some(job), |n| {
@@ -3442,7 +3468,9 @@ pub(crate) fn read_mr_index(zip_path: &Path) -> anyhow::Result<MrIndex> {
     z.by_name("modrinth.index.json")
         .context("not a Modrinth pack")?
         .read_to_string(&mut text)?;
-    Ok(serde_json::from_str(&text)?)
+    let index: MrIndex = serde_json::from_str(&text)?;
+    crate::hosting::create::check_versions(&index.minecraft(), &index.loader())?;
+    Ok(index)
 }
 
 /// Moves a Modrinth pack instance to another pack version. Nothing in the
@@ -5748,5 +5776,95 @@ mod stranger_match_tests {
         assert_eq!((a.project_id, a.shown_as, a.was_project), (0, 0, 1676502));
         assert_eq!(a.page, "https://modrinth.com/mod/cc-tweaked");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A pack zip kept from before is used only while it is the file the
+    /// site lists; a damaged or swapped one is downloaded again.
+    #[test]
+    fn a_saved_pack_is_checked_before_it_is_used() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let good = b"the pack as the site has it".to_vec();
+        // As long as the good one, so only the checksum tells.
+        let bad = b"the pack with other contents".to_vec();
+        let bad = bad[..good.len()].to_vec();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let (n, body, wrong) = (asked.clone(), good.clone(), bad.clone());
+        std::thread::spawn(move || {
+            for rq in server.incoming_requests() {
+                n.fetch_add(1, SeqCst);
+                let b = if rq.url() == "/wrong" { &wrong } else { &body };
+                let _ = rq.respond(tiny_http::Response::from_data(b.clone()));
+            }
+        });
+        let cache = std::env::temp_dir().join(format!("hopper-packcache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&cache);
+        fs::create_dir_all(&cache).unwrap();
+        let jobs = crate::jobs::Jobs::default();
+        let job = jobs.start("t");
+        let file = |id: u64, at: &str| cf::File {
+            id,
+            file_name: "pack.zip".into(),
+            file_length: good.len() as u64,
+            download_url: Some(format!("{base}{at}")),
+            hashes: vec![cf::FileHash { value: crate::modrinth::sha1(&good), algo: 1 }],
+            ..Default::default()
+        };
+        type Fetch = fn(&Path, &cf::File, &Job) -> anyhow::Result<PathBuf>;
+        let both: [(u64, Fetch); 2] = [(1, fetch_pack_zip_in), (2, fetch_mrpack_in)];
+        for (id, fetch) in both {
+            asked.store(0, SeqCst);
+            // Downloaded once, then used as it is.
+            let p = fetch(&cache, &file(id, "/f"), &job).unwrap();
+            assert_eq!(fetch(&cache, &file(id, "/f"), &job).unwrap(), p);
+            assert_eq!((asked.load(SeqCst), fs::read(&p).unwrap()), (1, good.clone()));
+            // Changed on disk, or cut short: downloaded again.
+            for broken in [&bad[..], &good[..5], b""] {
+                asked.store(0, SeqCst);
+                fs::write(&p, broken).unwrap();
+                assert_eq!(fetch(&cache, &file(id, "/f"), &job).unwrap(), p);
+                assert_eq!((asked.load(SeqCst), fs::read(&p).unwrap()), (1, good.clone()));
+            }
+            // And when the download isn't it either, nothing is used or kept.
+            fs::write(&p, &bad).unwrap();
+            assert!(fetch(&cache, &file(id, "/wrong"), &job).is_err());
+            assert!(!p.exists());
+        }
+        let _ = fs::remove_dir_all(&cache);
+    }
+
+    /// Versions out of a pack end up in folder names, addresses and the
+    /// command that installs the loader: nonsense stops at the manifest.
+    #[test]
+    fn a_pack_with_impossible_versions_is_not_read() {
+        use std::io::Write as _;
+        let p = std::env::temp_dir().join(format!("hopper-badversions-{}.zip", std::process::id()));
+        let write = |name: &str, v: serde_json::Value| {
+            let mut w = zip::ZipWriter::new(fs::File::create(&p).unwrap());
+            w.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            w.write_all(v.to_string().as_bytes()).unwrap();
+            w.finish().unwrap();
+        };
+        let cf = |mc: &str, loader: &str| {
+            write("manifest.json", serde_json::json!({ "minecraft": { "version": mc, "modLoaders": [{ "id": loader, "primary": true }] }, "files": [] }));
+            read_manifest(&p).map(|m| (m.minecraft.version.clone(), m.loader()))
+        };
+        let mr = |mc: &str, loader: &str| {
+            write("modrinth.index.json", serde_json::json!({ "name": "P", "versionId": "1", "files": [], "dependencies": { "minecraft": mc, "neoforge": loader } }));
+            read_mr_index(&p).map(|i| (i.minecraft(), i.loader()))
+        };
+        let ok = ("1.21.1".to_string(), "neoforge-21.1.219".to_string());
+        assert_eq!(cf("1.21.1", "neoforge-21.1.219").unwrap(), ok);
+        assert_eq!(mr("1.21.1", "21.1.219").unwrap(), ok);
+        for bad in ["../../evil", "21.1.1/../../x", "21.1 & calc", "21.1\\x", "21.1?x=1", "21.1#", "21.1\"", "21..1"] {
+            let e = cf("1.21.1", &format!("neoforge-{bad}")).err().unwrap_or_else(|| panic!("{bad}")).to_string();
+            assert!(e.starts_with("This pack names a mod loader version that can't be real"), "{e}");
+            assert!(mr("1.21.1", bad).is_err(), "{bad}");
+            let e = cf(bad, "neoforge-21.1.219").err().unwrap_or_else(|| panic!("{bad}")).to_string();
+            assert!(e.starts_with("This pack names a Minecraft version that can't be real"), "{e}");
+            assert!(mr(bad, "21.1.219").is_err(), "{bad}");
+        }
+        let _ = fs::remove_file(&p);
     }
 }
