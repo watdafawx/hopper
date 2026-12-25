@@ -385,7 +385,7 @@ impl ServerLogsView {
                 }
                 match done {
                     Ok(undo) => {
-                        let mut note = Notification::success(format!("Removed {name}. It's in History.")).autohide(true);
+                        let mut note = Notification::success(format!("Removed {name}. It's in History."));
                         if let Some(undo) = undo {
                             let (store, root, used) = (store.clone(), root.clone(), Rc::new(std::cell::Cell::new(false)));
                             note = note.action_below(move |_, _, cx| {
@@ -398,7 +398,8 @@ impl ServerLogsView {
                                 }))
                             });
                         }
-                        window.push_notification(note, cx);
+                        // A button turns autohide off, so it's set after.
+                        window.push_notification(note.autohide(true), cx);
                     }
                     Err(e) => window.push_notification(Notification::error(hopper::plain_error::plain(format!("{e:#}"))), cx),
                 }

@@ -523,8 +523,10 @@
       // Cancel (or Esc) uploads nothing, so leaving just the clashing ones
       // out has its own button when there are others.
       const rest = items.filter((i) => !clash.includes(i.rel.split('/')[0]));
+      // A folder is merged: only the files of the same name are replaced.
+      const folder = items.some((i) => i.rel.includes('/') && clash.includes(i.rel.split('/')[0]));
       const answer = await choose(`Replace ${clash.length === 1 ? clash[0] : `${clash.length} items`}?`, {
-        body: `${clash.slice(0, 5).join(', ')}${clash.length > 5 ? '…' : ''} already exist there. The old copies go to the trash.`,
+        body: `${clash.slice(0, 5).join(', ')}${clash.length > 5 ? '…' : ''} already ${clash.length === 1 ? 'exists' : 'exist'} there. ${folder ? 'Files with the same name are replaced and the old ones go to the trash. Other files in a folder stay.' : 'The old copies go to the trash.'}`,
         ok: 'Replace',
         alt: rest.length ? 'Skip these' : '',
       });

@@ -433,7 +433,11 @@ async fn call(app: &Arc<App>, who: &Who, headers: &HeaderMap, name: &str, args: 
                 as_text(&short)
             }
             "last_crash" => match hopper_core::crashdetect::server(&entry.unwrap().root) {
-                Some(c) => as_text(&c),
+                Some(c) => {
+                    let mut v = serde_json::to_value(&c)?;
+                    crate::logs_api::hide_backup_paths(&mut v);
+                    as_text(&v)
+                }
                 None => text("No crash found."),
             },
             "list_backups" => as_text(&hopper_core::hosting::backup::list(&entry.unwrap().root)),

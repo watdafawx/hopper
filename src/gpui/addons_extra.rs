@@ -338,7 +338,9 @@ impl AddonsView {
             self.store.update(cx, |s, _| s.want_reverts(&inst.root, &inst.loader, &inst.game_version, &inst.addons, true));
         }
         let mtime = std::fs::metadata(inst.mods_dir()).and_then(|m| m.modified()).ok();
-        let listed = if panel.is_some() { listed_key(inst) } else { 0 };
+        // And again once the panel has changed its files: a mod leaves the
+        // list before the panel has deleted it.
+        let listed = if panel.is_some() { listed_key(inst) ^ self.store.read(cx).server_files_rev(&inst.root) } else { 0 };
         let against = (inst.loader.clone(), inst.game_version.clone());
         // A switch waiting for the game changes no file in the mods folder.
         let switch_off = self.waiting.values().filter(|on| !**on).count();

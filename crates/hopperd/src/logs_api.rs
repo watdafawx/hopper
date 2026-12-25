@@ -327,6 +327,7 @@ fn crash_for(root: &std::path::Path, path: &str) -> anyhow::Result<Option<hopper
 /// A card as the browser gets it: the engine's JSON, with the report as a
 /// path under the server folder; History's kept copies (absolute paths on the
 /// machine) are left out, each change says `kept` instead (Undo can use it).
+/// A verdict's mod carries its change too: there the copy is its file name.
 fn card_json(root: &std::path::Path, card: &hopper_core::crashdetect::Card) -> Value {
     let mut v = serde_json::to_value(card).unwrap_or(Value::Null);
     if let Some(abs) = v["report"].as_str() {
@@ -342,6 +343,7 @@ fn card_json(root: &std::path::Path, card: &hopper_core::crashdetect::Card) -> V
             }
         }
     }
+    hide_backup_paths(&mut v);
     v
 }
 
@@ -623,5 +625,62 @@ mod tests {
         let mut other = json!([{ "backup": "C:\\srv\\x.jar" }, { "backup": "/srv/y.jar" }, { "backup": null }]);
         hide_backup_paths(&mut other);
         assert_eq!(other, json!([{ "backup": "x.jar" }, { "backup": "y.jar" }, { "backup": null }]));
+    }
+
+    /// Every way a crash leaves the panel, on a server whose crashed mod has
+    /// an older copy in History: none may say where that copy is.
+    #[tokio::test]
+    async fn no_crash_answer_says_where_the_kept_copy_is() {
+        use crate::cross_origin_tests::{OWN, body, call, cookie_login, panel_with};
+        use std::io::Write as _;
+        let t = panel_with(crate::TlsInfo { fingerprint: "AA:BB".into(), ca_pem: String::new() });
+        let root = t.dir.join("servers").join("Test Server");
+        for d in ["mods", "logs", "crash-reports"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let jar = |p: &std::path::Path, id: &str, name: &str, ver: &str| {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(p).unwrap());
+            z.start_file::<_, ()>("META-INF/neoforge.mods.toml", Default::default()).unwrap();
+            write!(z, "modLoader=\"javafml\"\n[[mods]]\nmodId=\"{id}\"\nversion=\"{ver}\"\ndisplayName=\"{name}\"\n").unwrap();
+            z.finish().unwrap();
+        };
+        jar(&root.join("mods").join("bigmod-2.0.jar"), "bigmod", "Big Mod", "2.0");
+        jar(&root.join("mods").join("corelib-3.0.jar"), "corelib", "Core Lib", "3.0");
+        let set = root.join(".hopper-backups").join((hopper_core::time::now() - 1200).to_string());
+        std::fs::create_dir_all(&set).unwrap();
+        // Kept copies of both: the card's mod itself (the verdict's change)
+        // and the mod its error names (the crash's).
+        for (file, id, name, ver) in [("bigmod-2.0.jar", "bigmod", "Big Mod", "1.0"), ("corelib-2.0.jar", "corelib", "Core Lib", "2.0")] {
+            jar(&set.join(file), id, name, ver);
+            hopper_core::backups::record(&set, &set.join(file), &format!("mods/{file}"));
+        }
+        let report = "crash-reports/crash-2026-10-31_12.00.00-server.txt";
+        std::fs::write(
+            root.join(report),
+            "---- Minecraft Crash Report ----\nDescription: Mod loading error has occurred\n\njava.lang.RuntimeException: boom\n\n-- MOD bigmod --\nDetails:\n\tMod File: /server/mods/bigmod-2.0.jar\n\tFailure message: Big Mod (bigmod) failed to load: Core Lib is wrong\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("logs/latest.log"), format!("This crash report has been saved to: {report}\n")).unwrap();
+
+        let session = cookie_login(&t).await;
+        let id = &t.server;
+        let mut answers = Vec::new();
+        let routes = ["crash/card".to_string(), format!("crash/card?path={report}"), "crash".into(), "crashes".into(), format!("crashes/read?path={report}")];
+        for r in routes {
+            let (s, _, b) = call("GET", format!("/api/v1/servers/{id}/{r}")).h("cookie", format!("hopperd_session={session}")).send(&t).await;
+            assert!(s.is_success(), "{r}: {s} {}", String::from_utf8_lossy(&b));
+            answers.push((r, body(&b)));
+        }
+        let rpc = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "last_crash", "arguments": { "server": id } } });
+        let (s, _, b) = call("POST", "/api/v1/mcp").h("cookie", format!("hopperd_session={session}")).h("x-hopperd", "1").origin(OWN).json(rpc).send(&t).await;
+        assert!(s.is_success(), "mcp: {s} {}", String::from_utf8_lossy(&b));
+        answers.push(("mcp last_crash".into(), body(&b)));
+
+        for (r, v) in &answers {
+            assert!(!v.to_string().contains(".hopper-backups"), "{r}: {v}");
+        }
+        // The answers did carry the change.
+        assert_eq!(answers[0].1.pointer("/card/verdict/suspect/changed/backup"), Some(&json!("bigmod-2.0.jar")), "{}", answers[0].1);
+        assert!(answers[5].1.to_string().contains("corelib-2.0.jar"), "{}", answers[5].1);
     }
 }

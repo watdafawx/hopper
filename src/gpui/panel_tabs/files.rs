@@ -250,6 +250,17 @@ fn upload_items(picked: &[PathBuf]) -> Vec<(PathBuf, String)> {
     out
 }
 
+/// What Replace says it does. A folder is merged: only the files of the
+/// same name are replaced, the rest in it stay.
+fn replace_text(list: &str, clash: &[String], items: &[(PathBuf, String)]) -> String {
+    let folder = items.iter().any(|(_, rel)| rel.split_once('/').is_some_and(|(top, _)| clash.iter().any(|c| c == top)));
+    format!(
+        "{list} already {} there. {}",
+        if clash.len() == 1 { "exists" } else { "exist" },
+        if folder { "Files with the same name are replaced and the old ones go to the trash. Other files in a folder stay." } else { "The old copies go to the trash." }
+    )
+}
+
 /// The top names of `items` that are already among `there`, each once.
 fn clashes(items: &[(PathBuf, String)], there: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -361,6 +372,9 @@ impl FilesTab {
         self.query.clear();
         self.filter.update(cx, |s, cx| s.set_value("", window, cx));
         self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        // The row that had focus is gone with the old folder; keys (Ctrl+V)
+        // go to the list.
+        window.focus(&self.focus, cx);
         self.load(cx);
         cx.notify();
     }
@@ -622,9 +636,17 @@ impl FilesTab {
     // ---- operations --------------------------------------------------------
 
     fn ops(&mut self, ops: Value, message: String, cx: &mut Context<Self>) {
+        self.ops_cut(ops, message, None, cx);
+    }
+
+    /// [`Self::ops`] for a paste of `cut`: it's still cut if that fails.
+    fn ops_cut(&mut self, ops: Value, message: String, cut: Option<Clip>, cx: &mut Context<Self>) {
         let Some(t) = self.target.clone() else { return };
         let url = t.fp("/ops");
         super::call(cx, &t, move |c| c.post(&url, json!({ "ops": ops })), move |this, r, cx| {
+            if r.is_err() && this.clip.is_none() {
+                this.clip = cut;
+            }
             this.note = Some(r.map(|_| message));
             this.load(cx);
         });
@@ -673,7 +695,7 @@ impl FilesTab {
             }
             Naming::To { copy, names } => {
                 let paths = names.iter().map(|n| self.join(n)).collect();
-                self.move_or_copy(copy, paths, typed_path(&name), cx);
+                self.move_or_copy(copy, paths, typed_path(&name), None, cx);
             }
         }
     }
@@ -724,7 +746,7 @@ impl FilesTab {
     }
 
     /// Moves (or copies) `paths` into folder `to`.
-    fn move_or_copy(&mut self, copy: bool, paths: Vec<String>, to: String, cx: &mut Context<Self>) {
+    fn move_or_copy(&mut self, copy: bool, paths: Vec<String>, to: String, cut: Option<Clip>, cx: &mut Context<Self>) {
         if paths.is_empty() {
             return;
         }
@@ -738,7 +760,7 @@ impl FilesTab {
         }
         let (op, done) = if copy { ("copy", "Copied") } else { ("move", "Moved") };
         let message = format!("{done} {}", paths.len());
-        self.ops(json!([{ "op": op, "paths": paths, "to": to }]), message, cx);
+        self.ops_cut(json!([{ "op": op, "paths": paths, "to": to }]), message, cut, cx);
     }
 
     // ---- cut, copy, paste --------------------------------------------------
@@ -768,10 +790,9 @@ impl FilesTab {
             return;
         }
         let (copy, paths) = (c.copy, c.paths.clone());
-        if !copy {
-            self.clip = None;
-        }
-        self.move_or_copy(copy, paths, to, cx);
+        // Kept back if the move fails (the name is taken there).
+        let cut = if copy { None } else { self.clip.take() };
+        self.move_or_copy(copy, paths, to, cut, cx);
     }
 
     fn trash_entry(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -885,7 +906,7 @@ impl FilesTab {
             .filter(|(_, rel)| !clash.iter().any(|c| rel.split('/').next() == Some(c.as_str())))
             .cloned()
             .collect();
-        let body = format!("{list} already {} there. The old copies go to the trash.", if clash.len() == 1 { "exists" } else { "exist" });
+        let body = replace_text(&list, &clash, &items);
         let dir2 = dir.clone();
         let replace = move |_: &mut Window, cx: &mut App| {
             let (items, dir) = (items.clone(), dir2.clone());
@@ -2126,7 +2147,7 @@ impl Render for FilesTab {
 
 #[cfg(test)]
 mod tests {
-    use super::{clashes, typed_path, upload_items};
+    use super::{clashes, replace_text, typed_path, upload_items};
 
     #[test]
     fn typed_paths() {
@@ -2146,6 +2167,9 @@ mod tests {
         assert_eq!(rels, ["pack/a.txt", "pack/sub/b.txt", "one.txt"]);
         let there = vec!["pack".to_string(), "other".to_string()];
         assert_eq!(clashes(&items, &there), ["pack"]);
+        // A folder is merged, and the text says so; single files aren't.
+        assert!(replace_text("pack", &["pack".to_string()], &items).contains("Other files in a folder stay."));
+        assert_eq!(replace_text("one.txt", &["one.txt".to_string()], &items), "one.txt already exists there. The old copies go to the trash.");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
