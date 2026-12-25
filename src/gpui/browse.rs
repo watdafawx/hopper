@@ -2918,7 +2918,6 @@ impl BrowseView {
         let browsing = m.class_id.unwrap_or(self.class);
         let pack = hopper::browse::is_modpack(&m, browsing);
         let picked = file.as_ref().map(|f| f.id);
-        let picked_name = file.as_ref().map(|f| f.file_name.clone());
         let (pending, _, fetch) = self.install_state(m.id, pack, cx);
         // The download window is on it (or it failed there): show the
         // window, or try again.
@@ -2941,9 +2940,8 @@ impl BrowseView {
         // The job marks the mod and what it brings along (saved before any
         // file lands) and takes the marks back if the install fails, so
         // nothing is marked here ahead of it.
-        let dest = target
-            .as_ref()
-            .and_then(|t| self.dest_for_class(t, browsing, cx).map(|d| t.root.join(d)));
+        let rel = target.as_ref().and_then(|t| self.dest_for_class(t, browsing, cx));
+        let dest = target.as_ref().zip(rel.as_ref()).map(|(t, d)| t.root.join(d));
         let title = match &target {
             Some(t) if only_here => format!("Installing {} into {}, only on this PC", m.name, t.name),
             Some(t) if !pack => format!("Installing {} into {}", m.name, t.name),
@@ -2981,14 +2979,11 @@ impl BrowseView {
         let work: Work = match remote {
             Some((at, h)) => Box::new(move |job: &hopper::jobs::Job| {
                 let c = hopper::hopperd::Client::for_remote(&h)?;
-                let body = serde_json::json!({ "project_id": project.to_string(), "file": picked.map(|f| f.to_string()) });
-                let v = c.run_job(&hopper::hopperd::Client::server_path(&h.id, "/mods/install"), body, job)?;
-                let added: Vec<&str> = v["added"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect();
-                job.detail(format!("Added {}", added.join(", ")));
-                // A Hopper Server from before picks were sent takes the newest.
-                if let Some(want) = picked_name.filter(|n| v["file"].as_str() != Some(n.as_str())) {
-                    job.note(format!("{want} wasn't the file installed. Update Hopper Server to pick versions from here."));
-                }
+                let mut body = server_install_body(&h.id, browsing, rel);
+                body["project"] = project.to_string().into();
+                body["file"] = picked.map(|f| f.to_string()).into();
+                let v = c.run_job(SERVER_INSTALL, body, job)?;
+                job.detail(v["line"].as_str().unwrap_or_default().to_string());
                 Ok(Msg::InstanceChanged(at))
             }),
             None => Box::new(local),
@@ -4623,6 +4618,8 @@ impl BrowseView {
             })
             .collect();
         let classes: Vec<u32> = items.iter().map(|(m, _)| m.class_id.unwrap_or(browsing)).collect();
+        // A server takes the folder as a path inside it.
+        let rel = self.dest_for_class(&target, browsing, cx);
         let what = hopper::browse::count_noun(&classes, items.len());
         let title = format!("Installing {what} into {}", target.name);
         let into = target.root.clone();
@@ -4632,24 +4629,19 @@ impl BrowseView {
         let remote = crate::store::on_hopper_server(&into).map(|h| (into.clone(), h));
         type Work = Box<dyn FnOnce(&hopper::jobs::Job) -> anyhow::Result<Msg> + Send>;
         let work: Work = match remote {
+            // One job there, so it is one History row, as on its web page.
             Some((at, h)) => Box::new(move |job: &hopper::jobs::Job| {
                 let c = hopper::hopperd::Client::for_remote(&h)?;
-                let (mut done, mut failed) = (0, Vec::new());
-                for (m, _) in &items {
-                    if job.is_cancelled() {
-                        break;
-                    }
-                    match c.run_job(&hopper::hopperd::Client::server_path(&h.id, "/mods/install"), serde_json::json!({ "project_id": m.id.to_string() }), job) {
-                        Ok(_) => done += 1,
-                        Err(e) => failed.push(format!("{}: {}", m.name, hopper::plain_error::plain(format!("{e:#}")))),
-                    }
+                let failed = format!("{what} didn't install");
+                job.toast(format!("Installed {what}."), failed.clone());
+                let mut body = server_install_body(&h.id, browsing, rel);
+                body["projects"] = items.iter().map(|(m, _)| m.id.to_string()).collect::<Vec<_>>().into();
+                let v = c.run_job(SERVER_INSTALL, body, job)?;
+                if let Some(title) = v["title"].as_str() {
+                    job.toast(title.to_string(), failed);
                 }
-                anyhow::ensure!(done > 0 || failed.is_empty(), "{}", failed.join(". "));
-                if failed.is_empty() {
-                    job.toast(format!("Installed {what}."), format!("{what} didn't install"));
-                } else {
-                    job.toast(format!("Installed {done} of {what}"), format!("{what} didn't install"));
-                    job.toast_body(failed.join(". "), None);
+                if let Some(missed) = v["body"].as_str().filter(|b| !b.is_empty()) {
+                    job.toast_body(missed.to_string(), None);
                 }
                 Ok(Msg::InstanceChanged(at))
             }),
@@ -7488,6 +7480,19 @@ fn class_label(class: u32) -> (IconName, &'static str) {
     (icon, name)
 }
 
+/// The panel's install route, the one its own Browse page uses.
+const SERVER_INSTALL: &str = "/browse/install";
+
+/// What [`SERVER_INSTALL`] is asked for content of `class` going into server
+/// `id`; `dest` is a data pack's folder inside it (none: the panel's first).
+fn server_install_body(id: &str, class: u32, dest: Option<String>) -> serde_json::Value {
+    let (kind, dest) = match class {
+        cf::CLASS_DATAPACKS => ("datapacks", dest.unwrap_or_default()),
+        _ => ("mods", String::new()),
+    };
+    serde_json::json!({ "into": id, "type": kind, "dest": dest })
+}
+
 /// "A", "A and B", "A, B and C".
 fn and_list(names: &[String]) -> String {
     match names {
@@ -7986,6 +7991,19 @@ fn total_label(n: u32) -> String {
         out.push(c);
     }
     if n >= 10_000 { out + "+" } else { out }
+}
+
+#[cfg(test)]
+mod server_install_tests {
+    use super::*;
+
+    #[test]
+    fn a_data_packs_folder_goes_to_the_server() {
+        let b = server_install_body("s1", cf::CLASS_DATAPACKS, Some("config/paxi/datapacks".into()));
+        assert_eq!((b["into"].as_str(), b["type"].as_str(), b["dest"].as_str()), (Some("s1"), Some("datapacks"), Some("config/paxi/datapacks")));
+        let b = server_install_body("s1", cf::CLASS_MODS, Some("x".into()));
+        assert_eq!((b["type"].as_str(), b["dest"].as_str()), (Some("mods"), Some("")));
+    }
 }
 
 #[cfg(test)]
