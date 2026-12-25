@@ -707,7 +707,7 @@ impl AddonsView {
                 Show::AlwaysOn => matches!(self.where_group(&a.file_name), hopper::pack_where::Group::Global(_)),
                 Show::Archived => self.table.archived.contains(&a.project_id),
                 Show::ClientOnly => hopper::modsides::side_of(a).is_some_and(|s| s.is("client")),
-                Show::Unknown => a.shown_project() == 0 && a.source.is_none(),
+                Show::Unknown => hopper::packjar::is_unknown(inst.pack.as_ref(), a),
                 Show::All => true,
             })
             .filter(|(_, a)| {

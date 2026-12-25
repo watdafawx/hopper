@@ -615,10 +615,20 @@ impl InstFetch<'_> {
             // A mod the new pack version brought: it came in with the pack.
             (Value::Gone | Value::PackRemoved, Value::PackDefault) if at.is_some_and(|i| inst.addons[i].from_pack && inst.addons[i].enabled) => Ok(()),
             (_, Value::PackDefault) => {
-                let project = project_of(&step.key).ok_or_else(|| anyhow::anyhow!("not a mod Hopper can look up"))?;
-                if crate::groupkey::put_back_pack_default(inst, project, self.job)? {
+                let project = project_of(&step.key);
+                let listed = match project {
+                    Some(p) => crate::groupkey::put_back_pack_default(inst, p, self.job)?,
+                    None => false,
+                };
+                // Not in the pack's list: it can be a jar of its own files.
+                let shipped = |inst: &mut Instance| match &step.key {
+                    Key::Mod(id) => crate::modpack::put_back_shipped_jar(inst, id, self.job),
+                    _ => Ok(false),
+                };
+                if listed || shipped(inst)? {
                     Ok(())
                 } else {
+                    let project = project.ok_or_else(|| anyhow::anyhow!("not a mod Hopper can look up"))?;
                     // The mod's name, never the friend's: the step's name is who made it.
                     let name = at.map(|i| inst.addons[i].name.clone()).filter(|n| !n.is_empty()).or_else(|| source::get_mod(project).ok().map(|m| m.name)).unwrap_or_else(|| "this mod".into());
                     anyhow::bail!("{name} isn't in this pack version here yet")

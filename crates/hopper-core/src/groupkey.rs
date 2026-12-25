@@ -379,7 +379,7 @@ pub fn pack_ships(inst: &Instance) -> std::collections::HashSet<String> {
 
 /// Whether `a` is a jar the modpack ships in its own overrides.
 pub fn ships_jar(shipped: &std::collections::HashSet<String>, a: &Addon) -> bool {
-    a.folder() == "mods" && shipped.contains(&format!("mods/{}", a.file_name.trim_end_matches(".disabled").to_lowercase()))
+    crate::packjar::ships_row(shipped, a)
 }
 
 

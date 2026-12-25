@@ -2535,7 +2535,7 @@ pub fn unnamed_jars(inst: &Instance) -> Vec<String> {
         // The pack's own jar that Hopper already named (after the pack's entry
         // or the jar's title) has nothing left to look up: a lookup would
         // only match the stranger's re-upload again.
-        if a.from_pack && !a.name.is_empty() {
+        if crate::packjar::is_named(a) {
             continue;
         }
         let on = a.file_name.trim_end_matches(".disabled").to_string();
@@ -2606,12 +2606,8 @@ fn identify(inst: &mut Instance, names: &[String], put: &[String], job: &Job) ->
     }
     // Jars from the pack's own overrides are the pack's, and a match for one
     // is never a stranger's re-upload of a mod the pack already lists.
-    if let Some(shipped) = crate::pack_where::shipped(inst) {
-        crate::modpack::claim_override_jars(inst, &shipped, false);
-        // One with no entry in the pack that matched someone else's upload
-        // of another mod is named after itself and the mod it really is.
-        crate::modpack::fix_stranger_matches(inst, &shipped, &crate::modpack::find_real_project);
-    }
+    // One neither site knows gets a record too, as an install gives it.
+    crate::packjar::settle(inst, true, &crate::modpack::find_real_project);
     // A pack jar nothing knows is named after its own title.
     let dir = inst.mods_dir();
     for a in inst.addons.iter_mut().filter(|a| a.from_pack && a.name.is_empty() && is_bare(a)) {
@@ -2626,7 +2622,7 @@ fn identify(inst: &mut Instance, names: &[String], put: &[String], job: &Job) ->
         .iter()
         .filter(|l| {
             !inst.addons.iter().any(|a| {
-                (!is_bare(a) || (a.from_pack && !a.name.is_empty()))
+                crate::packjar::is_named(a)
                     && a.file_name.eq_ignore_ascii_case(l.trim_end_matches(".disabled"))
             })
         })
@@ -3035,6 +3031,8 @@ pub fn prefer_curseforge(inst: &mut Instance, job: &Job) -> anyhow::Result<usize
         n += 1;
     }
     if n > 0 {
+        // CurseForge can match a pack's own jar to a stranger's re-upload.
+        crate::packjar::settle(inst, false, &crate::modpack::find_real_project);
         inst.save()?;
     }
     Ok(n)

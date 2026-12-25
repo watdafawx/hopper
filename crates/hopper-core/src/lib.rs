@@ -118,6 +118,7 @@ pub mod questmerge;
 pub mod packs;
 pub mod pack_follow;
 pub mod pack_where;
+pub mod packjar;
 pub mod onlyhere;
 pub mod panel;
 pub mod plain_error;

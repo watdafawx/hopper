@@ -10,7 +10,8 @@ export const isShown = (m) => (m.project_id || '0') === '0' && !!m.shown_as && m
 export const shownProject = (m) => ((m.project_id || '0') !== '0' ? m.project_id : isShown(m) ? m.shown_as : '0');
 
 /// Whether the jar is one Hopper can't place: no site, no link, and not the pack's own mod.
-export const isUnknown = (m) => !m.source && !isShown(m);
+/// The panel says (`unknown`, the desktop's own rule); a row without it is told by its fields.
+export const isUnknown = (m) => m.unknown ?? (!m.source && !isShown(m) && !m.from_pack);
 
 /// Where its mod page is in Browse: { source, id }, or null.
 export function shownBrowse(m) {

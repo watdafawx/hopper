@@ -389,7 +389,7 @@ fn fill_records(mods: &mut [ModInfo], root: &Path) {
         .addons
         .iter()
         // A bare entry says nothing; a pack's own jar still shows as its mod.
-        .filter(|a| a.folder() == "mods" && (!crate::install::is_bare(a) || a.shown_as != 0))
+        .filter(|a| a.folder() == "mods" && crate::packjar::is_named(a))
         .map(|a| (a.file_name.trim_end_matches(".disabled").to_lowercase(), a))
         .collect();
     for m in mods {

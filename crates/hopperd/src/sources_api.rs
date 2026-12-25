@@ -315,7 +315,19 @@ async fn adopt(
 /// Unknown mods and the source each jar suggests, for "Find sources".
 async fn unknown(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
-    let list = blocking(move || Ok(sources::unknown_mods(&instance(&e)?))).await?;
+    let list = blocking(move || {
+        let mut inst = instance(&e)?;
+        // View only: a server set up from a server pack has no marks. Without
+        // the pack's list none are made up, or no mod would be offered.
+        let pack = hopper_core::modpack::PackMods::of(&inst);
+        if let Some(p) = &pack {
+            inst.addons.iter_mut().for_each(|a| a.from_pack = p.has(a));
+        }
+        let mut list = sources::unknown_mods(&inst);
+        list.retain(|u| !pack.as_ref().is_some_and(|p| p.ships(&u.file_name)));
+        Ok(list)
+    })
+    .await?;
     Ok(Json(json!({ "mods": list })))
 }
 

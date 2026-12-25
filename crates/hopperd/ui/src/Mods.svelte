@@ -824,7 +824,8 @@
     } catch {
       // private mode: identify every visit
     }
-    if (counts.unknown && !did) identify(true);
+    // The pack's own jars too: they aren't "Unknown", but may have no name or icon yet.
+    if (base0.some((m) => !m.source && !isShown(m)) && !did) identify(true);
     else checkUpdates(false);
   }
 

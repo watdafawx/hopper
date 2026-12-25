@@ -170,7 +170,8 @@ pub struct UpdatePlan {
     /// "rp:", "rf:"): they stay out unless you add them back.
     pub removed: Vec<OffMod>,
     /// Pack mods you updated yourself that the pack has another file for
-    /// (key "u:<project>"): yours stays unless you take the pack's.
+    /// (key "u:<project>", or "uf:<path>" for a jar in the pack's own
+    /// files): yours stays unless you take the pack's.
     pub updated: Vec<OffMod>,
     /// Pack mods you turned off that the update leaves as they are (key
     /// "p:<project>"): they stay off, but a clean update turns them on.
@@ -651,6 +652,10 @@ impl UpdatePlan {
         let mut o = self.decisions(take_theirs);
         for m in self.updated.iter().filter(|m| !turn_on.contains(&m.key)) {
             o.keep_mine.insert(m.project);
+            // The pack's copy comes from its own files: it isn't written.
+            if let Some(rel) = m.key.strip_prefix("uf:") {
+                o.skip.insert(rel.to_string());
+            }
         }
         for m in self.removed.iter().filter(|m| !turn_on.contains(&m.key)) {
             match m.key.strip_prefix("rf:") {
@@ -1474,7 +1479,7 @@ fn sha1_of(bytes: &[u8]) -> String {
 
 /// Hashes of the override files in a pack zip, by path relative to the
 /// instance. Later prefixes win, like they do when the pack is applied.
-fn zip_overrides(zip: &Path, prefixes: &[String]) -> anyhow::Result<HashMap<String, String>> {
+pub(crate) fn zip_overrides(zip: &Path, prefixes: &[String]) -> anyhow::Result<HashMap<String, String>> {
     let mut z = zip::ZipArchive::new(fs::File::open(zip)?)?;
     let mut by_prefix: Vec<HashMap<String, String>> = vec![HashMap::new(); prefixes.len()];
     for i in 0..z.len() {
@@ -1505,13 +1510,58 @@ fn zip_overrides(zip: &Path, prefixes: &[String]) -> anyhow::Result<HashMap<Stri
 /// the new version's overrides (one taken off CurseForge, so the pack
 /// carries it in its zip) is still the pack's: it isn't dropped. `new` is
 /// the new version's override files ([`zip_overrides`]).
-fn keep_shipped_jars(mods: &mut Vec<ModChange>, new: &HashMap<String, String>) {
+pub(crate) fn keep_shipped_jars(mods: &mut Vec<ModChange>, new: &HashMap<String, String>) {
     let shipped: HashSet<String> = new.keys().map(|k| k.replace('\\', "/").to_lowercase()).collect();
-    mods.retain(|m| {
-        let jar = m.from.to_lowercase();
-        let jar = jar.strip_suffix(".disabled").unwrap_or(&jar);
-        !(m.action == ModAction::Remove && shipped.contains(&format!("mods/{jar}")))
-    });
+    mods.retain(|m| !(m.action == ModAction::Remove && crate::packjar::ships(&shipped, &m.from)));
+}
+
+/// The pack's own jars you updated yourself (Modrinth knew the jar, so it
+/// was offered an update), for the same list as the mods its manifest names:
+/// yours stays unless you take the pack's. They leave `mods`, where the file
+/// the pack doesn't know read as one it dropped, and `files`. `old` is the
+/// installed version's own files; without it (`no_downgrade`) a file newer
+/// than the pack's counts as yours.
+pub(crate) fn updated_jars(
+    inst: &Instance,
+    mods: &mut Vec<ModChange>,
+    files: &mut Vec<FileChange>,
+    old: Option<&HashMap<String, String>>,
+    no_downgrade: bool,
+) -> Vec<OffMod> {
+    let had: Option<HashSet<String>> = old.map(|o| o.keys().map(|k| k.to_lowercase()).collect());
+    let mut out = Vec::new();
+    for a in inst.addons.iter().filter(|a| a.from_pack && a.enabled && a.project_id != 0 && a.folder() == "mods") {
+        let stem = crate::serverpack::jar_stem(&a.file_name);
+        let Some(gone) = mods.iter().position(|m| m.action == ModAction::Remove && m.from == a.file_name) else { continue };
+        // The pack's copy of the same mod: its name without the version, and
+        // only when one jar has it.
+        let mut same = files.iter().enumerate().filter(|(_, f)| {
+            f.rel.strip_prefix("mods/").is_some_and(|n| !n.contains('/') && !stem.is_empty() && crate::serverpack::jar_stem(n) == stem)
+        });
+        let (Some((at, _)), None) = (same.next(), same.next()) else { continue };
+        let to = files[at].rel["mods/".len()..].to_string();
+        let version = |file: &str| crate::deps::versions_in(file).pop().unwrap_or_default();
+        let pack_newer = crate::scan::compare_versions(&version(&to), &version(&a.file_name)).is_gt();
+        let yours = match &had {
+            Some(had) => !crate::packjar::ships_row(had, a),
+            None => no_downgrade && !pack_newer,
+        };
+        if !yours {
+            continue;
+        }
+        out.push(OffMod {
+            name: if a.name.is_empty() { a.file_name.clone() } else { a.name.clone() },
+            from: a.file_name.clone(),
+            to,
+            key: format!("uf:{}", files[at].rel),
+            project: a.project_id,
+            icon: a.icon.clone(),
+            pack_newer,
+        });
+        mods.remove(gone);
+        files.remove(at);
+    }
+    out
 }
 
 fn file_hash(path: &Path) -> Option<String> {
@@ -1661,7 +1711,7 @@ pub fn plan(inst: &Instance, file: &cf::File, job: &Job) -> anyhow::Result<Updat
     // A finished download's 100% isn't the comparing's.
     job.progress(0, 0);
 
-    let updated;
+    let mut updated;
     let (prefixes, mut mods, mut removed) = if mr {
         let index = modpack::read_mr_index(&new_zip)?;
         let old_index = old_zip.as_ref().and_then(|z| modpack::read_mr_index(z).ok());
@@ -1707,6 +1757,8 @@ pub fn plan(inst: &Instance, file: &cf::File, job: &Job) -> anyhow::Result<Updat
     let mut new_z = PackZip::open(&new_zip, prefixes.clone())?;
     let mut old_z = old_zip.as_ref().zip(old_prefixes).and_then(|(z, p)| PackZip::open(z, p).ok());
     let (mut files, same) = plan_files(old.as_ref(), &new, &inst.root);
+    updated.extend(updated_jars(inst, &mut mods, &mut files, old.as_ref(), !reinstall));
+    updated.sort_by_key(|m| m.name.to_lowercase());
     let (mut leave, mut stayed) = (Vec::new(), Vec::new());
     if let Some(old) = &old {
         stayed = left_out(&mut files, old, &new, &inst.root, &mut leave);

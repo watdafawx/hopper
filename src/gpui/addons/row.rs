@@ -265,8 +265,7 @@ Details").into()),
         let src_prompt: Option<(SharedString, Option<hopper::sources::ModSource>)> =
             if self.class != cf::CLASS_MODS || global || !store.settings().allow_sources {
                 None
-            } else if a.project_id == 0 && a.source.is_none() && a.shown_as == 0 {
-                // Not for the pack's own override jar: the pack updates it.
+            } else if hopper::packjar::is_unknown(self.root.as_ref().and_then(|r| store.instance(r)).and_then(|i| i.pack.as_ref()), a) {
                 Some(("Add a source to get updates".into(), None))
             } else {
                 a.source

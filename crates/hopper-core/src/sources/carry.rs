@@ -339,7 +339,8 @@ pub struct IdPin {
 }
 
 /// The records for `files` (mods jars, on or off) of the folder at `root`
-/// that CurseForge or Modrinth names. Mods from links travel as [`Pin`]s
+/// that a record names (a pack's own jar can be named with no project: it
+/// shows as the pack's entry for the mod). Mods from links travel as [`Pin`]s
 /// instead (they wait for the other side to trust their source).
 pub fn id_pins_for(root: &Path, files: &[String]) -> Vec<IdPin> {
     if files.is_empty() || crate::hopperd::remote_of(root).is_some() {
@@ -356,7 +357,7 @@ fn id_pins(inst: &Instance, mods: &Path, files: &[String]) -> Vec<IdPin> {
         .filter_map(|f| {
             let name = f.rsplit(['/', '\\']).next().unwrap_or(f).trim_end_matches(".disabled");
             let a = inst.addons.iter().find(|a| a.folder() == "mods" && a.file_name.eq_ignore_ascii_case(name))?;
-            if a.source.is_some() || (a.project_id == 0 && a.mr_project.is_empty()) {
+            if a.source.is_some() || !crate::packjar::is_named(a) {
                 return None;
             }
             let path = [mods.join(name), mods.join(format!("{name}.disabled"))].into_iter().find(|p| p.is_file())?;
@@ -400,8 +401,10 @@ pub fn attach_ids(inst: &mut Instance, pins: &[IdPin]) -> usize {
             Ok(h) if h.eq_ignore_ascii_case(&p.sha256) => {}
             _ => continue,
         }
+        // One a pack's own jar brought may be named with no project at all.
+        let same = |a: &Addon| crate::install::is_bare(&p.addon) && a.name == p.addon.name && a.shown_as == p.addon.shown_as;
         let known = inst.addons.iter().any(|a| {
-            a.folder() == "mods" && !crate::install::is_bare(a) && a.file_name.trim_end_matches(".disabled").eq_ignore_ascii_case(&file)
+            a.folder() == "mods" && (crate::packjar::is_named(a) || same(a)) && a.file_name.trim_end_matches(".disabled").eq_ignore_ascii_case(&file)
         });
         if known {
             continue;

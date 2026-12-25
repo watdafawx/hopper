@@ -36,3 +36,7 @@ test('a loose jar with nothing is still unknown', () => {
 test('a followed link source is not unknown', () => {
   assert.equal(isUnknown({ project_id: '0', source: 'link' }), false);
 });
+
+test('a jar the pack ships is never unknown, even with no project', () => {
+  assert.equal(isUnknown({ project_id: '0', source: '', shown_as: '0', from_pack: true }), false);
+});

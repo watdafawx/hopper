@@ -510,9 +510,19 @@ pub(crate) fn ids_for(root: &Path, path: &Path) -> Option<Cand> {
     Some(cand_of(a))
 }
 
-/// A mod CurseForge or Modrinth knows, by its ids.
+/// A mod CurseForge or Modrinth knows, by its ids; or a jar of the pack's
+/// own files that no site knows, whose entry goes along so Undo brings its
+/// name back ([`own_entry`]).
 fn known(a: &crate::instances::Addon) -> bool {
-    a.project_id != 0 && a.file_id != 0
+    (a.project_id != 0 && a.file_id != 0) || (a.from_pack && crate::install::is_bare(a) && crate::packjar::is_named(a))
+}
+
+/// The entry noted beside `f` for a jar no site knows. Not in [`Saved::src`]:
+/// that says where to download it again.
+pub(crate) fn own_entry(f: &Saved) -> Option<crate::instances::Addon> {
+    let b = fs::read(f.path.parent()?.join(IDS)).ok()?;
+    let mut ids: std::collections::BTreeMap<String, Cand> = serde_json::from_slice(&b).ok()?;
+    ids.remove(&f.name).filter(|c| c.project_id == 0)?.addon
 }
 
 /// Many files set aside in one go (Select all, Remove): until the guard
@@ -665,7 +675,8 @@ pub fn note_addon(dest: &Path, a: &crate::instances::Addon) {
 pub(crate) fn note_ids(dest: &Path, c: &Cand, keep: bool) {
     let (Some(dir), Some(name)) = (dest.parent(), dest.file_name()) else { return };
     edit_note(&dir.join(IDS), |map: &mut std::collections::BTreeMap<String, Cand>| {
-        map.insert(name.to_string_lossy().into_owned(), Cand { keep, ..c.clone() });
+        // One no site knows has nothing to ask a site about.
+        map.insert(name.to_string_lossy().into_owned(), Cand { keep: keep || c.project_id == 0, ..c.clone() });
     });
 }
 
@@ -674,7 +685,7 @@ pub(crate) fn note_ids(dest: &Path, c: &Cand, keep: bool) {
 /// puts its entry back as it was, off. Nothing for a jar with no known
 /// source.
 pub fn note_before_switch(root: &Path, path: &Path) -> anyhow::Result<()> {
-    let Some(c) = ids_for(root, path) else { return Ok(()) };
+    let Some(c) = ids_for(root, path).filter(|c| c.project_id != 0) else { return Ok(()) };
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -2014,7 +2025,7 @@ fn walk(
             }
             None => {
                 let size = e.metadata().map_or(0, |m| m.len());
-                let src = ids.get(&name).map(|c| c.to_ref(String::new(), size));
+                let src = ids.get(&name).filter(|c| c.project_id != 0).map(|c| c.to_ref(String::new(), size));
                 (p, name, size, false, src)
             }
         };
