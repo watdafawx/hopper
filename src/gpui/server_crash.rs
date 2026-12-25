@@ -25,7 +25,7 @@ pub fn put_back(root: &Path, ch: &Changed) -> anyhow::Result<String> {
             c.crash_put_back(&id, &ch.file_name)?;
         }
         None => {
-            hopper::crashdetect::put_back(root, ch)?;
+            hopper::remotefs::synced(root, || hopper::crashdetect::put_back(root, ch))?;
         }
     }
     let old = if ch.from.is_empty() { "The older version".to_string() } else { ch.from.clone() };
@@ -40,13 +40,16 @@ pub fn undo(root: &Path, server: bool, entries: &[hopper::crashdetect::ChangeEnt
         let (c, id, _) = r?;
         return c.crash_undo(&id);
     }
-    let mut inst = if server {
-        let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        hopper::server_mods::load(root, &name, "")?.0
-    } else {
-        hopper::instances::load(root).filter(|i| i.unreadable.is_none()).ok_or_else(|| anyhow::anyhow!("Hopper can't read this instance's mod list."))?
-    };
-    Ok(hopper::crashdetect::undo_changes(&mut inst, entries, hopper::actor::Who::you()))
+    // Over SFTP / FTP what changes here is then sent to the server.
+    hopper::remotefs::synced(root, || {
+        let mut inst = if server {
+            let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            hopper::server_mods::load(root, &name, "")?.0
+        } else {
+            hopper::instances::load(root).filter(|i| i.unreadable.is_none()).ok_or_else(|| anyhow::anyhow!("Hopper can't read this instance's mod list."))?
+        };
+        Ok(hopper::crashdetect::undo_changes(&mut inst, entries, hopper::actor::Who::you()))
+    })
 }
 
 /// Turns the jars `files` off on the server.
@@ -60,7 +63,7 @@ pub fn turn_off(root: &Path, files: Vec<String>) -> anyhow::Result<String> {
                 serde_json::json!({ "files": files, "enabled": false }),
             )?;
         }
-        None => hopper::crashdetect::turn_off_in(root, &files)?,
+        None => hopper::remotefs::synced(root, || hopper::crashdetect::turn_off_in(root, &files))?,
     }
     Ok(if n == 1 { "Turned off 1 mod.".into() } else { format!("Turned off {n} mods.") })
 }
@@ -76,7 +79,7 @@ pub fn turn_on(root: &Path, files: Vec<String>) -> anyhow::Result<String> {
                 serde_json::json!({ "files": files, "enabled": true }),
             )?;
         }
-        None => hopper::crashdetect::turn_on_in(root, &files)?,
+        None => hopper::remotefs::synced(root, || hopper::crashdetect::turn_on_in(root, &files))?,
     }
     Ok(if n == 1 { "Turned 1 mod back on.".into() } else { format!("Turned {n} mods back on.") })
 }
@@ -91,7 +94,7 @@ pub fn switch_off(root: &Path, sw: &hopper::configswitch::Switch) -> anyhow::Res
             c.post(&format!("/servers/{}/crash/switch-off", hopper::hopperd::enc(&id)), serde_json::json!({ "file": sw.file, "key": sw.key }))?;
         }
         None => {
-            hopper::configswitch::turn_off(root, sw)?;
+            hopper::remotefs::synced(root, || hopper::configswitch::turn_off(root, sw))?;
         }
     }
     Ok(format!("{}. Start the server to check the crash is gone.", sw.done()))
@@ -105,7 +108,7 @@ pub fn switch_on(root: &Path, sw: &hopper::configswitch::Switch) -> anyhow::Resu
             c.post(&format!("/servers/{}/crash/switch-on", hopper::hopperd::enc(&id)), serde_json::json!({ "file": sw.file, "key": sw.key }))?;
         }
         None => {
-            hopper::configswitch::turn_on(root, sw)?;
+            hopper::remotefs::synced(root, || hopper::configswitch::turn_on(root, sw))?;
         }
     }
     Ok(format!("{} = {} in {} again.", sw.key, sw.from_text(), sw.file_name()))

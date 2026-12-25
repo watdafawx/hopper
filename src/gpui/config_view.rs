@@ -879,43 +879,52 @@ impl ConfigView {
             self.save_panel(t, window, cx);
             return;
         }
+        let mut jobs: Vec<SaveJob> = Vec::new();
+        for (rel, st) in self.states.iter().filter(|(_, s)| s.dirty()) {
+            let edits: Vec<Edit> = st.edits.iter().filter(|e| !self.review_off.contains(&key_of(rel, &e.path, &e.key))).cloned().collect();
+            jobs.push(SaveJob { rel: rel.clone(), base: st.base.clone(), edits, typed: st.typed.then(|| st.text.clone()) });
+        }
+        let root = self.root.clone();
+        if hopper::remotefs::mirror_of(&root).is_none() {
+            let results = write_files(&root, jobs);
+            return self.saved(results, window, cx);
+        }
+        // Over SFTP / FTP: saved in Hopper's copy, then sent to the server.
+        // When it can't be sent, the edits stay here unsaved.
+        self.saving = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let r = root.clone();
+            let done = cx.background_spawn(async move { hopper::remotefs::synced(&r, || Ok(write_files(&r, jobs))) }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.saving = false;
+                match done {
+                    Ok(results) if this.root == root => this.saved(results, window, cx),
+                    Ok(_) => {}
+                    Err(e) => window.push_notification(Notification::error(format!("{e:#}")), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Reads what [`write_files`] saved and says how it went.
+    fn saved(&mut self, results: Vec<SaveDone>, window: &mut Window, cx: &mut Context<Self>) {
         // The game of this instance; a server's own state says for a server.
         let running = self.server.is_none() && self.store.read(cx).running(&self.root).is_some();
         let (mut saved, mut failed, mut reapplied) = (Vec::new(), Vec::new(), false);
         let mut moved_watch: Vec<(String, Vec<Edit>)> = Vec::new();
-        let rels: Vec<String> = self.states.iter().filter(|(_, s)| s.dirty()).map(|(r, _)| r.clone()).collect();
-        for rel in rels {
-            let st = &self.states[&rel];
-            let edits: Vec<Edit> = st.edits.iter().filter(|e| !self.review_off.contains(&key_of(&rel, &e.path, &e.key))).cloned().collect();
-            let result = if st.typed {
-                if let Some(f) = Format::of(&rel)
-                    && let Err(e) = configedit::parse_as(f, &st.text)
-                {
-                    failed.push(format!("{}: the text has a mistake. {e}", file_name(&rel)));
-                    continue;
-                }
-                let disk = std::fs::read_to_string(self.root.join(&rel)).unwrap_or_default();
-                if disk != st.base {
-                    failed.push(format!("{} changed on disk since you opened it (the game may have written it). Copy your text, then Discard to see the new file.", file_name(&rel)));
-                    continue;
-                }
-                configedit::save(&self.root, &rel, &st.text).map(|()| None)
-            } else if edits.is_empty() {
-                Ok(None)
-            } else {
-                configedit::save_edits(&self.root, &rel, &st.base, &edits).map(Some)
-            };
+        for (rel, edits, result) in results {
             match result {
-                Ok(s) => {
-                    if s.as_ref().is_some_and(|s| s.reapplied) {
-                        reapplied = true;
-                    }
+                Ok(again) => {
+                    reapplied |= again;
                     if !edits.is_empty() {
-                        moved_watch.push((rel.clone(), edits.clone()));
+                        moved_watch.push((rel.clone(), edits));
                     }
-                    saved.push(rel.clone());
+                    saved.push(rel);
                 }
-                Err(e) => failed.push(format!("{}: {e:#}", file_name(&rel))),
+                Err(e) => failed.push(e),
             }
         }
         for rel in &saved {
@@ -2370,6 +2379,43 @@ impl ConfigIndexes {
 pub fn invalidate(root: &Path, cx: &mut App) {
     let e = indexes(cx);
     e.update(cx, |i, cx| i.drop_root(root, cx));
+}
+
+/// A config file to write: typed as text, or edits onto `base`.
+struct SaveJob {
+    rel: String,
+    base: String,
+    edits: Vec<Edit>,
+    typed: Option<String>,
+}
+
+/// A file's name, its edits, and whether they went onto a newer copy (or why
+/// it wasn't saved).
+type SaveDone = (String, Vec<Edit>, Result<bool, String>);
+
+/// Writes each file under `root`, the old copies to backups.
+fn write_files(root: &Path, jobs: Vec<SaveJob>) -> Vec<SaveDone> {
+    jobs.into_iter()
+        .map(|SaveJob { rel, base, edits, typed }| {
+            let name = file_name(&rel);
+            let result = if let Some(text) = typed {
+                if let Some(f) = Format::of(&rel)
+                    && let Err(e) = configedit::parse_as(f, &text)
+                {
+                    Err(format!("{name}: the text has a mistake. {e}"))
+                } else if std::fs::read_to_string(root.join(&rel)).unwrap_or_default() != base {
+                    Err(format!("{name} changed on disk since you opened it (the game may have written it). Copy your text, then Discard to see the new file."))
+                } else {
+                    configedit::save(root, &rel, &text).map(|()| false).map_err(|e| format!("{name}: {e:#}"))
+                }
+            } else if edits.is_empty() {
+                Ok(false)
+            } else {
+                configedit::save_edits(root, &rel, &base, &edits).map(|s| s.reapplied).map_err(|e| format!("{name}: {e:#}"))
+            };
+            (rel, edits, result)
+        })
+        .collect()
 }
 
 /// After saving while the game runs: checks the files again when the game

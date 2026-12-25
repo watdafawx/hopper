@@ -313,6 +313,25 @@ fn redo_one(c: &mut Change) -> anyhow::Result<()> {
 /// Undoes (or redoes) the given changes, newest first for undo and oldest
 /// first for redo so a version swap unwinds in order. Returns the errors.
 pub fn apply(ids: &[u64], undo: bool) -> Vec<String> {
+    let before: Vec<Change> = read(|log| log.changes.iter().filter(|c| ids.contains(&c.id)).cloned().collect());
+    // A server reached over SFTP / FTP: Hopper's copy changes, then the server.
+    let mirrored = before.iter().find_map(|c| c.to.as_ref().or(c.from.as_ref()).filter(|p| crate::remotefs::mirror_of(p).is_some()));
+    let Some(path) = mirrored else { return apply_here(ids, undo) };
+    crate::remotefs::synced(path, || Ok(apply_here(ids, undo))).unwrap_or_else(|e| {
+        // Nothing reached the server: the entries are as they were.
+        with(|log| {
+            for c in &mut log.changes {
+                if let Some(was) = before.iter().find(|b| b.id == c.id) {
+                    *c = was.clone();
+                }
+            }
+        });
+        vec![format!("{e:#}")]
+    })
+}
+
+/// [`apply`] to the files on this PC.
+fn apply_here(ids: &[u64], undo: bool) -> Vec<String> {
     with(|log| {
         let mut idx: Vec<usize> = log
             .changes

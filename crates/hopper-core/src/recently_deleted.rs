@@ -451,7 +451,13 @@ pub fn restore(entry: &Entry) -> anyhow::Result<PathBuf> {
         if !from.is_dir() {
             anyhow::bail!("{name} was in {}, which is gone. Restore that first.", gone_name(entry, from));
         }
-        files_back(&entry.dir, from, true)?;
+        if crate::remotefs::mirror_of(from).is_some() {
+            // A server reached over SFTP / FTP: copies, so the entry is still
+            // here when they can't be sent to it.
+            crate::remotefs::synced(from, || files_back(&entry.dir, from, true, true))?;
+        } else {
+            files_back(&entry.dir, from, true, false)?;
+        }
         crate::hosting::fsmove::remove_tree(&entry.dir).map_err(anyhow::Error::msg)?;
         return Ok(from.clone());
     }
@@ -502,7 +508,7 @@ fn merge_into(src: &Path, dest: &Path, top: bool) -> anyhow::Result<()> {
 
 /// Moves the files under `src` back to the same place under `dest`. One
 /// whose name was taken since comes back beside it as "name (restored).ext".
-fn files_back(src: &Path, dest: &Path, top: bool) -> anyhow::Result<()> {
+fn files_back(src: &Path, dest: &Path, top: bool, copy: bool) -> anyhow::Result<()> {
     for e in fs::read_dir(src)?.flatten() {
         let name = e.file_name();
         if top && name == META {
@@ -511,10 +517,11 @@ fn files_back(src: &Path, dest: &Path, top: bool) -> anyhow::Result<()> {
         let (from, to) = (e.path(), dest.join(&name));
         if e.file_type()?.is_dir() {
             fs::create_dir_all(&to)?;
-            files_back(&from, &to, false)?;
+            files_back(&from, &to, false, copy)?;
         } else {
             let to = free_file(&to);
-            fs::rename(&from, &to).with_context(|| format!("moving {} back", to.display()))?;
+            let moved = if copy { fs::copy(&from, &to).map(drop) } else { fs::rename(&from, &to) };
+            moved.with_context(|| format!("moving {} back", to.display()))?;
         }
     }
     Ok(())

@@ -530,11 +530,13 @@ impl ServerLogsView {
                         let v = c.run_job(&path, serde_json::json!({ "mod_id": id }), &job)?;
                         return Ok(serde_json::from_value(v["added"].clone()).unwrap_or_default());
                     }
-                    let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let (mut inst, _) = hopper::server_mods::load(root, &name, "")?;
-                    anyhow::ensure!(!inst.game_version.is_empty(), "Hopper doesn't know this server's Minecraft version yet. Start it once, or set the version in the Mods tab.");
-                    let _by = hopper::actor::batch(root, hopper::actor::Who::you());
-                    hopper::install::install_mod_id(&mut inst, &id, &job)
+                    hopper::remotefs::synced(root, || {
+                        let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let (mut inst, _) = hopper::server_mods::load(root, &name, "")?;
+                        anyhow::ensure!(!inst.game_version.is_empty(), "Hopper doesn't know this server's Minecraft version yet. Start it once, or set the version in the Mods tab.");
+                        let _by = hopper::actor::batch(root, hopper::actor::Who::you());
+                        hopper::install::install_mod_id(&mut inst, &id, &job)
+                    })
                 })();
                 job.finish(&got);
                 let added = got?;

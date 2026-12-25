@@ -250,6 +250,32 @@ fn walk(r: &mut dyn Remote, folder: &str, light: bool) -> anyhow::Result<BTreeMa
     Ok(out)
 }
 
+/// Held while a mirror is fetched, edited or sent, so a refresh from another
+/// thread never looks like part of an edit.
+static BUSY: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    /// This thread holds [`BUSY`]: what the edit calls doesn't lock again.
+    static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn held<T>(f: impl FnOnce() -> T) -> T {
+    if HELD.get() {
+        return f();
+    }
+    let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    // Cleared on the way out, a panic included.
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            HELD.set(false);
+        }
+    }
+    HELD.set(true);
+    let _clear = Clear;
+    f()
+}
+
 /// Fetches what changed on the server into the mirror (and removes what's
 /// gone there). Returns how many files came down.
 pub fn refresh(m: &Mirror) -> anyhow::Result<usize> {
@@ -258,7 +284,11 @@ pub fn refresh(m: &Mirror) -> anyhow::Result<usize> {
 }
 
 pub fn refresh_with(r: &mut dyn Remote, m: &Mirror) -> anyhow::Result<usize> {
-    fetch(r, m, false)
+    // Mid-edit the mirror was just fetched, and a second fetch would undo it.
+    if HELD.get() {
+        return Ok(0);
+    }
+    held(|| fetch(r, m, false))
 }
 
 fn fetch(r: &mut dyn Remote, m: &Mirror, light: bool) -> anyhow::Result<usize> {
@@ -324,7 +354,7 @@ const NOT_SENT: &str = "Changed in Hopper's copy but not on the server: ";
 pub fn edit_sent<T>(root: &Path, file: Option<&str>, edit: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
     let Some(m) = mirror_of(root) else { return edit() };
     let mut r = connect(&m.site).context("Couldn't save on the server")?;
-    let (out, results) = edit_with(&mut *r, &m, file, edit)?;
+    let (out, results) = held(|| edit_with(&mut *r, &m, file, edit))?;
     crate::history::record(&m.root, "server", &m.root, &results);
     match results.iter().find(|x| !x.ok) {
         Some(x) => bail!("Couldn't save on the server: {}", x.error.as_deref().unwrap_or_default().trim_start_matches(NOT_SENT)),
@@ -387,6 +417,197 @@ fn edit_with<T>(
     Ok((out, results))
 }
 
+/// Runs `edit`, any change to Hopper's copy of the server that holds `path`
+/// which keeps its own History (an Undo, a crash fix, a config save, a
+/// deleted log), then does the same on the server: exactly the files `edit`
+/// added, changed, removed or turned off and on. The server's old files go to
+/// its `.hopper-backups`, as with Sync. When any of it can't be sent, the
+/// server and Hopper's copy (its History too) are put back as they were.
+/// Just runs `edit` for any other path.
+pub fn synced<T>(path: &Path, edit: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    let Some(m) = mirror_of(path) else { return edit() };
+    if HELD.get() {
+        return edit();
+    }
+    let mut r = connect(&m.site).context("Couldn't save on the server")?;
+    synced_with(&mut *r, &m, edit)
+}
+
+fn synced_with<T>(r: &mut dyn Remote, m: &Mirror, edit: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    held(|| {
+        // Changed on top of what the server has now, not an old copy of it.
+        fetch(r, m, false).context("Couldn't save on the server: couldn't read its files")?;
+        let snap = Snapshot::take(&m.root).context("Couldn't save on the server")?;
+        let out = match edit() {
+            Ok(out) => out,
+            Err(e) => {
+                snap.restore()?;
+                return Err(e);
+            }
+        };
+        let (copies, rest) = snap.changes()?;
+        let mut results = send(r, m, copies);
+        // Nothing goes away there unless every new file arrived.
+        if results.iter().all(|x| x.ok) {
+            results.extend(send(r, m, rest));
+        }
+        let Some(why) = results.iter().find(|x| !x.ok).map(|x| x.error.clone().unwrap_or_default()) else { return Ok(out) };
+        let why = why.trim_start_matches(NOT_SENT);
+        // Back as it was: Hopper's copy first, then what did reach the server.
+        snap.restore()?;
+        let back: Vec<SyncOp> = results
+            .iter()
+            .filter(|x| x.ok)
+            .map(|x| match &x.op {
+                SyncOp::Copy { dst, .. } if dst.is_file() => SyncOp::Copy { src: dst.clone(), dst: dst.clone() },
+                SyncOp::Copy { dst, .. } => SyncOp::Delete { path: dst.clone() },
+                SyncOp::Delete { path } | SyncOp::Retire { path, .. } => SyncOp::Copy { src: path.clone(), dst: path.clone() },
+                SyncOp::Disable { path } => SyncOp::Enable { path: path.clone() },
+                SyncOp::Enable { path } => SyncOp::Disable { path: path.clone() },
+            })
+            .collect();
+        let undone = send(r, m, back);
+        // Read again next time, whatever the server ended up with.
+        let mut idx = load_index(&m.root);
+        for x in &results {
+            if let Some(rel) = server_rel(m, &x.op) {
+                idx.entry(rel).and_modify(|s| *s = STALE);
+            }
+        }
+        save_index(&m.root, &idx);
+        if undone.iter().any(|x| !x.ok) {
+            bail!("Couldn't save on the server: {why}. Some of the change did reach it, so check the server's files.");
+        }
+        bail!("Couldn't save on the server: {why}");
+    })
+}
+
+/// A stamp no file has: still listed as on the server, fetched again.
+const STALE: (u64, u64) = (u64::MAX, 0);
+
+fn send(r: &mut dyn Remote, m: &Mirror, ops: Vec<SyncOp>) -> Vec<SyncResult> {
+    let mut results: Vec<SyncResult> = ops.into_iter().map(|op| SyncResult { op, ok: true, error: None, backup: None }).collect();
+    if !results.is_empty() {
+        push_with(r, m, &mut results);
+    }
+    results
+}
+
+/// The mirror before an edit: every file, kept aside to compare with and to
+/// put back.
+struct Snapshot {
+    root: PathBuf,
+    kept: PathBuf,
+    files: BTreeMap<String, (u64, Option<SystemTime>)>,
+}
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.kept);
+    }
+}
+
+/// Every file under `root` but the mirror's own index, by `/` path.
+fn local_files(root: &Path) -> anyhow::Result<BTreeMap<String, (u64, Option<SystemTime>)>> {
+    let mut out = BTreeMap::new();
+    let mut todo = vec![String::new()];
+    while let Some(rel) = todo.pop() {
+        for e in std::fs::read_dir(root.join(&rel))? {
+            let e = e?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let p = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+            let meta = e.metadata()?;
+            if meta.is_dir() {
+                todo.push(p);
+            } else if p != INDEX && !p.ends_with(".part") {
+                out.insert(p, (meta.len(), meta.modified().ok()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn is_jar(rel: &str) -> bool {
+    rel.ends_with(".jar") || rel.ends_with(".jar.disabled")
+}
+
+impl Snapshot {
+    fn take(root: &Path) -> anyhow::Result<Self> {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let kept = root.with_file_name(format!(".before-{name}-{}-{n}", std::process::id()));
+        let snap = Snapshot { root: root.to_path_buf(), kept, files: local_files(root)? };
+        for rel in snap.files.keys() {
+            let to = snap.kept.join(rel);
+            if let Some(d) = to.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            // Jars are only ever moved or replaced, never written into.
+            if !(is_jar(rel) && std::fs::hard_link(root.join(rel), &to).is_ok()) {
+                std::fs::copy(root.join(rel), &to)?;
+            }
+        }
+        Ok(snap)
+    }
+
+    fn differs(&self, rel: &str, now: &(u64, Option<SystemTime>)) -> bool {
+        match self.files.get(rel) {
+            None => true,
+            Some(was) if was == now => false,
+            // Saved again with the same bytes isn't a change.
+            Some(was) => was.0 != now.0 || is_jar(rel) || std::fs::read(self.kept.join(rel)).ok() != std::fs::read(self.root.join(rel)).ok(),
+        }
+    }
+
+    /// What the edit did to the server's files: what to write first, then
+    /// what to turn off or on and what to remove.
+    fn changes(&self) -> anyhow::Result<(Vec<SyncOp>, Vec<SyncOp>)> {
+        let now = local_files(&self.root)?;
+        // Hopper's own folders (History, trash) stay on this PC.
+        let server = |rel: &str| !rel.starts_with(".hopper");
+        let mut added: Vec<&String> = now.iter().filter(|(rel, s)| server(rel) && self.differs(rel, s)).map(|x| x.0).collect();
+        let mut gone: Vec<&String> = self.files.keys().filter(|rel| server(rel) && !now.contains_key(*rel)).collect();
+        let mut rest = Vec::new();
+        // A jar renamed to or from `.disabled` is a rename there too.
+        gone.retain(|rel| {
+            let off = format!("{rel}.disabled");
+            let (other, op) = match rel.strip_suffix(".disabled") {
+                Some(on) => (on.to_string(), SyncOp::Enable { path: self.root.join(on) }),
+                None => (off, SyncOp::Disable { path: self.root.join(rel) }),
+            };
+            let renamed = is_jar(rel) && !self.files.contains_key(&other) && now.get(&other).is_some_and(|s| s.0 == self.files[*rel].0);
+            if renamed {
+                added.retain(|a| **a != other);
+                rest.push(op);
+            }
+            !renamed
+        });
+        rest.extend(gone.into_iter().map(|rel| SyncOp::Delete { path: self.root.join(rel) }));
+        let copies = added.into_iter().map(|rel| SyncOp::Copy { src: self.root.join(rel), dst: self.root.join(rel) }).collect();
+        Ok((copies, rest))
+    }
+
+    fn restore(&self) -> anyhow::Result<()> {
+        let now = local_files(&self.root)?;
+        for (rel, s) in &now {
+            if !self.files.contains_key(rel) || self.differs(rel, s) {
+                std::fs::remove_file(self.root.join(rel))?;
+            }
+        }
+        for rel in self.files.keys() {
+            let to = self.root.join(rel);
+            if !to.is_file() {
+                if let Some(d) = to.parent() {
+                    std::fs::create_dir_all(d)?;
+                }
+                std::fs::copy(self.kept.join(rel), &to)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Plays the sync's changes to the mirror back on the server. A result whose
 /// change didn't reach the server is marked failed and says so.
 pub fn push(m: &Mirror, results: &mut [SyncResult]) {
@@ -401,7 +622,7 @@ pub fn push(m: &Mirror, results: &mut [SyncResult]) {
             return;
         }
     };
-    push_with(&mut *r, m, results);
+    held(|| push_with(&mut *r, m, results));
 }
 
 /// The path on the server a sync result changed, when it changed the server.
@@ -475,15 +696,27 @@ pub fn push_with(r: &mut dyn Remote, m: &Mirror, results: &mut [SyncResult]) {
                 idx.remove(&off);
                 return Ok(());
             }
-            // What's there now goes to the server's backups first.
-            if idx.contains_key(&rel) {
+            // What's there now goes to the server's backups first. The
+            // mirror doesn't follow every folder, so those are asked.
+            let followed = rel.split_once('/').is_none_or(|(top, _)| wanted(top, true, 0));
+            let there = idx.contains_key(&rel)
+                || (!followed && {
+                    let name = rel.rsplit('/').next().unwrap_or(&rel);
+                    r.list(&join(&m.folder, &dir)).is_ok_and(|l| l.iter().any(|e| !e.dir && e.name == name))
+                });
+            if there {
                 if !made_backups {
                     r.mkdirs(&backups)?;
                     made_backups = true;
                 }
                 let name = rel.replace('/', "_");
-                r.rename(&remote, &join(&backups, &name)).with_context(|| format!("keeping a backup of {rel}"))?;
-                aside = Some((join(&backups, &name), idx.remove(&rel)));
+                let mut kept = join(&backups, &name);
+                // Changed twice in one second: the name is taken there.
+                if r.rename(&remote, &kept).is_err() {
+                    kept = join(&backups, &format!("2-{name}"));
+                    r.rename(&remote, &kept).with_context(|| format!("keeping a backup of {rel}"))?;
+                }
+                aside = Some((kept, idx.remove(&rel)));
             }
             if let SyncOp::Copy { dst, .. } = &x.op {
                 if !dir.is_empty() {
@@ -538,7 +771,7 @@ pub fn discover(site: &FileSite) -> anyhow::Result<(Vec<crate::server::ServerInf
     for folder in servers(&mut *r, &site.folder)? {
         let m = Mirror { root: mirror_root(&site.id, &folder), site: site.clone(), folder };
         register(&m);
-        fetch(&mut *r, &m, true)?;
+        held(|| fetch(&mut *r, &m, true))?;
         out.push(crate::server::load(&m.root));
     }
     let key = r.host_key().filter(|_| site.host_key.is_empty());
@@ -566,6 +799,8 @@ mod tests {
         clock: u64,
         log: Vec<String>,
         fail_put: bool,
+        /// Only puts of this path fail.
+        fail_path: String,
     }
 
     impl Fake {
@@ -606,7 +841,7 @@ mod tests {
         }
         fn put(&mut self, local: &Path, path: &str) -> anyhow::Result<()> {
             self.log.push(format!("put {path}"));
-            anyhow::ensure!(!self.fail_put, "disk full");
+            anyhow::ensure!(!self.fail_put && path != self.fail_path, "disk full");
             let body = std::fs::read_to_string(local)?;
             self.add(path, &body);
             Ok(())
@@ -694,6 +929,50 @@ mod tests {
                 .map(|b| r.list(&join(&folder, &format!("{}/{}", crate::sync::BACKUP_DIR, b.name))).map_or(0, |l| l.iter().filter(|e| e.name.contains("hopper-test")).count()))
                 .sum();
             assert_eq!(kept, 2, "both test jars kept in the server's backups");
+
+            // A settings save, then an edit like Undo's, then a half-failed one.
+            let read = |r: &mut Box<dyn Remote>, rel: &str| -> anyhow::Result<String> {
+                let to = temp("real-read");
+                r.get(&join(&folder, rel), &to)?;
+                let t = std::fs::read_to_string(&to)?;
+                std::fs::remove_file(&to)?;
+                Ok(t)
+            };
+            let has = |r: &mut Box<dyn Remote>, dir: &str, name: &str| r.list(&join(&folder, dir)).is_ok_and(|l| l.iter().any(|e| e.name == name));
+            let props = m.root.join("server.properties");
+            edit_sent(&m.root, None, || Ok(std::fs::write(&props, "motd=hopper-test\n")?))?;
+            assert_eq!(read(&mut r, "server.properties")?, "motd=hopper-test\n");
+            std::thread::sleep(Duration::from_millis(1100));
+            synced(&m.root, || {
+                std::fs::create_dir_all(m.root.join("config"))?;
+                std::fs::write(m.root.join("config/hopper-test-a.toml"), "a=1")?;
+                std::fs::create_dir_all(&mods)?;
+                Ok(std::fs::write(mods.join("hopper-test-3.jar"), "three")?)
+            })?;
+            assert_eq!(read(&mut r, "config/hopper-test-a.toml")?, "a=1");
+            synced(&m.root, || Ok(std::fs::rename(mods.join("hopper-test-3.jar"), mods.join("hopper-test-3.jar.disabled"))?))?;
+            assert!(has(&mut r, "mods", "hopper-test-3.jar.disabled") && !has(&mut r, "mods", "hopper-test-3.jar"));
+            std::thread::sleep(Duration::from_millis(1100));
+            // A folder where the upload's part file goes: that one can't be sent.
+            r.mkdirs(&join(&folder, "config/hopper-test-b.toml.part"))?;
+            let e = synced(&m.root, || {
+                std::fs::write(m.root.join("config/hopper-test-a.toml"), "a=2")?;
+                std::fs::write(m.root.join("config/hopper-test-b.toml"), "b=1")?;
+                Ok(std::fs::remove_file(mods.join("hopper-test-3.jar.disabled"))?)
+            })
+            .unwrap_err();
+            println!("failed as expected: {e:#}");
+            assert_eq!(read(&mut r, "config/hopper-test-a.toml")?, "a=1");
+            assert!(has(&mut r, "mods", "hopper-test-3.jar.disabled"), "nothing goes when an upload fails");
+            assert_eq!(std::fs::read_to_string(m.root.join("config/hopper-test-a.toml"))?, "a=1");
+            assert!(mods.join("hopper-test-3.jar.disabled").is_file());
+            std::thread::sleep(Duration::from_millis(1100));
+            synced(&m.root, || {
+                std::fs::remove_file(m.root.join("config/hopper-test-a.toml"))?;
+                Ok(std::fs::remove_file(mods.join("hopper-test-3.jar.disabled"))?)
+            })?;
+            assert!(!has(&mut r, "config", "hopper-test-a.toml") && !has(&mut r, "mods", "hopper-test-3.jar.disabled"));
+            assert_eq!(refresh_with(&mut *r, &m)?, 0, "the mirror knows the server");
             let _ = std::fs::remove_dir_all(&m.root);
             let _ = std::fs::remove_dir_all(&inst);
             Ok(())
@@ -826,5 +1105,79 @@ mod tests {
         assert_eq!(r.files["/srv/server.properties"].0, b"motd=new\n");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "motd=new\n");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn text(p: PathBuf) -> String {
+        std::fs::read_to_string(p).unwrap_or_default()
+    }
+
+    /// An edit that keeps its own History (Undo, a crash fix, a log delete):
+    /// the server gets exactly what it changed.
+    #[test]
+    fn an_edit_of_the_mirror_reaches_the_server() {
+        let root = temp("synced");
+        let m = Mirror { root: root.clone(), site: FileSite::default(), folder: "/srv".into() };
+        let mut f = Fake::default();
+        f.add("/srv/mods/a.jar", "A");
+        f.add("/srv/mods/b.jar", "B");
+        f.add("/srv/config/x.toml", "x=1");
+        f.add("/srv/logs/latest.log", "log");
+        f.add("/srv/world/level.dat", "big");
+        synced_with(&mut f, &m, || {
+            std::fs::rename(root.join("mods/a.jar"), root.join("mods/a.jar.disabled"))?;
+            std::fs::remove_file(root.join("mods/b.jar"))?;
+            std::fs::write(root.join("mods/c.jar"), "C")?;
+            std::fs::write(root.join("config/x.toml"), "x=2")?;
+            std::fs::create_dir_all(root.join(".hopper-backups/1"))?;
+            std::fs::write(root.join(".hopper-backups/1/x.toml"), "x=1")?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(f.files["/srv/mods/a.jar.disabled"].0, b"A");
+        assert_eq!(f.files["/srv/mods/c.jar"].0, b"C");
+        assert_eq!(f.files["/srv/config/x.toml"].0, b"x=2");
+        assert!(!f.files.contains_key("/srv/mods/a.jar") && !f.files.contains_key("/srv/mods/b.jar"));
+        // The old ones are kept on the server; nothing of Hopper's own goes up.
+        let kept: Vec<&String> = f.files.keys().filter(|k| k.starts_with("/srv/.hopper-backups/")).collect();
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert!(f.files.contains_key("/srv/world/level.dat") && f.files.contains_key("/srv/logs/latest.log"));
+        assert_eq!(refresh_with(&mut f, &m).unwrap(), 0, "what was sent is known");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// One upload fails: nothing is lost, the server and Hopper's copy
+    /// (History too) are as before.
+    #[test]
+    fn a_half_sent_edit_is_put_back() {
+        let root = temp("synced-fail");
+        let m = Mirror { root: root.clone(), site: FileSite::default(), folder: "/srv".into() };
+        let mut f = Fake::default();
+        f.add("/srv/mods/old.jar", "OLD");
+        f.add("/srv/config/a.toml", "a=1");
+        f.add("/srv/config/b.toml", "b=1");
+        refresh_with(&mut f, &m).unwrap();
+        std::fs::create_dir_all(root.join(".hopper-backups/1")).unwrap();
+        std::fs::write(root.join(".hopper-backups/1/entry"), "history").unwrap();
+        f.fail_path = "/srv/config/b.toml".into();
+        let e = synced_with(&mut f, &m, || {
+            std::fs::write(root.join("config/a.toml"), "a=2")?;
+            std::fs::write(root.join("config/b.toml"), "b=2")?;
+            std::fs::write(root.join("mods/new.jar"), "NEW")?;
+            std::fs::remove_file(root.join("mods/old.jar"))?;
+            std::fs::remove_file(root.join(".hopper-backups/1/entry"))?;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(e.to_string().starts_with("Couldn't save on the server: "), "{e}");
+        assert_eq!(f.files["/srv/config/a.toml"].0, b"a=1");
+        assert_eq!(f.files["/srv/config/b.toml"].0, b"b=1");
+        assert_eq!(f.files["/srv/mods/old.jar"].0, b"OLD");
+        assert!(!f.files.contains_key("/srv/mods/new.jar"));
+        assert_eq!(text(root.join("config/a.toml")), "a=1");
+        assert_eq!(text(root.join("config/b.toml")), "b=1");
+        assert_eq!(text(root.join("mods/old.jar")), "OLD");
+        assert!(!root.join("mods/new.jar").exists());
+        assert_eq!(text(root.join(".hopper-backups/1/entry")), "history");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -438,12 +438,11 @@ pub fn ask_delete<V: Host>(this: &mut V, rels: Vec<String>, picked: bool, window
     let running = this.running(cx);
     let view = cx.entity();
     log_files::confirm(window, cx, title, body, move |window, cx| {
-        let r = log_files::delete(&root, &rels, running);
-        let ok = r.is_ok();
-        log_files::report(window, cx, r);
-        if ok {
-            view.update(cx, |this, cx| this.after_delete(&rels, cx));
-        }
+        let view = view.clone();
+        let (root, rels, shown) = (root.clone(), rels.clone(), rels.clone());
+        log_files::run(window, cx, move || log_files::delete(&root, &rels, running), move |cx| {
+            view.update(cx, |this, cx| this.after_delete(&shown, cx));
+        });
     });
 }
 
@@ -471,12 +470,11 @@ pub fn ask_clear<V: Host>(this: &mut V, kind: hopper::crashfiles::Kind, window: 
     let body = format!("{what} go to {}, where you can get them back.", log_files::trash_name(&root));
     let view = cx.entity();
     log_files::confirm(window, cx, title, body, move |window, cx| {
-        let r = log_files::clear(&root, kind);
-        let ok = r.is_ok();
-        log_files::report(window, cx, r);
-        if ok {
+        let view = view.clone();
+        let root = root.clone();
+        log_files::run(window, cx, move || log_files::clear(&root, kind), move |cx| {
             view.update(cx, |this, cx| this.after_delete(&[], cx));
-        }
+        });
     });
 }
 
@@ -490,12 +488,11 @@ fn ask_delete_logs<V: Host>(this: &mut V, rels: Vec<String>, window: &mut Window
     let running = this.running(cx);
     let view = cx.entity();
     log_files::confirm(window, cx, title, body, move |window, cx| {
-        let r = log_files::delete(&root, &rels, running);
-        let ok = r.is_ok();
-        log_files::report(window, cx, r);
-        if ok {
-            view.update(cx, |this, cx| this.after_delete(&rels, cx));
-        }
+        let view = view.clone();
+        let (root, rels, shown) = (root.clone(), rels.clone(), rels.clone());
+        log_files::run(window, cx, move || log_files::delete(&root, &rels, running), move |cx| {
+            view.update(cx, |this, cx| this.after_delete(&shown, cx));
+        });
     });
 }
 

@@ -1277,8 +1277,8 @@ const TAB_DATAPACKS: usize = 12;
 
 /// A server's tabs, in order, as codes: a Hopper Server's servers have the
 /// panel's tabs (in the panel's order), others the ones Hopper reads itself.
-/// A server reached over SFTP / FTP (`site`) has no Worlds or Data packs:
-/// Hopper only holds a copy of some of its files. A folder on this PC has
+/// A server reached over SFTP / FTP (`site`) has no Worlds, Data packs or
+/// Backups: Hopper only holds a copy of some of its files. A folder on this PC has
 /// the panel's tabs too, answered here; Schedule only when Hopper runs it
 /// (`hosted`): the schedule is Hopper's to carry out.
 fn tabs_for(remote: bool, site: bool, hosted: bool) -> &'static [usize] {
@@ -1286,7 +1286,7 @@ fn tabs_for(remote: bool, site: bool, hosted: bool) -> &'static [usize] {
         // The Data packs table reads the panel's list (`packs_where_api`).
         &[TAB_OVERVIEW, TAB_CONSOLE, TAB_LOGS, TAB_FILES, TAB_MODS, TAB_CONFIGS, TAB_WORLDS, TAB_DATAPACKS, TAB_PLAYERS, TAB_BACKUPS, TAB_SCHEDULE, TAB_SETTINGS, TAB_SYNC]
     } else if site {
-        &[TAB_OVERVIEW, TAB_CONSOLE, TAB_LOGS, TAB_BACKUPS, TAB_SETTINGS, TAB_MODS, TAB_CONFIGS, TAB_SYNC]
+        &[TAB_OVERVIEW, TAB_CONSOLE, TAB_LOGS, TAB_SETTINGS, TAB_MODS, TAB_CONFIGS, TAB_SYNC]
     } else if hosted {
         &[TAB_OVERVIEW, TAB_CONSOLE, TAB_LOGS, TAB_FILES, TAB_MODS, TAB_CONFIGS, TAB_WORLDS, TAB_DATAPACKS, TAB_PLAYERS, TAB_BACKUPS, TAB_SCHEDULE, TAB_SETTINGS, TAB_SYNC]
     } else {
