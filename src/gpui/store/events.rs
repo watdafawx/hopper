@@ -637,6 +637,9 @@ impl Store {
                 self.panel_asked.remove(&panel);
                 // A panel turned off while it was asked: its answer is dropped.
                 if self.settings.hopper_panels_on().any(|p| p.id == panel) {
+                    if let Ok(list) = &list {
+                        self.panel_last.insert(panel.clone(), list.clone());
+                    }
                     self.panel_servers.insert(panel, list);
                 }
                 self.merge_servers(cx);

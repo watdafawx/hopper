@@ -433,6 +433,9 @@ pub struct Store {
     folder_servers: Vec<ServerInfo>,
     /// Each Hopper Server's servers (by panel id), or why it couldn't list them.
     panel_servers: HashMap<String, Result<Vec<ServerInfo>, String>>,
+    /// The list each Hopper Server last answered with: its servers stay
+    /// listed (beside the error) while it can't be reached.
+    panel_last: HashMap<String, Vec<ServerInfo>>,
     /// Paired panels asked for their list and not answered yet, since when.
     panel_asked: HashMap<String, std::time::Instant>,
     /// Each Hopper Server's nodes, by panel id (see `node_heads`).
