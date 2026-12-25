@@ -824,13 +824,25 @@ pub fn read_saved(root: &Path) -> Option<Instance> {
     Some(inst)
 }
 
+/// Whether `name` is one file name, and nothing that leads elsewhere: no
+/// folders, no drive or stream (`:`), not `.` or `..`. A file name sent by a
+/// client is joined to a server's folder, so it must pass this first.
+pub fn is_plain_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && !name.contains(['/', '\\', ':', '\0'])
+}
+
 /// `hopper.json` as saved: `Ok(None)` when there is none, `Err` when it
 /// exists but can't be read or parsed.
 fn read_own(root: &Path) -> Result<Option<Instance>, String> {
     let p = root.join(HOPPER_FILE);
     match fs::read(&p) {
         Ok(b) => serde_json::from_slice(&b)
-            .map(Some)
+            .map(|mut inst: Instance| {
+                // A file name that leads out of its folder (a hand-edited or
+                // uploaded hopper.json) is never a mod's: drop the entry.
+                inst.addons.retain(|a| a.file_name.is_empty() || is_plain_name(&a.file_name));
+                Some(inst)
+            })
             .map_err(|e| format!("{HOPPER_FILE} is damaged: {e}")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{HOPPER_FILE} {CANT_READ}: {e}")),
@@ -1771,6 +1783,16 @@ impl Instance {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plain_names_only() {
+        for ok in ["a.jar", "Some Mod [x].jar", "..a.jar", "pack"] {
+            assert!(super::is_plain_name(ok), "{ok}");
+        }
+        for bad in ["", ".", "..", "../a.jar", "a/b.jar", "a\\b.jar", "C:a.jar", "/etc/x", "a\0.jar"] {
+            assert!(!super::is_plain_name(bad), "{bad:?}");
+        }
+    }
+
     /// The pack tabs name CurseForge only for CurseForge-identified packs:
     /// not for Modrinth ones (stored either way), unidentified or
     /// link-sourced files.

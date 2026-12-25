@@ -59,7 +59,7 @@
   import { startBlocked } from './lib/moves.js';
   import PackVersions from './PackVersions.svelte';
   import LoaderVersions from './LoaderVersions.svelte';
-  import { notePackCheck, shortVersions, packJobs } from './lib/packs.svelte.js';
+  import { notePackCheck, packOffer, shortVersions, packJobs } from './lib/packs.svelte.js';
 
   // `panel`: another panel this server is on (lib/panels.svelte.js); null
   // for this panel. Everything on the page then talks to that panel. Shell
@@ -308,7 +308,8 @@
   // A mod loader the panel can change (not vanilla, Paper's own builds…).
   const hasLoader = $derived(!!s?.loader && /^(neoforge|forge|fabric|quilt)/i.test(s.loader));
   const packNewer = $derived(packCheck?.pack ? packCheck.newer || [] : []);
-  const packShort = $derived(packNewer.length ? shortVersions(packCheck.pack.current.name, packNewer[0].name) : null);
+  const offer = $derived(packCheck?.pack ? packOffer(packCheck) : null);
+  const packShort = $derived(offer ? shortVersions(packCheck.pack.current.name, offer.name) : null);
 
   async function checkPack(force = false) {
     try {

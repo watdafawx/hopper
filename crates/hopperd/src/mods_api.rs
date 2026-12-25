@@ -686,8 +686,10 @@ struct FileBody {
 }
 
 /// The mod's index in the instance, adding an unknown jar as a bare entry
-/// so it can be turned off or removed too.
+/// so it can be turned off or removed too. `file` comes from the request:
+/// only a plain file name, or it would reach outside `mods/`.
 pub(crate) fn index_of(inst: &mut Instance, file: &str) -> anyhow::Result<usize> {
+    anyhow::ensure!(hopper_core::instances::is_plain_name(file), "{file} isn't in mods/");
     if let Some(i) = inst.addons.iter().position(|a| a.file_name.eq_ignore_ascii_case(file) && a.folder() == "mods") {
         return Ok(i);
     }
@@ -807,6 +809,9 @@ async fn search(
 struct InstallBody {
     #[serde(deserialize_with = "de_id")]
     project_id: u64,
+    /// The version picked (Browse › Files); none takes the newest that fits.
+    #[serde(default)]
+    file: Option<String>,
 }
 
 async fn install_mod(
@@ -817,6 +822,7 @@ async fn install_mod(
     Json(b): Json<InstallBody>,
 ) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
+    let picked: Option<u64> = b.file.as_deref().map(|f| f.trim().parse().map_err(|_| bad("Which version?"))).transpose()?;
     forget_updates(&id);
     let by = changer(&app, &headers, &method);
     let job = crate::pack_api::spawn(&app, format!("Adding a mod to {}", e.name), move |job| {
@@ -825,11 +831,14 @@ async fn install_mod(
         known_version(&inst)?;
         let m = hopper_core::source::get_mod(b.project_id)?;
         job.detail(format!("Finding {} for Minecraft {}", m.name, inst.game_version));
-        let file = install::best_file(m.id, m.class_id, &inst)?
-            .ok_or_else(|| anyhow::anyhow!("{} has no file for Minecraft {} with this loader.", m.name, inst.game_version))?;
+        let file = match picked {
+            Some(f) => hopper_core::source::file(m.id, f)?,
+            None => install::best_file(m.id, m.class_id, &inst)?
+                .ok_or_else(|| anyhow::anyhow!("{} has no file for Minecraft {} with this loader.", m.name, inst.game_version))?,
+        };
         let added = install::install(&mut inst, &m, &file, job)?;
         log::info!("{}: added {}", e.name, added.join(", "));
-        Ok(json!({ "added": added }))
+        Ok(json!({ "added": added, "file": file.file_name }))
     });
     Ok(Json(json!({ "job": job })))
 }
@@ -1141,7 +1150,8 @@ fn wanted<'a>(
                 .and_then(|u| u["from_file"].as_str())
                 .and_then(|f| inst.addons.iter().find(|a| a.file_name == f))
                 .or_else(|| inst.addons.iter().find(|a| a.project_id == *pid))?;
-            may_change(pack, a, allow_pack).then(|| (*pid, a, offer.and_then(|u| u["file_id"].as_str()?.parse::<u64>().ok())))
+            // A locked mod stays, whichever button or newer offer asks.
+            (!a.locked && may_change(pack, a, allow_pack)).then(|| (*pid, a, offer.and_then(|u| u["file_id"].as_str()?.parse::<u64>().ok())))
         })
         .collect()
 }
@@ -1281,6 +1291,31 @@ mod tests {
         let rows = hopper_core::backups::history(&root);
         assert!(!rows.iter().flat_map(|s| &s.files).any(|f| f.change == hopper_core::backups::Change::Added));
         assert!(root.join("mods/mine.jar.disabled").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A file name from a request can't reach outside `mods/`, not even
+    /// through an entry planted in hopper.json.
+    #[test]
+    fn only_plain_file_names_are_mods() {
+        use hopper_core::instances::{Addon, Instance};
+        let root = std::env::temp_dir().join(format!("hopperd-outside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("srv/mods/sub")).unwrap();
+        let outside = root.join("x.txt");
+        std::fs::write(&outside, "x").unwrap();
+        std::fs::write(root.join("srv/x.txt"), "x").unwrap();
+        std::fs::write(root.join("srv/mods/sub/a.jar"), "x").unwrap();
+        let srv = root.join("srv");
+        let planted = Addon { file_name: "../x.txt".into(), ..Default::default() };
+        Instance { name: "S".into(), root: srv.clone(), format: hopper_core::instances::FORMAT, addons: vec![planted], ..Default::default() }.save().unwrap();
+        let mut inst = hopper_core::instances::load(&srv).unwrap();
+        assert!(inst.addons.is_empty(), "the planted entry is dropped");
+        let absolute = outside.to_string_lossy().into_owned();
+        for bad in ["../x.txt", "..\\x.txt", "../../x.txt", "sub/a.jar", "..", ".", "", absolute.as_str()] {
+            assert!(super::index_of(&mut inst, bad).is_err(), "{bad:?}");
+        }
+        assert!(inst.addons.is_empty() && outside.is_file() && srv.join("x.txt").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 

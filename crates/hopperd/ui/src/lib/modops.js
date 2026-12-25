@@ -44,13 +44,17 @@ export async function removeMods(base, mods, alive, { onUndo = () => {} } = {}) 
   try {
     const r = await post(`${base}/mods/remove-many`, { files: mods.map((m) => m.file) });
     modsChanged(base);
+    // It stopped partway: say why, and offer Undo for the ones that went.
+    if (r.error) {
+      say(r.error, true);
+      mods = mods.filter((m) => r.files.includes(m.file));
+    }
     if (r.undo) noteRemoved({ base, mods, info, token: r.undo, alive, onUndo });
     else say(`Removed ${what(mods)}. It's in Mods › History.${restart(alive)}`);
     return true;
   } catch (e) {
     say(e.message, true);
-    // Some may have gone before the one that failed.
-    return /removed \d+ before/i.test(e.message);
+    return false;
   }
 }
 
@@ -58,6 +62,7 @@ export async function removeMods(base, mods, alive, { onUndo = () => {} } = {}) 
 export async function takeOut(base, files) {
   try {
     const r = await post(`${base}/mods/remove-many`, { files });
+    if (r.error) throw new Error(r.error);
     say(`Took out ${r.removed === 1 ? 'the mod' : `${r.removed} mods`}. Undo in Mods › History.`);
     return true;
   } catch (e) {
@@ -188,7 +193,11 @@ export function confirmPackChange(name, from, to, older = false) {
 export async function installVersion(base, mod, fileId, label, alive, onStatus = () => {}) {
   try {
     const { job } = await post(`${base}/mods/version`, { file: mod.file, file_id: fileId });
-    await followJob(job, (st) => onStatus(st.detail || `${label} ${mod.name}`));
+    const r = await followJob(job, (st) => onStatus(st.detail || `${label} ${mod.name}`));
+    if (r.web) {
+      say(`${mod.name} only downloads from CurseForge's website: get ${r.file} on its page and drop it in mods/.`, true);
+      return false;
+    }
     say(`${mod.name}: ${label.toLowerCase()} done.${restart(alive)} The old jar is in History.`);
     return true;
   } catch (e) {

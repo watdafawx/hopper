@@ -100,6 +100,9 @@ pub fn attach(inst: &mut Instance, pins: &[Pin]) -> usize {
     let mut n = 0;
     for p in pins {
         let file = p.file.rsplit(['/', '\\']).next().unwrap_or(&p.file).trim_end_matches(".disabled").to_string();
+        if !crate::instances::is_plain_name(&file) {
+            continue;
+        }
         let (path, on) = match (mods.join(&file), mods.join(format!("{file}.disabled"))) {
             (a, _) if a.is_file() => (a, true),
             (_, b) if b.is_file() => (b, false),
@@ -379,7 +382,7 @@ pub fn attach_ids(inst: &mut Instance, pins: &[IdPin]) -> usize {
     let mut n = 0;
     for p in pins {
         let file = p.file.rsplit(['/', '\\']).next().unwrap_or(&p.file).trim_end_matches(".disabled").to_string();
-        if file.is_empty() || file.starts_with('.') || !file.to_ascii_lowercase().ends_with(".jar") {
+        if !crate::instances::is_plain_name(&file) || file.starts_with('.') || !file.to_ascii_lowercase().ends_with(".jar") {
             continue;
         }
         let (path, on) = match (mods.join(&file), mods.join(format!("{file}.disabled"))) {

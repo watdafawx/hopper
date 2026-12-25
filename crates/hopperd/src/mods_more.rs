@@ -145,14 +145,27 @@ async fn set_version(
 ) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
     let file_id: u64 = b.file_id.trim().parse().map_err(|_| bad("Which version?"))?;
+    let by = crate::mods_api::changer(&app, &headers, &method);
     let job = crate::pack_api::spawn(&app, format!("Changing a mod on {}", e.name), move |job| {
+        let _by = hopper_core::actor::batch(&e.root, by);
         let mut inst = crate::mods_api::instance_of(&e)?;
         let before = inst.addons.clone();
         let a = inst.addons[addon_index(&inst, &b.file)?].clone();
-        let name = install::install_file(&mut inst, a.project_id, file_id, job)?;
-        crate::mods_api::follow_switch(&e.id, &a.file_name, &before, &inst);
-        log::info!("{}: {} is now {name}", e.name, a.name);
-        Ok(json!({ "file": name }))
+        // Checked as an update is, so a pick can't leave the server unable
+        // to start.
+        let file = source::file(a.project_id, file_id)?;
+        match install::change_version(&mut inst, &a, file, job)? {
+            install::FileInstall::Installed(name) => {
+                crate::mods_api::follow_switch(&e.id, &a.file_name, &before, &inst);
+                log::info!("{}: {} is now {name}", e.name, a.name);
+                Ok(json!({ "file": name }))
+            }
+            // Website-only: nothing changed yet, it waits on the task's list.
+            install::FileInstall::Pending(p) => {
+                job.note(format!("{}: {} only downloads from CurseForge's website: get it on its page and drop it in mods/.", a.name, p.file_name));
+                Ok(json!({ "file": p.file_name, "web": true }))
+            }
+        }
     });
     Ok(Json(json!({ "job": job })))
 }
@@ -167,14 +180,15 @@ struct LockBody {
 async fn lock(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>, Json(b): Json<LockBody>) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
     blocking(move || {
-        let inst = crate::mods_api::instance_of(&e)?;
-        let i = addon_index(&inst, &b.file)?;
-        Instance::update_on_disk(&e.root, |inst| {
-            if let Some(a) = inst.addons.get_mut(i) {
-                a.locked = b.locked;
-            }
+        crate::mods_api::instance_of(&e)?;
+        // Found in the list as it is saved: an index from an earlier read
+        // could be another mod by now.
+        let mut found = Ok(());
+        Instance::update_on_disk(&e.root, |inst| match addon_index(inst, &b.file) {
+            Ok(i) => inst.addons[i].locked = b.locked,
+            Err(err) => found = Err(err),
         })?;
-        Ok(())
+        found
     })
     .await?;
     Ok(Json(json!({ "ok": true })))
@@ -210,7 +224,9 @@ struct FileBody {
 async fn config_reset(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>, Json(b): Json<FileBody>) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
     let running = e.server.state().is_alive();
+    let by = crate::mods_api::changer(&app, &headers, &method);
     let n = blocking(move || {
+        let _by = hopper_core::actor::batch(&e.root, by);
         let inst = crate::mods_api::instance_of(&e)?;
         let a = inst.addons[addon_index(&inst, &b.file)?].clone();
         let files = modconfig::files(&inst, &a);
@@ -397,7 +413,9 @@ async fn backup_restore(State(app): State<Arc<App>>, headers: HeaderMap, method:
     let e = entry(&app, &headers, &method, &id)?;
     let running = e.server.state().is_alive();
     let root = e.root.clone();
+    let by = crate::mods_api::changer(&app, &headers, &method);
     let done = blocking(move || {
+        let _by = hopper_core::actor::batch(&e.root, by);
         let set = backups::list(&e.root).into_iter().find(|s| s.when == b.when).ok_or_else(|| anyhow::anyhow!("That backup is gone."))?;
         let files: Vec<_> = set.files.iter().filter(|f| b.name.as_ref().is_none_or(|n| *n == f.name)).cloned().collect();
         anyhow::ensure!(!files.is_empty(), "Nothing to restore.");
@@ -492,9 +510,10 @@ async fn history_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: M
             r?;
         }
         let (mut done, mut gone, mut errors, mut already) = (Vec::new(), None, Vec::new(), Vec::new());
-        // A Minecraft change put back is one History row, however long it
-        // takes, so its own Undo all takes all of it forward again.
-        let _row = minecraft.as_ref().map(|_| hopper_core::actor::batch(&e.root, by));
+        // What this sets aside is one History row in the person's name,
+        // however long it takes, so its own Undo all takes all of it
+        // forward again.
+        let _row = hopper_core::actor::batch(&e.root, by);
         for f in &files {
             match hopper_core::undo::undo(&mut inst, f) {
                 Ok(p) => {
@@ -562,7 +581,9 @@ async fn history_put_back(State(app): State<Arc<App>>, headers: HeaderMap, metho
     let e = entry(&app, &headers, &method, &id)?;
     let running = e.server.state().is_alive();
     let root = e.root.clone();
+    let by = crate::mods_api::changer(&app, &headers, &method);
     let put = blocking(move || {
+        let _by = hopper_core::actor::batch(&e.root, by);
         // As Undo finds it: a pack update's files sit in several folders.
         let sets: Vec<_> = backups::history(&e.root).into_iter().filter(|s| s.when == b.when).collect();
         let f = sets.iter().flat_map(|s| &s.files).find(|f| f.name == b.name).ok_or_else(|| anyhow::anyhow!("That History entry is gone."))?;

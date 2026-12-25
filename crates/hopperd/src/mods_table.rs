@@ -298,14 +298,17 @@ async fn remove_many(
     log::info!("{}: removing {} mods", e.name, b.files.len());
     let sid = id.clone();
     let by = crate::mods_api::changer(&app, &headers, &method);
-    let (n, undo) = blocking(move || {
+    let (files, undo, error) = blocking(move || {
         let _by = hopper_core::actor::batch(&e.root, by);
         let mut inst = crate::mods_api::instance_of(&e)?;
         let since = crate::parity_mods::undo_since();
+        // The mods Hopper already listed: Undo puts their entries back. A
+        // loose jar `index_of` lists here comes back as a loose jar.
+        let listed: std::collections::HashSet<String> = inst.addons.iter().map(|a| a.file_name.clone()).collect();
         // Where each jar was, its entry and where History keeps it, for the
         // toast's Undo.
         let mut gone = Vec::new();
-        let mut n = 0;
+        let mut done = Vec::new();
         let mut err = None;
         for f in &b.files {
             // Indexes move as entries go: look each one up again.
@@ -313,11 +316,12 @@ async fn remove_many(
                 let a = inst.addons[i].clone();
                 let mut kept = Vec::new();
                 install::remove_many(&mut inst, std::slice::from_ref(&a.file_name), &mut kept).map_err(install::explain_locked)?;
-                gone.extend(kept.into_iter().map(|(path, copy)| (path, copy, a.clone())));
+                let entry = listed.contains(&a.file_name).then_some(a);
+                gone.extend(kept.into_iter().map(|(path, copy)| (path, copy, entry.clone())));
                 Ok(())
             });
             match r {
-                Ok(()) => n += 1,
+                Ok(()) => done.push(f.clone()),
                 Err(e) => {
                     err = Some(e);
                     break;
@@ -325,14 +329,17 @@ async fn remove_many(
             }
         }
         let undo = crate::parity_mods::remember_removed(&sid, gone, since);
-        // The ones that went can still be undone from History.
-        if let Some(e) = err {
-            return Err(if n > 0 { e.context(format!("removed {n} before this one")) } else { e });
-        }
-        Ok((n, undo))
+        // With some gone, the answer carries the error beside their Undo.
+        let error = match err {
+            Some(e) if done.is_empty() => return Err(e),
+            Some(e) => Some(format!("{:#}", e.context(format!("removed {} before this one", done.len())))),
+            None => None,
+        };
+        Ok((done, undo, error))
     })
     .await?;
-    Ok(Json(json!({ "removed": n, "restart_needed": running && n > 0, "undo": undo })))
+    let n = files.len();
+    Ok(Json(json!({ "removed": n, "files": files, "error": error, "restart_needed": running && n > 0, "undo": undo })))
 }
 
 async fn lock_many(
@@ -384,7 +391,9 @@ async fn switch(
 ) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
     crate::mods_api::drop_updates_for(&id, std::slice::from_ref(&b.file));
+    let by = crate::mods_api::changer(&app, &headers, &method);
     let job = crate::pack_api::spawn(&app, format!("Switching a mod's source on {}", e.name), move |job| {
+        let _by = hopper_core::actor::batch(&e.root, by);
         let mut inst = crate::mods_api::instance_of(&e)?;
         let file = inst
             .addons
@@ -397,4 +406,40 @@ async fn switch(
         Ok(json!({ "message": msg }))
     });
     Ok(Json(json!({ "job": job })))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::cross_origin_tests::{OWN, T, body, call, cookie_login, panel_with};
+    use hopper_core::instances::{Addon, Instance};
+    use serde_json::{Value, json};
+
+    async fn send(t: &T, cookie: &str, path: &str, json: Value) -> Value {
+        let url = format!("/api/v1/servers/{}/mods/{path}", t.server);
+        let (_, _, b) = call("POST", url).origin(OWN).h("cookie", format!("hopperd_session={cookie}")).h("x-hopperd", "1").json(json).send(t).await;
+        body(&b)
+    }
+
+    /// A bulk remove that stops partway still offers Undo for what went,
+    /// and Undo brings a pack's own jar back with its pack mark.
+    #[tokio::test]
+    async fn a_remove_that_stops_partway_can_be_undone() {
+        let t = panel_with(crate::TlsInfo { fingerprint: "AA:BB".into(), ca_pem: String::new() });
+        let root = t.app.servers.get(&t.server).unwrap().root.clone();
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        std::fs::write(root.join("mods/pack.jar"), "pack").unwrap();
+        let pack = Addon { file_name: "pack.jar".into(), from_pack: true, class_id: hopper_core::cf::CLASS_MODS, enabled: true, ..Default::default() };
+        Instance { name: "S".into(), root: root.clone(), format: hopper_core::instances::FORMAT, game_version: "1.21.1".into(), addons: vec![pack], ..Default::default() }.save().unwrap();
+        let cookie = cookie_login(&t).await;
+
+        let v = send(&t, &cookie, "remove-many", json!({ "files": ["pack.jar", "gone.jar"] })).await;
+        assert_eq!((v["removed"].as_u64(), v["files"].clone()), (Some(1), json!(["pack.jar"])), "{v}");
+        assert!(v["error"].as_str().is_some_and(|e| e.contains("gone.jar")), "{v}");
+        assert!(!root.join("mods/pack.jar").exists());
+
+        let u = send(&t, &cookie, "undo-remove", json!({ "token": v["undo"] })).await;
+        assert_eq!(u["restored"].as_u64(), Some(1), "{u}");
+        let inst = hopper_core::instances::load(&root).unwrap();
+        assert!(root.join("mods/pack.jar").is_file() && inst.addons.iter().any(|a| a.file_name == "pack.jar" && a.from_pack));
+    }
 }

@@ -1714,6 +1714,22 @@ pub fn apply_updates_with(
     Ok(apply_updates_pulling(inst, updates, &|_| None, job, on)?.0)
 }
 
+/// The other mods an update may take along: turned-on ones providing a mod
+/// id in `wanted` that have an offer. Never a locked mod, nor the one file
+/// the player keeps a mod from ([`Addon::locked_version`]).
+fn pulled(inst: &Instance, wanted: &HashSet<String>, going: &HashSet<u64>, spare: &dyn Fn(u64) -> Option<Update>) -> Vec<(cf::Mod, Update, bool)> {
+    inst.addons
+        .iter()
+        .filter(|a| a.enabled && !a.locked && !going.contains(&a.project_id))
+        .filter(|a| crate::deps::provides_any(&inst.addon_path(a), wanted))
+        .filter_map(|a| {
+            let u = spare(a.project_id)?;
+            let changed = u.file.source.as_ref().is_some_and(|s| s.changed);
+            (!changed && u.file.file_name != a.locked_version).then(|| (addon_as_mod(a), u, a.from_pack))
+        })
+        .collect()
+}
+
 /// [`apply_updates_with`] that, rather than leave an update out because
 /// another mod is too old (or too tied to the old one), takes that mod's
 /// update too. `spare` gives the update on offer for a project, if the
@@ -1795,17 +1811,8 @@ pub fn apply_updates_pulling(
         if held.is_empty() || job.is_cancelled() {
             break;
         }
-        let more: Vec<(cf::Mod, Update, bool)> = inst
-            .addons
-            .iter()
-            .filter(|a| a.enabled && !fetched.iter().any(|(_, u, _, _)| u.project_id == a.project_id))
-            .filter(|a| crate::deps::provides_any(&inst.addon_path(a), &wanted))
-            .filter_map(|a| {
-                let u = spare(a.project_id)?;
-                let changed = u.file.source.as_ref().is_some_and(|s| s.changed);
-                (!changed).then(|| (addon_as_mod(a), u, a.from_pack))
-            })
-            .collect();
+        let going: HashSet<u64> = fetched.iter().map(|(_, u, _, _)| u.project_id).collect();
+        let more = pulled(inst, &wanted, &going, spare);
         if more.is_empty() {
             break;
         }
@@ -1965,6 +1972,27 @@ fn discard_download(inst: &Instance, dest: &std::path::Path) {
     if !inst.addons.iter().any(|a| same_path(&inst.addon_path(a), dest)) {
         let _ = fs::remove_file(dest);
     }
+}
+
+/// Puts another file of an installed mod in its place (a version picked by
+/// hand), with the same checks as an update: a file that would leave the
+/// game unable to start is refused, saying why.
+pub fn change_version(inst: &mut Instance, a: &Addon, file: cf::File, job: &Job) -> anyhow::Result<FileInstall> {
+    let name = file.file_name.clone();
+    let u = Update { project_id: a.project_id, name: a.name.clone(), from: a.file_name.clone(), file };
+    let notes = job.notes().len();
+    let (web, _) = apply_updates_pulling(inst, &[u], &|_| None, job, &|_, _| {})?;
+    if inst.addons.iter().any(|x| x.project_id == a.project_id && x.file_name.trim_end_matches(".disabled") == name) {
+        return Ok(FileInstall::Installed(name));
+    }
+    // Only the website has it: it waits on the task's download list.
+    if !web.is_empty() {
+        let pending = crate::modpack::pending_downloads(inst).into_iter().find(|p| p.file_name == name);
+        return pending.map(FileInstall::Pending).context("the file needs a browser download");
+    }
+    job.check_cancelled()?;
+    let why = job.notes().split_off(notes).join(" ");
+    anyhow::bail!("{}", if why.is_empty() { format!("{}: {name} wasn't installed.", a.name) } else { why })
 }
 
 /// Installs one specific file of a project (CurseForge or Modrinth),
@@ -4815,5 +4843,81 @@ mod no_key_tests {
         assert!(unchecked_without_key(&[mr.clone(), cf.clone()], false));
         assert!(!unchecked_without_key(&[mr.clone(), loose], false));
         assert!(!unchecked_without_key(&[mr, cf], true));
+    }
+}
+
+#[cfg(test)]
+mod pulled_tests {
+    use super::*;
+
+    /// An update never moves a locked mod along, nor to the file kept out.
+    #[test]
+    fn locked_mods_are_not_taken_along() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("hopper-pulled-{}", std::process::id()));
+        fs::create_dir_all(root.join("mods")).unwrap();
+        let mut z = zip::ZipWriter::new(fs::File::create(root.join("mods/b-1.jar")).unwrap());
+        z.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(br#"{"id":"bee","version":"1"}"#).unwrap();
+        z.finish().unwrap();
+        let b = Addon { file_name: "b-1.jar".into(), project_id: 2, class_id: cf::CLASS_MODS, enabled: true, ..Default::default() };
+        let mut inst = Instance { root: root.clone(), addons: vec![b], ..Default::default() };
+        let wanted = HashSet::from(["bee".to_string()]);
+        let offer = |_| Some(Update { project_id: 2, name: "B".into(), from: "b-1.jar".into(), file: cf::File { file_name: "b-2.jar".into(), ..Default::default() } });
+        let count = |i: &Instance| pulled(i, &wanted, &HashSet::new(), &offer).len();
+        assert_eq!(count(&inst), 1);
+        inst.addons[0].locked = true;
+        assert_eq!(count(&inst), 0);
+        inst.addons[0].locked = false;
+        inst.addons[0].locked_version = "b-2.jar".into();
+        assert_eq!(count(&inst), 0);
+        inst.addons[0].locked_version = "b-3.jar".into();
+        assert_eq!(count(&inst), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn fabric_jar(meta: &str) -> Vec<u8> {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        z.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(meta.as_bytes()).unwrap();
+        z.finish().unwrap().into_inner()
+    }
+
+    /// A version picked by hand that another mod can't run with is refused,
+    /// saying why; one it can run with goes in.
+    #[test]
+    fn a_picked_version_is_checked_like_an_update() {
+        use std::io::{Read, Write};
+        let root = std::env::temp_dir().join(format!("hopper-pick-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("mods")).unwrap();
+        fs::write(root.join("mods/a-2.jar"), fabric_jar(r#"{"id":"aaa","version":"2.0.0"}"#)).unwrap();
+        fs::write(root.join("mods/b-1.jar"), fabric_jar(r#"{"id":"bbb","version":"1.0.0","depends":{"aaa":">=2.0.0"}}"#)).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let v = if String::from_utf8_lossy(&buf[..n]).contains("a-1") { "1.0.0" } else { "2.5.0" };
+                let body = fabric_jar(&format!(r#"{{"id":"aaa","version":"{v}"}}"#));
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(&body);
+            }
+        });
+        let addon = |file: &str, id: u64| Addon { file_name: file.into(), name: file.into(), project_id: id, class_id: cf::CLASS_MODS, enabled: true, ..Default::default() };
+        let mut inst = Instance { name: "S".into(), root: root.clone(), format: crate::instances::FORMAT, loader: "fabric-0.16.0".into(), game_version: "1.21.1".into(), addons: vec![addon("a-2.jar", 1), addon("b-1.jar", 2)], ..Default::default() };
+        inst.save().unwrap();
+        let jobs = crate::jobs::Jobs::default();
+        let a = inst.addons[0].clone();
+        let file = |name: &str| cf::File { file_name: name.into(), download_url: Some(format!("{url}/{name}")), ..Default::default() };
+        let err = change_version(&mut inst, &a, file("a-1.jar"), &jobs.start("t")).err().expect("held").to_string();
+        assert!(err.contains("not updated, because"), "{err}");
+        assert!(root.join("mods/a-2.jar").is_file() && !root.join("mods/a-1.jar").exists());
+        let done = change_version(&mut inst, &a, file("a-2.5.jar"), &jobs.start("t")).unwrap();
+        assert!(matches!(done, FileInstall::Installed(n) if n == "a-2.5.jar"));
+        assert!(root.join("mods/a-2.5.jar").is_file() && !root.join("mods/a-2.jar").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 }

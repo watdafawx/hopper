@@ -204,7 +204,7 @@ fn version_json(f: &cf::File, mr: bool) -> Value {
 
 /// Looks the pack up: its name, the installed version and the newer ones
 /// (newest first).
-fn look_up(link: &PackLink) -> anyhow::Result<Value> {
+fn look_up(link: &PackLink, channel: u32) -> anyhow::Result<Value> {
     let mr = link.mr();
     if !mr && cf::api_key().is_none() {
         anyhow::bail!("CurseForge needs an API key to check for pack updates: add one in Settings › Mod sources.");
@@ -221,6 +221,8 @@ fn look_up(link: &PackLink) -> anyhow::Result<Value> {
     };
     let mut newer: Vec<&cf::File> = files.iter().filter(|f| f.id != fid && f.file_date > current.file_date).collect();
     newer.sort_by(|a, b| b.file_date.cmp(&a.file_date));
+    // The one a chip and an Update button name, if any.
+    let offer = hopper_core::instance_ops::pack_offer(&newer, &mc_of(&current.game_versions), channel);
     // Every version, for the Versions window (switching to an older one too).
     let mut all: Vec<&cf::File> = files.iter().collect();
     if !all.iter().any(|f| f.id == fid) {
@@ -242,6 +244,7 @@ fn look_up(link: &PackLink) -> anyhow::Result<Value> {
             // A server pack update needs CurseForge's server packs.
             "updatable": !mr,
         },
+        "offer": offer.map(|f| f.id.to_string()),
         "newer": newer.iter().map(|f| version_json(f, mr)).collect::<Vec<_>>(),
         "versions": all.iter().map(|f| version_json(f, mr)).collect::<Vec<_>>(),
         "checked": now_secs(),
@@ -259,7 +262,8 @@ fn check_server(e: &Entry, force: bool) -> anyhow::Result<Value> {
             None => Ok(v),
         };
     }
-    match look_up(&link) {
+    let channel = instances::load(&e.root).map_or(0, |i| i.settings.release_channel);
+    match look_up(&link, channel) {
         Ok(v) => {
             keep(&e.id, &link, &v);
             Ok(v)
@@ -298,8 +302,10 @@ async fn all_updates(State(app): State<Arc<App>>, headers: HeaderMap, method: Me
         let Some(link) = pack_of(&e.root) else { continue };
         match cached(&e.id, &link) {
             Some(v) => {
-                if let Some(n) = v["newer"].as_array().filter(|n| !n.is_empty()) {
-                    out.insert(e.id.clone(), json!({ "from": v["pack"]["current"]["name"], "to": n[0]["name"], "count": n.len() }));
+                if let Some(n) = v["newer"].as_array()
+                    && let Some(offer) = n.iter().find(|f| f["id"] == v["offer"])
+                {
+                    out.insert(e.id.clone(), json!({ "from": v["pack"]["current"]["name"], "to": offer["name"], "count": n.len() }));
                 }
             }
             None => stale.push(e),
@@ -336,6 +342,28 @@ fn keep_plan(job: u64, server: &str, p: ServerPlan) {
 
 fn plan_of(job: u64, server: &str) -> Option<ServerPlan> {
     with_plan(job, server, ServerPlan::clone)
+}
+
+/// The plan kept for `server` (there is one at most).
+fn kept_for(server: &str) -> Option<ServerPlan> {
+    let g = PLANS.lock().unwrap();
+    g.as_ref()?.values().find(|(s, _)| s == server).map(|(_, p)| p.clone())
+}
+
+/// The update `sent` asks for, rebuilt from the panel's own comparison. A
+/// plan names files to move and write, so none of its paths are taken from
+/// a client: `sent` only says which of `kept`'s mod changes to make.
+fn chosen(mut kept: ServerPlan, sent: &ServerPlan) -> Option<ServerPlan> {
+    if kept.plan.file.id != sent.plan.file.id {
+        return None;
+    }
+    let wanted: HashSet<_> = sent.plan.mods.iter().map(|m| (m.from.as_str(), m.to.as_str())).collect();
+    let asked = |from: &str, to: &str| wanted.contains(&(from, to));
+    let (held, own): (Vec<_>, Vec<_>) = std::mem::take(&mut kept.kept_versions).into_iter().partition(|m| asked(&m.from, &m.to));
+    kept.kept_versions = own;
+    kept.plan.mods.retain(|m| asked(&m.from, &m.to));
+    kept.plan.mods.extend(held);
+    Some(kept)
 }
 
 fn drop_plan(job: u64) {
@@ -627,7 +655,7 @@ async fn apply(
     let web = !b.report && b.plan.is_none();
     let plan_job = b.plan_id.as_deref().and_then(|p| p.trim().parse::<u64>().ok());
     let plan = match (b.plan, plan_job) {
-        (Some(p), _) => p,
+        (Some(p), _) => kept_for(&id).and_then(|k| chosen(k, &p)).ok_or_else(|| bad("That comparison is gone (Hopper Server restarted since?): compare again."))?,
         // Never another plan in its place: a retry applies what was reviewed.
         (None, Some(job)) => plan_of(job, &id).ok_or_else(|| bad("That comparison is gone (Hopper Server restarted since?): compare again."))?,
         (None, None) => return Err(bad("Which update?")),
@@ -636,7 +664,9 @@ async fn apply(
     log::info!("{}: updating from {}", e.name, plan.plan.file.display_name);
     let title = format!("{} → {}", e.name, plan.pack.display_name);
     let keep_days = b.keep_days.unwrap_or(KEEP_DAYS);
+    let by = crate::mods_api::changer(&app, &headers, &method);
     let job = spawn(&app, title, move |job| {
+        let _by = hopper_core::actor::batch(&e.root, by);
         let server = hopper_core::server::load(&e.root);
         // The server's own edits this update replaces or removes (conflicts,
         // merges, dropped files, edited ones only the server touched), for
@@ -802,7 +832,9 @@ async fn put_back(
         return Err(bad("Tick the files to put back."));
     }
     let running = e.server.state().is_alive();
+    let by = crate::mods_api::changer(&app, &headers, &method);
     let done = blocking(move || {
+        let _by = hopper_core::actor::batch(&e.root, by);
         let mut inst = crate::mods_api::instance_of(&e)?;
         put_back_files(&mut inst, &b.stamp, &b.files)
     })
@@ -980,6 +1012,26 @@ mod tests {
         v["plan"]["prefixes"] = json!([""]);
         keep_plan(plan_job, &t.server, serde_json::from_value(v).unwrap());
         root
+    }
+
+    /// A whole plan from a client only picks among the panel's own mod
+    /// changes: its paths and its pack zip are never used.
+    #[test]
+    fn a_sent_plan_brings_no_paths_of_its_own() {
+        use hopper_core::packdiff::{ModChange, UpdatePlan};
+        let change = |from: &str, to: &str| ModChange { from: from.into(), to: to.into(), ..Default::default() };
+        let mut up = UpdatePlan::sample(1, 0);
+        up.mods = vec![change("a-1.jar", "a-2.jar"), change("b.jar", "")];
+        let pack = up.file.clone();
+        let kept = ServerPlan { pack, plan: up, loader: None, base: None, base_assumed: false, mods_note: None, kept: Default::default(), kept_versions: vec![change("c-1.jar", "c-2.jar")], from_file_id: 0, plan_id: None };
+        let mut sent = kept.clone();
+        sent.plan.mods = vec![change("a-1.jar", "a-2.jar"), change("c-1.jar", "c-2.jar"), change("../x", "")];
+        sent.plan.files = vec![hopper_core::packdiff::FileChange { rel: "../x".into(), action: FileAction::Remove }];
+        let got = chosen(kept.clone(), &sent).unwrap();
+        assert_eq!(got.plan.mods.iter().map(|m| m.from.as_str()).collect::<Vec<_>>(), ["a-1.jar", "c-1.jar"]);
+        assert!(got.plan.files.iter().all(|f| f.rel != "../x"));
+        sent.plan.file.id += 1;
+        assert!(chosen(kept, &sent).is_none(), "another pack file's comparison");
     }
 
     async fn send(t: &T, cookie: &str, method: &'static str, path: String, json: Value) -> (StatusCode, Value) {
