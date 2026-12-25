@@ -1171,9 +1171,9 @@ impl ServerControl {
             )
             .child(
                 widgets::caption(
-                    match last {
-                        Some(t) => format!("Last seen {t}. {err}"),
-                        None => err.to_string(),
+                    match (last, hopper::plain_error::plain(err.to_string())) {
+                        (Some(t), err) => format!("Last seen {t}. {err}"),
+                        (None, err) => err,
                     },
                     &*cx,
                 )
