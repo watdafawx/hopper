@@ -1757,7 +1757,7 @@ impl AddonsView {
         // The same offer its row's Update button applies; a version the
         // player locked away isn't taken.
         let listed = addon.and_then(|a| self.table.updates.get(a).or_else(|| self.table.pack_ups.get(a)).map(|u| (a, u)));
-        let locked = listed.filter(|(a, u)| !a.locked_version.is_empty() && a.locked_version == u.file.file_name);
+        let locked = listed.filter(|(a, u)| a.locks_out(&u.file.file_name));
         let offer = listed.filter(|_| locked.is_none());
         let to = offer.map(|(_, u)| u.versions().1);
         let want = hopper::deps::range_words(range);

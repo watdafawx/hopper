@@ -54,23 +54,51 @@ pub(crate) fn zoom_prev(z: u16) -> u16 {
     AppView::ZOOMS.iter().rev().copied().find(|s| *s < z).unwrap_or(AppView::ZOOMS[0])
 }
 
-/// Where the window opens: where it was last, if that is still on a
-/// display, else centered.
-pub fn start_bounds(saved: Option<hopper::settings::SavedWindow>, cx: &App) -> WindowBounds {
-    let fallback = || WindowBounds::Windowed(Bounds::centered(None, size(px(1440.), px(900.)), cx));
-    let Some(w) = saved else { return fallback() };
-    let b = Bounds::new(
-        point(px(w.x), px(w.y)),
-        size(px(w.width.max(960.)), px(w.height.max(600.))),
-    );
-    // Some of its title bar must be on a display, or it can't be moved back.
+/// Where the window opens, and on which display: where it was last, on the
+/// display it was on. Centered on the main one when that display is gone.
+/// The display has to be named: without one the system places the window on
+/// the main display, and centers it there when its place is elsewhere.
+pub fn start_bounds(saved: Option<hopper::settings::SavedWindow>, cx: &App) -> (WindowBounds, Option<DisplayId>) {
+    let centered = |on, s| Bounds::centered(on, s, cx);
+    let Some(w) = saved else { return (WindowBounds::Windowed(centered(None, size(px(1440.), px(900.)))), None) };
+    let displays = cx.displays();
+    let screens: Vec<(String, Bounds<Pixels>)> = displays.iter().map(|d| (display_name(d.as_ref()), d.bounds())).collect();
+    let b = saved_bounds(&w);
+    let (b, on) = match saved_display(&w, &screens) {
+        Some((i, true)) => (b, Some(displays[i].id())),
+        Some((i, false)) => {
+            let room = screens[i].1.size;
+            let on = Some(displays[i].id());
+            (centered(on, size(b.size.width.min(room.width), b.size.height.min(room.height))), on)
+        }
+        None => return (WindowBounds::Windowed(centered(None, size(px(1440.), px(900.)))), None),
+    };
+    (if w.maximized { WindowBounds::Maximized(b) } else { WindowBounds::Windowed(b) }, on)
+}
+
+fn saved_bounds(w: &hopper::settings::SavedWindow) -> Bounds<Pixels> {
+    Bounds::new(point(px(w.x), px(w.y)), size(px(w.width.max(960.)), px(w.height.max(600.))))
+}
+
+/// A display's id as [`hopper::settings::SavedWindow::display`] keeps it.
+fn display_name(d: &dyn PlatformDisplay) -> String {
+    d.uuid().map(|u| u.to_string()).unwrap_or_default()
+}
+
+/// Which of `screens` (id, bounds) the window goes back to, and whether its
+/// place there still holds (else it is centered on it). The one it was on;
+/// when no screen has that id (monitors can get new ones, and an older Hopper
+/// saved none), the one its middle is on. `None`: that monitor is gone.
+fn saved_display(w: &hopper::settings::SavedWindow, screens: &[(String, Bounds<Pixels>)]) -> Option<(usize, bool)> {
+    let b = saved_bounds(w);
+    let same = (!w.display.is_empty()).then(|| screens.iter().position(|(id, _)| *id == w.display)).flatten();
+    let i = same.or_else(|| screens.iter().position(|(_, s)| s.contains(&b.center())))?;
+    let s = &screens[i].1;
+    // Some of its title bar must be on it, or it can't be moved back; and its
+    // middle, or the system centers it by itself.
     let grab = Bounds::new(b.origin + point(px(40.), px(8.)), size(px(120.), px(20.)));
-    let visible = cx.displays().iter().any(|d| d.bounds().intersects(&grab));
-    match (visible, w.maximized) {
-        (false, _) => fallback(),
-        (true, true) => WindowBounds::Maximized(b),
-        (true, false) => WindowBounds::Windowed(b),
-    }
+    let title = screens.iter().any(|(_, s)| s.intersects(&grab));
+    Some((i, title && s.contains(&b.center())))
 }
 
 /// App-wide keys.
@@ -707,6 +735,7 @@ impl AppView {
                 width: f32::from(b.size.width),
                 height: f32::from(b.size.height),
                 maximized,
+                display: window.display(cx).map(|d| display_name(d.as_ref())).unwrap_or_default(),
             };
             let store = this.store.clone();
             this._save_bounds = Some(cx.spawn(async move |_, cx| {
@@ -2244,6 +2273,57 @@ fn quit_now(store: &Entity<Store>, cx: &mut App) {
         cx.update(|cx| cx.quit());
     })
     .detach();
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::saved_display;
+    use gpui_kit::{Bounds, Pixels, point, px, size};
+    use hopper::settings::SavedWindow;
+
+    fn screen(id: &str, x: f32, y: f32, w: f32, h: f32) -> (String, Bounds<Pixels>) {
+        (id.to_string(), Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
+    }
+
+    fn window(display: &str, x: f32, y: f32) -> SavedWindow {
+        SavedWindow { x, y, width: 1200., height: 800., maximized: false, display: display.into() }
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_window_goes_back_to_the_monitor_it_was_on() {
+        // The main one in the middle, one to the left and one to the right.
+        let screens = [screen("main", 0., 0., 2560., 1440.), screen("left", -1920., 200., 1920., 1080.), screen("right", 2560., 0., 2560., 1440.)];
+        assert_eq!(saved_display(&window("main", 100., 100.), &screens), Some((0, true)));
+        assert_eq!(saved_display(&window("left", -1700., 300.), &screens), Some((1, true)));
+        assert_eq!(saved_display(&window("right", 3000., 200.), &screens), Some((2, true)));
+        // Saved by an older Hopper, or the monitor got a new id: by its place.
+        assert_eq!(saved_display(&window("", 3000., 200.), &screens), Some((2, true)));
+        assert_eq!(saved_display(&window("right before", 3000., 200.), &screens), Some((2, true)));
+        // Half over the edge: still the one with its middle.
+        assert_eq!(saved_display(&window("right", 2100., 200.), &screens), Some((2, true)));
+        // Unplugged: nowhere to go back to, so the main one, centered.
+        assert_eq!(saved_display(&window("right", 3000., 200.), &screens[..2]), None);
+        assert_eq!(saved_display(&window("", 3000., 200.), &screens[..2]), None);
+        assert_eq!(saved_display(&window("right", 3000., 200.), &[]), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_place_that_no_longer_holds_centers_on_the_same_monitor() {
+        // The right monitor now runs at a smaller size, or moved.
+        let screens = [screen("main", 0., 0., 2560., 1440.), screen("right", 2560., 0., 1280., 720.)];
+        assert_eq!(saved_display(&window("right", 3900., 700.), &screens), Some((1, false)));
+        // The title bar is above every screen: it couldn't be moved back.
+        assert_eq!(saved_display(&window("main", 100., -300.), &screens), Some((0, false)));
+    }
+
+    #[::core::prelude::v1::test]
+    fn two_scales_can_share_a_place_and_the_id_tells_them_apart() {
+        // A 4K monitor at 200% right of a 2560 wide one at 100%: in logical
+        // pixels it starts at 1280, inside the main one's.
+        let screens = [screen("main", 0., 0., 2560., 1440.), screen("4k", 1280., 0., 1920., 1080.)];
+        assert_eq!(saved_display(&window("4k", 1400., 100.), &screens), Some((1, true)));
+        assert_eq!(saved_display(&window("main", 1300., 100.), &screens), Some((0, true)));
+    }
 }
 
 #[cfg(test)]

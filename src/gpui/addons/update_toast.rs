@@ -17,12 +17,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use super::actions::find_backup;
 
-/// A mod an update replaced: its entry and file before, and where the old
-/// file went.
+/// A mod an update replaced: its entry before, and where the old file went.
 #[derive(Clone)]
 struct Replaced {
     old: Addon,
-    original: PathBuf,
     backup: PathBuf,
 }
 
@@ -178,7 +176,7 @@ fn updated_text(changes: &[(String, String, String)], brought: &[String], failed
         }
     };
     if !brought.is_empty() {
-        text.push_str(&format!(", plus {}, needed for it", brought.join(" and ")));
+        text.push_str(&format!(", plus {}, needed for it", all_of(brought)));
     }
     if failed > 0 && why.is_none() {
         text.push_str(&format!(", {failed} not updated (the task list says why)"));
@@ -194,6 +192,15 @@ fn updated_text(changes: &[(String, String, String)], brought: &[String], failed
         }
     }
     text
+}
+
+/// Every name: "A", "A and B", "A, B and C".
+fn all_of(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
 }
 
 impl BulkSum {
@@ -216,7 +223,7 @@ impl BulkSum {
                     // None when the new file took the old one's name, or the
                     // game still holds the old one.
                     if let Some(backup) = find_backup(root, &original, since) {
-                        sum.replaced.push(Replaced { old, original, backup });
+                        sum.replaced.push(Replaced { old, backup });
                     }
                 }
                 // Offered, not asked for: nothing to report.
@@ -300,53 +307,10 @@ fn undo_update(store: &Entity<Store>, root: PathBuf, items: Vec<Replaced>, added
     };
     s.spawn_instance_job(&root, "Undoing update", move |job| {
         crate::store::fresh(&mut inst);
-        let mut back = 0;
-        let mut restored = HashSet::new();
-        for it in &items {
-            if !hopper::backups::exists(&it.backup) {
-                job.note(format!("{}: it isn't in History any more", it.old.name));
-                continue;
-            }
-            // Kept as a note of where to get it: download it again first.
-            if let Err(e) = hopper::backups::materialize(&it.backup) {
-                job.note(format!("{e:#}"));
-                continue;
-            }
-            if let Some(i) = inst.addons.iter().position(|a| a.project_id == it.old.project_id) {
-                let path = inst.addon_path(&inst.addons[i]);
-                if path == it.original {
-                    job.note(format!("{}: the new file has the old one's name; left it", it.old.name));
-                    continue;
-                }
-                if path.exists() {
-                    hopper::sync::backup_into(&inst.root, &path)?;
-                }
-                inst.addons.remove(i);
-            }
-            if it.original.exists() {
-                job.note(format!("{} is back already; left it alone", it.original.display()));
-            } else if std::fs::rename(&it.backup, &it.original).is_err() {
-                std::fs::copy(&it.backup, &it.original)?;
-                std::fs::remove_file(&it.backup)?;
-            }
-            inst.addons.retain(|a| !a.file_name.eq_ignore_ascii_case(&it.old.file_name));
-            inst.addons.push(it.old.clone());
-            restored.insert(it.old.project_id);
-            back += 1;
-        }
-        // One whose update stays still needs it.
-        for new in added.iter().filter(|a| !a.needed_by.is_empty() && a.needed_by.iter().all(|p| restored.contains(p))) {
-            let Some(i) = inst.addons.iter().position(|a| a.project_id == new.project_id) else { continue };
-            let path = inst.addon_path(&inst.addons[i]);
-            if path.exists() {
-                hopper::sync::backup_into(&inst.root, &path)?;
-            }
-            let keys = [hopper::groupkey::addon_key(&inst.addons[i]), format!("p:{}", new.project_id)];
-            hopper::onlyhere::share(&mut inst, &keys);
-            inst.addons.remove(i);
-        }
-        inst.save()?;
-        job.detail(format!("Rolled back {back} files"));
+        let copies: Vec<(u64, PathBuf)> = items.iter().map(|it| (it.old.project_id, it.backup.clone())).collect();
+        let (back, notes) = hopper::undo::undo_update(&mut inst, &copies, &added);
+        notes.into_iter().for_each(|n| job.note(n));
+        job.detail(format!("Rolled back {}", hopper::words::count(back, "file")));
         Ok(crate::store::Msg::InstanceChanged(inst.root.clone()))
     });
     // Once it's done, look for updates again so the undone ones are offered.
@@ -411,5 +375,8 @@ mod tests {
             super::updated_text(&[c("Vista", "7.0.0", "7.1.0")], &["Moonlight Lib".to_string()], 0, None, 0),
             "Updated Vista 7.0.0 to 7.1.0, plus Moonlight Lib, needed for it."
         );
+        let brought = ["A", "B", "C", "D"].map(String::from);
+        assert_eq!(super::updated_text(&[c("Vista", "1", "2")], &brought[..2], 0, None, 0), "Updated Vista 1 to 2, plus A and B, needed for it.");
+        assert_eq!(super::updated_text(&[c("Vista", "1", "2")], &brought, 0, None, 0), "Updated Vista 1 to 2, plus A, B, C and D, needed for it.");
     }
 }

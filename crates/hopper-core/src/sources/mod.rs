@@ -1265,6 +1265,7 @@ pub fn install_with(inst: &mut Instance, r: &Resolved, idx: usize, only_here: bo
     let mut key_src = r.source.clone();
     key_src.pattern = pattern_of(&c.file_name);
     let id = project_id(&key_src);
+    let _row = crate::actor::ensure_batch(&inst.root, crate::actor::Who::you());
     crate::onlyhere::guard(inst, only_here, |inst| {
         if only_here && let Some(k) = addon_key_of(r, idx) {
             crate::onlyhere::mark_keyed(inst, &k, &r.name);
@@ -1293,6 +1294,7 @@ pub fn follow_with(inst: &mut Instance, file_name: &str, r: &Resolved, idx: usiz
     if !only_here {
         return follow(inst, file_name, r, idx, job);
     }
+    let _row = crate::actor::ensure_batch(&inst.root, crate::actor::Who::you());
     let files = inst.addons.iter().map(|a| a.file_name.clone()).collect::<Vec<_>>();
     let (addons, marks) = (inst.addons.clone(), inst.only_here.clone());
     let res = follow_inner(inst, file_name, r, idx, true, job);

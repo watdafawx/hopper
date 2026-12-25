@@ -682,6 +682,8 @@
             {#snippet keptBody()}<span class="col"><span>{plural(result.stayed.length, 'file')} stayed the server's</span><span class="tiny muted">{nameList(result.stayed.map(fileOf))}</span></span>{/snippet}
             {@render sumRow(Check, 'green', keptOpen, () => (keptOpen = !keptOpen), keptBody)}
             {#if keptOpen}<div class="area">{#each result.stayed.slice(0, LIST_CAP) as rel (rel)}{@render editRow(rel, false)}{/each}</div>{/if}
+          {:else if stayText}
+            <div class="small row"><Check size={14} class="greent" /><span class="col"><span>Stayed yours</span><span class="tiny muted">{stayText}</span></span></div>
           {:else}
             <div class="small row"><Check size={14} class="greent" /><span>Nothing of yours was in the way.</span></div>
           {/if}

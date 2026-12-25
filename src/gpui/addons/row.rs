@@ -26,6 +26,95 @@ use super::row_menu::SrcMenu;
 use super::updates::{pill_now, pill_words};
 use super::columns::{Col, col_action, col_author, col_check, col_date, col_env, in_col_order};
 
+/// Where a click on a row's problem goes. `Ok`: the page's dock and the
+/// notice in it; `Err`: a chip to open.
+type ProblemTarget = Result<(String, &'static str), String>;
+
+fn old_copies(n: usize) -> String {
+    if n == 1 { "Old copy".to_string() } else { format!("{n} old copies") }
+}
+
+/// Whether the update has "breaks" or "needs" chips, and so Lock beside them.
+fn breaking_line(breaks: &[(String, String)], needs: Option<&str>) -> bool {
+    !breaks.is_empty() || needs.is_some()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lock {
+    Full,
+    Icon,
+    Gone,
+}
+
+/// How a row's tag line fits its room ([`fit_line`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LineFit {
+    /// The tags' share, in rem: past it they fold into "+n".
+    tags: f32,
+    /// The installed version, before the offered one.
+    old: bool,
+    /// "Needs X", "breaks X", "Old copy" as their icons.
+    marks_short: bool,
+    lock: Lock,
+}
+
+/// The version chip's widest, in rem.
+const VERSION_MAX: f32 = 22.0;
+
+/// Fits a row's tag line into `room` rem (beside an open panel it is about a
+/// third of the wide one). The tags fold first; then Lock's words, the
+/// installed version, and the words of what's wrong with the mod give way,
+/// each only when it has to. What stays is whole: a squeezed version chip
+/// read "… → …", and "Needs X" ran off the end.
+/// `version`: the installed (with an update) and the shown version's chips;
+/// `lock`: Lock's chip and whether it may go (the locked tag may not);
+/// `marks`: the other chips' widths.
+fn fit_line(room: f32, version: (Option<f32>, f32), lock: Option<(f32, bool)>, marks: &[f32]) -> LineFit {
+    const GAP: f32 = 0.5;
+    const ICON: f32 = 1.75;
+    // "+n"; and enough for "New" and a side before Lock's words matter more.
+    const PLUS: f32 = 1.75;
+    const TAGS: f32 = 10.0;
+    let rest = |old: bool, short: bool, l: Lock| -> f32 {
+        // An update's chip has an arrow too, and one chip's padding less.
+        let v = match version {
+            // Two long ones would both end in "…": the offered one alone.
+            (Some(o), new) if old && o + new + 0.5 > VERSION_MAX => f32::INFINITY,
+            (Some(o), new) if old => o + new + 0.5,
+            (Some(_), new) => new + 1.75,
+            (None, v) => v,
+        };
+        let lock_w = match (lock, l) {
+            (None, _) | (_, Lock::Gone) => 0.,
+            (Some((w, _)), Lock::Full) => GAP + w,
+            (Some(_), Lock::Icon) => GAP + ICON,
+        };
+        GAP + v + lock_w + marks.iter().map(|w| GAP + if short { ICON } else { *w }).sum::<f32>()
+    };
+    let may_go = lock.is_some_and(|(_, may)| may);
+    let steps = [
+        (TAGS, true, false, Lock::Full),
+        (PLUS, true, false, Lock::Icon),
+        (PLUS, false, false, Lock::Icon),
+        (PLUS, false, false, Lock::Gone),
+        (PLUS, true, true, Lock::Icon),
+        (PLUS, false, true, Lock::Icon),
+        (PLUS, false, true, Lock::Gone),
+    ];
+    let mut last = (false, true, if may_go { Lock::Gone } else { Lock::Icon });
+    for (tags, old, short, l) in steps {
+        // Without Lock's words to drop, the tags fold all the way first.
+        let tags = if lock.is_none() { PLUS } else { tags };
+        if (l == Lock::Gone && !may_go) || rest(old, short, l) + tags > room {
+            continue;
+        }
+        last = (old, short, l);
+        break;
+    }
+    let (old, marks_short, lock) = last;
+    LineFit { tags: (room - rest(old, marks_short, lock)).max(PLUS), old, marks_short, lock }
+}
+
 impl AddonsView {
     pub(super) fn addon_row(
         &self,
@@ -34,8 +123,8 @@ impl AddonsView {
         flags: Flags,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let old_copy = self.old_copy_chip(a, cx);
-        let problem = self.problem_marker(&a.file_name, cx);
+        let stop = self.row_problem(&a.file_name, cx);
+        let copies = self.table.extra.get(&a.file_name).map_or(0, Vec::len);
         // Packs in one list: the grip in the row's padding (their place is a
         // chip by the name). Resource packs in game order: grip, place, ↑↓.
         let grip = self.where_mode().then(|| self.where_grip(&a.file_name, &a.name, cx));
@@ -139,7 +228,7 @@ impl AddonsView {
 
         // The offered file locked out (the user keeps this version), and
         // the mods the update would stop loading.
-        let vlocked = update.is_some_and(|u| !a.locked_version.is_empty() && a.locked_version == u.file.file_name);
+        let vlocked = update.is_some_and(|u| a.locks_out(&u.file.file_name));
         let breaks: Vec<(String, String)> = match (&self.root, update) {
             (Some(r), Some(_)) => store.update_breaks(r, a.project_id).to_vec(),
             _ => Vec::new(),
@@ -149,8 +238,36 @@ impl AddonsView {
             (Some(r), Some(u)) => store.update_needs(r, a.project_id, &u.file.file_name).map(str::to_string),
             _ => None,
         };
+        // What the tag line has room for: the name column less its right
+        // padding. Every chip on it is counted, so none is cut off.
+        let versions = update.map(|u| u.versions());
+        let marks: Vec<f32> = [
+            needs.as_ref().filter(|_| !vlocked).map(|n| widgets::chip_w(&format!("needs {n}")) + 1.0),
+            breaks.first().filter(|_| !vlocked).map(|(n, _)| {
+                let more = if breaks.len() > 1 { " +9" } else { "" };
+                widgets::chip_w(&format!("breaks {n}{more}")) + 2.35
+            }),
+            stop.as_ref().map(|(p, _)| widgets::chip_w(&p.label())),
+            (copies > 0).then(|| widgets::chip_w(&old_copies(copies))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let fit = fit_line(
+            self.name_w - 1.0,
+            match &versions {
+                Some((old, new)) => (Some(widgets::chip_w(old)), widgets::chip_w(new)),
+                None => (None, widgets::chip_w(&hopper::scan::short_version(&a.file_name))),
+            },
+            versions.as_ref().filter(|_| vlocked || breaking_line(&breaks, needs.as_deref())).map(|(_, new)| {
+                (widgets::chip_w(&if vlocked { format!("{new} locked") } else { format!("Lock {new}") }) + 1.0, !vlocked)
+            }),
+            &marks,
+        );
+        let problem = stop.map(|s| self.problem_marker(&a.file_name, s, fit.marks_short, cx));
+        let old_copy = self.old_copy_chip(a, fit.marks_short, cx);
         // "breaks" / "needs" / Lock chips share the tag line: categories
-        // fold into "+n" so it isn't clipped off.
+        // fold into "+n" to give them room.
         let lock_line = update.is_some() && (vlocked || !breaks.is_empty() || needs.is_some());
         // A group pack kept both ways: who changed this mod last.
         let changed_by = self.root.as_ref().and_then(|r| store.group_mark(r, a));
@@ -191,15 +308,7 @@ impl AddonsView {
                 max_categories: if lock_line { Some(0) } else { (changed_by.is_some() || kept).then_some(1) },
                 source: a.source.as_ref().map(|s| s.kind.label()),
                 source_changed: update.is_some_and(|u| u.file.source.as_ref().is_some_and(|s| s.changed)),
-                // The name column less its right padding, the gap and the
-                // version chip beside the tags (at most 16 rem wide).
-                room: Some(self.name_w - 1.0 - 0.5 - {
-                    let est = match update.map(|u| u.versions()) {
-                        Some((old, new)) => widgets::chip_w(&old) + widgets::chip_w(&new) + 0.5,
-                        None => widgets::chip_w(&hopper::scan::short_version(&a.file_name)),
-                    };
-                    est.min(16.)
-                }),
+                room: Some(fit.tags),
             },
             cx,
         );
@@ -718,7 +827,7 @@ It stays disabled after updating: turn it on in the On column.")
                         // mod's page) instead of being cut at its edge.
                         let chip = h_flex()
                             .flex_shrink(1.)
-                            .max_w(rems(16.))
+                            .max_w(rems(VERSION_MAX))
                             .min_w_0()
                             .overflow_hidden()
                             .gap_1()
@@ -731,13 +840,17 @@ It stays disabled after updating: turn it on in the On column.")
                             Some((old, new)) => Some(
                                 chip.bg(primary.opacity(widgets::alpha::TINT))
                                     .group_hover("file", move |s| s.bg(primary.opacity(widgets::alpha::TINT * 2.)))
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_color(crate::theme::chip_ink(theme.muted_foreground))
-                                            .child(old),
-                                    )
+                                    // Short of room, the offered one alone
+                                    // (the tooltip says both).
+                                    .when(fit.old, |c| {
+                                        c.child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_color(crate::theme::chip_ink(theme.muted_foreground))
+                                                .child(old),
+                                        )
+                                    })
                                     .child(
                                         Icon::new(IconName::ArrowRight)
                                             .xsmall()
@@ -777,7 +890,9 @@ It stays disabled after updating: turn it on in the On column.")
                         // The chip says the version: the file name moves to
                         // the tooltip rather than repeat it.
                         let has_chip = chip.is_some();
-                        let tip: SharedString = if has_chip {
+                        let tip: SharedString = if let Some((old, new)) = versions.as_ref().filter(|_| !fit.old) {
+                            format!("{}\n{old} → {new}\nChange version", a.file_name).into()
+                        } else if has_chip {
                             format!("{}
 Change version", a.file_name).into()
                         } else {
@@ -816,7 +931,7 @@ Change version", a.file_name).into()
                                     this.versions(pid, upd.clone(), window, cx)
                                 }))
                         })
-                    }).children(self.lock_tags(a, update, &breaks, needs.as_deref(), vlocked, cx))
+                    }).children(self.lock_tags(a, update, &breaks, needs.as_deref(), vlocked, fit, cx))
                     .children(problem)
                     .children(old_copy)),
             )
@@ -964,17 +1079,13 @@ Change version", a.file_name).into()
             .into_any_element()
     }
 
-    /// What stops play about this mod, or differs from the paired server, as a
-    /// marker beside its name: "Needs X", "Stops loading", "Not on <server>".
-    /// A click shows what lists it: the notice's strip in the page's dock
-    /// (flashed, its details open), or the server chip's popover.
-    pub(super) fn problem_marker(&self, file_name: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use hopper::groupstatus::Tone;
+    /// What stops play about this mod, or differs from the paired server, and
+    /// what a click on its marker shows ([`ProblemTarget`]).
+    pub(super) fn row_problem(&self, file_name: &str, cx: &App) -> Option<(hopper::syncchip::RowProblem, ProblemTarget)> {
         use hopper::syncchip::RowProblem;
         let root = self.root.as_ref()?;
         let bare = file_name.trim_end_matches(".disabled");
-        // `Ok`: the page's dock and the notice in it; `Err`: a chip to open.
-        let (problem, target): (RowProblem, Result<(String, &'static str), String>) = match self.row_stop(file_name) {
+        Some(match self.row_stop(file_name) {
             // The page's own notice, in the dock as the instance page or the server page keys it.
             Some(p) => {
                 let page = if self.store.read(cx).instance(root).is_some() { "instance" } else { "server" };
@@ -991,7 +1102,16 @@ Change version", a.file_name).into()
                     .map(|p| p.server.clone());
                 (RowProblem::NotOnServer(lacks?), Err("server".to_string()))
             }
-        };
+        })
+    }
+
+    /// [`Self::row_problem`] as a marker beside the mod's name: "Needs X",
+    /// "Stops loading", "Not on <server>"; its icon alone when `short`.
+    /// A click shows what lists it: the notice's strip in the page's dock
+    /// (flashed, its details open), or the server chip's popover.
+    pub(super) fn problem_marker(&self, file_name: &str, (problem, target): (hopper::syncchip::RowProblem, ProblemTarget), short: bool, cx: &Context<Self>) -> AnyElement {
+        use hopper::groupstatus::Tone;
+        use hopper::syncchip::RowProblem;
         let theme = cx.theme();
         let color = match problem.tone() {
             Tone::Bad => theme.danger,
@@ -1002,29 +1122,27 @@ Change version", a.file_name).into()
             RowProblem::NotOnServer(server) => format!("This mod is in the pack but not on {server}. Click to see what to do."),
             _ => format!("{label}. Click to see what to do."),
         };
-        Some(
-            div()
-                .id(SharedString::from(format!("row-problem:{file_name}")))
-                .flex_none()
-                .clickable(cx)
-                .rounded(px(crate::theme::RADIUS))
-                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-                .on_click(cx.listener(move |_, _, window, cx| {
-                    cx.stop_propagation();
-                    match &target {
-                        Ok((dock, notice)) => crate::notice_slot::flash(dock, Some(notice), true, cx),
-                        Err(chip_id) => crate::sync_chip::request_open(chip_id),
-                    }
-                    window.refresh();
-                }))
-                .child(widgets::chip(color).child(label))
-                .into_any_element(),
-        )
+        div()
+            .id(SharedString::from(format!("row-problem:{file_name}")))
+            .flex_none()
+            .clickable(cx)
+            .rounded(px(crate::theme::RADIUS))
+            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+            .on_click(cx.listener(move |_, _, window, cx| {
+                cx.stop_propagation();
+                match &target {
+                    Ok((dock, notice)) => crate::notice_slot::flash(dock, Some(notice), true, cx),
+                    Err(chip_id) => crate::sync_chip::request_open(chip_id),
+                }
+                window.refresh();
+            }))
+            .child(if short { widgets::chip(color).child(Icon::new(IconName::CircleAlert).xsmall()) } else { widgets::chip(color).child(label) })
+            .into_any_element()
     }
 
     /// "Old copy": the mod is in twice, an older file kept turned off beside
     /// this one. Clicking it offers to remove the extra file.
-    fn old_copy_chip(&self, a: &Addon, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn old_copy_chip(&self, a: &Addon, short: bool, cx: &Context<Self>) -> Option<AnyElement> {
         let extra = self.table.extra.get(&a.file_name)?.clone();
         let n = extra.len();
         let tip = format!(
@@ -1044,7 +1162,7 @@ Change version", a.file_name).into()
                     cx.stop_propagation();
                     this.remove_picked(extra.clone(), window, cx);
                 }))
-                .child(widgets::chip(warn).child(if n == 1 { "Old copy".to_string() } else { format!("{n} old copies") }))
+                .child(if short { widgets::chip(warn).child(Icon::new(IconName::Copy).xsmall()) } else { widgets::chip(warn).child(old_copies(n)) })
                 .into_any_element(),
         )
     }
@@ -1058,6 +1176,7 @@ Change version", a.file_name).into()
         breaks: &[(String, String)],
         needs: Option<&str>,
         vlocked: bool,
+        fit: LineFit,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let Some(u) = update else { return Vec::new() };
@@ -1075,7 +1194,7 @@ Change version", a.file_name).into()
                     .clickable(cx)
                     .child(
                         widgets::chip(theme.muted_foreground)
-                            .child(h_flex().gap_1().child(Icon::new(IconName::Lock).xsmall()).child(format!("{new} locked"))),
+                            .child(h_flex().gap_1().child(Icon::new(IconName::Lock).xsmall()).when(fit.lock == Lock::Full, |r| r.child(format!("{new} locked")))),
                     )
                     .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1104,7 +1223,7 @@ Change version", a.file_name).into()
                     .bg(warn.opacity(widgets::alpha::TINT))
                     .text_color(crate::theme::chip_ink(warn))
                     .child(Icon::new(IconName::TriangleAlert).xsmall())
-                    .child(format!("needs {n}"))
+                    .when(!fit.marks_short, |r| r.child(format!("needs {n}")))
                     .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
                     .into_any_element(),
             );
@@ -1137,10 +1256,12 @@ Change version", a.file_name).into()
                     .bg(warn.opacity(widgets::alpha::TINT))
                     .text_color(crate::theme::chip_ink(warn))
                     .child(Icon::new(IconName::TriangleAlert).xsmall())
-                    .child("breaks")
-                    .child(widgets::thumb(icon.as_deref(), rems(0.85), cx))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(first.clone()))
-                    .when(more > 0, |r| r.child(format!("+{more}")))
+                    .when(!fit.marks_short, |r| {
+                        r.child("breaks")
+                            .child(widgets::thumb(icon.as_deref(), rems(0.85), cx))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(first.clone()))
+                            .when(more > 0, |r| r.child(format!("+{more}")))
+                    })
                     .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(format!("{tip}\n(needs {range} now)")).build(w, cx))
                     .when(pid != 0, |d| {
                         d.clickable(cx).on_click(cx.listener(move |this, _, _, cx| {
@@ -1151,7 +1272,12 @@ Change version", a.file_name).into()
                     .into_any_element(),
             );
         }
+        // The row's ⋯ menu has it too.
+        if fit.lock == Lock::Gone {
+            return out;
+        }
         let lock_file = u.file.file_name.clone();
+        let lock_tip = SharedString::from(format!("Lock {new}: the update stays listed, but only installs with Shift+click"));
         out.push(
             div()
                 .id(key("lock-this"))
@@ -1159,12 +1285,9 @@ Change version", a.file_name).into()
                 .clickable(cx)
                 .child(
                     widgets::chip(theme.muted_foreground)
-                        .child(h_flex().gap_1().child(Icon::new(IconName::Lock).xsmall()).child(format!("Lock {new}"))),
+                        .child(h_flex().gap_1().child(Icon::new(IconName::Lock).xsmall()).when(fit.lock == Lock::Full, |r| r.child(format!("Lock {new}")))),
                 )
-                .tooltip(|w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new("Keep this version: the update stays listed, but only installs with Shift+click")
-                        .build(w, cx)
-                })
+                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(lock_tip.clone()).build(w, cx))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.lock_version(file.clone(), Some(lock_file.clone()), window, cx)
@@ -1229,4 +1352,36 @@ pub(super) struct Flags {
     pub(super) new: bool,
     /// A resource pack in use: its place in game order.
     pub(super) rank: Option<usize>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Lock, fit_line};
+
+    #[test]
+    fn the_tag_line_gives_way_in_order_and_never_past_its_room() {
+        // Chips as `chip_w` has them: "21.1.1 → 21.1.11", "Needs Bookshelf +1".
+        let (old, new, needs) = (3.58, 4.01, 8.74);
+        // Wide: everything, and the tags get the rest.
+        let f = fit_line(39., (Some(old), new), None, &[needs]);
+        assert!(f.old && !f.marks_short && f.tags > 20.);
+        // Beside a panel: the installed version goes before what's wrong does.
+        let f = fit_line(18., (Some(old), new), None, &[needs]);
+        assert!(!f.old && !f.marks_short);
+        // Narrower: "Needs" as its icon, so both versions fit again.
+        let f = fit_line(13., (Some(old), new), None, &[needs]);
+        assert!(f.old && f.marks_short);
+        let f = fit_line(10.5, (Some(old), new), None, &[needs]);
+        assert!(!f.old && f.marks_short);
+        // Lock's words go first, then Lock itself; a locked version's tag stays.
+        assert_eq!(fit_line(39., (Some(old), new), Some((8., true)), &[needs]).lock, Lock::Full);
+        assert_eq!(fit_line(24., (Some(old), new), Some((8., true)), &[needs]).lock, Lock::Icon);
+        assert_eq!(fit_line(10.5, (Some(old), new), Some((8., true)), &[needs]).lock, Lock::Gone);
+        assert_eq!(fit_line(5., (Some(old), new), Some((8., false)), &[]).lock, Lock::Icon);
+        // Two versions too long for the chip: never both cut, however wide.
+        assert!(!fit_line(60., (Some(12.), 12.), None, &[]).old);
+        // No update: only the tags and the marks.
+        let f = fit_line(12., (None, 3.58), None, &[needs]);
+        assert!(f.marks_short && f.tags > 5.);
+    }
 }

@@ -628,7 +628,12 @@ impl AddonsView {
             c.slim = true;
         }
         c.cap = self.name_room(room, &c, compact) > NAME_MAX;
-        self.name_w = self.name_room(room, &c, compact).min(NAME_MAX);
+        // What the cell really gets, for the chips that fit themselves to it.
+        // `name_room` takes the On column as 4 rem and ⋯ / Remove as 4 (2.25
+        // without Remove); they are 4.75 and 5.5 (3.75). When columns step
+        // aside is tuned to its own number, so that stays.
+        let drawn = if c.slim { 0. } else { 2.25 };
+        self.name_w = (self.name_room(room, &c, compact) - drawn).min(NAME_MAX);
         self.cols = c;
         self.compact = compact;
     }

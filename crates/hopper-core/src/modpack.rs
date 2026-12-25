@@ -409,6 +409,10 @@ pub fn place_downloads(inst: &mut Instance, dir: &Path) -> anyhow::Result<Vec<St
     }
     for action in actions {
         let _lands = action.as_ref().map(|a| crate::actor::arrive(&inst.root, a));
+        // An Undo's file: the mod's "Only on this PC" mark goes back with it.
+        if let Some(m) = action.as_ref().and_then(|a| a.mark.as_ref()) {
+            crate::onlyhere::put_mark_back(inst, m);
+        }
         place_ready(inst, ready.iter().filter(|(p, _)| p.asked == action), &mut placed)?;
     }
     Ok(placed)

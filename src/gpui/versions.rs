@@ -468,14 +468,19 @@ impl VersionsView {
             "Update to"
         };
         let block = self.server_block(f, cx);
+        // A version the player locked out: here on purpose, so it installs,
+        // but it isn't the one to press.
+        let kept_out = !self.pack
+            && self.root.as_ref().and_then(|r| self.store.read(cx).instance(r)).is_some_and(|i| i.addons.iter().any(|a| a.project_id == self.project_id && a.locks_out(&f.file_name)));
         let (view, file) = (cx.entity(), f.clone());
         Some(
             Button::new(SharedString::from(format!("install:{}", f.id)))
                 .small()
                 .flex_none()
-                .map(|b| if self.recommended == Some(f.id) { b.primary() } else { b.outline() })
-                .icon(if older { IconName::Undo2 } else { IconName::Download })
+                .map(|b| if self.recommended == Some(f.id) && !kept_out { b.primary() } else { b.outline() })
+                .icon(if kept_out { IconName::Lock } else if older { IconName::Undo2 } else { IconName::Download })
                 .label(format!("{verb} {}", version_label(f)))
+                .when(kept_out, |b| b.tooltip("You locked this version out. Click to install it anyway."))
                 .disabled(self.locked || block.is_some())
                 .when_some(block, |b, t| b.tooltip(t))
                 .on_click(move |_, window, cx| VersionsView::install(&view, file.clone(), window, cx))

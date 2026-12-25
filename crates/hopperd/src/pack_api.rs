@@ -848,6 +848,7 @@ fn put_back_files(inst: &mut Instance, stamp: &str, files: &[PutBackFile]) -> an
             via: String::new(),
             put_back: false,
             record: None,
+            mark: None,
         };
         match hopper_core::undo::undo(inst, &saved) {
             Ok(_) => out.restored.push(rel),
