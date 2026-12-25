@@ -4313,6 +4313,13 @@ mod stale_copy_tests {
         assert!(crate::deps::fits(&lib, "moonlight", "[1.21.1-3.9.7,)"));
         assert!(!crate::deps::fits(&lib, "moonlight", "[1.21.1-4.0,)"));
         assert!(!crate::deps::fits(&lib, "other", "*"));
+        // A file that also needs a newer loader: no library would help, so
+        // none is asked for.
+        make(&tmp.path().join("vista-8.0.jar"), "vista", "Vista", "8.0", "[1.21.1-3.9.7,)\"\n[[dependencies.vista]]\nmodId=\"neoforge\"\ntype=\"required\"\nversionRange=\"[99,)");
+        let found = super::holds(&inst, &[download(1, "vista-8.0.jar")], None);
+        assert_eq!(found.held.len(), 1);
+        assert!(found.lacks.is_empty(), "{:?}", found.held);
+
         // One turned off still counts as installed: no second copy.
         std::fs::copy(&lib, mods.join("moonlight.jar.disabled")).unwrap();
         assert!(crate::deps::installed_provider(&mods, "moonlight", &[]).is_some());

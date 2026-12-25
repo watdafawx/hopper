@@ -906,13 +906,13 @@ pub(crate) fn holds(inst: &crate::instances::Instance, changes: &[Change]) -> Ho
                     })
                 });
             let Some(&i) = culprit else { continue };
-            if let Some((id, range)) = short
-                && !lacks.iter().any(|(l, x, _)| *l == i && x == id)
-            {
-                lacks.push((i, id.clone(), range.clone()));
-            }
+            // A lack counts only when it's the reason said: a library can't
+            // help a file that also needs a newer loader.
             if !held.iter().any(|(h, _)| *h == i) {
                 held.push((i, why.clone()));
+                if let Some((id, range)) = short {
+                    lacks.push((i, id.clone(), range.clone()));
+                }
             }
         }
         // No telling which one did it: leave them all, rather than guess.
