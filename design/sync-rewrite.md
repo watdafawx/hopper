@@ -221,6 +221,11 @@ step is held for an answer, the mods, locks and loader of the same action
 (the same author and batch) wait with it (`Engine::with_held_pack`); what
 that friend changes later still lands on a PC that stayed.
 
+Two people moving the pack at once: one version stands (§3) until someone
+answers, and the mods, locks and loader of the move that lost count for
+nobody (`register::lost_moves`). A PC that already had them goes back.
+Picking the other version brings its changes along with it.
+
 An update saves its new mods before it can name the new version, so while it
 runs (`local::pack_moving`) its saves are the pack's, never files the player
 picked, and the tick records nothing of that copy. Once a friend's update

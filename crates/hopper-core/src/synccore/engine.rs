@@ -1188,7 +1188,11 @@ impl Engine {
     pub fn last_change(&self, key: &Key) -> Option<&Change> {
         let counts = |c: &Change| self.trust_in(&c.dot.author) != Trust::Ignore;
         let records: Vec<&Change> = match self.reigns.is_empty() {
-            true => self.log.changes.values().map(|(c, _)| c).filter(|c| c.key == *key && counts(c)).collect(),
+            true => {
+                let all: Vec<&Change> = self.log.changes.values().map(|(c, _)| c).filter(|c| counts(c)).collect();
+                let lost = register::lost_moves(&all);
+                all.into_iter().filter(|c| c.key == *key && !lost.contains(&c.dot)).collect()
+            }
             false => return self.registers().get(key).and_then(|r| self.log.changes.get(&r.winner.dot)).map(|(c, _)| c),
         };
         if records.is_empty() {
@@ -1399,7 +1403,14 @@ impl Engine {
 
     fn fold_registers(&self) -> BTreeMap<Key, Register> {
         let counts = |c: &&Change| self.trust_in(&c.dot.author) != Trust::Ignore || self.made_as_lead(c);
-        let mut regs = fold_of(self.counted().into_iter().filter(counts));
+        let records: Vec<&Change> = self.counted().into_iter().filter(counts).collect();
+        let lost = register::lost_moves(&records);
+        let mut regs = fold_of(records.iter().copied().filter(|c| !lost.contains(&c.dot)));
+        let mut only_lost: BTreeMap<&Key, Vec<&Change>> = BTreeMap::new();
+        for c in records.iter().copied().filter(|c| lost.contains(&c.dot) && !regs.contains_key(&c.key)) {
+            only_lost.entry(&c.key).or_default().push(c);
+        }
+        regs.extend(only_lost.into_iter().map(|(k, v)| (k.clone(), register::put_back(&v))));
         // A Modrinth mod recorded under its old text and its new one is one
         // mod: the new text's records are the ones that count. Both landed
         // as two jars (user report 2026-12-09: SeedGen turned off for the
@@ -1511,12 +1522,15 @@ impl Engine {
             return BTreeSet::new();
         }
         let moves: Vec<&Change> = self.log.changes.values().map(|(c, _)| c).filter(|c| c.key == Key::Pack).collect();
-        // A move this PC took, or one before it, is in.
-        let landed = |m: &Change| m.dot.author == self.me || moves.iter().any(|c| Some(&c.now) == here && (c.dot == m.dot || c.seen.covers(&m.dot)));
+        // A move this PC took, or one before it, is in. Its own move counts
+        // the same: one that lost and was picked again later isn't.
+        let landed = |m: &Change| moves.iter().any(|c| Some(&c.now) == here && (c.dot == m.dot || c.seen.covers(&m.dot)));
         let waiting: BTreeSet<(&str, &str)> = moves.iter().filter(|m| !landed(m)).map(|m| (m.dot.author.as_str(), m.batch.as_str())).collect();
         regs.values()
             .map(|r| &r.winner)
-            .filter(|w| matches!(w.key, Key::Mod(_) | Key::Lock(_) | Key::Loader) && waiting.contains(&(w.dot.author.as_str(), w.batch.as_str())))
+            // What a losing move's mods go back to waits too: it is the move
+            // still asked about that would take them.
+            .filter(|w| matches!(w.key, Key::Mod(_) | Key::Lock(_) | Key::Loader) && (register::is_put_back(w) || waiting.contains(&(w.dot.author.as_str(), w.batch.as_str()))))
             .map(|w| w.dot.clone())
             .collect()
     }

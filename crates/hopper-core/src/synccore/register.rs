@@ -6,10 +6,10 @@
 //! and picks the winner from those by a fixed order. So every PC that holds
 //! the same records agrees, whatever order the relay delivered them in.
 
-use super::model::{Arrival, Change, Dot, Key, Value};
+use super::model::{Arrival, Change, Dot, Key, Value, Why};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Every record of one copy this PC has seen, with how the relay numbered
 /// the event that brought it (None: made here, not sent yet).
@@ -167,6 +167,57 @@ pub(super) fn settle(records: &[&Change]) -> Register {
         .cloned()
         .collect();
     Register { winner: winner.clone(), open }
+}
+
+/// The mods, locks and loader that came with a pack move that lost to one
+/// made at the same time: they belong to a version the group isn't on. Told
+/// by the move's author and batch.
+///
+/// Which of two such moves stands is what the first record that saw both
+/// says, when it names one of them (an answer to the card); else their rank,
+/// as for any other pair.
+pub(super) fn lost_moves<'a>(records: &[&'a Change]) -> BTreeSet<&'a Dot> {
+    let moves: Vec<&Change> = records.iter().copied().filter(|c| c.key == Key::Pack).collect();
+    let saw = |a: &Change, b: &Change| a.seen.covers(&b.dot);
+    let beaten = |m: &Change, x: &Change| {
+        if m.now == x.now || saw(m, x) || saw(x, m) {
+            return false;
+        }
+        let both: Vec<&Change> = moves.iter().copied().filter(|r| saw(r, m) && saw(r, x)).collect();
+        let first: Vec<&Change> = both.iter().copied().filter(|r| !both.iter().any(|o| o.dot != r.dot && saw(r, o))).collect();
+        match (!first.is_empty()).then(|| settle(&first).winner.now) {
+            Some(v) if v == m.now => false,
+            Some(v) if v == x.now => true,
+            _ => rank(m, x) == Ordering::Less,
+        }
+    };
+    let batches: BTreeSet<(&str, &str)> = moves
+        .iter()
+        .filter(|m| moves.iter().any(|x| beaten(m, x)))
+        .map(|m| (m.dot.author.as_str(), m.batch.as_str()))
+        .collect();
+    records
+        .iter()
+        .filter(|c| matches!(c.key, Key::Mod(_) | Key::Lock(_) | Key::Loader) && batches.contains(&(c.dot.author.as_str(), c.batch.as_str())))
+        .map(|c| &c.dot)
+        .collect()
+}
+
+/// The register of a key only a losing move changed: back to what it was
+/// before it, so a PC that has the move's value leaves it again.
+pub(super) fn put_back(records: &[&Change]) -> Register {
+    let order = |c: &&&Change| (c.lamport, c.dot.clone());
+    let first = records.iter().min_by_key(order).expect("a record");
+    let mut last: Change = (**records.iter().max_by_key(order).expect("a record")).clone();
+    last.was = last.now;
+    last.now = first.was.clone();
+    last.why = Why::Undo { of: last.dot.clone() };
+    Register { winner: last, open: Vec::new() }
+}
+
+/// Whether a register's winner is [`put_back`]'s.
+pub(super) fn is_put_back(c: &Change) -> bool {
+    matches!(&c.why, Why::Undo { of } if *of == c.dot)
 }
 
 /// The register of every key, from the whole log.

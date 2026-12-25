@@ -417,3 +417,97 @@ fn the_pack_lands_before_its_mods() {
     assert_eq!(g.status("B"), Status::InSync);
     assert!(g.engine("B").retry.is_empty(), "nothing failed: {:?}", g.engine("B").retry);
 }
+
+// ── two people move the pack at once ─────────────────────────────────
+
+const V89: &str = "cf:925200/8900";
+
+/// A and B, offline, each move 8.5 elsewhere: A to 8.7 (adds mod 9, drops
+/// mod 8), B to 8.9 (keeps mod 8, adds mod 10). B's is newer and stays.
+fn two_movers() -> Group {
+    let mut g = Group::with(&["A", "B", "C"], &base());
+    g.pack_version(V85, &[m(7), m(8)], &[]);
+    g.pack_version(V87, &[m(7), m(9)], &[]);
+    g.pack_version(V89, &[m(7), m(8), m(10)], &[]);
+    g.offline("A");
+    g.offline("B");
+    g.update_pack_picking("A", V87, KEEP, &[]);
+    g.update_pack_picking("B", V89, KEEP, &[]);
+    g.online("A");
+    g.online("B");
+    g.settle();
+    g
+}
+
+/// Everyone ends on `version` with exactly its mods, and nothing differs.
+fn level_on(g: &Group, version: &str, has: &[u64], lacks: &[u64]) {
+    for who in ["A", "B", "C"] {
+        assert_eq!(g.value(who, &Key::Pack), Value::Text(version.into()), "{who}");
+        for n in has {
+            assert_eq!(g.value(who, &m(*n)), Value::PackDefault, "{who} mod {n}");
+        }
+        for n in lacks {
+            assert!(g.value(who, &m(*n)).is_away(), "{who} mod {n}: {:?}", g.value(who, &m(*n)));
+        }
+        assert!(g.drift(who).is_empty(), "{who}: {:?}", g.drift(who));
+        assert!(g.engine(who).retry.is_empty(), "{who}: {:?}", g.engine(who).retry);
+    }
+}
+
+/// Before anyone answers, nothing of the move that lost lands anywhere: its
+/// mods belong to a version nobody is on.
+#[test]
+fn two_movers_nothing_of_the_losing_move_lands_before_the_answer() {
+    let g = two_movers();
+    for who in ["A", "B", "C"] {
+        assert_eq!(g.reviews(who)[0].risk, Risk::Clash, "{who}");
+    }
+    level_on(&g, V89, &[7, 8, 10], &[9]);
+}
+
+#[test]
+fn two_movers_keeping_the_newer_leaves_it_that_way() {
+    for who in ["A", "B", "C"] {
+        let mut g = two_movers();
+        let id = g.reviews(who)[0].id;
+        g.answer(who, id, Answer::Keep, false);
+        g.settle();
+        level_on(&g, V89, &[7, 8, 10], &[9]);
+        for p in ["A", "B", "C"] {
+            assert!(g.reviews(p).is_empty(), "{who} answered, {p}: {:?}", g.reviews(p));
+            assert_eq!(g.status(p), Status::InSync, "{p}");
+        }
+    }
+}
+
+/// Taking the other version is a move back for those on the newer one, so
+/// they're asked, and nothing of either side moves until they say.
+#[test]
+fn two_movers_taking_the_other_brings_its_mods_only_with_the_yes() {
+    let mut g = two_movers();
+    let id = g.reviews("B")[0].id;
+    g.answer("B", id, Answer::Take, false);
+    g.settle();
+    assert_eq!(g.value("B", &Key::Pack), Value::Text(V87.into()));
+    assert_eq!(g.value("A", &Key::Pack), Value::Text(V89.into()));
+    assert_eq!(g.value("A", &m(10)), Value::PackDefault, "A still on 8.9 keeps its mod");
+    assert!(g.value("A", &m(9)).is_away(), "nothing of 8.7 before the yes");
+    for who in ["A", "C"] {
+        let id = g.reviews(who)[0].id;
+        g.answer(who, id, Answer::Take, false);
+        g.settle();
+    }
+    level_on(&g, V87, &[7, 9], &[8, 10]);
+}
+
+/// A later move made on top of the one that stood closes the clash: the
+/// losing move's mods don't come back with it, and the standing one's stay.
+#[test]
+fn two_movers_a_later_move_does_not_bring_the_losing_mods_back() {
+    let mut g = two_movers();
+    g.pack_version("cf:925200/9000", &[m(7), m(8), m(10)], &[]);
+    g.update_pack_picking("B", "cf:925200/9000", KEEP, &[]);
+    g.settle();
+    level_on(&g, "cf:925200/9000", &[7, 8, 10], &[9]);
+    assert!(g.reviews("A").is_empty());
+}

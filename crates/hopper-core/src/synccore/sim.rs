@@ -300,13 +300,19 @@ impl Pc {
             let (why, mine) = self.engine.log.changes.get(&r.by).map_or((Why::Player, true), |(c, _)| (c.why.clone(), c.dot.author == self.engine.me));
             self.disk_put(&r.key, now.clone());
             run.push(r.key.clone());
-            if let Why::PackUpdate { mode, picks, .. } = why {
-                self.pack_moved(&mode, mine);
-                if r.key == Key::Pack
-                    && let (Some(old), Some(new)) = (versions.get(&old_pack), versions.get(now.text()))
-                {
-                    dropped = Some(self.pack_landed(old, new, &mode, &picks));
+            // The app updates the pack whatever the record's reason (a card's
+            // answer states no mode or picks).
+            let (mode, picks) = match why {
+                Why::PackUpdate { mode, picks, .. } => {
+                    self.pack_moved(&mode, mine);
+                    (mode, picks)
                 }
+                _ => Default::default(),
+            };
+            if r.key == Key::Pack
+                && let (Some(old), Some(new)) = (versions.get(&old_pack), versions.get(now.text()))
+            {
+                dropped = Some(self.pack_landed(old, new, &mode, &picks));
             }
             moved = true;
         }
