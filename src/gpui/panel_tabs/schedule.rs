@@ -36,8 +36,8 @@ fn parse(v: &Value) -> Loaded {
 }
 
 pub enum ScheduleEvent {
-    /// Settings › Address, where sleep is set.
-    Address,
+    /// Settings › General, where sleep is set.
+    Sleep,
 }
 
 impl EventEmitter<ScheduleEvent> for ScheduleTab {}
@@ -390,10 +390,10 @@ impl Render for ScheduleTab {
                             })),
                     ),
             )
-            .child(Field::new().label("Which ones are kept").description(format!(
+            .child(Field::new().label("Which ones are kept").child(div().text_sm().text_color(theme.muted_foreground).child(format!(
                 "Set in the Backups tab: latest {}, plus optional daily and weekly checkpoints.",
                 self.sched.backup_keep
-            )));
+            ))));
 
         // A server on this PC follows its schedule through Hopper itself.
         let here = self.target.as_ref().is_some_and(|t| t.local.is_some());
@@ -420,8 +420,8 @@ impl Render for ScheduleTab {
                             Button::new("schedule-sleep")
                                 .link()
                                 .small()
-                                .label("Settings › Address")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(ScheduleEvent::Address))),
+                                .label("Settings › General")
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(ScheduleEvent::Sleep))),
                         ),
                     ),
             )

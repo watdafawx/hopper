@@ -1467,7 +1467,7 @@ impl ServersView {
         let p_backups = cx.new(|cx| panel_tabs::backups::BackupsTab::new(store.clone(), window, cx));
         let p_schedule = cx.new(|cx| panel_tabs::schedule::ScheduleTab::new(store.clone(), window, cx));
         cx.subscribe_in(&p_schedule, window, |this, _, e: &panel_tabs::schedule::ScheduleEvent, window, cx| match e {
-            panel_tabs::schedule::ScheduleEvent::Address => this.open_settings_page("general", window, cx),
+            panel_tabs::schedule::ScheduleEvent::Sleep => this.open_settings_page("general", window, cx),
         })
         .detach();
         let p_settings = Self::new_settings(&store, &control, window, cx);

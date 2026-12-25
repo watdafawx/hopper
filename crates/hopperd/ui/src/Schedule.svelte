@@ -128,7 +128,7 @@
 
     {#if server.sleep_after_minutes}
       <div class="f"><div><div>Sleep</div><div class="tiny muted">Stops after {server.sleep_after_minutes} min with nobody on, and starts when someone joins.</div></div>
-        <a class="small" href="#{here()}/server/{encodeURIComponent(server.id)}/settings">Settings › Address</a></div>
+        <a class="small" href="#{here()}/server/{encodeURIComponent(server.id)}/settings">Settings › General</a></div>
     {/if}
 
     <div class="sec lbl">Backups</div>
