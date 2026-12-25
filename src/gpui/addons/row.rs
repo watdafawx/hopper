@@ -58,6 +58,9 @@ struct LineFit {
     lock: Lock,
 }
 
+/// The version chip's widest, in rem.
+const VERSION_MAX: f32 = 22.0;
+
 /// Fits a row's tag line into `room` rem (beside an open panel it is about a
 /// third of the wide one). The tags fold first; then Lock's words, the
 /// installed version, and the words of what's wrong with the mod give way,
@@ -75,6 +78,8 @@ fn fit_line(room: f32, version: (Option<f32>, f32), lock: Option<(f32, bool)>, m
     let rest = |old: bool, short: bool, l: Lock| -> f32 {
         // An update's chip has an arrow too, and one chip's padding less.
         let v = match version {
+            // Two long ones would both end in "…": the offered one alone.
+            (Some(o), new) if old && o + new + 0.5 > VERSION_MAX => f32::INFINITY,
             (Some(o), new) if old => o + new + 0.5,
             (Some(_), new) => new + 1.75,
             (None, v) => v,
@@ -84,7 +89,7 @@ fn fit_line(room: f32, version: (Option<f32>, f32), lock: Option<(f32, bool)>, m
             (Some((w, _)), Lock::Full) => GAP + w,
             (Some(_), Lock::Icon) => GAP + ICON,
         };
-        GAP + v.min(16.) + lock_w + marks.iter().map(|w| GAP + if short { ICON } else { *w }).sum::<f32>()
+        GAP + v + lock_w + marks.iter().map(|w| GAP + if short { ICON } else { *w }).sum::<f32>()
     };
     let may_go = lock.is_some_and(|(_, may)| may);
     let steps = [
@@ -822,7 +827,7 @@ It stays disabled after updating: turn it on in the On column.")
                         // mod's page) instead of being cut at its edge.
                         let chip = h_flex()
                             .flex_shrink(1.)
-                            .max_w(rems(16.))
+                            .max_w(rems(VERSION_MAX))
                             .min_w_0()
                             .overflow_hidden()
                             .gap_1()
@@ -1373,6 +1378,8 @@ mod tests {
         assert_eq!(fit_line(24., (Some(old), new), Some((8., true)), &[needs]).lock, Lock::Icon);
         assert_eq!(fit_line(10.5, (Some(old), new), Some((8., true)), &[needs]).lock, Lock::Gone);
         assert_eq!(fit_line(5., (Some(old), new), Some((8., false)), &[]).lock, Lock::Icon);
+        // Two versions too long for the chip: never both cut, however wide.
+        assert!(!fit_line(60., (Some(12.), 12.), None, &[]).old);
         // No update: only the tags and the marks.
         let f = fit_line(12., (None, 3.58), None, &[needs]);
         assert!(f.marks_short && f.tags > 5.);
