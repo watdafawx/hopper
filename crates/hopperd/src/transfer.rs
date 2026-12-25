@@ -808,11 +808,8 @@ async fn clear_moved(State(app): State<Arc<App>>, headers: HeaderMap, method: Me
         return Err(not_found("server"));
     }
     let e = entry(&app, &id)?;
-    match std::fs::remove_file(e.root.join(MOVED_FILE)) {
-        Ok(()) => log::info!("{}: moved mark cleared by {}", e.name, who.name()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(bad(format!("Couldn't change {}: {err}", e.name))),
-    }
+    hopper_core::hosting::process::keep_copy(&e.root).map_err(|err| bad(format!("Couldn't change {}: {err}", e.name)))?;
+    log::info!("{}: moved mark cleared by {}", e.name, who.name());
     crate::changes::emit(&app, None, &["list"]);
     app.refresh.notify_one();
     Ok(Json(json!({ "ok": true })))

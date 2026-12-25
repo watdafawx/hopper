@@ -158,6 +158,9 @@ pub struct PanelStats {
     /// Why Start is off: the server's files are being sent to another panel,
     /// or it was moved away (Hopper Server, Hopper's own servers).
     pub start_blocked: Option<String>,
+    /// The server was moved away and this copy is kept stopped (Hopper
+    /// Server, Hopper's own servers).
+    pub moved: Option<Moved>,
     /// The mods folder's fingerprint ([`crate::server::mods_stamp`]), from
     /// panels that send it (Hopper Server, Hopper's own servers): mods
     /// changed there show up without a manual refresh.
@@ -173,6 +176,30 @@ pub struct PanelStats {
     pub finished: Option<crate::hosting::progress::Finished>,
     /// The start looks stuck (Hopper's own servers, Hopper Server).
     pub stuck: Option<crate::stuckstart::StuckReport>,
+}
+
+/// The mark on a server that was moved to another panel.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Moved {
+    pub to: String,
+    /// Unix seconds; 0 when unknown.
+    pub at: u64,
+}
+
+impl Moved {
+    pub fn read(v: &serde_json::Value) -> Self {
+        let to = v["to"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or("another panel").to_string();
+        Moved { to, at: v["at"].as_u64().unwrap_or(0) }
+    }
+
+    /// The notice's title, as the web panel words it.
+    pub fn title(&self) -> String {
+        if self.at == 0 {
+            return format!("Moved to {}", self.to);
+        }
+        let at = self.at as i64 + crate::time::utc_offset_secs();
+        format!("Moved to {} on {}", self.to, crate::time::date(at))
+    }
 }
 
 /// Hopper Server's `via` (from /hello) in words, as the web panel shows it.
@@ -330,6 +357,11 @@ pub trait ServerPanel: Send + Sync {
     /// Only panels that can write the server's files do it.
     fn accept_eula(&self, _id: &str) -> anyhow::Result<()> {
         bail!("Accept the EULA in the panel itself.")
+    }
+    /// "Keep using this copy" of a server that was moved away: it can start
+    /// here again.
+    fn keep_copy(&self, _id: &str) -> anyhow::Result<()> {
+        bail!("Do this in the panel itself.")
     }
     /// The console's latest lines, oldest first.
     fn console(&self, id: &str) -> anyhow::Result<Vec<String>>;

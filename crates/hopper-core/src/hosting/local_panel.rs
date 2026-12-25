@@ -186,12 +186,17 @@ impl ServerPanel for LocalPanel {
             stuck: s.stuck(),
             stopping: state == ServerState::Stopping,
             start_blocked: super::process::start_blocked(&s.root()),
+            moved: super::process::moved(&s.root()),
             progress: s.progress(),
             finished: s.finished(),
             mods_stamp: crate::server::mods_stamp(&s.root()),
             rcon_off: super::rcon::settings(&s.root()).is_none(),
             ..Default::default()
         })
+    }
+
+    fn keep_copy(&self, id: &str) -> anyhow::Result<()> {
+        Ok(super::process::keep_copy(self.server(id)?.root())?)
     }
 
     fn act(&self, id: &str, action: PanelAction) -> anyhow::Result<()> {
