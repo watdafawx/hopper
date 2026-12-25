@@ -140,21 +140,9 @@ pub(crate) fn undo_remove(store: &Entity<Store>, root: PathBuf, items: Vec<Remov
                 job.note(format!("{}: it isn't in History any more", it.original.display()));
                 continue;
             }
-            // Kept as a note of where to get it: download it again first.
-            if let Err(e) = hopper::backups::materialize(&it.backup) {
-                job.note(format!("{e:#}"));
-                continue;
-            }
-            if std::fs::rename(&it.backup, &it.original).is_err() {
-                std::fs::copy(&it.backup, &it.original)?;
-                std::fs::remove_file(&it.backup)?;
-            }
-            back += 1;
-            if let Some(a) = &it.addon
-                && !inst.addons.iter().any(|x| x.file_name.eq_ignore_ascii_case(&a.file_name))
-            {
-                // Put back, not added.
-                inst.addons.push(Addon { found: true, ..a.clone() });
+            match hopper::backups::put_back_removed(&mut inst, &it.original, &it.backup, it.addon.as_ref()) {
+                Ok(()) => back += 1,
+                Err(e) => job.note(format!("{e:#}")),
             }
         }
         inst.save()?;

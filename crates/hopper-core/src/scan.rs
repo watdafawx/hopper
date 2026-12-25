@@ -409,6 +409,11 @@ pub fn version_from_file_name(file_name: &str) -> String {
         .join("-")
 }
 
+/// The version a jar states, else the one in its file name.
+pub fn version_or_from_name(version: &str, file_name: &str) -> String {
+    if version.is_empty() { version_from_file_name(file_name) } else { version.to_string() }
+}
+
 /// The version to show for a jar: `version_from_file_name` without
 /// "+neoforge" / "+mc1.21.1" tags or a " (2)" copy suffix.
 /// "minimapshapes_xaero-0.1.0+neoforge-1.21.1.jar" -> "0.1.0".

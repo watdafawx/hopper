@@ -1549,25 +1549,6 @@ impl Store {
         self.sync_apply(&local_id, ApplyPlan { steps, waits: Vec::new() }, true, cx);
     }
 
-    /// "Remove for everyone" (and the like): the differences on this PC become
-    /// this player's changes, once, so the group gets them. The screen for it
-    /// is the next phase's.
-    #[allow(dead_code)]
-    pub fn sync_share_drift(&mut self, root: &Path, cx: &mut Context<Self>) {
-        let Some(slot) = self.sync.slots.values_mut().find(|s| s.root == root) else { return };
-        let drifts = slot.engine.drift(&slot.snap);
-        let batch = format!("{}:drift:{}", slot.engine.me, unix_now());
-        for e in local::share_edits(&drifts, &batch) {
-            let (key, now) = (e.key.clone(), e.now.clone());
-            slot.engine.record(e, 0);
-            slot.engine.applied.insert(key, now);
-        }
-        slot.dirty = true;
-        Self::sync_save(slot);
-        self.sync_tick(cx);
-        cx.notify();
-    }
-
     /// What moving this copy's pack to `file` (shown as `to`) does on each
     /// friend's PC, one line per friend from what their Hopper last said.
     pub fn sync_pack_friends(&self, root: &Path, file: u64, to: &str, wipe: bool, back: bool) -> Vec<String> {

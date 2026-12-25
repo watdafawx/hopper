@@ -42,7 +42,7 @@ pub struct Plan {
 type Then = Rc<dyn Fn(Plan, &mut Window, &mut App)>;
 
 fn version_of(m: &hopper::model::ModInfo) -> String {
-    if m.version.is_empty() { scan::version_from_file_name(&m.file_name) } else { m.version.clone() }
+    scan::version_or_from_name(&m.version, &m.file_name)
 }
 
 /// The dropped jars that are a mod `mods_dir` has already.
@@ -56,9 +56,7 @@ pub fn find(paths: &[PathBuf], mods_dir: &Path) -> Vec<Conflict> {
     jars.into_iter()
         .filter_map(|p| {
             let new = scan::scan_file(p);
-            let mut copies = have
-                .iter()
-                .filter(|m| m.file_name.eq_ignore_ascii_case(&new.file_name) || (!new.mod_id.is_empty() && m.mod_id == new.mod_id));
+            let mut copies = hopper::rigsync::same_mod_jars(&have, &new.file_name, &new.mod_id);
             let old = copies.next()?;
             let more_old: Vec<String> = copies.map(|m| m.file_name.clone()).collect();
             Some(Conflict {

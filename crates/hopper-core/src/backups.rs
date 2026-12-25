@@ -9,6 +9,7 @@
 //! jars with no known source, and the small text files Hopper changes
 //! (configs, options.txt).
 
+use crate::instances::{Addon, Instance};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -2054,13 +2055,7 @@ pub fn restore(root: &Path, f: &Saved) -> anyhow::Result<PathBuf> {
         let ext = dest.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
         dest = dest.with_file_name(format!("{stem} (restored){ext}"));
     }
-    if let Some(p) = dest.parent() {
-        fs::create_dir_all(p)?;
-    }
-    if fs::rename(&f.path, &dest).is_err() {
-        fs::copy(&f.path, &dest)?;
-        fs::remove_file(&f.path)?;
-    }
+    move_back(&f.path, &dest)?;
     // A held original must stay too, even when the copy got a restored name.
     crate::locked::unqueue(root, &root.join(&f.restore_to));
     // An emptied backup folder goes.
@@ -2068,6 +2063,40 @@ pub fn restore(root: &Path, f: &Saved) -> anyhow::Result<PathBuf> {
         drop_if_empty(dir);
     }
     Ok(dest)
+}
+
+fn move_back(from: &Path, to: &Path) -> anyhow::Result<()> {
+    if let Some(p) = to.parent() {
+        fs::create_dir_all(p)?;
+    }
+    if fs::rename(from, to).is_err() {
+        fs::copy(from, to)?;
+        fs::remove_file(from)?;
+    }
+    Ok(())
+}
+
+/// Undo of a remove: moves `backup` back to `original` (downloading it again
+/// when History kept only a note) and puts the jar's entry back in `inst`.
+/// The caller saves `inst`, and leaves alone a file that is there again.
+pub fn put_back_removed(inst: &mut Instance, original: &Path, backup: &Path, addon: Option<&Addon>) -> anyhow::Result<()> {
+    materialize(backup)?;
+    move_back(backup, original)?;
+    crate::locked::unqueue(&inst.root, original);
+    // An emptied backup folder goes (only History's: a trash folder stays).
+    if let Some(dir) = backup.parent()
+        && dir.starts_with(inst.root.join(crate::sync::BACKUP_DIR))
+    {
+        drop_if_empty(dir);
+    }
+    let same = |f: &str| f.trim_end_matches(".disabled").to_ascii_lowercase();
+    if let Some(a) = addon
+        && !inst.addons.iter().any(|x| same(&x.file_name) == same(&a.file_name))
+    {
+        // Put back, not added.
+        inst.addons.push(Addon { found: true, ..a.clone() });
+    }
+    Ok(())
 }
 
 /// Removes a History folder that holds nothing but its own notes.
@@ -2258,6 +2287,23 @@ pub fn free_space(root: &Path) -> (u64, u64) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_removed_jar_goes_back_with_one_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut inst = crate::instances::Instance { root: dir.path().to_path_buf(), ..Default::default() };
+        let original = inst.root.join("mods/a.jar");
+        let backup = inst.root.join(crate::sync::BACKUP_DIR).join("1/mods/a.jar");
+        std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
+        std::fs::write(&backup, b"jar").unwrap();
+        // Listed as turned off already: not listed a second time.
+        inst.addons.push(crate::instances::Addon { file_name: "A.jar.disabled".into(), ..Default::default() });
+        let gone = crate::instances::Addon { file_name: "a.jar".into(), ..Default::default() };
+        super::put_back_removed(&mut inst, &original, &backup, Some(&gone)).unwrap();
+        assert_eq!(std::fs::read(&original).unwrap(), b"jar");
+        assert_eq!(inst.addons.len(), 1);
+        assert!(!backup.parent().unwrap().exists());
+    }
+
     use super::*;
 
     #[test]

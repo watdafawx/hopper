@@ -14,7 +14,7 @@
 //! markup into the panel.
 
 use crate::App;
-use crate::api::{ApiResult, bad, require};
+use crate::api::{ApiResult, bad, blocking, require};
 use crate::auth::Who;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Method};
@@ -65,21 +65,6 @@ pub(crate) fn target_of(app: &App, who: &Who, q: &HashMap<String, String>) -> Ap
     let e = server_for(app, who, &id)?;
     let inst = crate::mods_api::instance_of(&e).map_err(|e| bad(format!("{e:#}")))?;
     Ok(Some((e, inst)))
-}
-
-/// Browse's loader key ("neoforge") for a loader.
-fn loader_key(l: Loader) -> &'static str {
-    match l {
-        Loader::NeoForge => "neoforge",
-        Loader::Forge => "forge",
-        Loader::Fabric => "fabric",
-        Loader::Quilt => "quilt",
-        Loader::Any => "",
-    }
-}
-
-pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> ApiResult<T> {
-    tokio::task::spawn_blocking(f).await.map_err(bad)?.map_err(|e| bad(format!("{e:#}")))
 }
 
 pub(crate) type Q = Query<HashMap<String, String>>;
@@ -579,7 +564,7 @@ async fn target(State(app): State<Arc<App>>, headers: HeaderMap, method: Method,
         let dirs: Vec<Value> = datapack_dirs(&inst).into_iter().map(|(l, d)| json!({ "label": l, "path": d })).collect();
         Ok(json!({
             "id": e.id, "name": e.name, "game_version": inst.game_version,
-            "loader": loader_key(loader), "loader_name": if loader == Loader::Any { "" } else { loader.name() },
+            "loader": hopper_core::modrinth::loader_name(loader).unwrap_or(""), "loader_name": if loader == Loader::Any { "" } else { loader.name() },
             "running": running, "datapack_dirs": dirs,
             // The site its modpack is from: mods from the other one don't
             // come from where the pack's do (desktop warns).

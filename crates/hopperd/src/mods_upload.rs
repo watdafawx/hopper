@@ -186,19 +186,17 @@ fn place(
 ) -> anyhow::Result<Result<bool, Value>> {
     let mods = dest.parent().map(|p| p.to_path_buf()).unwrap_or_default();
     let new = hopper_core::scan::scan_file(part);
-    let new_version = if new.version.is_empty() { hopper_core::scan::version_from_file_name(name) } else { new.version.clone() };
+    let new_version = hopper_core::scan::version_or_from_name(&new.version, name);
     // The same mod already on the server: by its id from the jar, not
     // by file name (a new version usually has another name); the same
     // file name is the same mod whatever the jar says.
-    let found: Vec<_> = hopper_core::rigsync::mods_with_off(&mods)?
-        .into_iter()
-        .filter(|m| m.file_name.eq_ignore_ascii_case(name) || (!new.mod_id.is_empty() && m.mod_id == new.mod_id))
-        .collect();
+    let have = hopper_core::rigsync::mods_with_off(&mods)?;
+    let found: Vec<_> = hopper_core::rigsync::same_mod_jars(&have, name, &new.mod_id).collect();
     let same_name = found.iter().any(|m| m.file_name.eq_ignore_ascii_case(name));
     if !found.is_empty() {
         if on_conflict == "ask" {
             let old = &found[0];
-            let old_version = if old.version.is_empty() { hopper_core::scan::version_from_file_name(&old.file_name) } else { old.version.clone() };
+            let old_version = hopper_core::scan::version_or_from_name(&old.version, &old.file_name);
             let _ = std::fs::remove_file(part);
             return Ok(Err(json!({
                 "error": format!("{} is already on the server.", new.mod_name),

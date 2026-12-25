@@ -10,7 +10,7 @@
 //!   the change itself (full backup first) and Undo.
 
 use crate::App;
-use crate::api::{ApiResult, bad, not_found, require, require_owner};
+use crate::api::{ApiResult, bad, blocking, not_found, require, require_owner};
 use crate::servers::Entry;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method};
@@ -37,10 +37,6 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/v1/servers/{id}/version/check", post(version_check))
         .route("/api/v1/servers/{id}/version/change", post(version_change))
         .route("/api/v1/servers/{id}/version/undo", post(version_undo))
-}
-
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> ApiResult<T> {
-    tokio::task::spawn_blocking(f).await.map_err(bad)?.map_err(|e| bad(format!("{e:#}")))
 }
 
 fn entry(app: &App, headers: &HeaderMap, method: &Method, id: &str) -> ApiResult<Arc<Entry>> {

@@ -101,58 +101,9 @@ a group is stored on the group (latest code), so members who join later get
 it. A recipe event replaces older queued recipes of the same pack for that
 person: only the newest code waits.
 
-`marks` (optional, group copies only) dates each mod in the code:
-`{mod key: {seq, by}}`, the event number and member of the change that made
-it that way. The relay passes it on as it is (cut to 2000 entries) and an
-older relay drops it. A member who passes on a change it took late then
-can't undo a newer one: its copy's change is dated by the stamp, not by the
-number of its own, later event. Without stamps it all works as before.
-
-A member's first code has no earlier code of theirs to compare with, and
-what they changed before their first publish carries no stamp (a copy that
-sent nothing yet can't tell its own changes). So a first code is read against
-this PC's copy instead (`groupsync::first_changes`): its stamped mods as
-always, and what it lists that this copy lacks, or has as another file or
-switched the other way. Those are additions only: a mod the code doesn't
-list, or a pack mod it takes out, is no removal without a stamp. An
-unstamped difference is left alone when it may only be that member being
-behind or this copy being ahead: a mod the group dated a change of (a mark
-here, or a stamp in any member's code), a mod another member's taken code
-has that same way, and a code of another pack version.
-
-What a copy keeps as "taken in" from a member (`got`) is pruned to what landed:
-an entry whose CurseForge / Modrinth lookup failed, and a file a follow's
-first install could not put on the instance, are cut out of the stored code,
-so the next read of that member's code still sees them as new (see
-`group-sync-status.md`, "The taken in baseline never claims more than is on
-disk").
-
-The loader is one more thing a group copy keeps, under the key `~loader`
-(`groupsync::LOADER_KEY`), with the same rules as a mod: it is read from the
-code (a plain code's loader, else the code's own loader, else "the pack's
-own"), compared with the member's previous code, dated by the event number
-or a stamp, and waits behind an unsent change here. Only the version of the
-same kind of loader is followed (NeoForge to NeoForge); another kind is left
-as it is, with a note in the task that says to install the pack again from
-the sender's share code. The new loader is installed like a change in the
-instance's Settings, once the game has closed if it is running.
-
-The pack version is kept the same way, under `~pack` (`grouppack::PACK_KEY`):
-the code's base (`pack:cf:<project>:<file>` or `pack:mr:<project>:<version>`).
-A member who moves the pack ahead or back makes one change; the others run
-the full pack update with "Keep my changes" and a History entry in that
-member's name, before any mod change (a member's mods are relative to their
-pack version). It waits while the game runs, when the update needs the
-player to pick per file, or after a failed try (the instance page shows
-"Update pack to X"), and the members' other changes wait with it. Another
-pack (a different project) is left alone with a note. Mods that only differ
-because the sender is on another version are not changes: a mod that leaves
-a list because the sender's pack now ships it (by project, or by jar name
-for override jars), or a pack mod taken out that their version drops. That
-needs what each version ships (`grouppack::ships`, read from the manifest or
-mrpack index and cached under `pack-ships`). A member on another version
-never swaps or takes out a pack mod here. Settings a pack update writes are
-the pack's, not the player's: config sync snapshots them after the update.
+`marks` (optional) is what an older Hopper dated each mod with. The relay
+still passes it on; the desktop sends none. What a group's members changed
+travels as records ([sync-rewrite.md](sync-rewrite.md)).
 
 `reason` is `unshared` (the share was turned off) or `deleted` (the pack is
 gone on the sender's PC); anything else becomes `unshared`. The desktop

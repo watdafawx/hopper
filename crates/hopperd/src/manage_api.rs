@@ -1,7 +1,7 @@
 //! Running a server day to day: its server.properties, Java memory and
 //! flags, players, backups and schedule; and making new servers.
 
-use crate::api::{ApiError, ApiResult, bad, not_found, require};
+use crate::api::{ApiError, ApiResult, bad, blocking, not_found, require};
 use crate::servers::Entry;
 use crate::App;
 use axum::extract::{Path, State};
@@ -43,10 +43,6 @@ fn entry_who(app: &App, headers: &HeaderMap, method: &Method, id: &str) -> ApiRe
     let who = require(app, headers, method)?;
     let e = app.servers.get(id).filter(|_| who.sees(id)).ok_or_else(|| not_found("server"))?;
     Ok((e, who))
-}
-
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> ApiResult<T> {
-    tokio::task::spawn_blocking(f).await.map_err(bad)?.map_err(|e| bad(format!("{e:#}")))
 }
 
 fn conflict(msg: impl Into<String>) -> ApiError {

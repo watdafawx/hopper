@@ -2,9 +2,7 @@
 //! method is a function of the engine's state and its arguments.
 //!
 //! Holds the group's log of records, folds it with `register`, runs the
-//! gate on what is about to land, and keeps the player's answers. Drift
-//! and status (P5), plan/apply (P6) and the wire outbox (P4) are other
-//! phases; their methods stay `todo!()` here.
+//! gate on what is about to land, and keeps the player's answers.
 
 use super::apply::{ApplyReport, Outcome};
 use super::digest::{self, StateEntry};

@@ -9,14 +9,14 @@
 //! a pack mod updates only when the owner asks for that one mod (the
 //! server then differs from players' copies until the pack catches up).
 
-use crate::api::{ApiResult, bad, not_found, require};
+use crate::api::{ApiResult, bad, blocking, not_found, require};
 use crate::servers::Entry;
 use crate::App;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use hopper_core::cf::{self, Loader};
+use hopper_core::cf;
 use hopper_core::instances::{Addon, Instance};
 use hopper_core::modpack::PackMods;
 use hopper_core::{install, modrinth};
@@ -100,10 +100,6 @@ pub(crate) fn changer(app: &App, headers: &HeaderMap, method: &Method) -> hopper
 /// paired desktops), so History names who did what.
 pub(crate) fn names_people(app: &App) -> bool {
     !app.auth.users().is_empty() || !app.auth.devices().is_empty()
-}
-
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> ApiResult<T> {
-    tokio::task::spawn_blocking(f).await.map_err(bad)?.map_err(|e| bad(format!("{e:#}")))
 }
 
 /// The server as an instance, made the first time.
@@ -756,21 +752,6 @@ async fn remove(
     Ok(Json(json!({ "ok": true, "restart_needed": running })))
 }
 
-fn loader_of(s: &str) -> Loader {
-    let l = s.to_lowercase();
-    if l.starts_with("neoforge") {
-        Loader::NeoForge
-    } else if l.starts_with("forge") {
-        Loader::Forge
-    } else if l.starts_with("fabric") {
-        Loader::Fabric
-    } else if l.starts_with("quilt") {
-        Loader::Quilt
-    } else {
-        Loader::Any
-    }
-}
-
 async fn search(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -791,7 +772,7 @@ async fn search(
             class_id: cf::CLASS_MODS,
             text,
             game_version: inst.game_version.clone(),
-            loader: loader_of(&inst.loader),
+            loader: install::loader_of(&inst),
             index: page * 20,
             ..Default::default()
         };

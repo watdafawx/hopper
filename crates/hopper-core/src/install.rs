@@ -297,10 +297,7 @@ fn mixed_era_refusal(inst: &Instance, f: &cf::File) -> anyhow::Result<Option<Str
     let info = cell.get_or_init(|| {
         let dest = std::env::temp_dir().join(format!("hopper-mixed-check-{}-{}.jar", std::process::id(), f.id));
         let read = || -> anyhow::Result<_> {
-            let url = cf::download_url(f).or_else(|e| {
-                f.sha1().filter(|_| f.modrinth.is_none() && f.source.is_none())
-                    .and_then(|h| crate::modfetch::modrinth_mirror(&h)).ok_or(e)
-            })?;
+            let url = url_or_mirror(f)?;
             cf::download_checked(&url, &dest, &f.expect(), None, |_| {})?;
             Ok(crate::sources::jar::read(&dest).ok())
         };
@@ -422,6 +419,15 @@ fn website_only_pending(m: &cf::Mod, f: &cf::File, folder: &str, from_pack: bool
     }
 }
 
+/// Where to download `f`. CurseForge blocks third-party downloads for some
+/// files: if the author also uploaded the exact same jar (matching sha1) to
+/// Modrinth, it comes from there; the download still checks size and sha1.
+fn url_or_mirror(f: &cf::File) -> anyhow::Result<String> {
+    cf::download_url(f).or_else(|e| {
+        f.sha1().filter(|_| f.modrinth.is_none() && f.source.is_none()).and_then(|h| crate::modfetch::modrinth_mirror(&h)).ok_or(e)
+    })
+}
+
 /// Downloads `f` into its folder without touching the instance's records,
 /// so several can run at once. `bytes`: report byte progress on `job`.
 fn fetch_file(
@@ -434,15 +440,7 @@ fn fetch_file(
     tick: &(dyn Fn(u64) + Sync),
 ) -> anyhow::Result<Fetched> {
     let folder = folder_for_class(m.class_id.unwrap_or(cf::CLASS_MODS));
-    let url = match cf::download_url(f) {
-        Ok(u) => Some(u),
-        // CurseForge blocks third-party downloads for this file: if the author
-        // also uploaded the exact same jar (matching sha1) to Modrinth, fetch
-        // it from there; `download_checked` still verifies size and sha1.
-        Err(_) if f.modrinth.is_none() && f.source.is_none() => f.sha1().and_then(|h| crate::modfetch::modrinth_mirror(&h)),
-        Err(_) => None,
-    };
-    let Some(url) = url else {
+    let Ok(url) = url_or_mirror(f) else {
         // The author allows website downloads only: the user downloads it in
         // the browser and Hopper picks it up from Downloads.
         return Ok(Fetched::Pending(website_only_pending(m, f, folder, from_pack)));
@@ -558,18 +556,14 @@ fn add_pending_note(root: &std::path::Path, p: crate::modpack::Pending, job: &Jo
 pub(crate) fn download_staged(root: &std::path::Path, m: &cf::Mod, f: &cf::File, from_pack: bool, dest: &std::path::Path, job: &Job) -> anyhow::Result<()> {
     use crate::synccore::apply::FetchError;
     let folder = addon_from(m, f, from_pack).folder();
-    let url = match cf::download_url(f) {
-        Ok(u) => Some(u),
-        Err(_) if f.modrinth.is_none() && f.source.is_none() => f.sha1().and_then(|h| crate::modfetch::modrinth_mirror(&h)),
-        Err(_) => None,
-    };
+    let url = url_or_mirror(f);
     let by_hand = || -> anyhow::Error {
         if let Err(e) = add_pending_note(root, website_only_pending(m, f, folder, from_pack), job) {
             log::warn!("queueing {} for a download by hand: {e:#}", f.file_name);
         }
         FetchError::Blocked.into()
     };
-    let Some(url) = url else { return Err(by_hand()) };
+    let Ok(url) = url else { return Err(by_hand()) };
     if let Some(p) = dest.parent() {
         fs::create_dir_all(p)?;
     }

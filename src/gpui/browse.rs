@@ -33,6 +33,8 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 #[path = "did_you_mean.rs"]
@@ -122,6 +124,9 @@ struct Pending {
     job: Option<u64>,
     /// When the job ended.
     ended: Option<Instant>,
+    /// Set by the job when a data pack went into a server on a Hopper
+    /// Server (see [`Browse::sent`]).
+    sent: Arc<AtomicBool>,
 }
 
 /// What one Browse type (Mods, Resource packs…) was showing when it was
@@ -517,6 +522,10 @@ pub struct BrowseView {
     host_for: Option<Option<String>>,
     /// Projects already in the target's global pack folders (Paxi…).
     global: HashMap<PathBuf, HashMap<u64, &'static str>>,
+    /// Data packs put into a server on a Hopper Server since this search: the
+    /// panel keeps no record of data packs, so their cards are marked here,
+    /// as its web page marks them.
+    sent: HashSet<(PathBuf, u64)>,
     global_info: HashMap<PathBuf, GlobalPacks>,
     /// Looks at the global pack folders every second while packs are shown.
     _global_poll: Option<Task<()>>,
@@ -799,6 +808,7 @@ impl BrowseView {
             dest: None,
             host_for: None,
             global: HashMap::new(),
+            sent: HashSet::new(),
             global_info: HashMap::new(),
             _global_poll: None,
             memory: HashMap::new(),
@@ -1597,6 +1607,7 @@ impl BrowseView {
             self.scroll_after.set(Some(ListOffset::default()));
             self.results_key = self.query_key();
             self.searched_text = self.text.clone();
+            self.sent.clear();
         }
         let s = cf::Search {
             index: if append { self.fetched as u32 } else { 0 },
@@ -3007,6 +3018,8 @@ impl BrowseView {
             Ok(Msg::added(changed, &before, Some(project)))
         };
         type Work = Box<dyn FnOnce(&hopper::jobs::Job) -> anyhow::Result<Msg> + Send>;
+        let sent = Arc::new(AtomicBool::new(false));
+        let mark = sent.clone();
         let work: Work = match remote {
             Some((at, h)) => Box::new(move |job: &hopper::jobs::Job| {
                 let c = hopper::hopperd::Client::for_remote(&h)?;
@@ -3014,6 +3027,7 @@ impl BrowseView {
                 body["project"] = server_project.into();
                 body["file"] = server_file.into();
                 let v = c.run_job(SERVER_INSTALL, body, job)?;
+                mark.store(browsing == cf::CLASS_DATAPACKS, Relaxed);
                 job.detail(v["line"].as_str().unwrap_or_default().to_string());
                 Ok(Msg::InstanceChanged(at))
             }),
@@ -3038,6 +3052,7 @@ impl BrowseView {
             target: into,
             job,
             ended: None,
+            sent,
         });
         self.tick_installs(cx);
         cx.notify();
@@ -3128,6 +3143,11 @@ impl BrowseView {
                 ended_now = true;
                 if state.is_some_and(|j| j.error.is_some()) {
                     failed.push(i);
+                }
+                if p.sent.load(Relaxed)
+                    && let Some(target) = &p.target
+                {
+                    self.sent.insert((target.clone(), p.project));
                 }
             }
         }
@@ -3723,7 +3743,11 @@ impl BrowseView {
         let installed = target
             .filter(|_| tracked)
             .and_then(|t| installed_as(t, m))
-            .or_else(|| global.get(&m.id).copied());
+            .or_else(|| global.get(&m.id).copied())
+            .or_else(|| {
+                let sent = target.is_some_and(|t| self.sent.contains(&(t.root.clone(), m.id)));
+                sent.then_some(if m.modrinth.is_some() { "Modrinth" } else { "CurseForge" })
+            });
         // Installed here, but there's a newer file: the instance's update
         // list has it, or (fresher) the search hit's own file index does.
         let update = target.filter(|_| installed.is_some()).and_then(|t| {
@@ -4579,7 +4603,8 @@ impl BrowseView {
         }
         let tracked = !matches!(m.class_id, Some(cf::CLASS_WORLDS | cf::CLASS_DATAPACKS));
         let installed = target.filter(|_| tracked).and_then(|t| installed_as(t, m)).is_some()
-            || target.and_then(|t| self.global.get(&t.root)).is_some_and(|g| g.contains_key(&m.id));
+            || target.and_then(|t| self.global.get(&t.root)).is_some_and(|g| g.contains_key(&m.id))
+            || target.is_some_and(|t| self.sent.contains(&(t.root.clone(), m.id)));
         let (pending, _, _) = self.install_state(m.id, is_pack, cx);
         !installed && !pending && (is_pack || target.is_some())
     }
@@ -4673,6 +4698,8 @@ impl BrowseView {
         // Into a server on a Hopper Server: its panel installs each.
         let remote = crate::store::on_hopper_server(&into).map(|h| (into.clone(), h));
         type Work = Box<dyn FnOnce(&hopper::jobs::Job) -> anyhow::Result<Msg> + Send>;
+        let sent = Arc::new(AtomicBool::new(false));
+        let mark = sent.clone();
         let work: Work = match remote {
             // One job there, so it is one History row, as on its web page.
             Some((at, h)) => Box::new(move |job: &hopper::jobs::Job| {
@@ -4685,7 +4712,10 @@ impl BrowseView {
                 if let Some(title) = v["title"].as_str() {
                     job.toast(title.to_string(), failed);
                 }
-                if let Some(missed) = v["body"].as_str().filter(|b| !b.is_empty()) {
+                let missed = v["body"].as_str().filter(|b| !b.is_empty());
+                // With some missed, which ones went in isn't said: none marked.
+                mark.store(kind == cf::CLASS_DATAPACKS && missed.is_none(), Relaxed);
+                if let Some(missed) = missed {
                     job.toast_body(missed.to_string(), None);
                 }
                 Ok(Msg::InstanceChanged(at))
@@ -4703,7 +4733,7 @@ impl BrowseView {
         // The job just started: every card of the batch follows it.
         let job = store.jobs().snapshot().iter().filter(|j| j.title == title && !j.done).map(|j| j.id).max();
         for project in projects {
-            self.pending.push(Pending { project, file: None, target: Some(into.clone()), job, ended: None });
+            self.pending.push(Pending { project, file: None, target: Some(into.clone()), job, ended: None, sent: sent.clone() });
         }
         self.tick_installs(cx);
     }

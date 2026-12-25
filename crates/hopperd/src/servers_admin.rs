@@ -9,7 +9,7 @@
 //! the owner's.
 
 use crate::App;
-use crate::api::{ApiResult, bad, not_found, require, require_owner};
+use crate::api::{ApiResult, bad, blocking, not_found, require, require_owner};
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method};
@@ -60,10 +60,6 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/v1/servers/port-check", get(port_check))
         .route("/api/v1/deleted/{name}/restore", put(restore))
         .route("/api/v1/deleted/{name}", axum::routing::delete(purge))
-}
-
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> ApiResult<T> {
-    tokio::task::spawn_blocking(f).await.map_err(bad)?.map_err(|e| bad(format!("{e:#}")))
 }
 
 fn now() -> u64 {
