@@ -1425,7 +1425,7 @@ impl SyncPanel {
     fn restart_due(&self, cx: &App) -> Option<bool> {
         let r = self.server.as_ref()?;
         // Not mid-sync: restarting then would load half the changes.
-        if !self.online(cx) || self.syncing(cx) {
+        if !self.online(cx) || self.syncing(cx) || !self.acting.is_empty() {
             return None;
         }
         let control = self.control.read(cx);
@@ -3067,7 +3067,8 @@ impl SyncPanel {
                 } else {
                     SharedString::from(format!("Makes the server's mods match this instance (leaving client-only ones out), and installs the pack's NeoForge on it if needed. Asks first; replaced files go to {}.", self.kept_in()))
                 })
-                .disabled(held)
+                // A row on its way would be sent twice.
+                .disabled(held || !self.acting.is_empty())
                 .on_click(cx.listener(|this, _, w, cx| this.confirm_update(w, cx)))
         });
         let key = widgets::fit_key([format!("{:?} {n_sel} {to_change}", picks.iter().map(|s| s.label()).collect::<Vec<_>>()).as_str()]);
