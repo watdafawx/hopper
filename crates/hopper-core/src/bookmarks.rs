@@ -123,6 +123,8 @@ pub fn merge_lookup(saved: &cf::Mod, looked_up: anyhow::Result<cf::Mod>) -> cf::
     if full.download_count == 0.0 {
         full.download_count = saved.download_count;
     }
+    // Saved from Data packs: the project's own page calls it a mod.
+    crate::modrinth::browse_as(&mut full, saved.class_id.unwrap_or(0));
     if full.class_id.is_none() {
         full.class_id = saved.class_id;
     }

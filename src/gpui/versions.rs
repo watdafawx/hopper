@@ -278,7 +278,9 @@ impl VersionsView {
                     } else {
                         cf::Loader::Any
                     };
-                    hopper::source::files_checked(pid, &inst.game_version, loader, hopper::sources::Check::Manual).unwrap_or_default()
+                    let mut all = hopper::source::files_checked(pid, &inst.game_version, loader, hopper::sources::Check::Manual).unwrap_or_default();
+                    hopper::modrinth::only_data_pack_files(pid, class, &mut all);
+                    all
                 })
                 .await;
             this.update(cx, |this, cx| {

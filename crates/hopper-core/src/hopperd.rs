@@ -865,6 +865,12 @@ impl Client {
         crate::relay_view::RelayView::parse(&self.get(&Self::server_path(id, "/vps-relay")).ok()?)
     }
 
+    /// Where data packs can go on a server, as its own Browse lists them:
+    /// (label, folder relative to the server).
+    pub fn datapack_folders(&self, id: &str) -> anyhow::Result<Vec<(String, String)>> {
+        Ok(parse_datapack_folders(&self.get(&format!("/browse/target?into={}", enc(id)))?))
+    }
+
     /// `/fs/{id}` + `rest`, with the id encoded.
     pub fn fs_path(id: &str, rest: &str) -> String {
         format!("/fs/{}{rest}", enc(id))
@@ -2480,8 +2486,24 @@ pub fn device_name() -> String {
     format!("Hopper on {host}")
 }
 
+fn parse_datapack_folders(target: &Value) -> Vec<(String, String)> {
+    let dirs = target["datapack_dirs"].as_array().into_iter().flatten();
+    dirs.filter_map(|d| Some((d["label"].as_str()?.to_string(), d["path"].as_str()?.to_string()))).collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_servers_data_pack_folders() {
+        let v = serde_json::json!({ "datapack_dirs": [
+            { "label": "World: world (active)", "path": "world/datapacks" },
+            { "label": "Paxi: every world (config/paxi/datapacks)", "path": "config/paxi/datapacks" },
+        ] });
+        let dirs = super::parse_datapack_folders(&v);
+        assert_eq!(dirs.iter().map(|d| d.1.as_str()).collect::<Vec<_>>(), ["world/datapacks", "config/paxi/datapacks"]);
+        assert!(super::parse_datapack_folders(&serde_json::json!({})).is_empty());
+    }
+
     use super::*;
 
     /// The live test (2026-12-18): a big pack's compared plan was 3 MB, the

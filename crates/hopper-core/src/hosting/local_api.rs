@@ -181,7 +181,9 @@ impl LocalApi {
             (Method::Put, "/text") => {
                 let p = body["path"].as_str().unwrap_or_default();
                 let content = body["content"].as_str().unwrap_or_default();
-                Ok(json!(files::write_text(root, p, content, body["modified"].as_u64(), body["force"].as_bool().unwrap_or(false))?))
+                let (expected, force) = (body["modified"].as_u64(), body["force"].as_bool().unwrap_or(false));
+                let saved = crate::remotefs::edit_sent(root, Some(p), || files::write_text(root, p, content, expected, force))?;
+                Ok(json!(saved))
             }
             (Method::Post, "/ops") => {
                 let ops: Vec<files::Op> = serde_json::from_value(body["ops"].clone()).context("reading the file operations")?;
@@ -263,20 +265,27 @@ impl LocalApi {
             }
             (Method::Put, ["properties"]) => {
                 let values = serde_json::from_value(body["values"].clone()).context("reading the settings")?;
-                settings_api::save_props(root, values, &Default::default())?;
+                crate::remotefs::edit_sent(root, None, || settings_api::save_props(root, values, &Default::default()))?;
                 Ok(json!({ "ok": true, "restart_needed": self.running() }))
             }
             (Method::Get, ["jvm"]) => settings_api::jvm(root, super::local_panel::total_memory()),
             (Method::Put, ["jvm"]) => {
                 // Only here: a panel doesn't take a path to run over the network.
-                if let Some(java) = body["java"].as_str() {
-                    let java = super::script::console_java(Path::new(java));
-                    let same = super::script::read_launch(root).is_ok_and(|(l, _)| l.java == java);
-                    if !same && !super::version_change::repoint_java(root, &java)? {
+                let java = body["java"].as_str().map(|j| super::script::console_java(Path::new(j)));
+                let java = java.filter(|j| !super::script::read_launch(root).is_ok_and(|(l, _)| l.java == *j));
+                // Nor does an SFTP or FTP server: the path is this PC's.
+                if java.is_some() {
+                    crate::remotefs::local_only(root, "Picking another Java")?;
+                }
+                let edit = serde_json::from_value(body).context("reading the Java settings")?;
+                crate::remotefs::edit_sent(root, None, || {
+                    if let Some(java) = &java
+                        && !super::version_change::repoint_java(root, java)?
+                    {
                         bail!("The server's start script has no java line to change.");
                     }
-                }
-                settings_api::save_jvm(root, serde_json::from_value(body).context("reading the Java settings")?)?;
+                    settings_api::save_jvm(root, edit)
+                })?;
                 Ok(json!({ "ok": true, "restart_needed": self.running() }))
             }
             (Method::Get, ["version"]) => Ok(settings_api::version(root)),

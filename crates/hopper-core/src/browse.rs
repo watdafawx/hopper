@@ -181,8 +181,9 @@ pub fn install_projects(items: &[(cf::Mod, Option<PathBuf>)], browsing: u32, mut
         if job.is_cancelled() {
             break;
         }
-        // An earlier pick needed it: it's in already.
-        if installed_addon(&inst, m).is_some() {
+        // An earlier pick needed it: it's in already. A data pack isn't the
+        // mod of the same project.
+        if m.class_id != Some(cf::CLASS_DATAPACKS) && installed_addon(&inst, m).is_some() {
             done += 1;
             job.file_done(0);
             continue;
