@@ -664,7 +664,9 @@ async fn apply(
     log::info!("{}: updating from {}", e.name, plan.plan.file.display_name);
     let title = format!("{} → {}", e.name, plan.pack.display_name);
     let keep_days = b.keep_days.unwrap_or(KEEP_DAYS);
+    let by = crate::mods_api::changer(&app, &headers, &method);
     let job = spawn(&app, title, move |job| {
+        let _by = hopper_core::actor::batch(&e.root, by);
         let server = hopper_core::server::load(&e.root);
         // The server's own edits this update replaces or removes (conflicts,
         // merges, dropped files, edited ones only the server touched), for
@@ -830,7 +832,9 @@ async fn put_back(
         return Err(bad("Tick the files to put back."));
     }
     let running = e.server.state().is_alive();
+    let by = crate::mods_api::changer(&app, &headers, &method);
     let done = blocking(move || {
+        let _by = hopper_core::actor::batch(&e.root, by);
         let mut inst = crate::mods_api::instance_of(&e)?;
         put_back_files(&mut inst, &b.stamp, &b.files)
     })

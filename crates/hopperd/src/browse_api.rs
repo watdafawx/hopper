@@ -642,7 +642,9 @@ async fn install_into(State(app): State<Arc<App>>, headers: HeaderMap, method: M
     if class == cf::CLASS_MODS {
         crate::mods_api::forget_updates(&e.id);
     }
+    let by = crate::mods_api::changer(&app, &headers, &method);
     let job = crate::pack_api::spawn(&app, format!("Adding to {}", e.name), move |job| {
+        let _by = hopper_core::actor::batch(&e.root, by);
         let inst = crate::mods_api::instance_of(&e)?;
         anyhow::ensure!(
             !inst.game_version.is_empty() || file.is_some(),

@@ -391,7 +391,9 @@ async fn switch(
 ) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
     crate::mods_api::drop_updates_for(&id, std::slice::from_ref(&b.file));
+    let by = crate::mods_api::changer(&app, &headers, &method);
     let job = crate::pack_api::spawn(&app, format!("Switching a mod's source on {}", e.name), move |job| {
+        let _by = hopper_core::actor::batch(&e.root, by);
         let mut inst = crate::mods_api::instance_of(&e)?;
         let file = inst
             .addons

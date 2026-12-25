@@ -188,7 +188,9 @@ async fn add(
         Some(f) => format!("Following a source for {f} on {}", e.name),
         None => format!("Adding {} to {}", b.file, e.name),
     };
+    let by = crate::mods_api::changer(&app, &headers, &method);
     let job = crate::pack_api::spawn(&app, title, move |job| {
+        let _by = hopper_core::actor::batch(&e.root, by);
         let mut inst = instance(&e)?;
         // Looked up again: the file list may have moved on since the
         // browser asked.
@@ -301,7 +303,9 @@ async fn adopt(
     let e = entry(&app, &headers, &method, &id)?;
     allowed(&app)?;
     forget_updates(&id);
+    let by = crate::mods_api::changer(&app, &headers, &method);
     let v = run(move || {
+        let _by = hopper_core::actor::batch(&e.root, by);
         let mut inst = instance(&e)?;
         let a = sources::plan_adopt(&inst, &b.file, &b.link, b.prerelease)?;
         sources::trust(&a.source)?;
@@ -345,7 +349,9 @@ async fn adopt_many(
     allowed(&app)?;
     forget_updates(&id);
     let n = b.items.len();
+    let by = crate::mods_api::changer(&app, &headers, &method);
     let job = crate::pack_api::spawn(&app, format!("Finding sources for {n} mods on {}", e.name), move |job| {
+        let _by = hopper_core::actor::batch(&e.root, by);
         let mut inst = instance(&e)?;
         let mut done = Vec::new();
         for (i, it) in b.items.iter().enumerate() {
@@ -475,7 +481,9 @@ async fn pack_add(
     let e = entry(&app, &headers, &method, &id)?;
     allowed(&app)?;
     let running = e.server.state().is_alive();
+    let by = crate::mods_api::changer(&app, &headers, &method);
     let job = crate::pack_api::spawn(&app, format!("Adding a data pack to {}", e.name), move |job| {
+        let _by = hopper_core::actor::batch(&e.root, by);
         let inst = instance(&e)?;
         // Only the server's own data pack folders, never a path from the browser.
         let dirs = crate::browse_api::datapack_dirs(&inst);
