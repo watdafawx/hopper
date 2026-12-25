@@ -207,8 +207,9 @@ impl FollowReq {
     }
 
     /// The settings record for following it at `root` (`code`: what's
-    /// already applied there, empty until it is).
-    fn recipe(&self, root: &Path, local: &str, code: &str, group: &str) -> FollowedRecipe {
+    /// already applied there, empty until it is; `declined`: the mods from
+    /// links the player said to skip, by `pin_key`).
+    fn recipe(&self, root: &Path, local: &str, code: &str, group: &str, declined: Vec<String>) -> FollowedRecipe {
         FollowedRecipe {
             peer_id: self.peer_id.clone(),
             peer_name: self.peer_name.clone(),
@@ -222,9 +223,15 @@ impl FollowReq {
             at: self.at,
             ended: String::new(),
             group: group.to_string(),
+            declined,
             ..Default::default()
         }
     }
+}
+
+/// [`FollowedRecipe::declined`] for the mods the player said to skip.
+fn declined(skip: &[Pin]) -> Vec<String> {
+    skip.iter().map(hopper::recipe::pin_key).collect()
 }
 
 /// Where a followed pack goes.
@@ -256,6 +263,16 @@ pub struct RecipeApplied {
     /// Whether the folder was checked for what came in (a follow kept in
     /// step with a group): only then does an empty `missing` say all did.
     pub checked: bool,
+}
+
+/// What becomes of the packs from someone who isn't a friend any more
+/// (`stay`), said of the right ones when others still come through a group.
+fn lost_packs(in_group: bool, stay: &str) -> String {
+    if in_group {
+        format!("Packs you got only from them {stay} Packs you share in a group keep changing.")
+    } else {
+        format!("Packs you got from them {stay}")
+    }
 }
 
 /// Now, in unix seconds.
@@ -308,7 +325,7 @@ pub fn redeem(store: &Entity<Store>, text: &str, window: &mut Window, cx: &mut A
             let s = s2.read(cx);
             let root = PathBuf::from(&s.settings().instances_root);
             let mb = s.mailbox.clone();
-            let (code, invite) = (code.clone(), invite.clone());
+            let (code, invite, declined) = (code.clone(), invite.clone(), declined(&skip));
             s.spawn_job("Installing a pack from a friend", move |job| {
                 job.announce();
                 let inst = hopper::sharecode::install_share(&root, &share, job)?;
@@ -334,7 +351,7 @@ pub fn redeem(store: &Entity<Store>, text: &str, window: &mut Window, cx: &mut A
                             code: code.clone(),
                             ..Default::default()
                         };
-                        Ok(Msg::Followed(Box::new(req.recipe(&inst.root, &inst.id, &code, ""))))
+                        Ok(Msg::Followed(Box::new(req.recipe(&inst.root, &inst.id, &code, "", declined))))
                     }
                     Ok(_) => Ok(Msg::installed(inst.root, &[], None)),
                     Err(e) if mailbox::failure(&e) == mailbox::Failure::InviteUnknown => {
@@ -578,10 +595,11 @@ impl Store {
     pub fn remove_friend(&mut self, id: &str, cx: &mut Context<Self>) {
         let name = self.friend_name(id);
         let (id, id2) = (id.to_string(), id.to_string());
+        let packs = lost_packs(self.shares_group_packs(&id), "stay on your PC as they are.");
         self.mailbox_do(
             move |mb| {
                 mb.remove(&id)?;
-                Ok(format!("Removed {name}. Packs you got from them stay on your PC as they are."))
+                Ok(format!("Removed {name}. {packs}"))
             },
             move |s, cx| s.lost_friend(&id2, cx),
             cx,
@@ -1594,12 +1612,10 @@ impl Store {
             Kind::Joined if fresh => self.got_joined(e, cx),
             Kind::Unfriended => {
                 let who = if e.from_name.is_empty() { "A friend".to_string() } else { e.from_name.clone() };
+                let packs = lost_packs(self.shares_group_packs(&e.from), "stay on your PC but won't change any more.");
                 self.lost_friend(&e.from, cx);
                 if fresh {
-                    cx.emit(StoreEvent::Notice(
-                        format!("{who} removed you as a friend. Packs you got from them stay on your PC but won't change any more."),
-                        false,
-                    ));
+                    cx.emit(StoreEvent::Notice(format!("{who} removed you as a friend. {packs}"), false));
                 }
             }
             Kind::Joined | Kind::Other => {}
@@ -1717,6 +1733,15 @@ impl Store {
             None => cx.emit(StoreEvent::Notice(format!("{who} is now your friend."), false)),
         }
         self.drop_invite(&e.inst);
+    }
+
+    /// Whether a pack of this friend's still comes here once they aren't a
+    /// friend any more: through a group someone else made (the service takes
+    /// them, or this PC, out of the ones either of the two made).
+    fn shares_group_packs(&self, id: &str) -> bool {
+        let me = self.mailbox_id();
+        let stays = |gid: &String| self.settings.friend_groups.iter().any(|g| g.id == *gid && g.owner != id && g.owner != me && g.members.iter().any(|m| m == id));
+        self.mailbox_recipes.iter().any(|r| r.from == id && r.groups.iter().any(stays))
     }
 
     /// A friend is gone (removed here or there): their direct shares stop,
@@ -1848,8 +1873,8 @@ impl Store {
                 let local = self.instance(&root).map(|i| i.id.clone()).unwrap_or_default();
                 // What was applied there before stays until this applies,
                 // so a failed apply still shows the update waiting.
-                let before = self.follow_at(&root).map(|f| f.code.clone()).unwrap_or_default();
-                let f = req.recipe(&root, &local, &before, group);
+                let (before, said) = self.follow_at(&root).map(|f| (f.code.clone(), f.declined.clone())).unwrap_or_default();
+                let f = req.recipe(&root, &local, &before, group, skip.as_deref().map_or(said, declined));
                 self.update_settings(
                     |st| {
                         st.followed_recipes.retain(|x| Path::new(&x.root) != root);
@@ -1867,13 +1892,16 @@ impl Store {
                         return;
                     }
                 };
+                // Only what the player said counts as an answer: the rest is
+                // still asked about.
+                let said = skip.as_deref().map(declined).unwrap_or_default();
                 let skip = skip.unwrap_or_else(|| {
                     let pins = hopper::sources::carry::to_ask(hopper::sharecode::pins(&share), &[]);
                     hopper::sources::carry::auto_skip(&pins, self.settings.allow_sources)
                 });
                 let (share, note) = hopper::sharecode::without(&share, &skip);
                 let base = PathBuf::from(&self.settings.instances_root);
-                let f = req.recipe(Path::new(""), "", &req.code, group);
+                let f = req.recipe(Path::new(""), "", &req.code, group, said);
                 // Reached through a group: its copy starts from the code kept
                 // below, so only what landed may be in it.
                 let bound = !group.is_empty() || !req.groups.is_empty();
@@ -2768,7 +2796,7 @@ fn in_group_copies(copies: &[PackCopy], f: &FollowedRecipe) -> bool {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's own `test` macro would come with it.
-    use super::{drop_ways, in_group_copies, minutes, newest_codes_only, waiting_line};
+    use super::{FollowReq, declined, drop_ways, in_group_copies, lost_packs, minutes, newest_codes_only, waiting_line};
     use hopper::groupkey::PackCopy;
     use hopper::settings::FollowedRecipe;
     use super::{FriendReads, FRIENDS_FALLBACK, FRIENDS_ON_FOCUS, FRIENDS_RETRY, FRIENDS_SAFETY};
@@ -2777,6 +2805,28 @@ mod tests {
 
     fn rev(s: &str) -> Option<String> {
         Some(s.to_string())
+    }
+
+    /// Mods from links the player skipped when following stay skipped: a
+    /// GitHub release came in by itself on the friend's next change.
+    #[test]
+    fn a_skipped_mod_stays_out_of_the_next_update() {
+        use hopper::sources::{Kind, ModSource, carry};
+        let pin = |repo: &str| carry::Pin {
+            file: "tweaks-1.jar".into(),
+            source: ModSource { kind: Kind::GitHub, url: format!("owner/{repo}"), publisher: format!("owner/{repo}"), ..Default::default() },
+        };
+        let (skipped, other) = (pin("skipped"), pin("other"));
+        let f = FollowReq::default().recipe(std::path::Path::new("x"), "l", "code", "", declined(std::slice::from_ref(&skipped)));
+        let ask = carry::to_ask(vec![skipped.clone(), other], &f.declined);
+        assert_eq!(ask, [skipped.clone()], "the other release just comes in");
+        assert_eq!(carry::auto_skip(&ask, false), [skipped]);
+    }
+
+    #[test]
+    fn a_lost_friend_s_group_packs_are_not_said_to_stop() {
+        assert_eq!(lost_packs(false, "stay."), "Packs you got from them stay.");
+        assert_eq!(lost_packs(true, "stay."), "Packs you got only from them stay. Packs you share in a group keep changing.");
     }
 
     #[test]
