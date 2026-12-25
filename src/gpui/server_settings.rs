@@ -334,34 +334,14 @@ impl ServerSettings {
             .collect();
         let c = hopper::hosting::ports::check_here(port, &used);
         let msg = c.message(port, "this PC")?;
-        let theme = cx.theme();
-        Some(
-            h_flex()
-                .max_w(rems(28.))
-                .gap_2()
-                .p_2()
-                .rounded(px(crate::theme::RADIUS))
-                .bg(theme.warning.opacity(0.08))
-                .text_sm()
-                .flex_wrap()
-                .child(widgets::notice_words(msg))
-                .when_some(c.suggest, |r, s| {
-                    r.child(
-                        Button::new("settings-port-free")
-                            .outline()
-                            .small()
-                            .label(format!("Use {s}"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(i) = this.inputs.get("server-port") {
-                                    i.update(cx, |i, cx| i.set_value(s.to_string(), window, cx));
-                                }
-                                this.values.insert("server-port", s.to_string());
-                                cx.notify();
-                            })),
-                    )
-                })
-                .into_any_element(),
-        )
+        let use_free = cx.listener(|this, s: &u16, window, cx| {
+            if let Some(i) = this.inputs.get("server-port") {
+                i.update(cx, |i, cx| i.set_value(s.to_string(), window, cx));
+            }
+            this.values.insert("server-port", s.to_string());
+            cx.notify();
+        });
+        Some(crate::panel_tabs::port_notice(msg, c.suggest, use_free, cx).max_w(rems(28.)).into_any_element())
     }
 
     fn field(&self, spec: &'static hopper::hosting::PropSpec, rem: Pixels, cx: &mut Context<Self>) -> Field {

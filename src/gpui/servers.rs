@@ -2329,6 +2329,7 @@ impl ServersView {
                 pack_version = Some(v);
             }
         }
+        let relay_checks = self.control.read(cx).relay_checks(&s.root);
         // server.properties, in words (the MOTD is in the header).
         for (key, label) in [
             ("max-players", "Max players"),
@@ -2342,6 +2343,8 @@ impl ServersView {
             let Some(v) = s.properties.get(key).map(|v| v.trim()).filter(|v| !v.is_empty()) else { continue };
             let v = match key {
                 "view-distance" => format!("{v} chunks"),
+                // As the web panel's Overview: Off alone reads as if anyone could join.
+                "online-mode" if relay_checks => format!("{} · checked by the relay", if v == "true" { "On" } else { "Off" }),
                 "online-mode" | "white-list" => if v == "true" { "On" } else { "Off" }.to_string(),
                 "level-name" | "max-players" => hopper::instance_ops::strip_formatting(v),
                 // "hard" → "Hard", as the game's menus say it.
