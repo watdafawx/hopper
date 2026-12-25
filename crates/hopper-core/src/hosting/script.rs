@@ -409,17 +409,9 @@ pub fn minecraft_version(root: &Path, script: &str) -> Option<String> {
     if let Some(c) = re_forge.captures(script) {
         return Some(c[1].to_string());
     }
-    let re_neo = regex::Regex::new(r"neoforged/neoforge/(\d+)\.(\d+)\.").ok()?;
-    if let Some(c) = re_neo.captures(script) {
-        let (a, b): (u32, u32) = (c[1].parse().ok()?, c[2].parse().ok()?);
-        // 21.1.x is for 1.21.1; from 26.1 on the versions match Minecraft's.
-        return Some(if a >= 26 {
-            format!("{a}.{b}")
-        } else if b == 0 {
-            format!("1.{a}")
-        } else {
-            format!("1.{a}.{b}")
-        });
+    let re_neo = regex::Regex::new(r"neoforged/neoforge/([\d.]+)").ok()?;
+    if let Some(mc) = re_neo.captures(script).and_then(|c| crate::server_mods::mc_for_neoforge(&c[1])) {
+        return Some(mc);
     }
     // Old Forge's jar (forge-1.12.2-14.23.5.2860.jar) and Fabric's
     // installer jar (fabric-server-mc.1.20.1-loader.0.18.1-launcher...).
@@ -587,6 +579,15 @@ mod tests {
 
     fn jvm() -> JvmArgs {
         JvmArgs::new(4096, JvmPreset::Plain, 21)
+    }
+
+    #[test]
+    fn neoforge_versions_name_their_minecraft() {
+        let mc = |v: &str| minecraft_version(Path::new(""), &format!("java @libraries/net/neoforged/neoforge/{v}/win_args.txt nogui"));
+        for (v, want) in [("21.1.200", "1.21.1"), ("21.0.167", "1.21"), ("26.1.0.5-beta", "26.1"), ("26.1.2.130", "26.1.2")] {
+            assert_eq!(mc(v).as_deref(), Some(want), "{v}");
+            assert_eq!(crate::server::loader_facts(&format!("neoforge {v}")).1.as_deref(), Some(want), "{v}");
+        }
     }
 
     #[test]
