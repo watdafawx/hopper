@@ -7997,7 +7997,8 @@ fn total_label(n: u32) -> String {
 
 #[cfg(test)]
 mod server_install_tests {
-    use super::*;
+    // Not `super::*`: that brings GPUI's own `test` attribute with it.
+    use super::{cf, server_install_body};
 
     #[test]
     fn a_data_packs_folder_goes_to_the_server() {
