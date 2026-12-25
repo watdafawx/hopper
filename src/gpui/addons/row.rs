@@ -605,7 +605,9 @@ It stays disabled after updating: turn it on in the On column.")
                 (self.store.clone(), r, a.project_id, a.file_name.clone(), share)
             });
         let (pid_menu, update_file) = (a.project_id, update.map(|u| u.file.clone()));
-        let (page, locked, mr, has_project) = (
+        // "Open in Browse" also goes to the pack's mod a row only shows as.
+        let (browse, page, locked, mr, has_project) = (
+            a.shown_project(),
             a.page.clone(),
             a.locked,
             !a.mr_project.is_empty(),
@@ -623,7 +625,7 @@ It stays disabled after updating: turn it on in the On column.")
             page,
             update_file,
             reset_cfg,
-            (pid_menu, locked, mr, has_project, global, on, !global && !self.remote && self.class != cf::CLASS_DATAPACKS),
+            (pid_menu, browse, locked, mr, has_project, global, on, !global && !self.remote && self.class != cf::CLASS_DATAPACKS),
             update.map(|u| (u.versions(), u.file.file_name.clone(), vlocked)),
             src_menu,
             keep_menu,
