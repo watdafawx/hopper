@@ -649,12 +649,9 @@ impl WorldsView {
         let picked = self.sel.contains(&key);
         // A Hopper Server's worlds go to its trash; the rest to Recently deleted.
         let panel_trash = self.target().is_some();
-        let rel = w
-            .dir
-            .join("datapacks")
-            .strip_prefix(&root)
-            .map(|r| r.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_default();
+        // A Hopper Server's world is already just its name, not under `root`.
+        let packs_dir = w.dir.join("datapacks");
+        let rel = packs_dir.strip_prefix(&root).unwrap_or(&packs_dir).to_string_lossy().replace('\\', "/");
         let caption = self.world_caption(w);
         let running = self.running;
         let busy = self.busy.is_some();
