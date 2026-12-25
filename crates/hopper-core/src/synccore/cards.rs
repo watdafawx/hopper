@@ -866,6 +866,8 @@ mod tests {
         assert_eq!(cards(&e)[0].headline, "noah moved the pack back to 26.4.0.");
         // The move to the version it left said its number.
         let up = Change { why: to("26.7.0", false), ..pack_move("noah", 1, "cf:9/100", "cf:9/200") };
+        let mut back = back;
+        back.seen.0.insert("noah".into(), 1);
         let mut e = engine_with(vec![up, back], 200);
         e.applied.insert(Key::Pack, Value::Text("cf:9/200".into()));
         let c = cards(&e).into_iter().find(|c| c.risk == Risk::PackBack).expect("the card");
