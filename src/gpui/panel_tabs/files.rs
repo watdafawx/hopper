@@ -744,7 +744,7 @@ impl FilesTab {
                 .footer(
                     DialogFooter::new()
                         .child(DialogClose::new().child(Button::new("upload-cancel").outline().label("Cancel")))
-                        .child(div().child(skip))
+                        .child(div().size_full().child(skip))
                         .child(DialogAction::new().child(Button::new("upload-replace").primary().label("Replace"))),
                 )
                 .on_ok(move |_, window, cx| {
