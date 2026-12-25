@@ -388,6 +388,7 @@
   .pill-w.running { color: var(--ink-green); background: var(--green-dim); }
   .pop { position: absolute; z-index: 70; top: calc(100% + 4px); right: 0; width: 290px; display: flex; flex-direction: column; }
   .d { display: block; }
+  .pop .menu-item.bad { color: var(--red-text); }
   .c-end { gap: 2px; justify-content: flex-end; }
   .ib { color: var(--muted); padding: 3px; border-radius: var(--radius); display: grid; }
   .ib:hover:not(:disabled) { color: var(--text); background: #ffffff10; }
