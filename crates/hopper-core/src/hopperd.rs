@@ -822,6 +822,15 @@ impl Client {
         self.follow(&id, job)
     }
 
+    /// [`Client::run_job`] for a DELETE; a panel that just answers is done.
+    pub fn delete_job(&self, path: &str, job: &crate::jobs::Job) -> anyhow::Result<Value> {
+        let v = self.delete(path)?;
+        match job_id(&v) {
+            Some(id) => self.follow(&id, job),
+            None => Ok(v),
+        }
+    }
+
     /// `/servers/{id}` + `rest`, with the id encoded.
     pub fn server_path(id: &str, rest: &str) -> String {
         format!("/servers/{}{rest}", enc(id))
@@ -1771,6 +1780,8 @@ pub trait PanelApi: Send + Sync {
     fn delete(&self, path: &str) -> anyhow::Result<Value>;
     /// A POST that starts a job, followed until it ends; its result.
     fn run_job(&self, path: &str, body: Value, job: &crate::jobs::Job) -> anyhow::Result<Value>;
+    /// A DELETE that may take a while, followed until it ends.
+    fn delete_job(&self, path: &str, job: &crate::jobs::Job) -> anyhow::Result<Value>;
     /// Copies `local` to `rel` in the server folder, replacing what's there.
     fn upload(&self, id: &str, local: &Path, rel: &str) -> anyhow::Result<()>;
     /// Copies `rel` in the server folder to `local`.
@@ -1800,6 +1811,9 @@ impl PanelApi for Client {
     }
     fn run_job(&self, path: &str, body: Value, job: &crate::jobs::Job) -> anyhow::Result<Value> {
         Client::run_job(self, path, body, job)
+    }
+    fn delete_job(&self, path: &str, job: &crate::jobs::Job) -> anyhow::Result<Value> {
+        Client::delete_job(self, path, job)
     }
     fn upload(&self, id: &str, local: &Path, rel: &str) -> anyhow::Result<()> {
         Client::upload(self, id, local, rel)
