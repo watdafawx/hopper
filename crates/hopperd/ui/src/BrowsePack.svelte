@@ -632,8 +632,7 @@
 </div>
 
 {#if menu}
-  {@const r = menu.r}
-  <BrowseMenu at={menu} onClose={() => (menu = null)} onOpen={() => openProject(r)} />
+  <BrowseMenu at={menu} onClose={() => (menu = null)} onOpen={openProject} />
 {/if}
 
 {#if viewer >= 0 && p}

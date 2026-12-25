@@ -1134,8 +1134,9 @@ async fn crash_put_back(
             .ok_or_else(|| anyhow::anyhow!("The crash doesn't name a change to {}.", b.file))?;
         let back = hopper_core::crashdetect::put_back(&root, ch)?;
         let name = back.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        // The mod list's entry follows the jar that's back.
-        if let Some(mut inst) = hopper_core::instances::load(&root)
+        // The mod list's entry follows the jar that's back. As saved: `load`
+        // would drop the entry, its jar having just left.
+        if let Some(mut inst) = hopper_core::instances::read_saved(&root)
             && let Some(a) = inst.addons.iter_mut().find(|a| a.file_name == ch.file_name)
         {
             a.file_name = name.clone();

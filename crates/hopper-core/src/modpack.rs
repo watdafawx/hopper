@@ -395,6 +395,7 @@ pub fn ready_downloads(inst_root: &Path, dir: &Path) -> Vec<(Pending, PathBuf)> 
 /// its folder (replacing that project's old file), gets its entry, leaves
 /// the pending list and is deleted from Downloads. Returns the names placed.
 pub fn place_downloads(inst: &mut Instance, dir: &Path) -> anyhow::Result<Vec<String>> {
+    let _edit = crate::instances::edit_lock(&inst.root);
     let ready = ready_downloads(&inst.root, dir);
     let mut placed = Vec::new();
     // Each file lands as part of the action that asked for it (a follow, an
@@ -2290,6 +2291,8 @@ fn apply_pack(
     // The jars this pack ships in its overrides, written below: the pack's
     // own, so an update keeps their records and the files are replaced.
     let shipped = shipped_set(zip_path);
+    // Nothing else changes the mods until the moved files are saved.
+    let edit = crate::instances::edit_lock(&inst.root);
     commit(inst, staged, |a| {
         (a.from_pack || overrides.is_some_and(|o| o.wipe))
             && !wanted.contains_key(&a.project_id)
@@ -2303,6 +2306,7 @@ fn apply_pack(
     set_pending(&inst.root, pending)?;
     // The files moved: record them before anything else can fail.
     inst.save()?;
+    drop(edit);
 
     let mut stash = overrides.map(|_| Stash::new(&inst.root));
     prepare_overrides(&mut stash, overrides)?;
@@ -4144,6 +4148,8 @@ fn apply_mrpack_with(
     adopt_kept(inst, overrides);
     // The jars its overrides ship are the pack's own, as in a CurseForge pack.
     let shipped = mr_shipped_set(zip_path, overrides);
+    // Nothing else changes the mods until the moved files are saved.
+    let edit = crate::instances::edit_lock(&inst.root);
     commit(inst, staged, |a| {
         (a.from_pack || overrides.is_some_and(|o| o.wipe))
             && !keep.contains(&a.file_name.to_lowercase())
@@ -4155,6 +4161,7 @@ fn apply_mrpack_with(
     note_pending(job, &pending);
     set_pending(&root, pending)?;
     inst.save()?;
+    drop(edit);
 
     // Overrides, then client overrides on top.
     let mut stash = overrides.map(|_| Stash::new(&root));

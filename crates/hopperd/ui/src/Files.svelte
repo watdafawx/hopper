@@ -616,9 +616,11 @@
     const h = e ? 330 : 220;
     ctx = { x: Math.min(ev.clientX, innerWidth - w - 8), y: Math.min(ev.clientY, innerHeight - h - 8), e };
   }
+  /** Closes the menu, then does `fn` with the row it was for. */
   function act(fn) {
+    const e = ctx.e;
     ctx = null;
-    fn();
+    fn(e);
   }
 
   function showProps(list) {
@@ -978,18 +980,18 @@
 {#if ctx}
   <div class="popover menu ctx" style:left="{ctx.x}px" style:top="{ctx.y}px" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={() => {}}>
     {#if ctx.e}
-      <button class="menu-item" role="menuitem" onclick={() => act(() => open(ctx.e))}><ExternalLink size={13} /><span class="sp">Open</span><kbd>Enter</kbd></button>
-      {#if !ctx.e.dir && (TEXT.test(ctx.e.name) || ctx.e.size < 64 * 1024)}<button class="menu-item" role="menuitem" onclick={() => act(() => openFile(join(ctx.e.name), ctx.e.size))}><FileText size={13} /><span class="sp">Edit as text</span></button>{/if}
+      <button class="menu-item" role="menuitem" onclick={() => act((e) => open(e))}><ExternalLink size={13} /><span class="sp">Open</span><kbd>Enter</kbd></button>
+      {#if !ctx.e.dir && (TEXT.test(ctx.e.name) || ctx.e.size < 64 * 1024)}<button class="menu-item" role="menuitem" onclick={() => act((e) => openFile(join(e.name), e.size))}><FileText size={13} /><span class="sp">Edit as text</span></button>{/if}
       <button class="menu-item" role="menuitem" onclick={() => act(() => downloadSel())}><Download size={13} /><span class="sp">{selList.length === 1 && !ctx.e.dir ? 'Download' : 'Download as zip'}</span></button>
       {#if /\.jar$/i.test(ctx.e.name) && path.startsWith('mods')}<button class="menu-item" role="menuitem" onclick={() => act(openMods)}><Package size={13} /><span class="sp">Show in Mods tab</span></button>{/if}
       <div class="menu-sep"></div>
       <button class="menu-item" role="menuitem" onclick={() => act(() => cutCopy('move'))}><Scissors size={13} /><span class="sp">Cut</span><kbd>Ctrl+X</kbd></button>
       <button class="menu-item" role="menuitem" onclick={() => act(() => cutCopy('copy'))}><Copy size={13} /><span class="sp">Copy</span><kbd>Ctrl+C</kbd></button>
-      {#if ctx.e.dir && clip.paths.length && clip.sid === sid}<button class="menu-item" role="menuitem" onclick={() => act(() => paste(join(ctx.e.name)))}><ClipboardPaste size={13} /><span class="sp ell">Paste into {ctx.e.name}</span></button>{/if}
+      {#if ctx.e.dir && clip.paths.length && clip.sid === sid}<button class="menu-item" role="menuitem" onclick={() => act((e) => paste(join(e.name)))}><ClipboardPaste size={13} /><span class="sp ell">Paste into {ctx.e.name}</span></button>{/if}
       {#if selList.length === 1}<button class="menu-item" role="menuitem" onclick={() => act(rename)}><Pencil size={13} /><span class="sp">Rename</span><kbd>F2</kbd></button>{/if}
       <button class="menu-item bad" role="menuitem" onclick={() => act(trash)}><Trash2 size={13} /><span class="sp">Move to trash</span><kbd>Del</kbd></button>
       <div class="menu-sep"></div>
-      <button class="menu-item" role="menuitem" onclick={() => act(() => copyPath(join(ctx.e.name)))}><Link size={13} /><span class="sp">Copy path</span></button>
+      <button class="menu-item" role="menuitem" onclick={() => act((e) => copyPath(join(e.name)))}><Link size={13} /><span class="sp">Copy path</span></button>
       <button class="menu-item" role="menuitem" onclick={() => act(() => showProps(selList))}><Info size={13} /><span class="sp">Properties</span><kbd>Alt+Enter</kbd></button>
     {:else}
       <button class="menu-item" role="menuitem" disabled={!clip.paths.length || clip.sid !== sid} onclick={() => act(() => paste())}><ClipboardPaste size={13} /><span class="sp">Paste{clip.paths.length && clip.sid === sid ? ` ${clip.paths.length}` : ''}</span><kbd>Ctrl+V</kbd></button>

@@ -505,7 +505,7 @@ pub(crate) fn ids_for(root: &Path, path: &Path) -> Option<Cand> {
     if let Some(c) = HELD.with(|h| h.borrow_mut().ids(root, base)) {
         return c;
     }
-    let inst = crate::instances::load(root)?;
+    let inst = crate::instances::load_as_saved(root)?;
     let a = inst.addons.iter().find(|a| known(a) && a.file_name.eq_ignore_ascii_case(base))?;
     Some(cand_of(a))
 }
@@ -586,7 +586,7 @@ impl Held {
         // Read again only when the instance changed on disk meanwhile.
         if self.ids.get(root).is_none_or(|(s, _)| *s != stamp) {
             let mut by_file = std::collections::HashMap::new();
-            for a in crate::instances::load(root).into_iter().flat_map(|i| i.addons).filter(known) {
+            for a in crate::instances::load_as_saved(root).into_iter().flat_map(|i| i.addons).filter(known) {
                 // The first entry of a name wins, as in `ids_for`.
                 by_file.entry(a.file_name.to_ascii_lowercase()).or_insert_with(|| cand_of(&a));
             }
@@ -1701,7 +1701,12 @@ pub fn count_since(root: &Path, since: i64) -> (usize, i64) {
 /// Everything set aside in an instance, newest first.
 pub fn list(root: &Path) -> Vec<Set> {
     let base = root.join(crate::sync::BACKUP_DIR);
-    let inst = crate::instances::load(root);
+    // Mods whose jars are gone are left out here only, not saved: "Undo those
+    // changes" lists History while it still swaps jars.
+    let inst = crate::instances::load_as_saved(root).map(|mut i| {
+        crate::instances::drop_gone_mods(&mut i);
+        i
+    });
     // One folder per action, hundreds of them, each a handful of small
     // reads: the disk's wait, not the work, is what takes the time, so the
     // folders are read side by side.

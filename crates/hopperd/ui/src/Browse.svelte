@@ -693,12 +693,12 @@
 {#if making}<NewServer preset={making} close={() => (making = null)} />{/if}
 {#if menu && !openSite}
   {@const r = menu.r}
-  <BrowseMenu at={menu} onClose={() => (menu = null)} onOpen={() => open(r)}>
+  <BrowseMenu at={menu} onClose={() => (menu = null)} onOpen={(r) => open(r)}>
     {#snippet extra(act)}
       {#if type === 'modpacks'}
-        {#if session.owner}<button class="menu-item" role="menuitem" onclick={() => act(() => (making = preset(r)))}><Plus size={14} />Make a server</button>{/if}
+        {#if session.owner}<button class="menu-item" role="menuitem" onclick={() => act((r) => (making = preset(r)))}><Plus size={14} />Make a server</button>{/if}
       {:else if !busy[r.source + ':' + r.id] && (!r.installed || r.installed.update) && canAdd(r)}
-        <button class="menu-item" role="menuitem" onclick={() => act(() => install(r))}><Download size={14} />{r.installed ? 'Update' : `Install into ${target.name}`}</button>
+        <button class="menu-item" role="menuitem" onclick={() => act((r) => install(r))}><Download size={14} />{r.installed ? 'Update' : `Install into ${target.name}`}</button>
       {/if}
     {/snippet}
   </BrowseMenu>
