@@ -2655,6 +2655,11 @@ impl ServersView {
                 )
             })
 
+            .when(self.tab == TAB_BACKUPS, |c| {
+                let running = pstats.as_ref().is_some_and(|p| p.running || p.starting) || self.store.read(cx).status(&s.root).is_some_and(|st| st.ms().is_some());
+                self.p_backups.update(cx, |v, cx| v.set_running(running, cx));
+                c
+            })
             .when(remote && matches!(self.tab, TAB_FILES | TAB_MODS | TAB_PLAYERS | TAB_BACKUPS | TAB_SCHEDULE | TAB_SETTINGS), |c| {
                 let body: AnyElement = match &self.target {
                     Some(Err(e)) => widgets::empty_state(IconName::TriangleAlert, "Can't reach this panel", Some(e.clone().into()), cx)

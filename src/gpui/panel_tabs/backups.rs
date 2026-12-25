@@ -223,6 +223,8 @@ pub struct BackupsTab {
     /// rows fold by it.
     list_w: std::rc::Rc<std::cell::Cell<f32>>,
     target: Option<Target>,
+    /// The server is up: a restore waits for it to stop.
+    running: bool,
     data: Load<Data>,
     note: Entity<InputState>,
     /// What the panel is doing (making or restoring), while it does it.
@@ -443,6 +445,7 @@ impl BackupsTab {
             store,
             list_w: Default::default(),
             target: None,
+            running: false,
             data: Load::Waiting,
             note,
             busy: None,
@@ -493,6 +496,13 @@ impl BackupsTab {
         self.target = Some(target);
         self.reload(cx);
         cx.notify();
+    }
+
+    pub fn set_running(&mut self, running: bool, cx: &mut Context<Self>) {
+        if self.running != running {
+            self.running = running;
+            cx.notify();
+        }
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -1400,8 +1410,9 @@ impl BackupsTab {
                     .small()
                     .icon(IconName::RotateCcw)
                     .when(fit.restore_word, |b| b.label("Restore"))
-                    .when(!fit.restore_word, |b| b.tooltip("Restore"))
-                    .disabled(busy)
+                    .when(!fit.restore_word && !self.running, |b| b.tooltip("Restore"))
+                    .when(self.running, |b| b.tooltip("Stop the server first"))
+                    .disabled(busy || self.running)
                     .on_click(cx.listener(move |t, _, w, cx| t.ask_restore(b2.clone(), vec![], w, cx))),
             )
             .map(|r| {
@@ -1702,7 +1713,8 @@ impl BackupsTab {
                         .small()
                         .icon(IconName::RotateCcw)
                         .label(if picked == 0 { "Restore selected".to_string() } else { format!("Restore selected ({picked})") })
-                        .disabled(picked == 0 || busy)
+                        .disabled(picked == 0 || busy || self.running)
+                        .when(self.running, |b| b.tooltip("Stop the server first"))
                         .on_click(cx.listener(move |t, _, w, cx| {
                             let mut paths: Vec<String> = t.picked.keys().iter().cloned().collect();
                             paths.sort();
