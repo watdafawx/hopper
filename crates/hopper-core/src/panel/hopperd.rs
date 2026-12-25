@@ -1,7 +1,7 @@
 //! Hopper Server as a [`ServerPanel`]: the Servers page and Library's
 //! Server tab drive it like Crafty or MCSS, through hopperd's API.
 
-use super::{PanelAction, PanelServer, PanelStats, ServerPanel};
+use super::{Moved, PanelAction, PanelServer, PanelStats, ServerPanel};
 use crate::hopperd::Client;
 use anyhow::Context as _;
 use serde_json::Value;
@@ -77,8 +77,12 @@ fn start_blocked(v: &Value) -> Option<String> {
     if v["sending"].as_bool() == Some(true) {
         return Some("Its files are being sent to another panel. Start it once that's done.".into());
     }
-    let to = v["moved"].as_object()?.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).unwrap_or("another panel");
-    Some(format!("This copy was moved to {to}. Choose Keep using this copy to start it here."))
+    moved(v).map(|m| crate::hosting::process::moved_why(&m.to))
+}
+
+/// The summary's moved mark.
+fn moved(v: &Value) -> Option<Moved> {
+    v["moved"].is_object().then(|| Moved::read(&v["moved"]))
 }
 
 /// hopperd's server summary as Hopper's stats.
@@ -109,6 +113,7 @@ fn stats_from(v: &Value, total_mem: u64) -> PanelStats {
         icon: v["icon"].as_u64(),
         stopping: state == "stopping",
         start_blocked: start_blocked(v),
+        moved: moved(v),
         mods_stamp: v["mods_stamp"].as_u64(),
         // Older Hopper Servers don't say: no notice for them.
         rcon_off: v["rcon"].as_bool() == Some(false),
@@ -181,6 +186,11 @@ impl ServerPanel for HopperServer {
         Ok(())
     }
 
+    fn keep_copy(&self, id: &str) -> anyhow::Result<()> {
+        self.client.delete(&format!("/servers/{}/moved", enc(id)))?;
+        Ok(())
+    }
+
     fn accept_eula(&self, id: &str) -> anyhow::Result<()> {
         self.client.post(&format!("/servers/{}/eula", enc(id)), serde_json::json!({}))?;
         Ok(())
@@ -231,6 +241,8 @@ mod tests {
             start_blocked(&json!({ "moved": { "to": "vm-a", "at": 1 } })).unwrap(),
             "This copy was moved to vm-a. Choose Keep using this copy to start it here."
         );
+        assert_eq!(moved(&json!({ "moved": null })), None);
+        assert_eq!(moved(&json!({ "moved": { "to": "vm-a", "at": 7 } })), Some(Moved { to: "vm-a".into(), at: 7 }));
     }
 
     #[test]

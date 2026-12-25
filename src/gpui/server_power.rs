@@ -16,12 +16,30 @@ use std::sync::Arc;
 /// one toast.
 struct EulaToast;
 
+/// Marks the "this copy was moved" toast, one per server.
+struct MovedToast;
+
 /// A power action that failed, as a toast. Plain words for what went wrong
 /// (the raw error goes to the log). When the server only needs the Minecraft
 /// EULA accepted, the toast has an Accept button that accepts it and starts
-/// the server, so the player doesn't hunt for eula.txt.
+/// the server, so the player doesn't hunt for eula.txt. A copy that was moved
+/// away has Keep using this copy.
 pub fn failed(e: &anyhow::Error, name: &str, panel: Arc<dyn ServerPanel>, id: String, window: &mut Window, cx: &mut App) {
     let text = format!("{e:#}");
+    if hopper::hosting::process::is_moved_refusal(&text) {
+        let name = name.to_string();
+        let note = Notification::warning(hopper::plain_error::plain(text))
+            .id1::<MovedToast>(SharedString::from(id.clone()))
+            .action_below(move |_, _, cx| {
+                let (panel, id, name) = (panel.clone(), id.clone(), name.clone());
+                Button::new("toast-keep-copy").label(KEEP_COPY).primary().on_click(cx.listener(move |note, _, window, cx| {
+                    note.dismiss(window, cx);
+                    keep_copy(panel.clone(), id.clone(), name.clone(), window, cx).detach();
+                }))
+            });
+        window.push_notification(note, cx);
+        return;
+    }
     if !hopper::hosting::eula_needed(&text) {
         log::warn!("{name}: {text}");
         window.push_notification(Notification::error(hopper::plain_error::plain(text)), cx);
@@ -40,6 +58,26 @@ pub fn failed(e: &anyhow::Error, name: &str, panel: Arc<dyn ServerPanel>, id: St
         }))
     });
     window.push_notification(note, cx);
+}
+
+pub const KEEP_COPY: &str = "Keep using this copy";
+
+/// Keeps a moved server's old copy, in the web panel's words. No question
+/// first, as there: it only lets the server start again.
+pub fn keep_copy(panel: Arc<dyn ServerPanel>, id: String, name: String, window: &mut Window, cx: &mut App) -> Task<()> {
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        let r = cx.background_spawn(async move { panel.keep_copy(&id) }).await;
+        handle
+            .update(cx, |_, window, cx| {
+                let note = match r {
+                    Ok(()) => Notification::success(format!("{name} can start here again.")),
+                    Err(e) => Notification::error(hopper::plain_error::plain(format!("{e:#}"))),
+                };
+                window.push_notification(note, cx);
+            })
+            .ok();
+    })
 }
 
 /// Accepts the EULA on the player's click, then starts the server.

@@ -2,6 +2,7 @@
 //! Pterodactyl):
 //! live state and stats, start / stop / restart / kill, and the console.
 
+use crate::notice_slot::{Notice, Tier};
 use crate::store::Store;
 use crate::widgets;
 use gpui_kit::assets::IconName;
@@ -121,9 +122,9 @@ pub struct ServerControl {
     log_days_input: Entity<InputState>,
     /// The server's relay status, from the panel it runs on (None: no relay).
     relay: Option<hopper::relay_view::RelayView>,
-    /// This PC may manage the panel the relay card is from (Test again,
-    /// Relay setup); read once per server.
-    relay_may: bool,
+    /// This PC may manage the server's Hopper Server (the relay card's Test
+    /// again and setup, Keep using this copy); read once per server.
+    may_manage: bool,
     /// "Test again" is running.
     relay_testing: bool,
     _poll: Option<Task<()>>,
@@ -220,7 +221,7 @@ impl ServerControl {
             delay_input,
             log_days_input,
             relay: None,
-            relay_may: false,
+            may_manage: false,
             relay_testing: false,
             _poll: None,
             active: false,
@@ -336,7 +337,7 @@ impl ServerControl {
         self.options = None;
         self.opts_loading = false;
         self.relay = None;
-        self.relay_may = false;
+        self.may_manage = false;
         self.relay_testing = false;
         self._poll = None;
         let Some(panel) = self.the_panel(cx) else {
@@ -391,7 +392,7 @@ impl ServerControl {
             // Test again and the setup (one call, not every poll).
             if let Some(c) = client.clone() {
                 let may = cx.background_spawn(async move { c.get("/auth/me").ok().map(|v| hopper::hopperd::may_manage(&v)) }).await;
-                this.update(cx, |this, _| this.relay_may = may.unwrap_or(false)).ok();
+                this.update(cx, |this, _| this.may_manage = may.unwrap_or(false)).ok();
             }
             loop {
                 let Ok(Some((id, console, full))) = this.update(cx, |this, _| {
@@ -1059,7 +1060,7 @@ impl ServerControl {
         // may manage the panel, and for the panel's own servers (not a node's).
         let relay = self
             .remote(cx)
-            .filter(|r| self.relay_may && hopper::hopperd::node_of(&r.id).is_none())
+            .filter(|r| self.may_manage && hopper::hopperd::node_of(&r.id).is_none())
             .map(|r| {
                 let name = self.root.as_ref().and_then(|root| self.store.read(cx).server(root)).map(|s| s.name.clone()).unwrap_or_default();
                 (self.store.clone(), r, name)
@@ -1103,6 +1104,39 @@ impl ServerControl {
             Some(Ok(s)) if self.id.is_some() && self.root.as_deref() == Some(root) => Some(s),
             _ => None,
         }
+    }
+
+    /// The notice on a server that was moved away, as the web panel words it:
+    /// the copy stays, stopped, until someone keeps using it.
+    pub fn moved_notice(&self, root: &std::path::Path, cx: &mut Context<Self>) -> Option<Notice> {
+        let mark = self.stats_of(root)?.moved.clone()?;
+        let mut n = Notice::new("srv-moved", Tier::Choice, mark.title())
+            .icon(IconName::ArrowRightLeft)
+            .subject("This copy is stopped and kept")
+            .since(mark.at as i64);
+        // Only the owner or a manager decides what happens to the old copy.
+        if self.hosted(cx) || self.may_manage {
+            let view = cx.entity();
+            n = n.primary(move |fit| {
+                crate::notice_slot::main_button(Button::new("srv-keep-copy").small(), fit)
+                    .label(crate::server_power::KEEP_COPY)
+                    .on_click(move |_, window, cx| view.update(cx, |this, cx| this.keep_copy(window, cx)))
+            });
+        }
+        Some(n)
+    }
+
+    fn keep_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(panel), Some(id)) = (self.the_panel(cx), self.id.clone()) else {
+            return;
+        };
+        let kept = crate::server_power::keep_copy(panel, id, self.server_name(cx), window, cx);
+        cx.spawn(async move |this, cx| {
+            kept.await;
+            // Start comes back without waiting for the next poll.
+            this.update(cx, |this, cx| this.poll_now(cx)).ok();
+        })
+        .detach();
     }
 
     /// The action on its way, if any.
@@ -1423,7 +1457,7 @@ impl ServerControl {
             self.root.as_ref().and_then(|root| self.store.read(cx).server(root)).map(|s| s.name.clone()).unwrap_or_default(),
         );
         let actions = crate::relay_card::CardActions {
-            may: self.relay_may,
+            may: self.may_manage,
             testing: self.relay_testing,
             on_test: std::rc::Rc::new(move |_, cx| this.update(cx, |ctl, cx| ctl.test_relay(cx))),
             on_setup: std::rc::Rc::new(move |window, cx| {

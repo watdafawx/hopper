@@ -2233,6 +2233,13 @@ impl LibraryView {
             a.notices(root, cx)
         }));
         notices.extend(hint);
+        // The paired server's, when it was moved away (its Start is off).
+        if self.store.read(cx).server_tools()
+            && let Some(server) = self.store.read(cx).server_of(&inst.root).map(|s| s.root.clone())
+        {
+            let control = self.server.read(cx).control().clone();
+            notices.extend(control.update(cx, |c, cx| c.moved_notice(&server, cx)));
+        }
         notices
     }
 

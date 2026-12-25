@@ -495,9 +495,37 @@ pub const MOVED_MARK: &str = ".hopper-moved.json";
 /// The panel a server was moved to, from its folder's mark ("another
 /// panel" when the mark can't be read).
 pub fn moved_to(root: &Path) -> Option<String> {
+    moved(root).map(|m| m.to)
+}
+
+/// The folder's mark: where the server went and when.
+pub fn moved(root: &Path) -> Option<crate::panel::Moved> {
     let bytes = std::fs::read(root.join(MOVED_MARK)).ok()?;
-    let to = serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(|v| v["to"].as_str().map(str::to_string)).unwrap_or_default();
-    Some(if to.trim().is_empty() { "another panel".into() } else { to })
+    let v = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default();
+    Some(crate::panel::Moved::read(&v))
+}
+
+/// "Keep using this copy": drops the moved mark so the server starts again.
+/// Fine when there is no mark.
+pub fn keep_copy(root: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(root.join(MOVED_MARK)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Ends the reason a moved copy gives for not starting.
+const KEEP_HINT: &str = "Choose Keep using this copy to start it here.";
+
+/// Why a copy moved to `to` doesn't start.
+pub fn moved_why(to: &str) -> String {
+    format!("This copy was moved to {to}. {KEEP_HINT}")
+}
+
+/// Whether an error is that refusal (also as a Hopper Server words it), so it
+/// can offer Keep using this copy.
+pub fn is_moved_refusal(error: &str) -> bool {
+    error.contains(KEEP_HINT)
 }
 
 type StartGuard = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
@@ -517,7 +545,7 @@ pub fn on_start_guard(f: impl Fn(&Path) -> Option<String> + Send + Sync + 'stati
 /// copies of one world running would split it in two.
 pub fn start_blocked(root: &Path) -> Option<String> {
     if let Some(to) = moved_to(root) {
-        return Some(format!("This copy was moved to {to}. Choose Keep using this copy to start it here."));
+        return Some(moved_why(&to));
     }
     let guard = START_GUARD.read().unwrap_or_else(|e| e.into_inner()).clone();
     guard.and_then(|g| g(root))
@@ -1688,6 +1716,21 @@ mod ux {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeping_a_moved_copy_lets_it_start_again() {
+        let dir = std::env::temp_dir().join(format!("hopper-keep-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(MOVED_MARK), r#"{"to":"vm-a","at":7}"#).unwrap();
+        assert_eq!(moved(&dir), Some(crate::panel::Moved { to: "vm-a".into(), at: 7 }));
+        assert!(is_moved_refusal(&start_blocked(&dir).unwrap()));
+        keep_copy(&dir).unwrap();
+        assert_eq!(moved(&dir), None);
+        // No mark left is fine too.
+        keep_copy(&dir).unwrap();
+        assert!(!is_moved_refusal("Its files are being sent to another panel."));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn since_returns_only_new_lines_and_survives_restarts() {
