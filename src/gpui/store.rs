@@ -27,6 +27,7 @@ mod instance_list;
 mod jar_share;
 mod jobs;
 mod mod_files;
+pub(crate) use mod_files::is_pack;
 mod modpack;
 mod only_here;
 mod node_heads;

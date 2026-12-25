@@ -287,6 +287,20 @@ impl LocalApi {
                 Ok(json!({ "ok": true }))
             }
             (Method::Delete, ["worlds", name]) => {
+                worlds::check_name(name)?;
+                let wanted = q.get("backup_first").is_some_and(|v| v == "true");
+                if wanted && *name != worlds::level_name(root) && root.join(name).join("level.dat").is_file() {
+                    let quiet;
+                    let job = match job {
+                        Some(j) => j,
+                        None => {
+                            quiet = crate::jobs::Jobs::default().start("delete");
+                            &quiet
+                        }
+                    };
+                    job.detail(format!("Backing up {name}"));
+                    worlds::backup_world(root, name, Kind::Manual, &format!("Before deleting {name}"), None, job)?;
+                }
                 worlds::delete(root, name, &self.trash())?;
                 Ok(json!({ "ok": true }))
             }
@@ -434,6 +448,9 @@ impl PanelApi for LocalApi {
     }
     fn run_job(&self, path: &str, body: Value, job: &Job) -> anyhow::Result<Value> {
         self.route(Method::Post, path, body, Some(job))
+    }
+    fn delete_job(&self, path: &str, job: &Job) -> anyhow::Result<Value> {
+        self.route(Method::Delete, path, Value::Null, Some(job))
     }
     fn upload(&self, _id: &str, local: &Path, rel: &str) -> anyhow::Result<()> {
         let dest = files::resolve(&self.root, rel)?;
@@ -629,8 +646,10 @@ mod tests {
         assert!(PanelApi::delete(&api, &sp("/worlds/old/datapacks/..")).is_err());
         PanelApi::post(&api, &sp("/worlds/old/activate"), Value::Null).unwrap();
         assert_eq!(worlds::level_name(&root), "old");
-        PanelApi::delete(&api, &sp("/worlds/world")).unwrap();
+        PanelApi::delete(&api, &sp("/worlds/world?backup_first=true")).unwrap();
         assert!(!root.join("world").exists());
+        let kept = PanelApi::get(&api, &sp("/backups")).unwrap();
+        assert_eq!(kept["backups"][0]["note"], "Before deleting world");
         // Files: list, save (old copy to the trash), trash, put back.
         let fp = |r: &str| Client::fs_path(&LocalApi::id_of(&root), r);
         let v = PanelApi::get(&api, &fp("/list?path=")).unwrap();

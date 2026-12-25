@@ -22,7 +22,7 @@ pub struct RemoveDone {
 }
 
 /// Whether a dropped file is a modpack (it becomes a new instance).
-fn is_pack(p: &Path) -> anyhow::Result<bool> {
+pub(crate) fn is_pack(p: &Path) -> anyhow::Result<bool> {
     let lower = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
     Ok(lower.ends_with(".mrpack")
         || lower.ends_with(".zip") && zip::ZipArchive::new(std::fs::File::open(p)?).is_ok_and(|mut z| z.by_name("manifest.json").is_ok()))

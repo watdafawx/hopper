@@ -223,6 +223,8 @@ pub struct BackupsTab {
     /// rows fold by it.
     list_w: std::rc::Rc<std::cell::Cell<f32>>,
     target: Option<Target>,
+    /// The server is up: a restore waits for it to stop.
+    running: bool,
     data: Load<Data>,
     note: Entity<InputState>,
     /// What the panel is doing (making or restoring), while it does it.
@@ -332,6 +334,17 @@ fn plural(n: usize, one: &str) -> String {
     hopper::words::count(n, one)
 }
 
+/// What deleting `n` backups does, in the panel's words: they go to the
+/// server's trash.
+fn delete_text(n: usize, off_site: bool) -> String {
+    let (moves, it, of) = if n == 1 { ("It moves", "it", "it") } else { ("They move", "them", "them") };
+    let mut t = format!("{moves} to the server's trash (Files › Trash) for 30 days, where you can restore {it}. The server itself isn't touched.");
+    if off_site {
+        t.push_str(&format!(" Off-site copies of {of} go once a newer backup is copied."));
+    }
+    t
+}
+
 /// What a finished restore says: the files put back, what undoing it moved to
 /// the trash or left, and how to undo this one (when it made a copy first).
 fn restored_text(j: &Value) -> String {
@@ -432,6 +445,7 @@ impl BackupsTab {
             store,
             list_w: Default::default(),
             target: None,
+            running: false,
             data: Load::Waiting,
             note,
             busy: None,
@@ -482,6 +496,13 @@ impl BackupsTab {
         self.target = Some(target);
         self.reload(cx);
         cx.notify();
+    }
+
+    pub fn set_running(&mut self, running: bool, cx: &mut Context<Self>) {
+        if self.running != running {
+            self.running = running;
+            cx.notify();
+        }
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -721,12 +742,14 @@ impl BackupsTab {
         };
         let n = list.len();
         let title = if n == 1 { format!("Delete the backup from {}?", when(first.at)) } else { format!("Delete {n} backups?") };
+        // Off-site copies only matter where there are places to copy to.
+        let body = delete_text(n, self.data.ready().is_some_and(|d| !d.places.is_empty()));
         let this = cx.entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, list) = (this.clone(), list.clone());
             alert
                 .title(title.clone())
-                .description(if n == 1 { "It can't be brought back." } else { "They can't be brought back." })
+                .description(body.clone())
                 .confirm()
                 .ok_text("Delete")
                 .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
@@ -1387,8 +1410,9 @@ impl BackupsTab {
                     .small()
                     .icon(IconName::RotateCcw)
                     .when(fit.restore_word, |b| b.label("Restore"))
-                    .when(!fit.restore_word, |b| b.tooltip("Restore"))
-                    .disabled(busy)
+                    .when(!fit.restore_word && !self.running, |b| b.tooltip("Restore"))
+                    .when(self.running, |b| b.tooltip("Stop the server first"))
+                    .disabled(busy || self.running)
                     .on_click(cx.listener(move |t, _, w, cx| t.ask_restore(b2.clone(), vec![], w, cx))),
             )
             .map(|r| {
@@ -1689,7 +1713,8 @@ impl BackupsTab {
                         .small()
                         .icon(IconName::RotateCcw)
                         .label(if picked == 0 { "Restore selected".to_string() } else { format!("Restore selected ({picked})") })
-                        .disabled(picked == 0 || busy)
+                        .disabled(picked == 0 || busy || self.running)
+                        .when(self.running, |b| b.tooltip("Stop the server first"))
                         .on_click(cx.listener(move |t, _, w, cx| {
                             let mut paths: Vec<String> = t.picked.keys().iter().cloned().collect();
                             paths.sort();

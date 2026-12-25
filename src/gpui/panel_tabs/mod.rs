@@ -81,6 +81,15 @@ pub fn q(s: &str) -> String {
     hopper::hopperd::enc(s)
 }
 
+/// A failed call as the player reads it; the raw error goes to the log.
+fn said(e: anyhow::Error) -> String {
+    let raw = format!("{e:#}");
+    if hopper::plain_error::is_raw(&raw) {
+        log::warn!("panel: {raw}");
+    }
+    hopper::plain_error::plain(raw)
+}
+
 /// Runs `work` off the UI thread with the target's client, then `done` on
 /// the view with its result (errors as text, ready to show).
 pub fn call<V: 'static, T: Send + 'static>(
@@ -91,7 +100,7 @@ pub fn call<V: 'static, T: Send + 'static>(
 ) {
     let client = t.client.clone();
     cx.spawn(async move |this, cx| {
-        let r = cx.background_spawn(async move { work(&*client).map_err(|e| format!("{e:#}")) }).await;
+        let r = cx.background_spawn(async move { work(&*client).map_err(said) }).await;
         this.update(cx, |v, cx| {
             done(v, r, cx);
             cx.notify();
@@ -112,7 +121,7 @@ pub fn call_in<V: 'static, T: Send + 'static>(
 ) {
     let client = t.client.clone();
     cx.spawn_in(window, async move |this, cx| {
-        let r = cx.background_spawn(async move { work(&*client).map_err(|e| format!("{e:#}")) }).await;
+        let r = cx.background_spawn(async move { work(&*client).map_err(said) }).await;
         this.update_in(cx, |v, window, cx| {
             done(v, r, window, cx);
             cx.notify();

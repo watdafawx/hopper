@@ -201,25 +201,60 @@ impl WorldsView {
         let view = cx.entity();
         let ok = if n == 1 { "Delete world" } else { "Delete worlds" };
         if let Some(t) = target {
+            // A played world can be backed up first, as in the panel's dialog.
+            let played: Vec<(String, u64)> =
+                dirs.iter().filter_map(|d| self.world_at(d)).filter(|w| w.created).map(|w| (w.name.clone(), w.size)).collect();
+            let size = hopper::instance_ops::human_bytes(played.iter().map(|w| w.1).sum());
+            let backup_label = format!("Back {} up first ({size}, Backups tab)", if n == 1 { "it" } else { "them" });
+            let first = std::rc::Rc::new(std::cell::Cell::new(false));
+            let store = self.store.clone();
             window.open_alert_dialog(cx, move |alert, _, _| {
                 let (view, t, names) = (view.clone(), t.clone(), names.clone());
+                let (played, store) = (played.clone(), store.clone());
+                let (f2, f3) = (first.clone(), first.clone());
+                let body = if n == 1 {
+                    "The world moves to the server's trash (Files › Trash), where it can be put back."
+                } else {
+                    "The worlds move to the server's trash (Files › Trash), where they can be put back."
+                };
+                let tick = (!played.is_empty()).then(|| {
+                    Checkbox::new("delete-backup-first").label(backup_label.clone()).checked(f2.get()).on_click(move |v: &bool, window, _| {
+                        f3.set(*v);
+                        window.refresh();
+                    })
+                });
                 alert
                     .title(title.clone())
-                    .description(if n == 1 {
-                        "The world moves to the server's trash (Files › Trash), where it can be put back."
-                    } else {
-                        "The worlds move to the server's trash (Files › Trash), where they can be put back."
-                    })
+                    .description(v_flex().gap_2().child(body).children(tick))
                     .confirm()
                     .ok_text(ok)
                     .ok_variant(ButtonVariant::Danger)
                     .on_ok(move |_, _, cx| {
-                        let paths: Vec<String> = names.iter().map(|n| Self::world_path(&t, n, "")).collect();
-                        let t = t.clone();
-                        view.update(cx, |_, cx| {
-                            crate::panel_tabs::call(cx, &t, move |c| paths.iter().try_for_each(|p| c.delete(p).map(|_| ())), |this: &mut Self, r, cx| {
-                                this.after(r, None, cx)
+                        let first = f2.get();
+                        let paths: Vec<String> = names
+                            .iter()
+                            .map(|n| {
+                                let backup = if first && played.iter().any(|p| p.0 == *n) { "?backup_first=true" } else { "" };
+                                Self::world_path(&t, n, backup)
                             })
+                            .collect();
+                        let t = t.clone();
+                        let title = match names.as_slice() {
+                            [one] => format!("Deleting {one}"),
+                            many => format!("Deleting {} worlds", many.len()),
+                        };
+                        let job = store.read(cx).start_job(title);
+                        view.update(cx, |_, cx| {
+                            crate::panel_tabs::call(
+                                cx,
+                                &t,
+                                move |c| {
+                                    let r = paths.iter().try_for_each(|p| c.delete_job(p, &job).map(|_| ()));
+                                    job.finish(&r);
+                                    r
+                                },
+                                |this: &mut Self, r, cx| this.after(r, None, cx),
+                            )
                         });
                         true
                     })

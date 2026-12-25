@@ -10,9 +10,10 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -672,6 +673,21 @@ impl FilesTab {
             this.update_in(cx, |this, window, cx| this.upload(paths, window, cx)).ok();
         })
         .detach();
+    }
+
+    /// Files dropped on the window while this tab is open go into the folder
+    /// shown, as with Upload. Only with that folder on screen and listed, so
+    /// nothing is replaced without asking.
+    pub fn drop_files(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let files: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
+        let why = if self.view != View::List || self.entries.ready().is_none() {
+            "Open a folder first, then drop the files."
+        } else if files.is_empty() {
+            "Folders can't be dropped here. Drop files."
+        } else {
+            return self.upload(files, window, cx);
+        };
+        window.push_notification(Notification::info(why), cx);
     }
 
     /// Uploads `files` into the folder shown, asking first before replacing.
