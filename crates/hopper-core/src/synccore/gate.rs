@@ -68,7 +68,7 @@ pub fn risks(change: &Change, ctx: &GateCtx) -> Vec<Risk> {
         out.push(Risk::Clash);
     }
     if change.key == Key::Pack {
-        match pack_move(&change.was, &change.now) {
+        match pack_move(change) {
             Some(PackMove::Back) => out.push(Risk::PackBack),
             Some(PackMove::Other) => out.push(Risk::OtherPack),
             None => {}
@@ -158,19 +158,22 @@ enum PackMove {
     Other,
 }
 
-/// "cf:<project>/<file>" -> (project, file id).
-fn pack_parts(v: &Value) -> Option<(&str, u64)> {
+/// "cf:<project>/<file>" or "mr:<project>/<version>" -> (site and project,
+/// file or version).
+fn pack_parts(v: &Value) -> Option<(&str, &str)> {
     let Value::Text(t) = v else { return None };
-    let (project, file) = t.rsplit_once('/')?;
-    Some((project, file.parse().ok()?))
+    t.rsplit_once('/')
 }
 
-fn pack_move(was: &Value, now: &Value) -> Option<PackMove> {
-    let (wp, wf) = pack_parts(was)?;
-    let (np, nf) = pack_parts(now)?;
+fn pack_move(c: &Change) -> Option<PackMove> {
+    let (wp, wf) = pack_parts(&c.was)?;
+    let (np, nf) = pack_parts(&c.now)?;
+    // Modrinth's version ids have no order: the updater's record says it.
+    let said = matches!(c.why, Why::PackUpdate { back: true, .. });
+    let older = np.starts_with("cf:") && matches!((nf.parse::<u64>(), wf.parse::<u64>()), (Ok(n), Ok(w)) if n < w);
     if wp != np {
         Some(PackMove::Other)
-    } else if nf < wf {
+    } else if wf != nf && (older || said) {
         Some(PackMove::Back)
     } else {
         None
@@ -276,6 +279,13 @@ mod tests {
         assert_eq!(env.run(&pack("cf:9/200", "cf:9/100")), vec![Risk::PackBack]);
         assert_eq!(env.run(&pack("cf:9/200", "cf:7/300")), vec![Risk::OtherPack]);
         assert!(env.run(&pack("cf:9/100", "cf:9/200")).is_empty());
+        // A Modrinth pack, and one from the other site: another project asks.
+        assert_eq!(env.run(&pack("mr:AAA/x", "mr:BBB/y")), vec![Risk::OtherPack]);
+        assert_eq!(env.run(&pack("cf:9/200", "mr:BBB/y")), vec![Risk::OtherPack]);
+        // Its versions have no order of their own, so the record says it.
+        assert!(env.run(&pack("mr:AAA/x", "mr:AAA/y")).is_empty());
+        let why = Why::PackUpdate { mode: Default::default(), picks: Default::default(), back: true };
+        assert_eq!(env.run(&Change { why, ..pack("mr:AAA/x", "mr:AAA/y") }), vec![Risk::PackBack]);
         // First pack of a copy (nothing before it) is not a move.
         let first = change("mia", 1, Key::Pack, Value::Gone, Value::Text("cf:9/100".into()));
         assert!(env.run(&first).is_empty());

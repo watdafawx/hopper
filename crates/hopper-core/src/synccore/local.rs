@@ -315,6 +315,37 @@ pub fn is_pack_moving(root: &Path) -> bool {
     PACK_MOVING.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&norm(root))
 }
 
+/// A pack move the player just saved in a group copy.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PackMoved {
+    /// The action it is part of, which its mods' edits carry too.
+    pub batch: String,
+    /// It went to an older version.
+    pub back: bool,
+}
+
+/// The player's last pack move per watched root, for the app's tick.
+static PACK_MOVED: Mutex<BTreeMap<String, PackMoved>> = Mutex::new(BTreeMap::new());
+
+/// Called for every save of an instance (`actor::note_save`): when the
+/// player's action `batch` moved the pack, keeps which action it was and
+/// whether it went back. The app's tick records the pack version from what
+/// it has loaded, where neither can be read any more.
+pub fn note_pack_moved(old: &crate::instances::Instance, new: &crate::instances::Instance, batch: Option<String>) {
+    let (Some(was), Some(now), Some(batch)) = (&old.pack, &new.pack, batch) else { return };
+    if pack_text(was) == pack_text(now) || !with_watched(|w| w.contains_key(&norm(&new.root))) {
+        return;
+    }
+    use crate::file_age::Age;
+    let back = Age::of_pack(was).newer_than(&Age::of_pack(now));
+    PACK_MOVED.lock().unwrap_or_else(|e| e.into_inner()).insert(norm(&new.root), PackMoved { batch, back });
+}
+
+/// Takes what [`note_pack_moved`] kept for `root`.
+pub fn take_pack_moved(root: &Path) -> Option<PackMoved> {
+    PACK_MOVED.lock().unwrap_or_else(|e| e.into_inner()).remove(&norm(root))
+}
+
 /// Takes the queued edits for the app to hand to `Engine::record`.
 pub fn take(root: &Path) -> Vec<Edit> {
     with_watched(|w| {
@@ -346,7 +377,7 @@ pub fn note_pack_dropped(root: &Path, keys: Vec<Key>, own: Option<&str>) {
     match own {
         Some(batch) => {
             for key in keys {
-                let why = Why::PackUpdate { mode: Default::default(), picks: Default::default() };
+                let why = Why::PackUpdate { mode: Default::default(), picks: Default::default(), back: false };
                 note(root, Edit { key, now: Value::PackRemoved, why, batch: batch.to_string() });
             }
         }
@@ -1159,6 +1190,29 @@ mod tests {
         // A mod added already locked comes with its lock.
         let added = save_edits(&[], &[locked], mine);
         assert!(added.iter().any(|e| e.key == Key::Lock("cf:1".into())));
+    }
+
+    #[test]
+    fn a_pack_move_keeps_its_action_and_whether_it_went_back() {
+        use crate::instances::{Instance, PackRef};
+        let root = std::env::temp_dir().join("hopper-local-pack-moved-test");
+        let at = |version: &str, date: &str| Instance {
+            root: root.clone(),
+            pack: Some(PackRef { project_id: crate::modrinth::num_id("AAAAAAAA"), file_id: crate::modrinth::num_id(version), mr_project: "AAAAAAAA".into(), mr_version: version.into(), file_date: date.into(), ..Default::default() }),
+            ..Default::default()
+        };
+        let (old, new) = (at("BBBBBBBB", "2026-01-01T00:00:00Z"), at("CCCCCCCC", "2026-02-01T00:00:00Z"));
+        note_pack_moved(&old, &new, Some("b1".into()));
+        assert_eq!(take_pack_moved(&root), None, "not a group copy");
+        watch(&root);
+        note_pack_moved(&old, &new, None);
+        note_pack_moved(&new, &new, Some("b1".into()));
+        assert_eq!(take_pack_moved(&root), None, "a friend's sync, or no move");
+        note_pack_moved(&old, &new, Some("b1".into()));
+        assert_eq!(take_pack_moved(&root), Some(PackMoved { batch: "b1".into(), back: false }));
+        note_pack_moved(&new, &old, Some("b2".into()));
+        assert_eq!(take_pack_moved(&root), Some(PackMoved { batch: "b2".into(), back: true }));
+        unwatch(&root);
     }
 
     #[test]

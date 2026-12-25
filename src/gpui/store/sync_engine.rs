@@ -406,6 +406,7 @@ impl Store {
             // between two versions until it ends.
             let moving = local::is_pack_moving(&root);
             let edits = if slot.applying || moving { Vec::new() } else { local::take(&root) };
+            let dropped_in = edits.iter().find(|e| matches!(e.why, Why::PackUpdate { .. })).map(|e| e.batch.clone());
             for edit in edits {
                 // The disk already matched this at the last apply: nothing
                 // here changed, so there is no change of the player's to send
@@ -425,6 +426,14 @@ impl Store {
             // hook of their own: a change of them here, not made by an apply,
             // is the player's.
             if !slot.applying && !ahead && !moving {
+                // The pack's version and its loader go out as the action its
+                // mods came in: a friend who is asked about the move waits
+                // with all of it.
+                let pack_moved = matches!((slot.engine.applied.get(&Key::Pack), snap.values.get(&Key::Pack)), (Some(v), Some(now)) if v != now);
+                let mut moved = pack_moved.then(|| local::take_pack_moved(&root)).flatten().unwrap_or_default();
+                if pack_moved && moved.batch.is_empty() {
+                    moved.batch = dropped_in.unwrap_or_else(|| format!("{me}:pack:{now}"));
+                }
                 for key in local::VERSION_KEYS {
                     let Some(now_v) = snap.values.get(&key).cloned() else { continue };
                     match slot.engine.applied.get(&key) {
@@ -435,11 +444,11 @@ impl Store {
                         Some(v) if *v != now_v => {
                             let why = if key == Key::Pack {
                                 let (mode, picks) = slot.pack_mode.take().unwrap_or_default();
-                                Why::PackUpdate { mode, picks }
+                                Why::PackUpdate { mode, picks, back: moved.back }
                             } else {
                                 Why::Player
                             };
-                            slot.engine.record(Edit { key: key.clone(), now: now_v.clone(), why, batch: String::new() }, 0);
+                            slot.engine.record(Edit { key: key.clone(), now: now_v.clone(), why, batch: moved.batch.clone() }, 0);
                             slot.engine.applied.insert(key, now_v);
                             slot.dirty = true;
                         }
@@ -1353,7 +1362,7 @@ impl Store {
         // What was kept here under a lead goes out as it is here: done in
         // Hopper, so as the player's own change, not one made outside it.
         edits.extend(slot.engine.apart().into_iter().filter(|a| keys.as_ref().is_some_and(|k| k.contains(&a.key))).map(|a| {
-            let why = if a.key == Key::Pack { Why::PackUpdate { mode: PackMode::default(), picks: PackPicks::default() } } else { Why::Player };
+            let why = if a.key == Key::Pack { Why::PackUpdate { mode: PackMode::default(), picks: PackPicks::default(), back: false } } else { Why::Player };
             Edit { key: a.key, now: a.here, why, batch: batch.clone() }
         }));
         for e in edits {

@@ -127,7 +127,7 @@ batch:
 | Risk | Test | Card |
 |---|---|---|
 | Clash | merge rule above | "Mia removed Sodium while she was away. You updated it yesterday. [Keep Sodium] [Remove it]" |
-| Pack back | `Pack` moves to an older version | "Mia moved the pack back to 8.4. [Move back too] [Stay on 8.6]" |
+| Pack back | `Pack` moves to an older version (a Modrinth pack's record says so, `PackUpdate { back }`: its ids have no order) | "Mia moved the pack back to an older version. [Move back too] [Stay here]" |
 | Other pack | `Pack` moves to another project | "Mia switched to another pack. [Get it as a new instance] [Stay here]" |
 | Moved back | a friend's follow-up puts a mod back exactly to what it was before someone else's update (`gate::moves_back`) | "Mia put 5 mods back to older versions. [Keep the updates] [Move back too]" |
 | New source | `File` from GitHub or a link this PC hasn't allowed | existing "Allow and install" |
@@ -216,7 +216,10 @@ group shares (configsync) are never "yours" in the update, and the group's
 values go back in on the next settings tick. On the friend's PC the pack
 step lands first and alone (`Wait::PackFirst` holds the mods, locks and
 loader that came with it); mods the pack dropped are recorded as
-`PackRemoved` by the updater, so no PC shows them as missing.
+`PackRemoved` by the updater, so no PC shows them as missing. While the pack
+step is held for an answer, the mods, locks and loader of the same action
+(the same author and batch) wait with it (`Engine::with_held_pack`); what
+that friend changes later still lands on a PC that stayed.
 
 An update saves its new mods before it can name the new version, so while it
 runs (`local::pack_moving`) its saves are the pack's, never files the player

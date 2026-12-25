@@ -300,7 +300,7 @@ impl Pc {
             let (why, mine) = self.engine.log.changes.get(&r.by).map_or((Why::Player, true), |(c, _)| (c.why.clone(), c.dot.author == self.engine.me));
             self.disk_put(&r.key, now.clone());
             run.push(r.key.clone());
-            if let Why::PackUpdate { mode, picks } = why {
+            if let Why::PackUpdate { mode, picks, .. } = why {
                 self.pack_moved(&mode, mine);
                 if r.key == Key::Pack
                     && let (Some(old), Some(new)) = (versions.get(&old_pack), versions.get(now.text()))
@@ -576,7 +576,7 @@ impl Group {
         let batch = self.new_batch(who);
         let now = Value::Text(version.to_string());
         let pc = self.pc_mut(who);
-        pc.make(&Key::Pack, &now, Why::PackUpdate { mode, picks: Default::default() }, &batch, at);
+        pc.make(&Key::Pack, &now, Why::PackUpdate { mode, picks: Default::default(), back: false }, &batch, at);
         pc.pack_moved(&mode, true);
     }
     /// A pack version with its mods and files. Every PC starts with the
@@ -657,12 +657,12 @@ impl Group {
             pc.make(k, &Value::PackDefault, Why::Player, &batch, at);
         }
         for k in old.mods.iter().filter(|k| !new.mods.contains(k)) {
-            let why = Why::PackUpdate { mode: Default::default(), picks: Default::default() };
+            let why = Why::PackUpdate { mode: Default::default(), picks: Default::default(), back: false };
             pc.make(k, &Value::PackRemoved, why, &batch, at);
             pc.disk.remove(k);
         }
         let now = Value::Text(version.to_string());
-        pc.make(&Key::Pack, &now, Why::PackUpdate { mode, picks }, &batch, at);
+        pc.make(&Key::Pack, &now, Why::PackUpdate { mode, picks, back: false }, &batch, at);
         pc.pack_moved(&mode, true);
     }
     /// What a pack version ships, for every PC's lookups.

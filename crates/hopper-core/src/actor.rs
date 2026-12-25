@@ -567,6 +567,7 @@ pub(crate) fn note_save(old: Option<&Instance>, new: &Instance) {
     // A group copy's tick waits for the app to read this save in.
     crate::synccore::local::note_disk(new);
     let Some(old) = old else { return };
+    crate::synccore::local::note_pack_moved(old, new, own_batch(&new.root));
     note_swaps(&old.addons, &new.addons, &new.root);
     for o in removed(&old.addons, &new.addons) {
         crate::backups::note_removed(&new.root, o);

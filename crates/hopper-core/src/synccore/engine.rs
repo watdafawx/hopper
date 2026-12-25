@@ -253,6 +253,8 @@ struct Judged {
     /// Winners the gate holds, with every reason (a clash is not held: the
     /// register keeps the non-destructive side, see `judged`).
     held: BTreeMap<Dot, Vec<Risk>>,
+    /// Winners that came with a pack move this PC waits on ([`Engine::with_held_pack`]).
+    with_pack: BTreeSet<Dot>,
 }
 
 impl Engine {
@@ -966,7 +968,7 @@ impl Engine {
         let mut steps = Vec::new();
         for (key, reg) in j.regs.iter() {
             let w = &reg.winner;
-            if j.held.contains_key(&w.dot) || !self.counts_here(key) {
+            if j.held.contains_key(&w.dot) || j.with_pack.contains(&w.dot) || !self.counts_here(key) {
                 continue;
             }
             if self.pinned(key, &w.dot) {
@@ -1002,7 +1004,7 @@ impl Engine {
         if let Some(reg) = j.regs.get(&Key::Loader) {
             let w = &reg.winner;
             let from = self.applied.get(&Key::Loader).cloned().unwrap_or_default();
-            if !j.held.contains_key(&w.dot) && from != w.now && !loader_follows(&from, &w.now) {
+            if !j.held.contains_key(&w.dot) && !j.with_pack.contains(&w.dot) && from != w.now && !loader_follows(&from, &w.now) {
                 out.push((
                     w.dot.clone(),
                     format!(
@@ -1026,10 +1028,14 @@ impl Engine {
         // Held winners that would change this PC: each says what it waits for.
         for (key, reg) in j.regs.iter() {
             let w = &reg.winner;
-            let Some(risks) = j.held.get(&w.dot) else { continue };
-            if self.applied_of(key, &w.now) == w.now {
+            let with_pack = j.with_pack.contains(&w.dot);
+            if !with_pack && !j.held.contains_key(&w.dot) || self.applied_of(key, &w.now) == w.now {
                 continue;
             }
+            let Some(risks) = j.held.get(&w.dot) else {
+                waits.push((key.clone(), Wait::PackFirst));
+                continue;
+            };
             let wait = if risks.contains(&Risk::NewSource) {
                 Wait::Source
             } else {
@@ -1475,7 +1481,30 @@ impl Engine {
                 held.entry(c.dot.clone()).or_default().push(Risk::MovedBack);
             }
         }
-        Judged { regs, held }
+        let with_pack = self.with_held_pack(&regs, &held);
+        Judged { regs, held, with_pack }
+    }
+
+    /// The mods, locks and loader that came with a pack move the player
+    /// hasn't said yes to: they are the other version's, so they wait with
+    /// it. A friend who moved the pack back took pack mods and the loader
+    /// from every PC that was still asking (audit F1). They are told by the
+    /// move's batch, so whatever that friend changes later still lands on a
+    /// PC that stayed.
+    fn with_held_pack(&self, regs: &BTreeMap<Key, Register>, held: &BTreeMap<Dot, Vec<Risk>>) -> BTreeSet<Dot> {
+        let here = self.applied.get(&Key::Pack);
+        if !regs.get(&Key::Pack).is_some_and(|r| held.contains_key(&r.winner.dot) && here != Some(&r.winner.now)) {
+            return BTreeSet::new();
+        }
+        let moves: Vec<&Change> = self.log.changes.values().map(|(c, _)| c).filter(|c| c.key == Key::Pack).collect();
+        // A move this PC took, or one before it, is in.
+        let landed = |m: &Change| m.dot.author == self.me || moves.iter().any(|c| Some(&c.now) == here && (c.dot == m.dot || c.seen.covers(&m.dot)));
+        let waiting: BTreeSet<(&str, &str)> = moves.iter().filter(|m| !landed(m)).map(|m| (m.dot.author.as_str(), m.batch.as_str())).collect();
+        regs.values()
+            .map(|r| &r.winner)
+            .filter(|w| matches!(w.key, Key::Mod(_) | Key::Lock(_) | Key::Loader) && waiting.contains(&(w.dot.author.as_str(), w.batch.as_str())))
+            .map(|w| w.dot.clone())
+            .collect()
     }
 
     /// Tells this PC's player once about each of their updates that lost to
@@ -1929,6 +1958,45 @@ mod tests {
         assert_eq!((edits[0].key.clone(), edits[0].now.clone()), (mk(1), file(11)));
         assert!(matches!(edits[0].why, Why::Undo { .. }));
         assert_eq!(a.undo_member("c", T0 + 10), vec![], "nothing since then");
+    }
+
+    /// Audit F1: the pack asks, so the mods and the loader that came with it
+    /// wait too, through two moves back, and a later change lands.
+    #[test]
+    fn what_came_with_a_held_pack_move_waits_with_it() {
+        let text = |t: &str| Value::Text(t.into());
+        let (mut a, mut b) = (pc("a"), pc("b"));
+        for e in [&mut a, &mut b] {
+            e.applied.insert(Key::Pack, text("cf:9/300"));
+            e.applied.insert(Key::Loader, text("neoforge-3"));
+        }
+        let back = |e: &mut Engine, n: u64, gone: Key| {
+            let batch = format!("m{n}");
+            let why = Why::PackUpdate { mode: Default::default(), picks: Default::default(), back: true };
+            for (key, now) in [(gone, Value::PackRemoved), (Key::Loader, text(&format!("neoforge-{n}"))), (Key::Pack, text(&format!("cf:9/{n}00")))] {
+                act(e, Edit { key, now, why: why.clone(), batch: batch.clone() }, T0);
+            }
+        };
+        back(&mut a, 2, mk(1));
+        send(&a, &mut b, T0);
+        back(&mut a, 1, mk(2));
+        send(&a, &mut b, T0);
+        assert!(b.lands().is_empty(), "{:?}", b.lands());
+        let waits = b.plan().waits;
+        for key in [mk(1), mk(2), Key::Loader] {
+            assert!(waits.contains(&(key.clone(), Wait::PackFirst)), "{key:?}: {waits:?}");
+        }
+        let cards = b.reviews();
+        assert_eq!((cards.len(), &cards[0].risk), (1, &Risk::PackBack));
+        // A PC that stays still gets what they change later.
+        act(&mut a, edit(mk(3), file(32)), T0);
+        send(&a, &mut b, T0);
+        assert_eq!(b.lands().into_iter().map(|s| s.key).collect::<Vec<_>>(), [mk(3)]);
+        // "Move back too": the pack goes first, then the rest.
+        b.answer(cards[0].id, Answer::Take, false);
+        assert_eq!(b.plan().steps.into_iter().map(|s| s.key).collect::<Vec<_>>(), [Key::Pack]);
+        b.applied.insert(Key::Pack, text("cf:9/100"));
+        assert_eq!(b.plan().steps.len(), 4);
     }
 
     #[test]
