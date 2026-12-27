@@ -168,3 +168,30 @@ fn a_game_cut_off_by_a_restart_is_marked() {
     assert!(pending(&d) && !d.join(GAME_RUN).exists());
     let _ = fs::remove_dir_all(d);
 }
+
+#[test]
+fn a_backup_mods_zip_repairs_a_single_player_world() {
+    let d = std::env::temp_dir().join(format!("hopper-worldcheck-zip-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(d.join("saves/My World/region")).unwrap();
+    fs::create_dir_all(d.join("simplebackups/My World")).unwrap();
+    let rel = "saves/My World/region/r.0.0.mca";
+    let zip = d.join("simplebackups/My World/My World_2026-10-09_16-30-12.zip");
+    let mut z = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    z.start_file("My World/level.dat", options).unwrap();
+    z.start_file("My World/region/r.0.0.mca", options).unwrap();
+    z.write_all(&region(&[(1, 1, 1)])).unwrap();
+    z.finish().unwrap();
+    let before = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    fs::File::options().write(true).open(&zip).unwrap().set_modified(before).unwrap();
+    fs::write(d.join(rel), region(&[(1, 1, 2)])).unwrap();
+    let mut data = fs::read(d.join(rel)).unwrap();
+    data[2 * SECTOR..3 * SECTOR].fill(0);
+    fs::write(d.join(rel), data).unwrap();
+    interrupted(&d, 1);
+    check(&d);
+    assert_eq!(fix(&d).err().map(|e| e.to_string()), None);
+    assert_eq!(mark_of(&fs::read(d.join(rel)).unwrap(), (1, 1)), 1);
+    let _ = fs::remove_dir_all(d);
+}

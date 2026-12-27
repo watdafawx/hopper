@@ -650,10 +650,9 @@ fn sources(root: &Path, cut: u64) -> Vec<Source> {
             if at > cut || !f.restorable() {
                 continue;
             }
-            let Some(world) = crate::backupmods::world_dir(root, &f)
-                .and_then(|w| w.strip_prefix(root).ok().map(|w| w.to_string_lossy().replace('\\', "/")))
-                .filter(|w| worlds.contains(w))
-            else {
+            // Zips are filed under the world's name; single-player worlds sit in saves/.
+            let Some(name) = crate::backupmods::world_of(&f) else { continue };
+            let Some(world) = worlds.iter().find(|w| w.strip_prefix("saves/").unwrap_or(w) == name).cloned() else {
                 continue;
             };
             let Some(prefix) = fs::File::open(&f.path).ok().and_then(|f| zip::ZipArchive::new(f).ok()).and_then(|mut z| crate::backupmods::world_prefix(&mut z)) else { continue };
