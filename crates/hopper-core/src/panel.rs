@@ -166,6 +166,8 @@ pub struct PanelStats {
     /// The server was moved away and this copy is kept stopped (Hopper
     /// Server, Hopper's own servers).
     pub moved: Option<Moved>,
+    /// World damage found (or repaired) after a power cut.
+    pub world_check: Option<crate::worldcheck::Status>,
     /// The mods folder's fingerprint ([`crate::server::mods_stamp`]), from
     /// panels that send it (Hopper Server, Hopper's own servers): mods
     /// changed there show up without a manual refresh.
@@ -366,6 +368,10 @@ pub trait ServerPanel: Send + Sync {
     /// "Keep using this copy" of a server that was moved away: it can start
     /// here again.
     fn keep_copy(&self, _id: &str) -> anyhow::Result<()> {
+        bail!("Do this in the panel itself.")
+    }
+    /// What was picked on the power-cut notice.
+    fn world_check(&self, _id: &str, _choice: crate::worldcheck::Choice) -> anyhow::Result<()> {
         bail!("Do this in the panel itself.")
     }
     /// The console's latest lines, oldest first.

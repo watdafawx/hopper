@@ -574,6 +574,7 @@ impl LocalServer {
             sys: Mutex::new(sysinfo::System::new()),
         };
         s.reattach();
+        crate::worldcheck::check_soon(&s.root);
         s
     }
 

@@ -102,6 +102,8 @@ pub enum Msg {
     PanelEvents(String, Vec<hopper::hopperd::PanelChange>),
     /// An instance changed on disk; reload it.
     InstanceChanged(PathBuf),
+    /// Instances' worlds damaged (or repaired) after a power cut.
+    WorldChecks(HashMap<PathBuf, hopper::worldcheck::Status>),
     /// Jars sent to a Hopper Server that it has a copy of: asked about
     /// (see `StoreEvent::ServerJarsAsk`).
     ServerJarsAsk(PathBuf, Vec<(PathBuf, hopper::hopperd::ModConflict)>, bool),
@@ -372,7 +374,9 @@ pub struct Store {
     remote_loose: HashMap<PathBuf, Vec<RemoteLoose>>,
     /// Hopper Server lists being fetched, and those to fetch again after.
     server_fetching: std::collections::HashSet<PathBuf>,
-    server_refetch: std::collections::HashSet<PathBuf>,
+    server_refetch: std::collections::HashSet<PathBuf>,
+    /// Instances with something to say about a power cut.
+    pub(crate) world_checks: HashMap<PathBuf, hopper::worldcheck::Status>,
     running: HashMap<PathBuf, Running>,
     /// Each instance's last game crash, read from its file once asked for.
     crashes: HashMap<PathBuf, Option<hopper::crashdetect::Crash>>,

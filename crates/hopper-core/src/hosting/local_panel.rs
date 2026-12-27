@@ -185,6 +185,7 @@ impl ServerPanel for LocalPanel {
             stopping: state == ServerState::Stopping,
             start_blocked: super::process::start_blocked(&s.root()),
             moved: super::process::moved(&s.root()),
+            world_check: crate::worldcheck::status(&s.root()),
             progress: s.progress(),
             finished: s.finished(),
             mods_stamp: crate::server::mods_stamp(&s.root()),
@@ -195,6 +196,14 @@ impl ServerPanel for LocalPanel {
 
     fn keep_copy(&self, id: &str) -> anyhow::Result<()> {
         Ok(super::process::keep_copy(self.server(id)?.root())?)
+    }
+
+    fn world_check(&self, id: &str, choice: crate::worldcheck::Choice) -> anyhow::Result<()> {
+        let s = self.server(id)?;
+        if s.state().is_alive() {
+            anyhow::bail!("Stop the server first.");
+        }
+        crate::worldcheck::act(s.root(), choice)
     }
 
     fn act(&self, id: &str, action: PanelAction) -> anyhow::Result<()> {

@@ -114,6 +114,7 @@ fn stats_from(v: &Value, total_mem: u64) -> PanelStats {
         stopping: state == "stopping",
         start_blocked: start_blocked(v),
         moved: moved(v),
+        world_check: serde_json::from_value(v["world_check"].clone()).ok(),
         mods_stamp: v["mods_stamp"].as_u64(),
         // Older Hopper Servers don't say: no notice for them.
         rcon_off: v["rcon"].as_bool() == Some(false),
@@ -190,6 +191,11 @@ impl ServerPanel for HopperServer {
 
     fn keep_copy(&self, id: &str) -> anyhow::Result<()> {
         self.client.delete(&format!("/servers/{}/moved", enc(id)))?;
+        Ok(())
+    }
+
+    fn world_check(&self, id: &str, choice: crate::worldcheck::Choice) -> anyhow::Result<()> {
+        self.client.post(&format!("/servers/{}/world-check", enc(id)), serde_json::to_value(choice)?)?;
         Ok(())
     }
 

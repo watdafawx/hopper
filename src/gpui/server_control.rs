@@ -1145,6 +1145,37 @@ impl ServerControl {
         .detach();
     }
 
+    /// World damage found (or repaired) after a power cut.
+    pub fn world_notice(&self, root: &std::path::Path, cx: &mut Context<Self>) -> Option<Notice> {
+        let stats = self.stats_of(root)?;
+        let status = stats.world_check.clone()?;
+        let stopped = !stats.running && !stats.starting;
+        let may = self.hosted(cx) || self.may_manage;
+        let view = cx.entity();
+        let pick: crate::world_notice::Pick = std::rc::Rc::new(move |choice, start, window, cx| view.update(cx, |this, cx| this.world_choice(choice, start, window, cx)));
+        crate::world_notice::notice(&status, stopped, may, pick)
+    }
+
+    fn world_choice(&mut self, choice: hopper::worldcheck::Choice, start: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(panel), Some(id)) = (self.the_panel(cx), self.id.clone()) else {
+            return;
+        };
+        let done = cx.background_spawn(async move { panel.world_check(&id, choice) });
+        cx.spawn_in(window, async move |this, cx| {
+            let r = done.await;
+            this.update_in(cx, |this, window, cx| {
+                match r {
+                    Ok(()) if start => this.request(PanelAction::Start, window, cx),
+                    Ok(()) => {}
+                    Err(e) => window.push_notification(gpui_kit::component::notification::Notification::error(format!("{e:#}")), cx),
+                }
+                this.poll_now(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// The action on its way, if any.
     pub fn busy(&self) -> Option<PanelAction> {
         self.busy

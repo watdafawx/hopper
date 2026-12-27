@@ -48,6 +48,7 @@
   import ShareLog from './ShareLog.svelte';
   import PackUpdate from './PackUpdate.svelte';
   import MovedBanner from './MovedBanner.svelte';
+  import WorldCheckNotice from './WorldCheckNotice.svelte';
   import NoticeDock from './lib/NoticeDock.svelte';
   import SyncChip from './lib/SyncChip.svelte';
   import { previewChips } from './lib/syncchipPreview.js';
@@ -421,6 +422,7 @@
     </div>
   {/if}
   {#if !panel}<MovedBanner server={s} owner={session.owner} />{/if}
+  <WorldCheckNotice server={s} canAct={session.role !== 'viewer'} start={() => power('start')} />
   <CrashStrip server={s} hidden={tab === 'logs'} seeWhy={(rel) => nav('logs', rel)} />
   <StuckStrip server={s} hidden={tab === 'logs'} seeWhy={(rel) => nav('logs', rel)} />
   <ModsNotices server={s} openMods={(chip) => ((modsShared.want = chip), nav('mods'))} />

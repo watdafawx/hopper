@@ -42,6 +42,8 @@ impl Store {
             // open, and mixin failures as they're logged.
             let live = Mutex::new(hopper::crashdetect::LiveWatch::default());
             let stuck_games = stuck.games.clone();
+            let worlds = Mutex::new(hopper::worldcheck::Watch::default());
+            let world_roots = watched.clone();
             hopper::game::watch(
                 move || watched.lock().map(|w| w.clone()).unwrap_or_default(),
                 move |r| {
@@ -50,6 +52,12 @@ impl Store {
                 },
                 move |running| {
                     crate::stuck::look(&stuck_games, running, &tx2);
+                    let roots = world_roots.lock().map(|w| w.clone()).unwrap_or_default();
+                    let started = running.iter().map(|(r, g)| (r.clone(), g.started)).collect();
+                    if let Some(changed) = worlds.lock().unwrap_or_else(|e| e.into_inner()).look(&roots, &started) {
+                        let _ = tx2.send(Msg::WorldChecks(changed));
+                        wake2();
+                    }
                     let mut live = live.lock().unwrap_or_else(|e| e.into_inner());
                     live.retain(&running.keys().cloned().collect::<Vec<_>>());
                     for (root, r) in running {
@@ -96,6 +104,7 @@ impl Store {
             server_fetching: Default::default(),
             server_refetch: Default::default(),
             running: HashMap::new(),
+            world_checks: HashMap::new(),
             crashes: HashMap::new(),
             live_told: HashMap::new(),
             stuck,

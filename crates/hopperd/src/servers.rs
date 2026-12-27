@@ -83,6 +83,8 @@ pub struct Summary {
     /// Moved to another panel: this copy is kept, stopped (its folder's
     /// `.hopper-moved.json`, see `crate::transfer`).
     pub moved: Option<crate::transfer::MovedMark>,
+    /// World damage found (or repaired) after a power cut.
+    pub world_check: Option<hopper_core::worldcheck::Status>,
     /// Being sent to another panel right now.
     pub sending: bool,
 }
@@ -291,6 +293,7 @@ impl Servers {
             mods_stamp: hopper_core::server::mods_stamp(&e.root),
             rcon: hopper_core::hosting::rcon::settings(&e.root).is_some(),
             moved: crate::transfer::moved_mark(&e.root),
+            world_check: hopper_core::worldcheck::status(&e.root),
             sending: crate::transfer::is_sending(&e.root),
         }
     }

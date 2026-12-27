@@ -32,6 +32,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/v1/servers/{id}/backups/{name}", axum::routing::delete(delete))
         .route("/api/v1/servers/{id}/backups/{name}/entries", get(entries))
         .route("/api/v1/servers/{id}/backups/{name}/restore", post(restore))
+        .route("/api/v1/servers/{id}/world-check", post(world_check))
         .route("/api/v1/servers/{id}/backups/{name}/changes", get(changes))
         .route("/api/v1/servers/{id}/backups/{name}/download", get(download))
         .route("/api/v1/servers/{id}/backups/{name}/convert", post(convert))
@@ -169,6 +170,28 @@ async fn restore(State(app): State<Arc<App>>, headers: HeaderMap, method: Method
         Ok(r)
     });
     Ok(Json(json!({ "job": job })))
+}
+
+/// The power-cut notice's buttons: repair from a backup, start anyway, undo.
+async fn world_check(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>, Json(choice): Json<hopper_core::worldcheck::Choice>) -> ApiResult<Json<Value>> {
+    let e = entry(&app, &headers, &method, &id)?;
+    if e.server.state().is_alive() {
+        return Err(conflict(format!("Stop {} first.", e.name)));
+    }
+    let guard = Restoring::start(&e.id).ok_or_else(|| conflict(format!("{} is being restored.", e.name)))?;
+    log::info!("{}: power-cut notice: {choice:?}", e.name);
+    // A repair reads a backup: off the request thread.
+    let root = e.root.clone();
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        hopper_core::worldcheck::act(&root, choice)
+    })
+    .await
+    .map_err(|err| bad(err.to_string()))?
+    .map_err(|err| bad(format!("{err:#}")))?;
+    crate::changes::emit(&app, None, &["list"]);
+    app.refresh.notify_one();
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// A server being restored; dropped when its restore job ends.

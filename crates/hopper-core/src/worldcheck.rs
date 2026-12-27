@@ -89,6 +89,42 @@ pub struct Status {
     pub auto: bool,
 }
 
+/// What the player picked on the notice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Choice {
+    Fix,
+    StartAnyway,
+    Undo,
+    Dismiss,
+    /// "Fix damage by itself".
+    Auto { on: bool },
+}
+
+/// Does what was picked. The game or server must be stopped.
+pub fn act(root: &Path, choice: Choice) -> anyhow::Result<()> {
+    match choice {
+        Choice::Fix => drop(fix(root)?),
+        Choice::StartAnyway => start_anyway(root),
+        Choice::Undo => undo(root)?,
+        Choice::Dismiss => dismiss(root),
+        Choice::Auto { on } => set_auto_fix(root, on)?,
+    }
+    Ok(())
+}
+
+/// Runs a pending check on its own thread, so it is done before anyone
+/// presses Start.
+pub fn check_soon(root: &Path) {
+    if !pending(root) {
+        return;
+    }
+    let root = root.to_path_buf();
+    if let Err(e) = std::thread::Builder::new().name("world-check".into()).spawn(move || check(&root)) {
+        log::warn!("no world check thread: {e}");
+    }
+}
+
 /// One check or repair at a time: a start waits for the check under way.
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -162,6 +198,41 @@ pub fn game_not_running(root: &Path) {
         interrupted(root, started);
     }
     game_ended(root);
+}
+
+/// Follows instances as the game watcher sees them: marks the running ones,
+/// checks the ones a restart cut off, and reports what there is to show.
+#[derive(Default)]
+pub struct Watch {
+    running: HashSet<PathBuf>,
+    seen: HashSet<PathBuf>,
+    shown: std::collections::HashMap<PathBuf, Status>,
+}
+
+impl Watch {
+    /// `running`: each running instance and when its game started. Returns
+    /// every notice when any changed. Reads and writes files: off the UI thread.
+    pub fn look(&mut self, roots: &[PathBuf], running: &std::collections::HashMap<PathBuf, u64>) -> Option<std::collections::HashMap<PathBuf, Status>> {
+        for (root, started) in running {
+            game_started(root, *started);
+            self.seen.insert(root.clone());
+        }
+        for root in self.running.iter().filter(|r| !running.contains_key(*r)) {
+            game_ended(root);
+        }
+        self.running = running.keys().cloned().collect();
+        for root in roots {
+            if !running.contains_key(root) && self.seen.insert(root.clone()) {
+                game_not_running(root);
+                check(root);
+            }
+        }
+        let now: std::collections::HashMap<PathBuf, Status> = roots.iter().filter_map(|r| Some((r.clone(), status(r)?))).collect();
+        (now != self.shown).then(|| {
+            self.shown = now.clone();
+            now
+        })
+    }
 }
 
 /// Whether a check is still to run.

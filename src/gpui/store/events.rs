@@ -306,6 +306,10 @@ impl Store {
                 cx.notify();
             }
             Msg::Link(url) => cx.emit(StoreEvent::Link(url)),
+            Msg::WorldChecks(now) => {
+                self.world_checks = now;
+                cx.notify();
+            }
             Msg::Running(now) => {
                 if self.running.is_empty() && !now.is_empty() {
                     cx.emit(StoreEvent::GameStarted);

@@ -1525,6 +1525,39 @@ impl LibraryView {
         }
     }
 
+    /// A single-player world damaged by a power cut.
+    fn world_notice(&self, root: &Path, cx: &mut Context<Self>) -> Option<Notice> {
+        let store = self.store.read(cx);
+        let status = store.world_checks.get(root)?;
+        let stopped = store.running(root).is_none();
+        let (view, root) = (cx.entity().downgrade(), root.to_path_buf());
+        let pick: crate::world_notice::Pick = std::rc::Rc::new(move |choice, start, window, cx| {
+            let (view, root) = (view.clone(), root.clone());
+            let done = {
+                let root = root.clone();
+                cx.background_executor().spawn(async move { hopper::worldcheck::act(&root, choice) })
+            };
+            window
+                .spawn(cx, async move |cx| {
+                    let r = done.await;
+                    cx.update(|window, cx| {
+                        view.update(cx, |this, cx| {
+                            this.store.update(cx, |s, cx| s.world_checked(&root, cx));
+                            match r {
+                                Ok(()) if start => this.play(&root, window, cx),
+                                Ok(()) => {}
+                                Err(e) => window.push_notification(gpui_kit::component::notification::Notification::error(format!("{e:#}")), cx),
+                            }
+                        })
+                        .ok();
+                    })
+                    .ok();
+                })
+                .detach();
+        });
+        crate::world_notice::notice(status, stopped, true, pick)
+    }
+
     fn confirm_stop(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.store.clone();
         let name = store
@@ -2236,12 +2269,14 @@ impl LibraryView {
             a.notices(root, cx)
         }));
         notices.extend(hint);
+        notices.extend(self.world_notice(&inst.root, cx));
         // The paired server's, when it was moved away (its Start is off).
         if self.store.read(cx).server_tools()
             && let Some(server) = self.store.read(cx).server_of(&inst.root).map(|s| s.root.clone())
         {
             let control = self.server.read(cx).control().clone();
             notices.extend(control.update(cx, |c, cx| c.moved_notice(&server, cx)));
+            notices.extend(control.update(cx, |c, cx| c.world_notice(&server, cx)));
         }
         notices
     }

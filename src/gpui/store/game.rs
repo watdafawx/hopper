@@ -495,6 +495,17 @@ impl Store {
         let Some(mut full) = self.instance(root).cloned() else {
             return Err("That instance is gone.".into());
         };
+        // A world the power cut damaged would be covered up by playing.
+        if self.running(root).is_none() {
+            hopper::worldcheck::game_not_running(root);
+        }
+        if hopper::worldcheck::pending(root) {
+            hopper::worldcheck::check_soon(root);
+            return Err("Checking the world after a power cut. Press Play again in a few seconds.".into());
+        }
+        if let Some(why) = hopper::worldcheck::before_start(root) {
+            return Err(why);
+        }
         let dir = PathBuf::from(&self.settings.launcher_dir);
         let defaults = self.launch_defaults();
         let mc = full.settings.use_my_options.then(|| self.settings.mc_options.clone());
@@ -577,6 +588,15 @@ impl Store {
             self.install_loader(inst.clone());
         }
         self.recheck_pack(root);
+    }
+
+    /// Reads `root`'s power-cut notice again, after something was picked.
+    pub fn world_checked(&mut self, root: &Path, cx: &mut Context<Self>) {
+        match hopper::worldcheck::status(root) {
+            Some(s) => self.world_checks.insert(root.to_path_buf(), s),
+            None => self.world_checks.remove(root),
+        };
+        cx.notify();
     }
 
     /// Ends a running game.

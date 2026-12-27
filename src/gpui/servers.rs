@@ -2280,6 +2280,7 @@ impl ServersView {
     /// for the chip's popover, each time it draws): the Mods table's.
     fn page_notices(&self, root: &std::path::Path, cx: &mut Context<Self>) -> Vec<crate::notice_slot::Notice> {
         let mut notices: Vec<_> = self.control.update(cx, |c, cx| c.moved_notice(root, cx)).into_iter().collect();
+        notices.extend(self.control.update(cx, |c, cx| c.world_notice(root, cx)));
         notices.extend(self.mods_table.update(cx, |a, cx| a.notices(root, cx)));
         notices
     }

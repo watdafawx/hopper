@@ -69,6 +69,7 @@ mod mcp_data;
 mod mcp_servers;
 mod nav;
 mod notice_slot;
+mod world_notice;
 mod restart_list;
 mod downloads_chip;
 mod sync_cards;
