@@ -570,11 +570,10 @@ impl Store {
     /// "Download by hand" until they found the button. The window opens
     /// behind Hopper without taking focus, and the download watcher puts
     /// each file in place as it lands. Each page opens once per run: one that
-    /// doesn't come keeps the Retry button. Not while the game runs (the
-    /// files wait for it to close anyway), and not without the window
-    /// (Linux, macOS): browser tabs opening on their own would surprise.
+    /// doesn't come keeps the Retry button. Not without the window (Linux,
+    /// macOS): browser tabs opening on their own would surprise.
     pub(super) fn sync_fetch_by_hand(&mut self, root: &Path) {
-        if !cfg!(windows) || self.hold_reason(root).is_some() {
+        if !cfg!(windows) {
             return;
         }
         let pending = self.sync_group_pending(root);

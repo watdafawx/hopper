@@ -236,10 +236,10 @@ impl Store {
                 // Not waiting for the rest of the task: the window starts on
                 // the file now, while the other downloads go on. Only for a
                 // task that holds the instance (the download watcher then
-                // leaves the saved file until the task ends, see `run_job`),
-                // and not while the game runs. A task that was started
-                // (or accepted) already; nothing opens on its own otherwise.
-                if cfg!(windows) && self.is_busy(&root) && self.hold_reason(&root).is_none() {
+                // leaves the saved file until the task ends, see `run_job`).
+                // A task that was started (or accepted) already; nothing
+                // opens on its own otherwise.
+                if cfg!(windows) && self.is_busy(&root) {
                     self.jobs.mark_sent(std::slice::from_ref(&url));
                     self.fetch_pages(&root, vec![url.clone()], None);
                     for x in self.fetching.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().filter(|x| x.url == url && x.project_id == 0) {

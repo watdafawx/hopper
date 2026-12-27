@@ -59,7 +59,7 @@ impl Store {
                     }
                     s.pending
                         .keys()
-                        .filter(|r| s.hold_reason(r).is_none() && !s.is_busy(r))
+                        .filter(|r| !s.is_busy(r))
                         .cloned()
                         .collect::<Vec<_>>()
                 }) else {

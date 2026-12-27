@@ -499,7 +499,13 @@ fn retire_replaced(root: &Path, folder: &str, p: &Pending, landed: &str) -> anyh
     crate::pack_follow::follow(root, folder, old, landed);
     let at = root.join(folder).join(old);
     if at.exists() {
-        crate::sync::backup_into(root, &at)?;
+        // A running game holding it: it leaves when the game lets go.
+        if let Err(e) = crate::sync::backup_into(root, &at) {
+            if !crate::locked::is_locked(&e) {
+                return Err(e);
+            }
+            crate::locked::queue(root, &at, false)?;
+        }
         let on = |file_name: &str| crate::instances::Addon { file_name: file_name.into(), project_id: p.project_id, ..Default::default() };
         crate::backups::note_swap(root, &on(old), &on(landed));
     }
@@ -3247,6 +3253,41 @@ mod tests {
         let left = place_fetched(&mut inst, &[dl.clone()], &|_| false, &job, Duration::ZERO).unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].file_name, "c.jar");
+        fs::remove_dir_all(&t).unwrap();
+    }
+
+    /// The game keeps the old jar open: a website-only update goes in anyway,
+    /// and the old one leaves once the game lets go.
+    #[cfg(windows)]
+    #[test]
+    fn places_beside_a_jar_the_game_holds() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let t = std::env::temp_dir().join(format!("hopper-held-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let (dl, root) = (t.join("fetched"), t.join("inst"));
+        fs::create_dir_all(&dl).unwrap();
+        fs::create_dir_all(root.join("mods")).unwrap();
+        fs::write(root.join("mods/old.jar"), b"old").unwrap();
+        fs::write(dl.join("new.jar"), b"new").unwrap();
+        add_pending(&root, &[Pending {
+            name: "M".into(),
+            file_name: "new.jar".into(),
+            folder: "mods".into(),
+            size: 3,
+            sha1: crate::modrinth::sha1(b"new"),
+            replaces: "old.jar".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        let held = fs::OpenOptions::new().read(true).share_mode(1 | 2).open(root.join("mods/old.jar")).unwrap();
+        let mut inst = Instance { root: root.clone(), name: "t".into(), ..Default::default() };
+        assert_eq!(place_downloads(&mut inst, &dl).unwrap(), ["M"]);
+        assert_eq!(fs::read(root.join("mods/new.jar")).unwrap(), b"new");
+        assert!(pending_downloads(&inst).is_empty());
+        assert_eq!(crate::locked::list(&root).len(), 1);
+        drop(held);
+        assert_eq!(crate::locked::flush(&root), 1);
+        assert!(!root.join("mods/old.jar").exists());
         fs::remove_dir_all(&t).unwrap();
     }
 
