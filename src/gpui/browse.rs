@@ -6731,7 +6731,7 @@ impl BrowseView {
                                 .flex_1()
                                 .min_w_0()
                                 .child(div().text_sm().truncate().child(d.name.clone()))
-                                .when(!compact || chip.is_some(), |c| c.child(
+                                .when(!compact || chip.is_some() || need.is_some_and(|n| !n.range.is_empty()), |c| c.child(
                                     widgets::caption(
                                         match (by, need.map(|n| n.detail(&game)), mod_for_pack(m, d)) {
                                             (Some(b), Some(t), _) => format!("Needed by {b} · {t}"),
@@ -6777,7 +6777,7 @@ impl BrowseView {
                                 .flex_1()
                                 .min_w_0()
                                 .child(div().text_sm().truncate().child(k.name.clone()))
-                                .when(!compact || chip.is_some(), |c| {
+                                .when(!compact || chip.is_some() || need.is_some_and(|n| !n.range.is_empty()), |c| {
                                     c.child(widgets::caption(need.map_or("Required".to_string(), |n| n.detail(&game)), cx).whitespace_normal().text_xs())
                                 }),
                         )

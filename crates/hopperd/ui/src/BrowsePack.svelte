@@ -506,13 +506,13 @@
                 {#each plan.extra as d (d.source + d.id)}
                   {@const nd = needOf(d.num)}
                   {#snippet tags()}{#if nd?.chip}<span class="chip {toneClass[nd.chip.tone]}">{nd.chip.label}</span>{:else}<span class="tiny muted">{size(d.size)}</span>{/if}{/snippet}
-                  {@render row(d, { sub: nd ? (d.by ? `Needed by ${d.by} · ${nd.detail}` : nd.detail) : d.by ? `Needed by ${d.by}` : 'Required', tags, compact: compact && !nd?.chip })}
+                  {@render row(d, { sub: nd ? (d.by ? `Needed by ${d.by} · ${nd.detail}` : nd.detail) : d.by ? `Needed by ${d.by}` : 'Required', tags, compact: compact && !nd?.chip && !nd?.range })}
                 {/each}
                 {#if plan.extra.length && on.length}<div class="lbl sub">Already on {target.name}</div>{/if}
                 {#each on as k (k.source + k.id)}
                   {@const nk = needOf(k.id)}
                   {#snippet tags()}{#if nk?.chip}<span class="chip {toneClass[nk.chip.tone]}">{nk.chip.label}</span>{:else}<span class="tiny muted">{compact ? 'Installed' : 'Already installed'}</span>{/if}{/snippet}
-                  {@render row({ ...k, kind: 'mods' }, { sub: nk ? nk.detail : 'Required', tags, compact: compact && !nk?.chip })}
+                  {@render row({ ...k, kind: 'mods' }, { sub: nk ? nk.detail : 'Required', tags, compact: compact && !nk?.chip && !nk?.range })}
                 {/each}
                 {#if conflicts.length && (plan.extra.length || on.length)}<div class="lbl sub">Won't work together</div>{/if}
                 {#each conflicts as c (c.source + c.id)}

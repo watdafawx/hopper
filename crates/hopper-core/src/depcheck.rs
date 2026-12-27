@@ -30,6 +30,9 @@ pub enum Status {
     Fine,
     /// Too old: installing updates it to this version.
     Update { to: String },
+    /// A mod the install adds, whose usual pick (the newest release) is too
+    /// old: this newer beta or alpha goes in instead.
+    Pre { to: String },
     /// No version for this instance is new enough (or old enough): the
     /// newest there is, empty when it has no file for this Minecraft.
     NoFit { newest: String },
@@ -89,7 +92,8 @@ pub struct Need {
     pub status: Status,
     /// Already in the instance.
     pub installed: bool,
-    /// What an [`Status::Update`] installs: the mod and its file.
+    /// What an [`Status::Update`] or [`Status::Pre`] installs: the mod and
+    /// its file.
     pub update: Option<Box<(cf::Mod, cf::File)>>,
 }
 
@@ -105,7 +109,9 @@ pub fn shown(v: &str) -> String {
     let tag = v[end..].strip_prefix('-').unwrap_or(&v[end..]);
     let word = tag.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("").to_ascii_lowercase();
     let pre = matches!(word.as_str(), "alpha" | "beta" | "rc" | "pre" | "snapshot" | "dev");
-    if pre || (!v[end..].starts_with('+') && !v[end..].starts_with('-') && end < v.len()) {
+    // "1.21.1-6.0.9": the number after the dash is the mod's own version.
+    let numbered = v[end..].starts_with('-') && tag.starts_with(|c: char| c.is_ascii_digit());
+    if pre || numbered || (!v[end..].starts_with('+') && !v[end..].starts_with('-') && end < v.len()) {
         return v.to_string();
     }
     head.to_string()
@@ -129,6 +135,7 @@ impl Need {
                     Status::NoFit { newest } if newest.is_empty() => format!("{base} · no file for {game}"),
                     Status::NoFit { newest } if *newest == self.have => format!("{base}{have}"),
                     Status::NoFit { newest } => format!("{base} · newest for {game} is {}", shown(newest)),
+                    Status::Pre { .. } => format!("{base} · the release is too old"),
                     _ => format!("{base}{have}"),
                 }
             }
@@ -140,10 +147,20 @@ impl Need {
     pub fn chip(&self) -> Option<(String, Tone)> {
         match &self.status {
             Status::Fine | Status::Unknown => None,
-            Status::Update { to } => Some((format!("updates to {}", shown(to)), Tone::Up)),
+            Status::Update { to } => Some((format!("updates to {}{}", shown(to), self.test_word().map(|w| format!(" {w}")).unwrap_or_default()), Tone::Up)),
+            Status::Pre { to } => Some((format!("{} {}", self.test_word().unwrap_or("newer"), shown(to)), Tone::Up)),
             Status::NoFit { .. } => Some(("no version fits".into(), Tone::Bad)),
             Status::Conflict { update: true } => Some(("update it first".into(), Tone::Bad)),
             Status::Conflict { update: false } => Some(("won't load together".into(), Tone::Bad)),
+        }
+    }
+
+    /// "beta" or "alpha", when the file this row installs is one.
+    pub fn test_word(&self) -> Option<&'static str> {
+        match self.update.as_ref()?.1.release_type {
+            2 => Some("beta"),
+            3 => Some("alpha"),
+            _ => None,
         }
     }
 
@@ -156,7 +173,7 @@ impl Need {
         match self.status {
             Status::Conflict { .. } => 4,
             Status::NoFit { .. } => 3,
-            Status::Update { .. } => 2,
+            Status::Update { .. } | Status::Pre { .. } => 2,
             Status::Unknown => 1,
             Status::Fine => 0,
         }
@@ -246,6 +263,11 @@ pub trait Lookup: Sync {
     /// The newest file of a project for the instance.
     fn newest(&self, project: u64, inst: &Instance) -> anyhow::Result<Option<cf::File>>;
     fn project(&self, id: u64) -> anyhow::Result<cf::Mod>;
+    /// The instance's files listed before (newer than) file `than`, newest
+    /// first.
+    fn newer(&self, _project: u64, _inst: &Instance, _than: u64) -> anyhow::Result<Vec<cf::File>> {
+        Ok(Vec::new())
+    }
 }
 
 struct Net;
@@ -259,6 +281,10 @@ impl Lookup for Net {
     }
     fn project(&self, id: u64) -> anyhow::Result<cf::Mod> {
         crate::source::get_mod(id)
+    }
+    fn newer(&self, project: u64, inst: &Instance, than: u64) -> anyhow::Result<Vec<cf::File>> {
+        let files = crate::source::files(project, &inst.game_version, install::loader_of(inst))?;
+        Ok(files.into_iter().take_while(|f| f.id != than).filter(|f| !f.mixed_era(&inst.game_version)).collect())
     }
 }
 
@@ -373,10 +399,18 @@ pub fn check_with(net: &dyn Lookup, inst: &Instance, m: &cf::Mod, file: &cf::Fil
             if let Some(j) = extras.iter().copied().find(|j| *j != i && metas[*j].as_ref().is_some_and(|d| d.own.iter().any(|x| x == dep))) {
                 let d = metas[j].as_ref().expect("found above");
                 let (dm, _) = steps[j];
+                let mut instead = None;
                 let status = match fit(&limit, &d.version, strict) {
                     Fit::Fine => Status::Fine,
                     Fit::Unknown => Status::Unknown,
-                    _ => Status::NoFit { newest: d.version.clone() },
+                    Fit::TooOld => match newer_fit(net, inst, dm.id, steps[j].1.id, &limit, strict, mods_first) {
+                        Some((f, to)) => {
+                            instead = Some(Box::new((dm.clone(), f)));
+                            Status::Pre { to }
+                        }
+                        None => Status::NoFit { newest: d.version.clone() },
+                    },
+                    Fit::TooNew => Status::NoFit { newest: d.version.clone() },
                 };
                 push(Need {
                     kind: Kind::Needs,
@@ -388,7 +422,7 @@ pub fn check_with(net: &dyn Lookup, inst: &Instance, m: &cf::Mod, file: &cf::Fil
                     have: String::new(),
                     status,
                     installed: false,
-                    update: None,
+                    update: instead,
                 });
             }
         }
@@ -463,23 +497,54 @@ fn update_for(
 ) -> (Status, Option<Box<(cf::Mod, cf::File)>>) {
     let have = deps::own_version(&inst.addon_path(a));
     let Ok(newest) = net.newest(id, inst) else { return (Status::Unknown, None) };
-    let Some(f) = newest else { return (Status::NoFit { newest: String::new() }, None) };
-    if f.id == a.file_id {
-        return (Status::NoFit { newest: have }, None);
-    }
-    let Ok(Some(j)) = net.needs(&f) else { return (Status::Unknown, None) };
-    let Some(v) = j.pick(strict, mods_first).map(|d| d.version.clone()).filter(|v| !v.is_empty()) else {
-        return (Status::Unknown, None);
+    let Some(mut f) = newest else { return (Status::NoFit { newest: String::new() }, None) };
+    let v = if f.id == a.file_id {
+        have
+    } else {
+        let Ok(Some(j)) = net.needs(&f) else { return (Status::Unknown, None) };
+        let Some(v) = j.pick(strict, mods_first).map(|d| d.version.clone()).filter(|v| !v.is_empty()) else {
+            return (Status::Unknown, None);
+        };
+        v
     };
+    let mut to = v.clone();
     match fit(range, &v, strict) {
-        Fit::Fine if !a.locked => match net.project(id) {
-            Ok(dm) => (Status::Update { to: v }, Some(Box::new((dm, f)))),
-            Err(_) => (Status::Unknown, None),
+        Fit::Fine if f.id != a.file_id => {}
+        Fit::Unknown => return (Status::Unknown, None),
+        // The release is too old: a newer beta or alpha may do.
+        Fit::TooOld => match newer_fit(net, inst, id, f.id, range, strict, mods_first) {
+            Some((newer, version)) => (f, to) = (newer, version),
+            None => return (Status::NoFit { newest: v }, None),
         },
-        Fit::Fine => (Status::NoFit { newest: v }, None),
-        Fit::Unknown => (Status::Unknown, None),
-        _ => (Status::NoFit { newest: v }, None),
+        _ => return (Status::NoFit { newest: v }, None),
     }
+    if a.locked {
+        return (Status::NoFit { newest: to }, None);
+    }
+    match net.project(id) {
+        Ok(dm) => (Status::Update { to }, Some(Box::new((dm, f)))),
+        Err(_) => (Status::Unknown, None),
+    }
+}
+
+/// A file newer than the usual pick `than` whose version fits `range`: the
+/// newest beta or release first, else the newest of all. At most two reads.
+fn newer_fit(
+    net: &dyn Lookup,
+    inst: &Instance,
+    project: u64,
+    than: u64,
+    range: &str,
+    strict: bool,
+    mods_first: bool,
+) -> Option<(cf::File, String)> {
+    let files = net.newer(project, inst, than).ok()?;
+    let mut tries: Vec<&cf::File> = files.iter().find(|f| f.release_type <= 2).into_iter().chain(files.first()).collect();
+    tries.dedup_by_key(|f| f.id);
+    tries.into_iter().find_map(|f| {
+        let v = net.needs(f).ok()??.pick(strict, mods_first)?.version.clone();
+        (!v.is_empty() && fit(range, &v, strict) == Fit::Fine).then(|| (f.clone(), v))
+    })
 }
 
 /// Whether a newer file of installed mod `a` has a version outside `range`
@@ -823,6 +888,11 @@ versionRange = "[1.6.0,)"
         fn project(&self, id: u64) -> anyhow::Result<cf::Mod> {
             Ok(cf::Mod { id, name: format!("mod{id}"), ..Default::default() })
         }
+        fn newer(&self, project: u64, _: &Instance, than: u64) -> anyhow::Result<Vec<cf::File>> {
+            let mut files: Vec<cf::File> = self.needs.keys().filter(|id| **id > than && **id / 100 == project / 10).map(|id| cf::File { id: *id, mod_id: project, release_type: 3, ..Default::default() }).collect();
+            files.sort_by_key(|f| std::cmp::Reverse(f.id));
+            Ok(files)
+        }
     }
 
     fn needs_of(neo: &str) -> Option<Arc<JarNeeds>> {
@@ -840,6 +910,7 @@ versionRange = "[1.6.0,)"
         assert_eq!(shown("1.7.2"), "1.7.2");
         assert_eq!(shown("1.4.0-beta.1"), "1.4.0-beta.1");
         assert_eq!(shown("v2"), "v2");
+        assert_eq!(shown("1.21.1-6.0.9"), "1.21.1-6.0.9");
     }
 
     /// An instance with Cookery `have` installed, as a real jar on disk.
@@ -970,6 +1041,23 @@ versionRange = "[1.6.0,)"
         let net = Fake { needs: HashMap::from([(100, Some(jar)), (201, needs_of(&lib_toml("1.5.0")))]), newest: HashMap::new(), offline: false };
         let c = check_with(&net, &inst, &m, &f, &plan).unwrap();
         assert_eq!(c.of(20).unwrap().status, Status::NoFit { newest: "1.5.0".into() });
+    }
+
+    #[test]
+    fn a_newer_alpha_stands_in_for_a_release_that_is_too_old() {
+        // The install would add Cookery 1.5.0 (file 201); 202 is an alpha 1.8.0.
+        let inst = Instance { game_version: "1.21.1".into(), loader: "neoforge-21.1.200".into(), ..Default::default() };
+        let (m, f, jar) = flora("[1.7.0,)");
+        let dm = cf::Mod { id: 20, name: "Cookery".into(), ..Default::default() };
+        let plan = Plan { steps: vec![(m.clone(), f.clone()), (dm, cookery_file(201, 1))], ..Default::default() };
+        let needs = HashMap::from([(100, Some(jar)), (201, needs_of(&lib_toml("1.5.0"))), (202, needs_of(&lib_toml("1.8.0")))]);
+        let c = check_with(&Fake { needs, newest: HashMap::new(), offline: false }, &inst, &m, &f, &plan).unwrap();
+        let n = c.of(20).unwrap();
+        assert_eq!(n.status, Status::Pre { to: "1.8.0".into() });
+        assert_eq!(n.update.as_ref().unwrap().1.id, 202);
+        assert_eq!(n.chip(), Some(("alpha 1.8.0".into(), Tone::Up)));
+        assert_eq!(n.detail("1.21.1"), "needs 1.7.0 or newer · the release is too old");
+        assert_eq!((c.problems().count(), c.updates().count()), (0, 0));
     }
 
     #[test]

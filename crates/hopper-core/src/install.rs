@@ -754,7 +754,7 @@ fn install_inner(
     // and a file that arrives later from the website joins it.
     let _row = crate::actor::ensure_batch(&inst.root, crate::actor::Who::you());
     let is_mod = |m: &cf::Mod| m.class_id.unwrap_or(cf::CLASS_MODS) == cf::CLASS_MODS;
-    let full = self::plan(inst, m, file, Some(job))?;
+    let mut full = self::plan(inst, m, file, Some(job))?;
     if only_here {
         // Marked and saved first: every save that puts a file in then sees
         // the mark, so not one of them becomes a change for friends.
@@ -771,6 +771,14 @@ fn install_inner(
     {
         for n in check.needs.iter().filter(|n| n.blocks()) {
             job.note(format!("{}: {}", n.name, n.detail(&inst.game_version)));
+        }
+        // A mod it adds whose release is too old goes in as the newer file.
+        for n in check.needs.iter().filter(|n| matches!(n.status, crate::depcheck::Status::Pre { .. })) {
+            let Some(up) = n.update.as_deref() else { continue };
+            if let Some(step) = full.steps.iter_mut().find(|(pm, _)| pm.id == n.id) {
+                step.1 = up.1.clone();
+                job.note(format!("{}: took {}, the release is too old", n.name, up.1.display_name));
+            }
         }
         for n in check.updates() {
             let Some(up) = n.update.as_deref() else { continue };
