@@ -29,7 +29,7 @@
 </script>
 
 {#if w?.damaged?.length}
-  <Notice id="world-damaged" tier="stop" icon={TriangleAlert} title="The power cut damaged this world" subject={w.damaged.join(' · ')} primary={canAct && w.backup_at ? fix : null} actions={canAct ? anyway : null} details={info} />
+  <Notice id="world-damaged" tier="stop" icon={TriangleAlert} title="The power cut damaged this world" subject="{places(w.damaged.length)} can't be read" primary={canAct && w.backup_at ? fix : null} actions={canAct ? anyway : null} details={info} />
 {:else if w?.fixed?.length}
   <Notice id="world-fixed" tier="info" icon={ShieldCheck} title="Fixed {places(w.fixed.length)} after the power cut" subject="From the backup of {when(w.fixed_from)}" actions={canAct && w.can_undo ? undo : null} details={info} onclose={canAct ? () => act({ do: 'dismiss' }) : null} closable={canAct} />
 {/if}

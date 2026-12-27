@@ -27,7 +27,7 @@ pub fn notice(status: &Status, stopped: bool, may: bool, pick: Pick) -> Option<N
         Button::new(id).small().label(label).disabled(!stopped).on_click(move |_, window, cx| pick(choice, start, window, cx))
     };
     let n = if broken {
-        let mut n = Notice::new("world-damaged", Tier::Stop, "The power cut damaged this world").icon(IconName::TriangleAlert).subject(status.damaged.join(" · "));
+        let mut n = Notice::new("world-damaged", Tier::Stop, "The power cut damaged this world").icon(IconName::TriangleAlert).subject(format!("{} can't be read", places(status.damaged.len())));
         if may && status.backup_at.is_some() {
             let label = if status.damaged.len() == 1 { "Fix this place".into() } else { format!("Fix these {} places", status.damaged.len()) };
             let fix = button("world-fix", label, Choice::Fix, false);
