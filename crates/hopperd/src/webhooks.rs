@@ -466,6 +466,7 @@ mod tests {
             rcon: true,
             moved: None,
             sending: false,
+            world_check: None,
         }
     }
 
