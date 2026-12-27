@@ -830,6 +830,10 @@ impl LocalServer {
         // Jars the last run held open while mods were removed, updated or
         // switched: stopped now, so they change before Java loads them.
         crate::locked::flush(&self.root);
+        // After a power cut: starting would cover up damaged places.
+        if let Some(why) = crate::worldcheck::before_start(&self.root) {
+            bail!("{why}");
+        }
         // Before anything reads server.properties, so what the hook writes
         // (RCON, say) is in this run.
         let hook = BEFORE_START.read().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1036,13 +1040,15 @@ impl LocalServer {
     /// Picks up the server an earlier Hopper started, if it still runs.
     fn reattach(&self) {
         let run_file = self.root.join(RUN_FILE);
-        let Some(mut info) = std::fs::read_to_string(&run_file)
-            .ok()
-            .and_then(|s| serde_json::from_str::<RunInfo>(&s).ok())
-        else {
+        let Ok(text) = std::fs::read_to_string(&run_file) else { return };
+        let Ok(mut info) = serde_json::from_str::<RunInfo>(&text) else {
             return;
         };
         let Some((proc, stdin)) = self.adopt(&mut info) else {
+            // Gone because the PC restarted under it: check the world first.
+            if crate::worldcheck::rebooted_since(info.started) {
+                crate::worldcheck::interrupted(&self.root, info.started);
+            }
             let _ = std::fs::remove_file(&run_file);
             #[cfg(unix)]
             ux::remove_fifo(&stdin_fifo(&self.root));

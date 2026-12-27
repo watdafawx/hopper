@@ -351,7 +351,7 @@ pub fn remove_by(root: &Path, file: &BackupFile, who: &crate::actor::Who) -> any
 
 /// The folder in `zip` holding `level.dat` ("world/", or "" when the
 /// world's files are at the top).
-fn world_prefix(z: &mut zip::ZipArchive<fs::File>) -> Option<String> {
+pub(crate) fn world_prefix(z: &mut zip::ZipArchive<fs::File>) -> Option<String> {
     (0..z.len())
         .filter_map(|i| z.name_for_index(i).map(str::to_string))
         .filter_map(|n| {

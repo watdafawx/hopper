@@ -177,3 +177,4 @@ pub mod version_list;
 pub mod waker;
 pub mod webfetch;
 pub mod words;
+pub mod worldcheck;
