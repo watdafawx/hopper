@@ -4,7 +4,7 @@
 use crate::notice_slot::{Notice, Tier};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
 use gpui_kit::*;
 use gpui_kit::assets::IconName;
 use hopper::worldcheck::{Choice, Status};
@@ -15,7 +15,7 @@ pub type Pick = Rc<dyn Fn(Choice, bool, &mut Window, &mut App)>;
 
 /// `stopped`: nothing is running, so the files can change. `may`: this
 /// person may act on it (a panel's viewers may not).
-pub fn notice(status: &Status, stopped: bool, may: bool, pick: Pick) -> Option<Notice> {
+pub fn notice(status: &Status, stopped: bool, may: bool, pick: Pick, cx: &App) -> Option<Notice> {
     let places = |n: usize| if n == 1 { "1 damaged place".to_string() } else { format!("{n} damaged places") };
     let when = |secs: Option<u64>| secs.map(|s| hopper::snapshots::when_label(s as i64)).unwrap_or_default();
     let broken = !status.damaged.is_empty();
@@ -65,7 +65,7 @@ pub fn notice(status: &Status, stopped: bool, may: bool, pick: Pick) -> Option<N
         .gap_1p5()
         .text_sm()
         .children(list.iter().map(|p| div().child(SharedString::from(p.clone()))))
-        .child(div().text_color(rgb(0x9a9aa3)).child(about))
+        .child(div().text_color(cx.theme().muted_foreground).child(about))
         .child(
             Switch::new("world-auto")
                 .checked(status.auto)

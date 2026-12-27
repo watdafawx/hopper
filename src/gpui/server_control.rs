@@ -1153,7 +1153,7 @@ impl ServerControl {
         let may = self.hosted(cx) || self.may_manage;
         let view = cx.entity();
         let pick: crate::world_notice::Pick = std::rc::Rc::new(move |choice, start, window, cx| view.update(cx, |this, cx| this.world_choice(choice, start, window, cx)));
-        crate::world_notice::notice(&status, stopped, may, pick)
+        crate::world_notice::notice(&status, stopped, may, pick, cx)
     }
 
     fn world_choice(&mut self, choice: hopper::worldcheck::Choice, start: bool, window: &mut Window, cx: &mut Context<Self>) {

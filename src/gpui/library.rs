@@ -1555,7 +1555,7 @@ impl LibraryView {
                 })
                 .detach();
         });
-        crate::world_notice::notice(status, stopped, true, pick)
+        crate::world_notice::notice(status, stopped, true, pick, cx)
     }
 
     fn confirm_stop(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
