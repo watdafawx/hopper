@@ -71,6 +71,8 @@ pub fn mark_good_run(root: &Path) {
 /// Whether the run that began at `started` (seconds since the epoch) got as
 /// far as the title screen. A game that hung, was closed while loading or
 /// failed without a crash report didn't work, though nothing names a crash.
+/// A game where a mod failed to load still gets as far as the sounds, and
+/// says it's in a "broken mod state": that start didn't work either.
 pub fn reached_title(root: &Path, started: i64) -> bool {
     let log = root.join("logs").join("latest.log");
     let this_run = fs::metadata(&log)
@@ -79,12 +81,19 @@ pub fn reached_title(root: &Path, started: i64) -> bool {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .is_some_and(|t| t.as_secs() as i64 >= started);
     let Ok(file) = fs::File::open(&log) else { return false };
-    // The second is for a PC with no sound device.
-    this_run
-        && std::io::BufRead::split(std::io::BufReader::new(file), b'\n').map_while(Result::ok).any(|l| {
-            let l = String::from_utf8_lossy(&l);
-            l.contains("Sound engine started") || l.contains("textures/atlas/blocks.png-atlas")
-        })
+    if !this_run {
+        return false;
+    }
+    let mut title = false;
+    for line in std::io::BufRead::split(std::io::BufReader::new(file), b'\n').map_while(Result::ok) {
+        let l = String::from_utf8_lossy(&line);
+        if l.contains("to a broken mod state") {
+            return false;
+        }
+        // The second is for a PC with no sound device.
+        title |= l.contains("Sound engine started") || l.contains("textures/atlas/blocks.png-atlas");
+    }
+    title
 }
 
 /// How many good starts [`GOOD_RUN_FILE`] remembers.
@@ -3303,6 +3312,9 @@ mod tests {
         assert!(!reached_title(&root, now - 60));
         fs::write(&log, "[Render thread/INFO]: Sound engine started\n").unwrap();
         assert!(reached_title(&root, now - 60));
+        fs::write(&log, "[x]: Cowardly refusing to send event A to a broken mod state\n[Render thread/INFO]: Sound engine started\n").unwrap();
+        assert!(!reached_title(&root, now - 60));
+        fs::write(&log, "[Render thread/INFO]: Sound engine started\n").unwrap();
         // The log of an earlier run says nothing about this one.
         assert!(!reached_title(&root, now + 60));
         let _ = fs::remove_dir_all(root);
