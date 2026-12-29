@@ -1948,6 +1948,9 @@ fn analyze(
     mods: &[String],
     ids: &impl Fn(&str) -> Vec<String>,
 ) -> (Vec<Suspect>, Option<Stopped>) {
+    // For a half-loaded start, what went wrong after loading had already
+    // failed isn't why it failed.
+    let log = if text.contains(LOAD_REPORT_NOTE) { up_to_broken(log) } else { log };
     // The jars are asked the same things thousands of times: each answer is worked out once.
     let memo = crate::modfacts::Memo::new(env.facts).listing(&root.join("mods"));
     // Mods the report lists that are gone from the folder since still
@@ -2474,6 +2477,14 @@ fn redirect_clash(facts: &dyn crate::modfacts::ModFacts, root: &Path, loser: &st
 
 const LOAD_REPORT_NOTE: &str = "// Written by Hopper from the game's log.";
 
+/// `log` as far as the loader's first word that loading had failed.
+fn up_to_broken(log: &str) -> &str {
+    match log.find("to a broken mod state") {
+        Some(i) => &log[..log[i..].find('\n').map_or(log.len(), |n| i + n + 1)],
+        None => log,
+    }
+}
+
 /// How [`save_load_failure`] names its reports.
 pub const LOAD_REPORT_SUFFIX: &str = "-hopper-loading.txt";
 
@@ -2507,7 +2518,7 @@ pub fn save_load_failure(env: &Env, root: &Path, started: i64, mods: &[String], 
     if !suspects.iter().any(|s| s.certainty == Certainty::Certain) {
         return None;
     }
-    let stamp = crate::time::iso_from_secs(at).replace(".000Z", "").replace('T', "_").replace(':', ".");
+    let stamp = crate::time::iso_from_secs(at + crate::time::utc_offset_secs()).replace(".000Z", "").replace('T', "_").replace(':', ".");
     let path = root.join("crash-reports").join(format!("crash-{stamp}{LOAD_REPORT_SUFFIX}"));
     fs::create_dir_all(path.parent()?).ok()?;
     fs::write(&path, text).ok()?;
@@ -3332,7 +3343,9 @@ impl LiveWatch {
         }
         // New log lines: mixin failures.
         let log = root.join("logs").join("latest.log");
-        let len = fs::metadata(&log).map_or(0, |m| m.len());
+        // Until the game replaces it, the log is still the last run's.
+        let this_run = modified_secs(&log).is_some_and(|t| t >= started);
+        let len = if this_run { fs::metadata(&log).map_or(0, |m| m.len()) } else { 0 };
         if len < g.log_read {
             g.log_read = 0; // a new log
         }
@@ -3463,9 +3476,47 @@ mod tests {
         let s = &c.suspects[0];
         assert_eq!((s.mod_id.as_str(), s.certainty), ("ae2craftingcore", Certainty::Certain), "{:?}", c.suspects);
         assert_eq!(s.partner.as_ref().map(|p| p.name.as_str()), Some("Crafting Tracker"));
+        // What goes wrong after loading had failed isn't why it failed.
+        fake_jar(&dir.join("late.jar"), "latefx", "Late Effects", "1.0");
+        let late = "[29Dec2026 23:20:31.000] [Render thread/INFO] [x/]: Caught error loading resourcepacks\norg.spongepowered.asm.mixin.transformer.throwables.MixinTransformerError: An unexpected critical error was encountered\nCaused by: org.spongepowered.asm.mixin.injection.throwables.InjectionError: Critical injection failure: Callback method z()V in latefx.mixins.json:M from mod latefx failed injection check, (0/1) succeeded. Scanned 1 target(s).\n";
+        fs::write(&log, format!("{clash}{broke}{on}{late}")).unwrap();
+        let mut with_late = mods.clone();
+        with_late.push("late.jar".into());
+        let c = detect_with(&TEST, &root, started, &with_late, ids).unwrap();
+        assert!(c.suspects.iter().all(|s| s.mod_id != "latefx"), "{:?}", c.suspects);
         // Written once.
         assert!(save_load_failure(&TEST, &root, started, &mods, &ids).is_none());
         assert_eq!(crate::logs::crash_reports(&root).len(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_live_watch_skips_the_log_the_last_run_left_behind() {
+        let root = std::env::temp_dir().join(format!("hopper-stalelog-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["logs", "mods"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        fake_jar(&root.join("mods/core.jar"), "ae2craftingcore", "Crafting Core", "1.0");
+        let mods = vec!["core.jar".to_string()];
+        let ids = |f: &str| crate::modjar::own_ids(&root.join("mods").join(f)).0;
+        let half = "[29Dec2026 23:20:15.636] [Render thread/ERROR] [net.neoforged.fml.DeferredWorkQueue/]: Mod 'other' encountered an error in a deferred task:\norg.spongepowered.asm.mixin.transformer.throwables.MixinTransformerError: An unexpected critical error was encountered\nCaused by: org.spongepowered.asm.mixin.injection.throwables.InjectionError: Critical injection failure: Redirector x$busy()Z in ae2craftingcore.mixins.json:M from mod ae2craftingcore failed injection check, (0/1) succeeded. Scanned 1 target(s).\n[29Dec2026 23:20:20.495] [Render thread/ERROR] [net.neoforged.fml.ModLoader/]: Cowardly refusing to send event A to a broken mod state\n[29Dec2026 23:20:27.290] [Render thread/INFO] [x/]: Sound engine started\n";
+        let log = root.join("logs").join("latest.log");
+        let started = crate::time::now() - 60;
+        // The run before was stuck the same way, and the game hasn't
+        // replaced its log yet.
+        fs::write(&log, half).unwrap();
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(started as u64 - 100);
+        fs::File::options().write(true).open(&log).unwrap().set_modified(old).unwrap();
+        let mut watch = LiveWatch::default();
+        assert!(watch.look(&TEST, &root, started, &mods, ids).crash.is_none());
+        // The game starts its own log, which then runs into the same failure.
+        fs::write(&log, "[29Dec2026 23:19:00.000] [main/INFO] [x/]: starting\n").unwrap();
+        assert!(watch.look(&TEST, &root, started, &mods, ids).crash.is_none());
+        fs::write(&log, half).unwrap();
+        let first = watch.look(&TEST, &root, started, &mods, ids).crash;
+        let c = first.or_else(|| watch.look(&TEST, &root, started, &mods, ids).crash);
+        assert_eq!(c.expect("told while it runs").headline, "A mod failed to load");
         let _ = fs::remove_dir_all(&root);
     }
 
