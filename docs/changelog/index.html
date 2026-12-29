@@ -148,6 +148,17 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-131-1"><div class="relhead"><h2>Hopper 0.131.1 &middot; Hopper Server 0.106.1</h2><span class="when">29 Dec 2026</span></div>
+<article class="cl">
+      <h3>Crash help names both mods when one no longer fits the other</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>Only one of the two mods was blamed.</dd><dt>After</dt><dd>The card names both, and either can be turned off from it.</dd></dl>
+      <div class="shots"><figure class="cshot"><a href="img/0.131.1-both-mods.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.131.1-both-mods.jpg" alt="Crash card naming two mods, each with a Turn off button" loading="lazy"></a><figcaption>Both mods named, either can be turned off.</figcaption></figure></div>
+      <div><span class="tag ok">seen on screen</span><ul class="tested"><li>Seen with a copy of a real crash, dark theme only.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>A failed start no longer counts as the last one that worked</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>A start that hung, was closed while loading, or where a mod failed to load still counted, so &ldquo;changed since the last start that worked&rdquo; could miss the change that broke it.</dd><dt>After</dt><dd>A start counts only when the game reaches the title screen with every mod loaded.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Covered by automated tests; not tried with a running game.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-131-0"><div class="relhead"><h2>Hopper 0.131.0 &middot; Hopper Server 0.106.1</h2><span class="when">29 Dec 2026</span></div>
 <article class="cl">
       <h3>Connected AI assistants can manage mod versions</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>An assistant could update mods to the newest version or switch them off.</dd><dt>After</dt><dd>It can also put in an older or newer version, lock mods, remove them, read History and undo. This needs &ldquo;Let assistants change instances&rdquo; in Settings.</dd></dl>
