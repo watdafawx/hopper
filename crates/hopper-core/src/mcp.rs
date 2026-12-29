@@ -45,12 +45,17 @@ const DATA_TOOLS: &[&str] = &[
     "server_sync",
     "server_motd",
     "read_settings",
+    "history",
 ];
 /// Data tools that change an instance (or run a server).
 const CHANGE_TOOLS: &[&str] = &[
     "install_project",
     "set_mods_enabled",
     "update_mods",
+    "set_mod_versions",
+    "set_mods_locked",
+    "remove_mods",
+    "undo_history",
     "add_from_source",
     "follow_source",
     "unfollow_source",
@@ -182,10 +187,11 @@ fn data_tools() -> Value {
         },
         {
             "name": "project_info",
-            "description": "A project's details by id (from search_projects or list_mods): summary, authors, downloads, categories, links, and its files for a Minecraft version and loader.",
+            "description": "A project's details by id (from search_projects or list_mods): summary, authors, downloads, categories, links, and its files for a Minecraft version and loader, each with the version_id set_mod_versions takes.",
             "inputSchema": { "type": "object", "required": ["id"], "properties": {
                 "id": { "type": "integer" },
-                "instance": instance_arg()
+                "instance": instance_arg(),
+                "limit": { "type": "integer", "description": "How many files, newest first (default 10, at most 200)" }
             } }
         },
         {
@@ -194,6 +200,14 @@ fn data_tools() -> Value {
             "inputSchema": { "type": "object", "required": ["instance", "kind"], "properties": {
                 "instance": instance_arg(),
                 "kind": { "type": "string", "enum": ["resourcepacks", "shaders", "datapacks"] }
+            } }
+        },
+        {
+            "name": "history",
+            "description": "What changed in an instance, newest first, as its History shows it: each entry's id and date, the files it added, removed, replaced or switched, who did it, and whether it can be undone.",
+            "inputSchema": { "type": "object", "required": ["instance"], "properties": {
+                "instance": instance_arg(),
+                "limit": { "type": "integer", "description": "How many entries (default 20, at most 200)" }
             } }
         },
         {
@@ -288,6 +302,43 @@ fn change_tools() -> Value {
             "inputSchema": { "type": "object", "required": ["instance"], "properties": {
                 "instance": instance_arg(),
                 "ids": { "type": "array", "items": { "type": "integer" }, "description": "Leave out for every update" }
+            } }
+        },
+        {
+            "name": "set_mod_versions",
+            "description": "Put other versions of installed mods in (newer or older), by version_id from project_info. Give mods that need each other's versions in one call. A change that would stop the game starting is refused. Runs as a task in Hopper.",
+            "inputSchema": { "type": "object", "required": ["instance", "changes"], "properties": {
+                "instance": instance_arg(),
+                "changes": { "type": "array", "items": { "type": "object", "required": ["file", "version_id"], "properties": {
+                    "file": { "type": "string", "description": "The installed file's name (from list_mods)" },
+                    "version_id": { "type": "integer" }
+                } } }
+            } }
+        },
+        {
+            "name": "set_mods_locked",
+            "description": "Lock mods to the version they're on, so updates leave them alone, or unlock them.",
+            "inputSchema": { "type": "object", "required": ["instance", "files", "locked"], "properties": {
+                "instance": instance_arg(),
+                "files": { "type": "array", "items": { "type": "string" } },
+                "locked": { "type": "boolean" }
+            } }
+        },
+        {
+            "name": "remove_mods",
+            "description": "Remove mods by file name (from list_mods). History keeps them, so undo_history puts them back. Mods that needed them aren't removed; check missing_dependencies after.",
+            "inputSchema": { "type": "object", "required": ["instance", "files"], "properties": {
+                "instance": instance_arg(),
+                "files": { "type": "array", "items": { "type": "string" } }
+            } }
+        },
+        {
+            "name": "undo_history",
+            "description": "Undo a History entry (id from history): all of it, or only the named files. Undoing all of a modpack update or Minecraft change puts the version back too.",
+            "inputSchema": { "type": "object", "required": ["instance", "id"], "properties": {
+                "instance": instance_arg(),
+                "id": { "type": "string" },
+                "names": { "type": "array", "items": { "type": "string" }, "description": "Leave out for the whole entry" }
             } }
         },
         {
@@ -650,8 +701,8 @@ mod tests {
             &tx,
             &ctx,
         );
-        assert!(out.contains("list_instances") && out.contains("read_log"));
-        assert!(!out.contains("install_project") && !out.contains("screenshot"));
+        assert!(out.contains("list_instances") && out.contains("read_log") && out.contains("\"history\""));
+        assert!(!out.contains("install_project") && !out.contains("remove_mods") && !out.contains("screenshot"));
         set_access(true, true);
         let (_, out) = handle(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#, &tx, &ctx);
         assert!(out.contains("install_project") && out.contains("screenshot"));

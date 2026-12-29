@@ -27,6 +27,9 @@ pub fn answer(app: &mut AppView, name: &str, args: Value, reply: Sender<Reply>, 
         "list_servers" | "server_status" | "server_sync" | "server_motd" | "server_action" => {
             return crate::mcp_servers::answer(&store, name, args, reply, cx);
         }
+        "set_mod_versions" | "set_mods_locked" | "remove_mods" | "history" | "undo_history" => {
+            return crate::mcp_changes::answer(&store, name, args, reply, cx);
+        }
         _ => {}
     }
     let r = match name {
@@ -303,12 +306,14 @@ fn project_info(inst: Option<&Instance>, args: &Value) -> Reply {
     let id = args["id"].as_u64().ok_or("id is needed")?;
     let m = hopper::source::get_mod(id).map_err(|e| format!("{e:#}"))?;
     let gv = inst.map(|i| i.game_version.clone()).unwrap_or_default();
+    let limit = args["limit"].as_u64().unwrap_or(10).clamp(1, 200) as usize;
     let files: Vec<Value> = hopper::source::files(id, &gv, loader_arg(args, inst))
         .unwrap_or_default()
         .iter()
-        .take(10)
+        .take(limit)
         .map(|f| {
             json!({
+                "version_id": f.id,
                 "file": f.file_name,
                 "name": f.display_name,
                 "type": f.release_name(),

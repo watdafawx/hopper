@@ -64,6 +64,7 @@ mod link_open;
 mod logos;
 mod logs;
 mod mcp;
+mod mcp_changes;
 mod mcp_content;
 mod mcp_data;
 mod mcp_servers;
