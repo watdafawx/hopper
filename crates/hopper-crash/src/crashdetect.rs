@@ -2147,7 +2147,14 @@ fn analyze(
         for (part, caller) in found {
             let Some(s) = suspects.iter_mut().find(|s| s.mod_id.eq_ignore_ascii_case(&caller) && s.partner.is_none() && !s.knock_on) else { continue };
             let idx = get();
-            let owner = idx.jar_of_class(&part.class).map(str::to_string);
+            // A missing class of a mod this one needs, gone with its whole
+            // package: that mod moved it.
+            let owner = idx.jar_of_class(&part.class).or_else(|| {
+                let b = idx.jar_of_package_root(&part.class).filter(|_| part.what.starts_with("the class "))?;
+                let needs = facts.requires(&dir.join(&s.file_name));
+                ids(b).iter().any(|i| needs.contains(i)).then_some(b)
+            });
+            let owner = owner.map(str::to_string);
             let Some((why, steps, partner)) = crate::crashengine::explain_mismatch(facts, &dir, &part, &s.file_name, owner.as_deref()) else { continue };
             s.facts.insert(0, Fact { rule: crate::crashengine::MISMATCH.into(), weight: 0, text: why.clone() });
             s.why = why;
@@ -3193,10 +3200,16 @@ fn what_changed(facts: &dyn crate::modfacts::ModFacts, root: &Path, s: &Suspect,
         let to = facts.own_version(&dir.join(m));
         for set in sets {
             for f in set.files.iter().filter(|f| f.restore_to.starts_with("mods/") && f.name.to_ascii_lowercase().ends_with(".jar")) {
-                if !facts.own_ids(&f.path).0.iter().any(|i| ids.contains(i)) {
+                // History may keep only a note of the old file: it says which
+                // file replaced it.
+                let replaced = f.now.as_deref() == Some(m.as_str());
+                if !replaced && !facts.own_ids(&f.path).0.iter().any(|i| ids.contains(i)) {
                     continue;
                 }
-                let from = facts.own_version(&f.path);
+                let mut from = facts.own_version(&f.path);
+                if from.is_empty() && replaced {
+                    from = crate::modjar::version_of(&f.name);
+                }
                 if !from.is_empty() && from == to {
                     continue; // the same version: not a change
                 }
@@ -3443,6 +3456,39 @@ mod tests {
         // Written once.
         assert!(save_load_failure(&TEST, &root, started, &mods, &ids).is_none());
         assert_eq!(crate::logs::crash_reports(&root).len(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// TNP Limitless 8, 2026-12-29 23:33, cut down: an add-on asks for a
+    /// class its required mod has since moved, so no jar has that package.
+    #[test]
+    fn a_class_a_needed_mod_moved_names_both_mods() {
+        let root = std::env::temp_dir().join(format!("hopper-moved-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["crash-reports", "logs", "mods"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let dir = root.join("mods");
+        let jar = |file: &str, id: &str, name: &str, needs: &str, class: &str| {
+            let mut z = zip::ZipWriter::new(fs::File::create(dir.join(file)).unwrap());
+            z.start_file::<_, ()>("META-INF/neoforge.mods.toml", Default::default()).unwrap();
+            std::io::Write::write_all(&mut z, format!("modLoader=\"javafml\"\n[[mods]]\nmodId=\"{id}\"\nversion=\"1.0\"\ndisplayName=\"{name}\"\n{needs}").as_bytes()).unwrap();
+            z.start_file::<_, ()>(class, Default::default()).unwrap();
+            z.finish().unwrap();
+        };
+        jar("zoo.jar", "zoo", "Zoo", "", "com/x/zoo/common/crab/Crab.class");
+        jar("pens.jar", "pens", "Pens", "[[dependencies.pens]]\nmodId=\"zoo\"\nmandatory=true\nversionRange=\"[1.0,2.0)\"\n", "com/y/pens/Client.class");
+        let report = "---- Minecraft Crash Report ----\nTime: x\nDescription: Mod loading error has occurred\n\n\
+            java.lang.Exception: Mod Loading has failed\n\tat x\n\n-- MOD pens --\nDetails:\n\
+            Caused by: java.lang.NoClassDefFoundError: com/x/zoo/world/entity/crab/Crab\n\
+            \tat TRANSFORMER/pens@1.0/com.y.pens.Client.init(Client.java:18)\n";
+        let mods = vec!["pens.jar".to_string(), "zoo.jar".to_string()];
+        let ids = |f: &str| crate::modjar::own_ids(&dir.join(f)).0;
+        let path = root.join("crash-reports/crash-2026-12-29_23.34.51-client.txt");
+        fs::write(&path, report).unwrap();
+        let c = from_report(&root, &path, &mods, ids).unwrap();
+        let s = c.suspects.iter().find(|s| s.mod_id == "pens").unwrap();
+        assert_eq!(s.partner.as_ref().map(|p| p.name.as_str()), Some("Zoo"), "{:?}", c.suspects);
         let _ = fs::remove_dir_all(&root);
     }
 

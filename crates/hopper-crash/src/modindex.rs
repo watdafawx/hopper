@@ -164,6 +164,28 @@ impl ModIndex {
         }
     }
 
+    /// The one jar that's on with code under the first three parts of
+    /// `class`'s package (`com.x.mod`): whose class it was, when a newer
+    /// version moved or dropped the whole package.
+    pub fn jar_of_package_root(&self, class: &str) -> Option<&str> {
+        let parts: Vec<&str> = class.split('.').collect();
+        if parts.len() < 4 {
+            return None;
+        }
+        let root = parts[..3].join(".");
+        let mut found: Option<&str> = None;
+        for (pkg, owner) in &self.packages {
+            if pkg.strip_prefix(&root).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')) {
+                let owner = owner.as_deref()?;
+                if found.is_some_and(|f| f != owner) {
+                    return None;
+                }
+                found = Some(owner);
+            }
+        }
+        found
+    }
+
     /// The one jar with assets or data in namespace `ns`.
     pub fn jar_of_namespace(&self, ns: &str) -> Option<&str> {
         match self.namespaces.get(ns) {
