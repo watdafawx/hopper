@@ -2170,6 +2170,16 @@ fn analyze(
     let sets: Vec<crate::crashengine::HistorySet> = history.iter().filter(|s| s.when <= before).cloned().collect();
     for s in suspects.iter_mut().filter(|s| s.certainty == Certainty::Certain) {
         s.changed = what_changed(facts, root, s, mods, &sets);
+        // History knows which version the other mod was: say it.
+        if let (Some(ch), Some(p)) = (&s.changed, &s.partner)
+            && ch.file_name == p.file_name
+            && !ch.from.is_empty()
+        {
+            let back = format!("Or change {} back ", p.name);
+            if let Some(step) = s.steps.iter_mut().find(|t| t.starts_with(&back)) {
+                *step = format!("Or undo the {} update in History (back to {}).", p.name, ch.from);
+            }
+        }
     }
     // A mixin that didn't find a part of another mod's class: that mod
     // changed, or is another version than the mixin was made for.
