@@ -771,6 +771,12 @@ static SHADOW_MISS: LazyLock<Regex> =
 static INJECT_MISS: LazyLock<Regex> = LazyLock::new(|| {
     re(r"@(?:Inject|Redirect|ModifyVariable|ModifyArg|ModifyArgs|ModifyConstant|WrapOperation|WrapWithCondition|ModifyExpressionValue|ModifyReturnValue) annotation on [\w$]+ could not find any targets matching '([^']+)' in (?:the target class )?([\w.$/]+)")
 });
+/// An `@Inject` whose method takes other arguments than the mixin was made
+/// for. The class is only on the "apply failed" line; FATAL, as a mixin that
+/// may fail says so with a warning and the game goes on.
+static BAD_DESCRIPTOR: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"/FATAL\].*Mixin apply for mod ([\w.-]+) failed \S+ from mod \S+ -> ([\w.$]+): \S*InvalidInjectionException:? Invalid descriptor")
+});
 /// The mixin's mod, on the line or just above: `… from mod vista_advanced_player`.
 static FROM_MOD: LazyLock<Regex> = LazyLock::new(|| re(r"(?:from mod|Mixin apply for mod) ([\w.-]+)"));
 
@@ -780,6 +786,13 @@ pub fn mixin_misses(text: &str) -> Vec<MixinMiss> {
     let lines: Vec<&str> = text.lines().collect();
     let mut out: Vec<MixinMiss> = Vec::new();
     for (i, l) in lines.iter().enumerate() {
+        if let Some(m) = BAD_DESCRIPTOR.captures(l) {
+            let miss = MixinMiss { mod_id: m[1].to_string(), class: m[2].to_string(), member: String::new() };
+            if is_mod(&miss.mod_id) && !out.contains(&miss) {
+                out.push(miss);
+            }
+            continue;
+        }
         let (member, class) = if let Some(m) = SHADOW_MISS.captures(l) {
             (m[1].to_string(), m[2].to_string())
         } else if let Some(m) = INJECT_MISS.captures(l) {
@@ -1048,6 +1061,14 @@ pub fn referencers(facts: &dyn crate::modfacts::ModFacts, mods_dir: &Path, mods:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_changed_method_is_a_miss_only_when_it_stops_the_game() {
+        let line = |level: &str| format!("[29Dec2026 22:48:30.233] [Render thread/{level}] [mixin/]: Mixin apply for mod silicium failed silicium.mixins.json:compat.azurelibassets.AzResourceCacheMixin from mod silicium -> mod.azure.azurelib.common.cache.AzResourceCache: org.spongepowered.asm.mixin.injection.throwables.InvalidInjectionException Invalid descriptor on silicium.mixins.json:compat.azurelibassets.AzResourceCacheMixin from mod silicium->@Inject::silicium$listOnly()V! Expected ()V");
+        let want = MixinMiss { mod_id: "silicium".into(), class: "mod.azure.azurelib.common.cache.AzResourceCache".into(), member: String::new() };
+        assert_eq!(mixin_misses(&line("FATAL")), [want]);
+        assert!(mixin_misses(&line("WARN")).is_empty());
+    }
 
     #[test]
     fn a_mixin_s_missing_part_and_its_mod() {

@@ -68,6 +68,25 @@ pub fn mark_good_run(root: &Path) {
     let _ = fs::write(root.join(GOOD_RUN_FILE), text.join("\n"));
 }
 
+/// Whether the run that began at `started` (seconds since the epoch) got as
+/// far as the title screen. A game that hung, was closed while loading or
+/// failed without a crash report didn't work, though nothing names a crash.
+pub fn reached_title(root: &Path, started: i64) -> bool {
+    let log = root.join("logs").join("latest.log");
+    let this_run = fs::metadata(&log)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .is_some_and(|t| t.as_secs() as i64 >= started);
+    let Ok(file) = fs::File::open(&log) else { return false };
+    // The second is for a PC with no sound device.
+    this_run
+        && std::io::BufRead::split(std::io::BufReader::new(file), b'\n').map_while(Result::ok).any(|l| {
+            let l = String::from_utf8_lossy(&l);
+            l.contains("Sound engine started") || l.contains("textures/atlas/blocks.png-atlas")
+        })
+}
+
 /// How many good starts [`GOOD_RUN_FILE`] remembers.
 const GOOD_RUNS_KEPT: usize = 20;
 
@@ -2345,18 +2364,19 @@ fn mixin_target(facts: &dyn crate::modfacts::ModFacts, root: &Path, text: &str, 
                 format!("Turn off {caller} and play. {oname} can stay."),
                 format!("Or undo the {oname} update (back to {back}). This may help, if {caller} was made for that version."),
             ],
-            if unnamed { format!("Its change to {oname} found nothing to attach to: this {oname} no longer has the code it was made for.") } else { format!("It looks for {member} in {oname}, which this {oname} no longer has.") },
+            if unnamed { format!("Its change to {oname} doesn't fit: this {oname} no longer has the code it was made for.") } else { format!("It looks for {member} in {oname}, which this {oname} no longer has.") },
             if unnamed { format!("Changed by an update: {ofull} no longer has the code {caller} changes. Nothing is wrong with {oname} itself.") } else { format!("Changed by an update: {ofull} doesn't have {member}, which {caller} looks for. Nothing is wrong with {oname} itself.") },
         )
     } else {
         (
-            if unnamed { format!("{caller} was made for a different version of {oname} (you have {now_ver}): its change to {oname} found nothing to attach to.") } else { format!("{caller} was made for a different version of {oname} (you have {now_ver}): it looks for {member} in {oname}, which this {oname} doesn't have.") },
+            if unnamed { format!("{caller} was made for a different version of {oname} (you have {now_ver}): its change to {oname} doesn't fit.") } else { format!("{caller} was made for a different version of {oname} (you have {now_ver}): it looks for {member} in {oname}, which this {oname} doesn't have.") },
             vec![
                 format!("Turn off {caller} until there's a version made for {ofull}. {oname} can stay."),
                 format!("Or update {caller}, if a newer version is out."),
+                format!("Or try an older {oname}: {caller} may have been made for one."),
             ],
-            if unnamed { format!("Its change to {oname} found nothing to attach to: this {oname} doesn't have the code it was made for.") } else { format!("It looks for {member} in {oname}, which this {oname} doesn't have.") },
-            if unnamed { format!("{caller} changes its code and found nothing to attach to there. Nothing is wrong with {oname} itself.") } else { format!("{caller} changes its code and didn't find {member} there. Nothing is wrong with {oname} itself.") },
+            if unnamed { format!("Its change to {oname} doesn't fit: this {oname} doesn't have the code it was made for.") } else { format!("It looks for {member} in {oname}, which this {oname} doesn't have.") },
+            if unnamed { format!("{caller} changes its code in a way that doesn't fit. Nothing is wrong with {oname} itself.") } else { format!("{caller} changes its code and didn't find {member} there. Nothing is wrong with {oname} itself.") },
         )
     };
     // A mixin only applies when the game first uses the class: in the
@@ -3272,6 +3292,21 @@ pub fn clear(root: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_start_that_reached_the_title_screen_worked() {
+        let root = std::env::temp_dir().join(format!("hopper-title-{}", std::process::id()));
+        fs::create_dir_all(root.join("logs")).unwrap();
+        let log = root.join("logs").join("latest.log");
+        let now = crate::time::now();
+        fs::write(&log, "[modloading-worker-0/INFO]: Registered gift\n").unwrap();
+        assert!(!reached_title(&root, now - 60));
+        fs::write(&log, "[Render thread/INFO]: Sound engine started\n").unwrap();
+        assert!(reached_title(&root, now - 60));
+        // The log of an earlier run says nothing about this one.
+        assert!(!reached_title(&root, now + 60));
+        let _ = fs::remove_dir_all(root);
+    }
     use std::collections::HashMap;
 
     // What the app keeps (History, added dates, config suggestions) is
@@ -4455,6 +4490,45 @@ java.lang.IllegalStateException: Forbidden & Arcanus machine content requires 2.
         let mods: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         let c = from_report(&root, &report, &mods, |f| crate::modjar::own_ids(&dir.join(f)).0).unwrap();
         (root, c)
+    }
+
+    /// TNP Limitless 8, 2026-12-29 22:49, cut down: Silicium's change to
+    /// AzureLib asks for another method shape. The report never names the
+    /// changed class; the log's "apply failed" line does, so both are named
+    /// and each gets a fix.
+    #[test]
+    fn a_change_that_no_longer_fits_names_both_mods() {
+        let mixin = "silicium.mixins.json:compat.azurelibassets.AzResourceCacheMixin from mod silicium";
+        let error = format!("org.spongepowered.asm.mixin.injection.throwables.InvalidInjectionException: Invalid descriptor on {mixin}->@Inject::silicium$listOnly()V! Expected ()V but found (I)V");
+        let report_text = format!("---- Minecraft Crash Report ----\nTime: 2026-12-29 22:49:06\nDescription: Rendering overlay\n\n\
+            org.spongepowered.asm.mixin.transformer.throwables.MixinTransformerError: An unexpected critical error was encountered\n\
+            Caused by: org.spongepowered.asm.mixin.throwables.MixinApplyError: Mixin [{mixin}] from phase [DEFAULT] in config [silicium.mixins.json] FAILED during APPLY\n\
+            Caused by: {error}\n");
+        let log = format!("[29Dec2026 22:48:30.233] [Render thread/FATAL] [mixin/]: Mixin apply for mod silicium failed {mixin} -> mod.azure.azurelib.common.cache.AzResourceCache: {}\n", error.replacen(':', "", 1));
+        let root = std::env::temp_dir().join(format!("hopper-crash-descriptor-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["crash-reports", "logs", "mods"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let dir = root.join("mods");
+        fake_jar(&dir.join("silicium-1.3.9.jar"), "silicium", "Silicium", "1.3.9");
+        let mut z = zip::ZipWriter::new(fs::File::create(dir.join("azurelib-3.2.17.jar")).unwrap());
+        z.start_file::<_, ()>("META-INF/neoforge.mods.toml", Default::default()).unwrap();
+        std::io::Write::write_all(&mut z, b"modLoader=\"javafml\"\n[[mods]]\nmodId=\"azurelib\"\nversion=\"3.2.17\"\ndisplayName=\"AzureLib\"\n").unwrap();
+        z.start_file::<_, ()>("mod/azure/azurelib/common/cache/AzResourceCache.class", Default::default()).unwrap();
+        z.finish().unwrap();
+        let report = root.join("crash-reports/crash-2026-12-29_22.49.06-client.txt");
+        fs::write(&report, report_text).unwrap();
+        fs::write(root.join("logs/latest.log"), &log).unwrap();
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs((crate::runlog::first_time(&log).unwrap() + 100) as u64);
+        set_mtime(&report, at);
+        set_mtime(&root.join("logs/latest.log"), at);
+        let mods: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let c = from_report(&root, &report, &mods, |f| crate::modjar::own_ids(&dir.join(f)).0).unwrap();
+        let s = c.suspects.iter().find(|s| s.mod_id == "silicium").unwrap();
+        assert_eq!(s.partner.as_ref().map(|p| p.name.as_str()), Some("AzureLib"), "{:?}", c.suspects);
+        assert!(s.steps[0].contains("Turn off Silicium") && s.steps.iter().any(|t| t.contains("older AzureLib")), "{:?}", s.steps);
+        let _ = fs::remove_dir_all(&root);
     }
 
     fn assert_only_polymorph_is_the_cause(c: &Crash) {

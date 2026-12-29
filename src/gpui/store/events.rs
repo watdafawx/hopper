@@ -366,7 +366,8 @@ impl Store {
                                 j.match_jars(&mods, |f| hopper::deps::own_ids(&dir.join(f)).0);
                                 j
                             });
-                            let _ = tx.send(Msg::Crashed(root.clone(), c));
+                            let worked = c.is_none() && hopper::crashdetect::reached_title(&root, started as i64);
+                            let _ = tx.send(Msg::Crashed(root.clone(), c, worked));
                             let _ = tx.send(Msg::JoinChecked(root, join));
                             wake();
                         });
@@ -411,24 +412,29 @@ impl Store {
                 self.crashes.insert(root, Some(c));
                 cx.notify();
             }
-            Msg::Crashed(root, c) => {
+            Msg::Crashed(root, c, worked) => {
                 // Told already while the game was open: just keep it.
                 let told = self.live_told.remove(&root);
                 match &c {
                     Some(c) => hopper::crashdetect::save(&root, c),
                     // A game that ended fine clears the last crash, and is
                     // the last game that worked.
-                    None => {
+                    None if worked => {
                         hopper::crashdetect::clear(&root);
                         hopper::crashdetect::mark_good_run(&root);
                     }
+                    // Closed or stuck before the title screen: says nothing
+                    // either way, so the last crash stays.
+                    None => {}
                 }
                 if let Some(c) = &c
                     && told.as_ref() != Some(&c.source)
                 {
                     self.tell_crash(&root, c, false, cx);
                 }
-                self.crashes.insert(root, c);
+                if c.is_some() || worked {
+                    self.crashes.insert(root, c);
+                }
                 cx.notify();
             }
             Msg::Categories(found) => {

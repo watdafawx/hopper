@@ -217,7 +217,7 @@ pub enum Msg {
     /// A play session was recorded for this instance.
     SessionSaved(PathBuf),
     /// What an instance's last game crash names (`None`: it ended fine).
-    Crashed(PathBuf, Option<hopper::crashdetect::Crash>),
+    Crashed(PathBuf, Option<hopper::crashdetect::Crash>, bool),
     /// A saved crash read again with today's rules (no notification).
     CrashReread(PathBuf, hopper::crashdetect::Crash),
     /// Who History says changed an instance's files since its running game's
