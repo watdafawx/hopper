@@ -243,7 +243,8 @@ impl BulkSum {
     fn notify(self, store: Entity<Store>, root: PathBuf, window: &mut Window, cx: &mut App) {
         // Newest job first: the one that just ran.
         let notes: Vec<String> = store.read(cx).jobs().snapshot().into_iter().rev().flat_map(|j| j.notes).collect();
-        let why = self.stayed.iter().find_map(|n| held_reason(&notes, n));
+        let not_out = self.need.as_ref().and_then(|n| n.not_out.clone());
+        let why = not_out.clone().or_else(|| self.stayed.iter().find_map(|n| held_reason(&notes, n)));
         let text = updated_text(&self.changes, &self.brought, self.failed, why.as_deref(), self.web);
         // One key per toast: a second Update all doesn't replace this one,
         // and the timer below closes only its own.
@@ -257,7 +258,8 @@ impl BulkSum {
                 cx.update(|window, cx| window.remove_notification1::<UpdatedToast>(timer_key, cx)).ok();
             })
             .detach();
-        let (replaced, added, need) = (self.replaced, self.added, self.need);
+        // Nothing to find when it isn't published.
+        let (replaced, added, need) = (self.replaced, self.added, self.need.filter(|_| not_out.is_none()));
         if replaced.is_empty() && need.is_none() {
             window.push_notification(note, cx);
             return;

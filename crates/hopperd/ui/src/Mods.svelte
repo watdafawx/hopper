@@ -457,7 +457,7 @@
       const web = r.web ? ` ${r.web} only download from CurseForge's website: get them on its page and drop them in mods/.` : '';
       const done1 = !n && held && !rest.length && !web;
       const text = done1 ? `${held.why}.` : `${n === 1 && ids.length === 1 ? `Updated ${r.updated[0]}` : `Updated ${n}`}${along}.${bad}${web}${n && alive ? ' Restart the server to load them.' : ''}${n ? ' Undo from History.' : ''}`;
-      say(text, !n, held ? { label: `Find ${held.name}`, run: () => { hush(); seedBrowse(held.search); location.hash = browseHash('mods', server.id); } } : null);
+      say(text, !n, held?.name ? { label: `Find ${held.name}`, run: () => { hush(); seedBrowse(held.search); location.hash = browseHash('mods', server.id); } } : null);
       // The quiet green "Updated" mark, on the rows that did (the job
       // names them as the server knows them).
       const names = new Set(r.updated);

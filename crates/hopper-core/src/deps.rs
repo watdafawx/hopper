@@ -824,19 +824,23 @@ pub(crate) struct Holds {
     /// The other mod a held change is short of: the change's index, the mod
     /// id, and the versions it takes when no jar provides it at all.
     pub lacks: Vec<(usize, String, Option<String>)>,
+    /// Reasons that are an installed mod being too old, by the reason: the
+    /// versions asked for, the version installed and its jar.
+    pub too_old: HashMap<String, (String, String, String)>,
 }
 
 /// [`held_back`], with what would let the held ones through.
 pub(crate) fn holds(inst: &crate::instances::Instance, changes: &[Change]) -> Holds {
-    let Holds { mut held, mut wanted, mut lacks } = Holds::default();
+    let Holds { mut held, mut wanted, mut lacks, too_old: mut old } = Holds::default();
     if changes.iter().all(|c| c.new.is_none()) {
-        return Holds { held, wanted, lacks };
+        return Holds { held, wanted, lacks, too_old: old };
     }
     let dir = inst.mods_dir();
     let before = enabled_jars(&dir);
     // (jar at fault, its mod, the mod id it's about, what's wrong, the mod it's
     // short of and the versions when nothing provides it)
-    type Problem = (String, String, Option<String>, String, Option<(String, Option<String>)>);
+    type Old = Option<(String, String, String)>;
+    type Problem = (String, String, Option<String>, String, Option<(String, Option<String>)>, Old);
     let problems = |paths: &[PathBuf]| -> Vec<Problem> {
         let blocked = blockers_in(&dir, &inst.loader, &inst.game_version, paths, true).into_iter().map(|b| {
             let about = match &b.kind {
@@ -865,12 +869,16 @@ pub(crate) fn holds(inst: &crate::instances::Instance, changes: &[Change]) -> Ho
                 BlockerKind::WrongVersion { needs, .. } => Some((needs.clone(), None)),
                 _ => None,
             };
-            (b.file_name, b.mod_name, about, why, short)
+            let older = match &b.kind {
+                BlockerKind::WrongVersion { versions, jar, have, .. } if too_old(versions, have) => Some((versions.clone(), have.clone(), jar.clone())),
+                _ => None,
+            };
+            (b.file_name, b.mod_name, about, why, short, older)
         });
         let missing = missing_in(&dir, &paths.iter().collect::<Vec<_>>(), &[]).into_iter().map(|m| {
             let why = format!("{} needs {} {}", m.mod_name, m.needs, m.versions);
             let short = Some((m.needs.clone(), m.wrong_version.is_none().then_some(m.versions)));
-            (m.file_name, m.mod_name, Some(m.needs), why, short)
+            (m.file_name, m.mod_name, Some(m.needs), why, short, None)
         });
         blocked.chain(missing).collect()
     };
@@ -885,8 +893,8 @@ pub(crate) fn holds(inst: &crate::instances::Instance, changes: &[Change]) -> Ho
         }
         after.extend(live.iter().filter_map(|&i| changes[i].new.clone()));
         let new: Vec<_> = problems(&after).into_iter().filter(|p| !prior.contains(&(p.1.clone(), p.2.clone()))).collect();
-        let Some(first) = new.first() else { return Holds { held, wanted, lacks } };
-        for (jar_name, _, about, _, _) in &new {
+        let Some(first) = new.first() else { return Holds { held, wanted, lacks, too_old: old } };
+        for (jar_name, _, about, _, _, _) in &new {
             wanted.extend(about.clone());
             // The mod at fault, when it's one already installed.
             if let Some(j) = after.iter().find(|p| p.file_name().is_some_and(|n| n == jar_name.as_str())).and_then(|p| jar(p)) {
@@ -894,7 +902,7 @@ pub(crate) fn holds(inst: &crate::instances::Instance, changes: &[Change]) -> Ho
             }
         }
         let round = held.len();
-        for (jar_name, _, about, why, short) in &new {
+        for (jar_name, _, about, why, short, older) in &new {
             // The update's own jar, else the update of the mod it leans on.
             let culprit = live
                 .iter()
@@ -913,12 +921,15 @@ pub(crate) fn holds(inst: &crate::instances::Instance, changes: &[Change]) -> Ho
                 if let Some((id, range)) = short {
                     lacks.push((i, id.clone(), range.clone()));
                 }
+                if let Some(older) = older {
+                    old.insert(why.clone(), older.clone());
+                }
             }
         }
         // No telling which one did it: leave them all, rather than guess.
         if held.len() == round {
             held.extend(live.iter().map(|&i| (i, first.3.clone())));
-            return Holds { held, wanted, lacks };
+            return Holds { held, wanted, lacks, too_old: old };
         }
     }
 }
@@ -1135,6 +1146,17 @@ pub fn range_published(range: &str, names: &[String]) -> Option<bool> {
         }
     }
     understood.then_some(false)
+}
+
+/// Whether no published file (`names`, for this Minecraft and loader) is
+/// new enough for `range`. Only said when the installed jar's name carries
+/// its version (`have`): a mod whose file names are numbered some other way
+/// can't be judged from them.
+pub fn not_out_yet(range: &str, have: &str, installed: &str, names: &[String], game: &str) -> bool {
+    let strip = |s: &str| s.replace(game, "");
+    let Some(have) = versions_in(&strip(have)).into_iter().next() else { return false };
+    let names: Vec<String> = names.iter().map(|n| strip(n)).collect();
+    versions_in(&strip(installed)).contains(&have) && range_published(range, &names) == Some(false)
 }
 
 /// When the game last finished loading with the mods as they are now:
@@ -1473,6 +1495,11 @@ side=\"BOTH\"
             "[NEOFORGE][1.21.1] FTB XMod Compat 21.1.13".to_string(),
         ];
         assert_eq!(versions_in(&files[0]), vec!["21.1.14"]);
+        let cc = ["commoncapabilities-1.21.1-neoforge-2.12.1-474.jar".to_string(), "commoncapabilities-1.21.1-neoforge-2.12.1.jar".to_string()];
+        assert!(not_out_yet("[2.12.2,)", "2.12.1", &cc[0], &cc, "1.21.1"));
+        assert!(!not_out_yet("[2.12.1,)", "2.12.0", &cc[0].replace("2.12.1", "2.12.0"), &cc, "1.21.1"));
+        // File names that don't carry the mod's version prove nothing.
+        assert!(!not_out_yet("[2.12.2,)", "2.12.1", "capabilities-r7.jar", &cc, "1.21.1"));
         assert_eq!(range_published("[2101.1.14,)", &files), Some(false));
         assert_eq!(range_published("[21.1.14,)", &files), Some(true));
         assert_eq!(range_published("[21.1.15,)", &files), Some(false));

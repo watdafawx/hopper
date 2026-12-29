@@ -1762,6 +1762,9 @@ pub struct Need {
     pub project: u64,
     /// What to type in Browse for it.
     pub search: String,
+    /// Set when no new enough version of it is published: what to tell the
+    /// player, who then has nothing to go and get.
+    pub not_out: Option<String>,
 }
 
 /// Why `name`'s update was left out, from the note its job wrote.
@@ -1941,7 +1944,14 @@ fn apply_batch(
         });
         let search = page.as_ref().map_or_else(|| search_text_for_mod_id(&id), |p| name_head(&p.1).to_lowercase());
         let (project, name) = page.unwrap_or((0, id));
-        needs.push(Need { for_project: fetched[i].1.project_id, name, project, search });
+        let not_out = found.held.iter().find(|h| h.0 == i).and_then(|h| found.too_old.get(&h.1)).filter(|_| project != 0).and_then(|(range, have, jar)| {
+            let files = crate::source::files(project, &inst.game_version, loader_of(inst)).ok()?;
+            let names: Vec<String> = files.iter().flat_map(|f| [f.file_name.clone(), f.display_name.clone()]).collect();
+            let versions = crate::deps::range_words(range).replace(&format!("{}-", inst.game_version), "");
+            crate::deps::not_out_yet(range, have, jar, &names, &inst.game_version)
+                .then(|| format!("{} wasn't updated: {name} {versions} isn't out for Minecraft {} yet", fetched[i].1.name, inst.game_version))
+        });
+        needs.push(Need { for_project: fetched[i].1.project_id, name, project, search, not_out });
     }
     // Kept from friends with the update they came for, before a file lands.
     let mine: Vec<(u64, String)> = added.iter().filter(|a| !a.needed_by.is_empty() && a.needed_by.iter().all(|p| for_me.contains(p))).map(|a| (a.project_id, a.name.clone())).collect();

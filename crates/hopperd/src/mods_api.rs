@@ -1238,6 +1238,10 @@ async fn update(
             .iter()
             .filter_map(|n| {
                 let u = ups.iter().find(|u| u.project_id == n.for_project)?;
+                // No name when it isn't published: there is nothing to find.
+                if let Some(why) = &n.not_out {
+                    return Some(json!({ "mod": u.name, "why": why }));
+                }
                 let why = install::held_reason(&notes, &u.name)?;
                 Some(json!({ "mod": u.name, "why": why, "name": n.name, "search": n.search }))
             })
