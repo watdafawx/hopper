@@ -985,6 +985,9 @@ fn is_loader_jar(jar: &str) -> bool {
 
 /// The report's "Description:" and the error line under it.
 pub fn headline(text: &str) -> String {
+    if text.contains(LOAD_REPORT_NOTE) {
+        return "A mod failed to load".into();
+    }
     let mut lines = text.lines().map(str::trim);
     let Some(desc) = lines.find_map(|l| l.strip_prefix("Description:")) else {
         return String::new();
@@ -1024,6 +1027,7 @@ fn tail(p: &Path, max: u64) -> String {
 /// its crash names. `mods` are the jars in the mods folder (file names) and
 /// `ids` gives each jar's own mod ids, to match what the crash says.
 pub fn detect_with(env: &Env, root: &Path, started: i64, mods: &[String], ids: impl Fn(&str) -> Vec<String>) -> Option<Crash> {
+    save_load_failure(env, root, started, mods, &ids);
     let mut report = crate::logs::crash_reports(root)
         .into_iter()
         .find(|p| modified_secs(p).is_some_and(|t| t >= started));
@@ -2191,6 +2195,9 @@ fn analyze(
                 mixin_target(facts, root, text, before, &miss, &owner, &mut suspects, &sets);
             }
         }
+        for (loser, winner) in crate::crashengine::redirect_clashes(&format!("{text}\n{log}")) {
+            redirect_clash(facts, root, &loser, &winner, &mut suspects, mods, ids);
+        }
     }
     // The mod reading an unbound value was updated lately and its owner
     // wasn't: the update is the likely cause, not the owner.
@@ -2414,6 +2421,85 @@ fn mixin_target(facts: &dyn crate::modfacts::ModFacts, root: &Path, text: &str, 
     }
 }
 
+/// Both mods of a [`crate::crashengine::redirect_clashes`] pair, each with a
+/// way out: the one left out is the card's lead, the other its partner.
+fn redirect_clash(facts: &dyn crate::modfacts::ModFacts, root: &Path, loser: &str, winner: &str, suspects: &mut Vec<Suspect>, mods: &[String], ids: &impl Fn(&str) -> Vec<String>) {
+    let jar = |id: &str| mods.iter().find(|m| m.ends_with(".jar") && ids(m).iter().any(|i| i.eq_ignore_ascii_case(id))).cloned();
+    let (Some(a), Some(b)) = (jar(loser), jar(winner)) else { return };
+    let dir = root.join("mods");
+    let (aname, bname) = (jar_name_with(facts, &dir, &a), jar_name_with(facts, &dir, &b));
+    let why = format!("{aname} and {bname} change the same part of the game's code, and only one can. {bname} got there first, and {aname} can't work without its change.");
+    // Whoever only ran into the failure isn't the cause.
+    for s in suspects.iter_mut().filter(|s| s.file_name != a && s.file_name != b) {
+        s.certainty = Certainty::Possible;
+    }
+    suspects.retain(|s| s.file_name != a && s.file_name != b);
+    suspects.insert(0, Suspect {
+        file_name: a,
+        mod_id: loser.to_string(),
+        certainty: Certainty::Certain,
+        why: why.clone(),
+        steps: vec![format!("Turn off {aname} or {bname}: they can't both be on.")],
+        partner: Some(Partner { file_name: b.clone(), name: bname.clone(), version: String::new() }),
+        facts: vec![Fact { rule: crate::crashengine::MISMATCH.into(), weight: 0, text: why }],
+        ..Default::default()
+    });
+    let other = format!("It changes the same code as {aname}. Nothing is wrong with {bname} on its own.");
+    suspects.push(Suspect {
+        file_name: b,
+        mod_id: winner.to_string(),
+        certainty: Certainty::Possible,
+        why: other.clone(),
+        facts: vec![Fact { rule: MIXIN_TARGET.into(), weight: 0, text: other }],
+        ..Default::default()
+    });
+}
+
+const LOAD_REPORT_NOTE: &str = "// Written by Hopper from the game's log.";
+
+/// How [`save_load_failure`] names its reports.
+pub const LOAD_REPORT_SUFFIX: &str = "-hopper-loading.txt";
+
+/// A mod failed to load, and the game carried on half-loaded: it never
+/// reaches a working title screen and writes no crash report, so Hopper
+/// writes one from the log. Only when the loader itself says so, the game
+/// has gone on past it, and the log names the cause for certain.
+pub fn save_load_failure(env: &Env, root: &Path, started: i64, mods: &[String], ids: &impl Fn(&str) -> Vec<String>) -> Option<PathBuf> {
+    if crate::logs::crash_reports(root).iter().any(|p| modified_secs(p).is_some_and(|t| t >= started)) {
+        return None;
+    }
+    let log_path = root.join("logs").join("latest.log");
+    let at = modified_secs(&log_path)?;
+    if at < started {
+        return None;
+    }
+    let log = tail(&log_path, 8 << 20);
+    let lines: Vec<&str> = log.lines().collect();
+    let broken = lines.iter().position(|l| l.contains("to a broken mod state"))?;
+    // Sounds starting after it: the game went on, so no report is coming.
+    if !lines[broken..].iter().any(|l| l.contains("Sound engine started")) {
+        return None;
+    }
+    let first = lines[..broken].iter().position(|l| LOAD_ERROR.is_match(l))?;
+    let body = &lines[first..broken.min(first + 400)];
+    // Only the warnings that led to this: a clash whose loser then failed.
+    let clashes = lines[..first].iter().filter(|l| l.contains("@Redirect conflict. Skipping") && !crate::crashengine::redirect_clashes(&format!("{l}\n{}", body.join("\n"))).is_empty());
+    let error = body.iter().chain(clashes).copied().collect::<Vec<_>>().join("\n");
+    let text = format!("---- Minecraft Crash Report ----\n{LOAD_REPORT_NOTE}\n\nTime: {}\nDescription: A mod failed to load\n\n{error}\n", crate::time::exact_full(at));
+    let (suspects, _) = analyze(env, root, &text, &log, &loading_lines(&log_path), at, mods, ids);
+    if !suspects.iter().any(|s| s.certainty == Certainty::Certain) {
+        return None;
+    }
+    let stamp = crate::time::iso_from_secs(at).replace(".000Z", "").replace('T', "_").replace(':', ".");
+    let path = root.join("crash-reports").join(format!("crash-{stamp}{LOAD_REPORT_SUFFIX}"));
+    fs::create_dir_all(path.parent()?).ok()?;
+    fs::write(&path, text).ok()?;
+    // Dated as its log, so the card finds that start's log, also once rotated.
+    let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(at as u64);
+    fs::File::options().write(true).open(&path).and_then(|f| f.set_modified(when)).ok()?;
+    Some(path)
+}
+
 /// Mods start in parallel, and some mod's setup code reads a shared list
 /// another mod's setup changes at the same moment (a
 /// `ConcurrentModificationException`). The loader then names whichever mod
@@ -2622,6 +2708,10 @@ fn skipped_ids(p: &Path) -> Vec<String> {
 static BROKEN: LazyLock<Regex> = LazyLock::new(|| {
     re(r"Failed to wait for future .+?, \d+ errors? found|Cowardly refusing to send event \S+ to a broken mod state")
 });
+/// The loader naming the mod that failed while loading (NeoForge, Forge).
+/// Where the log starts saying what broke.
+static LOAD_ERROR: LazyLock<Regex> =
+    LazyLock::new(|| re(r"/(?:ERROR|FATAL)\].*(?:encountered an error|Failed to wait for future|Failed to create mod instance|Caught exception during event)"));
 /// The loader naming the mod that failed while loading (NeoForge, Forge).
 static LOAD_FAILED: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
@@ -3169,6 +3259,9 @@ struct LiveGame {
     started: i64,
     reported: Option<PathBuf>,
     log_read: u64,
+    broken: bool,
+    looked: bool,
+    load_due: bool,
     warned: Vec<String>,
 }
 
@@ -3199,6 +3292,11 @@ impl LiveWatch {
             *g = LiveGame { started, ..Default::default() };
         }
         let mut news = LiveNews::default();
+        // A half-loaded game writes no report: looked for until it's told or
+        // shows it isn't one.
+        if std::mem::take(&mut g.load_due) {
+            save_load_failure(env, root, started, mods, &ids);
+        }
         // A crash report while it's open.
         let newest = crate::logs::crash_reports(root)
             .into_iter()
@@ -3218,6 +3316,13 @@ impl LiveWatch {
         if len > g.log_read {
             let text = read_from(&log, g.log_read, 1 << 20);
             g.log_read = len;
+            g.broken |= text.contains("to a broken mod state");
+            // Once the game has gone on past the failure, one look for its
+            // cause: nothing more will turn up in the same log.
+            if g.broken && !g.looked && text.contains("Sound engine started") {
+                g.looked = true;
+                g.load_due = true;
+            }
             for r in mixin_failures(&text) {
                 let Some(file) = match_jar(&r, mods, &ids) else { continue };
                 if g.warned.contains(&file) {
@@ -3301,6 +3406,45 @@ pub fn clear(root: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TNP Limitless 8, 2026-12-29 23:18, cut down: two mods redirect the
+    /// same call, the one left out can't work without it, and the game goes
+    /// on half-loaded with no crash report.
+    #[test]
+    fn a_half_loaded_game_gets_a_report_only_when_the_cause_is_certain() {
+        let mixin = "ae2craftingcore.mixins.json:CraftingCpuLogicMixin from mod ae2craftingcore";
+        let clash = format!("[29Dec2026 23:20:15.633] [Render thread/WARN] [mixin/]: @Redirect conflict. Skipping {mixin}->@Redirect::x$busy()Z with priority 1000, already redirected by crafting_tracker.mixins.json:PriorityMixin from mod crafting_tracker->@Redirect::y$busy()Z with priority 1000\n");
+        let broke = format!("[29Dec2026 23:20:15.636] [Render thread/ERROR] [net.neoforged.fml.DeferredWorkQueue/]: Mod 'other' encountered an error in a deferred task:\norg.spongepowered.asm.mixin.transformer.throwables.MixinTransformerError: An unexpected critical error was encountered\nCaused by: org.spongepowered.asm.mixin.injection.throwables.InjectionError: Critical injection failure: Redirector x$busy()Z in {mixin} failed injection check, (0/1) succeeded. Scanned 1 target(s).\n");
+        let on = "[29Dec2026 23:20:20.495] [Render thread/ERROR] [net.neoforged.fml.ModLoader/]: Cowardly refusing to send event A to a broken mod state\n[29Dec2026 23:20:27.290] [Render thread/INFO] [x/]: Sound engine started\n";
+        let root = std::env::temp_dir().join(format!("hopper-halfload-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["logs", "mods"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let dir = root.join("mods");
+        fake_jar(&dir.join("core.jar"), "ae2craftingcore", "Crafting Core", "1.0");
+        fake_jar(&dir.join("tracker.jar"), "crafting_tracker", "Crafting Tracker", "1.0");
+        let mods = vec!["core.jar".to_string(), "tracker.jar".to_string()];
+        let ids = |f: &str| crate::modjar::own_ids(&dir.join(f)).0;
+        let log = root.join("logs").join("latest.log");
+        let started = crate::runlog::first_time(&clash).unwrap() - 60;
+        // Still loading: no sounds yet, so a crash report may still come.
+        fs::write(&log, format!("{clash}{broke}")).unwrap();
+        assert!(save_load_failure(&TEST, &root, started, &mods, &ids).is_none());
+        // Nothing names a cause: silence.
+        fs::write(&log, format!("{}{on}", broke.replace(mixin, "it"))).unwrap();
+        assert!(save_load_failure(&TEST, &root, started, &mods, &ids).is_none());
+        fs::write(&log, format!("{clash}{broke}{on}")).unwrap();
+        let c = detect_with(&TEST, &root, started, &mods, ids).unwrap();
+        assert_eq!(c.headline, "A mod failed to load");
+        let s = &c.suspects[0];
+        assert_eq!((s.mod_id.as_str(), s.certainty), ("ae2craftingcore", Certainty::Certain), "{:?}", c.suspects);
+        assert_eq!(s.partner.as_ref().map(|p| p.name.as_str()), Some("Crafting Tracker"));
+        // Written once.
+        assert!(save_load_failure(&TEST, &root, started, &mods, &ids).is_none());
+        assert_eq!(crate::logs::crash_reports(&root).len(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn only_a_start_that_reached_the_title_screen_worked() {

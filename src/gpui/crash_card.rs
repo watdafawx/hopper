@@ -213,6 +213,9 @@ pub fn turned_off_text(name: &str, others: &[String]) -> String {
 /// The card's head: "The game crashed while starting".
 pub fn title(c: &Crash, stage: Option<Stage>) -> String {
     let what = if c.server { "server" } else { "game" };
+    if c.source.to_string_lossy().ends_with(hopper::crashdetect::LOAD_REPORT_SUFFIX) {
+        return format!("A mod failed to load, so the {what} can't finish starting");
+    }
     if c.stuck {
         return format!("The {what} got stuck starting");
     }

@@ -824,6 +824,25 @@ pub fn mixin_misses(text: &str) -> Vec<MixinMiss> {
     out
 }
 
+static REDIRECT_CLASH: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"@Redirect conflict\. Skipping ([\w.-]+\.json:[\w$.]+) from mod ([\w.-]+)->.*?already redirected by [\w.-]+\.json:[\w$.]+ from mod ([\w.-]+)->")
+});
+
+/// Two mods that change the same call, where only one can: `(the mod left
+/// out, the mod that got there first)`. Mixin only warns when it skips one,
+/// so it counts only when that mixin then stops the game for being skipped.
+pub fn redirect_clashes(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for m in text.lines().filter_map(|l| REDIRECT_CLASH.captures(l)) {
+        let failed = format!("in {} from mod {} failed injection check", &m[1], &m[2]);
+        let pair = (m[2].to_string(), m[3].to_string());
+        if pair.0 != pair.1 && text.contains(&failed) && !out.contains(&pair) {
+            out.push(pair);
+        }
+    }
+    out
+}
+
 /// A change that found nothing to attach to, naming its mixin:
 /// `Critical injection failure: Redirector x in a.mixins.json:client.BMixin from mod a failed injection check, (0/1) succeeded. Scanned 0 target(s).`
 static INJECT_NOTHING: LazyLock<Regex> = LazyLock::new(|| {

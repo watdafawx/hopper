@@ -281,7 +281,7 @@ pub enum StoreEvent {
     PairRequest(hopper::peer::PairRequest),
     /// An instance's game crashed: (its name, the mod Hopper suspects most,
     /// if any, whether the game is still open on its error screen).
-    GameCrashed(String, Option<String>, bool),
+    GameCrashed(String, Option<String>, bool, bool),
     /// An instance's game couldn't join a server or open a world: (its
     /// name, the card's title, why).
     JoinFailed(String, String, String),

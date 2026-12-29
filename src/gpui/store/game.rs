@@ -206,6 +206,7 @@ impl Store {
     pub(super) fn tell_crash(&self, root: &Path, c: &hopper::crashdetect::Crash, open: bool, cx: &mut Context<Self>) {
         let Some(i) = self.instances.iter().find(|i| i.root == root) else { return };
         let (name, addons, mods, root, c) = (i.name.clone(), i.addons.clone(), i.mods_dir(), root.to_path_buf(), c.clone());
+        let loading = c.source.to_string_lossy().ends_with(hopper::crashdetect::LOAD_REPORT_SUFFIX);
         cx.spawn(async move |this, cx| {
             let top = cx
                 .background_spawn(async move {
@@ -215,7 +216,7 @@ impl Store {
                     Some(listed.filter(|n| !n.is_empty()).unwrap_or_else(|| hopper::crashdetect::jar_name(&mods, &file)))
                 })
                 .await;
-            this.update(cx, |_, cx| cx.emit(StoreEvent::GameCrashed(name, top, open))).ok();
+            this.update(cx, |_, cx| cx.emit(StoreEvent::GameCrashed(name, top, open, loading))).ok();
         })
         .detach();
     }

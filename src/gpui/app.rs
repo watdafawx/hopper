@@ -441,15 +441,16 @@ impl AppView {
                         crate::tray::notify("Hopper", msg, true);
                     }
                 }
-                StoreEvent::GameCrashed(name, top, open) => {
+                StoreEvent::GameCrashed(name, top, open, loading) => {
                     let mut body = match top {
                         Some(m) => format!("Hopper thinks {m} caused it. Open Hopper → Logs & crashes for more."),
                         None => "Open Hopper → Logs & crashes to see why.".to_string(),
                     };
                     if *open {
-                        body.push_str(" You can close the game's error screen.");
+                        body.push_str(if *loading { " You can close the game." } else { " You can close the game's error screen." });
                     }
-                    crate::tray::notify(&format!("{name} crashed"), &body, true);
+                    let what = if *loading { "couldn't load" } else { "crashed" };
+                    crate::tray::notify(&format!("{name} {what}"), &body, true);
                 }
                 StoreEvent::JoinFailed(name, title, why) => {
                     crate::tray::notify(&format!("{name}: {title}"), &format!("{why} Open Hopper → Logs & crashes for what to do."), true);
