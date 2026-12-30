@@ -18,6 +18,8 @@ pub struct Hints {
     /// written: only a guess until the setting's value is one of them
     /// ([`Hints::choices`]).
     listed: [Vec<String>; 3],
+    /// Which of those lists has a word standing alone, nothing said of it.
+    bare: [bool; 3],
     pub default: Option<String>,
     pub restart: Restart,
 }
@@ -113,30 +115,35 @@ fn glued_value(text: &str) -> Option<&str> {
 }
 
 /// Every word of the comment that may be a listed value, by style.
-fn listed_values<S: AsRef<str>>(lines: &[S]) -> [Vec<String>; 3] {
+fn listed_values<S: AsRef<str>>(lines: &[S]) -> ([Vec<String>; 3], [bool; 3]) {
     let mut out: [Vec<String>; 3] = Default::default();
+    let mut bare = [false; 3];
     for l in lines {
         let Some((word, style, text)) = listed_value(l.as_ref().trim_start_matches('\u{200b}')) else { continue };
+        bare[style] |= text.is_empty();
         for w in std::iter::once(word).chain(glued_value(text)) {
             if !out[style].iter().any(|x| x == w) {
                 out[style].push(w.to_string());
             }
         }
     }
-    out
+    (out, bare)
 }
 
 impl Hints {
     /// The values a text setting can be picked from: the labelled list, else
-    /// the values listed one per line. Those count only when there are at
-    /// least two and the setting's value or default is one of them, so
-    /// capitals in a description never turn into choices.
+    /// the values listed one per line. Those count when there are at least
+    /// two and the setting's value or default is one of them, so capitals in
+    /// a description never turn into choices. A value typed by hand is none
+    /// of them: the list then has to be clear by itself (three or more, or
+    /// each one described), so the dropdown is still there after a save.
     pub(super) fn choices(&mut self, value: &str) -> Vec<String> {
         if !self.allowed.is_empty() {
             return std::mem::take(&mut self.allowed);
         }
-        let known = |l: &Vec<String>| l.len() >= 2 && l.iter().any(|w| w == value || Some(w) == self.default.as_ref());
-        let at = self.listed.iter().position(known);
+        let named = |l: &Vec<String>| l.len() >= 2 && l.iter().any(|w| w == value || Some(w) == self.default.as_ref());
+        let clear = |i: usize| self.listed[i].len() >= 3 || self.listed[i].len() == 2 && !self.bare[i];
+        let at = self.listed.iter().position(named).or_else(|| (0..3).find(|&i| clear(i)));
         at.map(|i| std::mem::take(&mut self.listed[i])).unwrap_or_default()
     }
 }
@@ -167,7 +174,8 @@ fn take(h: &mut Hints, part: &str) -> bool {
     }
     if let Some(v) = after(p, &["allowed values:", "valid values:", "allowed:", "valid:", "possible values:", "options:", "must be one of:", "must be one of"]) {
         let c = choices(v);
-        if !c.is_empty() {
+        // One "value" with spaces is a sentence ("Valid values: A list of …").
+        if !c.is_empty() && !(c.len() == 1 && c[0].contains(' ')) {
             h.allowed = c;
         }
         return true;
@@ -185,7 +193,8 @@ fn take(h: &mut Hints, part: &str) -> bool {
 
 /// Reads comment lines (`#`/`//` already trimmed).
 pub fn describe<S: AsRef<str>>(lines: &[S]) -> Hints {
-    let mut h = Hints { listed: listed_values(lines), ..Default::default() };
+    let (listed, bare) = listed_values(lines);
+    let mut h = Hints { listed, bare, ..Default::default() };
     // `DEFAULT: the usual one` among other values is one of them, not the
     // setting's default.
     let default_is_value = h.listed[0].len() >= 3 && h.listed[0].iter().any(|w| w == "DEFAULT");
@@ -285,6 +294,7 @@ mod tests {
         assert_eq!((h.range, h.default.as_deref()), (Some((Some(1.0), Some(32.0))), Some("4")));
         assert_eq!(d("Allowed Values: FAST, SAFE").allowed, ["FAST", "SAFE"]);
         assert_eq!(d("Valid Values: [A, B, C]").allowed, ["A", "B", "C"]);
+        assert!(d("Valid Values: A chat formatting string").allowed.is_empty());
         assert_eq!(d("Default value: \"x\"").default.as_deref(), Some("x"));
         assert_eq!(d("Requires a world restart").restart, Restart::World);
         assert_eq!(d("This requires a game restart to apply").restart, Restart::Game);
@@ -326,6 +336,12 @@ mod tests {
         assert_eq!(picks("CHAT\nLOG\nDefault: LOG", "mine"), ["CHAT", "LOG"]);
         // A labelled list wins.
         assert_eq!(picks("FAST: quick\nSAFE: slow\nAllowed Values: FAST, SAFE, AUTO", "FAST"), ["FAST", "SAFE", "AUTO"]);
+    }
+
+    #[test]
+    fn a_typed_value_keeps_a_clear_list() {
+        assert_eq!(picks("COMPLETE: see through\nDISABLED: opaque", "Mine"), ["COMPLETE", "DISABLED"]);
+        assert_eq!(picks("CHAT\nLOG\nTITLE", "Mine"), ["CHAT", "LOG", "TITLE"]);
     }
 
     #[test]

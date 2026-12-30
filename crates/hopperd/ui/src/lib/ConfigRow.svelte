@@ -223,7 +223,7 @@
   .num.wide { width: 120px; }
   .hex { width: 112px; outline: none; }
   .txtv { width: 260px; outline: none; }
-  .pick { width: 220px; outline: none; }
+  .pick { min-width: 220px; max-width: 100%; outline: none; }
   .switch.big { margin-top: 2px; }
   .step { padding: 4px 6px; }
   .sw { width: 28px; height: 28px; border-radius: var(--radius); border: 1px solid var(--line2); position: relative; cursor: pointer; flex: none; overflow: hidden; }

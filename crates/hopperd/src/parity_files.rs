@@ -191,7 +191,10 @@ async fn set(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Pa
         };
         let edit = configedit::Edit { path: b.table.clone(), key: b.key.clone(), value };
         match configedit::apply(f, &b.text, &[edit]).and_then(|t| configedit::parse_as(f, &t).map(|s| (t, s)).map_err(|e| vec![configedit::Refused { path: Vec::new(), key: String::new(), error: e }])) {
-            Ok((text, s)) => json!({ "ok": true, "text": text, "sections": sections_json(&s) }),
+            Ok((text, mut s)) => {
+                configedit::keep_choices(&sections, &mut s);
+                json!({ "ok": true, "text": text, "sections": sections_json(&s) })
+            }
             Err(bad) => fail(bad.into_iter().next().map(|r| r.error).unwrap_or_default()),
         }
     })

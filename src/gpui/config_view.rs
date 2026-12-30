@@ -2097,6 +2097,14 @@ impl Render for ConfigView {
             .min_h_0()
             .track_focus(&self.hold)
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.commit_edit(window, cx)))
+            // The field takes Escape before the dialog's `Cancel`, and in a
+            // tab or panel nothing else turns it into one.
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, window, cx| {
+                if this.editing.is_some() {
+                    cx.stop_propagation();
+                    this.cancel_edit(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Cancel, window, cx| {
                 if this.editing.is_some() {
                     this.cancel_edit(window, cx);
