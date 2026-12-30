@@ -35,22 +35,33 @@ pub fn guess_pairing<'a>(server: &str, instances: &'a [Instance]) -> Option<&'a 
 }
 
 /// The pack a server runs: the saved pairing (server root → instance
-/// root), else the instance whose name shares the most words with it.
+/// root). A name that looks alike never counts: see [`suggested`].
 pub fn paired<'a>(
     pairings: &HashMap<String, String>,
     server: &ServerInfo,
     instances: &'a [Instance],
 ) -> Option<&'a Instance> {
-    if let Some(inst) = pairings.get(server.root.to_string_lossy().as_ref()) {
-        // An empty value is an unpaired server: no pack, and no name guess.
-        return instances.iter().find(|i| !inst.is_empty() && i.root.to_string_lossy() == *inst);
+    // An empty value is an unpaired server: no pack.
+    let inst = pairings.get(server.root.to_string_lossy().as_ref()).filter(|i| !i.is_empty())?;
+    instances.iter().find(|i| i.root.to_string_lossy() == *inst)
+}
+
+/// A pack this server's name looks like, to offer to the player: nothing may
+/// act on it until they accept. `None` once they paired or unpaired it.
+pub fn suggested<'a>(
+    pairings: &HashMap<String, String>,
+    server: &ServerInfo,
+    instances: &'a [Instance],
+) -> Option<&'a Instance> {
+    if pairings.contains_key(server.root.to_string_lossy().as_ref()) {
+        return None;
     }
     guess_pairing(&server.name, instances)
 }
 
-/// Every server that runs the instance at `inst_root` (saved pairings and
-/// name guesses alike), in the order of `servers`: one pack can run on
-/// several servers, each compared and synced on its own.
+/// Every server paired with the instance at `inst_root`, in the order of
+/// `servers`: one pack can run on several servers, each compared and synced
+/// on its own.
 pub fn servers_of<'a>(
     pairings: &HashMap<String, String>,
     servers: &'a [ServerInfo],
@@ -73,9 +84,8 @@ pub fn shown_server<'a>(list: &[&'a ServerInfo], picked: Option<&str>) -> Option
 }
 
 /// Takes a server off its pack. It is kept with an empty pack rather than
-/// removed, so a server whose name shares words with the pack isn't paired
-/// again by the name guess (older versions read the empty value as "no
-/// pack" too).
+/// removed, so a server whose name shares words with the pack isn't
+/// suggested for it again.
 pub fn unpair(pairings: &mut HashMap<String, String>, shown: &mut HashMap<String, String>, server_root: &Path) {
     let key = server_root.to_string_lossy().into_owned();
     pairings.insert(key.clone(), String::new());
@@ -2311,9 +2321,9 @@ mod tests {
         assert_eq!(names, ["DrunkGamblers", "dg"]);
         assert_eq!(servers_of(&p, &servers, &insts, Path::new("I/other")).len(), 1);
         assert!(servers_of(&p, &servers, &insts, Path::new("I/none")).is_empty());
-        // A name guess counts too, like `paired`.
+        // A name guess is only an offer, never a pairing.
         let guessed = vec![srv("ATM10 survival", "S/guess")];
-        assert_eq!(servers_of(&HashMap::new(), &guessed, &insts, Path::new("I/atm10")).len(), 1);
+        assert!(servers_of(&HashMap::new(), &guessed, &insts, Path::new("I/atm10")).is_empty(), "a name alike is no pairing");
     }
 
     #[test]
@@ -2333,15 +2343,18 @@ mod tests {
         let s = srv("All the Mods 10 server", "S/atm");
         let mut p = HashMap::new();
         let mut shown = HashMap::new();
-        assert!(paired(&p, &s, &insts).is_some(), "guessed by name");
+        assert!(paired(&p, &s, &insts).is_none(), "a name alike is no pairing");
+        assert_eq!(suggested(&p, &s, &insts).map(|i| i.name.as_str()), Some("All the Mods 10"));
         pair(&mut p, &mut shown, &s.root, Path::new("I/atm10"));
         assert_eq!(shown.get("I/atm10").map(String::as_str), Some("S/atm"));
         unpair(&mut p, &mut shown, &s.root);
-        assert!(paired(&p, &s, &insts).is_none(), "an unpaired server isn't guessed again");
+        assert!(paired(&p, &s, &insts).is_none());
+        assert!(suggested(&p, &s, &insts).is_none(), "an unpaired server isn't offered again");
         assert!(shown.is_empty());
         // Pairing again works.
         pair(&mut p, &mut shown, &s.root, Path::new("I/atm10"));
         assert!(paired(&p, &s, &insts).is_some());
+        assert!(suggested(&p, &s, &insts).is_none(), "nothing to offer once paired");
     }
 
     #[test]

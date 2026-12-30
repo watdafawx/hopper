@@ -3389,13 +3389,22 @@ impl LibraryView {
             .map(|s| (s.root.clone(), s.name.clone()))
             .collect();
         let items = servers.iter().map(|(_, n)| (n.clone(), false)).collect();
+        // A server whose name looks like this pack's: offered, never paired by itself.
+        let suggestion = store
+            .servers()
+            .iter()
+            .find(|s| hopper::rigsync::suggested(&store.settings().pairings, s, store.instances()).is_some_and(|i| i.root == root))
+            .map(|s| (s.root.clone(), s.name.clone()));
         let no_servers = servers.is_empty();
         let (store, view) = (self.store.clone(), cx.entity());
+        let pair = std::rc::Rc::new(move |s: &Path, cx: &mut App| {
+            store.update(cx, |st, cx| st.set_pairing(s, &root, cx));
+            view.update(cx, |v, cx| v.want_tab_images(cx));
+        });
+        let pair_picked = pair.clone();
         let pick = std::rc::Rc::new(move |ix: usize, _: &mut Window, cx: &mut App| {
             if let Some((s, _)) = servers.get(ix) {
-                let (s, r) = (s.clone(), root.clone());
-                store.update(cx, |st, cx| st.set_pairing(&s, &r, cx));
-                view.update(cx, |v, cx| v.want_tab_images(cx));
+                pair_picked(s, cx);
             }
         });
         // No servers yet: host one from this pack instead.
@@ -3428,12 +3437,24 @@ impl LibraryView {
                 widgets::empty_state(
                     IconName::HardDrive,
                     "No server paired",
-                    Some("This pack isn't paired with a server yet.".into()),
+                    Some(match &suggestion {
+                        Some((_, name)) => format!("Looks like \u{201c}{name}\u{201d} runs this pack. Pair them?").into(),
+                        None => "This pack isn't paired with a server yet.".into(),
+                    }),
                     cx,
                 )
+                .children(suggestion.as_ref().map(|(sroot, _)| {
+                    let sroot = sroot.clone();
+                    Button::new("pair-suggested")
+                        .small()
+                        .primary()
+                        .icon(IconName::Link)
+                        .label("Pair this server")
+                        .on_click(move |_, _, cx| pair(&sroot, cx))
+                }))
                 .child(div().w_64().child(widgets::picker(
                 "pair-server",
-                "Pick its server".into(),
+                if suggestion.is_some() { "Pick another server".into() } else { "Pick its server".into() },
                 items,
                 cx.theme().font_size,
                 pick,

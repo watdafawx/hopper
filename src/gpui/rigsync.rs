@@ -4323,21 +4323,35 @@ impl Render for SyncPanel {
                 .into_any_element();
         };
         let Some((server, inst)) = self.pair_header(cx) else {
-            let name = self
-                .store
-                .read(cx)
-                .server(&root)
-                .map(|s| s.name.clone())
-                .unwrap_or_default();
-            let pick = self.pair_picker(&root, "Pair a pack…".into(), None, cx);
+            let store = self.store.read(cx);
+            let server = store.server(&root);
+            let name = server.map(|s| s.name.clone()).unwrap_or_default();
+            // A pack whose name looks like the server's: offered, never paired by itself.
+            let suggestion = server
+                .and_then(|s| rigsync::suggested(&store.settings().pairings, s, store.instances()))
+                .map(|i| (i.root.clone(), i.name.clone()));
+            let label = if suggestion.is_some() { "Pick another pack…" } else { "Pair a pack…" };
+            let pick = self.pair_picker(&root, label.into(), None, cx);
             return widgets::empty_centered(
                 "sync-no-pack-empty",
                 widgets::empty_state(
                     IconName::Link,
                     format!("{name} has no paired pack"),
-                    Some("Pick the instance this server runs, to compare and sync their mods.".into()),
+                    Some(match &suggestion {
+                        Some((_, pack)) => format!("Looks like it runs \u{201c}{pack}\u{201d}. Pair them?").into(),
+                        None => "Pick the instance this server runs, to compare and sync their mods.".into(),
+                    }),
                     cx,
                 )
+                .children(suggestion.map(|(inst, _)| {
+                    let (store, server) = (self.store.clone(), root.clone());
+                    Button::new("sync-pair-suggested")
+                        .small()
+                        .primary()
+                        .icon(IconName::Link)
+                        .label("Pair this pack")
+                        .on_click(move |_, _, cx| store.update(cx, |s, cx| s.set_pairing(&server, &inst, cx)))
+                }))
                 .child(div().w_64().child(pick)),
             )
             .into_any_element();
