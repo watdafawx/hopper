@@ -7,12 +7,13 @@
   import Notice from './lib/Notice.svelte';
   import { mainClass } from './lib/noticeorder.js';
   import ShareLog from './ShareLog.svelte';
-  import { alerts, alertsFor, watchAlerts, dismissAlert, refreshAlerts } from './lib/alerts.svelte.js';
+  import { alerts, alertsFor, watchAlerts, dismissAlert, refreshAlerts, alertNote, plainCrash } from './lib/alerts.svelte.js';
   import { post, target } from './lib/api.js';
   import { tpsLevel } from './lib/format.js';
   import { say } from './lib/toast.svelte.js';
 
-  let { server, part = 'chip' } = $props();
+  // `tab` and `hasCrash` (a crash notice is up for this server) are for the banner.
+  let { server, part = 'chip', tab = '', hasCrash = false } = $props();
   // Alerts are this panel's own and its nodes' (merged by the panel under
   // the namespaced ids); another panel's server shows none here (yet).
   const remote = !!target.panel;
@@ -20,7 +21,11 @@
   const tps = $derived(alerts.tps[id]);
   const running = $derived(server.state === 'running');
   const low = $derived(alerts.active.some((a) => a.server_id === id && a.kind === 'tps'));
-  const shown = $derived(alertsFor(id).filter((a) => !a.dismissed));
+  // The crash notice says a crash once: a bare "crashed" goes, and what else the panel did
+  // (restarted it, gave up) is under that notice's details. Logs & crashes has no such notice.
+  const shown = $derived(alertsFor(id).filter((a) => !a.dismissed && !(hasCrash && a.kind === 'crash' && (tab !== 'logs' || plainCrash(a)))));
+  // RCON is about the console and who's on.
+  const rconTab = $derived(tab === 'console' || tab === 'players');
   const why = $derived(alerts.no_tps[id]);
   // A low-TPS alert colours it red even while a reading drifts back up.
   const level = $derived(low ? 'bad' : tps ? tpsLevel(tps.tps) : '');
@@ -37,8 +42,6 @@
   // Turned on from this page: says so until the page changes server.
   let turnedOn = $state('');
   let sharing = $state(false);
-
-  const md = (t) => t.replace(/\*\*/g, '');
 
   async function rcon() {
     turning = true;
@@ -68,7 +71,9 @@
     <span class="chip tps" title={WHY[why] || 'Reading TPS…'}>TPS —</span>
   {/if}
 {:else if part === 'banner'}
-  {#if turnedOn && turnedOn === id}
+  {#if !rconTab}
+    <!-- nothing about RCON here -->
+  {:else if turnedOn && turnedOn === id}
     <Notice id="rcon-on-{id}" tier="info" icon={Terminal} title="RCON is on" subject={running ? 'It starts with the server’s next restart' : 'It starts with the server'} onclose={() => (turnedOn = '')} />
   {:else if server.rcon === false}
     <!-- Older panels don't send `rcon`: no notice for them. -->
@@ -80,7 +85,7 @@
   {/if}
   {#each shown as a (a.kind + a.server_id + a.since)}
     <!-- A crash also has its own notice (CrashStrip); this one shares it. -->
-    <Notice id="alert-{a.kind}-{a.server_id}-{a.since}" tier="choice" title={md(a.text)} subject={new Date(a.since * 1000).toLocaleTimeString()} since={a.since} onclose={() => dismissAlert(a)} primary={a.kind === 'crash' ? shareCrash : null} />
+    <Notice id="alert-{a.kind}-{a.server_id}-{a.since}" tier="choice" title={alertNote(a)} subject={new Date(a.since * 1000).toLocaleTimeString()} since={a.since} onclose={() => dismissAlert(a)} primary={a.kind === 'crash' ? shareCrash : null} />
   {/each}
   {#if sharing}<ShareLog {server} crash onClose={() => (sharing = false)} />{/if}
 {:else if part === 'live'}

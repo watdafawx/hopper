@@ -6,7 +6,7 @@
   import Avatar from './Avatar.svelte';
   import { openIconPicker } from './lib/iconpick.svelte.js';
   import { onMount, onDestroy, untrack } from 'svelte';
-  import { Play, Square, RotateCw, Ellipsis, Archive, Skull, Gauge, Users, Info, PackagePlus, SquareTerminal, FolderOpen, Puzzle, Globe, Clock, Settings2, LogOut, Crown, UserPlus, UserMinus, ShieldOff, ChevronDown, Box, Blocks, Tag, Copy, Folder, ArrowRightLeft, Trash2, EyeOff, SlidersHorizontal, Stethoscope, Database, ImageUp, Pencil } from '@lucide/svelte';
+  import { Play, Square, RotateCw, Ellipsis, Archive, Skull, Gauge, Users, Info, PackagePlus, SquareTerminal, FolderOpen, Puzzle, Globe, Clock, Settings2, LogOut, Crown, UserPlus, UserMinus, ShieldOff, ChevronDown, Box, Blocks, Tag, Copy, Folder, ArrowRightLeft, Trash2, EyeOff, FileCog, Stethoscope, Database, ImageUp, Pencil } from '@lucide/svelte';
   import { live, history, follow, unfollow } from './lib/live.svelte.js';
   import { enter, leave, followOn, unfollowOn } from './lib/panels.svelte.js';
   import { api, post, here } from './lib/api.js';
@@ -169,7 +169,10 @@
   const run = $derived(runChip(notices, id));
   // A mod's name in that list opens its peek on the Mods tab (beside the list it is in), else the tab.
   const openRestartMod = (file) => (modsShared.peek ? modsShared.peek(file) : nav('mods'));
-  const headChips = $derived([...(run ? [run] : []), ...syncChips, ...(needs ? [needs] : []), ...(restartChip ? [restartChip] : [])]);
+  // Crashed: the state pill already says so; it leads to the notice itself.
+  const pillRun = $derived(s?.state === 'crashed' ? run : null);
+  let hasCrash = $state(false);
+  const headChips = $derived([...(run && !pillRun ? [run] : []), ...syncChips, ...(needs ? [needs] : []), ...(restartChip ? [restartChip] : [])]);
   // The relay setup dialog (this panel's own servers, owner only).
   let relaySetup = $state(false);
   let playerMenu = $state(null);
@@ -183,7 +186,7 @@
     ['logs', 'Logs & crashes', Stethoscope],
     ['files', 'Files', FolderOpen],
     ['mods', 'Mods', Puzzle],
-    ['configs', 'Configs', SlidersHorizontal],
+    ['configs', 'Configs', FileCog],
     ['worlds', 'Worlds', Globe],
     ['datapacks', 'Data packs', Database],
     ['players', 'Players', Users],
@@ -352,8 +355,8 @@
     {/if}
     <div class="ttl" bind:clientWidth={ttlW}>
       <div class="row chips">
-        <h2 title={s.path}>{s.name}</h2>
-        <span class="chip state {stateKey(s)}" title={stateTip(s)}><span class="dot {stateKey(s)}"></span>{stateText(s)}{s.boot && !s.progress ? ` · ${s.boot.label}` : ''}{alive && !s.progress ? ` · ${uptime(s.uptime_secs)}` : ''}{s.exit_code != null ? ` · exit ${s.exit_code}` : ''}</span>
+        <h2 title="{s.name}\n{s.path}">{s.name}</h2>
+        <svelte:element this={pillRun ? 'button' : 'span'} class="chip state {stateKey(s)}" title={pillRun ? 'See what happened' : stateTip(s)} onclick={pillRun?.onclick}><span class="dot {stateKey(s)}"></span>{stateText(s)}{s.boot && !s.progress ? ` · ${s.boot.label}` : ''}{alive && !s.progress ? ` · ${uptime(s.uptime_secs)}` : ''}{s.exit_code != null ? ` · exit ${s.exit_code}` : ''}</svelte:element>
         {#if s.managed_by}<span class="chip" title="{s.managed_by} also has this folder. It runs here in place; don't start it in both at once.">Also in {s.managed_by}</span>{/if}{#if outside(s)}<span class="chip" title="It runs where it is, outside the panel folder ({session.home})">Outside the panel folder</span>{/if}<ServerAlerts server={s} part="chip" />{#if s.sending}<button class="chip warn" title="Its files are being sent to another panel. It can't start until that's done. Click to see how far it got." onclick={() => openMove(s)}>Sending</button>{/if}
         {#if panel}<span class="chip lan" title="This server is on {panel.name} ({panel.url})">On {panel.name}</span>{#if panel.role}<span class="chip">{roleLabel(panel.role)}</span>{/if}{/if}
         {#if packJobs.byId[s.id]}{@const pj = packJobs.byId[s.id]}<span class="chip acc packup" title="{pj.detail || 'Updating'}. Its toast says how it ended."><span class="spinner"></span>Updating{pj.to ? ` to ${shortVersions(packCheck?.pack?.current?.name || '', pj.to)[1]}` : ''}{pj.progress != null ? ` · ${Math.floor(pj.progress * 100)}%` : ''}</span>{:else if packShort}<button class="chip acc packup" title="{packCheck.pack.name}: {packNewer.length} newer version{packNewer.length === 1 ? '' : 's'}. Review the changelog and update." onclick={() => openUpdate()}><PackagePlus size={12} />Pack update {packShort[0]} → {packShort[1]}</button>{/if}
@@ -412,18 +415,10 @@
     </div>
   </div>
 
-  <ServerAlerts server={s} part="banner" />
-  <!-- Stays until it restarts or stops, as desktop's Sync tab has it. -->
-  {#if s.changed_since_start && s.state !== 'stopping'}
-    <div class="restart-due">
-      <RotateCw size={14} />
-      <span class="grow">Restart the server to apply the changes.</span>
-      {#if session.role !== 'viewer'}<button class="btn sm pri" onclick={() => power('restart')}><RotateCw size={12} />Restart</button>{/if}
-    </div>
-  {/if}
+  <ServerAlerts server={s} part="banner" {tab} {hasCrash} />
   {#if !panel}<MovedBanner server={s} owner={session.owner} />{/if}
   <WorldCheckNotice server={s} canAct={session.role !== 'viewer'} start={() => power('start')} />
-  <CrashStrip server={s} hidden={tab === 'logs'} seeWhy={(rel) => nav('logs', rel)} />
+  <CrashStrip server={s} bind:has={hasCrash} hidden={tab === 'logs'} seeWhy={(rel) => nav('logs', rel)} />
   <StuckStrip server={s} hidden={tab === 'logs'} seeWhy={(rel) => nav('logs', rel)} />
   <ModsNotices server={s} openMods={(chip) => ((modsShared.want = chip), nav('mods'))} />
 
@@ -506,7 +501,7 @@
         {#each s.players as p (p)}
           <button class="pl row-hover" aria-haspopup="menu" title="Kick, operator, whitelist" onclick={(e) => openPlayer(e, p)}><img src={head(p, 20)} alt="" width="20" height="20" loading="lazy" /><span class="grow">{p}</span><ChevronDown size={12} /></button>
         {:else}
-          <div class="small muted">{s.state === 'running' ? 'Nobody online.' : s.state === 'starting' ? 'Starting…' : s.state === 'stopping' ? (s.saving ? 'Saving worlds…' : 'Stopping…') : 'The server is stopped.'}</div>
+          <div class="small muted">{s.state === 'running' ? 'Nobody online.' : s.state === 'starting' ? 'Starting…' : s.state === 'stopping' ? (s.saving ? 'Saving worlds…' : 'Stopping…') : s.state === 'crashed' ? 'The server crashed.' : 'The server is stopped.'}</div>
         {/each}
       </div>
       <div class="card">
@@ -550,8 +545,6 @@
 {#if s && session.owner}<RemoveServer bind:this={removal} server={s} bind:inRoot={deletable} />{/if}
 <style>
   .pad { padding: 18px; }
-  .restart-due { display: flex; align-items: center; gap: 8px; margin: 0 18px 8px; padding: 6px 10px; border: 1px solid #eab30840; border-radius: var(--radius-lg); background: var(--gold-dim); color: var(--t-gold); }
-  .restart-due .grow { flex: 1; min-width: 0; }
   /* One line at any width, as desktop's header: chips and facts ellipsize,
      then the power buttons drop their words; the actions never move down. */
   .head { position: relative; display: flex; align-items: center; gap: 12px; padding: 16px 18px 12px; container: shead / inline-size; }
@@ -567,6 +560,9 @@
   .chips { flex-wrap: nowrap; min-width: 0; }
   .chips h2 { flex: 0 1 auto; min-width: 3.5em; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chips > :global(.chip) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  /* What the server is doing is never cut: the name and the other chips give way. */
+  .chips > .chip.state { flex: none; }
+  button.chip.state { cursor: pointer; font: inherit; font-size: 11.5px; border: 0; }
   @container shead (max-width: 620px) {
     .acts .lb { display: none; }
     /* Narrow: what the server is doing is never cut. The name keeps the first
@@ -605,6 +601,14 @@
   .cpi { display: inline-flex; align-items: center; padding: 3px 4px; margin-left: -2px; border-radius: var(--radius-sm); color: var(--muted); }
   .cpi:hover { background: var(--raise); color: var(--text); }
   .vlink:hover { color: var(--t-acc); }
+  /* Narrow: the facts take as many lines as they need instead of shrinking to stubs.
+     Down here so it wins over the one-line rules above. */
+  @container shead (max-width: 620px) {
+    .facts { flex-wrap: wrap; gap: 2px 16px; }
+    .facts > .fact { flex: none; max-width: 100%; }
+    .facts > .fact.soft { flex: 0 1 auto; }
+    .facts > .fact + .fact > :first-child { margin-left: 0; }
+  }
   .tabs { display: flex; align-items: center; gap: 20px; padding: 0 18px; border-bottom: 1px solid var(--line); margin-bottom: 14px; position: relative; }
   .trow { display: flex; gap: 20px; flex: 1; min-width: 0; overflow-x: auto; }
   /* The hidden tab measuring row is wider than the page; clip it in a zero-size box so it adds nothing to the scroll width. */

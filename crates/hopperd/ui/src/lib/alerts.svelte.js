@@ -44,3 +44,13 @@ export async function dismissAlert(a) {
 /** Alerts about one server, plus those about the machine it runs on (drives,
  * memory); for '' (the Overview), every machine's. */
 export const alertsFor = (id) => alerts.active.filter((a) => alertShows(a, id));
+
+/** An alert's text on the server's own page, where its name needn't be said again. */
+export function alertNote(a) {
+  const lead = `**${a.server}** `;
+  const t = (a.text.startsWith(lead) ? a.text.slice(lead.length) : a.text).replace(/\*\*/g, '');
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+/** Says nothing the crash notice and header don't: just that it crashed. */
+export const plainCrash = (a) => a.kind === 'crash' && /^Crashed( \(exit code -?\d+\))?$/.test(alertNote(a));

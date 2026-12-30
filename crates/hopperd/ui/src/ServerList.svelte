@@ -96,6 +96,16 @@
   const canPowerOn = (p) => (p ? p.role !== 'viewer' : canPower);
   const serverHref = (p, s, rest = '') => `#${p ? `/p/${encodeURIComponent(p.id)}` : ''}/server/${encodeURIComponent(s.id)}${rest}`;
   const isSel = (p, s) => selected === s.id && (p ? selectedPanel === p.id : !selectedPanel);
+  let listOpen = $state(false);
+  const openName = $derived(
+    (selectedPanel ? livePanels.find((p) => p.id === selectedPanel)?.servers : live.servers)?.find((s) => s.id === selected)?.name || 'Servers',
+  );
+  // Picking a server closes the phone list again.
+  $effect(() => {
+    selected;
+    selectedPanel;
+    listOpen = false;
+  });
 
   const KEY = 'hopperd.servers.list';
   const MIN = 200, MAX = 420, DEF = 248, RAIL = 64;
@@ -376,7 +386,7 @@
       {#if selecting}<input class="ck" type="checkbox" tabindex="-1" aria-hidden="true" checked={ticked} />{/if}
       <span class="dot {off ? '' : stateKey(s)}"></span>
       <Avatar server={s} cls="sic" panel={p} />
-      <span class="nm">{s.name}</span>
+      <span class="nm" title={s.name}>{s.name}</span>
       {#if up}<span class="upd" title="Pack update: {up.from} → {up.to}"></span>{/if}
       {#if pl && !off}<span class="pill {stateKey(s)}" title={bootText(s) || stateTip(s)}>{#if pl.glow}<span class="glow"></span>{/if}{pl.text}</span>{/if}
     </div>
@@ -401,7 +411,11 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<aside class="list" class:rail={collapsed} style:width="{collapsed ? RAIL : width}px" data-pick-list="servers" onkeydown={listKey}>
+<aside class="list" class:rail={collapsed} class:pick={!!selected} class:open={listOpen} style:width="{collapsed ? RAIL : width}px" data-pick-list="servers" onkeydown={listKey}>
+  <!-- Phone wide with a server open: the list is this one line until it's asked for. -->
+  {#if selected}
+    <button class="btn pickbtn" aria-expanded={listOpen} onclick={() => (listOpen = !listOpen)}><Server size={14} /><span class="pn">{openName}</span><span class="muted">{listOpen ? 'Hide servers' : 'All servers'}</span><ChevronDown size={14} /></button>
+  {/if}
   {#if collapsed}
     <button class="btn ghost icon" title="Show server list" onclick={toggle}><PanelLeftOpen size={15} /></button>
     {#each servers as s (s.id)}
@@ -713,7 +727,12 @@
   .grip:focus-visible { outline: none; }
   .grip:hover, .grip.on, .grip:focus-visible { background: linear-gradient(to right, transparent 2px, var(--acc) 2px, var(--acc) 4px, transparent 4px); }
   :global(body.resizing), :global(body.resizing *) { cursor: col-resize !important; user-select: none !important; }
+  .pickbtn { display: none; }
+  .pn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; text-align: left; }
   @media (max-width: 760px) {
+    .pickbtn { display: flex; flex: none; width: 100%; }
+    .list.pick { padding: 6px 12px; }
+    .list.pick:not(.open) > :global(:not(.pickbtn)) { display: none; }
     .list { width: 100% !important; height: auto; max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--line); }
     .list.rail { flex-direction: row; flex-wrap: wrap; padding: 8px 16px; }
     /* Full width here: the four actions fit on one row under the count, so the

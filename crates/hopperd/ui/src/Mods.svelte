@@ -358,16 +358,22 @@
   // A version locked out isn't part of Update all: it only installs on purpose.
   const pendingUpdates = $derived(updates ? offers(mods.filter((m) => !versionLocked(m))) : []);
 
+  // Loads finish after the tab is left; they must not read its state then
+  // (Svelte's derived_inert).
+  let left = false;
+  onDestroy(() => (left = true));
+
   async function load() {
+    if (left) return;
     const b = base;
     try {
       const d = await api(`${b}/mods/list`);
-      // Another server opened meanwhile: not its list.
-      if (b !== base) return;
+      // Another server opened meanwhile (or the tab was left): not its list.
+      if (left || b !== base) return;
       data = d;
       seeMods(b, d.mods || []);
       // Categories arrive from the sites in the background: look again.
-      if ((d.categories_pending || d.sides_pending) && catTries++ < 6) setTimeout(() => b === base && load(), 4000);
+      if ((d.categories_pending || d.sides_pending) && catTries++ < 6) setTimeout(() => !left && b === base && load(), 4000);
     } catch (e) {
       if (b === base) say(e.message, true);
     }
@@ -414,15 +420,18 @@
   }
 
   async function checkUpdates(force) {
+    if (left) return;
     checking = true;
     try {
       const r = await api(`${base}/mods/updates${force ? '?force=1' : ''}`);
+      if (left) return;
       updates = r.updates;
       betas = r.betas || [];
       checkedAt = Date.now();
       tick = checkedAt;
       archived = new Set(r.archived || []);
       await load();
+      if (left) return;
       // GitHub asked this panel to wait: its mods show what was seen earlier, so say so
       // instead of calling everything up to date.
       if (force && r.github_paused) say(r.github_paused);
@@ -1199,6 +1208,13 @@ Change version`} onclick={(e) => { e.stopPropagation(); versionsFor = m; }}><spa
   }
   @container mbar (max-width: 560px) {
     .toolbar .find { min-width: 64px; }
+  }
+  /* Phone wide: two lines beat buttons off the screen. (A container query can't
+     restyle the bar it measures.) */
+  @media (max-width: 480px) {
+    .toolbar { flex-wrap: wrap; }
+    .toolbar .find { min-width: 120px; flex-grow: 1; }
+    .toolbar > .sp { display: none; }
   }
   .usplit { display: inline-flex; flex: none; }
   .usplit .btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }

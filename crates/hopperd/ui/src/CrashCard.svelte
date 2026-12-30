@@ -583,7 +583,8 @@
       <span class="when" title={fullDate(data.when)}>{exactLabel(data.when)}</span>
       {#if times}<span class="chip crashed" title={fullDate(times.first)}>{times.n} times since {exactLabel(times.first).replace('Today · ', '')}</span>{/if}
       <span class="grow"></span>
-      {@render copyButton(false)}
+      <!-- Only the "sure" answer has no Copy for AI of its own. -->
+      {#if verdict.case === 'sure'}{@render copyButton(false)}{/if}
     </header>
 
     {#if aiAsk}
@@ -602,7 +603,7 @@
     <!-- How far the server got. The answer below shows at once; this plays beside it the first time. -->
     <div class="load" style:--n={ticker.length - 1}>
       <div class="ticker">
-        <span class="tlabel">Starting the server:</span>
+        <span class="tlabel">{card.stage === 'world' ? 'While running:' : 'Starting the server:'}</span>
         <div class="twin" aria-hidden="true"><div class="tick">{#each ticker as t, i (i)}<div class="trow" class:last={i === ticker.length - 1} class:sure={i === ticker.length - 1 && verdict.case === 'sure'}>{t}</div>{/each}</div></div>
       </div>
       <div class="bar" role="img" aria-label="The server stopped at {labels[stageIx]}, step {stageIx + 1} of {labels.length}">
