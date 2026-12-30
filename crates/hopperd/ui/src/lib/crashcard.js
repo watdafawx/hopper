@@ -14,10 +14,10 @@ export const SERVER_LABELS = ['Java', 'Mod loader', 'Loading mods', 'Preparing t
 export const whileWhat = (stage) => (stage === 'world' ? 'while running' : 'while starting');
 
 /** What the ticker ends on, by case. */
-export function tickerEnd(verdict) {
+export function tickerEnd(verdict, headline) {
   if (verdict.case === 'sure') return `Stopped: ${verdict.suspect.name}`;
   if (verdict.case === 'narrowed') return verdict.candidates.length === 1 ? `Stopped: ${verdict.candidates[0].name}?` : `One of ${verdict.candidates.length} mods`;
-  return "A mod Hopper can't name";
+  return headline ? 'Stopped: a missing mod' : "A mod Hopper can't name";
 }
 
 /** Up to `n` mod names passing on the ticker, spread over the list (the same ones every time). */

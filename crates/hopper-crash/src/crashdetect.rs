@@ -955,7 +955,8 @@ fn add(out: &mut Vec<Raw>, r: Raw) {
     match out.iter_mut().find(|e| same(e, &r.mod_id, &r.jar)) {
         Some(e) => {
             for n in r.needs {
-                if !e.needs.contains(&n) {
+                // The report and the log word one range two ways.
+                if !e.needs.iter().any(|(id, _)| *id == n.0) {
                     e.needs.push(n);
                 }
             }
@@ -4053,6 +4054,14 @@ A detailed walkthrough of the error
         assert_eq!(match_jar(&s[0], &mods, &ids).as_deref(), Some("CoolMod-2.0.jar"));
         let jei = &signals(TRACE)[0];
         assert_eq!(match_jar(jei, &mods, &ids).as_deref(), Some("jei-1.21.1-neoforge-19.64.0.454.jar.disabled"));
+    }
+
+    #[test]
+    fn a_missing_mod_worded_twice_is_needed_once() {
+        let t = "Mod coolmod requires balm 21.0.0 or above\nCurrently, balm is not installed\n\tMod ID: 'balm', Requested by: 'coolmod', Expected range: '[21.0.0,)', Actual version: '[MISSING]'\n";
+        let t = format!("-- Mod loading issue for: coolmod --\nDetails:\n\tMod file: /x/mods/coolmod-1.0.jar\n\tFailure message: {t}");
+        let s = signals(&t);
+        assert_eq!(s.iter().map(|r| r.needs.len()).sum::<usize>(), 1, "{:?}", s.iter().map(|r| &r.needs).collect::<Vec<_>>());
     }
 
     #[test]

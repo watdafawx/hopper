@@ -899,47 +899,46 @@ impl LogsView {
         let store = self.store.read(cx);
         let mut needs = crate::crash_card::Needs::default();
         let Some(inst) = store.instance(root) else { return needs };
-        let rows = &mut needs.rows;
-        for (i, s) in c.suspects.iter().filter(|s| !s.knock_on).enumerate() {
-            let mut met = !s.needs.is_empty();
-            for (k, (id, ver)) in s.needs.iter().enumerate() {
-                let loader = ["minecraft", "neoforge", "forge", "fabricloader", "quilt_loader", "java"].contains(&id.as_str());
-                // Installed since the crash: a jar named like it that provides it.
-                let loose = id.replace(['_', '-'], "");
-                let have = inst.addons.iter().filter(|a| a.enabled).any(|a| {
-                    a.file_name.to_lowercase().replace(['_', '-'], "").contains(&loose) && hopper::deps::provides(&inst.addon_path(a)).iter().any(|p| p == id)
-                });
-                met &= have;
-                let label = if ver.is_empty() { format!("Needs {id}") } else { format!("Needs {id} {ver}") };
-                let (root3, id3) = (root.to_path_buf(), id.clone());
-                let row = h_flex()
-                    .gap_2()
-                    .items_center()
-                    .flex_wrap()
-                    .child(crash_story::mod_ref(&self.store, root, &s.file_name, &format!("needs{i}:{k}"), cx))
-                    .child(div().text_sm().font_family(theme.mono_font_family.clone()).text_color(crate::theme::chip_ink(theme.warning)).child(label));
-                let row = if have {
-                    row.child(widgets::done_mark(ElementId::Name(format!("crash-have:{i}:{k}").into()), "Installed", true, cx))
-                        .child(widgets::caption("Play to try again.", cx).text_xs())
-                } else if loader {
-                    row.child(widgets::caption("Change it in Settings › Loader", cx).text_xs())
-                } else {
-                    let main = !std::mem::replace(&mut needs.missing, true);
-                    row.child(
-                        Button::new(ElementId::Name(format!("crash-need:{i}:{k}").into()))
-                            .when(main, |b| b.primary())
-                            .when(!main, |b| b.outline())
-                            .icon(IconName::Download)
-                            .label("Install")
-                            .tooltip("From Modrinth or CurseForge, with what it needs")
-                            .on_click(cx.listener(move |this, _, _, cx| this.install_needed(&root3, id3.clone(), cx))),
-                    )
-                };
-                rows.push(row.into_any_element());
-            }
-            if met {
+        // Installed since the crash: a jar named like it that provides it.
+        let have = |id: &str| {
+            let loose = id.replace(['_', '-'], "");
+            inst.addons.iter().filter(|a| a.enabled).any(|a| {
+                a.file_name.to_lowercase().replace(['_', '-'], "").contains(&loose) && hopper::deps::provides(&inst.addon_path(a)).iter().any(|p| p == id)
+            })
+        };
+        for s in c.suspects.iter().filter(|s| !s.knock_on) {
+            if !s.needs.is_empty() && s.needs.iter().all(|(id, _)| have(id)) {
                 needs.met.push(s.file_name.clone());
             }
+        }
+        for (k, m) in hopper::crashverdict::missing_mods(c).iter().enumerate() {
+            let id = &m.id;
+            let loader = ["minecraft", "neoforge", "forge", "fabricloader", "quilt_loader", "java"].contains(&id.as_str());
+            let (root3, id3) = (root.to_path_buf(), id.clone());
+            let row = h_flex()
+                .gap_2()
+                .items_center()
+                .flex_wrap()
+                .child(crash_story::mod_ref(&self.store, root, &m.needed_by[0], &format!("needs{k}"), cx))
+                .child(div().text_sm().font_family(theme.mono_font_family.clone()).text_color(crate::theme::chip_ink(theme.warning)).child(crate::crash_card::needs_label(m)));
+            let row = if have(id) {
+                row.child(widgets::done_mark(ElementId::Name(format!("crash-have:{k}").into()), "Installed", true, cx))
+                    .child(widgets::caption("Play to try again.", cx).text_xs())
+            } else if loader {
+                row.child(widgets::caption("Change it in Settings › Loader", cx).text_xs())
+            } else {
+                let main = !std::mem::replace(&mut needs.missing, true);
+                row.child(
+                    Button::new(ElementId::Name(format!("crash-need:{k}").into()))
+                        .when(main, |b| b.primary())
+                        .when(!main, |b| b.outline())
+                        .icon(IconName::Download)
+                        .label("Install")
+                        .tooltip("From Modrinth or CurseForge, with what it needs")
+                        .on_click(cx.listener(move |this, _, _, cx| this.install_needed(&root3, id3.clone(), cx))),
+                )
+            };
+            needs.rows.push(row.into_any_element());
         }
         needs
     }

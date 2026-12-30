@@ -553,28 +553,31 @@ impl ServerLogsView {
     fn needs_rows(&mut self, rel: &str, c: &Crash, needs: &std::collections::BTreeMap<String, NeedStatus>, link: &dyn Fn(&str, &str, &App) -> AnyElement, cx: &mut Context<Self>) -> crate::crash_card::Needs {
         let theme = cx.theme().clone();
         let mut out = crate::crash_card::Needs::default();
-        for (i, s) in c.suspects.iter().filter(|s| !s.knock_on).enumerate() {
+        for s in c.suspects.iter().filter(|s| !s.knock_on) {
             if !s.needs.is_empty() && s.needs.iter().all(|(id, _)| needs.get(id) == Some(&NeedStatus::Installed)) {
                 out.met.push(s.file_name.clone());
             }
-            for (k, (id, ver)) in s.needs.iter().enumerate() {
-                let label = if ver.is_empty() { format!("Needs {id}") } else { format!("Needs {id} {ver}") };
+        }
+        for (k, m) in hopper::crashverdict::missing_mods(c).iter().enumerate() {
+                let id = &m.id;
+                let file = &m.needed_by[0];
+                let label = crate::crash_card::needs_label(m);
                 let row = h_flex()
                     .gap_2()
                     .items_center()
                     .flex_wrap()
-                    .child(link(&s.file_name, &format!("needs{i}:{k}"), cx))
+                    .child(link(file, &format!("needs{k}"), cx))
                     .child(div().text_sm().font_family(theme.mono_font_family.clone()).text_color(crate::theme::chip_ink(theme.warning)).child(label));
                 let row = match needs.get(id) {
                     Some(NeedStatus::Installed) => row
-                        .child(widgets::done_mark(ElementId::Name(format!("srv-crash-have:{i}:{k}").into()), "Installed", true, cx))
+                        .child(widgets::done_mark(ElementId::Name(format!("srv-crash-have:{k}").into()), "Installed", true, cx))
                         .child(widgets::caption("Start the server to try again.", cx).text_xs()),
                     Some(NeedStatus::Loader) => row.child(widgets::caption("Change it in the loader versions", cx).text_xs()),
                     _ => {
                         let (rel, id) = (rel.to_string(), id.clone());
                         let main = !std::mem::replace(&mut out.missing, true);
                         row.child(
-                            Button::new(ElementId::Name(format!("srv-crash-need:{i}:{k}").into()))
+                            Button::new(ElementId::Name(format!("srv-crash-need:{k}").into()))
                                 .when(main, |b| b.primary())
                                 .when(!main, |b| b.outline())
                                 .icon(IconName::Download)
@@ -586,7 +589,6 @@ impl ServerLogsView {
                     }
                 };
                 out.rows.push(row.into_any_element());
-            }
         }
         out
     }

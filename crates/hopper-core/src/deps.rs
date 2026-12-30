@@ -432,6 +432,39 @@ pub fn met_needs_with(mods_dir: &Path, extra: &[(PathBuf, String)]) -> Vec<(Stri
     out
 }
 
+/// Of the jars `held` (file names in `mods_dir`), the ones the jars `going`
+/// can't load without: nothing in `going` provides what they need. Followed
+/// through, so a library's own library comes too.
+pub fn needed_from(mods_dir: &Path, going: &[String], held: &[String]) -> HashSet<String> {
+    if held.is_empty() {
+        return HashSet::new();
+    }
+    let jars = enabled_jars(mods_dir);
+    let refs: Vec<&PathBuf> = jars.iter().collect();
+    let all = read_all(&refs);
+    let v = view(&all);
+    let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let (mut on, mut off): (Vec<_>, Vec<_>) = all.into_iter().partition(|(p, _)| going.contains(&name(p)));
+    off.retain(|(p, _)| held.contains(&name(p)));
+    let mut out = HashSet::new();
+    loop {
+        let have = provided_ids(&on, v);
+        let wanted: HashSet<String> = on
+            .iter()
+            .flat_map(|(_, j)| seen_as(j, v).1.iter().map(|(id, _)| normalize(id, v.connector)))
+            .filter(|id| !have.contains(id))
+            .collect();
+        let (found, rest): (Vec<_>, Vec<_>) =
+            off.into_iter().partition(|(_, j)| seen_as(j, v).0.iter().any(|id| wanted.contains(&normalize(id, v.connector))));
+        if found.is_empty() {
+            return out;
+        }
+        out.extend(found.iter().map(|(p, _)| name(p)));
+        on.extend(found);
+        off = rest;
+    }
+}
+
 /// Required mod ids no enabled jar in `mods_dir` provides.
 /// Turned-on mods an update of `file` would stop loading: each needs the
 /// mod in `file` at a version range that takes `from` (its version now)
@@ -1328,6 +1361,22 @@ mod tests {
     fn jar(path: &Path, files: &[(&str, &str)]) {
         let raw: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (*n, b.as_bytes())).collect();
         std::fs::write(path, jar_bytes(&raw)).unwrap();
+    }
+
+    #[test]
+    fn a_held_library_a_synced_mod_needs_is_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let add = |id: &str, needs: &str| {
+            let mut toml = format!("modLoader=\"javafml\"\n[[mods]]\nmodId=\"{id}\"\nversion=\"1.0\"\n");
+            if !needs.is_empty() {
+                toml += &format!("[[dependencies.{id}]]\nmodId=\"{needs}\"\ntype=\"required\"\n");
+            }
+            jar(&tmp.path().join(format!("{id}.jar")), &[("META-INF/neoforge.mods.toml", &toml)]);
+            format!("{id}.jar")
+        };
+        let going = [add("wormhole", "papyrus"), add("user", "shared"), add("shared", "")];
+        let held = [add("papyrus", "base"), add("base", ""), add("minimap", ""), add("shared2", "")];
+        assert_eq!(needed_from(tmp.path(), &going, &held), HashSet::from(["papyrus.jar".to_string(), "base.jar".to_string()]));
     }
 
     #[test]

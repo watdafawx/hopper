@@ -138,6 +138,15 @@ pub struct Needs {
     pub met: Vec<String>,
 }
 
+/// After the first mod that needs it: "and 8 more need papyrus 1.1.0 or above".
+pub fn needs_label(m: &hopper::crashverdict::MissingMod) -> String {
+    let who = match m.needed_by.len() {
+        1 => "needs".to_string(),
+        n => format!("and {} more need", n - 1),
+    };
+    if m.versions.is_empty() { format!("{who} {}", m.id) } else { format!("{who} {} {}", m.id, m.versions) }
+}
+
 /// A view that shows a crash card: the crash list's host, with the fixes.
 pub trait CardHost: Host {
     fn card_state(&self) -> &CardState;
@@ -369,6 +378,7 @@ fn load_bar(card: &Card, s: &Shown, play: Option<String>, cx: &App) -> AnyElemen
         Verdict::Sure { suspect } => format!("Stopped: {}", name_of(s, suspect, cx)),
         Verdict::Narrowed { candidates, .. } if candidates.len() > 1 => format!("Stopped: one of {} mods", candidates.len()),
         Verdict::Narrowed { candidates, .. } => format!("Stopped: most likely {}", name_of(s, &candidates[0], cx)),
+        Verdict::Unsure if card.headline.is_some() => "Stopped: a missing mod".to_string(),
         Verdict::Unsure => "Stopped: a mod Hopper can't name".to_string(),
     };
     let end_color = if matches!(card.verdict, Verdict::Sure { .. }) { crate::theme::chip_ink(danger) } else { crate::theme::chip_ink(theme.warning) };
@@ -637,7 +647,7 @@ fn answer<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, needs: Opt
             }
             v_flex()
                 .gap_4()
-                .child(div().text_xl().font_semibold().child("Hopper can't tell which mod this was."))
+                .child(div().text_xl().font_semibold().whitespace_normal().child(card.headline.clone().unwrap_or_else(|| "Hopper can't tell which mod this was.".into())))
                 .child(div().text_sm().text_color(theme.muted_foreground).whitespace_normal().child(line))
                 .children(needs)
                 .child(row)
@@ -741,6 +751,9 @@ fn unsure_line(card: &Card, c: &Crash) -> String {
         return n;
     }
     let what = if card.server { "server" } else { "game" };
+    if card.headline.is_some() {
+        return format!("The {what} can't start without what's listed here. Installing it fixes this.");
+    }
     let n = card.changes.entries.len();
     match (card.changes.since, n) {
         (Some(_), 0) => format!("The log doesn't point at a mod, and no mods changed since the {what} last worked."),

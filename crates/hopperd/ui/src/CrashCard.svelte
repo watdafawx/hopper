@@ -120,7 +120,7 @@
   const stageIx = $derived(Math.max(0, STAGES.indexOf(card?.stage)));
   const modCount = $derived(on.length);
   const labelOf = (i) => (i === 2 && stageIx === 2 && modCount ? `Loading ${modCount.toLocaleString()} ${modCount === 1 ? "mod" : "mods"}` : labels[i]);
-  const ticker = $derived(card ? [...passing(on.map((m) => m.name)).map((n) => `Loading ${n}…`), tickerEnd(verdict)] : []);
+  const ticker = $derived(card ? [...passing(on.map((m) => m.name)).map((n) => `Loading ${n}…`), tickerEnd(verdict, card.headline)] : []);
   // The bar plays the first time this crash is shown in this browser (0.7 s, beside the answer); never again.
   const playKey = $derived(`${data?.when ?? ''}.${card?.report ?? path}`);
   let playing = $state(false);
@@ -253,8 +253,18 @@
   });
   const named = (t) => readIds(t || '', needNames);
   const needState = (id) => needsNow[id] || 'missing';
-  // The mods the crash says are missing, in order.
-  const missing = $derived(needSuspects.flatMap((s) => s.needs.filter(([id]) => needState(id) === 'missing').map(([id, ver]) => ({ id, ver, who: s }))));
+  // Each mod the crash says is missing once, with everything that needs it, in order.
+  const needRows = $derived.by(() => {
+    const m = new Map();
+    for (const s of needSuspects)
+      for (const [id, ver] of s.needs) {
+        const row = m.get(id) || { id, ver, who: [] };
+        if (!row.who.includes(s)) row.who.push(s);
+        m.set(id, row);
+      }
+    return [...m.values()];
+  });
+  const missing = $derived(needRows.filter((r) => needState(r.id) === 'missing'));
   // Once everything a mod needs is installed, "Add what it needs" is done.
   const stepsOf = (s) =>
     s.needs?.length && s.needs.every(([id]) => needState(id) === 'installed')
@@ -456,12 +466,12 @@
 {#snippet needsBlock()}
   {#if fixes && needSuspects.length}
     <div class="fixes">
-      {#each needSuspects as s (s.file_name)}
-        {#each s.needs as [id, ver] (id)}
+      {#each needRows as { id, ver, who } (id)}
           {@const ns = needState(id)}
-          {@const first = missing[0]?.id === id && missing[0]?.who === s}
+          {@const first = missing[0]?.id === id}
+          {@const s = who[0]}
           <div class="need">
-            <span>{modOf(s.file_name)?.name || s.file_name.replace(/\.disabled$/, '').replace(/\.jar$/, '')} needs</span>{@render idMod(id)}{#if ver}<span class="ver">{ver}</span>{/if}
+            <span>{modOf(s.file_name)?.name || s.file_name.replace(/\.disabled$/, '').replace(/\.jar$/, '')}{who.length > 1 ? ` and ${who.length - 1} more need` : ' needs'}</span>{@render idMod(id)}{#if ver}<span class="ver">{ver}</span>{/if}
             {#if ns === 'installed'}
               <span class="done"><Check size={13} />Installed</span><span class="tiny muted">Start the server to try again.</span>
             {:else if ns === 'loader'}
@@ -470,7 +480,6 @@
               <button class="btn" class:pri={first && primary === 'install'} disabled={!!adding[id]} title="From Modrinth or CurseForge, with what it needs" onclick={() => installNeed(id)}>{#if adding[id]}<span class="spinner"></span>{adding[id]}{:else}<Download size={14} />Install{idName(id) ? ` ${idName(id)}` : ''}{/if}</button>
             {/if}
           </div>
-        {/each}
       {/each}
     </div>
   {/if}
@@ -686,10 +695,10 @@
     {:else}
       <div class="answer">
         <div class="said">
-          <h2>Hopper can't tell which mod this was.</h2>
+          <h2>{card.headline || "Hopper can't tell which mod this was."}</h2>
           <p class="muted sub">
-            {note || "The log doesn't point at a mod, so Hopper won't guess."}
-            {#if entries.length}
+            {card.headline ? "The server can't start without what's listed here. Installing it fixes this." : note || "The log doesn't point at a mod, so Hopper won't guess."}
+            {#if entries.length && !card.headline}
               {entries.length === 1 ? '1 mod changed' : `${entries.length} mods changed`} {card.changes.since ? 'since the server last worked' : 'in the two weeks before the crash'}. The cause may be among {entries.length === 1 ? 'it' : 'them'}.
             {/if}
           </p>

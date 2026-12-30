@@ -190,10 +190,25 @@ pub fn client_mods(inst: &Instance, sync_anyway: &HashSet<u64>) -> anyhow::Resul
     for m in client.iter_mut().filter(|m| m.off) {
         m.wont_sync = Some(TURNED_OFF.into());
     }
+    keep_needed(&mut client, &inst.mods_dir());
     // The rows' side icons: Modrinth's word on mods CurseForge doesn't tag
     // (cached, so mostly free after the annotation above).
     crate::modsides::look_up(inst);
     Ok((client, note))
+}
+
+/// A mod another synced mod needs goes to the server too, whatever held it
+/// back: without it the server doesn't start. A server pack lists a renamed
+/// library under its old file name, so it looked left out by the pack's
+/// author. Client-only and turned-off mods stay where they are.
+fn keep_needed(mods: &mut [ModInfo], mods_dir: &Path) {
+    let files = |held: bool| -> Vec<String> {
+        mods.iter().filter(|m| !m.off && m.side != "client" && m.wont_sync.is_some() == held).map(|m| m.file_name.clone()).collect()
+    };
+    let needed = crate::deps::needed_from(mods_dir, &files(false), &files(true));
+    for m in mods.iter_mut().filter(|m| needed.contains(&m.file_name)) {
+        m.wont_sync = None;
+    }
 }
 
 /// Compares the pack's mods ([`client_mods`]) with the server's. The

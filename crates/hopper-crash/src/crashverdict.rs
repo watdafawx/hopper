@@ -120,7 +120,7 @@ pub fn verdict_line(card: &Card, name: &dyn Fn(&str) -> String) -> String {
             format!("Most likely {}, but Hopper isn't sure.", name(&candidates[0].m.file_name))
         }
         Verdict::Narrowed { candidates, .. } => format!("It stopped in one of {} mods.", candidates.len()),
-        Verdict::Unsure => "Hopper can't tell which mod this was.".to_string(),
+        Verdict::Unsure => card.headline.clone().unwrap_or_else(|| "Hopper can't tell which mod this was.".to_string()),
     }
 }
 
@@ -660,6 +660,50 @@ pub struct Card {
     pub report: PathBuf,
     /// The log of that start, relative to the folder.
     pub log_file: Option<String>,
+    /// Said instead of "can't tell which mod" when mods are only missing
+    /// something: what isn't installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headline: Option<String>,
+}
+
+/// A mod the crash says isn't installed, and the jars that need it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MissingMod {
+    pub id: String,
+    /// The versions asked for, in the first asker's words.
+    pub versions: String,
+    pub needed_by: Vec<String>,
+}
+
+/// Each missing mod once, however many mods need it.
+pub fn missing_mods(c: &Crash) -> Vec<MissingMod> {
+    let mut out: Vec<MissingMod> = Vec::new();
+    for s in c.suspects.iter().filter(|s| !s.knock_on) {
+        for (id, versions) in &s.needs {
+            match out.iter_mut().find(|m| &m.id == id) {
+                Some(m) if m.needed_by.contains(&s.file_name) => {}
+                Some(m) => m.needed_by.push(s.file_name.clone()),
+                None => out.push(MissingMod { id: id.clone(), versions: versions.clone(), needed_by: vec![s.file_name.clone()] }),
+            }
+        }
+    }
+    out
+}
+
+/// The headline when all the crash is sure of is that several mods lack
+/// something: the fix is what they lack, not one of them.
+fn missing_headline(c: &Crash) -> Option<String> {
+    let strong: Vec<&Suspect> = c.suspects.iter().filter(|s| counts(s) && s.certainty <= Certainty::Likely).collect();
+    if strong.len() < 2 || strong.iter().any(|s| s.needs.is_empty()) {
+        return None;
+    }
+    let missing = missing_mods(c);
+    let n = strong.len();
+    Some(match &missing[..] {
+        [a] => format!("{} isn't installed, and {n} mods need it.", a.id),
+        [a, b] => format!("{} and {} aren't installed, and {n} mods need them.", a.id, b.id),
+        _ => format!("{} mods that {n} others need aren't installed.", missing.len()),
+    })
 }
 
 /// The jars of a mods folder as [`Kin`] reads them.
@@ -779,7 +823,8 @@ pub fn card_with(env: &Env, root: &Path, c: &Crash) -> Card {
         }
     };
     let mut changes = changes_since(env, root, before);
-    let (sureness, picked) = pick(c, &folder);
+    let headline = missing_headline(c);
+    let (sureness, picked) = if headline.is_some() { (Sureness::Unsure, Vec::new()) } else { pick(c, &folder) };
     // A pick's add-ons: its add-on suspects, and installed mods of its id
     // family that need it.
     let add_ons = |p: &Picked| -> Vec<ModRef> {
@@ -895,7 +940,7 @@ pub fn card_with(env: &Env, root: &Path, c: &Crash) -> Card {
     let excerpt = excerpt(run.as_ref().map(|r| r.0.as_str()), log, &report_rel, &report, &lead_ids, &named_ids);
     let knock_ons = knock_ons(c, &verdict, &mref);
     let evidence = evidence(c, &verdict, &changes, excerpt.as_ref(), &knock_ons, &report, log, &mref, &folder);
-    Card { verdict, stage, server: c.server, changes, excerpt, evidence, knock_ons, report: c.source.clone(), log_file: run.map(|r| r.0) }
+    Card { verdict, stage, server: c.server, changes, excerpt, evidence, knock_ons, report: c.source.clone(), log_file: run.map(|r| r.0), headline }
 }
 
 /// The turned-on jars in `on` that need a mod id only the `going` jars
@@ -1121,6 +1166,21 @@ mod tests {
 
     fn files(p: &[Picked]) -> Vec<&str> {
         p.iter().map(|p| p.file_name.as_str()).collect()
+    }
+
+    #[test]
+    fn mods_that_only_lack_one_thing_name_what_is_missing() {
+        let lacks = |file: &str| Suspect {
+            file_name: file.into(),
+            certainty: Certainty::Certain,
+            needs: vec![("papyrus".into(), "1.1.0 or above".into())],
+            ..Default::default()
+        };
+        let mut c = Crash { kind: CrashKind::Mods, suspects: vec![lacks("wormhole.jar"), lacks("magnets.jar")], ..Default::default() };
+        assert_eq!(missing_headline(&c).as_deref(), Some("papyrus isn't installed, and 2 mods need it."));
+        assert_eq!(missing_mods(&c)[0].needed_by, ["wormhole.jar", "magnets.jar"]);
+        c.suspects.push(Suspect { file_name: "other.jar".into(), certainty: Certainty::Certain, ..Default::default() });
+        assert!(missing_headline(&c).is_none(), "something else is wrong too");
     }
 
     #[test]
