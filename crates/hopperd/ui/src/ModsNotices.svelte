@@ -1,12 +1,16 @@
 <script>
-  // The Mods tab's notices on every tab of a server page, as desktop's: a mod in
-  // twice, client-only mods on. ("Changed while it runs" is a chip in the header.) The list comes from the
+  // The Mods tab's notices on every tab of a server page, as desktop's: required
+  // mods missing, a mod in twice, client-only mods on. ("Changed while it runs" is a chip in the header.) The list comes from the
   // Mods tab while it's open; on other tabs it's read here.
   import { untrack } from 'svelte';
-  import { TriangleAlert } from '@lucide/svelte';
+  import { TriangleAlert, PackageX, Download } from '@lucide/svelte';
   import Notice from './lib/Notice.svelte';
   import { mainClass } from './lib/noticeorder.js';
-  import { api } from './lib/api.js';
+  import { api, post } from './lib/api.js';
+  import { followJob } from './lib/jobs.js';
+  import { say } from './lib/toast.svelte.js';
+  import { lookOnly } from './lib/me.svelte.js';
+  import { ModIds } from './lib/modids.svelte.js';
   import { onChange } from './lib/changes.svelte.js';
   import { removeMods, putBack, takeToo } from './lib/modops.js';
   import { modsShared } from './lib/modsShared.svelte.js';
@@ -73,6 +77,70 @@
   const bn = $derived(change && data ? banner(change, has) : null);
   const labels = $derived(bn && change ? fixLabels(bn.kind, bn.gone.length, bn.need.length) : ['', '']);
   const reload = () => (shared?.reload ? shared.reload() : load());
+
+  // Required mods that are missing (hopper-core missingmods, as desktop's). Reading the jars is
+  // slow, so only when the list changed.
+  let problems = $state(null);
+  const listKey = $derived(data ? `${sid} ${mods.map((m) => `${m.file}${m.enabled ? '+' : '-'}`).join()}` : '');
+  async function loadProblems() {
+    const b = base;
+    try {
+      const r = await api(`${b}/mods/problems`);
+      if (b === base) problems = r;
+    } catch {
+      // The Mods tab says what went wrong; a notice can wait.
+    }
+  }
+  $effect(() => {
+    if (listKey) untrack(loadProblems);
+  });
+  const need = $derived.by(() => {
+    const r = problems?.required;
+    if (!r) return null;
+    // What the notice after a removal or switch-off already says isn't said twice.
+    const covered = new Set((bn?.need || []).map(bare));
+    const rows = r.rows.filter((x) => !covered.has(bare(x.file)));
+    return rows.length ? { ...r, rows } : null;
+  });
+  const loadedFine = $derived(!!problems?.loaded_fine);
+  const installIds = $derived((need?.install || []).filter((id) => need.rows.some((r) => r.needs.some((n) => n.needs === id))));
+  const ids = new ModIds();
+  $effect(() => {
+    const want = (need?.rows || []).flatMap((r) => r.needs.map((n) => n.needs));
+    const b = base;
+    if (want.length) untrack(() => ids.ask(b, want));
+  });
+  const depName = (id) => ids.nameOf(id, (f) => modOf(f)?.name) || id;
+  const needSubject = $derived(need ? briefNames(need.rows.flatMap((r) => r.needs.map((n) => `${depName(n.needs)} (for ${r.name})`))) : '');
+  let installing = $state({});
+  const busyInstall = $derived(Object.keys(installing).length > 0);
+  async function install(list) {
+    const b = base;
+    for (const id of list) {
+      if (installing[id]) continue;
+      installing = { ...installing, [id]: true };
+      try {
+        const { job } = await post(`${b}/mods/install-needed`, { mod_id: id });
+        const r = await followJob(job);
+        say(`Added ${r?.added?.length ? r.added.join(', ') : depName(id)}.`);
+      } catch (e) {
+        say(`${depName(id)}: ${e.message}`, true);
+      }
+      const { [id]: _, ...rest } = installing;
+      installing = rest;
+    }
+    await reload();
+    loadProblems();
+  }
+  async function enable(file) {
+    try {
+      await post(`${base}/mods/toggle`, { file: file.replace(/\.disabled$/, ''), enabled: true });
+    } catch (e) {
+      say(e.message, true);
+    }
+    await reload();
+    loadProblems();
+  }
   const asMods = (files) => files.map((f) => ({ file: modOf(f)?.file || f, name: nameOf(f), icon: modOf(f)?.icon || '' }));
   const openMod = (f) => (shared?.peek ? shared.peek(modOf(f)?.file) : openMods());
   const fixBack = () => putBack({ ...change, kind: bn.kind }, asMods(bn.gone), reload);
@@ -100,6 +168,27 @@
 {/snippet}
 {#snippet fixBtns(fit)}<button class={mainClass(fit)} onclick={fixBack}>{labels[0]}</button><button class="btn sm" onclick={fixToo}>{labels[1]}</button>{/snippet}
 {#snippet spareBtn(fit)}<button class={mainClass(fit)} title="Undo from History" onclick={() => dropSpare(bn.spare)}>Remove {bn.spare.length === 1 ? 'it' : 'them'}</button>{/snippet}
+{#snippet installBtn(fit)}<button class={mainClass(fit)} disabled={busyInstall} title="Downloads them from Modrinth or CurseForge, with what they need" onclick={() => install(installIds)}><Download size={13} />{busyInstall ? 'Installing…' : installIds.length > 1 ? `Install all ${installIds.length}` : 'Install'}</button>{/snippet}
+{#snippet needRows()}
+  <div class="rows">
+    {#each need.rows as r (r.file)}
+      <div class="mrow">
+        {@render modLink(r.file)}<span class="muted">needs</span>
+        {#each r.needs as n (n.needs)}
+          <span class="need"><b>{depName(n.needs)}</b>{#if n.versions && n.versions !== '*'}<span class="tiny muted">{n.versions}</span>{/if}
+            {#if !lookOnly()}
+              {#if n.disabled_provider}<button class="btn sm" title={n.disabled_provider} onclick={() => enable(n.disabled_provider)}>Enable it</button>
+              {:else}<button class="btn sm" disabled={!!installing[n.needs]} title="Download it from Modrinth or CurseForge, with what it needs" onclick={() => install([n.needs])}>{installing[n.needs] ? 'Installing…' : 'Install'}</button>{/if}
+            {/if}
+          </span>
+        {/each}
+      </div>
+    {/each}
+  </div>
+{/snippet}
+{#if need}
+  <Notice id="mods-missing" tier={loadedFine ? 'info' : 'stop'} icon={PackageX} title={need.title} subject={needSubject} primary={installIds.length && !lookOnly() ? installBtn : null} details={needRows} closeKey={loadedFine ? `hopper.missing.${sid}.${need.rows.map((r) => r.needs.map((n) => `${r.name}>${n.needs}`)).join(';')}` : ''} />
+{/if}
 {#if bn?.need.length}
   <Notice id="mods-change" tier="choice" icon={TriangleAlert} title={cantLoad(bn.need.length, bn.gone.map(nameOf))} subject={wontStart(bn.need.map(nameOf))} onclose={dismissChange} primary={fixBtns} details={changeRows} />
 {:else if bn?.spare.length}
@@ -118,6 +207,7 @@
 {/if}
 
 <style>
+  .need { display: inline-flex; align-items: center; gap: 6px; }
   .rows { display: flex; flex-direction: column; gap: 4px; }
   .mrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .ml { display: flex; align-items: center; gap: 6px; min-width: 0; font: inherit; color: inherit; background: none; border: 0; padding: 0; text-align: left; cursor: pointer; font-weight: 600; }
