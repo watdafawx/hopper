@@ -153,7 +153,7 @@ impl Needs {
         Needs {
             host: st.server_host.clone(),
             anyway: st.sync_anyway.clone(),
-            hidden: st.sync_blacklist.clone(),
+            hidden: st.never_for(&server.root),
             java: hopper::launch::installer_java(std::path::Path::new(&st.launcher_dir)),
             panel: hopper::panel::for_server(st, server),
         }
@@ -308,7 +308,8 @@ impl UpdatePreview {
     /// The mod sync that would follow: from what the server has once the
     /// update is in.
     pub(super) fn flow_mods(&mut self, cx: &mut Context<Self>) {
-        let hidden = &self.store.read(cx).settings().sync_blacklist;
+        let Some(t) = &self.server else { return };
+        let hidden = &self.store.read(cx).settings().never_for(&t.server.root);
         let (Some(k), Some(picks)) = (self.known(), self.server_picks()) else { return };
         let Some(p) = self.server.as_ref().and_then(|t| t.splan.as_ref()) else { return };
         let after = sf::mods_after(&p.picked(&picks).plan, &k.theirs, &k.client);
@@ -594,7 +595,7 @@ impl UpdatePreview {
         let Some(t) = &self.server else { return };
         let (server, inst) = (t.server.clone(), t.inst.clone());
         let st = self.store.read(cx).settings();
-        let (anyway, hidden) = (st.sync_anyway.clone(), st.sync_blacklist.clone());
+        let (anyway, hidden) = (st.sync_anyway.clone(), st.never_for(&server.root));
         cx.spawn(async move |this, cx| {
             let r = cx
                 .background_spawn(async move {
@@ -1371,7 +1372,8 @@ impl UpdatePreview {
     /// What "Only sync mods" does to the server as it is now.
     fn only_mods(&self, cx: &App) -> Option<Vec<DiffEntry>> {
         let k = self.known()?;
-        Some(work(hopper::server_update::sync_diff(&k.client, &k.theirs, &self.store.read(cx).settings().sync_blacklist)))
+        let hidden = self.store.read(cx).settings().never_for(&self.server.as_ref()?.server.root);
+        Some(work(hopper::server_update::sync_diff(&k.client, &k.theirs, &hidden)))
     }
 
     fn mods_only_body(&self, cx: &mut Context<Self>) -> AnyElement {

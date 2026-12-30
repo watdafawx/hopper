@@ -30,6 +30,8 @@ pub struct SideCard {
     pub compared: bool,
     pub entry: Option<DiffEntry>,
     pub blacklisted: bool,
+    /// Listed for every server, not only this one.
+    pub everywhere: bool,
     pub anyway: bool,
 }
 
@@ -149,10 +151,10 @@ fn body(c: &SideCard, _: &mut Window, cx: &mut App) -> AnyElement {
                             .min_w_0()
                             .gap_0p5()
                             .child(div().text_xs().font_semibold().child("On your Never sync list"))
-                            .child(note(
-                                "This mod is left out of server and friend syncing, and out of the counts. Nothing on the server changes by itself."
-                                    .into(),
-                            )),
+                            .child(note(format!(
+                                "This mod is left out of syncing with {}, and out of the counts. Nothing on the server changes by itself.",
+                                if c.everywhere { "every server" } else { server.as_str() },
+                            ))),
                     ),
             )
         })
@@ -207,9 +209,9 @@ fn body(c: &SideCard, _: &mut Window, cx: &mut App) -> AnyElement {
                 .icon(if on { IconName::Eye } else { IconName::EyeOff })
                 .label(if on { "Allow syncing" } else { "Never sync" })
                 .tooltip(if on {
-                    "Take this mod off the Never sync list, so it syncs with servers and friends again"
+                    "Take this mod off the Never sync list, so it syncs again"
                 } else {
-                    "Leave this mod out of syncing with every server and friend, and out of the counts. The server's copy stays as it is."
+                    "Leave this mod out of syncing with this server, and out of the counts. The server's copy stays as it is."
                 })
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| this.toggle_blacklist(&entry, cx))
@@ -270,7 +272,11 @@ impl AddonsView {
             from_pack: a.from_pack,
             server: self.paired.as_ref().map(|(_, name)| name.clone()),
             compared: settings.mods_server_column,
-            blacklisted: entry.as_ref().is_some_and(|e| rigsync::is_hidden(e, &settings.sync_blacklist)),
+            blacklisted: entry.as_ref().is_some_and(|e| match &self.paired {
+                Some((root, _)) => rigsync::is_hidden(e, &settings.never_for(root)),
+                None => rigsync::is_hidden(e, &settings.sync_blacklist),
+            }),
+            everywhere: entry.as_ref().is_some_and(|e| rigsync::is_hidden(e, &settings.sync_blacklist)),
             anyway: a.project_id != 0 && settings.sync_anyway.contains(&a.project_id),
             entry,
         }
@@ -349,17 +355,18 @@ impl AddonsView {
         .detach();
     }
 
-    /// Puts the mod on the Never sync list, or takes it off (every entry
-    /// that hides it, not only the one a new entry would use).
+    /// Puts the mod on the server's Never sync list, or takes it off (every
+    /// entry that hides it, not only the one a new entry would use).
     pub(crate) fn toggle_blacklist(&mut self, d: &DiffEntry, cx: &mut Context<Self>) {
+        let Some((server, _)) = self.paired.clone() else { return };
         self.store.update(cx, |s, cx| {
             s.update_settings(
                 |st| {
-                    let hit = rigsync::hidden_keys(d, &st.sync_blacklist);
+                    let hit = rigsync::hidden_keys(d, &st.never_for(&server));
                     if hit.is_empty() {
-                        st.sync_blacklist.extend(rigsync::blacklist_key(d));
+                        st.add_never(Some(&server), rigsync::blacklist_key(d));
                     } else {
-                        st.sync_blacklist.retain(|k| !hit.contains(k));
+                        st.allow_never(&server, &hit);
                     }
                 },
                 cx,

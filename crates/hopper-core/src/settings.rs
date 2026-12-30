@@ -334,9 +334,11 @@ pub struct Settings {
     /// Pack projects the user syncs even though the pack author excludes them.
     pub sync_anyway: HashSet<u64>,
     /// The "Never sync" list: mod ids or file names (lower-cased) left out of
-    /// every server and friend sync and out of the counts. One list for this
-    /// PC, not per server; the compare page lists it under "Never sync".
+    /// every server and friend sync and out of the counts; the compare page
+    /// lists it under "Never sync". These are left out everywhere.
     pub sync_blacklist: HashSet<String>,
+    /// Server folder -> "Never sync" entries for that server only.
+    pub server_never: HashMap<String, HashSet<String>>,
     /// Which server panel: "crafty", "mcss" or "pterodactyl".
     pub panel_kind: String,
     /// The server panel's address (Crafty: https://rig:8443); empty is none.
@@ -799,6 +801,7 @@ impl Default for Settings {
             shown_server: HashMap::new(),
             sync_anyway: HashSet::new(),
             sync_blacklist: HashSet::new(),
+            server_never: HashMap::new(),
             panel_kind: "crafty".into(),
             panel_url: String::new(),
             panel_self_signed: true,
@@ -1491,6 +1494,31 @@ pub fn notice_key(place: &str, kind: &str, text: &str) -> String {
 const NOTICES_KEPT: usize = 300;
 
 impl Settings {
+    /// Everything left out of syncing with this server: its own "Never sync"
+    /// entries and the ones for every server.
+    pub fn never_for(&self, server: &Path) -> HashSet<String> {
+        let mut all = self.sync_blacklist.clone();
+        all.extend(self.server_never.get(server.to_string_lossy().as_ref()).into_iter().flatten().cloned());
+        all
+    }
+
+    /// Adds to the "Never sync" list of one server, or (`None`) of all of them.
+    pub fn add_never(&mut self, server: Option<&Path>, keys: impl IntoIterator<Item = String>) {
+        match server {
+            Some(s) => self.server_never.entry(s.to_string_lossy().into_owned()).or_default().extend(keys),
+            None => self.sync_blacklist.extend(keys),
+        }
+    }
+
+    /// Lets these sync with this server again: they come off its list and off
+    /// the one for every server.
+    pub fn allow_never(&mut self, server: &Path, keys: &[String]) {
+        self.sync_blacklist.retain(|k| !keys.contains(k));
+        if let Some(own) = self.server_never.get_mut(server.to_string_lossy().as_ref()) {
+            own.retain(|k| !keys.contains(k));
+        }
+    }
+
     /// Marks a mod's updates with what they need, in place of its last mark.
     pub fn hold_update(&mut self, hold: UpdateHold) {
         self.update_holds.retain(|h| !(h.instance == hold.instance && h.project_id == hold.project_id));
@@ -1523,6 +1551,18 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn never_sync_for_one_server_leaves_the_others_alone() {
+        let mut s = Settings::default();
+        let (a, b) = (Path::new("S/a"), Path::new("S/b"));
+        s.add_never(Some(a), ["one".to_string()]);
+        s.add_never(None, ["all".to_string()]);
+        assert_eq!(s.never_for(a), HashSet::from(["one".into(), "all".into()]));
+        assert_eq!(s.never_for(b), HashSet::from(["all".into()]));
+        s.allow_never(a, &["one".into(), "all".into()]);
+        assert!(s.never_for(a).is_empty() && s.never_for(b).is_empty());
+    }
 
     /// The "needs X" mark on an update offer is only true for the file it
     /// was checked against, and only while the needed mod is unchanged.

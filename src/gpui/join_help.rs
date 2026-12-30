@@ -191,6 +191,7 @@ impl Store {
         };
         let ours = self.joins.server_files.get(&server.root).copied().unwrap_or(0);
         let s = self.settings();
+        let hidden = s.never_for(server_root);
         Some(
             hopper::rigsync::JoinInputs {
                 inst: Some(inst),
@@ -199,7 +200,7 @@ impl Store {
                 mods_stamp: stats.and_then(|p| p.mods_stamp),
                 pack_rev: self.pack_files_rev(root),
                 running,
-                blacklist: Some(&s.sync_blacklist),
+                blacklist: Some(&hidden),
                 sync_anyway: Some(&s.sync_anyway),
             }
             .key(),
@@ -228,7 +229,7 @@ impl Store {
         let server = self.servers_of(root).into_iter().find(|s| s.root == server_root).cloned();
         let (Some(server), Some(inst)) = (server, self.instance(root).cloned()) else { return };
         let anyway = self.settings().sync_anyway.clone();
-        let hidden = self.settings().sync_blacklist.clone();
+        let hidden = self.settings().never_for(server_root);
         let root = root.to_path_buf();
         self.spawn(move || {
             // An unreachable server says nothing here: its row has a dot for that.
