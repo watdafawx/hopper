@@ -522,8 +522,11 @@ impl AppView {
                 }
                 StoreEvent::Peek { root, project } => {
                     let (root, project) = (root.clone(), *project);
-                    this.library.update(cx, |l, cx| l.peek(root, project, cx));
-                    this.go(Page::Library, cx);
+                    let here = this.page == Page::Servers && this.servers.update(cx, |s, cx| s.take_peek(&root, project, cx));
+                    if !here {
+                        this.library.update(cx, |l, cx| l.peek(root, project, cx));
+                        this.go(Page::Library, cx);
+                    }
                 }
                 StoreEvent::Find { root, text } => {
                     let (root, text) = (root.clone(), text.clone());

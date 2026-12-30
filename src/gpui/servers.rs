@@ -1219,8 +1219,9 @@ pub struct ServersView {
     /// Settings of servers left with edits not saved yet, as they were:
     /// picking the server again brings them back.
     settings_kept: HashMap<PathBuf, Entity<panel_tabs::settings::SettingsTab>>,
-    /// The mod page docked beside the page was opened from Settings.
-    settings_peek: bool,
+    /// A mod page was opened from this tab (Settings, a crash card) rather
+    /// than from the Mods table.
+    page_peek: bool,
     /// The picked server's panel, when it's on a Hopper Server.
     target: Option<Result<panel_tabs::Target, String>>,
     /// The (server, tab) a panel tab was last shown for.
@@ -1501,7 +1502,7 @@ impl ServersView {
             p_settings,
             settings_of: None,
             settings_kept: HashMap::new(),
-            settings_peek: false,
+            page_peek: false,
             target: None,
             p_shown: None,
             tab: 0,
@@ -1582,13 +1583,7 @@ impl ServersView {
                 this.control.update(cx, |c, cx| c.request(hopper::panel::PanelAction::Start, window, cx));
                 this.set_tab(TAB_CONSOLE, cx);
             }
-            panel_tabs::settings::SettingsEvent::Peek(project) => {
-                let Some(root) = this.picked.clone() else { return };
-                this.settings_peek = true;
-                let peek = this.mods_table.read(cx).peek().clone();
-                peek.update(cx, |p, cx| p.peek_project(root, Some(*project), cx));
-                cx.notify();
-            }
+            panel_tabs::settings::SettingsEvent::Peek(project) => this.peek_beside(*project, cx),
         })
         .detach();
         v
@@ -1637,7 +1632,7 @@ impl ServersView {
 
     pub(crate) fn pick(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         self.picked = Some(root.clone());
-        self.settings_peek = false;
+        self.page_peek = false;
         self.retarget(cx);
         self.scan(root.clone(), false, cx);
         self.control.update(cx, |c, cx| c.show(root.clone(), cx));
@@ -1665,7 +1660,7 @@ impl ServersView {
             self.show_worlds(true, cx);
         }
         if was != tab {
-            self.settings_peek = false;
+            self.page_peek = false;
             // Opened again, it reads the files again.
             if tab == TAB_SETTINGS {
                 self.p_shown = None;
@@ -2142,12 +2137,34 @@ impl ServersView {
             .then(|| self.p_files.clone())
     }
 
+    /// A mod's page beside the picked server, whichever tab it was opened from.
+    fn peek_beside(&mut self, project: u64, cx: &mut Context<Self>) {
+        let Some(root) = self.picked.clone() else { return };
+        self.page_peek = true;
+        let peek = self.mods_table.read(cx).peek().clone();
+        peek.update(cx, |p, cx| p.peek_project(root, Some(project), cx));
+        cx.notify();
+    }
+
+    /// Takes a mod link about the picked server, or the pack it runs, so it
+    /// opens here and not on the pack's page in the Library.
+    pub(crate) fn take_peek(&mut self, root: &std::path::Path, project: u64, cx: &mut Context<Self>) -> bool {
+        let ours = self.picked.as_deref().is_some_and(|picked| {
+            let store = self.store.read(cx);
+            picked == root || store.server(picked).and_then(|s| store.paired(s)).is_some_and(|i| i.root == root)
+        });
+        if ours {
+            self.peek_beside(project, cx);
+        }
+        ours
+    }
+
     /// The Mods table's project page, while it's open on the Mods tab, or
-    /// from a mod in Settings beside that.
+    /// one opened from another tab.
     fn mods_peek(&self, cx: &App) -> Option<Entity<crate::browse::BrowseView>> {
         let p = self.mods_table.read(cx).peek().clone();
         let mods = self.tab == TAB_MODS && self.mods_shown.is_some() && self.mods_shown == self.picked;
-        ((mods || (self.tab == TAB_SETTINGS && self.settings_peek)) && p.read(cx).is_open()).then_some(p)
+        ((mods || self.page_peek) && p.read(cx).is_open()).then_some(p)
     }
 
     fn scan(&mut self, root: PathBuf, again: bool, cx: &mut Context<Self>) {
