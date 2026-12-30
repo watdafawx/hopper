@@ -179,7 +179,7 @@
     { id: 'browse', label: 'Browse', icon: Compass, to: '/browse' },
   ];
   const TABS = [
-    ['console', 'Console', Terminal], ['logs', 'Logs & crashes', Stethoscope], ['files', 'Files', Folder], ['mods', 'Mods', Puzzle], ['configs', 'Configs', SlidersHorizontal], ['worlds', 'Worlds', Earth], ['datapacks', 'Data packs', Database],
+    ['console', 'Console', Terminal], ['logs', 'Logs & crashes', Stethoscope], ['mods', 'Mods', Puzzle], ['configs', 'Configs', SlidersHorizontal], ['worlds', 'Worlds', Earth], ['datapacks', 'Data packs', Database], ['files', 'Files', Folder],
     ['players', 'Players', Users], ['backups', 'Backups', Archive], ['schedule', 'Schedule', CalendarClock], ['settings', 'Settings', SlidersHorizontal],
   ];
 

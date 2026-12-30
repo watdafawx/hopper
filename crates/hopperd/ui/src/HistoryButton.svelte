@@ -25,18 +25,19 @@
   });
 </script>
 
-<button class="btn icon ghost hist" title={count ? `History (${count} new)` : 'History'} aria-label="History" onclick={onOpen}>
+<button class="btn ghost hist" title={count ? `History (${count} new)` : 'History'} aria-label="History" onclick={onOpen}>
   {#key pulse}<span class="ico" class:turn={pulse > 0}><History size={15} /></span>{/key}
+  <span class="lb">History</span>
   {#if count}<span class="badge"><i>{count > 99 ? '99+' : count}</i></span>{/if}
 </button>
 
 <style>
-  .hist { position: relative; }
   .ico { display: inline-flex; }
   .ico.turn { animation: turn 550ms cubic-bezier(0.22, 1, 0.36, 1) 1; }
   @keyframes turn { from { transform: rotate(360deg); } to { transform: rotate(0); } }
+  /* The count follows the word (or the icon alone), as desktop's: over the corner it covered one or the other. */
   .badge {
-    position: absolute; top: -4px; right: -4px; min-width: 15px; height: 15px; padding: 0 4px;
+    min-width: 15px; height: 15px; padding: 0 4px;
     border-radius: 999px; background: var(--acc); color: #fff; font-size: 10px; font-weight: 600;
     display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; box-sizing: border-box;
   }

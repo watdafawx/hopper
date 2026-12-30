@@ -72,8 +72,9 @@ export const stopSeen = new Set();
  * the page (the server). With a `body` (the popover's snippet, <NoticeList>: the panel Overview) a
  * click opens that list, and a problem that stops play opens it once; without one the notices are in
  * the page's <NoticeDock> and a click flashes the first strip there. */
-export function needsChip(notices, key, body = null) {
-  const list = ordered(notices);
+export function needsChip(notices, key, body = null, pillSaysCrash = false) {
+  // A server's page counts everything docked (a stuck start too); the Overview leaves out the run state's.
+  const list = body ? ordered(notices) : docked(notices).filter((n) => !(pillSaysCrash && n.run === 'crashed'));
   const look = attentionLook(list.map((n) => n.tier), list[0]?.title || '');
   if (!look) return null;
   if (!body) return { id: `needs:${key}`, look, title: '', line: '', actions: [], onclick: () => flash(key, list[0].id) };

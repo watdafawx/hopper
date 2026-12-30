@@ -52,7 +52,8 @@
   import NoticeDock from './lib/NoticeDock.svelte';
   import SyncChip from './lib/SyncChip.svelte';
   import { previewChips } from './lib/syncchipPreview.js';
-  import { restartLook } from './lib/syncchip.js';
+  import Notice from './lib/Notice.svelte';
+  import { mainClass } from './lib/noticeorder.js';
   import { provideNotices, needsChip, runChip } from './lib/notices.svelte.js';
   import { provideModsShared } from './lib/modsShared.svelte.js';
   import ModsNotices from './ModsNotices.svelte';
@@ -66,7 +67,7 @@
   // for this panel. Everything on the page then talks to that panel. Shell
   // keys the page on panel and server, so it never changes under the page.
   let { id, tab = 'console', path = '', panel: panelProp = null } = $props();
-  // Every notice the page has (the crash, a stuck start, alerts, a move, the Mods tab's) is one
+  // Every notice the page has (the crash, a stuck start, a restart, alerts, a move, the Mods tab's) is one
   // "Needs you" chip in the header, its list in the popover (desktop's notice_slot.rs).
   const notices = provideNotices();
   const modsShared = provideModsShared();
@@ -140,39 +141,35 @@
   // The sync chips; the header's room for them is what its text column has left after the name and state.
   let ttlW = $state(0);
   const syncChips = $derived(previewChips(new URLSearchParams(location.search).get('syncchip')));
-  // "Restart to load": only once mods changed while it runs (the panel compares with what it
+  // The restart notice: only once mods changed while it runs (the panel compares with what it
   // started with). Hidden until the next change.
   let restartHidden = $state(false);
   $effect(() => {
     if (!s?.changed_since_start) restartHidden = false;
   });
-  const restartChip = $derived(
-    s?.changed_since_start && !restartHidden
-      ? {
-          look: restartLook(true, 'server'),
-          // The list says what changed (it asks the panel when the popover opens), under its own heading.
-          title: '',
-          line: '',
-          list: restartList,
-          mid: true,
-          actions: [
-            { label: 'Restart', primary: true, disabled: s.state === 'stopping', run: () => askPower(s, 'restart') },
-            { label: 'Hide', run: () => (restartHidden = true) },
-          ],
-        }
-      : null,
-  );
-  // The page's notices are strips docked under the tab's content; the chips sum them up and a
-  // click flashes the strip.
-  const needs = $derived(needsChip(notices, id));
-  // A start that looks stuck, or a crash: the chip right after the state pill.
-  const run = $derived(runChip(notices, id));
   // A mod's name in that list opens its peek on the Mods tab (beside the list it is in), else the tab.
   const openRestartMod = (file) => (modsShared.peek ? modsShared.peek(file) : nav('mods'));
   // Crashed: the state pill already says so; it leads to the notice itself.
-  const pillRun = $derived(s?.state === 'crashed' ? run : null);
+  const pillRun = $derived(s?.state === 'crashed' ? runChip(notices, id) : null);
+  // At most two chips, as desktop: a newer pack and "Needs you", which sums up the docked notices
+  // (a click on it flashes them). The pill says a crash, so that one isn't counted again.
+  const needs = $derived(needsChip(notices, id, null, !!pillRun));
   let hasCrash = $state(false);
-  const headChips = $derived([...(run && !pillRun ? [run] : []), ...syncChips, ...(needs ? [needs] : []), ...(restartChip ? [restartChip] : [])]);
+  const headChips = $derived([...syncChips, ...(needs ? [needs] : [])]);
+  // Who runs it and the rest about where it is: on the state pill's hover.
+  const pillTip = $derived(
+    s
+      ? [
+          [
+            'Managed by Hopper Server',
+            panel && `On ${panel.name} (${panel.url})${panel.role ? `, you are ${roleLabel(panel.role)} there` : ''}`,
+            s.managed_by && `Also in ${s.managed_by}`,
+            outside(s) && `Outside the panel folder (${session.home})`,
+          ].filter(Boolean).join(' · '),
+          pillRun ? 'Click to see what happened' : stateTip(s),
+        ].filter(Boolean).join('. ')
+      : '',
+  );
   // The relay setup dialog (this panel's own servers, owner only).
   let relaySetup = $state(false);
   let playerMenu = $state(null);
@@ -184,11 +181,11 @@
   const TABS = [
     ['console', 'Console', SquareTerminal],
     ['logs', 'Logs & crashes', Stethoscope],
-    ['files', 'Files', FolderOpen],
     ['mods', 'Mods', Puzzle],
     ['configs', 'Configs', FileCog],
     ['worlds', 'Worlds', Globe],
     ['datapacks', 'Data packs', Database],
+    ['files', 'Files', FolderOpen],
     ['players', 'Players', Users],
     ['backups', 'Backups', Archive],
     ['schedule', 'Schedule', Clock],
@@ -336,8 +333,9 @@
   });
 </script>
 
-<!-- The Restart chip's list (see restartChip). -->
+<!-- The restart notice's button and its list of what changed. -->
 {#snippet restartList()}<RestartList server={s} openMod={openRestartMod} />{/snippet}
+{#snippet restartBtn(fit)}<button class={mainClass(fit)} disabled={s.state === 'stopping'} onclick={() => askPower(s, 'restart')}><RotateCw size={13} />Restart</button>{/snippet}
 
 {#if !s}
   <div class="pad muted">{feed.servers.length ? 'No server with that id.' : panel && panel.state !== 'ok' ? `Can't reach ${panel.name} right now.` : 'Loading…'}</div>
@@ -356,10 +354,9 @@
     <div class="ttl" bind:clientWidth={ttlW}>
       <div class="row chips">
         <h2 title="{s.name}\n{s.path}">{s.name}</h2>
-        <svelte:element this={pillRun ? 'button' : 'span'} class="chip state {stateKey(s)}" title={pillRun ? 'See what happened' : stateTip(s)} onclick={pillRun?.onclick}><span class="dot {stateKey(s)}"></span>{stateText(s)}{s.boot && !s.progress ? ` · ${s.boot.label}` : ''}{alive && !s.progress ? ` · ${uptime(s.uptime_secs)}` : ''}{s.exit_code != null ? ` · exit ${s.exit_code}` : ''}</svelte:element>
-        {#if s.managed_by}<span class="chip" title="{s.managed_by} also has this folder. It runs here in place; don't start it in both at once.">Also in {s.managed_by}</span>{/if}{#if outside(s)}<span class="chip" title="It runs where it is, outside the panel folder ({session.home})">Outside the panel folder</span>{/if}<ServerAlerts server={s} part="chip" />{#if s.sending}<button class="chip warn" title="Its files are being sent to another panel. It can't start until that's done. Click to see how far it got." onclick={() => openMove(s)}>Sending</button>{/if}
-        {#if panel}<span class="chip lan" title="This server is on {panel.name} ({panel.url})">On {panel.name}</span>{#if panel.role}<span class="chip">{roleLabel(panel.role)}</span>{/if}{/if}
-        {#if packJobs.byId[s.id]}{@const pj = packJobs.byId[s.id]}<span class="chip acc packup" title="{pj.detail || 'Updating'}. Its toast says how it ended."><span class="spinner"></span>Updating{pj.to ? ` to ${shortVersions(packCheck?.pack?.current?.name || '', pj.to)[1]}` : ''}{pj.progress != null ? ` · ${Math.floor(pj.progress * 100)}%` : ''}</span>{:else if packShort}<button class="chip acc packup" title="{packCheck.pack.name}: {packNewer.length} newer version{packNewer.length === 1 ? '' : 's'}. Review the changelog and update." onclick={() => openUpdate()}><PackagePlus size={12} />Pack update {packShort[0]} → {packShort[1]}</button>{/if}
+        <svelte:element this={pillRun ? 'button' : 'span'} class="chip state {stateKey(s)}" title={pillTip} onclick={pillRun?.onclick}><span class="dot {stateKey(s)}"></span>{stateText(s)}{s.boot && !s.progress ? ` · ${s.boot.label}` : ''}{alive && !s.progress ? ` · ${uptime(s.uptime_secs)}` : ''}{s.exit_code != null ? ` · exit ${s.exit_code}` : ''}</svelte:element>
+        {#if s.sending}<button class="chip warn" title="Its files are being sent to another panel. It can't start until that's done. Click to see how far it got." onclick={() => openMove(s)}>Sending</button>
+        {:else if packJobs.byId[s.id]}{@const pj = packJobs.byId[s.id]}<span class="chip acc packup" title="{pj.detail || 'Updating'}. Its toast says how it ended."><span class="spinner"></span>Updating{pj.to ? ` to ${shortVersions(packCheck?.pack?.current?.name || '', pj.to)[1]}` : ''}{pj.progress != null ? ` · ${Math.floor(pj.progress * 100)}%` : ''}</span>{:else if packShort}<button class="chip acc packup" title="{packCheck.pack.name}: {packNewer.length} newer version{packNewer.length === 1 ? '' : 's'}. Review the changelog and update." onclick={() => openUpdate()}><PackagePlus size={12} />Pack update {packShort[0]} → {packShort[1]}</button>{/if}
         <SyncChip chips={headChips} room={ttlW > 0 ? Math.max(1, ttlW - 330) : 0} />
       </div>
       <!-- Facts as in desktop's header: icon, then the value; the folder is in the "…" menu. -->
@@ -371,6 +368,7 @@
           <span class="fi"><Globe size={13} /></span>
           {#if s.addresses?.length}<span class="mono ft adr" title={s.addresses.join(', ')}>{s.addresses[0]}{s.addresses.length > 1 ? ` +${s.addresses.length - 1}` : ''}</span><button class="cpi" title="Copy the address" aria-label="Copy the address" onclick={() => copyOf(s.addresses[0], s.addresses[0])}><Copy size={12} /></button>{/if}<span class="mono ft">:{s.port}</span>
         </span>
+        {#if s.state === 'running' && !panel}<span class="fact"><span class="fi"><Gauge size={13} /></span><ServerAlerts server={s} part="fact" /></span>{/if}
         {#if stateKey(s) === 'sleeping' && s.wakes_on_join}<span class="fact sleep soft"><span class="ft">Wakes when someone joins</span></span>{/if}
       </div>
       {#if s.progress}
@@ -384,15 +382,6 @@
       {/if}
     </div>
     <div class="row acts">
-      <!-- A viewer can't start or stop servers: no buttons (each panel's own role). -->
-      {#if session.role === 'viewer'}<span class="chip">View only</span>
-      {:else if !alive}
-        <!-- A moved copy (or one being sent) can't start: off, saying why. -->
-        <button class="btn go" disabled={!!startWhy} title={startWhy || 'Start'} aria-label="Start" onclick={() => power('start')}><Play size={14} /><span class="lb">Start</span></button>
-      {:else}
-        <button class="btn" disabled={s.state === 'stopping'} title="Stop" aria-label="Stop" onclick={() => power('stop')}><Square size={14} /><span class="lb">Stop</span></button>
-        <button class="btn" disabled={s.state === 'stopping'} title="Restart" aria-label="Restart" onclick={() => power('restart')}><RotateCw size={14} /><span class="lb">Restart</span></button>
-      {/if}
       <HistoryButton {id} onOpen={() => nav('mods', 'history')} />
       <div class="morewrap">
         <button class="btn icon ghost" title="More" aria-haspopup="menu" aria-expanded={more} onclick={(e) => { e.stopPropagation(); playerMenu = null; moreTabs = false; more = !more; }}><Ellipsis size={15} /></button>
@@ -412,6 +401,15 @@
           </div>
         {/if}
       </div>
+      <!-- A viewer can't start or stop servers: no buttons (each panel's own role). -->
+      {#if session.role === 'viewer'}<span class="chip">View only</span>
+      {:else if !alive}
+        <!-- A moved copy (or one being sent) can't start: off, saying why. -->
+        <button class="btn go" disabled={!!startWhy} title={startWhy || 'Start'} aria-label="Start" onclick={() => power('start')}><Play size={14} /><span class="lb">Start</span></button>
+      {:else}
+        <button class="btn" disabled={s.state === 'stopping'} title="Restart" aria-label="Restart" onclick={() => power('restart')}><RotateCw size={14} /><span class="lb">Restart</span></button>
+        <button class="btn" disabled={s.state === 'stopping'} title="Stop" aria-label="Stop" onclick={() => power('stop')}><Square size={14} /><span class="lb">Stop</span></button>
+      {/if}
     </div>
   </div>
 
@@ -421,6 +419,9 @@
   <CrashStrip server={s} bind:has={hasCrash} hidden={tab === 'logs'} seeWhy={(rel) => nav('logs', rel)} />
   <StuckStrip server={s} hidden={tab === 'logs'} seeWhy={(rel) => nav('logs', rel)} />
   <ModsNotices server={s} openMods={(chip) => ((modsShared.want = chip), nav('mods'))} />
+  {#if s.changed_since_start && !restartHidden}
+    <Notice id="srv-restart" tier="choice" icon={RotateCw} title="Restart the server to apply the changes" primary={session.role === 'viewer' ? null : restartBtn} details={restartList} onclose={() => (restartHidden = true)} />
+  {/if}
 
   <nav class="tabs" bind:clientWidth={navW}>
     <div class="trow">
@@ -563,6 +564,10 @@
   /* What the server is doing is never cut: the name and the other chips give way. */
   .chips > .chip.state { flex: none; }
   button.chip.state { cursor: pointer; font: inherit; font-size: 11.5px; border: 0; }
+  /* The word "History" goes before the words on Restart and Stop, as desktop's. */
+  @container shead (max-width: 820px) {
+    .acts :global(.hist .lb) { display: none; }
+  }
   @container shead (max-width: 620px) {
     .acts .lb { display: none; }
     /* Narrow: what the server is doing is never cut. The name keeps the first

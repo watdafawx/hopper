@@ -1,6 +1,6 @@
 <script>
   // A server's alerts and TPS, in three spots on its page: a TPS chip in the
-  // header (`part="chip"`), notices in the page's notice slot ("banner")
+  // header's facts (`part="fact"`), notices in the page's notice slot ("banner")
   // and a TPS line in the Live card ("live").
   import { onMount } from 'svelte';
   import { Share2, Terminal } from '@lucide/svelte';
@@ -13,7 +13,7 @@
   import { say } from './lib/toast.svelte.js';
 
   // `tab` and `hasCrash` (a crash notice is up for this server) are for the banner.
-  let { server, part = 'chip', tab = '', hasCrash = false } = $props();
+  let { server, part = 'fact', tab = '', hasCrash = false } = $props();
   // Alerts are this panel's own and its nodes' (merged by the panel under
   // the namespaced ids); another panel's server shows none here (yet).
   const remote = !!target.panel;
@@ -64,11 +64,11 @@
   <button class={mainClass(fit)} onclick={() => (sharing = true)}><Share2 size={13} />{fit.narrow ? 'Share' : 'Share crash report'}</button>
 {/snippet}
 
-{#if remote}{:else if part === 'chip'}
+{#if remote}{:else if part === 'fact'}
   {#if running && tps}
-    <span class="chip tps {level}" title={tpsTitle(tps) || 'Ticks per second'}>TPS {tps.tps.toFixed(1)}</span>
+    <span class="tps {level}" title={tpsTitle(tps) || 'Ticks per second'}>TPS {tps.tps.toFixed(1)}</span>
   {:else if running}
-    <span class="chip tps" title={WHY[why] || 'Reading TPS…'}>TPS —</span>
+    <span class="tps" title={WHY[why] || 'Reading TPS…'}>TPS —</span>
   {/if}
 {:else if part === 'banner'}
   {#if !rconTab}
@@ -103,10 +103,10 @@
 {/if}
 
 <style>
-  .chip.tps { flex: none; font-variant-numeric: tabular-nums; }
-  .chip.good { color: var(--ink-green); background: var(--green-dim); }
-  .chip.warn { color: var(--ink-gold); background: var(--gold-dim); }
-  .chip.bad { color: var(--ink-red); background: var(--red-dim); }
+  .tps { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .tps.good { color: var(--ink-green); }
+  .tps.warn { color: var(--ink-gold); }
+  .tps.bad { color: var(--ink-red); }
   .t { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); }
   .t b { color: var(--text); font-weight: 500; }
   .t b.w { color: var(--t-gold); } .t b.r { color: var(--red-text); }
