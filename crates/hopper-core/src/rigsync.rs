@@ -197,14 +197,34 @@ pub fn client_mods(inst: &Instance, sync_anyway: &HashSet<u64>) -> anyhow::Resul
         crate::serverpack::annotate(&mut client, inst, sync_anyway)
     });
     fill_jar_icons(&mut client, &inst.mods_dir());
+    // What Modrinth and the jars say about mods CurseForge doesn't tag
+    // (cached, so mostly free after the annotation above).
+    crate::modsides::look_up(inst);
+    settle_sides(&mut client, inst, sync_anyway);
     for m in client.iter_mut().filter(|m| m.off) {
         m.wont_sync = Some(TURNED_OFF.into());
     }
     keep_needed(&mut client, &inst.mods_dir());
-    // The rows' side icons: Modrinth's word on mods CurseForge doesn't tag
-    // (cached, so mostly free after the annotation above).
-    crate::modsides::look_up(inst);
     Ok((client, note))
+}
+
+/// The side a list tags a mod with ([`crate::modsides::side_of`]) is the one
+/// the sync goes by: a mod shown as "Client only" is kept off the server,
+/// not listed to be added. A "Sync anyway" override stands.
+fn settle_sides(mods: &mut [ModInfo], inst: &Instance, sync_anyway: &HashSet<u64>) {
+    use crate::modsides::From;
+    for m in mods.iter_mut().filter(|m| m.side.is_empty()) {
+        let Some(a) = inst.addon_by_file(&m.file_name).filter(|a| !sync_anyway.contains(&a.project_id)) else { continue };
+        let Some(s) = crate::modsides::side_of(a) else { continue };
+        if s.is("client") && m.wont_sync.is_none() {
+            m.wont_sync = Some(match s.from {
+                From::CurseForge => "Tagged client-only on CurseForge",
+                From::Modrinth => "Client-only on Modrinth",
+                From::Jar => "Client-only (from the jar)",
+            }.into());
+        }
+        m.side = s.side;
+    }
 }
 
 /// A mod another synced mod needs goes to the server too, whatever held it
@@ -2355,6 +2375,23 @@ mod tests {
         pair(&mut p, &mut shown, &s.root, Path::new("I/atm10"));
         assert!(paired(&p, &s, &insts).is_some());
         assert!(suggested(&p, &s, &insts).is_none(), "nothing to offer once paired");
+    }
+
+    #[test]
+    fn a_mod_tagged_client_only_is_kept_off_not_added() {
+        let mut pack = inst_at("Pack", "I/pack");
+        pack.addons = [(1, "shade.jar", "client"), (2, "mine.jar", "client"), (3, "ore.jar", "both")]
+            .map(|(id, file, env)| crate::instances::Addon { project_id: id, file_name: file.into(), env: env.into(), from_pack: true, ..Default::default() })
+            .into();
+        // The scan and the server pack left the side open.
+        let mut mods: Vec<ModInfo> = pack.addons.iter().map(|a| ModInfo { file_name: a.file_name.clone(), ..Default::default() }).collect();
+        settle_sides(&mut mods, &pack, &HashSet::from([2]));
+        let diff = diff_mods(&mods, &[]);
+        let group = |file: &str| Group::of(diff.iter().find(|d| d.client.as_ref().is_some_and(|c| c.file_name == file)).unwrap());
+        assert_eq!(group("shade.jar"), Group::KeptOff);
+        assert_eq!(mods[0].side, "client");
+        assert_eq!(group("mine.jar"), Group::Add, "the player said to sync it anyway");
+        assert_eq!(group("ore.jar"), Group::Add);
     }
 
     #[test]
