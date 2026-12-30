@@ -186,6 +186,21 @@ pub fn note_crash_restart(app: &App, id: &str, name: &str, attempt: u32) {
     state().lock().unwrap().active.insert((id.to_string(), "restarted"), a);
 }
 
+/// The restarts ran out: says so instead of "was restarted".
+pub fn note_gave_up(app: &App, id: &str, name: &str, crashes: u32) {
+    if !settings(app).crash {
+        return;
+    }
+    gave_up(&mut state().lock().unwrap(), id, name, crashes);
+}
+
+fn gave_up(st: &mut Tracker, id: &str, name: &str, crashes: u32) {
+    let text = format!("**{name}** crashed {crashes} times within an hour; Hopper stopped restarting it");
+    log::warn!("alert: {text}");
+    let a = Alert { server_id: id.to_string(), server: name.to_string(), kind: "crash", text, since: now(), dismissed: false };
+    st.active.insert((id.to_string(), "restarted"), a);
+}
+
 /// Raises a panel alert when a backup finishes with health warnings (e.g.
 /// save flush timed out, invalid level.dat, unreadable files, or sharp drop).
 /// Older backups were not pruned. Stays up until dismissed, cleared by a
@@ -917,6 +932,16 @@ async fn enable_rcon(State(app): State<Arc<App>>, headers: HeaderMap, method: Me
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn giving_up_replaces_the_was_restarted_alert() {
+        let mut st = Tracker::default();
+        let a = Alert { server_id: "s".into(), server: "Pack".into(), kind: "crash", text: "**Pack** crashed and was restarted (attempt 3 this hour)".into(), since: 1, dismissed: false };
+        st.active.insert(("s".into(), "restarted"), a);
+        gave_up(&mut st, "s", "Pack", 4);
+        assert_eq!(st.active.len(), 1);
+        assert_eq!(st.active.values().next().unwrap().text, "**Pack** crashed 4 times within an hour; Hopper stopped restarting it");
+    }
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
