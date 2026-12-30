@@ -599,7 +599,12 @@ fn reply(resp: anyhow::Result<ureq::http::Response<ureq::Body>>) -> anyhow::Resu
     let mut resp = resp?;
     let status = resp.status().as_u16();
     let retry_after = resp.headers().get("retry-after").and_then(|h| h.to_str().ok()).and_then(|s| s.trim().parse().ok());
-    let text = resp.body_mut().read_to_string().unwrap_or_default();
+    let text = match resp.body_mut().read_to_string() {
+        Ok(t) => t,
+        // Half an answer isn't an empty one.
+        Err(e) if status < 300 => return Err(anyhow::Error::new(e).context("Hopper Server's answer stopped part way")),
+        Err(_) => String::new(),
+    };
     let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     match status {
         200..=299 => Ok(v),
@@ -612,6 +617,32 @@ fn reply(resp: anyhow::Result<ureq::http::Response<ureq::Body>>) -> anyhow::Resu
             msg: v["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("Hopper Server answered {status}")),
         }
         .into()),
+    }
+}
+
+/// The calls to Hopper Servers that fail right now, each since when, so the
+/// log says once that one started failing and once that it answers again, not
+/// every retry in between.
+#[derive(Default)]
+struct Outages(HashMap<String, Instant>);
+
+impl Outages {
+    /// The line to log for a GET of `path` that waited `waited` and ended at
+    /// `now`, if it's news. Only the route: a query can hold what the player
+    /// typed.
+    fn note(&mut self, base: &str, path: &str, err: Option<&anyhow::Error>, waited: Duration, now: Instant) -> Option<String> {
+        let route = format!("GET {base}{}", path.split('?').next().unwrap_or_default());
+        // An older panel without the route answered.
+        let err = err.filter(|e| !Refused::of(e).is_some_and(|r| matches!(r.status, 404 | 405)));
+        match err {
+            Some(_) if self.0.contains_key(&route) => None,
+            Some(e) => {
+                let line = format!("{route} failed after {:.1} s: {e:#}", waited.as_secs_f32());
+                self.0.insert(route, now);
+                Some(line)
+            }
+            None => self.0.remove(&route).map(|since| format!("{route} answers again, after {} s", now.duration_since(since).as_secs())),
+        }
     }
 }
 
@@ -741,6 +772,32 @@ fn mod_list(base: &str, id: &str) -> std::sync::Arc<ModList> {
 /// read again the next time it's wanted.
 pub fn forget_mods(r: &Remote) {
     mod_list(&base_url(&r.base), &r.id).changes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(test)]
+mod outage_tests {
+    use super::*;
+
+    #[test]
+    fn an_outage_is_logged_when_it_starts_and_when_it_ends() {
+        let (mut o, t) = (Outages::default(), Instant::now());
+        let at = |s| t + Duration::from_secs(s);
+        let wait = Duration::from_millis(20_040);
+        let e = anyhow::anyhow!("no answer").context("can't reach it");
+        let mut note = |path: &str, e: Option<&anyhow::Error>, s| o.note("https://a:1", path, e, wait, at(s));
+        assert_eq!(note("/x?q=secret", None, 0), None);
+        assert_eq!(note("/x?q=secret", Some(&e), 0).as_deref(), Some("GET https://a:1/x failed after 20.0 s: can't reach it: no answer"));
+        // Its retries say nothing, whatever they ask; another call does.
+        assert_eq!(note("/x?q=other", Some(&e), 5), None);
+        assert!(note("/y", Some(&e), 6).is_some());
+        assert_eq!(note("/x", None, 40).as_deref(), Some("GET https://a:1/x answers again, after 40 s"));
+        assert_eq!(note("/x", None, 41), None);
+        // It fails again later: news again.
+        assert!(note("/x", Some(&e), 50).is_some());
+        // A panel without the route answered.
+        let old = Refused { status: 404, retry_after: None, msg: "not found".into() }.into();
+        assert_eq!(note("/z", Some(&old), 51), None);
+    }
 }
 
 #[cfg(test)]
@@ -960,7 +1017,21 @@ impl Client {
         // With RUST_LOG=hopper_core::hopperd=debug: each call and how long
         // it took, to see what a slow page is waiting for.
         log::debug!("GET {path}: {:.0} ms{}", t.elapsed().as_secs_f64() * 1000.0, if r.is_err() { " (failed)" } else { "" });
+        self.note(path, t, &r);
         r
+    }
+
+    /// Logs how the GET of `path`, asked at `t`, went when that's news (see
+    /// [`Outages`]).
+    fn note(&self, path: &str, t: Instant, r: &anyhow::Result<Value>) {
+        static OUT: std::sync::LazyLock<std::sync::Mutex<Outages>> = std::sync::LazyLock::new(Default::default);
+        let now = Instant::now();
+        let news = OUT.lock().unwrap_or_else(|e| e.into_inner()).note(&self.base, path, r.as_ref().err(), now - t, now);
+        match news {
+            Some(line) if r.is_err() => log::warn!("{line}"),
+            Some(line) => log::info!("{line}"),
+            None => {}
+        }
     }
 
     pub fn post(&self, path: &str, body: Value) -> anyhow::Result<Value> {
@@ -1003,7 +1074,8 @@ impl Client {
     /// too old for that sends the answer itself, once it has it.
     pub fn mod_updates(&self, id: &str, force: bool) -> anyhow::Result<Value> {
         let path = Self::server_path(id, if force { "/mods/updates?pack=1&job=1&force=1" } else { "/mods/updates?pack=1&job=1" });
-        let v = reply(self.send_via(Lane::Call, |a| {
+        let t = Instant::now();
+        let r = reply(self.send_via(Lane::Call, |a| {
             a.get(&self.url(&path))
                 .config()
                 .timeout_global(Some(CHECK_WAIT))
@@ -1011,11 +1083,13 @@ impl Client {
                 .build()
                 .header("Authorization", &self.auth())
                 .call()
-        }))?;
-        match job_id(&v) {
+        }))
+        .and_then(|v| match job_id(&v) {
             Some(job) => self.follow_each(&job, &crate::jobs::Jobs::default().start("update check"), Duration::from_secs(1)),
             None => Ok(v),
-        }
+        });
+        self.note(&path, t, &r);
+        r
     }
 
     /// [`Client::run_job`] for a DELETE; a panel that just answers is done.
