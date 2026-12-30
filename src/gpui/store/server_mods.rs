@@ -218,6 +218,11 @@ impl Store {
         self.server_insts.iter().any(|i| i.root == root)
     }
 
+    /// `root` is a server's, not an instance's.
+    pub fn is_server(&self, root: &Path) -> bool {
+        self.server(root).is_some() || self.is_server_list(root)
+    }
+
     /// The list for a server on a Hopper Server couldn't be fetched: why.
     pub fn server_mods_error(&self, root: &Path) -> Option<&str> {
         self.server_mods_err.get(root).map(String::as_str)
