@@ -278,7 +278,7 @@ static SUMMARIES: LazyLock<Mutex<StampCache<Summary>>> = LazyLock::new(|| Mutex:
 /// of config files or the way [`Summary`] counts changes (so old counts are
 /// worked out again); not for a new Hopper version, or every update would
 /// parse every config again.
-const SUMMARY_FORMAT: u32 = 1;
+const SUMMARY_FORMAT: u32 = 2;
 
 /// The [`Summary`] of each of `rels`, in order: from the cache when the
 /// file hasn't changed, else read (and kept for [`read`] and [`search`]).

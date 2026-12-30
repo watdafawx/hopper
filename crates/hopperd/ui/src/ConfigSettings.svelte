@@ -7,6 +7,7 @@
   import { tick } from 'svelte';
   import { Search } from '@lucide/svelte';
   import { say } from './lib/toast.svelte.js';
+  import { CUSTOM, choiceOptions } from './lib/configchoice.js';
 
   let { sections, query = '', focusLine = 0, onSet } = $props();
 
@@ -48,6 +49,10 @@
   /** A switch or picker: a refused value says why. */
   async function pick(ev, s, e, value) {
     const box = ev.currentTarget;
+    if (value === CUSTOM) {
+      box.value = e.value;
+      return startEdit(s, e);
+    }
     const err = await set(s, e, value);
     if (!err) return;
     say(`${e.key}: ${err}`, true);
@@ -165,8 +170,7 @@
               </label>
             {:else if (e.kind === 'choice' || (e.kind === 'str' && e.allowed?.length)) && editing !== id}
               <select class="input pick" value={e.value} onchange={(ev) => pick(ev, s, e, ev.currentTarget.value)}>
-                {#each e.choices?.length ? e.choices : e.allowed as a (a)}<option value={a}>{a}</option>{/each}
-                {#if !(e.choices?.length ? e.choices : e.allowed).includes(e.value)}<option value={e.value}>{e.value}</option>{/if}
+                {#each choiceOptions(e, e.value) as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
               </select>
             {:else if editing === id}
               <div class="fw">

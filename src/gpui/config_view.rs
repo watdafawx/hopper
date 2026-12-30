@@ -694,7 +694,8 @@ impl ConfigView {
         if st.typed {
             // Edited as text: change that text directly.
             match configedit::set_as(f, &st.text, &path, &key, &v).and_then(|t| configedit::parse_as(f, &t).map(|s| (t, s))) {
-                Ok((t, s)) => {
+                Ok((t, mut s)) => {
+                    configedit::keep_choices(st.sections.as_deref().unwrap_or_default(), &mut s);
                     st.text = t;
                     st.sections = Ok(s);
                 }
@@ -710,7 +711,11 @@ impl ConfigView {
         }
         match configedit::apply(f, &st.base, &st.edits) {
             Ok(t) => {
-                st.sections = configedit::parse_as(f, &t);
+                let mut now = configedit::parse_as(f, &t);
+                if let (Ok(was), Ok(now)) = (&st.sections, &mut now) {
+                    configedit::keep_choices(was, now);
+                }
+                st.sections = now;
                 st.text = t;
             }
             Err(bad) => {
@@ -1283,15 +1288,29 @@ impl ConfigView {
             Kind::Choice(allowed) if editing.is_none() => {
                 let cur = e.value.text();
                 let view = cx.entity();
+                // A value the file doesn't list shows too; "Custom…" opens
+                // the text field on it (the web UI's lib/configchoice.js
+                // lists the same).
+                let mut values = allowed;
+                if !values.contains(&cur) {
+                    values.push(cur.clone());
+                }
+                let mut items: Vec<(String, bool)> = values
+                    .iter()
+                    .map(|a| (if a.is_empty() { "(empty)".to_string() } else if Some(a) == e.default.as_ref() { format!("{a} · default") } else { a.clone() }, *a == cur))
+                    .collect();
+                items.push(("Custom…".into(), false));
                 widgets::picker(
                     SharedString::from(id.to_string()),
-                    cur.clone(),
-                    allowed.iter().map(|a| (if Some(a) == e.default.as_ref() { format!("{a} · default") } else { a.clone() }, *a == cur)).collect(),
+                    if cur.is_empty() { "(empty)".to_string() } else { cur.clone() },
+                    items,
                     rem,
                     Rc::new(move |i, window, cx| {
-                        let Some(v) = allowed.get(i).cloned() else { return };
                         let (r, p, kk) = (rel.clone(), path.clone(), key.clone());
-                        view.update(cx, |this, cx| this.set(r, p, kk, Value::Str(v), window, cx));
+                        view.update(cx, |this, cx| match values.get(i).cloned() {
+                            Some(v) => this.set(r, p, kk, Value::Str(v), window, cx),
+                            None => this.start_edit(p, kk, cur.clone(), Typing::Value, window, cx),
+                        });
                     }),
                 )
                 .into_any_element()

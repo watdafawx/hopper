@@ -162,8 +162,8 @@ struct SetBody {
 }
 
 /// Sets one setting in `text`, the way desktop's config editor does: the
-/// typed value read as the setting's kind and checked against its range and
-/// allowed values; only the value's own characters change. `{ ok, text,
+/// typed value read as the setting's kind and checked against its range
+/// (a value the file doesn't list is taken as typed); only the value's own characters change. `{ ok, text,
 /// sections }`, or `{ ok: false, error }` (the field's message).
 async fn set(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>, Json(b): Json<SetBody>) -> ApiResult<Json<Value>> {
     require(&app, &headers, &method)?;

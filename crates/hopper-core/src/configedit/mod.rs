@@ -109,7 +109,7 @@ pub enum Kind {
     Int,
     Float,
     Str,
-    /// One of the file's allowed values.
+    /// One of the values the file lists; another one can still be typed.
     Choice(Vec<String>),
     /// A flat list of plain values.
     List,
@@ -129,7 +129,8 @@ pub struct Entry {
     pub comment: String,
     /// `Range: a ~ b` (either end may be open).
     pub range: Option<(Option<f64>, Option<f64>)>,
-    /// `Allowed Values: A, B, C`.
+    /// The values its comment lists (`Allowed Values: A, B, C`, or one per
+    /// line). A suggestion: a mod may take more than it lists.
     pub allowed: Vec<String>,
     /// `Default: x`.
     pub default: Option<String>,
@@ -142,8 +143,9 @@ pub struct Entry {
 }
 
 impl Entry {
-    pub(crate) fn new(path: Vec<String>, key: String, value: Value, h: hints::Hints, line: usize) -> Entry {
-        Entry { path, key, value, comment: h.text, range: h.range, allowed: h.allowed, default: h.default, line, restart: h.restart, guessed: false }
+    pub(crate) fn new(path: Vec<String>, key: String, value: Value, mut h: hints::Hints, line: usize) -> Entry {
+        let allowed = if let Value::Str(s) = &value { h.choices(s) } else { std::mem::take(&mut h.allowed) };
+        Entry { path, key, value, comment: h.text, range: h.range, allowed, default: h.default, line, restart: h.restart, guessed: false }
     }
 
     /// Why `v` isn't allowed here, if it isn't.
@@ -156,12 +158,6 @@ impl Entry {
                 (None, Some(h)) if n > h => return Some(format!("At most {}.", fmt(h))),
                 _ => {}
             }
-        }
-        if let Value::Str(s) = v
-            && !self.allowed.is_empty()
-            && !self.allowed.iter().any(|a| a == s)
-        {
-            return Some(format!("One of: {}.", self.allowed.join(", ")));
         }
         None
     }
@@ -487,6 +483,19 @@ pub fn parse_as(f: Format, text: &str) -> Result<Vec<Section>, String> {
     Ok(s)
 }
 
+/// Keeps each setting's choices through an edit: values listed one per line
+/// are only offered while the setting has one of them, so a custom value just
+/// typed would take the list away with it. `was` and `now` are the same file
+/// before and after changing values.
+pub fn keep_choices(was: &[Section], now: &mut [Section]) {
+    let old = was.iter().flat_map(|s| &s.entries);
+    for (o, n) in old.zip(now.iter_mut().flat_map(|s| &mut s.entries)) {
+        if n.allowed.is_empty() && o.key == n.key && o.path == n.path {
+            n.allowed.clone_from(&o.allowed);
+        }
+    }
+}
+
 /// `text` with one setting set, written as `f`, the rest unchanged.
 pub fn set_as(f: Format, text: &str, path: &[String], key: &str, v: &Value) -> Result<String, String> {
     match f {
@@ -671,7 +680,7 @@ mod tests {
         let mode = &s[0].entries[1];
         assert_eq!(mode.allowed, vec!["FAST", "SAFE"]);
         assert_eq!(mode.kind(), Kind::Choice(vec!["FAST".into(), "SAFE".into()]));
-        assert!(mode.check(&Value::Str("slow".into())).is_some());
+        assert!(mode.check(&Value::Str("slow".into())).is_none(), "a custom value is taken");
         assert_eq!(s[1].path, vec!["seeds", "groups", "energy"]);
         assert_eq!(s[1].entries[0].value, Value::Bool(true));
         assert_eq!(s[1].entries[0].line, 12);
@@ -693,6 +702,27 @@ mod tests {
         assert!(Value::Text(String::new()).parse_like("[1,").is_err());
         assert_eq!(Value::Int(0).parse_like(" 12 "), Ok(Value::Int(12)));
         assert!(Value::Int(0).parse_like("1.5").is_err());
+    }
+
+    #[test]
+    fn a_custom_value_is_saved_and_keeps_its_choices() {
+        let g = vec!["general".to_string()];
+        let edit = |key: &str, v: &str| Edit { path: g.clone(), key: key.into(), value: Value::Str(v.into()) };
+        // A labelled list still shows, with the custom value as it was typed.
+        let out = apply(Format::Toml, NEO, &[edit("mode", "Turbo x2")]).unwrap();
+        assert!(out.contains("mode = \"Turbo x2\""));
+        assert_eq!(parse(&out).unwrap()[0].entries[1].kind(), Kind::Choice(vec!["FAST".into(), "SAFE".into()]));
+        // One read from the lines of the comment stays while editing.
+        let t = "[general]\n#How to show it\n#CHAT\n#LOG: in the log\nshow = \"CHAT\"\nother = 1\n";
+        let was = parse(t).unwrap();
+        assert_eq!(was[0].entries[0].allowed, ["CHAT", "LOG"]);
+        let out = apply(Format::Toml, t, &[edit("show", "TITLE")]).unwrap();
+        let mut now = parse(&out).unwrap();
+        assert!(now[0].entries[0].allowed.is_empty());
+        keep_choices(&was, &mut now);
+        assert_eq!(now[0].entries[0].allowed, ["CHAT", "LOG"]);
+        assert_eq!(now[0].entries[0].value, Value::Str("TITLE".into()));
+        assert!(now[0].entries[1].allowed.is_empty());
     }
 
     #[test]

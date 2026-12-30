@@ -522,6 +522,11 @@ mod tests {
         assert!(backup.starts_with(".hopper-backups/"), "{backup}");
         assert_eq!(std::fs::read_to_string(root.join(&backup)).unwrap(), CFG);
         assert!(r["backup"].as_str().unwrap().contains(&backup));
+        // A value the file doesn't list is kept as typed, its choices still sent.
+        let r = batch_save(&root, body(&[("mode", "Turbo x2")]));
+        assert_eq!(r["ok"], true, "{r}");
+        let mode = &r["sections"][0]["entries"][1];
+        assert_eq!((&mode["kind"], &mode["value"], &mode["choices"]), (&json!("choice"), &json!("Turbo x2"), &json!(["FAST", "SAFE"])));
         // A file with a secret always takes edits onto the panel's own copy.
         let r = batch_save(&root, body(&[("reach", "20")]));
         assert_eq!(r["reapplied"], false);

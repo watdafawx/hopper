@@ -58,6 +58,13 @@ fn diff(e: &Entry, yours: &Value, pack: &Value) -> SettingDiff {
     SettingDiff { path: e.path.clone(), key: e.key.clone(), label: e.label(), yours: yours.text(), pack: pack.text(), changed_by_you: true }
 }
 
+/// Your value was one your file listed and the new version's list no longer
+/// has it. One you typed yourself was never listed, and stays.
+fn dropped_choice(ye: &Entry, te: &Entry) -> bool {
+    let v = ye.value.text();
+    ye.allowed.contains(&v) && !te.allowed.is_empty() && !te.allowed.contains(&v)
+}
+
 /// `rel` merged setting by setting. `shared`: the group shares this file's
 /// settings (`configsync`), so its values aren't "yours" and aren't listed.
 /// `None` when the file can't be merged this way without losing something.
@@ -81,7 +88,7 @@ pub fn settings(rel: &str, base: Option<&str>, yours: &str, theirs: &str, shared
         if configedit::same(&ye.value, &te.value) || b.get(k).is_some_and(|be| configedit::same(&be.value, &ye.value)) {
             continue;
         }
-        if te.check(&ye.value).is_some() {
+        if te.check(&ye.value).is_some() || dropped_choice(ye, te) {
             out.refused.push(diff(te, &ye.value, &te.value));
             continue;
         }
@@ -188,6 +195,16 @@ mod tests {
     fn a_value_the_new_version_refuses_takes_the_packs() {
         let r = m("#Range: 1 ~ 100\na = 10\n", "#Range: 1 ~ 100\na = 90\n", "#Range: 1 ~ 50\na = 10\n");
         assert!(r.text.contains("a = 10"));
+        assert_eq!((r.kept.len(), r.refused.len()), (0, 1));
+    }
+
+    #[test]
+    fn a_custom_choice_stays_but_a_dropped_one_goes() {
+        let f = |list: &str, v: &str| format!("#Allowed Values: {list}\na = \"{v}\"\n");
+        let r = m(&f("X, Y, Z", "X"), &f("X, Y, Z", "mine"), &f("X, Z", "Z"));
+        assert!(r.text.contains("a = \"mine\""));
+        let r = m(&f("X, Y, Z", "X"), &f("X, Y, Z", "Y"), &f("X, Z", "Z"));
+        assert!(r.text.contains("a = \"Z\""));
         assert_eq!((r.kept.len(), r.refused.len()), (0, 1));
     }
 

@@ -5,9 +5,11 @@
   // timing chip when the file says it needs a restart, and the control its
   // kind gets (switch, slider + field, field with − / +, choice, list,
   // colour, text, or "Edit as text" for what can't be a setting).
+  import { tick } from 'svelte';
   import { RotateCcw, X, Plus, Minus, FileText } from '@lucide/svelte';
   import { valueOf, edited, errorOf, setEdit, same, playersOf, limits, check, listText, listItems, swatchOf, colorText } from './configs.svelte.js';
   import { marks } from './mark.js';
+  import { CUSTOM, choiceOptions } from './configchoice.js';
   import { sliderStep, stepFor, fromSlider, wheelStep, stepText } from './stepper.js';
 
   /** `words`: the search, marked in the name and key; in the description too with `desc`. */
@@ -49,9 +51,23 @@
     localError = err;
     if (!err) setEdit(rel, e, text);
   }
+  /** "Custom…" was picked: the text field shows in place of the dropdown, and Escape puts `customFrom` back. */
+  let custom = $state(false);
+  let customFrom = '';
+  let field = $state();
+  async function pick(ev) {
+    if (ev.currentTarget.value !== CUSTOM) return setEdit(rel, e, ev.currentTarget.value);
+    customFrom = value;
+    custom = true;
+    await tick();
+    field?.focus();
+  }
+
   /** Leaving a field: a kept value shows as the file will have it; a refused one stays for the player to fix. */
   function leave() {
-    if (!localError) draft = null;
+    if (localError) return;
+    draft = null;
+    custom = false;
   }
 
   function fieldKeys(ev) {
@@ -60,9 +76,12 @@
       take(ev.currentTarget.value);
       if (!localError) ev.currentTarget.blur();
     } else if (ev.key === 'Escape') {
+      // Typing already set the edit: a custom value goes back to what the dropdown had.
+      if (custom) setEdit(rel, e, customFrom);
       draft = null;
       localError = '';
       ev.currentTarget.value = value;
+      custom = false;
     }
   }
 
@@ -144,10 +163,9 @@
         <button class="btn icon ghost step" title="Less" aria-label="Less" onclick={() => bump(-1)}><Minus size={13} /></button>
         <button class="btn icon ghost step" title="More" aria-label="More" onclick={() => bump(1)}><Plus size={13} /></button>
       </div>
-    {:else if e.kind === 'choice'}
-      <select class="input pick" value={value} onchange={(ev) => setEdit(rel, e, ev.currentTarget.value)} aria-label={e.label}>
-        {#each e.choices as c (c)}<option value={c}>{c}{e.default_value === c ? ' · default' : ''}</option>{/each}
-        {#if !e.choices.includes(value)}<option value={value}>{value}</option>{/if}
+    {:else if e.kind === 'choice' && !custom}
+      <select class="input pick" value={value} onchange={pick} aria-label={e.label}>
+        {#each choiceOptions(e, value) as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
       </select>
     {:else if e.kind === 'list'}
       <div class="list">
@@ -174,7 +192,7 @@
     {:else if e.kind === 'opaque'}
       <button class="btn" onclick={() => onEditText?.(rel, e.line)}><FileText size={13} />Edit as text · line {e.line}</button>
     {:else}
-      <input class="input txtv" class:mono={!e.masked} value={draft ?? value} placeholder={e.masked ? 'Hidden. Type to replace it.' : ''} onfocus={(ev) => e.masked && value === e.value && (ev.currentTarget.value = '')} oninput={(ev) => (!e.masked || ev.currentTarget.value !== '') && typing(ev.currentTarget.value)} onblur={(ev) => { if (e.masked && ev.currentTarget.value === '') ev.currentTarget.value = value; leave(); }} onkeydown={fieldKeys} onchange={(ev) => (!e.masked || ev.currentTarget.value !== '') && take(ev.currentTarget.value)} aria-label={e.label} />
+      <input bind:this={field} class="input txtv" class:mono={!e.masked} value={draft ?? value} placeholder={e.masked ? 'Hidden. Type to replace it.' : ''} onfocus={(ev) => e.masked && value === e.value && (ev.currentTarget.value = '')} oninput={(ev) => (!e.masked || ev.currentTarget.value !== '') && typing(ev.currentTarget.value)} onblur={(ev) => { if (e.masked && ev.currentTarget.value === '') ev.currentTarget.value = value; leave(); }} onkeydown={fieldKeys} onchange={(ev) => (!e.masked || ev.currentTarget.value !== '') && take(ev.currentTarget.value)} aria-label={e.label} />
     {/if}
     {#if e.default_value != null}
       <button class="btn icon ghost reset" class:hid={!canReset} disabled={!canReset} title="Back to default {e.default_value}" aria-label="Back to default" onclick={() => { draft = null; localError = ''; setEdit(rel, e, e.default_value); }}><RotateCcw size={13} /></button>

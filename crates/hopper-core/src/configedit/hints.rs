@@ -2,6 +2,7 @@
 //! description, and the limits mods write there in many spellings
 //! (`Range: 0 ~ 10`, `[range: 0 ~ 10, default: 5]`, `Range: 1 - 10`,
 //! `Allowed Values: A, B`, `Valid values: [A, B]`, `Default value: 5`,
+//! values each on their own line as `FAST` or `FAST: what it does`,
 //! `Requires a world restart`).
 
 use super::Restart;
@@ -13,6 +14,10 @@ pub struct Hints {
     pub text: String,
     pub range: Option<(Option<f64>, Option<f64>)>,
     pub allowed: Vec<String>,
+    /// Words that look like values listed one per line, by how they are
+    /// written: only a guess until the setting's value is one of them
+    /// ([`Hints::choices`]).
+    listed: [Vec<String>; 3],
     pub default: Option<String>,
     pub restart: Restart,
 }
@@ -56,6 +61,84 @@ fn choices(s: &str) -> Vec<String> {
     let s = s.trim().trim_end_matches('.').trim();
     let s = s.strip_prefix('[').and_then(|x| x.strip_suffix(']')).unwrap_or(s);
     s.split(',').map(|v| v.trim().trim_matches('"').trim().to_string()).filter(|v| !v.is_empty()).collect()
+}
+
+/// Capitals that open a remark, not a value.
+const REMARKS: [&str; 14] =
+    ["NOTE", "NOTES", "NOTICE", "WARNING", "IMPORTANT", "CAUTION", "ATTENTION", "TIP", "HINT", "EXAMPLE", "EXAMPLES", "TODO", "RANGE", "OPTIONS"];
+
+/// A line that opens with an UPPER_CASE word standing alone or before `:`,
+/// ` - ` or ` = `: the word, which of those (0 for alone and `:`, which
+/// lists mix), and the text after it.
+fn listed_value(l: &str) -> Option<(&str, usize, &str)> {
+    let l = l.trim();
+    let l = l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")).unwrap_or(l).trim_start();
+    let end = l.find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')).unwrap_or(l.len());
+    let (word, rest) = l.split_at(end);
+    if word.len() < 2 || !word.starts_with(|c: char| c.is_ascii_uppercase()) {
+        return None;
+    }
+    if rest.is_empty() {
+        return Some((word, 0, ""));
+    }
+    let (style, text) = if let Some(t) = rest.strip_prefix(':') {
+        (0, t)
+    } else {
+        let r = rest.trim_start();
+        if r.len() == rest.len() {
+            return None;
+        }
+        r.strip_prefix('-').map(|t| (1, t)).or_else(|| r.strip_prefix('=').map(|t| (2, t)))?
+    };
+    if !text.is_empty() && !text.starts_with(char::is_whitespace) || REMARKS.contains(&word) {
+        return None;
+    }
+    let text = text.trim();
+    // `DEFAULT: FAST` names the default; `DEFAULT: the usual one` is a value.
+    if word == "DEFAULT" && !text.is_empty() && !text.contains(' ') {
+        return None;
+    }
+    Some((word, style, text))
+}
+
+/// A value stuck to the end of the line before it (`... "a b"NEXT_ONE: ...`,
+/// a line break the mod forgot).
+fn glued_value(text: &str) -> Option<&str> {
+    text.match_indices(": ").find_map(|(at, _)| {
+        let head = &text[..at];
+        let start = head.rfind(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))?;
+        let (before, word) = head.split_at(start + head[start..].chars().next()?.len_utf8());
+        (before.ends_with(['"', '.', ')']) && word.contains('_') && word.starts_with(|c: char| c.is_ascii_uppercase())).then_some(word)
+    })
+}
+
+/// Every word of the comment that may be a listed value, by style.
+fn listed_values<S: AsRef<str>>(lines: &[S]) -> [Vec<String>; 3] {
+    let mut out: [Vec<String>; 3] = Default::default();
+    for l in lines {
+        let Some((word, style, text)) = listed_value(l.as_ref().trim_start_matches('\u{200b}')) else { continue };
+        for w in std::iter::once(word).chain(glued_value(text)) {
+            if !out[style].iter().any(|x| x == w) {
+                out[style].push(w.to_string());
+            }
+        }
+    }
+    out
+}
+
+impl Hints {
+    /// The values a text setting can be picked from: the labelled list, else
+    /// the values listed one per line. Those count only when there are at
+    /// least two and the setting's value or default is one of them, so
+    /// capitals in a description never turn into choices.
+    pub(super) fn choices(&mut self, value: &str) -> Vec<String> {
+        if !self.allowed.is_empty() {
+            return std::mem::take(&mut self.allowed);
+        }
+        let known = |l: &Vec<String>| l.len() >= 2 && l.iter().any(|w| w == value || Some(w) == self.default.as_ref());
+        let at = self.listed.iter().position(known);
+        at.map(|i| std::mem::take(&mut self.listed[i])).unwrap_or_default()
+    }
 }
 
 /// The text after `label:` when `l` starts with one of `labels` (any case).
@@ -102,13 +185,20 @@ fn take(h: &mut Hints, part: &str) -> bool {
 
 /// Reads comment lines (`#`/`//` already trimmed).
 pub fn describe<S: AsRef<str>>(lines: &[S]) -> Hints {
-    let mut h = Hints::default();
+    let mut h = Hints { listed: listed_values(lines), ..Default::default() };
+    // `DEFAULT: the usual one` among other values is one of them, not the
+    // setting's default.
+    let default_is_value = h.listed[0].len() >= 3 && h.listed[0].iter().any(|w| w == "DEFAULT");
     let mut text: Vec<String> = Vec::new();
     for l in lines {
         // Carbon Config puts a zero-width space after its `#`.
         let l = l.as_ref().trim().trim_start_matches('\u{200b}').trim();
         // Create writes `#.` lines as spacers.
         if l.is_empty() || l.chars().all(|c| c == '.' || c == '-' || c == '=' || c == '#') {
+            continue;
+        }
+        if default_is_value && listed_value(l).is_some_and(|(w, s, _)| w == "DEFAULT" && s == 0) {
+            text.push(l.to_string());
             continue;
         }
         let low = l.to_ascii_lowercase();
@@ -210,5 +300,59 @@ mod tests {
         assert_eq!(d("\u{200b} Must be one of [PLANKS, STONE]").allowed, ["PLANKS", "STONE"]);
         assert_eq!(d("Must be one of: A, B").allowed, ["A", "B"]);
         assert_eq!(d("\u{200b} Requires Restart").restart, Restart::Game);
+    }
+
+    /// The choices a setting with this comment and value gets.
+    fn picks(comment: &str, value: &str) -> Vec<String> {
+        d(comment).choices(value)
+    }
+
+    #[test]
+    fn values_one_per_line() {
+        // Each alone, its description under it; one is also named in a sentence.
+        let plan = "How should chunks be made?\n\nOLD_ONLY \nOnly what is there.\n\nFEATURES \nMakes everything.\nFor old chunks OLD_ONLY is used.\n\nNote: may be slow.\n\nSERVER\nAsks the server.";
+        assert_eq!(picks(plan, "FEATURES"), ["OLD_ONLY", "FEATURES", "SERVER"]);
+        // Alone and with a colon in one list.
+        assert_eq!(picks("Show it?\nOVERLAY: may be the same as CHAT for some versions\nCHAT\nLOG\nDISABLED", "DISABLED"), ["OVERLAY", "CHAT", "LOG", "DISABLED"]);
+        // With a dash or an equals sign, or as a bulleted list.
+        assert_eq!(picks("Options:\nAUTO - picks one\nOPEN_GL - the usual", "AUTO"), ["AUTO", "OPEN_GL"]);
+        assert_eq!(picks("OFF = nothing\nMODERN = new\nLEGACY = old", "OFF"), ["OFF", "MODERN", "LEGACY"]);
+        assert_eq!(picks("- NEVER: no\n- ALWAYS: yes", "NEVER"), ["NEVER", "ALWAYS"]);
+        // Capitals of another style aren't part of the list.
+        assert_eq!(picks("FULL\nACID - never lost\nSlow\nNORMAL\nFast\nOFF", "NORMAL"), ["FULL", "NORMAL", "OFF"]);
+        // A forgotten line break.
+        assert_eq!(picks("NAME: Example: \"A\"\nNAME_IP: Example: \"A 1.2\"NAME_IP_PORT: Example: \"A 1.2:3\"", "NAME"), ["NAME", "NAME_IP", "NAME_IP_PORT"]);
+        // The default is enough when the value is a custom one.
+        assert_eq!(picks("CHAT\nLOG\nDefault: LOG", "mine"), ["CHAT", "LOG"]);
+        // A labelled list wins.
+        assert_eq!(picks("FAST: quick\nSAFE: slow\nAllowed Values: FAST, SAFE, AUTO", "FAST"), ["FAST", "SAFE", "AUTO"]);
+    }
+
+    #[test]
+    fn default_as_a_value() {
+        let mut h = d("Which one?\nDEFAULT: the usual one\nDEBUG: for testing\nDISABLED: none");
+        assert_eq!((h.default.as_deref(), h.text.contains("DEFAULT: the usual one")), (None, true));
+        assert_eq!(h.choices("DEFAULT"), ["DEFAULT", "DEBUG", "DISABLED"]);
+        let mut h = d("FAST: quick\nSAFE: slow\nAUTO: either\nDEFAULT: FAST");
+        assert_eq!(h.default.as_deref(), Some("FAST"));
+        assert_eq!(h.choices("SAFE"), ["FAST", "SAFE", "AUTO"]);
+    }
+
+    #[test]
+    fn capitals_in_prose_are_not_choices() {
+        let none: [String; 0] = [];
+        let prose = "Uses more CPU and RAM for LODs.\nCPU: how much of it\nRAM\nGPU usage goes up too.\nNOTE: needs a fast PC";
+        assert_eq!(picks(prose, "MEDIUM"), none);
+        assert_eq!(picks(prose, ""), none);
+        // Named in a sentence or after a label: not a list.
+        assert_eq!(picks("Lowest Quality: HEIGHT_MAP\nHighest Quality: PIXEL_ART", "HEIGHT_MAP"), none);
+        assert_eq!(picks("If [AUTO] is selected it uses STABLE or NIGHTLY.", "AUTO"), none);
+        // One value isn't a list, and a remark isn't a value.
+        assert_eq!(picks("AUTO: picks one\nNOTE: slow\nWARNING: very", "AUTO"), none);
+        // Other case, other value.
+        assert_eq!(picks("FAST\nSAFE", "fast"), none);
+        // Only text settings.
+        let s = crate::configedit::parse("#ON: yes\n#OFF: no\na = true\n#ONE\n#TWO\nb = 2\n").unwrap();
+        assert!(s[0].entries.iter().all(|e| e.allowed.is_empty()));
     }
 }
