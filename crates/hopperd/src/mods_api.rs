@@ -1422,19 +1422,24 @@ mod tests {
     async fn an_update_check_answers_as_a_job_or_at_once() {
         use crate::cross_origin_tests::{OWN, body, call, cookie_login, panel_with};
         let t = panel_with(crate::TlsInfo { fingerprint: "AA:BB".into(), ca_pem: String::new() });
-        let root = t.app.servers.get(&t.server).unwrap().root.clone();
+        // A server of its own: saved checks go by id and are shared by every
+        // test, and the others all drop the one for "test-server".
+        let servers = t.app.servers.get(&t.server).unwrap().root.parent().unwrap().to_path_buf();
+        let root = servers.join("Update Check");
         std::fs::create_dir_all(root.join("mods")).unwrap();
         std::fs::write(root.join("server.properties"), "server-port=1\n").unwrap();
+        t.app.servers.scan(Some(&servers), &[]);
+        let id = t.app.servers.list().iter().find(|s| s.root == root).unwrap().id.clone();
         let cookie = cookie_login(&t).await;
         let get = async |path: String| {
             let (s, _, b) = call("GET", path).origin(OWN).h("cookie", format!("hopperd_session={cookie}")).send(&t).await;
             assert!(s.is_success(), "{s}");
             body(&b)
         };
-        let at = format!("/api/v1/servers/{}/mods/updates?force=1&pack=1", t.server);
+        let at = format!("/api/v1/servers/{}/mods/updates?force=1&pack=1", id);
         let plain = get(at.clone()).await;
         assert!(plain["job"].is_null() && plain["updates"].is_array(), "{plain}");
-        super::forget_updates(&t.server);
+        super::forget_updates(&id);
         let job = get(format!("{at}&job=1")).await["job"].as_u64().unwrap();
         let done = loop {
             let v = get(format!("/api/v1/jobs/{job}")).await;
@@ -1444,7 +1449,7 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         };
         assert_eq!(done["result"], plain);
-        assert!(super::cached_updates(&t.server).is_some());
+        assert!(super::cached_updates(&id).is_some());
         // Known already: no job for it.
         assert_eq!(get(at.replace("force=1&", "") + "&job=1").await["cached"], true);
     }
