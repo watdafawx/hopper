@@ -368,6 +368,9 @@ fn agent_limits(base: &str, connect: Duration, send: Option<Duration>, reply: Op
         .into()
 }
 
+/// What a PC the panel no longer knows is told.
+const UNKNOWN_PC: &str = "Hopper Server doesn't know this PC any more. Pair again in Settings › Servers.";
+
 /// Which step of a request failed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
@@ -597,7 +600,7 @@ fn reply(resp: anyhow::Result<ureq::http::Response<ureq::Body>>) -> anyhow::Resu
     let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     match status {
         200..=299 => Ok(v),
-        401 => bail!("Hopper Server doesn't know this PC any more. Pair again in Settings → Server panel."),
+        401 => bail!(UNKNOWN_PC),
         // axum's own refusal is plain text, no JSON error.
         413 => Err(Refused { status, retry_after, msg: "Hopper Server turned the request away: it was too large.".into() }.into()),
         _ => Err(Refused {
@@ -1769,7 +1772,7 @@ impl ChunkLink for ClientLink<'_> {
             _ => {
                 let error = match v["error"].as_str() {
                     Some(e) => anyhow::anyhow!("{e}"),
-                    None if status == 401 => anyhow::anyhow!("Hopper Server doesn't know this PC any more. Pair again in Settings â†’ Server panel."),
+                    None if status == 401 => anyhow::anyhow!(UNKNOWN_PC),
                     // Older panels answer a chunk that didn't arrive whole
                     // with a bare 400.
                     None => anyhow::anyhow!("Hopper Server answered {status}"),
