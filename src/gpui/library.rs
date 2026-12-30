@@ -2312,9 +2312,9 @@ impl LibraryView {
         .collect()
     }
 
-    /// Every notice the instance has, for its "Needs you" chip (and again
-    /// for the chip's popover, each time it draws).
-    fn page_notices(&mut self, root: &Path, cx: &mut Context<Self>) -> Vec<Notice> {
+    /// Every notice the instance has, for its "Needs you" chip and the dock.
+    /// `mods`: with the Mods table's.
+    fn page_notices(&mut self, root: &Path, mods: bool, cx: &mut Context<Self>) -> Vec<Notice> {
         // Drawn with the page on every frame: no addons (see `detail`).
         let Some(inst) = self.store.read(cx).instance(root).map(Instance::clone_header) else { return Vec::new() };
         let hint = self.server_hint(&inst, cx);
@@ -2323,10 +2323,12 @@ impl LibraryView {
         notices.extend(self.crash_banner(&inst, cx));
         notices.extend(cf_change);
         let logs = self.logs_shown(cx);
-        notices.extend(self.addons.update(cx, |a, cx| {
-            a.crash_hidden = logs;
-            a.notices(root, cx)
-        }));
+        if mods {
+            notices.extend(self.addons.update(cx, |a, cx| {
+                a.crash_hidden = logs;
+                a.notices(root, cx)
+            }));
+        }
         notices.extend(hint);
         notices.extend(self.world_notice(&inst.root, cx));
         // The paired server's, when it was moved away (its Start is off). On
@@ -3083,7 +3085,11 @@ impl LibraryView {
     /// (one frame late the very first time).
     fn tabs(&self, inst: &Instance, dialog: bool, cx: &mut Context<Self>) -> AnyElement {
         let logs_shown = self.logs_shown(cx);
-        let news = self.logs_news(inst, cx).filter(|(key, _)| !self.store.read(cx).notice_hidden(key));
+        // Looked at, the dot keeps its room so the tabs after it don't move.
+        let news = self.logs_news(inst, cx).map(|(key, color)| {
+            let seen = logs_shown || self.store.read(cx).notice_hidden(&key);
+            if seen { gpui_kit::transparent_black() } else { color }
+        });
         let server = self.server_tab_look(inst, cx);
         let theme = cx.theme();
         let bar: Vec<InstTab> = BAR.iter().copied().chain(server.as_ref().map(|_| InstTab::Server)).collect();
@@ -3161,7 +3167,7 @@ impl LibraryView {
                 .when(words, |d| d.child(div().min_w_0().when(look.is_some(), |d| d.max_w(rems(12.))).truncate().child(label)))
                 .when_some(players, |d, (on, max)| d.child(widgets::players_figure(on, max, false, theme.muted_foreground)))
                 .when_some(tip.filter(|_| !dialog), |d, tip| d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)))
-                .when_some(news.clone().filter(|_| tab == InstTab::Logs && !logs_shown), |d, (_, color)| d.child(widgets::tab_dot(color)))
+                .when_some(news.filter(|_| tab == InstTab::Logs), |d, color| d.child(widgets::tab_dot(color)))
                 .when_some(count.filter(|_| words), |d, n| d.child(div().text_xs().text_color(theme.muted_foreground).child(n.to_string())))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_tab(bar_opens(tab, &this.last_sub), cx)))
         });
@@ -3722,8 +3728,25 @@ impl LibraryView {
         let server_crash = paired_root.as_ref().and_then(|root| {
             notice_slot::run_chip(&dock_key, &format!("server:{}", root.display()), hopper::syncchip::RunProblem::ServerCrashed, &crash_notices)
         });
-        let page_notices = self.page_notices(&inst.root, cx);
-        let needs = notice_slot::chip(&dock_key, &page_notices);
+        let mut page_notices = self.page_notices(&inst.root, true, cx);
+        let mut needs = notice_slot::chip(&dock_key, &page_notices);
+        // The Server tab docks the server's own notices: the pack's mod ones
+        // under them would read as the server's. The chip still counts them,
+        // and leads to the Mods tab.
+        if here {
+            let all = page_notices.len();
+            page_notices = self.page_notices(&inst.root, false, cx);
+            if page_notices.len() < all
+                && let Some(chip) = &mut needs
+                && let Some(flash) = chip.on_click.take()
+            {
+                let view = cx.entity().downgrade();
+                chip.on_click = Some(std::rc::Rc::new(move |window, cx| {
+                    view.update(cx, |this, cx| this.set_tab(InstTab::Mods, cx)).ok();
+                    flash(window, cx);
+                }));
+            }
+        }
         let dock = notice_slot::dock(&dock_key, run_notices.into_iter().chain(crash_notices).chain(page_notices).collect(), window, cx);
         let made_up = self.store.read(cx).sync_chip_preview.clone();
         self.sync_chips = match made_up {

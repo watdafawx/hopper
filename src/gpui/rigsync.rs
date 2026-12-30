@@ -68,14 +68,17 @@ struct Fit {
 }
 
 impl Fit {
+    /// Row padding, tick, icon, a scrollbar, a margin, and the gaps between
+    /// six cells.
+    const FIXED: f32 = 1.5 + 1.5 + 2.0 + 1.0 + 1.0 + 0.75 * 5.0;
+    /// The narrowest list whose rows still show everything.
+    const LEAST: f32 = Fit::FIXED + NAME_MIN + ACTION_W_COMPACT + 6.0;
+
     /// From the list's width in rem. Only from widths known before layout,
     /// so it never flips back and forth. In order, as room runs out: the
     /// version cell narrows, the tags go, then the buttons lose their words.
     fn of(list: f32) -> Fit {
-        // Row padding, tick, icon, a scrollbar, a margin, and the gaps
-        // between six cells.
-        let fixed = 1.5 + 1.5 + 2.0 + 1.0 + 1.0 + 0.75 * 5.0;
-        let free = list - fixed;
+        let free = list - Fit::FIXED;
         let version = if free - ACTION_W - 10.0 - 6.0 >= NAME_MIN { 10.0 } else { 7.0 };
         let tags = free - ACTION_W - version - NAME_MIN;
         let compact = free - ACTION_W - version < NAME_MIN;
@@ -129,9 +132,13 @@ impl Show {
     }
 }
 
-/// The page's least room in rem for the side column beside the list; under
-/// it the pairing is one row over the list ([`SyncPanel::header`]).
-const SIDE_MIN_ROOM: f32 = 46.0;
+/// The widest the side column may be, in rem, with the list beside it still
+/// whole. `None`: not even its narrowest (`least`) fits, and the pairing is
+/// one row over the list instead ([`SyncPanel::header`]).
+fn side_most(room: f32, least: f32) -> Option<f32> {
+    // 3 rem: the list's own padding.
+    Some(room - 3.0 - Fit::LEAST).filter(|most| *most >= least)
+}
 /// The pairing row's levels for a narrow page (`widgets::Fit`): 1 "Server
 /// pack", 2 its icon only and a narrower pack picker.
 const HEAD_FIT_MAX: usize = 2;
@@ -4006,7 +4013,9 @@ impl Render for SyncPanel {
         };
         self.share_client_mods(cx);
         let room = self.room.unwrap_or_else(|| window.viewport_size().width / window.rem_size());
-        let side = room >= SIDE_MIN_ROOM;
+        let most = side_most(room, self.side_panel.spec.min);
+        self.side_panel.cap_to(most);
+        let side = most.is_some();
         let header = (!side).then(|| self.header(&server, &inst, cx));
         let sidebar = side.then(|| self.sidebar(&server, &inst, window, cx));
         // The short answer lists what differs itself.
@@ -4655,7 +4664,19 @@ fn ask_sync_all(
 
 #[cfg(test)]
 mod tests {
-    use super::{Group, counts_text, pack_button, start_first_label, whole_counts};
+    use super::{Fit, Group, counts_text, pack_button, side_most, start_first_label, whole_counts};
+
+    #[test]
+    fn the_side_column_never_squeezes_the_list_out_of_its_buttons() {
+        // A wide page: the column keeps any width it is dragged to.
+        assert!(side_most(82.0, 15.0).is_some_and(|most| most >= 28.0));
+        // Narrower: the column gives way so the rows stay whole.
+        let most = side_most(60.0, 15.0).unwrap();
+        assert_eq!(Fit::of(60.0 - most - 3.0).version, 6.0);
+        assert_eq!(60.0 - most - 3.0, Fit::LEAST);
+        // A mod page open beside it: no column.
+        assert_eq!(side_most(49.0, 15.0), None);
+    }
 
     #[test]
     fn a_sync_says_how_many_mods_it_changes() {

@@ -2204,14 +2204,10 @@ impl ServersView {
         self.p_files.update(cx, |v, cx| v.show_at(t, rel, window, cx));
     }
 
-    /// Points the Mods table at the picked server when its Mods tab opens.
-    /// A server on this PC: on every tab, for the notice slot above them (a
-    /// Hopper Server's list is fetched, so only once its Mods tab opens).
+    /// Points the Mods table at the picked server, on every tab: its notices
+    /// (a missing required mod) belong to the server, not to its Mods tab.
     fn show_mods_table(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.picked.as_ref().and_then(|p| self.store.read(cx).server(p)).cloned() else { return };
-        if self.tab != TAB_MODS && s.remote.is_some() {
-            return;
-        }
         if self.mods_shown.as_ref() == Some(&s.root) || !self.mods_table_for(&s, cx) {
             return;
         }
@@ -2843,7 +2839,11 @@ impl ServersView {
         let tabs = {
                 let codes = tabs_for(remote, self.store.read(cx).site_of(&s.root).is_some(), self.store.read(cx).is_hosted(&s.root));
                 let danger = cx.theme().danger;
-                let logs_dot = self.strip.read(cx).unseen_key().is_some_and(|k| !self.store.read(cx).notice_hidden(&k));
+                // The dot keeps its room once it was looked at, so the tabs
+                // after it don't move.
+                let crash_key = self.strip.read(cx).unseen_key();
+                let logs_slot = crash_key.is_some();
+                let logs_dot = crash_key.is_some_and(|k| !self.store.read(cx).notice_hidden(&k));
                 let online = pstats.as_ref().filter(|p| p.running).map(|p| p.online);
                 // Narrow: the other tabs shrink to icons, then the last tabs
                 // fold into "More (N)", then the open tab is an icon too, as
@@ -2876,13 +2876,14 @@ impl ServersView {
                     codes.iter().zip(labels.iter()).filter(|(c, _)| !folded.contains(c)).map(|(c, l)| (*c, l.clone())).collect();
                 let shown_codes: Vec<usize> = shown.iter().map(|(c, _)| *c).collect();
                 let key = widgets::fit_key(
-                    labels.iter().map(|s| s.as_str()).chain([tab_name(self.tab), if logs_dot { "dot" } else { "" }]),
+                    labels.iter().map(|s| s.as_str()).chain([tab_name(self.tab), if logs_slot { "dot" } else { "" }]),
                 );
                 let bar = TabBar::new("server-tabs")
                     .underline()
                     .selected_index(shown_codes.iter().position(|c| *c == self.tab).unwrap_or(0))
                     .children(shown.iter().map(|(code, label)| {
-                        let dot = *code == TAB_LOGS && logs_dot && self.tab != TAB_LOGS;
+                        let dot = *code == TAB_LOGS && logs_slot;
+                        let color = if logs_dot && self.tab != TAB_LOGS { danger } else { gpui_kit::transparent_black() };
                         // Labels go first: only the open tab keeps its words.
                         let open = *code == self.tab;
                         if lv.icons && !(open && !lv.tiny) {
@@ -2892,12 +2893,12 @@ impl ServersView {
                                 label.clone().into(),
                                 dialog,
                             );
-                            return Tab::new().aria_label(label.clone()).child(icon).when(dot, |t| t.suffix(widgets::tab_dot(danger)));
+                            return Tab::new().aria_label(label.clone()).child(icon).when(dot, |t| t.suffix(widgets::tab_dot(color)));
                         }
                         Tab::new()
                             .prefix(Icon::new(tab_icon(*code)).small())
                             .label(label.clone())
-                            .when(dot, |t| t.suffix(widgets::tab_dot(danger)))
+                            .when(dot, |t| t.suffix(widgets::tab_dot(color)))
                     }))
                     .on_click(cx.listener(move |this, ix: &usize, _, cx| {
                         if let Some(code) = shown_codes.get(*ix) {
