@@ -506,7 +506,7 @@ impl SyncPanel {
         }));
         Self {
             store,
-            side_panel: widgets::SidePanel::new(widgets::PanelSpec::new("sync.side", 18., 15., 28.).trailing()),
+            side_panel: widgets::SidePanel::new(widgets::PanelSpec::new("sync.side", 18., 15., 28.)),
             head_fit: Default::default(),
             bar_fit: Default::default(),
             // `--section configs|history` for scripted runs.
@@ -1485,6 +1485,7 @@ impl SyncPanel {
         self.push = Some(push);
         self.running = true;
         self.result = None;
+        self.history.update(cx, |h, cx| h.forget_errors(cx));
         self.carry = None;
         self.ensure_ticker(cx);
         let ops: Vec<Ops> = rows.iter().map(|r| r.ops.clone()).collect();
@@ -1643,6 +1644,7 @@ impl SyncPanel {
         let shared = push.live.clone();
         self.acting.insert(key.clone(), push);
         self.result = None;
+        self.history.update(cx, |h, cx| h.forget_errors(cx));
         self.carry = None;
         self.ensure_ticker(cx);
         cx.spawn(async move |this, cx| {
@@ -2308,7 +2310,7 @@ impl SyncPanel {
             .children(loader)
             .children(pack_card);
         widgets::side_panel("sync-side-resize", &self.side_panel, |p| &mut p.side_panel, &self.store, content, window, cx)
-            .border_l_1()
+            .border_r_1()
             .border_color(border)
             .into_any_element()
     }
@@ -4116,14 +4118,19 @@ impl Render for SyncPanel {
                 // sync runs (its overall progress).
                 let footer = (self.push.is_some() || !self.selected_rows(cx).is_empty()).then(|| self.footer(&server, cx));
                 let slow = self.slow_note(cx);
+                // An Undo that only partly worked leaves mods differing, so
+                // this list is what shows next: say why here too.
+                let undo_errors = self.history.read(cx).state().1.to_vec();
                 let theme = cx.theme();
+                let undo_errors = undo_errors.into_iter().map(|e| div().text_sm().text_color(theme.danger).child(e)).collect::<Vec<_>>();
                 let result: Option<AnyElement> = self.result.as_ref().map(|r| match r {
                     Ok(line) => h_flex()
                         .gap_2()
                         .text_sm()
                         .text_color(theme.success)
                         .child(Icon::new(IconName::CircleCheck).small())
-                        .child(line.clone())
+                        // Long names wrap instead of running off a narrow window.
+                        .child(div().flex_1().min_w_0().child(line.clone()))
                         .into_any_element(),
                     Err(failed) => v_flex()
                         .text_sm()
@@ -4184,6 +4191,7 @@ impl Render for SyncPanel {
                     .children(footer)
                     .children(slow)
                     .children(result)
+                    .children(undo_errors)
                     .children(self.carry_notice(&server, cx))
                     .into_any_element()
             }
@@ -4193,6 +4201,7 @@ impl Render for SyncPanel {
         h_flex()
             .size_full()
             .items_stretch()
+            .children(sidebar)
             .child(
                 v_flex()
                     .flex_1()
@@ -4207,7 +4216,6 @@ impl Render for SyncPanel {
                     .children(drift)
                     .child(v_flex().flex_1().min_h_0().child(body)),
             )
-            .children(sidebar)
             .into_any_element()
     }
 }

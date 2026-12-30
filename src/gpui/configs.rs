@@ -2019,6 +2019,12 @@ impl HistoryPanel {
         (self.running, &self.errors)
     }
 
+    /// A new sync makes the last Undo's complaint old news.
+    pub(crate) fn forget_errors(&mut self, cx: &mut Context<Self>) {
+        self.errors.clear();
+        cx.notify();
+    }
+
     pub(crate) fn apply(&mut self, ids: Vec<u64>, undo: bool, cx: &mut Context<Self>) {
         self.running = true;
         self.errors.clear();
