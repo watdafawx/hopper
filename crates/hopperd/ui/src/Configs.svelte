@@ -297,6 +297,10 @@
   @container cbar (max-width: 560px) {
     .tools > .find { min-width: 72px; }
   }
+  /* Phone wide: two lines beat controls off the screen. */
+  @media (max-width: 480px) {
+    .tools { flex-wrap: wrap; }
+  }
   .find input { flex: 1; min-width: 0; }
   .clr { color: var(--muted); display: grid; place-items: center; }
   .dchip { cursor: pointer; height: 26px; padding: 0 10px 2px; font-size: 12px; }

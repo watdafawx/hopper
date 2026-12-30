@@ -12,8 +12,9 @@
   import { say } from './lib/toast.svelte.js';
   import { crashes, crashEpoch } from './lib/crashseen.svelte.js';
   import { crashCloseKey } from './lib/crashkey.js';
+  import { alertsFor, alertNote, plainCrash } from './lib/alerts.svelte.js';
 
-  let { server, seeWhy, hidden = false } = $props();
+  let { server, seeWhy, hidden = false, has = $bindable(false) } = $props();
   // The live feed hands over a new `server` object every second; effects key on the id.
   const sid = $derived(server.id);
 
@@ -56,6 +57,12 @@
     }
   });
 
+  $effect(() => {
+    has = !!crash && settled;
+  });
+  // What the panel did about it: restarted it, or gave up.
+  const notes = $derived(alertsFor(sid).filter((a) => !a.dismissed && a.kind === 'crash' && !plainCrash(a)).map(alertNote));
+
   // The report the notice describes, by its path under the server folder, so
   // "See why" opens Logs & crashes on exactly that one.
   function reportOf(c) {
@@ -90,7 +97,7 @@
 </script>
 
 {#if crash && settled && !hidden}
-  <Notice id="srv-crash" tier="stop" run="crashed" title="The server crashed" subject={what} since={crash.when} closable closeKey={crashCloseKey(server.id, crash)} details={leadFile ? crashDetails : null}>
+  <Notice id="srv-crash" tier="stop" run="crashed" title="The server crashed" subject={what} since={crash.when} closable closeKey={crashCloseKey(server.id, crash)} details={leadFile || notes.length ? crashDetails : null}>
     {#snippet primary(fit)}
       {#if changed && !back}
         <button class={mainClass(fit)} disabled={busy || alive} title={alive ? 'Stop the server first' : `${fit.narrow ? rollLabel + '. ' : ''}Swaps in the older copy. The newer one goes to Mods › History.`} onclick={putBack}><Undo2 size={13} />{fit.narrow ? `Roll back ${modName || 'the mod'}` : rollLabel}</button>
@@ -103,6 +110,7 @@
 {/if}
 
 {#snippet crashDetails()}
+  {#each notes as n (n)}<div>{n}</div>{/each}
   {#if leadFile}<span class="mod">{#if mod?.icon}<img src={mod.icon} alt="" width="16" height="16" />{:else}<span class="ph"></span>{/if}<b>{modName}</b></span>{#if info.explain && info.lead === leadFile}<span> {info.explain}</span>{/if}{/if}
 {/snippet}
 

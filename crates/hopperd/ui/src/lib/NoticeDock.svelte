@@ -24,6 +24,9 @@
   const shown = $derived(all || list.length <= SHOWN ? list : list.slice(0, SHOWN));
   // The region's one filled button: the first strip's main action.
   const lead = $derived(list.findIndex((n) => !!n.primary));
+  // Phone wide, the whole dock is one line until it's asked for, so the tab keeps its room.
+  let unfolded = $state(false);
+  const folded = $derived(width > 0 && width < 560 && !unfolded);
   const toggle = (id) => (open = { ...open, [id]: !open[id] });
   const tip = (n) => (n.subject ? `${n.title}. ${n.subject}` : n.title);
   const more = (n) => !!n.details || !!n.actions;
@@ -60,6 +63,10 @@
     done = ask.n;
     const target = list.find((n) => n.id === ask.id) || list[0];
     if (!target) return;
+    if (folded) {
+      unfolded = true;
+      await tick();
+    }
     if (list.indexOf(target) >= SHOWN) {
       all = true;
       await tick();
@@ -75,6 +82,11 @@
 
 {#if list.length}
   <div class="ndock" bind:this={box} bind:clientWidth={width} role="region" aria-label="Notices">
+    {#if folded}
+      <button class="nstrip nfold {list[0].tier}" aria-expanded="false" title={tip(list[0])} onclick={() => (unfolded = true)}>
+        <b class="ftitle">{list[0].title}</b>{#if list.length > 1}<span class="muted">+{list.length - 1}</span>{/if}<ChevronUp size={14} />
+      </button>
+    {:else}
     {#each shown as n, i (n.id)}
       {@const fit = { narrow, lead: i === lead }}
       <div class="nstrip {n.tier}" data-notice={n.id}>
@@ -97,6 +109,8 @@
     {#if list.length > SHOWN}
       <button class="btn sm ghost nmore" onclick={() => (all = !all)}>{all ? 'Show fewer' : `${list.length - SHOWN} more notice${list.length - SHOWN === 1 ? '' : 's'}`}</button>
     {/if}
+    {#if width < 560}<button class="btn sm ghost nmore" onclick={() => (unfolded = false)}>Hide notices</button>{/if}
+    {/if}
   </div>
 {/if}
 
@@ -118,5 +132,9 @@
   .nsline.wrap > * { overflow: visible; text-overflow: clip; }
   .nsline.wrap > .muted { flex: 1 0 100%; }
   .nmore { align-self: flex-start; }
+  .nfold { flex-direction: row; align-items: center; gap: 8px; min-height: 36px; padding-right: 10px; font: inherit; font-size: 13px; color: var(--text); border: 0; text-align: left; flex: none; cursor: pointer; }
+  .ftitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* One filled button in view: the tab's own when it has one, the dock's turns outlined. */
+  :global(.content:has(.btn.pri:enabled:not(.ndock *))) .ndock :global(.btn.pri:enabled) { background: var(--surface); border-color: var(--line2); color: var(--text); font-weight: 500; }
   .nsdetails { display: flex; flex-direction: column; gap: 8px; padding: 0 6px 4px 0; font-size: 12.5px; }
 </style>

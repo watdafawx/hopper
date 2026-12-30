@@ -1,4 +1,5 @@
 <script>
+  import { LOADERS } from './lib/modids.js';
   import { lookOnly } from './lib/me.svelte.js';
   import LookNote from './LookNote.svelte';
   import { onChange } from './lib/changes.svelte.js';
@@ -151,7 +152,7 @@
   const pregenOp = (op) => run(op === 'cancel' ? 'Cancelling' : op === 'pause' ? 'Pausing' : 'Continuing', () => post(`${base}/worlds/pregen/${op}`));
 
   const chunks = (r) => Math.pow(Math.ceil((2 * r) / 16), 2);
-  const chunkyName = $derived(data?.chunky?.kind ? (data.chunky.kind.kind === 'plugin' ? 'the Paper plugin' : `the ${data.chunky.kind.loader[0].toUpperCase()}${data.chunky.kind.loader.slice(1)} mod`) : '');
+  const chunkyName = $derived(data?.chunky?.kind ? (data.chunky.kind.kind === 'plugin' ? 'the Paper plugin' : `the ${LOADERS[data.chunky.kind.loader] || data.chunky.kind.loader} mod`) : '');
 
   // ---- upload ----
   // The zip goes up through the transfer queue (it shows the progress);
@@ -328,7 +329,7 @@
                   {:else if pg?.state === 'cancelled'}Cancelled.
                   {:else if data.last_pregen?.world === w.name}Last run: radius {data.last_pregen.radius.toLocaleString()} blocks, {new Date(data.last_pregen.at * 1000).toLocaleDateString()}.
                   {:else}Generate the land around spawn now, so players don't wait for it (and the server doesn't lag) later.{/if}
-                  {#if !data.chunky.jar} Adds Chunky ({chunkyName}) first.{/if}
+                  {#if !data.chunky.jar} Adds Chunky first.{/if}
                 </span>
                 <button class="btn sm" disabled={viewOnly || !!busy || server.state === 'starting' || server.state === 'stopping'} onclick={openPregen}>Pre-generate…</button>
               </div>

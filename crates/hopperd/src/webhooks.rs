@@ -236,6 +236,9 @@ fn from_schedule(app: &App, e: &ScheduleEvent) -> Option<Event> {
         ScheduleEvent::CrashRestarted { attempt, .. } => {
             crate::alerts::note_crash_restart(app, &entry.id, &entry.name, *attempt);
         }
+        ScheduleEvent::GaveUp { crashes, .. } => {
+            crate::alerts::note_gave_up(app, &entry.id, &entry.name, *crashes);
+        }
         ScheduleEvent::BackupWarning { name, warnings, .. } => {
             crate::alerts::note_backup_warning(app, &entry.id, &entry.name, name, warnings);
         }

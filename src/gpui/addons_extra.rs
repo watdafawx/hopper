@@ -411,9 +411,7 @@ impl AddonsView {
                     this.want_ghosts(&blockers, cx);
                     this.missing.blockers = blockers;
                     this.missing.loaded_fine = loaded_fine;
-                    // Wrong versions are warned about when an update causes
-                    // them; packs often ship a few that run anyway.
-                    let list: Vec<_> = list.into_iter().filter(|m| m.wrong_version.is_none()).collect();
+                    let list = hopper::missingmods::required(list);
                     if this.deps_holding() {
                         this.missing_next = Some(list);
                     } else {
@@ -755,25 +753,13 @@ impl AddonsView {
         let theme = cx.theme();
         let loaded_fine = self.missing.loaded_fine;
         let n = missing.len();
-        let mut installable: Vec<String> = missing
-            .iter()
-            .filter(|m| m.disabled_provider.is_none())
-            .map(|m| m.needs.clone())
-            .collect();
-        installable.dedup();
+        let mut installable = hopper::missingmods::installable(missing.iter().copied());
         // Not what's installing or just installed.
         installable.retain(|i| !self.dep_jobs.contains_key(i) && !self.dep_done.contains(i));
         // The strip's Install is the notice's main button; each line's
         // Install under Details is an outline.
         let one_primary = false;
-        // One row per mod, naming everything it lacks.
-        let mut groups: Vec<(&str, Vec<&hopper::deps::Missing>)> = Vec::new();
-        for &m in &missing {
-            match groups.iter_mut().find(|(name, _)| *name == m.mod_name) {
-                Some((_, v)) => v.push(m),
-                None => groups.push((&m.mod_name, vec![m])),
-            }
-        }
+        let groups = hopper::missingmods::by_mod(missing.iter().copied());
         // Each missing mod's project, for its name, icon and page: looked
         // up once in the background, the way Install finds it.
         let unknown: Vec<String> = {
@@ -963,17 +949,7 @@ impl AddonsView {
                     .into_any_element()
             })
             .collect();
-        let title = match loaded_fine {
-            Some(_) => format!(
-                "{n} mod{} list{} a requirement that isn't installed",
-                if n == 1 { "" } else { "s" },
-                if n == 1 { "s" } else { "" }
-            ),
-            None => format!(
-                "{n} required mod{} missing",
-                if n == 1 { " is" } else { "s are" }
-            ),
-        };
+        let title = hopper::missingmods::title(n, loaded_fine.is_some());
         let key = hopper::settings::notice_key(
             &inst.root.to_string_lossy(),
             "missing",

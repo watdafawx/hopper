@@ -110,7 +110,7 @@
           <button class="btn sm ghost red" onclick={() => kickOrBan('ban', p)}><Ban size={13} />Ban</button>
         </div>
       {:else}
-        <p class="small muted empty">{running ? 'Nobody online.' : server.state === 'starting' ? 'Starting…' : server.state === 'stopping' ? (server.saving ? 'Saving worlds…' : 'Stopping…') : 'The server is stopped.'}</p>
+        <p class="small muted empty">{running ? 'Nobody online.' : server.state === 'starting' ? 'Starting…' : server.state === 'stopping' ? (server.saving ? 'Saving worlds…' : 'Stopping…') : server.state === 'crashed' ? 'The server crashed.' : 'The server is stopped.'}</p>
       {/each}
     </section>
 
@@ -167,6 +167,8 @@
   .btn.red, .btn.red:hover:not(:disabled) { color: var(--red-text); }
   .wrap { flex-wrap: wrap; }
   .addrow { margin-top: 10px; }
+  /* Phone wide: a row's buttons drop under the name. */
+  @media (max-width: 480px) { .pl { flex-wrap: wrap; } }
   .namebox { width: 16rem; padding: 4px 9px; }
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 260px; }
 </style>

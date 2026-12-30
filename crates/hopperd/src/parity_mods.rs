@@ -46,7 +46,9 @@ async fn problems(State(app): State<Arc<App>>, headers: HeaderMap, method: Metho
     .await
     .map_err(bad)?
     .map_err(|e| bad(format!("{e:#}")))?;
-    Ok(Json(json!(p)))
+    let mut v = json!(p);
+    v["required"] = json!(hopper_core::missingmods::report(&p.missing, p.loaded_fine.is_some()));
+    Ok(Json(v))
 }
 
 /// The server's `hopper.json` (icons as links the client can load) and its
