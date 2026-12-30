@@ -148,6 +148,12 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-132-1"><div class="relhead"><h2>Hopper 0.132.1 &middot; Hopper Server 0.106.1</h2><span class="when">30 Dec 2026</span></div>
+<article class="cl">
+      <h3>A stuck start is caught every time</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>A start that got stuck was missed while the game was open if the one before it got stuck too, and the report could blame something that only went wrong afterwards.</dd><dt>After</dt><dd>It is spotted while the game is open, and only what stopped loading is blamed.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Automated tests and a replay of a real log; not seen with a running game. No screen changes, so no pictures.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-132-0"><div class="relhead"><h2>Hopper 0.132.0 &middot; Hopper Server 0.106.1</h2><span class="when">30 Dec 2026</span></div>
 <article class="cl">
       <h3>Crash help explains a start that gets stuck without crashing</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>A mod failed to load, the game never reached the title screen and no crash report was written, so Hopper showed nothing.</dd><dt>After</dt><dd>When Hopper is certain why, a report under Logs &amp; performance &gt; Crash reports says what to turn off. For an add-on that no longer matches a mod it needs, it also names the version to go back to. Two mods that can&rsquo;t both be on are both named.</dd></dl>
