@@ -106,8 +106,11 @@ impl Grp {
         }
     }
 
-    fn title(self) -> &'static str {
+    /// `checked`: every file under [`Grp::Same`] had its contents compared.
+    /// Without that they are only the same size: no "in sync", no green.
+    fn title(self, checked: bool) -> &'static str {
         match self {
+            Grp::Same if !checked => "Same size",
             Grp::Changed => "Settings differ",
             Grp::Missing => "Not on the server",
             Grp::ServerOnly => "Only on the server",
@@ -118,8 +121,9 @@ impl Grp {
         }
     }
 
-    fn hint(self) -> &'static str {
+    fn hint(self, checked: bool) -> &'static str {
         match self {
+            Grp::Same if !checked => "not fully compared, contents may differ",
             Grp::Changed => "the server has other values",
             Grp::Missing => "the pack has them, the server doesn't",
             Grp::ServerOnly => "left alone; copy or remove one by one",
@@ -130,9 +134,10 @@ impl Grp {
         }
     }
 
-    fn color(self, cx: &App) -> Hsla {
+    fn color(self, checked: bool, cx: &App) -> Hsla {
         let t = cx.theme();
         match self {
+            Grp::Same if !checked => t.muted_foreground,
             Grp::Changed => t.info,
             Grp::Missing => t.warning,
             Grp::ServerOnly | Grp::Other | Grp::NotNeeded | Grp::Format => t.muted_foreground,
@@ -155,8 +160,9 @@ enum Show {
 impl Show {
     const ALL: [Show; 6] = [Show::Needs, Show::Kept, Show::Other, Show::NotNeeded, Show::Format, Show::Same];
 
-    fn label(self) -> &'static str {
+    fn label(self, checked: bool) -> &'static str {
         match self {
+            Show::Same if !checked => "Same size",
             Show::Needs => "Needs action",
             Show::Kept => "Kept off",
             Show::Other => "Other",
@@ -1452,7 +1458,7 @@ impl ConfigsPanel {
             .child(
                 widgets::underline_tabs(
                     "cfg-show",
-                    tabs.iter().map(|(s, n)| (s.label().into(), Some(*n))).collect(),
+                    tabs.iter().map(|(s, n)| (s.label(diff.unread.is_empty()).into(), Some(*n))).collect(),
                     show_ix,
                     cx.listener(move |this, ix: &usize, _, cx| {
                         this.show = tabs.get(*ix).map(|t| t.0);
@@ -1535,14 +1541,29 @@ impl ConfigsPanel {
             })
             .map(|r| {
                 if deep {
-                    r.child(widgets::caption(format!("{} files identical (contents checked)", diff.same), cx).text_xs())
+                    let identical = diff.same - diff.unread.len();
+                    let line = match identical {
+                        1 => "1 file is identical".to_string(),
+                        n => format!("{n} files are identical"),
+                    };
+                    r.child(widgets::caption(line, cx).text_xs()).when(!diff.unread.is_empty(), |r| {
+                        let line = match diff.unread.len() {
+                            1 => "1 more is the same size but too big or unreadable to compare".to_string(),
+                            n => format!("{n} more are the same size but too big or unreadable to compare"),
+                        };
+                        r.child(widgets::caption(line, cx).text_xs())
+                    })
                 } else if diff.same > 0 {
-                    r.child(widgets::caption(format!("{} files match by size; contents not read", diff.same), cx).text_xs())
+                    let line = match diff.same {
+                        1 => "1 file is the same size, not compared".to_string(),
+                        n => format!("{n} files are the same size, not compared"),
+                    };
+                    r.child(widgets::caption(line, cx).text_xs())
                         .child(
                             Button::new("deep")
                                 .xsmall()
                                 .ghost()
-                                .label("Check contents")
+                                .label("Compare contents")
                                 .tooltip("Also read files whose size matches, to catch edits that kept the size. Slower: reads each one off the server disk. Cached afterwards.")
                                 .disabled(self.running)
                                 .on_click(cx.listener(|this, _, _, cx| this.compare(true, cx))),
@@ -1588,6 +1609,7 @@ impl ConfigsPanel {
                 let Some(rel) = diff.same_files.get(i).cloned() else {
                     return div().into_any_element();
                 };
+                let note = if diff.unread.contains(&rel) { "Same size, not compared" } else { "Same contents" };
                 h_flex()
                     .h(rems(ROW_H))
                     .w_full()
@@ -1605,7 +1627,7 @@ impl ConfigsPanel {
                             .truncate()
                             .child(rel),
                     )
-                    .child(widgets::caption(if diff.deep { "Same contents" } else { "Same size" }, cx).text_xs())
+                    .child(widgets::caption(note, cx).text_xs())
                     .into_any_element()
             }
             Item::File(i) => {
@@ -1642,10 +1664,10 @@ impl ConfigsPanel {
                     .py_2()
                     .rounded(theme.radius_lg)
                     .bg(theme.secondary)
-                    .child(div().size_2().rounded_full().bg(g.color(cx)))
-                    .child(div().text_sm().font_semibold().child(g.title()))
+                    .child(div().size_2().rounded_full().bg(g.color(diff.unread.is_empty(), cx)))
+                    .child(div().text_sm().font_semibold().child(g.title(diff.unread.is_empty())))
                     .child(div().text_sm().text_color(theme.muted_foreground).child(n.to_string()))
-                    .child(widgets::caption(format!("· {}", g.hint()), cx).text_xs().flex_1().min_w_0())
+                    .child(widgets::caption(format!("· {}", g.hint(diff.unread.is_empty())), cx).text_xs().flex_1().min_w_0())
                     .when(keys.len() > 1, |r| {
                         r.child(
                             Checkbox::new(SharedString::from(format!("cfg-all:{g:?}")))
@@ -1931,7 +1953,7 @@ impl Render for ConfigsPanel {
                         "The server has what the pack has.".into()
                     },
                 ),
-                Show::Same => ("No identical files".into(), String::new()),
+                Show::Same => ("No matching files".into(), String::new()),
                 _ => ("Nothing here".into(), String::new()),
             };
             return body
