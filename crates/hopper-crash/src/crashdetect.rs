@@ -2265,10 +2265,19 @@ fn missing_from_off_mod(facts: &dyn crate::modfacts::ModFacts, root: &Path, text
     if keys.any(|k| k[1] != ns) || NOT_MODS.contains(&ns.as_str()) {
         return None;
     }
+    // Off at the crash, by the report's own mod list: the card keeps its
+    // answer once the button has turned the mod back on.
+    let listed = crate::crashengine::report_mods(text);
     let having = |id: &str, end: &str| mods.iter().filter(|f| f.ends_with(end) && ids(f).iter().any(|i| i.eq_ignore_ascii_case(id))).cloned().collect::<Vec<_>>();
-    let off = |id: &str| match (having(id, ".jar").is_empty(), having(id, ".jar.disabled").as_slice()) {
-        (true, [f]) => Some(f.clone()),
-        _ => None,
+    let off = |id: &str| {
+        if listed.iter().any(|l| l.id.eq_ignore_ascii_case(id)) {
+            return None;
+        }
+        match (having(id, ".jar").as_slice(), having(id, ".jar.disabled").as_slice()) {
+            ([], [f]) => Some(f.clone()),
+            ([f], []) if !listed.is_empty() => Some(f.clone()),
+            _ => None,
+        }
     };
     let dir = root.join("mods");
     let mut files = vec![off(&ns)?];
@@ -3633,6 +3642,15 @@ mod tests {
         assert_eq!(s.turn_on, ["books.jar", "lib.jar"]);
         assert!(s.steps.is_empty(), "{:?}", s.steps);
         assert_eq!(verdict(&c, &|_| "Books".to_string()), "Books is turned off");
+        // Turned back on since: the report's mod list still says they weren't loaded.
+        for n in ["lib", "books"] {
+            fs::rename(dir.join(format!("{n}.jar.disabled")), dir.join(format!("{n}.jar"))).unwrap();
+        }
+        fs::write(&path, format!("{report}\n\tMod List: \n\t\tscreen.jar |Difficulty Screen |screen |1.0 |Manifest: NOSIGNATURE\n")).unwrap();
+        let mods: Vec<String> = ["lib.jar", "books.jar", "screen.jar"].map(String::from).to_vec();
+        let ids = |f: &str| crate::modjar::own_ids(&dir.join(f)).0;
+        let c = detect_with(&TEST, &root, 0, &mods, ids).unwrap();
+        assert_eq!((c.suspects[0].mod_id.as_str(), c.suspects[0].turn_on.len()), ("books", 2), "{:?}", c.suspects);
         let _ = fs::remove_dir_all(&root);
     }
 
