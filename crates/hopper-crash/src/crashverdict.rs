@@ -882,6 +882,9 @@ pub fn card_with(env: &Env, root: &Path, c: &Crash) -> Card {
     // the same crash trace that *did* change (e.g. a newly updated caller mod
     // passing null into an unchanged mixin like FerriteCore) so it isn't
     // buried under "Were only running nearby" and `act_on` can offer it.
+    // A promoted one leads, unless the thrower is plainly at fault on its
+    // own: no caller makes a mod read a private part of the game.
+    let own_fault = crate::crashtrace::report_error(&report).is_some_and(|e| e.contains("IllegalAccessError") && e.contains(" private ") && e.contains(" net.minecraft."));
     if sureness == Sureness::Narrowed && cands.iter().all(|cd| cd.changed.is_none()) {
         for s in c.suspects.iter().filter(|s| !s.knock_on && !only_read(s)) {
             let bare_s = s.file_name.trim_end_matches(".disabled");
@@ -898,7 +901,7 @@ pub fn card_with(env: &Env, root: &Path, c: &Crash) -> Card {
                 let going = vec![s.file_name.clone()];
                 let nb = needed_by(env.facts, &dir, &folder.installed(), &going).iter().map(|f| mref(f, "")).collect();
                 cands.insert(
-                    0,
+                    if own_fault { cands.len() } else { 0 },
                     Candidate {
                         m,
                         certainty: Some(s.certainty),
@@ -1083,9 +1086,10 @@ fn evidence(c: &Crash, v: &Verdict, changes: &Changes, ex: Option<&Excerpt>, k: 
                         None => format!("{} changes {} code and was made for another version of it. Either one may need to change.", of.m.name, poss(&p.m.name)),
                     }
                 }
+                None if names.len() == 1 => format!("The log points at {}, but not clearly enough to be sure.", names[0]),
                 None => format!("The log points at {}, and doesn't say which one.", list(&names)),
             };
-            out.push(Evidence { check: Check::NamesOne, yes: false, title: format!("The error involves {} mods", names.len()), text });
+            out.push(Evidence { check: Check::NamesOne, yes: false, title: if names.len() == 1 { "The error involves one mod".into() } else { format!("The error involves {} mods", names.len()) }, text });
         }
         Verdict::Unsure => {
             out.push(Evidence { check: Check::FirstToFail, yes: false, title: "No mod's error came first".into(), text: format!("The log doesn't show one mod failing before the {what} crashed.") });
@@ -1874,6 +1878,32 @@ java.lang.RuntimeException: Attempted to load class com/example/fancyhud/client/
         assert_eq!(serde_json::to_value(Stage::Menu).unwrap(), "menu");
         let back: Verdict = serde_json::from_value(j).unwrap();
         assert_eq!(back, v);
+    }
+
+    /// A mod read a private field of the game's while a mod added today was
+    /// saving every structure: the added one is offered, but the thrower
+    /// still leads and is the one whose error "came first".
+    #[test]
+    fn a_new_caller_does_not_lead_over_a_private_field_read() {
+        let jars: [Jar; 3] = [
+            ("mostructures-1.6.0.jar", "mostructures", "Mo' Structures", NO, NO),
+            ("meridian-1.0.5.jar", "meridian", "Meridian", NO, NO),
+            ("fastevents-neoforge-26.12.5.jar", "fastevents", "Fast Events", NO, NO),
+        ];
+        let report = include_str!("crashdetect_fixtures/private-access-report.txt");
+        let (root, c) = read("private", &jars, ("crash-2026-12-30_09.01.06-server.txt", report), include_str!("crashdetect_fixtures/private-access-latest.log"), "");
+        let written = modified_secs(&c.source).unwrap();
+        std::fs::write(root.join(crate::crashdetect::GOOD_RUN_FILE), (written - 3600).to_string()).unwrap();
+        let added_at = written - 600;
+        let env = Env {
+            added: &|_| [("meridian-1.0.5.jar".into(), added_at), ("fastevents-neoforge-26.12.5.jar".into(), added_at)].into_iter().collect(),
+            ..ENV
+        };
+        let card = card_with(&env, &root, &c);
+        let Verdict::Narrowed { candidates, act_on } = &card.verdict else { panic!("{:?}", card.verdict) };
+        assert_eq!(names_of(&card.verdict), ["mostructures", "meridian"], "{candidates:?}");
+        assert_eq!(act_on.as_deref(), Some("meridian-1.0.5.jar"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// When an unchanged mixin (FerriteCore) is the top frame of a Narrowed

@@ -1,0 +1,24 @@
+[30Dec2026 08:58:57.159] [main/INFO] [FastEvents/]: [FastEvents] launch plugin order: mixin, slf4jfixer, runtime_enum_extender, jasione, argentum_class_cache, accesstransformer, runtimedistcleaner, fastevents
+[30Dec2026 09:01:06.430] [Server thread/ERROR] [io.github.nutant.fastevents.FastEventBus/]: Exception caught during firing event: class io.github.frqnny.mostructures.structure.ModStructure tried to access private field net.minecraft.world.level.levelgen.structure.Structure.settings (io.github.frqnny.mostructures.structure.ModStructure is in module mostructures@1.6.0+1.21.1 of loader 'TRANSFORMER' @70805849; net.minecraft.world.level.levelgen.structure.Structure is in module minecraft@1.21.1 of loader 'TRANSFORMER' @70805849)
+	Index: 37
+	Listeners:
+	Listeners:
+		61: net.neoforged.bus.EventListenerFactory$onWorldLoad/0x000000003e5b9c00@57d96099
+java.lang.IllegalAccessError: class io.github.frqnny.mostructures.structure.ModStructure tried to access private field net.minecraft.world.level.levelgen.structure.Structure.settings (io.github.frqnny.mostructures.structure.ModStructure is in module mostructures@1.6.0+1.21.1 of loader 'TRANSFORMER' @70805849; net.minecraft.world.level.levelgen.structure.Structure is in module minecraft@1.21.1 of loader 'TRANSFORMER' @70805849)
+	at TRANSFORMER/mostructures@1.6.0+1.21.1/io.github.frqnny.mostructures.structure.ModStructure.lambda$static$0(ModStructure.java:33)
+	at MC-BOOTSTRAP/datafixerupper@8.0.16/com.mojang.serialization.codecs.RecordCodecBuilder$Instance.lambda$ap3$6(RecordCodecBuilder.java:286)
+	at TRANSFORMER/meridian@1.0.5/com.leclowndu93150.meridian.obf.abr.b(SourceFile:278)
+	at TRANSFORMER/meridian@1.0.5/com.leclowndu93150.meridian.obf.abr.a(SourceFile:274)
+	at TRANSFORMER/meridian@1.0.5/com.leclowndu93150.meridian.obf.abr.a(SourceFile:155)
+	at TRANSFORMER/meridian@1.0.5/com.leclowndu93150.meridian.obf.abr.a(SourceFile:101)
+	at TRANSFORMER/meridian@1.0.5/com.leclowndu93150.meridian.obf.agc.onLevelLoad(SourceFile:28)
+	at LAYER SERVICE/fastevents.neoforge@1.21.1-26.12.5/io.github.nutant.fastevents.FastEventBus$Snapshot.loop(FastEventBus.java:523)
+	at LAYER SERVICE/fastevents.neoforge@1.21.1-26.12.5/io.github.nutant.fastevents.FastEventBus$Snapshot.warmup(FastEventBus.java:516)
+	at LAYER SERVICE/fastevents.neoforge@1.21.1-26.12.5/io.github.nutant.fastevents.FastEventBus.dispatch(FastEventBus.java:399)
+	at LAYER SERVICE/fastevents.neoforge@1.21.1-26.12.5/io.github.nutant.fastevents.FastDispatch.postFixed(FastDispatch.java:28)
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.server.MinecraftServer.createLevels(MinecraftServer.java:375)
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.server.MinecraftServer.loadLevel(MinecraftServer.java:337)
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.server.dedicated.DedicatedServer.initServer(DedicatedServer.java:193)
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.server.MinecraftServer.runServer(MinecraftServer.java:670)
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.server.MinecraftServer.lambda$spin$2(MinecraftServer.java:267)
+java.lang.IllegalAccessError: class io.github.frqnny.mostructures.structure.ModStructure tried to access private field net.minecraft.world.level.levelgen.structure.Structure.settings (io.github.frqnny.mostructures.structure.ModStructure is in module mostructures@1.6.0+1.21.1 of loader 'TRANSFORMER' @70805849; net.minecraft.world.level.levelgen.structure.Structure is in module minecraft@1.21.1 of loader 'TRANSFORMER' @70805849)

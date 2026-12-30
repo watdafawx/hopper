@@ -479,6 +479,11 @@ fn walk(frames: &[&str], named: &str, mixin_named: bool, need_jar: bool, out: &m
         if NOT_MODS.contains(&id.as_str()) || is_loader_jar(&jar) {
             continue;
         }
+        // Fast Events replaces the loader's event bus: passing an event on
+        // to the mod that failed is no part in the failure.
+        if !first && jar.starts_with("fastevents-") {
+            continue;
+        }
         if out.iter().chain(&held).any(|r| if mixin { r.mod_id == id } else { same(r, &id, &jar) }) {
             continue;
         }
@@ -5127,6 +5132,35 @@ java.lang.IllegalStateException: Forbidden & Arcanus machine content requires 2.
         assert!(c.suspects[2].why.contains("the game went on"), "{}", c.suspects[2].why);
         assert!(c.suspects[1].why.contains("data_energistics's change"), "{}", c.suspects[1].why);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A NeoForge 1.21.1 server, 2026-12-30, cut down: one mod reads a field
+    /// of the game's that is private, when a second mod saves every structure
+    /// as the world loads. The event bus a third mod replaces only logged it.
+    #[test]
+    fn a_private_field_names_the_mod_that_read_it() {
+        let report = include_str!("crashdetect_fixtures/private-access-report.txt");
+        let log = include_str!("crashdetect_fixtures/private-access-latest.log");
+        let root = std::env::temp_dir().join(format!("hopper-crash-private-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["crash-reports", "logs", "mods"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let dir = root.join("mods");
+        let mods = [("mostructures-1.6.0.jar", "mostructures", "Mo' Structures"), ("meridian-1.0.5.jar", "meridian", "Meridian"), ("fastevents-26.12.5.jar", "fastevents", "Fast Events")];
+        for (file, id, name) in mods {
+            fake_jar(&dir.join(file), id, name, "1.0");
+        }
+        let p = root.join("crash-reports/crash-2026-12-30_09.01.06-server.txt");
+        fs::write(&p, report).unwrap();
+        fs::write(root.join("logs/latest.log"), log).unwrap();
+        let list: Vec<String> = mods.iter().map(|m| m.0.to_string()).collect();
+        let c = from_report(&root, &p, &list, |f| crate::modjar::own_ids(&dir.join(f)).0).unwrap();
+        let _ = fs::remove_dir_all(&root);
+        let got: Vec<(&str, Certainty)> = c.suspects.iter().map(|s| (s.mod_id.as_str(), s.certainty)).collect();
+        assert_eq!(got[0], ("mostructures", Certainty::Likely), "{:#?}", c.suspects);
+        assert!(got[1..].iter().all(|g| g.1 == Certainty::Possible), "{:#?}", c.suspects);
+        assert!(!got.iter().any(|g| g.0.starts_with("fastevents")), "{:#?}", c.suspects);
     }
 
     const TAB_REPORT: &str = include_str!("crashdetect_fixtures/litematicatool-tab-crash.txt");

@@ -1,0 +1,36 @@
+---- Minecraft Crash Report ----
+
+Time: 2026-12-30 09:01:06
+Description: Exception in server tick loop
+
+java.lang.IllegalAccessError: class io.github.frqnny.mostructures.structure.ModStructure tried to access private field net.minecraft.world.level.levelgen.structure.Structure.settings (io.github.frqnny.mostructures.structure.ModStructure is in module mostructures@1.6.0+1.21.1 of loader 'TRANSFORMER' @70805849; net.minecraft.world.level.levelgen.structure.Structure is in module minecraft@1.21.1 of loader 'TRANSFORMER' @70805849)
+	at TRANSFORMER/mostructures@1.6.0+1.21.1/io.github.frqnny.mostructures.structure.ModStructure.lambda$static$0(ModStructure.java:33) ~[mostructures-neoforge-1.6.0+1.21.1.jar%231786!/:?]
+	at MC-BOOTSTRAP/datafixerupper@8.0.16/com.mojang.serialization.codecs.RecordCodecBuilder$Instance.lambda$ap3$6(RecordCodecBuilder.java:286) ~[datafixerupper-8.0.16.jar%23100!/:?]
+	at MC-BOOTSTRAP/datafixerupper@8.0.16/com.mojang.serialization.codecs.RecordCodecBuilder$Instance.lambda$ap3$6(RecordCodecBuilder.java:284) ~[datafixerupper-8.0.16.jar%23100!/:?]
+	at MC-BOOTSTRAP/datafixerupper@8.0.16/com.mojang.serialization.codecs.RecordCodecBuilder$Instance$9.<init>(RecordCodecBuilder.java:439) ~[datafixerupper-8.0.16.jar%23100!/:?]
+	at MC-BOOTSTRAP/datafixerupper@8.0.16/com.mojang.serialization.codecs.RecordCodecBuilder$Instance.lambda$map$9(RecordCodecBuilder.java:438) ~[datafixerupper-8.0.16.jar%23100!/:?]
+	at MC-BOOTSTRAP/datafixerupper@8.0.16/com.mojang.serialization.codecs.RecordCodecBuilder$Instance.lambda$ap3$6(RecordCodecBuilder.java:284) ~[datafixerupper-8.0.16.jar%23100!/:?]
+	at MC-BOOTSTRAP/datafixerupper@8.0.16/com.mojang.serialization.codecs.RecordCodecBuilder$Instance.lambda$ap3$6(RecordCodecBuilder.java:284) ~[datafixerupper-8.0.16.jar%23100!/:?]
+	at MC-BOOTSTRAP/datafixerupper@8.0.16/com.mojang.serialization.codecs.RecordCodecBuilder$2.encode(RecordCodecBuilder.java:112) ~[datafixerupper-8.0.16.jar%23100!/:?]
+	at MC-BOOTSTRAP/datafixerupper@8.0.16/com.mojang.serialization.codecs.KeyDispatchCodec.encode(KeyDispatchCodec.java:74) ~[datafixerupper-8.0.16.jar%23100!/:?]
+	at MC-BOOTSTRAP/datafixerupper@8.0.16/com.mojang.serialization.MapCodec$MapCodecCodec.encode(MapCodec.java:163) ~[datafixerupper-8.0.16.jar%23100!/:?]
+	at MC-BOOTSTRAP/datafixerupper@8.0.16/com.mojang.serialization.Encoder.encodeStart(Encoder.java:14) ~[datafixerupper-8.0.16.jar%23100!/:?]
+	at TRANSFORMER/meridian@1.0.5/com.leclowndu93150.meridian.obf.abr.b(SourceFile:278) ~[meridian-1.21.1-NeoForge-1.0.5.jar%231747!/:?]
+	at java.base/java.util.Iterator.forEachRemaining(Iterator.java:133) ~[?:?]
+	at MC-BOOTSTRAP/com.google.common@32.1.2-jre/com.google.common.collect.Maps$IteratorBasedAbstractMap.forEachEntry(Maps.java:3868) ~[guava-32.1.2-jre.jar%2382!/:?]
+	at MC-BOOTSTRAP/com.google.common@32.1.2-jre/com.google.common.collect.Maps$IteratorBasedAbstractMap$1.forEach(Maps.java:3862) ~[guava-32.1.2-jre.jar%2382!/:?]
+	at TRANSFORMER/meridian@1.0.5/com.leclowndu93150.meridian.obf.abr.a(SourceFile:274) ~[meridian-1.21.1-NeoForge-1.0.5.jar%231747!/:?]
+	at TRANSFORMER/meridian@1.0.5/com.leclowndu93150.meridian.obf.abr.a(SourceFile:155) ~[meridian-1.21.1-NeoForge-1.0.5.jar%231747!/:?]
+	at TRANSFORMER/meridian@1.0.5/com.leclowndu93150.meridian.obf.abr.a(SourceFile:101) ~[meridian-1.21.1-NeoForge-1.0.5.jar%231747!/:?]
+	at TRANSFORMER/meridian@1.0.5/com.leclowndu93150.meridian.obf.agc.onLevelLoad(SourceFile:28) ~[meridian-1.21.1-NeoForge-1.0.5.jar%231747!/:?]
+	at LAYER SERVICE/fastevents.neoforge@1.21.1-26.12.5/io.github.nutant.fastevents.FastEventBus$Snapshot.loop(FastEventBus.java:523) ~[fastevents-neoforge-1.21.1-26.12.5.jar%231126!/:1.21-26.12.5]
+	at LAYER SERVICE/fastevents.neoforge@1.21.1-26.12.5/io.github.nutant.fastevents.FastEventBus$Snapshot.warmup(FastEventBus.java:516) ~[fastevents-neoforge-1.21.1-26.12.5.jar%231126!/:1.21-26.12.5]
+	at LAYER SERVICE/fastevents.neoforge@1.21.1-26.12.5/io.github.nutant.fastevents.FastEventBus.dispatch(FastEventBus.java:399) ~[fastevents-neoforge-1.21.1-26.12.5.jar%231126!/:1.21-26.12.5]
+	at LAYER SERVICE/fastevents.neoforge@1.21.1-26.12.5/io.github.nutant.fastevents.FastDispatch.postFixed(FastDispatch.java:28) ~[fastevents-neoforge-1.21.1-26.12.5.jar%231126!/:1.21-26.12.5]
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.server.MinecraftServer.createLevels(MinecraftServer.java:375) ~[server-1.21.1-20240808.144430-srg.jar%232133!/:?]
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.server.MinecraftServer.loadLevel(MinecraftServer.java:337) ~[server-1.21.1-20240808.144430-srg.jar%232133!/:?]
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.server.dedicated.DedicatedServer.initServer(DedicatedServer.java:193) ~[server-1.21.1-20240808.144430-srg.jar%232133!/:?]
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.server.MinecraftServer.runServer(MinecraftServer.java:670) [server-1.21.1-20240808.144430-srg.jar%232133!/:?]
+	at TRANSFORMER/minecraft@1.21.1/net.minecraft.server.MinecraftServer.lambda$spin$2(MinecraftServer.java:267) [server-1.21.1-20240808.144430-srg.jar%232133!/:?]
+	at java.base/java.lang.Thread.run(Thread.java:1474) [?:?]
+
