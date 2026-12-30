@@ -325,8 +325,8 @@ pub struct Settings {
     /// Name of the Microsoft-signed-in profile, for display.
     pub signed_in_as: Option<String>,
     /// Server folder -> client instance folder. Several servers can run
-    /// one pack. An empty folder is a server unpaired on purpose (no name
-    /// guess).
+    /// one pack. An empty folder is a server unpaired on purpose (no pack
+    /// suggested).
     pub pairings: HashMap<String, String>,
     /// Instance folder -> the server folder its page shows, when it has
     /// several (else the first).

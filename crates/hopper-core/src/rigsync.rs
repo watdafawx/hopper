@@ -35,22 +35,33 @@ pub fn guess_pairing<'a>(server: &str, instances: &'a [Instance]) -> Option<&'a 
 }
 
 /// The pack a server runs: the saved pairing (server root → instance
-/// root), else the instance whose name shares the most words with it.
+/// root). A name that looks alike never counts: see [`suggested`].
 pub fn paired<'a>(
     pairings: &HashMap<String, String>,
     server: &ServerInfo,
     instances: &'a [Instance],
 ) -> Option<&'a Instance> {
-    if let Some(inst) = pairings.get(server.root.to_string_lossy().as_ref()) {
-        // An empty value is an unpaired server: no pack, and no name guess.
-        return instances.iter().find(|i| !inst.is_empty() && i.root.to_string_lossy() == *inst);
+    // An empty value is an unpaired server: no pack.
+    let inst = pairings.get(server.root.to_string_lossy().as_ref()).filter(|i| !i.is_empty())?;
+    instances.iter().find(|i| i.root.to_string_lossy() == *inst)
+}
+
+/// A pack this server's name looks like, to offer to the player: nothing may
+/// act on it until they accept. `None` once they paired or unpaired it.
+pub fn suggested<'a>(
+    pairings: &HashMap<String, String>,
+    server: &ServerInfo,
+    instances: &'a [Instance],
+) -> Option<&'a Instance> {
+    if pairings.contains_key(server.root.to_string_lossy().as_ref()) {
+        return None;
     }
     guess_pairing(&server.name, instances)
 }
 
-/// Every server that runs the instance at `inst_root` (saved pairings and
-/// name guesses alike), in the order of `servers`: one pack can run on
-/// several servers, each compared and synced on its own.
+/// Every server paired with the instance at `inst_root`, in the order of
+/// `servers`: one pack can run on several servers, each compared and synced
+/// on its own.
 pub fn servers_of<'a>(
     pairings: &HashMap<String, String>,
     servers: &'a [ServerInfo],
@@ -73,9 +84,8 @@ pub fn shown_server<'a>(list: &[&'a ServerInfo], picked: Option<&str>) -> Option
 }
 
 /// Takes a server off its pack. It is kept with an empty pack rather than
-/// removed, so a server whose name shares words with the pack isn't paired
-/// again by the name guess (older versions read the empty value as "no
-/// pack" too).
+/// removed, so a server whose name shares words with the pack isn't
+/// suggested for it again.
 pub fn unpair(pairings: &mut HashMap<String, String>, shown: &mut HashMap<String, String>, server_root: &Path) {
     let key = server_root.to_string_lossy().into_owned();
     pairings.insert(key.clone(), String::new());
@@ -187,14 +197,34 @@ pub fn client_mods(inst: &Instance, sync_anyway: &HashSet<u64>) -> anyhow::Resul
         crate::serverpack::annotate(&mut client, inst, sync_anyway)
     });
     fill_jar_icons(&mut client, &inst.mods_dir());
+    // What Modrinth and the jars say about mods CurseForge doesn't tag
+    // (cached, so mostly free after the annotation above).
+    crate::modsides::look_up(inst);
+    settle_sides(&mut client, inst, sync_anyway);
     for m in client.iter_mut().filter(|m| m.off) {
         m.wont_sync = Some(TURNED_OFF.into());
     }
     keep_needed(&mut client, &inst.mods_dir());
-    // The rows' side icons: Modrinth's word on mods CurseForge doesn't tag
-    // (cached, so mostly free after the annotation above).
-    crate::modsides::look_up(inst);
     Ok((client, note))
+}
+
+/// The side a list tags a mod with ([`crate::modsides::side_of`]) is the one
+/// the sync goes by: a mod shown as "Client only" is kept off the server,
+/// not listed to be added. A "Sync anyway" override stands.
+fn settle_sides(mods: &mut [ModInfo], inst: &Instance, sync_anyway: &HashSet<u64>) {
+    use crate::modsides::From;
+    for m in mods.iter_mut().filter(|m| m.side.is_empty()) {
+        let Some(a) = inst.addon_by_file(&m.file_name).filter(|a| !sync_anyway.contains(&a.project_id)) else { continue };
+        let Some(s) = crate::modsides::side_of(a) else { continue };
+        if s.is("client") && m.wont_sync.is_none() {
+            m.wont_sync = Some(match s.from {
+                From::CurseForge => "Tagged client-only on CurseForge",
+                From::Modrinth => "Client-only on Modrinth",
+                From::Jar => "Client-only (from the jar)",
+            }.into());
+        }
+        m.side = s.side;
+    }
 }
 
 /// A mod another synced mod needs goes to the server too, whatever held it
@@ -2311,9 +2341,9 @@ mod tests {
         assert_eq!(names, ["DrunkGamblers", "dg"]);
         assert_eq!(servers_of(&p, &servers, &insts, Path::new("I/other")).len(), 1);
         assert!(servers_of(&p, &servers, &insts, Path::new("I/none")).is_empty());
-        // A name guess counts too, like `paired`.
+        // A name guess is only an offer, never a pairing.
         let guessed = vec![srv("ATM10 survival", "S/guess")];
-        assert_eq!(servers_of(&HashMap::new(), &guessed, &insts, Path::new("I/atm10")).len(), 1);
+        assert!(servers_of(&HashMap::new(), &guessed, &insts, Path::new("I/atm10")).is_empty(), "a name alike is no pairing");
     }
 
     #[test]
@@ -2333,15 +2363,35 @@ mod tests {
         let s = srv("All the Mods 10 server", "S/atm");
         let mut p = HashMap::new();
         let mut shown = HashMap::new();
-        assert!(paired(&p, &s, &insts).is_some(), "guessed by name");
+        assert!(paired(&p, &s, &insts).is_none(), "a name alike is no pairing");
+        assert_eq!(suggested(&p, &s, &insts).map(|i| i.name.as_str()), Some("All the Mods 10"));
         pair(&mut p, &mut shown, &s.root, Path::new("I/atm10"));
         assert_eq!(shown.get("I/atm10").map(String::as_str), Some("S/atm"));
         unpair(&mut p, &mut shown, &s.root);
-        assert!(paired(&p, &s, &insts).is_none(), "an unpaired server isn't guessed again");
+        assert!(paired(&p, &s, &insts).is_none());
+        assert!(suggested(&p, &s, &insts).is_none(), "an unpaired server isn't offered again");
         assert!(shown.is_empty());
         // Pairing again works.
         pair(&mut p, &mut shown, &s.root, Path::new("I/atm10"));
         assert!(paired(&p, &s, &insts).is_some());
+        assert!(suggested(&p, &s, &insts).is_none(), "nothing to offer once paired");
+    }
+
+    #[test]
+    fn a_mod_tagged_client_only_is_kept_off_not_added() {
+        let mut pack = inst_at("Pack", "I/pack");
+        pack.addons = [(1, "shade.jar", "client"), (2, "mine.jar", "client"), (3, "ore.jar", "both")]
+            .map(|(id, file, env)| crate::instances::Addon { project_id: id, file_name: file.into(), env: env.into(), from_pack: true, ..Default::default() })
+            .into();
+        // The scan and the server pack left the side open.
+        let mut mods: Vec<ModInfo> = pack.addons.iter().map(|a| ModInfo { file_name: a.file_name.clone(), ..Default::default() }).collect();
+        settle_sides(&mut mods, &pack, &HashSet::from([2]));
+        let diff = diff_mods(&mods, &[]);
+        let group = |file: &str| Group::of(diff.iter().find(|d| d.client.as_ref().is_some_and(|c| c.file_name == file)).unwrap());
+        assert_eq!(group("shade.jar"), Group::KeptOff);
+        assert_eq!(mods[0].side, "client");
+        assert_eq!(group("mine.jar"), Group::Add, "the player said to sync it anyway");
+        assert_eq!(group("ore.jar"), Group::Add);
     }
 
     #[test]

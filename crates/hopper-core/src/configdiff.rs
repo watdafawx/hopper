@@ -88,6 +88,9 @@ pub struct ConfigDiff {
     pub server_files: usize,
     /// The files that matched, sorted.
     pub same_files: Vec<String>,
+    /// Those of `same_files` that only match by size: their contents weren't
+    /// compared (a quick compare, or a file too big or unreadable).
+    pub unread: HashSet<String>,
     /// Whether [`classify`] has run.
     pub classified: bool,
 }
@@ -326,13 +329,17 @@ pub fn compare(
         }
         _ => None,
     };
+    let unread = Mutex::new(HashSet::new());
+    if !deep {
+        unread.lock().unwrap().extend(equal.iter().map(|(rel, _, _)| rel.clone()));
+    }
     if deep && !equal.is_empty() {
         let done = std::sync::atomic::AtomicUsize::new(0);
         let changed = Mutex::new(Vec::new());
         let (chunk, total) = (equal.len().div_ceil(12), equal.len());
         std::thread::scope(|sc| {
             for part in equal.chunks(chunk) {
-                let (done, changed, c_root, s_root, rh) = (&done, &changed, &c_root, &s_root, &remote_hashes);
+                let (done, changed, unread, c_root, s_root, rh) = (&done, &changed, &unread, &c_root, &s_root, &remote_hashes);
                 sc.spawn(move || {
                     for (rel, cs, ss) in part {
                         let a = hash(&c_root.join(rel), *cs);
@@ -340,11 +347,15 @@ pub fn compare(
                             Some(h) => h.get(rel).cloned(),
                             None => hash(&s_root.join(rel), *ss),
                         };
-                        if matches!((&a, &b), (Some(a), Some(b)) if a != b) {
-                            changed
+                        match (a, b) {
+                            (Some(a), Some(b)) if a != b => changed
                                 .lock()
                                 .unwrap()
-                                .push(FileDiff::new(rel.clone(), FileStatus::Modified, cs.size, ss.size));
+                                .push(FileDiff::new(rel.clone(), FileStatus::Modified, cs.size, ss.size)),
+                            (Some(_), Some(_)) => {}
+                            _ => {
+                                unread.lock().unwrap().insert(rel.clone());
+                            }
                         }
                         let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                         if n % 50 == 0 {
@@ -379,6 +390,7 @@ pub fn compare(
         client_files: c.len(),
         server_files: s.len(),
         same_files,
+        unread: unread.into_inner().unwrap(),
         classified: false,
     }
 }
@@ -1253,6 +1265,8 @@ mod tests {
             ]
         );
         assert_eq!(quick.same, 2);
+        // a.toml differs, but only its size was looked at: never "identical".
+        assert!(quick.unread.contains("a.toml") && quick.unread.contains("same.txt"));
         forget_walk(&c.join("config"));
         forget_walk(&s.join("config"));
         let deep = compare(&c, &s, "config", true, &|_, _| {});
@@ -1262,6 +1276,7 @@ mod tests {
                 .any(|f| f.rel == "a.toml" && f.status == FileStatus::Modified)
         );
         assert_eq!(deep.same, 1);
+        assert!(deep.unread.is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 
