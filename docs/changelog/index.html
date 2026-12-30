@@ -148,6 +148,27 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-135-0"><div class="relhead"><h2>Hopper 0.135.0 &middot; Hopper Server 0.108.0</h2><span class="when">30 Dec 2026</span></div>
+<article class="cl">
+      <h3>One server view</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>An instance&rsquo;s Server tab was a smaller, different copy of the Servers page.</dd><dt>After</dt><dd>Both show the same header, tabs and notices.</dd></dl>
+      <p><a href="img/0.135.0-server-tab-before.jpg"><img src="img/t/0.135.0-server-tab-before.jpg" alt="The old Server tab" width="640" height="142" loading="lazy"></a></p>
+      <p><a href="img/0.135.0-server-tab-after.jpg"><img src="img/t/0.135.0-server-tab-after.jpg" alt="The new Server tab" width="640" height="172" loading="lazy"></a></p>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Seen on test servers. Not checked in the light theme.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Far fewer &ldquo;didn&rsquo;t answer&rdquo; errors</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>Slow update checks and frequent requests left the server looking unreachable.</dd><dt>After</dt><dd>Update checks run on the server, one missed answer is asked again, and the server is asked less often.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Seen on a test server. Why some update checks are slow is still unknown.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Config values become dropdowns</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>Values listed in a description had to be typed.</dd><dt>After</dt><dd>They are a dropdown, with &ldquo;Custom&hellip;&rdquo; for anything else.</dd></dl>
+      <p><a href="img/0.135.0-dropdowns.jpg"><img src="img/t/0.135.0-dropdowns.jpg" alt="Config dropdowns" width="640" height="400" loading="lazy"></a></p>
+      <div><span class="tag ok">seen on screen</span><ul class="tested"><li>Checked on test files in both apps. A list of two bare words turns into a text box after a custom value is saved.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Sync, History and backups</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>Undo could miss on a server, put-back mods left no trace, and Minecraft&rsquo;s temporary files made backups warn.</dd><dt>After</dt><dd>Undo only touches what you agreed to, History shows what was put back, and backups skip those temporary files.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Covered by automated tests; the undo messages were seen in both apps. The backup change was not run against a live server.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-134-0"><div class="relhead"><h2>Hopper 0.134.0 &middot; Hopper Server 0.107.3</h2><span class="when">30 Dec 2026</span></div>
 <article class="cl">
       <h3>&ldquo;Never sync&rdquo; is kept for each server</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>One list covered every server, so leaving a mod out for one pack left it out for all.</dd><dt>After</dt><dd>Each server has its own list. A tick box adds a mod to all of them. Older lists still apply everywhere.</dd></dl>
