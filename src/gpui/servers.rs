@@ -1266,18 +1266,18 @@ const TAB_DATAPACKS: usize = 12;
 /// Every tab, in the order both pages show them.
 const TABS: [usize; 13] = [
     TAB_OVERVIEW,
-    TAB_SYNC,
     TAB_CONSOLE,
     TAB_LOGS,
+    TAB_FILES,
     TAB_MODS,
     TAB_CONFIGS,
     TAB_WORLDS,
     TAB_DATAPACKS,
-    TAB_FILES,
     TAB_PLAYERS,
     TAB_BACKUPS,
     TAB_SCHEDULE,
     TAB_SETTINGS,
+    TAB_SYNC,
 ];
 
 /// The tabs a server has, in order, as codes. A server reached over SFTP /
@@ -3451,13 +3451,14 @@ mod tests {
         let names: Vec<_> = tabs_for(true, false, false).into_iter().map(tab_name).collect();
         assert_eq!(
             names,
-            ["Overview", "Sync", "Console", "Logs & crashes", "Mods", "Configs", "Worlds", "Data packs", "Files", "Players", "Backups", "Schedule", "Settings"]
+            ["Overview", "Console", "Logs & crashes", "Files", "Mods", "Configs", "Worlds", "Data packs", "Players", "Backups", "Schedule", "Settings", "Sync"]
         );
         for (remote, site, hosted) in [(false, true, false), (false, false, true), (false, false, false)] {
             let t = tabs_for(remote, site, hosted);
             let at: Vec<_> = t.iter().map(|c| TABS.iter().position(|x| x == c).unwrap()).collect();
             assert!(at.is_sorted(), "{t:?}");
-            assert_eq!(t[..3], [TAB_OVERVIEW, TAB_SYNC, TAB_CONSOLE]);
+            assert_eq!(t[..2], [TAB_OVERVIEW, TAB_CONSOLE]);
+            assert_eq!(t.last(), Some(&TAB_SYNC));
         }
     }
 
