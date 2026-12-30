@@ -148,6 +148,27 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-134-0"><div class="relhead"><h2>Hopper 0.134.0 &middot; Hopper Server 0.107.3</h2><span class="when">30 Dec 2026</span></div>
+<article class="cl">
+      <h3>&ldquo;Never sync&rdquo; is kept for each server</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>One list covered every server, so leaving a mod out for one pack left it out for all.</dd><dt>After</dt><dd>Each server has its own list. A tick box adds a mod to all of them. Older lists still apply everywhere.</dd></dl>
+      <p><a href="img/0.134.0-never-list.jpg"><img src="img/t/0.134.0-never-list.jpg" alt="The list, saying which entry applies everywhere" width="640" height="400" loading="lazy"></a></p>
+      <p><a href="img/0.134.0-never-card.jpg"><img src="img/t/0.134.0-never-card.jpg" alt="The mod&rsquo;s card names the server" width="640" height="400" loading="lazy"></a></p>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Seen on two test servers. Not checked in the light theme.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>A needed library is no longer left off the server</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>A library left out of a pack&rsquo;s server files stayed off the server even when a synced mod needed it, and the server crashed.</dd><dt>After</dt><dd>It is sent along. A crash card names the missing mod once.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Covered by automated tests; seen in both apps.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Crash help leads with the mod whose code failed</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>A mod could be listed first only because it was added recently.</dd><dt>After</dt><dd>The mod whose code threw the error leads; the recent one is still offered.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Checked against a real crash report and automated tests. That card was not viewed on screen.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Mod names on the Servers page open beside it</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>Clicking one showed the server&rsquo;s folder as a pack in the Library, at 0 KB.</dd><dt>After</dt><dd>The mod&rsquo;s page opens beside the server.</dd></dl>
+      <p><a href="img/0.134.0-mod-beside.jpg"><img src="img/t/0.134.0-mod-beside.jpg" alt="The mod page beside the server" width="640" height="400" loading="lazy"></a></p>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Seen on a test server.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-133-2"><div class="relhead"><h2>Hopper 0.133.2 &middot; Hopper Server 0.107.2</h2><span class="when">30 Dec 2026</span></div>
 <article class="cl">
       <h3>Adding a mod no longer fails after the download</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>A mod could download and then be refused because of what its file says it runs on.</dd><dt>After</dt><dd>It is added and marked &ldquo;May not work&rdquo; in the Mods tab, with the reason on hover. Fewer mods are doubted in the first place.</dd></dl>
