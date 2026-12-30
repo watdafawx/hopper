@@ -768,8 +768,7 @@ impl SyncPanel {
         use std::hash::{Hash, Hasher};
         let store = self.store.read(cx);
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        store.server_rev().hash(&mut h);
-        self.server.as_ref().map(|r| store.server_files_rev(r)).hash(&mut h);
+        self.server.as_ref().map(|r| (store.server_rev(r), store.server_files_rev(r))).hash(&mut h);
         // Mods changed on the server's own page (Hopper Server sends a
         // fingerprint of its mods folder with each poll).
         self.server.as_ref().and_then(|r| store.panel_stats(r)).and_then(|p| p.mods_stamp).hash(&mut h);

@@ -368,6 +368,9 @@ impl Store {
     /// After a change on a Hopper Server (here or elsewhere): fetch its list
     /// again, when it's shown.
     pub(super) fn refetch_server_mods(&mut self, root: &Path) {
+        if let Some(r) = remote(root) {
+            hopper::hopperd::forget_mods(&r);
+        }
         if self.is_server_list(root)
             && let Some(r) = remote(root)
         {

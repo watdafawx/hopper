@@ -1963,7 +1963,7 @@ impl ServersView {
     /// Reads `server`'s server pack record for the header (again after the
     /// app changed the server's files).
     fn want_marker(&self, server: &ServerInfo, cx: &mut Context<Self>) {
-        let rev = self.store.read(cx).server_rev();
+        let rev = self.store.read(cx).server_rev(&server.root);
         let mut markers = self.pack_markers.borrow_mut();
         if markers.get(&server.root).is_some_and(|(r, _)| *r == rev) {
             return;

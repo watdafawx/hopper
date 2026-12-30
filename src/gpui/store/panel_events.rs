@@ -91,14 +91,12 @@ impl Store {
                 }
             }
         }
-        if by_root.iter().any(|(_, a)| a.iter().any(|x| x == "mods" || x == "*")) {
-            // The Sync tab compares the paired pack again.
-            self.server_rev += 1;
-        }
         for (root, mut areas) in by_root {
             areas.sort();
             areas.dedup();
             if areas.iter().any(|a| a == "mods" || a == "*") {
+                // The Sync tab compares the paired pack again.
+                *self.server_revs.entry(root.clone()).or_default() += 1;
                 self.refetch_server_mods(&root);
             }
             cx.emit(StoreEvent::PanelChanged(root, areas));

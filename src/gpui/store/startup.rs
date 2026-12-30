@@ -188,6 +188,7 @@ impl Store {
             _ping_watch: None,
             _self_update_watch: None,
             server_rev: 0,
+            server_revs: HashMap::new(),
             waiting: HashMap::new(),
             peer_hub: None,
             peer_error: None,

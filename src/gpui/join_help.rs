@@ -157,6 +157,9 @@ impl Store {
     /// config, a server mod edit): every pack paired with it is compared again
     /// now.
     pub fn server_files_changed(&mut self, server_root: &Path) {
+        if let Some(r) = self.server(server_root).and_then(|s| s.remote.as_ref()) {
+            hopper::hopperd::forget_mods(r);
+        }
         *self.joins.server_files.entry(server_root.to_path_buf()).or_default() += 1;
         self.refresh_pre_joins();
     }
@@ -196,7 +199,7 @@ impl Store {
             hopper::rigsync::JoinInputs {
                 inst: Some(inst),
                 server_root: Some(&server.root),
-                server_rev: self.server_rev().wrapping_mul(1 << 20).wrapping_add(ours),
+                server_rev: self.server_rev(server_root).wrapping_mul(1 << 20).wrapping_add(ours),
                 mods_stamp: stats.and_then(|p| p.mods_stamp),
                 pack_rev: self.pack_files_rev(root),
                 running,

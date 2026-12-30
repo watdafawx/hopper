@@ -283,8 +283,10 @@ impl Store {
         cx.notify();
     }
 
-    pub fn server_rev(&self) -> u64 {
-        self.server_rev
+    /// Goes up when the server in `root` may have changed: with the whole
+    /// list, or with what its own panel says about it.
+    pub fn server_rev(&self, root: &Path) -> u64 {
+        self.server_rev + self.server_revs.get(root).copied().unwrap_or(0)
     }
 
     pub fn servers(&self) -> &[ServerInfo] {

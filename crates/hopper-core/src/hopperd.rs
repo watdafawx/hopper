@@ -658,6 +658,152 @@ fn pause_for(base: &str, secs: u64) {
     PAUSED.lock().unwrap_or_else(|e| e.into_inner()).insert(base.to_string(), Instant::now() + Duration::from_secs(secs.clamp(1, 60)));
 }
 
+/// How long a kept mod list may stand when nothing says it changed: a
+/// Hopper Server too old to send change events says nothing when only a
+/// mod's record (its side, its name) changed.
+const MOD_LIST_FOR: Duration = Duration::from_secs(600);
+
+/// One server's `mods?off=1` answer, shared by everything that compares with
+/// it. It stands while the server's mods folder has the same fingerprint and
+/// no change was heard of ([`forget_mods`]); each new look asks only for the
+/// fingerprint.
+#[derive(Default)]
+struct ModList {
+    /// Goes up with each change heard of.
+    changes: std::sync::atomic::AtomicU64,
+    /// Held while asking, so views that ask at once wait for one answer.
+    kept: std::sync::Mutex<ModsKept>,
+}
+
+#[derive(Default)]
+struct ModsKept {
+    /// The list, its fingerprint, the `changes` it was read at, and when.
+    list: Option<(Vec<ModInfo>, Option<u64>, u64, Instant)>,
+    /// When the panel was last asked, and why that failed if it did.
+    asked: Option<(Instant, Option<String>)>,
+}
+
+impl ModList {
+    fn get(
+        &self,
+        stamp: impl FnOnce() -> anyhow::Result<Option<u64>>,
+        read: impl FnOnce() -> anyhow::Result<Vec<ModInfo>>,
+    ) -> anyhow::Result<Vec<ModInfo>> {
+        let wanted = Instant::now();
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let changes = self.changes.load(std::sync::atomic::Ordering::SeqCst);
+        let ModsKept { list, asked } = &mut *kept;
+        let good = list.as_ref().filter(|(_, _, c, at)| *c == changes && at.elapsed() < MOD_LIST_FOR);
+        // Someone else asked after this call began: that answer is as new.
+        if let Some((at, failed)) = asked
+            && *at >= wanted
+        {
+            match (failed, good) {
+                (Some(why), _) => bail!("{why}"),
+                (None, Some((mods, ..))) => return Ok(mods.clone()),
+                (None, None) => {}
+            }
+        }
+        let now = Instant::now();
+        let got = stamp().and_then(|s| match good {
+            Some((mods, was, ..)) if s.is_some() && *was == s => Ok((mods.clone(), None)),
+            _ => read().map(|mods| (mods.clone(), Some((mods, s, changes, now)))),
+        });
+        match got {
+            Ok((mods, fresh)) => {
+                if fresh.is_some() {
+                    *list = fresh;
+                }
+                *asked = Some((now, None));
+                Ok(mods)
+            }
+            Err(e) => {
+                // "Slow down" keeps its own kind of error for each caller:
+                // asking again is refused here, without the panel.
+                *asked = Refused::slow_down(&e).is_none().then(|| (Instant::now(), Some(format!("{e:#}"))));
+                Err(e)
+            }
+        }
+    }
+}
+
+static MOD_LISTS: std::sync::LazyLock<std::sync::Mutex<HashMap<(String, String), std::sync::Arc<ModList>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn mod_list(base: &str, id: &str) -> std::sync::Arc<ModList> {
+    MOD_LISTS.lock().unwrap_or_else(|e| e.into_inner()).entry((base.to_string(), id.to_string())).or_default().clone()
+}
+
+/// The server's mods changed (here, or its panel says so): the kept list is
+/// read again the next time it's wanted.
+pub fn forget_mods(r: &Remote) {
+    mod_list(&base_url(&r.base), &r.id).changes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(test)]
+mod mod_list_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+
+    #[test]
+    fn views_share_one_mod_list_until_the_mods_change() {
+        let (l, reads) = (ModList::default(), AtomicU32::new(0));
+        let read = || {
+            reads.fetch_add(1, SeqCst);
+            Ok(vec![ModInfo::default()])
+        };
+        let get = |s: Option<u64>| l.get(|| Ok(s), read).unwrap().len();
+        assert_eq!((get(Some(1)), get(Some(1)), reads.load(SeqCst)), (1, 1, 1));
+        // Another fingerprint, or a change that left the jars alone.
+        get(Some(2));
+        assert_eq!(reads.load(SeqCst), 2);
+        l.changes.fetch_add(1, SeqCst);
+        get(Some(2));
+        get(Some(2));
+        assert_eq!(reads.load(SeqCst), 3);
+        // A panel that sends no fingerprint is read each time.
+        get(None);
+        get(None);
+        assert_eq!(reads.load(SeqCst), 5);
+    }
+
+    #[test]
+    fn views_that_ask_at_once_wait_for_one_answer() {
+        let ask = |fails: bool| {
+            let (l, stamps, reads) = (ModList::default(), AtomicU32::new(0), AtomicU32::new(0));
+            let all = std::sync::Barrier::new(8);
+            std::thread::scope(|s| {
+                for _ in 0..8 {
+                    s.spawn(|| {
+                        all.wait();
+                        let r = l.get(
+                            || {
+                                stamps.fetch_add(1, SeqCst);
+                                // Long enough for the others to be waiting.
+                                std::thread::sleep(Duration::from_millis(300));
+                                if fails { bail!("no reply came") }
+                                Ok(Some(1))
+                            },
+                            || {
+                                reads.fetch_add(1, SeqCst);
+                                Ok(Vec::new())
+                            },
+                        );
+                        assert_eq!(r.is_err(), fails);
+                    });
+                }
+            });
+            (stamps.load(SeqCst), reads.load(SeqCst))
+        };
+        // (One that comes just after the first asked looks at the
+        // fingerprint once more, for all the rest.)
+        let (stamps, reads) = ask(false);
+        assert!(stamps <= 2 && reads == 1, "{stamps} {reads}");
+        // One that ran out of time isn't waited out eight times in a row.
+        assert_eq!(ask(true), (1, 0));
+    }
+}
+
 /// Which of a client's agents a request goes through.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lane {
@@ -909,10 +1055,17 @@ impl Client {
         Ok(serde_json::from_value(v["mods"].clone())?)
     }
 
-    /// [`Client::mods`] with the jars turned off (`off` set).
+    /// [`Client::mods`] with the jars turned off (`off` set). The list is
+    /// megabytes on a big pack and several views compare with it after each
+    /// change, so they share one answer (see [`ModList`]).
     pub fn mods_with_off(&self, id: &str) -> anyhow::Result<Vec<ModInfo>> {
-        let v = self.get(&format!("/servers/{}/mods?off=1", enc(id)))?;
-        Ok(serde_json::from_value(v["mods"].clone())?)
+        mod_list(&self.base, id).get(
+            || Ok(self.get(&Self::server_path(id, ""))?["mods_stamp"].as_u64()),
+            || {
+                let mut v = self.get(&format!("/servers/{}/mods?off=1", enc(id)))?;
+                Ok(serde_json::from_value(v["mods"].take())?)
+            },
+        )
     }
 
     /// The server's last crash, read by the panel from its logs.
