@@ -1366,12 +1366,9 @@ impl ServersView {
     pub fn new(store: Entity<Store>, dock: Option<Entity<crate::browse::BrowseView>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let embedded = dock.is_some();
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter jars"));
-        let control = cx.new(|cx| {
-            let mut c = ServerControl::new(store.clone(), window, cx);
-            // The Servers page is about the server: the full rate.
-            c.set_active(!embedded, cx);
-            c
-        });
+        // It starts at the idle rate: `shown` (the Servers page) and
+        // `opened` (the Server tab) turn the full one on.
+        let control = cx.new(|cx| ServerControl::new(store.clone(), window, cx));
         let sync = cx.new(|cx| SyncPanel::new(store.clone(), control.clone(), window, cx));
         let strip = cx.new(|cx| crate::server_crash::CrashStrip::new(store.clone(), cx));
         let subs = vec![
