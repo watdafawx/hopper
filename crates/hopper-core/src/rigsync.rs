@@ -200,19 +200,21 @@ pub fn client_mods(inst: &Instance, sync_anyway: &HashSet<u64>) -> anyhow::Resul
     // What Modrinth and the jars say about mods CurseForge doesn't tag
     // (cached, so mostly free after the annotation above).
     crate::modsides::look_up(inst);
-    settle_sides(&mut client, inst, sync_anyway);
+    let tagged = settle_sides(&mut client, inst, sync_anyway);
     for m in client.iter_mut().filter(|m| m.off) {
         m.wont_sync = Some(TURNED_OFF.into());
     }
-    keep_needed(&mut client, &inst.mods_dir());
+    keep_needed(&mut client, &inst.mods_dir(), &tagged);
     Ok((client, note))
 }
 
 /// The side a list tags a mod with ([`crate::modsides::side_of`]) is the one
 /// the sync goes by: a mod shown as "Client only" is kept off the server,
-/// not listed to be added. A "Sync anyway" override stands.
-fn settle_sides(mods: &mut [ModInfo], inst: &Instance, sync_anyway: &HashSet<u64>) {
+/// not listed to be added. A "Sync anyway" override stands. Returns the files
+/// whose "client" is only a site's tag, which [`keep_needed`] may overrule.
+fn settle_sides(mods: &mut [ModInfo], inst: &Instance, sync_anyway: &HashSet<u64>) -> HashSet<String> {
     use crate::modsides::From;
+    let mut tagged = HashSet::new();
     for m in mods.iter_mut().filter(|m| m.side.is_empty()) {
         let Some(a) = inst.addon_by_file(&m.file_name).filter(|a| !sync_anyway.contains(&a.project_id)) else { continue };
         let Some(s) = crate::modsides::side_of(a) else { continue };
@@ -223,21 +225,32 @@ fn settle_sides(mods: &mut [ModInfo], inst: &Instance, sync_anyway: &HashSet<u64
                 From::Jar => "Client-only (from the jar)",
             }.into());
         }
+        if s.is("client") && s.from != From::Jar {
+            tagged.insert(m.file_name.clone());
+        }
         m.side = s.side;
     }
+    tagged
 }
 
 /// A mod another synced mod needs goes to the server too, whatever held it
 /// back: without it the server doesn't start. A server pack lists a renamed
 /// library under its old file name, so it looked left out by the pack's
-/// author. Client-only and turned-off mods stay where they are.
-fn keep_needed(mods: &mut [ModInfo], mods_dir: &Path) {
+/// author. A CurseForge or Modrinth "client" tag (`tagged`) gives way too:
+/// authors get it wrong. Jars that say client and turned-off mods stay.
+fn keep_needed(mods: &mut [ModInfo], mods_dir: &Path, tagged: &HashSet<String>) {
     let files = |held: bool| -> Vec<String> {
-        mods.iter().filter(|m| !m.off && m.side != "client" && m.wont_sync.is_some() == held).map(|m| m.file_name.clone()).collect()
+        mods.iter()
+            .filter(|m| !m.off && (m.side != "client" || tagged.contains(&m.file_name)) && m.wont_sync.is_some() == held)
+            .map(|m| m.file_name.clone())
+            .collect()
     };
     let needed = crate::deps::needed_from(mods_dir, &files(false), &files(true));
     for m in mods.iter_mut().filter(|m| needed.contains(&m.file_name)) {
         m.wont_sync = None;
+        if tagged.contains(&m.file_name) {
+            m.side = "both".into();
+        }
     }
 }
 
@@ -2375,6 +2388,29 @@ mod tests {
         pair(&mut p, &mut shown, &s.root, Path::new("I/atm10"));
         assert!(paired(&p, &s, &insts).is_some());
         assert!(suggested(&p, &s, &insts).is_none(), "nothing to offer once paired");
+    }
+
+    #[test]
+    fn a_library_wrongly_tagged_client_still_goes_with_the_mod_that_needs_it() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        for (id, toml) in [("user", "[[dependencies.user]]\nmodId=\"lib\"\ntype=\"required\"\n"), ("lib", ""), ("shade", "")] {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(tmp.path().join(format!("{id}.jar"))).unwrap());
+            z.start_file("META-INF/neoforge.mods.toml", zip::write::SimpleFileOptions::default()).unwrap();
+            write!(z, "modLoader=\"javafml\"\n[[mods]]\nmodId=\"{id}\"\nversion=\"1.0\"\n{toml}").unwrap();
+            z.finish().unwrap();
+        }
+        let mut mods: Vec<ModInfo> = ["user", "lib", "shade"]
+            .map(|id| ModInfo { file_name: format!("{id}.jar"), ..Default::default() })
+            .into();
+        let tagged: HashSet<String> = ["lib.jar".to_string(), "shade.jar".to_string()].into();
+        for m in mods.iter_mut().filter(|m| tagged.contains(&m.file_name)) {
+            m.side = "client".into();
+            m.wont_sync = Some("Tagged client-only on CurseForge".into());
+        }
+        keep_needed(&mut mods, tmp.path(), &tagged);
+        assert_eq!((mods[1].wont_sync.as_deref(), mods[1].side.as_str()), (None, "both"));
+        assert_eq!((mods[2].wont_sync.is_some(), mods[2].side.as_str()), (true, "client"), "nothing needs it");
     }
 
     #[test]
