@@ -46,6 +46,12 @@ pub fn is_pass_through(id: &str) -> bool {
 /// reads as air).
 static TAB_MISSING: LazyLock<Regex> = LazyLock::new(|| re(r"Itemstack \d+ (\S+) does not exist in tab's list"));
 
+/// The item a mod wanted to sit beside in a creative tab, when the game has
+/// it but that tab doesn't list it.
+pub fn tab_item(error: &str) -> Option<&str> {
+    TAB_MISSING.captures(error).and_then(|m| m.get(1)).map(|m| m.as_str()).filter(|i| *i != "minecraft:air")
+}
+
 /// A plain explanation for the mod whose code threw a known error, with
 /// what to do.
 pub fn explain(error: &str) -> Option<String> {

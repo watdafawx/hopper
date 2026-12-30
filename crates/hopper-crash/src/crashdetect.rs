@@ -2172,6 +2172,7 @@ fn analyze(
         }
     }
     if engine {
+        tab_mismatch(facts, text, &mut suspects, &root.join("mods"), mods, ids);
         loading_race(facts, text, &mut suspects, &root.join("mods"), mods, ids);
     }
     // What the loader names may say which other mod it wanted: if that one
@@ -2500,6 +2501,28 @@ fn mixin_target(facts: &dyn crate::modfacts::ModFacts, root: &Path, text: &str, 
         b.facts.retain(|f| f.rule != crate::crashengine::HINT);
         b.facts.insert(0, Fact { rule: MIXIN_TARGET.into(), weight: 0, text: b_why });
     }
+}
+
+/// A mod that puts its items beside another mod's item, which that mod's
+/// version doesn't list in the tab: the two don't match (an add-on made for
+/// an older version of its base mod), so both are named.
+fn tab_mismatch(facts: &dyn crate::modfacts::ModFacts, text: &str, suspects: &mut [Suspect], dir: &Path, mods: &[String], ids: &impl Fn(&str) -> Vec<String>) {
+    let Some(error) = crate::crashtrace::report_error(text) else { return };
+    let Some(item) = crate::crashtrace::tab_item(&error) else { return };
+    let Some((ns, _)) = item.split_once(':') else { return };
+    let Some(other) = mods.iter().find(|m| m.ends_with(".jar") && ids(m).iter().any(|i| i == ns)) else { return };
+    // The one that threw, and only where the item is another mod's.
+    let Some(s) = suspects.iter_mut().find(|s| s.certainty == Certainty::Certain && !s.knock_on && s.file_name != *other && s.why.contains(item)) else { return };
+    let (name, oname) = (jar_name_with(facts, dir, &s.file_name), jar_name_with(facts, dir, other));
+    let version = facts.own_version(&dir.join(other));
+    let ofull = format!("{oname} {version}").trim_end().to_string();
+    s.why = format!("{name} puts its items in a creative tab next to {item}, which {ofull} doesn't list there, so the two don't match. A setting in {oname} can also take it out of the tab.");
+    s.steps = vec![
+        format!("Turn off {name}. {oname} can stay."),
+        format!("Or change {oname} back to an older version: {name} may have been made for one."),
+    ];
+    s.partner = Some(Partner { file_name: other.clone(), name: oname, version });
+    s.facts.insert(0, Fact { rule: crate::crashengine::MISMATCH.into(), weight: 0, text: s.why.clone() });
 }
 
 /// Both mods of a [`crate::crashengine::redirect_clashes`] pair, each with a
@@ -5320,6 +5343,33 @@ Details:
             z.write_all(b"\xca\xfe\xba\xbe").unwrap();
         }
         z.finish().unwrap();
+    }
+
+    /// An add-on inserts beside an item its base mod stopped listing in its
+    /// creative tab (Enigmatic Delicacy beside Legacy Plus 1.1.3's bottle).
+    #[test]
+    fn a_tab_item_the_base_mod_no_longer_lists_names_both() {
+        let report = "---- Minecraft Crash Report ----\nDescription: Exception in server tick loop\n\n\
+net.neoforged.fml.ModLoadingException: Loading errors encountered:\n\
+\t- Addon (addon) encountered an error while dispatching the net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent event\n\
+\t  java.lang.IllegalArgumentException: Itemstack 1 base:bottle does not exist in tab's list\n\n\
+\tat java.base/java.lang.Thread.run(Thread.java:1583) [?:?] {}\n";
+        let root = std::env::temp_dir().join(format!("hopper-crash-tabmismatch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["crash-reports", "logs", "mods"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let dir = root.join("mods");
+        fake_jar(&dir.join("addon.jar"), "addon", "Addon", "1.0");
+        fake_jar(&dir.join("base.jar"), "base", "Base", "1.1.3");
+        let rp = root.join("crash-reports/crash-2026-10-31_12.00.00-client.txt");
+        fs::write(&rp, report).unwrap();
+        let mods = vec!["addon.jar".to_string(), "base.jar".to_string()];
+        let c = from_report(&root, &rp, &mods, |f| crate::modjar::own_ids(&dir.join(f)).0).unwrap();
+        let s = &c.suspects[0];
+        assert_eq!((s.file_name.as_str(), s.partner.as_ref().map(|p| p.file_name.as_str())), ("addon.jar", Some("base.jar")), "{:?}", c.suspects);
+        assert!(s.why.contains("Base 1.1.3 doesn't list there"), "{}", s.why);
+        assert_eq!(verdict(&c, &|s| s.file_name.trim_end_matches(".jar").to_string()), "addon doesn't match Base");
     }
 
     /// Hand-written after a common NeoForge crash: an addon calls a method
