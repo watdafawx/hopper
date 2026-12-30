@@ -226,7 +226,10 @@ impl Store {
         let (server, held) = if hopper::server_flow::auto_sync(was, file.id) { (server, None) } else { (None, server) };
         let host = self.settings.server_host.clone();
         let anyway = self.settings.sync_anyway.clone();
-        let hidden = self.settings.sync_blacklist.clone();
+        let hidden = match &server {
+            Some(s) => self.settings.never_for(&s.root),
+            None => self.settings.sync_blacklist.clone(),
+        };
         let java = hopper::launch::installer_java(Path::new(&self.settings.launcher_dir));
         let panel = match &server {
             Some(s) => hopper::panel::for_server(&self.settings, s),

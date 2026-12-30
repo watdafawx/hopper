@@ -604,7 +604,10 @@ impl Store {
 
     /// A deleted server: its pairing goes with it.
     pub fn forget_server(&mut self, server: &Path) {
-        self.update_settings_quietly(|st| hopper::rigsync::forget_server(&mut st.pairings, &mut st.shown_server, server));
+        self.update_settings_quietly(|st| {
+            hopper::rigsync::forget_server(&mut st.pairings, &mut st.shown_server, server);
+            st.server_never.remove(server.to_string_lossy().as_ref());
+        });
     }
 
     pub fn set_pairing(&mut self, server: &Path, inst: &Path, cx: &mut Context<Self>) {

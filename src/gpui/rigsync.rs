@@ -27,9 +27,11 @@ use hopper::panel::PanelAction;
 use hopper::rigsync::{self, EnvFilter, Filters, Group, Ops, RowAct, SourceFilter, row_key};
 use hopper::server::{ServerInfo, Status};
 use hopper::serverpack::Annotation;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 const ROW_H: f32 = 3.5;
 /// How long after a sync the server's changes are taken as its echo: a
@@ -763,7 +765,7 @@ impl SyncPanel {
 
     /// Every row's group, whatever the filters (blacklisted rows left out).
     fn whole(&self, cx: &App) -> Vec<Group> {
-        let blacklist = &self.store.read(cx).settings().sync_blacklist;
+        let blacklist = &self.never_list(cx);
         let unfiltered = Filters::default();
         match &self.diff {
             Some(Ok(d)) => d.iter().filter(|d| unfiltered.passes(d, blacklist)).map(Group::of).collect(),
@@ -879,6 +881,15 @@ impl SyncPanel {
         anyway.sort();
         anyway.hash(&mut h);
         h.finish()
+    }
+
+    /// What's on the "Never sync" list for the server on show.
+    fn never_list(&self, cx: &App) -> std::collections::HashSet<String> {
+        let st = self.store.read(cx).settings();
+        match &self.server {
+            Some(s) => st.never_for(s),
+            None => st.sync_blacklist.clone(),
+        }
     }
 
     fn pair(&self, cx: &App) -> Option<(ServerInfo, Instance)> {
@@ -1160,7 +1171,7 @@ impl SyncPanel {
         let count = |s: Show| whole.iter().filter(|g| s.has(**g)).count();
         let (same, kept) = (count(Show::InSync), count(Show::Kept));
         let never = match &self.diff {
-            Some(Ok(d)) => rigsync::hidden_mods(d, &self.store.read(cx).settings().sync_blacklist).len(),
+            Some(Ok(d)) => rigsync::hidden_mods(d, &self.never_list(cx)).len(),
             _ => 0,
         };
         let mut counts = vec![format!("{same} in sync")];
@@ -1867,30 +1878,48 @@ impl SyncPanel {
     }
 
     /// "Never sync" asks first: the picked mods go on the list that leaves
-    /// them out of syncing with every server and friend on this PC, until
+    /// them out of syncing with this server (or every one, if ticked), until
     /// they're allowed again (the footer under the list, or the mod's card).
     fn confirm_hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let keys: Vec<String> = self.selected_rows(cx).iter().filter_map(rigsync::blacklist_key).collect();
         if keys.is_empty() {
             return;
         }
+        let Some(server) = self.pair(cx).map(|(s, _)| s) else { return };
         let n = keys.len();
         let view = cx.entity();
+        // Ticked: on every server, not only this one.
+        let everywhere = Rc::new(Cell::new(false));
         window.open_alert_dialog(cx, move |alert, _, _| {
-            let (view, keys) = (view.clone(), keys.clone());
+            let (view, keys, all, root) = (view.clone(), keys.clone(), everywhere.clone(), server.root.clone());
+            let ticked = everywhere.clone();
             alert
                 .title(format!("Never sync {n} mod{}?", if n == 1 { "" } else { "s" }))
                 .description(
-                    "They are left out of syncing with your servers and friends, on every server, and out of the counts. \
-                     Nothing is deleted or changed on the server. You can allow them again from the \"Never sync\" line under the list, or from a mod's card.",
+                    v_flex()
+                        .gap_3()
+                        .child(format!(
+                            "{} left out of syncing with {} and out of the counts. Nothing is deleted or changed on the server. \
+                             You can allow {} again from the \"Never sync\" line under the list, or from a mod's card.",
+                            if n == 1 { "It is" } else { "They are" },
+                            server.name,
+                            if n == 1 { "it" } else { "them" },
+                        ))
+                        .child(Checkbox::new("never-everywhere").label("Also on every other server").checked(ticked.get()).on_change(
+                            move |v: &bool, window, _| {
+                                ticked.set(*v);
+                                window.refresh();
+                            },
+                        )),
                 )
                 .confirm()
                 .ok_text("Never sync")
                 .on_ok(move |_, _, cx| {
                     view.update(cx, |this, cx| {
                         this.selected.clear();
+                        let server = (!all.get()).then_some(root.as_path());
                         this.store.update(cx, |s, cx| {
-                            s.update_settings(|st| st.sync_blacklist.extend(keys.clone()), cx)
+                            s.update_settings(|st| st.add_never(server, keys.clone()), cx)
                         });
                     });
                     true
@@ -3309,7 +3338,7 @@ impl SyncPanel {
         let Some(Ok(diff)) = &self.diff else {
             return Vec::new();
         };
-        let blacklist = &self.store.read(cx).settings().sync_blacklist;
+        let blacklist = &self.never_list(cx);
         diff.iter()
             .filter(|d| self.filters.passes(d, blacklist))
             .collect()
@@ -3324,7 +3353,7 @@ impl SyncPanel {
         }
         let show = self.shown(cx);
         let Some(Ok(diff)) = &self.diff else { return };
-        let blacklist = &self.store.read(cx).settings().sync_blacklist;
+        let blacklist = &self.never_list(cx);
         let mut by_group: Vec<(Group, Vec<usize>)> = Group::ALL.map(|g| (g, Vec::new())).into();
         for (i, d) in diff.iter().enumerate() {
             if self.filters.passes(d, blacklist) && show.has(Group::of(d)) {
@@ -3587,7 +3616,7 @@ impl SyncPanel {
                             .text_sm()
                             .text_color(theme.muted_foreground)
                             .child(format!(
-                                "Never sync ({n}): left out of the counts and of server and friend syncing"
+                                "Never sync ({n}): left out of the counts and of syncing with this server"
                             )),
                     )
                     .child(
@@ -3612,6 +3641,9 @@ impl SyncPanel {
         let icon = self.store.read(cx).image(&h.icon).map(Path::to_path_buf);
         let view = cx.entity();
         let keys = h.keys.clone();
+        // An entry for every server says so: allowing it there frees it everywhere.
+        let everywhere = h.keys.iter().any(|k| self.store.read(cx).settings().sync_blacklist.contains(k));
+        let state = if everywhere { format!("{} · left out on every server", h.state) } else { h.state.clone() };
         let theme = cx.theme();
         h_flex()
             .id(ElementId::Name(format!("never-row:{}", h.file_name).into()))
@@ -3644,7 +3676,7 @@ impl SyncPanel {
                         .ml(rems(0.75)),
                     )
                     // The state line starts under the name, as in the rows above.
-                    .child(widgets::caption(h.state.clone(), cx).text_xs().truncate().ml(rems(2.65))),
+                    .child(widgets::caption(state, cx).text_xs().truncate().ml(rems(2.65))),
             )
             .child(
                 Button::new(ElementId::Name(format!("never-allow:{}", h.file_name).into()))
@@ -3670,7 +3702,7 @@ impl SyncPanel {
             .items_center()
             .child(div().w_6().flex_none())
             .child(div().flex_1().min_w_0().child(widgets::caption(
-                "The list is for this PC: every server and friend sync leaves these mods alone.",
+                "Syncing with this server leaves these mods alone.",
                 cx,
             ).text_xs()))
             .child(
@@ -3686,9 +3718,8 @@ impl SyncPanel {
 
     /// Takes mods off the Never sync list (every entry that hid them).
     fn allow_syncing(&mut self, keys: Vec<String>, cx: &mut Context<Self>) {
-        self.store.update(cx, |s, cx| {
-            s.update_settings(|st| st.sync_blacklist.retain(|k| !keys.contains(k)), cx)
-        });
+        let Some(server) = self.server.clone() else { return };
+        self.store.update(cx, |s, cx| s.update_settings(|st| st.allow_never(&server, &keys), cx));
         cx.notify();
     }
 
@@ -4763,7 +4794,7 @@ pub(crate) fn start_update(store: &Entity<Store>, server: ServerInfo, inst: Inst
     let s = store.read(cx);
     let host = s.settings().server_host.clone();
     let anyway = s.settings().sync_anyway.clone();
-    let hidden = s.settings().sync_blacklist.clone();
+    let hidden = s.settings().never_for(&server.root);
     let java = hopper::launch::installer_java(Path::new(&s.settings().launcher_dir));
     let panel = hopper::panel::for_server(s.settings(), &server);
     // Running: its pages offer a restart once this is done.

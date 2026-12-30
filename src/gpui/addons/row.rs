@@ -175,7 +175,8 @@ impl AddonsView {
             .map(|e| {
                 use hopper::model::DiffStatus::*;
                 // A mod on the Never sync list says so, not a state syncing ignores.
-                if hopper::rigsync::is_hidden(e, &self.store.read(cx).settings().sync_blacklist) {
+                let st = self.store.read(cx).settings();
+                if self.paired.as_ref().is_some_and(|(root, _)| hopper::rigsync::is_hidden(e, &st.never_for(root))) {
                     return (theme.muted_foreground, SharedString::from("Server: on your Never sync list, left out of syncing"));
                 }
                 let (color, text) = match (e.status, &e.skip_reason) {
