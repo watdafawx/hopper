@@ -181,11 +181,11 @@
   const TABS = [
     ['console', 'Console', SquareTerminal],
     ['logs', 'Logs & crashes', Stethoscope],
+    ['files', 'Files', FolderOpen],
     ['mods', 'Mods', Puzzle],
     ['configs', 'Configs', FileCog],
     ['worlds', 'Worlds', Globe],
     ['datapacks', 'Data packs', Database],
-    ['files', 'Files', FolderOpen],
     ['players', 'Players', Users],
     ['backups', 'Backups', Archive],
     ['schedule', 'Schedule', Clock],
