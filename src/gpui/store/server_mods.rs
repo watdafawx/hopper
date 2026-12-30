@@ -149,7 +149,7 @@ fn pack_newer_remote(c: &Client, r: &Remote) -> Option<String> {
 fn updates_remote(r: &Remote, force: bool) -> anyhow::Result<RemoteUpdates> {
     let c = Client::for_remote(r)?;
     // `pack=1`: the pack's own mods too, each marked `pack`.
-    let v = c.get(&Client::server_path(&r.id, if force { "/mods/updates?force=1&pack=1" } else { "/mods/updates?pack=1" }))?;
+    let v = c.mod_updates(&r.id, force)?;
     let id = |v: &Value| match v {
         Value::String(s) => s.parse().unwrap_or(0),
         Value::Number(n) => n.as_u64().unwrap_or(0),
@@ -216,6 +216,11 @@ impl Store {
     /// A server's mod list is shown here (not a Library instance).
     pub fn is_server_list(&self, root: &Path) -> bool {
         self.server_insts.iter().any(|i| i.root == root)
+    }
+
+    /// `root` is a server's, not an instance's.
+    pub fn is_server(&self, root: &Path) -> bool {
+        self.server(root).is_some() || self.is_server_list(root)
     }
 
     /// The list for a server on a Hopper Server couldn't be fetched: why.
@@ -368,6 +373,9 @@ impl Store {
     /// After a change on a Hopper Server (here or elsewhere): fetch its list
     /// again, when it's shown.
     pub(super) fn refetch_server_mods(&mut self, root: &Path) {
+        if let Some(r) = remote(root) {
+            hopper::hopperd::forget_mods(&r);
+        }
         if self.is_server_list(root)
             && let Some(r) = remote(root)
         {

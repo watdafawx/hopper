@@ -517,6 +517,9 @@ pub struct Store {
     _self_update_watch: Option<Task<()>>,
     /// Bumped whenever servers change on disk.
     server_rev: u64,
+    /// Per server, bumped when its Hopper Server says its mods changed (the
+    /// other servers' comparisons stand).
+    server_revs: HashMap<PathBuf, u64>,
     /// Per instance, mods switched while the game holds their jar: what they
     /// turn into once it lets go (`hopper::locked::switches`).
     waiting: HashMap<PathBuf, HashMap<String, bool>>,

@@ -493,7 +493,8 @@ impl Store {
                 self.put_instance(new);
             }
         }
-        let Some(mut full) = self.instance(root).cloned() else {
+        // Only an instance: `instance()` also finds a server's mod list.
+        let Some(mut full) = self.instances.iter().find(|i| i.root == root).cloned() else {
             return Err("That instance is gone.".into());
         };
         // A world the power cut damaged would be covered up by playing.

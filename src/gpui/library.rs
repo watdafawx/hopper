@@ -1249,13 +1249,20 @@ impl LibraryView {
 
     /// Opens a project's page docked beside an instance, on the Mods tab
     /// unless the tab shown already has the panel.
-    pub fn peek(&mut self, root: PathBuf, project: u64, cx: &mut Context<Self>) {
+    ///
+    /// False for a server the Server tab isn't showing: it has no page here.
+    /// Selecting it showed the server as an instance, with a Play button that
+    /// started the game in the server's folder.
+    pub fn peek(&mut self, root: PathBuf, project: u64, cx: &mut Context<Self>) -> bool {
         // The Server tab's page opens it beside itself, about its server too.
         if self.tab == InstTab::Server && self.page.update(cx, |p, cx| p.take_peek(&root, project, cx)) {
-            return;
+            return true;
+        }
+        if self.store.read(cx).is_server(&root) {
+            return false;
         }
         if self.selected.as_ref() != Some(&root) && !self.select(root.clone(), cx) {
-            return;
+            return true;
         }
         if self.tab.class().is_none() && !matches!(self.tab, InstTab::Server | InstTab::Datapacks) {
             self.set_tab(InstTab::Mods, cx);
@@ -1268,6 +1275,7 @@ impl LibraryView {
             }
         });
         cx.notify();
+        true
     }
 
     /// Where the Library is, for back and forward: the instance, its tab

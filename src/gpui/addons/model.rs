@@ -199,7 +199,9 @@ fn fingerprint(store: &Store, root: &Path, class: u32, inst: u64) -> Option<u64>
             j.id.hash(&mut h);
         }
     }
-    (store.server_rev(), store.settings().mods_server_column).hash(&mut h);
+    // The Server column is about the pack's server.
+    let server = store.server_of(root).map_or(root, |s| s.root.as_path());
+    (store.server_rev(server), store.settings().mods_server_column).hash(&mut h);
     for l in store.remote_loose(root) {
         (&l.file, &l.icon).hash(&mut h);
     }
@@ -223,9 +225,9 @@ pub(super) fn hidden_copy(extra: &HashMap<String, Vec<String>>, file: &str) -> b
 
 /// What the Server column was compared for: the server's revision and each
 /// mod's file, state and version.
-fn marks_key(store: &Store, inst: &Instance) -> u64 {
+fn marks_key(store: &Store, inst: &Instance, server: &std::path::Path) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    store.server_rev().hash(&mut h);
+    store.server_rev(server).hash(&mut h);
     for a in &inst.addons {
         (&a.file_name, a.enabled, a.file_id).hash(&mut h);
     }
@@ -505,7 +507,7 @@ impl AddonsView {
         };
         let Some(inst) = store.instance(&root) else { return };
         // Toggling or updating a mod changes the key, not just adding one.
-        let key = marks_key(store, inst);
+        let key = marks_key(store, inst, &server.root);
         if self
             .marks
             .as_ref()

@@ -1046,49 +1046,139 @@ async fn updates(
         let v = shown_offers(v, with_pack);
         return Ok(Json(json!({ "updates": v, "betas": betas_of(&id), "archived": archived, "cached": true, "curseforge": cf::api_key().is_some(), "github_paused": hopper_core::sources::http::pause().map(|p| p.paused_note()) })));
     }
-    let (v, archived, betas) = blocking(move || {
-        // A pack's own jar matched to a stranger's re-upload gets its real
-        // name first, as on desktop: no update may come from the stranger.
-        if cf::api_key().is_some()
-            && let Err(err) = hopper_core::modpack::recheck_override_matches(&e.root)
-        {
-            log::warn!("{}: pack jar names: {err:#}", e.name);
-        }
-        let inst = instance(&e)?;
-        let archived = archived_ids(&inst);
-        let pack = PackMods::of(&inst);
-        // `force=1` is the player pressing the check button (or a change they
-        // just made): GitHub is asked again. Without it, an answer from the
-        // last few minutes may stand.
-        let ups = install::check_updates(&inst, if force { hopper_core::sources::Check::Manual } else { hopper_core::sources::Check::Auto })?;
-        let mut list = offered(&inst, &pack, &ups)
-            .into_iter()
-            .map(|(u, a, pack)| offer_json(&inst, a, u, pack))
-            .collect::<Vec<_>>();
-        let last = checks().as_ref().and_then(|m| m.get(&e.id)).map(|(_, v)| v.clone()).unwrap_or_default();
-        keep_found(&inst, &mut list, &last);
-        refresh_breaks(&inst, &mut list);
-        let betas = install::check_betas(&inst, &ups).unwrap_or_else(|err| {
-            log::warn!("beta check for {}: {err:#}", e.name);
-            Vec::new()
-        });
-        let betas: Vec<Value> = betas
-            .iter()
-            .map(|u| {
-                json!({
-                    "project_id": id_str(u.project_id), "name": u.name, "from_file": u.from, "to": u.versions().1,
-                    "file": u.file.file_name, "file_id": id_str(u.file.id), "date": u.file.file_date,
-                })
+    let title = format!("Checking {} for mod updates", e.name);
+    let work = move || {
+        let root = e.root.clone();
+        let c = CHECKS.one_at_a_time(&e.id, force, || hopper_core::server::mods_stamp(&root), || run_check(&e, force))?;
+        Ok(json!({ "updates": shown_offers(c.offers, with_pack), "betas": c.betas, "archived": c.archived, "cached": false, "curseforge": cf::api_key().is_some(), "github_paused": hopper_core::sources::http::pause().map(|p| p.paused_note()) }))
+    };
+    // `job=1`: a check of a big pack takes longer than a client waits for an
+    // answer, so it follows a job. One that doesn't ask (an older desktop)
+    // waits for the answer as before; giving up loses nothing, since the
+    // check saves what it found itself.
+    if q.get("job").is_some_and(|f| f == "1") {
+        let job = crate::pack_api::spawn(&app, title, move |_| work());
+        return Ok(Json(json!({ "job": job })));
+    }
+    Ok(Json(blocking(work).await?))
+}
+
+/// What a check found: every offer (the pack's own too), the betas and the
+/// projects with an archived file.
+#[derive(Clone)]
+struct Checked {
+    offers: Vec<Value>,
+    archived: Vec<String>,
+    betas: Vec<Value>,
+}
+
+/// The checks under way, by server.
+static CHECKS: std::sync::LazyLock<Running<Checked>> = std::sync::LazyLock::new(Default::default);
+
+struct Running<T>(std::sync::Mutex<HashMap<String, Arc<Run<T>>>>);
+
+struct Run<T> {
+    force: bool,
+    /// The mods folder's fingerprint when it began.
+    stamp: Option<u64>,
+    done: std::sync::Mutex<Option<Result<T, String>>>,
+    ended: std::sync::Condvar,
+}
+
+impl<T> Default for Running<T> {
+    fn default() -> Self {
+        Running(Default::default())
+    }
+}
+
+impl<T: Clone> Running<T> {
+    /// Runs `work` for server `id`, or waits for the one already running and
+    /// takes its answer. One that began with other mods, or without `force`
+    /// when this asks for it, is waited out first: two never run at once.
+    fn one_at_a_time(&self, id: &str, force: bool, stamp: impl Fn() -> Option<u64>, work: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let all = || self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mine = loop {
+            let now = stamp();
+            let other = match all().entry(id.to_string()) {
+                std::collections::hash_map::Entry::Occupied(o) => o.get().clone(),
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    let run = Run { force, stamp: now, done: Default::default(), ended: Default::default() };
+                    break v.insert(Arc::new(run)).clone();
+                }
+            };
+            let done = other.done.lock().unwrap_or_else(|e| e.into_inner());
+            let done = other.ended.wait_while(done, |d| d.is_none()).unwrap_or_else(|e| e.into_inner());
+            if (other.force || !force) && other.stamp == now {
+                return done.clone().unwrap_or_else(|| Err(STOPPED.into())).map_err(anyhow::Error::msg);
+            }
+        };
+        // A panic in `work` must not leave the others waiting for good.
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err(anyhow::anyhow!(STOPPED)));
+        all().remove(id);
+        *mine.done.lock().unwrap_or_else(|e| e.into_inner()) = Some(r.as_ref().map(T::clone).map_err(|e| format!("{e:#}")));
+        mine.ended.notify_all();
+        r
+    }
+}
+
+const STOPPED: &str = "The update check stopped. Try again.";
+
+/// Looks for updates to a server's mods and saves what it found.
+fn run_check(e: &Entry, force: bool) -> anyhow::Result<Checked> {
+    let start = std::time::Instant::now();
+    let mut last_stage = start;
+    let mut stages = String::new();
+    let mut stage = |name: &str| {
+        let now = std::time::Instant::now();
+        stages += &format!(", {name} {} ms", now.duration_since(last_stage).as_millis());
+        last_stage = now;
+    };
+    // A pack's own jar matched to a stranger's re-upload gets its real
+    // name first, as on desktop: no update may come from the stranger.
+    if cf::api_key().is_some()
+        && let Err(err) = hopper_core::modpack::recheck_override_matches(&e.root)
+    {
+        log::warn!("{}: pack jar names: {err:#}", e.name);
+    }
+    stage("pack jar names");
+    let inst = instance(e)?;
+    stage("mod list");
+    let archived = archived_ids(&inst);
+    stage("archived files");
+    let pack = PackMods::of(&inst);
+    // `force=1` is the player pressing the check button (or a change they
+    // just made): GitHub is asked again. Without it, an answer from the
+    // last few minutes may stand.
+    let ups = install::check_updates(&inst, if force { hopper_core::sources::Check::Manual } else { hopper_core::sources::Check::Auto })?;
+    stage("newer files");
+    let mut list = offered(&inst, &pack, &ups)
+        .into_iter()
+        .map(|(u, a, pack)| offer_json(&inst, a, u, pack))
+        .collect::<Vec<_>>();
+    stage("offers and what they break");
+    let last = checks().as_ref().and_then(|m| m.get(&e.id)).map(|(_, v)| v.clone()).unwrap_or_default();
+    keep_found(&inst, &mut list, &last);
+    refresh_breaks(&inst, &mut list);
+    stage("what they break, again");
+    let betas = install::check_betas(&inst, &ups).unwrap_or_else(|err| {
+        log::warn!("beta check for {}: {err:#}", e.name);
+        Vec::new()
+    });
+    let betas: Vec<Value> = betas
+        .iter()
+        .map(|u| {
+            json!({
+                "project_id": id_str(u.project_id), "name": u.name, "from_file": u.from, "to": u.versions().1,
+                "file": u.file.file_name, "file_id": id_str(u.file.id), "date": u.file.file_date,
             })
-            .collect();
-        Ok((list, archived, betas))
-    })
-    .await?;
-    keep_updates(&id, v.clone());
-    archived_cache().insert(id.clone(), (now_secs(), archived.clone()));
-    BETAS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(id.clone(), betas.clone());
-    let v = shown_offers(v, with_pack);
-    Ok(Json(json!({ "updates": v, "betas": betas, "archived": archived, "cached": false, "curseforge": cf::api_key().is_some(), "github_paused": hopper_core::sources::http::pause().map(|p| p.paused_note()) })))
+        })
+        .collect();
+    stage("betas");
+    keep_updates(&e.id, list.clone());
+    archived_cache().insert(e.id.clone(), (now_secs(), archived.clone()));
+    BETAS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(e.id.clone(), betas.clone());
+    log::info!("update check of {}: {} ms for {} mods and {} offers{stages}", e.name, start.elapsed().as_millis(), inst.addons.len(), list.len());
+    Ok(Checked { offers: list, archived, betas })
 }
 
 /// One offer as the update list keeps it and the web UI reads it. `names`
@@ -1289,6 +1379,75 @@ async fn set_cf_key(State(app): State<Arc<App>>, headers: HeaderMap, method: Met
 mod tests {
     use hopper_core::server_mods::mc_for_neoforge;
     use super::is_mod_id;
+
+    #[test]
+    fn one_update_check_of_a_server_at_a_time() {
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        use std::sync::mpsc::channel;
+        let (all, now, most, runs) = (super::Running::<u32>::default(), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0));
+        let work = |hold: std::time::Duration| {
+            most.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
+            std::thread::sleep(hold);
+            now.fetch_sub(1, SeqCst);
+            Ok(runs.fetch_add(1, SeqCst) + 1)
+        };
+        let ms = std::time::Duration::from_millis;
+        // (force of the first, force and fingerprint of the second) -> runs.
+        for (first, second, stamp, want) in [(true, true, 1, 1), (true, false, 1, 1), (false, true, 1, 2), (true, true, 2, 2)] {
+            runs.store(0, SeqCst);
+            let (tx, rx) = channel();
+            std::thread::scope(|s| {
+                let one = s.spawn(|| {
+                    all.one_at_a_time("a", first, || Some(1), || {
+                        tx.send(()).unwrap();
+                        work(ms(150))
+                    })
+                });
+                rx.recv().unwrap();
+                assert_eq!(all.one_at_a_time("a", second, || Some(stamp), || work(ms(1))).unwrap(), want);
+                assert_eq!(one.join().unwrap().unwrap(), 1);
+            });
+            assert_eq!(runs.load(SeqCst), want);
+        }
+        assert_eq!(most.load(SeqCst), 1);
+        // A failure, or a panic, ends its check: the next one runs.
+        assert!(all.one_at_a_time("a", true, || None, || anyhow::bail!("no")).is_err());
+        assert!(all.one_at_a_time("a", true, || None, || panic!("made up")).is_err());
+        assert_eq!(all.one_at_a_time("a", true, || None, || Ok(7)).unwrap(), 7);
+    }
+
+    /// A new desktop follows a job, an older one and the web page wait for
+    /// the answer; both get the same one, and it's kept either way.
+    #[tokio::test]
+    async fn an_update_check_answers_as_a_job_or_at_once() {
+        use crate::cross_origin_tests::{OWN, body, call, cookie_login, panel_with};
+        let t = panel_with(crate::TlsInfo { fingerprint: "AA:BB".into(), ca_pem: String::new() });
+        let root = t.app.servers.get(&t.server).unwrap().root.clone();
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        std::fs::write(root.join("server.properties"), "server-port=1\n").unwrap();
+        let cookie = cookie_login(&t).await;
+        let get = async |path: String| {
+            let (s, _, b) = call("GET", path).origin(OWN).h("cookie", format!("hopperd_session={cookie}")).send(&t).await;
+            assert!(s.is_success(), "{s}");
+            body(&b)
+        };
+        let at = format!("/api/v1/servers/{}/mods/updates?force=1&pack=1", t.server);
+        let plain = get(at.clone()).await;
+        assert!(plain["job"].is_null() && plain["updates"].is_array(), "{plain}");
+        super::forget_updates(&t.server);
+        let job = get(format!("{at}&job=1")).await["job"].as_u64().unwrap();
+        let done = loop {
+            let v = get(format!("/api/v1/jobs/{job}")).await;
+            if v["done"] == true {
+                break v;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        assert_eq!(done["result"], plain);
+        assert!(super::cached_updates(&t.server).is_some());
+        // Known already: no job for it.
+        assert_eq!(get(at.replace("force=1&", "") + "&job=1").await["cached"], true);
+    }
 
     /// Switching off a jar Hopper didn't know lists it first: that isn't
     /// adding it, or History's Undo would take the file off the server.

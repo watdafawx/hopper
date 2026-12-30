@@ -315,6 +315,9 @@ fn trust_for(base: &str, ca: &str) -> Trust {
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
 const REPLY_WAIT: Duration = Duration::from_secs(20);
 const CALL_WAIT: Duration = Duration::from_secs(30);
+/// The same for a mod update check on a Hopper Server that answers only
+/// once it's done.
+const CHECK_WAIT: Duration = Duration::from_secs(120);
 /// How long the first of several guessed addresses may take to connect,
 /// so a wrong guess doesn't hold pairing up.
 const PROBE_WAIT: Duration = Duration::from_secs(5);
@@ -596,7 +599,12 @@ fn reply(resp: anyhow::Result<ureq::http::Response<ureq::Body>>) -> anyhow::Resu
     let mut resp = resp?;
     let status = resp.status().as_u16();
     let retry_after = resp.headers().get("retry-after").and_then(|h| h.to_str().ok()).and_then(|s| s.trim().parse().ok());
-    let text = resp.body_mut().read_to_string().unwrap_or_default();
+    let text = match resp.body_mut().read_to_string() {
+        Ok(t) => t,
+        // Half an answer isn't an empty one.
+        Err(e) if status < 300 => return Err(anyhow::Error::new(e).context("Hopper Server's answer stopped part way")),
+        Err(_) => String::new(),
+    };
     let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     match status {
         200..=299 => Ok(v),
@@ -609,6 +617,32 @@ fn reply(resp: anyhow::Result<ureq::http::Response<ureq::Body>>) -> anyhow::Resu
             msg: v["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("Hopper Server answered {status}")),
         }
         .into()),
+    }
+}
+
+/// The calls to Hopper Servers that fail right now, each since when, so the
+/// log says once that one started failing and once that it answers again, not
+/// every retry in between.
+#[derive(Default)]
+struct Outages(HashMap<String, Instant>);
+
+impl Outages {
+    /// The line to log for a GET of `path` that waited `waited` and ended at
+    /// `now`, if it's news. Only the route: a query can hold what the player
+    /// typed.
+    fn note(&mut self, base: &str, path: &str, err: Option<&anyhow::Error>, waited: Duration, now: Instant) -> Option<String> {
+        let route = format!("GET {base}{}", path.split('?').next().unwrap_or_default());
+        // An older panel without the route answered.
+        let err = err.filter(|e| !Refused::of(e).is_some_and(|r| matches!(r.status, 404 | 405)));
+        match err {
+            Some(_) if self.0.contains_key(&route) => None,
+            Some(e) => {
+                let line = format!("{route} failed after {:.1} s: {e:#}", waited.as_secs_f32());
+                self.0.insert(route, now);
+                Some(line)
+            }
+            None => self.0.remove(&route).map(|since| format!("{route} answers again, after {} s", now.duration_since(since).as_secs())),
+        }
     }
 }
 
@@ -656,6 +690,178 @@ fn pause_left(base: &str) -> Option<u64> {
 /// Leaves `base` alone for `secs` (at least 1, at most a minute).
 fn pause_for(base: &str, secs: u64) {
     PAUSED.lock().unwrap_or_else(|e| e.into_inner()).insert(base.to_string(), Instant::now() + Duration::from_secs(secs.clamp(1, 60)));
+}
+
+/// How long a kept mod list may stand when nothing says it changed: a
+/// Hopper Server too old to send change events says nothing when only a
+/// mod's record (its side, its name) changed.
+const MOD_LIST_FOR: Duration = Duration::from_secs(600);
+
+/// One server's `mods?off=1` answer, shared by everything that compares with
+/// it. It stands while the server's mods folder has the same fingerprint and
+/// no change was heard of ([`forget_mods`]); each new look asks only for the
+/// fingerprint.
+#[derive(Default)]
+struct ModList {
+    /// Goes up with each change heard of.
+    changes: std::sync::atomic::AtomicU64,
+    /// Held while asking, so views that ask at once wait for one answer.
+    kept: std::sync::Mutex<ModsKept>,
+}
+
+#[derive(Default)]
+struct ModsKept {
+    /// The list, its fingerprint, the `changes` it was read at, and when.
+    list: Option<(Vec<ModInfo>, Option<u64>, u64, Instant)>,
+    /// When the panel was last asked, and why that failed if it did.
+    asked: Option<(Instant, Option<String>)>,
+}
+
+impl ModList {
+    fn get(
+        &self,
+        stamp: impl FnOnce() -> anyhow::Result<Option<u64>>,
+        read: impl FnOnce() -> anyhow::Result<Vec<ModInfo>>,
+    ) -> anyhow::Result<Vec<ModInfo>> {
+        let wanted = Instant::now();
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let changes = self.changes.load(std::sync::atomic::Ordering::SeqCst);
+        let ModsKept { list, asked } = &mut *kept;
+        let good = list.as_ref().filter(|(_, _, c, at)| *c == changes && at.elapsed() < MOD_LIST_FOR);
+        // Someone else asked after this call began: that answer is as new.
+        if let Some((at, failed)) = asked
+            && *at >= wanted
+        {
+            match (failed, good) {
+                (Some(why), _) => bail!("{why}"),
+                (None, Some((mods, ..))) => return Ok(mods.clone()),
+                (None, None) => {}
+            }
+        }
+        let now = Instant::now();
+        let got = stamp().and_then(|s| match good {
+            Some((mods, was, ..)) if s.is_some() && *was == s => Ok((mods.clone(), None)),
+            _ => read().map(|mods| (mods.clone(), Some((mods, s, changes, now)))),
+        });
+        match got {
+            Ok((mods, fresh)) => {
+                if fresh.is_some() {
+                    *list = fresh;
+                }
+                *asked = Some((now, None));
+                Ok(mods)
+            }
+            Err(e) => {
+                // "Slow down" keeps its own kind of error for each caller:
+                // asking again is refused here, without the panel.
+                *asked = Refused::slow_down(&e).is_none().then(|| (Instant::now(), Some(format!("{e:#}"))));
+                Err(e)
+            }
+        }
+    }
+}
+
+static MOD_LISTS: std::sync::LazyLock<std::sync::Mutex<HashMap<(String, String), std::sync::Arc<ModList>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn mod_list(base: &str, id: &str) -> std::sync::Arc<ModList> {
+    MOD_LISTS.lock().unwrap_or_else(|e| e.into_inner()).entry((base.to_string(), id.to_string())).or_default().clone()
+}
+
+/// The server's mods changed (here, or its panel says so): the kept list is
+/// read again the next time it's wanted.
+pub fn forget_mods(r: &Remote) {
+    mod_list(&base_url(&r.base), &r.id).changes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(test)]
+mod outage_tests {
+    use super::*;
+
+    #[test]
+    fn an_outage_is_logged_when_it_starts_and_when_it_ends() {
+        let (mut o, t) = (Outages::default(), Instant::now());
+        let at = |s| t + Duration::from_secs(s);
+        let wait = Duration::from_millis(20_040);
+        let e = anyhow::anyhow!("no answer").context("can't reach it");
+        let mut note = |path: &str, e: Option<&anyhow::Error>, s| o.note("https://a:1", path, e, wait, at(s));
+        assert_eq!(note("/x?q=secret", None, 0), None);
+        assert_eq!(note("/x?q=secret", Some(&e), 0).as_deref(), Some("GET https://a:1/x failed after 20.0 s: can't reach it: no answer"));
+        // Its retries say nothing, whatever they ask; another call does.
+        assert_eq!(note("/x?q=other", Some(&e), 5), None);
+        assert!(note("/y", Some(&e), 6).is_some());
+        assert_eq!(note("/x", None, 40).as_deref(), Some("GET https://a:1/x answers again, after 40 s"));
+        assert_eq!(note("/x", None, 41), None);
+        // It fails again later: news again.
+        assert!(note("/x", Some(&e), 50).is_some());
+        // A panel without the route answered.
+        let old = Refused { status: 404, retry_after: None, msg: "not found".into() }.into();
+        assert_eq!(note("/z", Some(&old), 51), None);
+    }
+}
+
+#[cfg(test)]
+mod mod_list_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+
+    #[test]
+    fn views_share_one_mod_list_until_the_mods_change() {
+        let (l, reads) = (ModList::default(), AtomicU32::new(0));
+        let read = || {
+            reads.fetch_add(1, SeqCst);
+            Ok(vec![ModInfo::default()])
+        };
+        let get = |s: Option<u64>| l.get(|| Ok(s), read).unwrap().len();
+        assert_eq!((get(Some(1)), get(Some(1)), reads.load(SeqCst)), (1, 1, 1));
+        // Another fingerprint, or a change that left the jars alone.
+        get(Some(2));
+        assert_eq!(reads.load(SeqCst), 2);
+        l.changes.fetch_add(1, SeqCst);
+        get(Some(2));
+        get(Some(2));
+        assert_eq!(reads.load(SeqCst), 3);
+        // A panel that sends no fingerprint is read each time.
+        get(None);
+        get(None);
+        assert_eq!(reads.load(SeqCst), 5);
+    }
+
+    #[test]
+    fn views_that_ask_at_once_wait_for_one_answer() {
+        let ask = |fails: bool| {
+            let (l, stamps, reads) = (ModList::default(), AtomicU32::new(0), AtomicU32::new(0));
+            let all = std::sync::Barrier::new(8);
+            std::thread::scope(|s| {
+                for _ in 0..8 {
+                    s.spawn(|| {
+                        all.wait();
+                        let r = l.get(
+                            || {
+                                stamps.fetch_add(1, SeqCst);
+                                // Long enough for the others to be waiting.
+                                std::thread::sleep(Duration::from_millis(300));
+                                if fails { bail!("no reply came") }
+                                Ok(Some(1))
+                            },
+                            || {
+                                reads.fetch_add(1, SeqCst);
+                                Ok(Vec::new())
+                            },
+                        );
+                        assert_eq!(r.is_err(), fails);
+                    });
+                }
+            });
+            (stamps.load(SeqCst), reads.load(SeqCst))
+        };
+        // (One that comes just after the first asked looks at the
+        // fingerprint once more, for all the rest.)
+        let (stamps, reads) = ask(false);
+        assert!(stamps <= 2 && reads == 1, "{stamps} {reads}");
+        // One that ran out of time isn't waited out eight times in a row.
+        assert_eq!(ask(true), (1, 0));
+    }
 }
 
 /// Which of a client's agents a request goes through.
@@ -811,7 +1017,21 @@ impl Client {
         // With RUST_LOG=hopper_core::hopperd=debug: each call and how long
         // it took, to see what a slow page is waiting for.
         log::debug!("GET {path}: {:.0} ms{}", t.elapsed().as_secs_f64() * 1000.0, if r.is_err() { " (failed)" } else { "" });
+        self.note(path, t, &r);
         r
+    }
+
+    /// Logs how the GET of `path`, asked at `t`, went when that's news (see
+    /// [`Outages`]).
+    fn note(&self, path: &str, t: Instant, r: &anyhow::Result<Value>) {
+        static OUT: std::sync::LazyLock<std::sync::Mutex<Outages>> = std::sync::LazyLock::new(Default::default);
+        let now = Instant::now();
+        let news = OUT.lock().unwrap_or_else(|e| e.into_inner()).note(&self.base, path, r.as_ref().err(), now - t, now);
+        match news {
+            Some(line) if r.is_err() => log::warn!("{line}"),
+            Some(line) => log::info!("{line}"),
+            None => {}
+        }
     }
 
     pub fn post(&self, path: &str, body: Value) -> anyhow::Result<Value> {
@@ -846,6 +1066,30 @@ impl Client {
         let v = self.post(path, body)?;
         let id = job_id(&v).context("the panel didn't start a job")?;
         self.follow(&id, job)
+    }
+
+    /// The panel's update check of a server's mods (`GET mods/updates`), the
+    /// pack's own included; `force` checks again. It takes longer than a
+    /// normal answer may on a big pack, so the panel runs it as a job; one
+    /// too old for that sends the answer itself, once it has it.
+    pub fn mod_updates(&self, id: &str, force: bool) -> anyhow::Result<Value> {
+        let path = Self::server_path(id, if force { "/mods/updates?pack=1&job=1&force=1" } else { "/mods/updates?pack=1&job=1" });
+        let t = Instant::now();
+        let r = reply(self.send_via(Lane::Call, |a| {
+            a.get(&self.url(&path))
+                .config()
+                .timeout_global(Some(CHECK_WAIT))
+                .timeout_recv_response(Some(CHECK_WAIT))
+                .build()
+                .header("Authorization", &self.auth())
+                .call()
+        }))
+        .and_then(|v| match job_id(&v) {
+            Some(job) => self.follow_each(&job, &crate::jobs::Jobs::default().start("update check"), Duration::from_secs(1)),
+            None => Ok(v),
+        });
+        self.note(&path, t, &r);
+        r
     }
 
     /// [`Client::run_job`] for a DELETE; a panel that just answers is done.
@@ -909,10 +1153,17 @@ impl Client {
         Ok(serde_json::from_value(v["mods"].clone())?)
     }
 
-    /// [`Client::mods`] with the jars turned off (`off` set).
+    /// [`Client::mods`] with the jars turned off (`off` set). The list is
+    /// megabytes on a big pack and several views compare with it after each
+    /// change, so they share one answer (see [`ModList`]).
     pub fn mods_with_off(&self, id: &str) -> anyhow::Result<Vec<ModInfo>> {
-        let v = self.get(&format!("/servers/{}/mods?off=1", enc(id)))?;
-        Ok(serde_json::from_value(v["mods"].clone())?)
+        mod_list(&self.base, id).get(
+            || Ok(self.get(&Self::server_path(id, ""))?["mods_stamp"].as_u64()),
+            || {
+                let mut v = self.get(&format!("/servers/{}/mods?off=1", enc(id)))?;
+                Ok(serde_json::from_value(v["mods"].take())?)
+            },
+        )
     }
 
     /// The server's last crash, read by the panel from its logs.
@@ -1183,10 +1434,15 @@ impl Client {
     /// Follows a job the panel runs until it ends, showing its detail and
     /// progress in `job`; cancelling `job` cancels it there. Returns its result.
     pub fn follow(&self, remote_job: &str, job: &crate::jobs::Job) -> anyhow::Result<Value> {
+        self.follow_each(remote_job, job, Duration::from_millis(400))
+    }
+
+    /// [`Client::follow`], asking every `pause`.
+    fn follow_each(&self, remote_job: &str, job: &crate::jobs::Job, pause: Duration) -> anyhow::Result<Value> {
         let mut cancelled = false;
         let remote_job = enc(remote_job);
         loop {
-            std::thread::sleep(Duration::from_millis(400));
+            std::thread::sleep(pause);
             if job.is_cancelled() && !cancelled {
                 cancelled = true;
                 let _ = self.post(&format!("/jobs/{remote_job}/cancel"), json!({}));

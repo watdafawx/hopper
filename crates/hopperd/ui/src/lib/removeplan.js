@@ -65,16 +65,17 @@ export function joinChange(c, gone, graph, names, tokens = {}) {
  * back on doesn't count as gone, and a mod that was removed or turned off
  * since isn't waiting to load. `kind` is what the banner's buttons do: a
  * removal whose files came back still turned off (a mod that was off when it
- * went) is a switch-off from then on.
+ * went) is a switch-off from then on. `packed(file)`: whether the modpack
+ * ships it; those are never offered for removal.
  */
-export function banner(c, has) {
+export function banner(c, has, packed = () => false) {
   const on = (f) => has(f) === 'on';
   const away = c.gone.filter((f) => !on(f));
   const p = plan(c.graph, away);
   const need = p.need.filter(on);
   const gone = away.filter((g) => (c.graph.needs || []).some((n) => need.includes(n.file) && n.any.includes(g)));
   const kind = c.kind === 'removed' && gone.length && gone.every((f) => has(f) === 'off') ? 'off' : c.kind;
-  const spare = kind === 'removed' ? p.spare.filter(on) : [];
+  const spare = kind === 'removed' ? p.spare.filter((f) => on(f) && !packed(f)) : [];
   return { kind, gone, need, spare };
 }
 

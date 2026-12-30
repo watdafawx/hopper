@@ -3,14 +3,88 @@
 
 use super::{Moved, PanelAction, PanelServer, PanelStats, ServerPanel};
 use crate::hopperd::Client;
+use crate::hosting::process::MAX_LINES;
 use anyhow::Context as _;
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+/// How long an answer that hardly changes stands: the machine's memory, and
+/// how this PC reaches it (a laptop may change networks).
+const MACHINE_FOR: Duration = Duration::from_secs(300);
+const HELLO_FOR: Duration = Duration::from_secs(60);
+/// The same for the alerts, asked for the TPS in them (as often as the web
+/// panel asks).
+const ALERTS_FOR: Duration = Duration::from_secs(15);
+
+/// The last answers to the calls that go beside every status poll, by panel
+/// address and path: every view of a panel shares them.
+static BESIDE: LazyLock<Mutex<HashMap<(String, &'static str), (Instant, Option<Value>)>>> = LazyLock::new(Default::default);
+
+/// `path`'s answer, asked again once it is `age` old. A call that fails
+/// leaves the last one standing until it is asked again.
+fn beside(client: &Client, path: &'static str, age: Duration) -> Option<Value> {
+    let key = (client.base.clone(), path);
+    let old = {
+        let mut m = BESIDE.lock().unwrap_or_else(|e| e.into_inner());
+        let e = m.entry(key.clone()).or_insert_with(|| (Instant::now(), None));
+        if e.1.is_some() && e.0.elapsed() < age {
+            return e.1.clone();
+        }
+        // Whoever polls meanwhile uses the old one.
+        e.0 = Instant::now();
+        e.1.clone()
+    };
+    let got = client.get(path).ok().or(old);
+    BESIDE.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (Instant::now(), got.clone()));
+    got
+}
+
+/// Lines asked for again with the new ones, to see that they follow on: a
+/// server that started again counts from 0, and may be past the old count.
+const OVERLAP: usize = 5;
+
+/// A server's console as read so far.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Console {
+    lines: Vec<String>,
+    /// The panel's count of lines so far; `lines` ends there.
+    total: u64,
+}
+
+impl Console {
+    /// The `since` to ask the panel for.
+    fn since(&self) -> u64 {
+        self.total.saturating_sub(self.lines.len().min(OVERLAP) as u64)
+    }
+
+    /// The console after the panel's answer to [`Console::since`]; None when
+    /// the new lines don't follow on (another run): read it whole then.
+    fn then(mut self, new: Vec<String>, total: u64) -> Option<Console> {
+        let since = self.since();
+        // Read whole, started again, or more new lines than the panel keeps:
+        // what came is all there is.
+        if since == 0 || total < since || (new.len() as u64) < total - since {
+            return Some(Console { lines: new, total });
+        }
+        let old = (self.total - since) as usize;
+        if new.len() < old || self.lines[self.lines.len() - old..] != new[..old] {
+            return None;
+        }
+        self.lines.extend(new.into_iter().skip(old));
+        self.lines.drain(..self.lines.len().saturating_sub(MAX_LINES));
+        Some(Console { lines: self.lines, total })
+    }
+}
 
 pub struct HopperServer {
     client: Client,
     /// The whole log read so far, by server id, so each read fetches only
     /// what was added.
-    logs: std::sync::Mutex<std::collections::HashMap<String, (u64, Vec<String>)>>,
+    logs: Mutex<HashMap<String, (u64, Vec<String>)>>,
+    /// The console's latest lines, the same way.
+    consoles: Mutex<HashMap<String, Console>>,
 }
 
 impl HopperServer {
@@ -19,15 +93,20 @@ impl HopperServer {
     }
 
     pub fn from_client(client: Client) -> Self {
-        HopperServer { client, logs: Default::default() }
+        HopperServer { client, logs: Default::default(), consoles: Default::default() }
     }
 
-    /// Every server's stats in two calls (the list and the host), by id.
+    /// The machine's memory, to show a server's share of it.
+    fn total_mem(&self) -> u64 {
+        beside(&self.client, "/host", MACHINE_FOR).and_then(|h| h["mem_total"].as_u64()).unwrap_or(0)
+    }
+
+    /// Every server's stats in one call (and now and then the host), by id.
     pub fn all_stats(&self) -> anyhow::Result<Vec<(String, PanelStats)>> {
         let list = self.client.get("/servers")?;
-        let total = self.client.get("/host").ok().and_then(|h| h["mem_total"].as_u64()).unwrap_or(0);
-        let alerts = self.client.get("/alerts").ok();
-        let via = self.client.get("/hello").ok().and_then(|h| h["via"].as_str().and_then(super::route_label));
+        let total = self.total_mem();
+        let alerts = beside(&self.client, "/alerts", ALERTS_FOR);
+        let via = beside(&self.client, "/hello", HELLO_FOR).and_then(|h| h["via"].as_str().and_then(super::route_label));
         Ok(list
             .as_array()
             .into_iter()
@@ -169,9 +248,8 @@ impl ServerPanel for HopperServer {
 
     fn stats(&self, id: &str) -> anyhow::Result<PanelStats> {
         let v = self.client.get(&format!("/servers/{}", enc(id)))?;
-        let total = self.client.get("/host").ok().and_then(|h| h["mem_total"].as_u64()).unwrap_or(0);
-        let mut st = stats_from(&v, total);
-        if let Ok(a) = self.client.get("/alerts") {
+        let mut st = stats_from(&v, self.total_mem());
+        if let Some(a) = beside(&self.client, "/alerts", ALERTS_FOR) {
             add_tps(&mut st, &a, id);
         }
         Ok(st)
@@ -205,8 +283,22 @@ impl ServerPanel for HopperServer {
     }
 
     fn console(&self, id: &str) -> anyhow::Result<Vec<String>> {
-        let v = self.client.get(&format!("/servers/{}/console?since=0", enc(id)))?;
-        Ok(v["lines"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect())
+        let read = |since: u64| -> anyhow::Result<(Vec<String>, u64)> {
+            let mut v = self.client.get(&format!("/servers/{}/console?since={since}", enc(id)))?;
+            Ok((serde_json::from_value(v["lines"].take()).context("reading the console")?, v["total"].as_u64().unwrap_or(0)))
+        };
+        let kept = self.consoles.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned().unwrap_or_default();
+        let (new, total) = read(kept.since())?;
+        let now = match kept.then(new, total) {
+            Some(c) => c,
+            None => {
+                let (lines, total) = read(0)?;
+                Console { lines, total }
+            }
+        };
+        let lines = now.lines.clone();
+        self.consoles.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), now);
+        Ok(lines)
     }
 
     fn has_log_file(&self) -> bool {
@@ -238,6 +330,47 @@ impl ServerPanel for HopperServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_console_read_in_parts_is_the_whole_one() {
+        use crate::hosting::process::Tracker;
+        // One read, as `console` makes it; true when it had to be read whole.
+        let read = |c: &mut Console, t: &Tracker| {
+            let (new, total) = t.since(c.since());
+            let next = std::mem::take(c).then(new, total);
+            let whole = next.is_none();
+            *c = next.unwrap_or_else(|| {
+                let (lines, total) = t.since(0);
+                Console { lines, total }
+            });
+            assert_eq!((c.lines.clone(), c.total), t.since(0));
+            whole
+        };
+        let (mut c, mut t) = (Console::default(), Tracker::default());
+        read(&mut c, &t);
+        for i in 0..MAX_LINES + 30 {
+            t.push(format!("line {i}"));
+            if i % 7 == 0 || i < 9 {
+                assert!(!read(&mut c, &t));
+            }
+        }
+        // Nothing new: only the overlap comes.
+        read(&mut c, &t);
+        assert_eq!(t.since(c.since()).0.len(), OVERLAP);
+        // More at once than the panel keeps.
+        (0..MAX_LINES + 3).for_each(|i| t.push(format!("more {i}")));
+        assert!(!read(&mut c, &t));
+        // Started again: the count went back.
+        let mut t = Tracker::default();
+        t.push("first of run 2".into());
+        assert!(!read(&mut c, &t));
+        (0..20).for_each(|i| t.push(format!("run 2 {i}")));
+        read(&mut c, &t);
+        // Again, and already past the old count when it's looked at.
+        let mut t = Tracker::default();
+        (0..60).for_each(|i| t.push(format!("run 3 {i}")));
+        assert!(read(&mut c, &t));
+    }
 
     #[test]
     fn start_is_off_for_a_sent_or_moved_server() {
