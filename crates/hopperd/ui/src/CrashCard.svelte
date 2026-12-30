@@ -24,7 +24,7 @@
   import { canShareLog } from './lib/nodes.js';
   import { crashEpoch, cardPlayed, markCardPlayed } from './lib/crashseen.svelte.js';
   import { onChange } from './lib/changes.svelte.js';
-  import { SERVER_LABELS, STAGES, whileWhat, stopAt, tickerEnd, passing, changeText, sureWhy, offLabel, removedText, withGaps, openable } from './lib/crashcard.js';
+  import { SERVER_LABELS, STAGES, whileWhat, stopAt, tickerEnd, passing, changeText, sureWhy, offLabel, onLabel, removedText, withGaps, openable } from './lib/crashcard.js';
   import CrashTurnOff from './CrashTurnOff.svelte';
 
   // onPeek(mod): an installed mod's panel; onProject({source, id}): a mod the server doesn't have, as its site
@@ -185,6 +185,12 @@
     ].filter((s) => modOf(s.file_name) && isOn(s.file_name));
     if (items.length === 1) turnOff([items[0].file_name]);
     else if (items.length) picking = items;
+  }
+  async function turnOnFiles(files) {
+    busy = true;
+    const ms = files.map(modOf).filter(Boolean);
+    if (ms.length && (await setOn(base, ms, true))) await load();
+    busy = false;
   }
   async function turnOff(files) {
     busy = true;
@@ -605,12 +611,21 @@
         <div class="who">
           {#if sm}<button class="iconbtn" title="Open {s.name}" onclick={() => onPeek(sm)}>{@render icon(s)}</button>{:else}{@render icon(s)}{/if}
           <div class="said">
-            <h2>{#if sm}<button class="nm" onclick={() => onPeek(sm)}>{s.name}</button>{:else}{s.name}{/if} stopped the server here.</h2>
+            <h2>{#if sm}<button class="nm" onclick={() => onPeek(sm)}>{s.name}</button>{:else}{s.name}{/if} {s.turn_on?.length ? 'is turned off, and the pack needs it.' : 'stopped the server here.'}</h2>
             <div class="why"><span class="verd sure">We're sure</span><span class="muted">{sureWhy(card)}</span></div>
           </div>
         </div>
         {@render needsBlock()}
-        {#if fixes}
+        {#if fixes && s.turn_on?.length}
+          {@const off = s.turn_on.filter((f) => !isOn(f))}
+          <div class="row acts">
+            {#if off.length}
+              <button class="btn pri" disabled={busy} onclick={() => turnOnFiles(off)}><Undo2 size={14} />{onLabel(s)}</button>
+            {:else}
+              <span class="done"><Check size={13} />{s.name} is on</span><span class="tiny muted">Start the server to try again.</span>
+            {/if}
+          </div>
+        {:else if fixes}
           <div class="row acts">
             {#if rollback}{@render rollBtn(rollback, primary === 'rollback')}{/if}
             {@render offButton(s, primary === 'off', true)}

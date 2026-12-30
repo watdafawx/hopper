@@ -99,6 +99,10 @@ pub struct Suspect {
     /// doesn't offer to turn it off first.
     #[serde(default)]
     pub timing: bool,
+    /// Turned-off jars (their names when on) the fix turns back on: this
+    /// mod and what it needs.
+    #[serde(default)]
+    pub turn_on: Vec<String>,
 }
 
 /// A second mod a suspect's error names: its jar, name and version.

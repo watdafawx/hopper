@@ -86,6 +86,9 @@ pub struct Candidate {
     /// Its change since the game last worked, when there is one (the
     /// card's "involved" tag).
     pub changed: Option<ChangeEntry>,
+    /// Turned-off jars the fix turns back on (the suspect's `turn_on`).
+    #[serde(default)]
+    pub turn_on: Vec<String>,
 }
 
 /// How sure Hopper is, with the mods it names.
@@ -111,6 +114,7 @@ pub enum Verdict {
 pub fn verdict_line(card: &Card, name: &dyn Fn(&str) -> String) -> String {
     let what = if card.server { "server" } else { "game" };
     match &card.verdict {
+        Verdict::Sure { suspect } if !suspect.turn_on.is_empty() => format!("{} is turned off, and the pack needs it.", name(&suspect.m.file_name)),
         Verdict::Sure { suspect } => format!("{} stopped the {what}.", name(&suspect.m.file_name)),
         Verdict::Narrowed { candidates, .. } if candidates.len() == 1 => {
             format!("Most likely {}, but Hopper isn't sure.", name(&candidates[0].m.file_name))
@@ -805,6 +809,7 @@ pub fn card_with(env: &Env, root: &Path, c: &Crash) -> Card {
                 add_ons: add_ons(p),
                 needed_by: Vec::new(),
                 changed: None,
+                turn_on: s.map(|s| s.turn_on.clone()).unwrap_or_default(),
             }
         })
         .collect();
@@ -857,6 +862,7 @@ pub fn card_with(env: &Env, root: &Path, c: &Crash) -> Card {
                         add_ons: Vec::new(),
                         needed_by: nb,
                         changed: Some(e.clone()),
+                        turn_on: s.turn_on.clone(),
                     },
                 );
                 if cands.len() >= 3 {

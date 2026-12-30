@@ -307,13 +307,16 @@ pub fn inspect(zip: &mut zip::ZipArchive<impl Read + std::io::Seek>, depth: u8) 
         // META-INF/inner/): that jar is the mod, so crashes and names that
         // say its id find this file.
         if info.own.is_empty() && !info.meta.fabric {
+            // With its own mod locator, the mod can sit among its bundled
+            // jars too (C2ME's OpenCL add-on).
+            let locates = zip.file_names().any(|n| n == "META-INF/services/net.neoforged.neoforgespi.locating.IModFileCandidateLocator");
             let wrapped: Vec<String> = zip
                 .file_names()
                 .filter(|n| {
                     n.starts_with("META-INF/")
                         && n.ends_with(".jar")
                         && !n.starts_with("META-INF/jarjar/")
-                        && !n.starts_with("META-INF/jars/")
+                        && (locates || !n.starts_with("META-INF/jars/"))
                 })
                 .map(str::to_string)
                 .collect();

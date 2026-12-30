@@ -44,8 +44,15 @@ export function changeText(e) {
 /** The one sentence under "We're sure": the two checks that carry it, else the rules' own reason. */
 export function sureWhy(card) {
   const yes = (c) => card.evidence.some((e) => e.check === c && e.yes);
-  if (yes('first_to_fail') && yes('names_one')) return 'Its own error came first and names only this mod.';
+  if (!card.verdict.suspect?.turn_on?.length && yes('first_to_fail') && yes('names_one')) return 'Its own error came first and names only this mod.';
   return card.verdict.suspect?.why || '';
+}
+
+/** "Turn X back on", with the mods it needs counted in. */
+export function onLabel(c) {
+  const n = (c.turn_on?.length || 1) - 1;
+  if (!n) return `Turn ${c.name} back on`;
+  return `Turn ${c.name} and the ${n === 1 ? 'mod' : `${n} mods`} it needs back on`;
 }
 
 /** "Turn off X", "Turn off X and its 2 add-ons", or with other mods that need it

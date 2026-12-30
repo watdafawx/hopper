@@ -518,7 +518,8 @@ fn answer<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, needs: Opt
     let words = crate::crash_view::words;
     match &card.verdict {
         Verdict::Sure { suspect } => {
-            let why = sure_line(card).unwrap_or_else(|| suspect.why.clone());
+            // A turned-off mod's reason says what asks for it; no error of its own ran.
+            let why = sure_line(card).filter(|_| suspect.turn_on.is_empty()).unwrap_or_else(|| suspect.why.clone());
             let top = h_flex()
                 .gap_4()
                 .items_center()
@@ -528,7 +529,10 @@ fn answer<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, needs: Opt
                         .flex_1()
                         .min_w_0()
                         .gap_1p5()
-                        .child(heading(vec![name_link(s, &suspect.m.file_name, &suspect.m.name, "sure", cx), words(format!("stopped the {what} here."))]))
+                        .child(heading(vec![
+                            name_link(s, &suspect.m.file_name, &suspect.m.name, "sure", cx),
+                            words(if suspect.turn_on.is_empty() { format!("stopped the {what} here.") } else { "is turned off, and the pack needs it.".to_string() }),
+                        ]))
                         .child(
                             h_flex()
                                 .gap_2()
@@ -900,10 +904,41 @@ fn rollback_button<V: CardHost>(id: impl Into<ElementId>, ch: Changed, main: boo
         .into_any_element()
 }
 
+/// The mod is the fix, not the fault: turn it (and what it needs) back on.
+fn turn_on_button<V: CardHost>(s: &Shown, c: &Candidate, name: &str, cx: &mut Context<V>) -> AnyElement {
+    let files: Vec<String> = c.turn_on.iter().filter(|f| !(s.info)(f, cx).on).cloned().collect();
+    if files.is_empty() {
+        return h_flex()
+            .gap_3()
+            .child(widgets::done_mark("crash-card-on-done", format!("{name} is on"), false, cx))
+            .child(widgets::caption("Play to try again.", cx))
+            .into_any_element();
+    }
+    let label = match c.turn_on.len() - 1 {
+        0 => format!("Turn {name} back on"),
+        1 => format!("Turn {name} and the mod it needs back on"),
+        n => format!("Turn {name} and the {n} mods it needs back on"),
+    };
+    let toast = format!("{name} is back on.");
+    h_flex()
+        .child(
+            Button::new("crash-card-on")
+                .primary()
+                .icon(IconName::Undo2)
+                .label(label)
+                .disabled(s.blocked)
+                .on_click(cx.listener(move |this, _, window, cx| this.card_switch(files.clone(), true, Some(toast.clone()), window, cx))),
+        )
+        .into_any_element()
+}
+
 /// Sure: one filled "Turn off X and its add-ons", then "Check for an
 /// update" (or the rollback when its update came since the last good start).
 fn sure_buttons<V: CardHost>(this: &mut V, card: &Card, s: &Shown, c: &Candidate, cx: &mut Context<V>) -> AnyElement {
     let name = name_of(s, c, cx);
+    if !c.turn_on.is_empty() {
+        return turn_on_button(s, c, &name, cx);
+    }
     let files = off_files(s, c, cx);
     let theme = cx.theme().clone();
     // Off or removed already (here or by hand): say so instead of a dead button.

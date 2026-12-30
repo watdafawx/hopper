@@ -1719,6 +1719,7 @@ pub fn verdict(c: &Crash, name: &dyn Fn(&Suspect) -> String) -> String {
                 plain_title(c)
             }
         }
+        [s] if !s.turn_on.is_empty() => format!("{} is turned off", name(s)),
         [s] if s.partner.is_some() => {
             let p = s.partner.as_ref().map(|p| p.name.clone()).unwrap_or_default();
             format!("{} doesn't match {p}", name(s))
@@ -1963,6 +1964,11 @@ fn analyze(
     let mods = all.as_slice();
     let listed_ids = |f: &str| gone.get(f).map(|l| vec![l.id.clone()]).unwrap_or_else(|| ids(f));
     let ids = &crate::modfacts::once(&listed_ids);
+    // World data that asks for a turned-off mod's things: the screen the
+    // player clicked, and everything else in the trace, had no part in it.
+    if let Some(s) = missing_from_off_mod(env.facts, root, text, log, mods, ids) {
+        return (vec![s], None);
+    }
     let (facts, history, added) = (env.facts, &(env.history)(root), &(env.added)(root));
     let mut raws = signals(text);
     crate::crashsigs::report_signals(text, &mut raws);
@@ -2240,6 +2246,52 @@ fn analyze(
         s.steps = default_steps(s, &jar_name_with(facts, &dir, &s.file_name), need);
     }
     (suspects, stopped)
+}
+
+static MISSING_KEY: LazyLock<Regex> = LazyLock::new(|| re(r"Unknown registry key in ResourceKey\[minecraft:root / [a-z0-9_.:/-]+\]: ([a-z0-9_.-]+):([a-z0-9_./-]+)"));
+
+/// A world that can't load because its data names things from one mod that
+/// is turned off: that mod, and the turned-off mods it needs.
+fn missing_from_off_mod(facts: &dyn crate::modfacts::ModFacts, root: &Path, text: &str, log: &str, mods: &[String], ids: &impl Fn(&str) -> Vec<String>) -> Option<Suspect> {
+    if !text.contains("Failed to load registries") {
+        return None;
+    }
+    // Only the errors that stopped it: other "unknown key" lines are harmless.
+    let block = &log[log.rfind("Registry loading errors:")?..];
+    let block: String = block.lines().enumerate().take_while(|(i, l)| *i == 0 || !l.starts_with('[')).map(|(_, l)| format!("{l}\n")).collect();
+    let mut keys = MISSING_KEY.captures_iter(&block);
+    let first = keys.next()?;
+    let (ns, what) = (first[1].to_string(), format!("{}:{}", &first[1], &first[2]));
+    if keys.any(|k| k[1] != ns) || NOT_MODS.contains(&ns.as_str()) {
+        return None;
+    }
+    let having = |id: &str, end: &str| mods.iter().filter(|f| f.ends_with(end) && ids(f).iter().any(|i| i.eq_ignore_ascii_case(id))).cloned().collect::<Vec<_>>();
+    let off = |id: &str| match (having(id, ".jar").is_empty(), having(id, ".jar.disabled").as_slice()) {
+        (true, [f]) => Some(f.clone()),
+        _ => None,
+    };
+    let dir = root.join("mods");
+    let mut files = vec![off(&ns)?];
+    let mut i = 0;
+    while i < files.len() {
+        for id in facts.requires(&dir.join(&files[i])) {
+            if let Some(f) = off(&id)
+                && !files.contains(&f)
+            {
+                files.push(f);
+            }
+        }
+        i += 1;
+    }
+    Some(Suspect {
+        file_name: files[0].clone(),
+        mod_id: ns,
+        certainty: Certainty::Certain,
+        why: format!("The pack's world data asks for {what}, which comes from this mod, and the mod is turned off."),
+        // The card's button is the whole fix.
+        turn_on: files.iter().map(|f| f.trim_end_matches(".disabled").to_string()).collect(),
+        ..Default::default()
+    })
 }
 
 /// The mods `report` lists that are gone from the folder since (see
@@ -3550,6 +3602,37 @@ mod tests {
         let c = from_report(&root, &path, &mods, ids).unwrap();
         let s = c.suspects.iter().find(|s| s.mod_id == "pens").unwrap();
         assert_eq!(s.partner.as_ref().map(|p| p.name.as_str()), Some("Zoo"), "{:?}", c.suspects);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn world_data_asking_for_a_turned_off_mod_names_it_and_what_it_needs() {
+        let root = std::env::temp_dir().join(format!("hopper-offdata-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["crash-reports", "logs", "mods"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let dir = root.join("mods");
+        fake_jar(&dir.join("lib.jar.disabled"), "azurelib", "AzureLib", "3.2");
+        let mut z = zip::ZipWriter::new(fs::File::create(dir.join("books.jar.disabled")).unwrap());
+        z.start_file::<_, ()>("META-INF/neoforge.mods.toml", Default::default()).unwrap();
+        std::io::Write::write_all(&mut z, b"modLoader=\"javafml\"\n[[mods]]\nmodId=\"books\"\nversion=\"1.0\"\ndisplayName=\"Books\"\n[[dependencies.books]]\nmodId=\"azurelib\"\ntype=\"required\"\nversionRange=\"[3.0,)\"\n").unwrap();
+        z.finish().unwrap();
+        fake_jar(&dir.join("screen.jar"), "screen", "Difficulty Screen", "1.0");
+        let mods: Vec<String> = ["lib.jar.disabled", "books.jar.disabled", "screen.jar"].map(String::from).to_vec();
+        let ids = |f: &str| crate::modjar::own_ids(&dir.join(f)).0;
+        let log = "[30Dec2026 02:00:00.000] [x/]: Failed to decode json: Unknown registry key in ResourceKey[minecraft:root / minecraft:item]: othermod:ore\n[30Dec2026 02:41:35.269] [Render thread/ERROR] [net.minecraft.resources.RegistryDataLoader/]: Registry loading errors:\n> Errors in registry x:orb:\nCaused by: java.lang.IllegalStateException: Unknown registry key in ResourceKey[minecraft:root / minecraft:item]: books:abyssal_orb\n[30Dec2026 02:41:35.300] [x/]: done\n";
+        fs::write(root.join("logs/latest.log"), log).unwrap();
+        let report = "---- Minecraft Crash Report ----\nTime: x\nDescription: mouseClicked event handler\n\njava.lang.IllegalStateException: Failed to load registries due to above errors\n\tat TRANSFORMER/screen@1.0/a.Screen.click(Screen.java:1)\n";
+        let path = root.join("crash-reports/crash-2026-12-30_02.41.35-client.txt");
+        fs::write(&path, report).unwrap();
+        let c = detect_with(&TEST, &root, 0, &mods, ids).unwrap();
+        assert_eq!(c.suspects.len(), 1, "{:?}", c.suspects);
+        let s = &c.suspects[0];
+        assert_eq!((s.mod_id.as_str(), s.certainty), ("books", Certainty::Certain));
+        assert_eq!(s.turn_on, ["books.jar", "lib.jar"]);
+        assert!(s.steps.is_empty(), "{:?}", s.steps);
+        assert_eq!(verdict(&c, &|_| "Books".to_string()), "Books is turned off");
         let _ = fs::remove_dir_all(&root);
     }
 
