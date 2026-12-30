@@ -148,6 +148,13 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-133-0"><div class="relhead"><h2>Hopper 0.133.0 &middot; Hopper Server 0.107.0</h2><span class="when">30 Dec 2026</span></div>
+<article class="cl">
+      <h3>Crash help turns a needed mod back on</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>A world that needed something from a turned-off mod failed to load, and crash help could not say why.</dd><dt>After</dt><dd>The card names the turned-off mod and turns it back on, with anything it needs. Crash help can also name a mod that comes packed inside another mod&rsquo;s file.</dd></dl>
+      <div class="shots"><figure class="cshot"><a href="img/0.133.0-turned-off-mod.jpg" target="_blank" rel="noopener"><img decoding="async" src="img/t/0.133.0-turned-off-mod.jpg" alt="Crash card saying a mod is turned off and the pack needs it, with a button to turn it back on" loading="lazy"></a><figcaption>One button turns it back on.</figcaption></figure></div>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Seen on both apps with copies of real files, dark theme only. The game was not started afterwards.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-132-1"><div class="relhead"><h2>Hopper 0.132.1 &middot; Hopper Server 0.106.1</h2><span class="when">30 Dec 2026</span></div>
 <article class="cl">
       <h3>A stuck start is caught every time</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>A start that got stuck was missed while the game was open if the one before it got stuck too, and the report could blame something that only went wrong afterwards.</dd><dt>After</dt><dd>It is spotted while the game is open, and only what stopped loading is blamed.</dd></dl>
