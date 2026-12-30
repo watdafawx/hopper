@@ -1,8 +1,10 @@
 //! The change log: every file a sync copied or removed, with undo and redo.
 //! Ported from mod-sync's change log. Undo restores from the backup taken
-//! when the change ran; nothing is undone without one.
+//! when the change ran; nothing is undone without one. On a Hopper Server
+//! that backup is in the server's trash.
 
 use crate::model::{SyncOp, SyncResult};
+use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -35,6 +37,39 @@ pub struct Change {
     /// The server the sync was for, to show its history.
     pub server: PathBuf,
     pub undone: bool,
+    /// A file on a Hopper Server whose `backup` says what was there before
+    /// (`None`: nothing). Entries from before this can't be undone there.
+    #[serde(default)]
+    pub server_kept: bool,
+}
+
+impl Change {
+    /// The file this change wrote or removed.
+    fn target(&self) -> Option<&Path> {
+        match self.action {
+            Action::Copied => self.to.as_deref(),
+            Action::Removed => self.from.as_deref(),
+        }
+    }
+
+    fn on_hopper_server(&self) -> bool {
+        self.target().is_some_and(crate::hopperd::is_remote_root)
+    }
+
+    /// Why Undo can't put this back; `None` when it can.
+    pub fn blocked(&self) -> Option<&'static str> {
+        if !self.on_hopper_server() {
+            return (self.action == Action::Removed && self.backup.is_none()).then_some("No copy of it was kept.");
+        }
+        if !self.server_kept {
+            return Some("Synced before Undo worked on a Hopper Server. The old file may be in the server's trash.");
+        }
+        let named = match &self.backup {
+            Some(b) => crate::hopperd::trash_id(b).is_some(),
+            None => self.action == Action::Copied,
+        };
+        (!named).then_some("The server didn't say where it kept the old file. Look in the server's trash.")
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -57,10 +92,22 @@ fn read<R>(f: impl FnOnce(&Log) -> R) -> R {
 }
 
 fn load() -> Log {
-    path()
+    let mut log: Log = path()
         .and_then(|p| fs::read(p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    unmark_false_undos(&mut log.changes);
+    log
+}
+
+/// Hopper used to mark Hopper Server entries undone without changing
+/// anything on the server: they're as the sync left them.
+fn unmark_false_undos(changes: &mut [Change]) {
+    for c in changes.iter_mut().filter(|c| c.undone && !c.server_kept) {
+        if c.on_hopper_server() {
+            c.undone = false;
+        }
+    }
 }
 
 /// Runs `f` on the log and saves it.
@@ -92,45 +139,53 @@ fn label(root: &Path, p: &Path) -> String {
 /// Records the successful results of one sync run. `root` is the side that
 /// was written (it also holds the backups).
 pub fn record(server: &Path, side: &str, root: &Path, results: &[SyncResult]) {
-    let done: Vec<&SyncResult> = results.iter().filter(|r| r.ok).collect();
-    if done.is_empty() {
+    if !results.iter().any(|r| r.ok) {
         return;
     }
     with(|log| {
         log.next += 1;
         let batch = log.next;
-        let time = crate::time::now_iso();
-        for r in done {
+        for mut c in entries(server, side, root, results) {
             log.next += 1;
-            let (action, from, to, shown) = match &r.op {
-                SyncOp::Copy { src, dst } => {
-                    (Action::Copied, Some(src.clone()), Some(dst.clone()), dst)
-                }
-                SyncOp::Delete { path } | SyncOp::Retire { path, .. } => (Action::Removed, Some(path.clone()), None, path),
-                // A jar turned off or on stays where it was: nothing to undo
-                // here (it's switched back like any other mod).
-                SyncOp::Disable { .. } | SyncOp::Enable { .. } => continue,
-            };
-            log.changes.insert(
-                0,
-                Change {
-                    id: log.next,
-                    batch,
-                    time: time.clone(),
-                    action,
-                    side: side.to_string(),
-                    label: label(root, shown),
-                    from,
-                    to,
-                    backup: r.backup.clone(),
-                    backup_root: root.to_path_buf(),
-                    server: server.to_path_buf(),
-                    undone: false,
-                },
-            );
+            (c.id, c.batch) = (log.next, batch);
+            log.changes.insert(0, c);
         }
         log.changes.truncate(KEEP);
     });
+}
+
+/// The entries [`record`] makes for one sync run, in the order it ran; it
+/// numbers them.
+pub fn entries(server: &Path, side: &str, root: &Path, results: &[SyncResult]) -> Vec<Change> {
+    let time = crate::time::now_iso();
+    let mut out = Vec::new();
+    for r in results.iter().filter(|r| r.ok) {
+        let (action, from, to, shown) = match &r.op {
+            SyncOp::Copy { src, dst } => {
+                (Action::Copied, Some(src.clone()), Some(dst.clone()), dst)
+            }
+            SyncOp::Delete { path } | SyncOp::Retire { path, .. } => (Action::Removed, Some(path.clone()), None, path),
+            // A jar turned off or on stays where it was: nothing to undo
+            // here (it's switched back like any other mod).
+            SyncOp::Disable { .. } | SyncOp::Enable { .. } => continue,
+        };
+        out.push(Change {
+            id: 0,
+            batch: 0,
+            time: time.clone(),
+            action,
+            side: side.to_string(),
+            label: label(root, shown),
+            from,
+            to,
+            backup: r.backup.clone(),
+            backup_root: root.to_path_buf(),
+            server: server.to_path_buf(),
+            undone: false,
+            server_kept: crate::hopperd::is_remote_root(shown),
+        });
+    }
+    out
 }
 
 /// One sync, said in a line.
@@ -205,12 +260,9 @@ fn summarize(batch: &[Change]) -> Recent {
     if let Some(first) = what.get(..1) {
         what = first.to_uppercase() + &what[1..];
     }
-    let undo = batch
-        .iter()
-        .filter(|c| !c.undone && (c.action == Action::Copied || c.backup.is_some()))
-        .map(|c| c.id)
-        .collect();
-    let redo = if batch.iter().all(|c| c.undone) { batch.iter().map(|c| c.id).collect() } else { Vec::new() };
+    let undo: Vec<u64> = batch.iter().filter(|c| !c.undone && c.blocked().is_none()).map(|c| c.id).collect();
+    // Redo once everything that can be undone is.
+    let redo = if undo.is_empty() { batch.iter().filter(|c| c.undone).map(|c| c.id).collect() } else { Vec::new() };
     Recent { what, names: names.join(", "), time: batch.first().map(|c| c.time.clone()).unwrap_or_default(), undo, redo }
 }
 
@@ -255,6 +307,8 @@ fn undo_one(c: &mut Change) -> anyhow::Result<()> {
             let kept = crate::sync::backup_into(&c.backup_root, to)?;
             if let Some(b) = &c.backup {
                 copy_over(b, to)?;
+            } else if kept.is_none() {
+                anyhow::bail!("it isn't there any more");
             }
             // Redo restores the synced copy, not whatever the source is now.
             if let Some(k) = kept {
@@ -330,29 +384,89 @@ pub fn apply(ids: &[u64], undo: bool) -> Vec<String> {
     })
 }
 
-/// [`apply`] to the files on this PC.
+/// [`apply`] without the SFTP / FTP push.
 fn apply_here(ids: &[u64], undo: bool) -> Vec<String> {
-    with(|log| {
-        let mut idx: Vec<usize> = log
-            .changes
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| ids.contains(&c.id) && c.undone != undo)
-            .map(|(i, _)| i)
-            .collect();
-        if !undo {
-            idx.reverse();
+    // Not under the log's lock: a Hopper Server answers over the network,
+    // and the History views read the log as they draw.
+    let mut todo: Vec<Change> = read(|log| log.changes.iter().filter(|c| ids.contains(&c.id) && c.undone != undo).cloned().collect());
+    if !undo {
+        todo.reverse();
+    }
+    let (mut done, mut errors) = (Vec::new(), Vec::new());
+    for mut c in todo {
+        match turn(&mut c, undo) {
+            Ok(()) => done.push(c),
+            Err(e) => errors.push(format!("{}: {e:#}", c.label)),
         }
-        let mut errors = Vec::new();
-        for i in idx {
-            let c = &mut log.changes[i];
-            let r = if undo { undo_one(c) } else { redo_one(c) };
-            if let Err(e) = r {
-                errors.push(format!("{}: {e:#}", c.label));
+    }
+    with(|log| {
+        for new in done {
+            if let Some(c) = log.changes.iter_mut().find(|c| c.id == new.id) {
+                *c = new;
             }
         }
-        errors
-    })
+    });
+    errors
+}
+
+/// Undoes or redoes one entry, wherever its file is. It's only marked when a
+/// file changed.
+fn turn(c: &mut Change, undo: bool) -> anyhow::Result<()> {
+    if undo && let Some(why) = c.blocked() {
+        anyhow::bail!(why);
+    }
+    if !c.on_hopper_server() {
+        return if undo { undo_one(c) } else { redo_one(c) };
+    }
+    let (client, id, rel) = c
+        .target()
+        .and_then(crate::hopperd::locate)
+        .context("Hopper can't reach this Hopper Server right now. Open the server and try again.")??;
+    turn_on_server(&client, &id, &rel, c, undo)
+}
+
+/// Undo or redo of one file on a Hopper Server: the file there goes to the
+/// server's trash and the kept one comes back out of it.
+pub fn turn_on_server(client: &crate::hopperd::Client, id: &str, rel: &str, c: &mut Change, undo: bool) -> anyhow::Result<()> {
+    use crate::hopperd::{trash_id, trash_path};
+    // The trash item that goes back to `rel`: none when an added file is
+    // undone or a removal redone.
+    let back = match (c.action, undo) {
+        (Action::Copied, false) => Some(c.from.as_deref().and_then(trash_id).context("The server didn't keep that file. Sync again instead.")?),
+        (Action::Removed, false) => None,
+        (_, true) => c.backup.as_deref().and_then(trash_id),
+    }
+    .map(str::to_string);
+    if let Some(back) = &back
+        && !client.trash_items(id)?.iter().any(|t| t.id == *back)
+    {
+        anyhow::bail!("its copy was cleaned up from the server's trash");
+    }
+    let there = client.file_there(id, rel)?;
+    if !there && back.is_none() {
+        anyhow::bail!("it isn't on the server any more");
+    }
+    let moved = if there { client.trash(id, &[rel.to_string()])?.into_iter().next() } else { None };
+    if let Some(back) = &back
+        && let Err(e) = client.trash_restore(id, back)
+    {
+        // Nothing changes: what was there goes back.
+        if let Some(moved) = &moved
+            && let Err(e) = client.trash_restore(id, moved)
+        {
+            log::warn!("{rel}: left in the server's trash: {e:#}");
+        }
+        return Err(e);
+    }
+    let kept = there.then(|| trash_path(&c.backup_root, moved.as_deref()));
+    match (c.action, undo) {
+        // The synced copy, for Redo.
+        (Action::Copied, true) => c.from = kept,
+        (_, false) => c.backup = kept,
+        (Action::Removed, true) => {}
+    }
+    c.undone = undo;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -381,6 +495,7 @@ mod tests {
             backup_root: PathBuf::new(),
             server: PathBuf::new(),
             undone,
+            server_kept: false,
         };
         let r = summarize(&[
             c(1, Action::Removed, "mods/alpha-2.0.2.jar", false),
@@ -422,6 +537,7 @@ mod tests {
             backup_root: root.join("server"),
             server: root.join("server"),
             undone: false,
+            server_kept: false,
         };
         undo_one(&mut c).unwrap();
         assert_eq!(fs::read_to_string(&dst).unwrap(), "old");
@@ -454,12 +570,88 @@ mod tests {
             backup_root: root.join("server"),
             server: root.join("server"),
             undone: false,
+            server_kept: false,
         };
         undo_one(&mut c).unwrap();
         assert!(!dst.exists());
         redo_one(&mut c).unwrap();
         assert_eq!(fs::read_to_string(&dst).unwrap(), "x");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    fn on_server(action: Action, backup: Option<PathBuf>, server_kept: bool) -> Change {
+        let root = crate::hopperd::panel_root("p", "srv");
+        let file = root.join("mods").join("a.jar");
+        Change {
+            id: 1,
+            batch: 1,
+            time: String::new(),
+            action,
+            side: "server".into(),
+            label: "mods/a.jar".into(),
+            from: Some(file.clone()),
+            to: (action == Action::Copied).then_some(file),
+            backup,
+            backup_root: root.clone(),
+            server: root,
+            undone: false,
+            server_kept,
+        }
+    }
+
+    #[test]
+    fn a_hopper_server_entry_offers_undo_only_when_it_can_work() {
+        let root = crate::hopperd::panel_root("p", "srv");
+        let kept = crate::hopperd::trash_path(&root, Some("12-ab"));
+        assert_eq!(crate::hopperd::trash_id(&kept), Some("12-ab"));
+        let unnamed = crate::hopperd::trash_path(&root, None);
+        assert_eq!(crate::hopperd::trash_id(&unnamed), None);
+        // Added, replaced and removed, as this Hopper records them.
+        assert!(on_server(Action::Copied, None, true).blocked().is_none());
+        assert!(on_server(Action::Copied, Some(kept.clone()), true).blocked().is_none());
+        assert!(on_server(Action::Removed, Some(kept), true).blocked().is_none());
+        assert!(on_server(Action::Copied, Some(unnamed), true).blocked().unwrap().contains("didn't say"));
+        assert!(on_server(Action::Removed, None, true).blocked().is_some());
+        // As an older Hopper left them: replaced reads the same as added.
+        let old = on_server(Action::Copied, None, false);
+        assert!(old.blocked().unwrap().contains("before Undo"));
+        let r = summarize(&[old]);
+        assert!(r.undo.is_empty() && r.redo.is_empty());
+    }
+
+    #[test]
+    fn nothing_is_marked_undone_when_no_file_changed() {
+        // No way to reach the server: it says so and the entry stays.
+        let mut c = on_server(Action::Copied, None, true);
+        c.from = None;
+        c.to = Some(crate::hopperd::panel_root("p", "never-registered").join("mods").join("a.jar"));
+        assert!(turn(&mut c, true).unwrap_err().to_string().contains("can't reach"));
+        assert!(!c.undone);
+        // Too old to undo.
+        let mut c = on_server(Action::Copied, None, false);
+        assert!(turn(&mut c, true).is_err() && !c.undone);
+        // An added file that's gone already.
+        let root = tmp("gone");
+        let mut c = on_server(Action::Copied, None, false);
+        c.to = Some(root.join("mods/a.jar"));
+        c.backup_root = root.clone();
+        assert!(turn(&mut c, true).unwrap_err().to_string().contains("isn't there"));
+        assert!(!c.undone);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_false_undone_mark_from_an_older_hopper_is_cleared() {
+        let mut old = on_server(Action::Copied, None, false);
+        old.undone = true;
+        let mut new = on_server(Action::Copied, None, true);
+        new.undone = true;
+        let mut here = on_server(Action::Copied, None, false);
+        here.to = Some(PathBuf::from("mods/a.jar"));
+        here.undone = true;
+        let mut all = [old, new, here];
+        unmark_false_undos(&mut all);
+        assert_eq!(all.map(|c| c.undone), [false, true, true]);
     }
 
     #[test]
@@ -483,6 +675,7 @@ mod tests {
             backup_root: root.join("server"),
             server: root.join("server"),
             undone: false,
+            server_kept: false,
         };
         undo_one(&mut c).unwrap();
         assert_eq!(fs::read_to_string(&f).unwrap(), "old");

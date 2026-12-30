@@ -1466,6 +1466,17 @@ impl Client {
         self.post(&format!("/fs/{}/trash/restore", enc(id)), json!({ "id": trash_id }))?;
         Ok(())
     }
+
+    /// What's in the server's trash.
+    pub fn trash_items(&self, id: &str) -> anyhow::Result<Vec<crate::hosting::files::TrashItem>> {
+        let mut v = self.get(&format!("/fs/{}/trash", enc(id)))?;
+        Ok(serde_json::from_value(v["items"].take())?)
+    }
+
+    /// Whether `rel` is a file in the server folder.
+    pub fn file_there(&self, id: &str, rel: &str) -> anyhow::Result<bool> {
+        Ok(self.hashes(id, &[rel.to_string()])?.contains_key(rel))
+    }
 }
 
 fn read_full(f: &mut impl std::io::Read, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -2037,15 +2048,33 @@ pub fn execute(
     links: &HashMap<PathBuf, crate::modfetch::Link>,
     watch: &dyn Fn(crate::sync::Step),
 ) -> Vec<SyncResult> {
-    let client = match Client::for_remote(remote) {
-        Ok(c) => c,
-        Err(e) => {
-            return ops
-                .into_iter()
-                .map(|op| SyncResult { op, ok: false, error: Some(format!("{e:#}")), backup: None })
-                .collect();
-        }
-    };
+    match Client::for_remote(remote) {
+        Ok(client) => execute_with(&client, ops, remote, root, local_root, links, watch),
+        Err(e) => ops
+            .into_iter()
+            .map(|op| SyncResult { op, ok: false, error: Some(format!("{e:#}")), backup: None })
+            .collect(),
+    }
+}
+
+/// [`execute`] over a client that's already made.
+pub fn execute_with(
+    client: &Client,
+    ops: Vec<SyncOp>,
+    remote: &Remote,
+    root: &Path,
+    local_root: &Path,
+    links: &HashMap<PathBuf, crate::modfetch::Link>,
+    watch: &dyn Fn(crate::sync::Step),
+) -> Vec<SyncResult> {
+    // What's in the server's trash already, so what this run moves there can
+    // be told apart (Undo brings it back from there).
+    let before: Option<HashSet<String>> = ops
+        .iter()
+        .any(|op| replaces(root, op).is_some())
+        .then(|| client.trash_items(&remote.id))
+        .and_then(|r| r.map_err(|e| log::warn!("can't list the server's trash, so this sync can't be undone: {e:#}")).ok())
+        .map(|items| items.into_iter().map(|t| t.id).collect());
     let mut out = Vec::new();
     let weights: Vec<u64> = ops.iter().map(crate::sync::op_weight).collect();
     let total: u64 = weights.iter().sum();
@@ -2053,7 +2082,7 @@ pub fn execute(
     // Operations through, and their weights.
     let (mut finished, mut through) = (0usize, 0u64);
     // The files the panel can download itself go first, several at once.
-    let fetched = fetch_ahead(&client, remote, root, &ops, links, |index, ok| {
+    let fetched = fetch_ahead(client, remote, root, &ops, links, |index, ok| {
         let op = &ops[index];
         let from = links.get(source(op)).map(|l| l.from);
         let part = if ok { weights[index] } else { 0 };
@@ -2072,6 +2101,8 @@ pub fn execute(
         let weight = weights[index];
         let step = |part: u64, ended| crate::sync::Step { index, count, op: Some(&op), done: through + part, total, from: None, part, finished: finished + usize::from(ended != None), ended };
         watch(step(0, None));
+        // Where the local copy a pull replaced went.
+        let mut backup = None;
         let r: anyhow::Result<()> = match &op {
             _ if crate::sync::keeps_old(&op, &out) => Err(anyhow::anyhow!(crate::sync::KEPT_OLD)),
             SyncOp::Copy { src, dst } if is_remote_root(dst) => match remote_rel(root, dst) {
@@ -2088,7 +2119,10 @@ pub fn execute(
                         client.download(&remote.id, &rel, &staged)?;
                         let res = crate::sync::execute_local(vec![SyncOp::Copy { src: staged.clone(), dst: dst.clone() }], local_root);
                         match res.into_iter().next() {
-                            Some(r) if r.ok => Ok(()),
+                            Some(r) if r.ok => {
+                                backup = r.backup;
+                                Ok(())
+                            }
                             Some(r) => Err(anyhow::anyhow!(r.error.unwrap_or_default())),
                             None => Ok(()),
                         }
@@ -2122,7 +2156,7 @@ pub fn execute(
             }
         };
         let done = match r {
-            Ok(()) => SyncResult { op, ok: true, error: None, backup: None },
+            Ok(()) => SyncResult { op, ok: true, error: None, backup },
             Err(e) => SyncResult { op, ok: false, error: Some(format!("{e:#}")), backup: None },
         };
         finished += 1;
@@ -2130,8 +2164,58 @@ pub fn execute(
         watch(crate::sync::Step { index, count, op: Some(&done.op), done: through, total, from: None, part: weight, finished, ended: Some(done.error.as_deref()) });
         out.push(done);
     }
+    note_trashed(client, &remote.id, root, before, &mut out);
     watch(crate::sync::Step::over(count, total));
     out
+}
+
+/// The path on the server whose file `op` replaces or removes.
+fn replaces(root: &Path, op: &SyncOp) -> Option<String> {
+    let p = match op {
+        SyncOp::Copy { dst, .. } => dst,
+        SyncOp::Delete { path } | SyncOp::Retire { path, .. } => path,
+        SyncOp::Disable { .. } | SyncOp::Enable { .. } => return None,
+    };
+    is_remote_root(p).then(|| remote_rel(root, p)).flatten()
+}
+
+/// Notes in each result where the server's trash kept the file it replaced
+/// or removed; `None` stays for a file that's new there. `before`: the
+/// trash's ids from before the run; without them nothing is claimed.
+fn note_trashed(client: &Client, id: &str, root: &Path, before: Option<HashSet<String>>, out: &mut [SyncResult]) {
+    if !out.iter().any(|r| r.ok && replaces(root, &r.op).is_some()) {
+        return;
+    }
+    let mut new = before.and_then(|before| {
+        let mut now = client.trash_items(id).map_err(|e| log::warn!("can't list the server's trash, so this sync can't be undone: {e:#}")).ok()?;
+        now.retain(|t| !before.contains(&t.id));
+        // Oldest first: a path trashed twice goes to its operations in order.
+        now.sort_by_key(|t| (t.at, t.seq));
+        Some(now)
+    });
+    for r in out.iter_mut().filter(|r| r.ok) {
+        let Some(rel) = replaces(root, &r.op) else { continue };
+        r.backup = match &mut new {
+            Some(new) => new.iter().position(|t| t.path.eq_ignore_ascii_case(&rel)).map(|i| trash_path(root, Some(&new.remove(i).id))),
+            None => Some(trash_path(root, None)),
+        };
+    }
+}
+
+/// The stand-in path of trash item `id` on the server at `root`; without an
+/// id, of a kept file Hopper can't name (so it can't bring it back).
+pub fn trash_path(root: &Path, id: Option<&str>) -> PathBuf {
+    let dir = root.join(crate::hosting::files::TRASH_DIR);
+    match id {
+        Some(id) => dir.join(id).join("item"),
+        None => dir,
+    }
+}
+
+/// The trash item a [`trash_path`] names.
+pub fn trash_id(p: &Path) -> Option<&str> {
+    let slot = p.parent()?;
+    (p.file_name()? == "item" && slot.parent()?.file_name()? == crate::hosting::files::TRASH_DIR).then(|| slot.file_name()?.to_str()).flatten()
 }
 
 /// The file a copy sends; empty for anything else.

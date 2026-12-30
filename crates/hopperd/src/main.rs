@@ -89,6 +89,8 @@ mod nodes;
 mod nodes_tests;
 #[cfg(test)]
 mod pair_tests;
+#[cfg(test)]
+mod undo_sync_tests;
 mod tunnel;
 mod vps;
 
