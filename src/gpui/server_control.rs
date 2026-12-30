@@ -28,6 +28,8 @@ use std::time::Duration;
 /// How often the stats (and the console, while it shows) refresh while a
 /// page about the server shows.
 const POLL: Duration = Duration::from_secs(2);
+/// How often the relay card's numbers are asked for beside the stats.
+const RELAY_POLL: Duration = Duration::from_secs(15);
 /// The same for only the instance header's dot.
 const POLL_IDLE: Duration = Duration::from_secs(30);
 /// Pauses after a poll the panel didn't answer: the 1st, 2nd, ... in a row
@@ -435,6 +437,7 @@ impl ServerControl {
                 let may = cx.background_spawn(async move { c.get("/auth/me").ok().map(|v| hopper::hopperd::may_manage(&v)) }).await;
                 this.update(cx, |this, _| this.may_manage = may.unwrap_or(false)).ok();
             }
+            let mut relay_at: Option<std::time::Instant> = None;
             loop {
                 let Ok(Some((id, console, full, ticket))) = this.update(cx, |this, _| {
                     let ticket = this.reads.ask();
@@ -443,24 +446,35 @@ impl ServerControl {
                     return;
                 };
                 let p = panel.clone();
-                let c = client.clone();
+                let c = client.clone().filter(|_| relay_at.is_none_or(|t| t.elapsed() >= RELAY_POLL));
+                let ask_relay = c.is_some();
+                if ask_relay {
+                    relay_at = Some(std::time::Instant::now());
+                }
                 this.update(cx, |this, _| this.polled = std::time::Instant::now()).ok();
                 let (stats, lines, relay) = cx
                     .background_spawn(async move {
                         let stats = p.stats(&id).map_err(|e| format!("{e:#}"));
                         let lines = console.then(|| read_console(&*p, &id, full));
-                        let relay = c.and_then(|c| c.vps_relay(&id));
+                        // Not when the panel didn't answer just now.
+                        let relay = c.filter(|_| stats.is_ok()).and_then(|c| c.vps_relay(&id));
                         (stats, lines, relay)
                     })
                     .await;
-                if this
-                    .update(cx, |this, cx| {
+                let Ok(again) = this.update(cx, |this, cx| {
+                    let mut again = ask_relay && stats.is_err();
+                    if ask_relay && stats.is_ok() {
+                        // Gone, or only a lost answer: the next poll tells.
+                        again = relay.is_none() && this.relay.is_some();
                         this.relay = relay;
-                        this.got(ticket, stats, lines, cx)
-                    })
-                    .is_err()
-                {
+                    }
+                    this.got(ticket, stats, lines, cx);
+                    again
+                }) else {
                     return;
+                };
+                if again {
+                    relay_at = None;
                 }
                 // Waits in short steps, so turning the page on (or off)
                 // changes the rate at once.
