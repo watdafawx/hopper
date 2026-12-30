@@ -426,6 +426,7 @@ mod tests {
             note: String::new(),
             put: false,
             mark: None,
+            back: false,
         };
         let write = |t: i64, recs: Vec<crate::actor::Record>| {
             std::fs::create_dir_all(folder(t)).unwrap();

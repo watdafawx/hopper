@@ -265,6 +265,7 @@ async fn undo_remove(
     require(&app, &headers, &method)?;
     let e = app.servers.get(&id).ok_or_else(|| not_found("server"))?;
     let running = e.server.state().is_alive();
+    let by = crate::mods_api::changer(&app, &headers, &method);
     let items = {
         let mut u = undos();
         let at = u
@@ -274,6 +275,8 @@ async fn undo_remove(
         u.remove(at).2
     };
     let back = blocking(move || {
+        // One History row in the person's name, however many come back.
+        let _row = hopper_core::actor::batch(&e.root, by);
         let mut inst = crate::mods_api::instance_of(&e)?;
         let (mut back, mut failed) = (0, None);
         for it in &items {

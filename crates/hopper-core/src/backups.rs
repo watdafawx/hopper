@@ -1011,14 +1011,23 @@ impl Saved {
     pub fn verb(&self) -> &'static str {
         match (self.put_back, self.change) {
             (true, Change::RolledBack) => Change::RolledBack.verb(),
+            // Undo of an added or put back file took it out. (A config gone
+            // later only looks removed: its text was put back.)
+            (true, Change::Removed) if !is_text(&self.name) => Change::Removed.verb(),
             (true, _) => "put back",
             _ => self.change.verb(),
         }
     }
 
+    /// What was done, as a label before a name: [`Change::label`], or "Put
+    /// back" for a removed file that is back.
+    pub fn label(&self) -> &'static str {
+        if self.put_back && self.change == Change::Added { "Put back" } else { self.change.label() }
+    }
+
     /// A mod (its copy, note or record), not a config or another file.
     pub fn is_mod(&self) -> bool {
-        !self.is_java() && (self.src.is_some() || self.record.is_some() || is_jar(&self.name))
+        !self.is_java() && (self.src.is_some() || (self.record.is_some() && !is_text(&self.name)) || is_jar(&self.name))
     }
 
     /// A friend's change of the Java arguments, memory or Java, from group
@@ -1055,7 +1064,7 @@ impl Saved {
             // A friend's Java setting: what it was before.
             _ if self.is_java() => self.restore_to.clone(),
             // A record of a mod from a link: no site to name, no copy kept.
-            (_, _, None) if self.record.is_some() => crate::undo::version_of(base),
+            (_, _, None) if self.record.is_some() && !is_text(base) => crate::undo::version_of(base),
             // Only turned on or off: the same file, so no "X → X".
             (Change::TurnedOn | Change::TurnedOff, _, Some(_)) => format!("{} · {}", crate::undo::version_of(base), self.site()),
             (Change::Updated | Change::RolledBack | Change::Switched, Some(now), _) => {
@@ -1572,7 +1581,7 @@ impl Set {
             "files": self.files.iter().map(|f| serde_json::json!({
                 "name": f.name, "size": f.size, "restore_to": f.restore_to, "download": f.download,
                 // Shown as is by the web UI.
-                "change": f.change.label(), "title": f.title(), "detail": f.detail(),
+                "change": f.change.label(), "label": f.label(), "title": f.title(), "detail": f.detail(),
                 "project_id": f.src.as_ref().map_or(0, |r| r.project_id),
                 "icon": f.src.as_ref().and_then(|r| r.addon.as_ref()).map(|a| a.icon.clone()).unwrap_or_default(),
                 // The rest of the entry, for Hopper desktop.
@@ -1947,7 +1956,7 @@ fn record_entry(dir: &Path, r: &crate::actor::Record) -> Saved {
         who: Some(r.who.clone()),
         batch: r.batch.clone(),
         via: r.via.clone(),
-        put_back: false,
+        put_back: r.back,
         record: Some((r.did, r.key.clone())),
         mark: r.mark.clone(),
     }
@@ -2109,7 +2118,8 @@ fn move_back(from: &Path, to: &Path) -> anyhow::Result<()> {
 
 /// Undo of a remove: moves `backup` back to `original` (downloading it again
 /// when History kept only a note) and puts the jar's entry back in `inst`.
-/// The caller saves `inst`, and leaves alone a file that is there again.
+/// History says it was put back, in place of the removal's entry. The caller
+/// saves `inst`, and leaves alone a file that is there again.
 pub fn put_back_removed(inst: &mut Instance, original: &Path, backup: &Path, addon: Option<&Addon>) -> anyhow::Result<()> {
     materialize(backup)?;
     move_back(backup, original)?;
@@ -2120,11 +2130,12 @@ pub fn put_back_removed(inst: &mut Instance, original: &Path, backup: &Path, add
     {
         drop_if_empty(dir);
     }
+    crate::actor::note_put_back(&inst.root, original, addon);
     let same = |f: &str| f.trim_end_matches(".disabled").to_ascii_lowercase();
     if let Some(a) = addon
         && !inst.addons.iter().any(|x| same(&x.file_name) == same(&a.file_name))
     {
-        // Put back, not added.
+        // Put back, not added: noted above, not by the save.
         inst.addons.push(Addon { found: true, ..a.clone() });
     }
     Ok(())
@@ -2419,7 +2430,7 @@ mod tests {
             fs::write(d.join("mods").join(format!("m{k}.jar")), format!("jar {k}")).unwrap();
             if k % 4 == 0 {
                 let a = crate::instances::Addon { project_id: 7, file_name: format!("r{k}.jar"), enabled: true, ..Default::default() };
-                let r = crate::actor::Record { did: crate::actor::Did::Added, key: format!("k{k}"), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false, mark: None };
+                let r = crate::actor::Record { did: crate::actor::Did::Added, key: format!("k{k}"), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false, mark: None, back: false };
                 fs::write(d.join(crate::actor::RECORDS_FILE), serde_json::to_vec(&vec![r]).unwrap()).unwrap();
             }
         }
@@ -2427,7 +2438,7 @@ mod tests {
         let only = base.join("5000");
         fs::create_dir_all(&only).unwrap();
         let a = crate::instances::Addon { project_id: 8, file_name: "only.jar".into(), enabled: true, ..Default::default() };
-        let r = crate::actor::Record { did: crate::actor::Did::Off, key: "only".into(), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false, mark: None };
+        let r = crate::actor::Record { did: crate::actor::Did::Off, key: "only".into(), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false, mark: None, back: false };
         fs::write(only.join(crate::actor::RECORDS_FILE), serde_json::to_vec(&vec![r]).unwrap()).unwrap();
         fs::create_dir_all(base.join("6000")).unwrap();
 
@@ -3084,7 +3095,7 @@ mod tests {
         let old = github_addon(old_name);
         note_ids(&dir.join(old_name), &cand_of(&old), true);
         let a = crate::instances::Addon { file_name: new_name.into(), ..old.clone() };
-        let r = crate::actor::Record { did: crate::actor::Did::Added, key: "p".into(), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false, mark: None };
+        let r = crate::actor::Record { did: crate::actor::Did::Added, key: "p".into(), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false, mark: None, back: false };
         fs::write(dir.join(crate::actor::RECORDS_FILE), serde_json::to_vec(&vec![r]).unwrap()).unwrap();
         let sets = history(&root);
         let set = sets.iter().find(|s| s.dir == dir).unwrap();
@@ -3157,6 +3168,7 @@ mod tests {
             note: String::new(),
             put: false,
             mark: None,
+            back: false,
         };
         // The same mod's new file, and a mod the pack really added.
         fs::write(b.join(crate::actor::RECORDS_FILE), serde_json::to_vec(&vec![record(new_name, old.project_id), record("brand-new-1.0.jar", 77)]).unwrap()).unwrap();

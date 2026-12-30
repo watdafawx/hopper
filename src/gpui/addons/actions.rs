@@ -130,6 +130,8 @@ pub(crate) fn undo_remove(store: &Entity<Store>, root: PathBuf, items: Vec<Remov
     };
     s.spawn_instance_job(&root, "Undoing remove", move |job| {
         crate::store::fresh(&mut inst);
+        // One History row ("You put back 3 mods"), however many there are.
+        let _row = hopper::actor::batch(&inst.root, hopper::actor::Who::you());
         let mut back = 0;
         for it in &items {
             if it.original.exists() {

@@ -368,7 +368,7 @@
     {#if faces && !nested}{@render lead(w ? [w] : [])}{/if}
     <div class="col grow">
       <div class="row t">
-        {#if w}<b class="who">{label(w)}</b><span class="verb">{f.verb}</span>{:else}<span class="ch {tone(f.change)}">{f.change}</span>{/if}
+        {#if w}<b class="who">{label(w)}</b><span class="verb">{f.verb}</span>{:else}<span class="ch {tone(f.change)}">{f.label ?? f.change}</span>{/if}
         {#if f.icon}<img src={f.icon} alt="" width="16" height="16" loading="lazy" />{/if}
         <span class="ell" title={f.name}>{f.title}</span>
       </div>

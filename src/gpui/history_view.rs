@@ -850,7 +850,7 @@ impl BackupsView {
                 .gap_1p5()
                 .child(div().font_semibold().child(w.label()))
                 .child(div().text_color(cx.theme().muted_foreground).child(f.verb())),
-            None => h_flex().flex_none().child(div().text_color(change_color(f.change, true, cx)).child(f.change.label())),
+            None => h_flex().flex_none().child(div().text_color(change_color(f.change, true, cx)).child(f.label())),
         };
         let mut detail = match note {
             Some(n) => n

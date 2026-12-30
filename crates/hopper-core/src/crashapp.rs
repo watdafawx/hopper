@@ -318,10 +318,16 @@ pub fn put_back(root: &Path, c: &Changed) -> anyhow::Result<PathBuf> {
     // then it is `.disabled`); the older copy must not land beside it.
     let mods = root.join("mods");
     let bare = c.file_name.trim_end_matches(".disabled");
+    let mut swapped = false;
     for now in [bare.to_string(), format!("{bare}.disabled")] {
-        crate::sync::backup_into(root, &mods.join(now))?;
+        swapped |= crate::sync::backup_into(root, &mods.join(now))?.is_some();
     }
-    crate::backups::restore(root, &saved)
+    let back = crate::backups::restore(root, &saved)?;
+    // The newer jar was gone already: no file set aside says this happened.
+    if !swapped {
+        crate::actor::note_put_back(root, &back, None);
+    }
+    Ok(back)
 }
 
 /// What "Undo those changes" did: the mods whose change was undone, and

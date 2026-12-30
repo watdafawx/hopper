@@ -437,7 +437,12 @@ fn place_ready<'a>(inst: &mut Instance, ready: impl Iterator<Item = &'a (Pending
                 let old = crate::install::take_old(inst, |o| o.project_id == a.project_id && a.project_id != 0)?;
                 let mut new = a.clone();
                 new.file_name = p.file_name.clone();
+                // History's Undo asked for it, and it takes no other's place.
+                let back = (old.is_none() && p.asked.as_ref().is_some_and(|a| a.undo)).then(|| new.clone());
                 crate::install::replace_addon(inst, old, new, &tmp)?;
+                if let Some(a) = back {
+                    crate::actor::note_put_back(&inst.root, &inst.addon_path(&a), Some(&a));
+                }
             }
             None => {
                 fs::rename(&tmp, &dest)?;

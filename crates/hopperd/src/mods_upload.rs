@@ -278,6 +278,7 @@ fn place(
 /// Puts jars an upload set aside back where they were (the upload didn't
 /// happen): History's own Undo, which also drops their entries from it.
 fn put_back(inst: &mut Instance, set_aside: &[Saved]) {
+    let _quiet = hopper_core::actor::quiet(&inst.root);
     for f in set_aside.iter().rev() {
         if let Err(x) = hopper_core::undo::undo(inst, f) {
             log::warn!("mod upload: putting {} back: {x:#}", f.name);

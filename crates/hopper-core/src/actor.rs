@@ -135,6 +135,10 @@ pub struct Record {
     /// The mod's mark before this change, when the change touched it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark: Option<MarkWas>,
+    /// An Undo brought it back ([`note_put_back`]): "You put back Sodium",
+    /// not "added".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub back: bool,
 }
 
 /// How long before an action a file it wrote may seem to be from.
@@ -182,7 +186,7 @@ pub fn note_move(root: &Path, did: Did, name: &str, note: &str, who: &Who) -> st
     fs::create_dir_all(&dir)?;
     let mut all = read_records(&dir);
     let addon = Addon { name: name.to_string(), ..Default::default() };
-    all.push(Record { did, key: format!("move:{}", crate::time::now()), addon, who: who.clone(), batch: String::new(), via: String::new(), note: note.to_string(), put: false, mark: None });
+    all.push(Record { did, key: format!("move:{}", crate::time::now()), addon, who: who.clone(), batch: String::new(), via: String::new(), note: note.to_string(), put: false, mark: None, back: false });
     fs::write(dir.join(RECORDS_FILE), serde_json::to_vec_pretty(&all).unwrap_or_default())
 }
 
@@ -193,7 +197,7 @@ pub fn note_backup(root: &Path, did: Did, name: &str, note: &str, who: &Who) -> 
     fs::create_dir_all(&dir)?;
     let mut all = read_records(&dir);
     let addon = Addon { name: name.to_string(), ..Default::default() };
-    all.push(Record { did, key: format!("backup:{}:{name}", crate::time::now()), addon, who: who.clone(), batch: String::new(), via: String::new(), note: note.to_string(), put: false, mark: None });
+    all.push(Record { did, key: format!("backup:{}:{name}", crate::time::now()), addon, who: who.clone(), batch: String::new(), via: String::new(), note: note.to_string(), put: false, mark: None, back: false });
     fs::write(dir.join(RECORDS_FILE), serde_json::to_vec_pretty(&all).unwrap_or_default())
 }
 
@@ -328,12 +332,14 @@ pub fn via_of(root: &Path, file: &str) -> String {
 }
 
 /// Changes on `root` that are nobody's to note (a new instance's first
-/// mods, jars that vanished outside Hopper): not recorded.
+/// mods, jars that vanished outside Hopper, a failed change taken back): not
+/// recorded.
 pub fn quiet(root: &Path) -> Guard {
     push(Scope { root: norm(root), quiet: true, ..Scope::default() })
 }
 
-/// History's Undo on `root`: History notes nothing new for it, but in a
+/// History's Undo on `root`: its saves are no new add or switch of yours in
+/// History (a file that comes back is noted by [`note_put_back`]), but in a
 /// group copy what it puts back is the player's own change, shared as an
 /// undo. It used to stay out of the sync, so friends never followed an
 /// undo and this PC read as differing from the group.
@@ -433,13 +439,14 @@ pub fn note_java(root: &Path, what: &str, name: &str, before: &str, says: &str, 
     fs::create_dir_all(&dir)?;
     let mut all = read_records(&dir);
     let addon = Addon { name: name.to_string(), file_name: before.to_string(), ..Default::default() };
-    all.push(Record { did: Did::Java, key: format!("java:{what}"), addon, who: who.clone(), batch: String::new(), via: String::new(), note: says.to_string(), put: false, mark: None });
+    all.push(Record { did: Did::Java, key: format!("java:{what}"), addon, who: who.clone(), batch: String::new(), via: String::new(), note: says.to_string(), put: false, mark: None, back: false });
     fs::write(dir.join(RECORDS_FILE), serde_json::to_vec_pretty(&all).unwrap_or_default())
 }
 
 /// Starts the key of a pack added into a folder of its own (a world's
-/// `datapacks/`, Paxi's), followed by its path inside the instance: the
-/// instance doesn't list those, so History can't find them by mod.
+/// `datapacks/`, Paxi's), or of a file with no entry that was put back,
+/// followed by its path inside the instance: the instance doesn't list
+/// those, so History can't find them by mod.
 pub const PACK_KEY: &str = "pack:";
 
 /// Notes in History that the pack at `path` was added, as a mod install is.
@@ -461,7 +468,32 @@ pub(crate) fn note_pack_added(root: &Path, path: &Path, m: &crate::cf::Mod, f: &
         ..Default::default()
     };
     let key = format!("{PACK_KEY}{}", rel.to_string_lossy().replace('\\', "/"));
-    write_records(root, vec![Record { did: Did::Added, key, addon, who: t.who, batch: t.batch, via: String::new(), note: String::new(), put: true, mark: None }]);
+    write_records(root, vec![Record { did: Did::Added, key, addon, who: t.who, batch: t.batch, via: String::new(), note: String::new(), put: true, mark: None, back: false }]);
+}
+
+/// Notes in History that a removed file is back at `path` (`addon`: its
+/// entry, when it has one). The removal's own entry goes with the copy it
+/// held, so without this nothing said what happened. Only for a file that
+/// takes no other's place: a swap shows as the file it set aside. Its Undo
+/// takes the file out again. Nothing inside [`quiet`]: a change that failed
+/// and is taken back never happened.
+pub(crate) fn note_put_back(root: &Path, path: &Path, addon: Option<&Addon>) {
+    let r = norm(root);
+    if !recording() || SCOPES.with(|v| v.borrow().iter().any(|s| s.root == r && s.quiet && !s.undo)) {
+        return;
+    }
+    // Somewhere outside the instance (a shared pack folder): not its History.
+    let Ok(rel) = path.strip_prefix(root) else { return };
+    let rel = rel.to_string_lossy().replace('\\', "/");
+    let rel = rel.trim_end_matches(".disabled");
+    let file = rel.rsplit('/').next().unwrap_or(rel).to_string();
+    let t = tag_for_file(root, &file);
+    let mark = addon.and_then(|a| mark_of_addon(root, a)).or(t.mark);
+    let (key, addon) = match addon {
+        Some(a) => (crate::groupkey::addon_key(a), a.clone()),
+        None => (format!("{PACK_KEY}{rel}"), Addon { name: file.clone(), file_name: file, enabled: true, ..Default::default() }),
+    };
+    write_records(root, vec![Record { did: Did::Added, key, addon, who: t.who, batch: t.batch, via: String::new(), note: String::new(), put: true, mark, back: true }]);
 }
 
 /// The batch of the Undo running on `root` on this thread, if one is.
@@ -728,7 +760,7 @@ pub(crate) fn note_save(old: Option<&Instance>, new: &Instance) {
             let t = tag_for_addon(&new.root, &a)?;
             let via = if did == Did::Added { via_of(&new.root, &a.file_name) } else { String::new() };
             let mark = mark_of_addon(&new.root, &a);
-            Some(Record { did, key: crate::groupkey::addon_key(&a), addon: a, who: t.who, batch: t.batch, via, note: String::new(), put: true, mark })
+            Some(Record { did, key: crate::groupkey::addon_key(&a), addon: a, who: t.who, batch: t.batch, via, note: String::new(), put: true, mark, back: false })
         })
         .collect();
     write_records(&new.root, recs);
@@ -764,7 +796,7 @@ pub fn note_switched_back(inst: &Instance, f: &crate::backups::Saved) {
     };
     let Some(a) = inst.addons.iter().find(|a| crate::groupkey::addon_key(a) == *key) else { return };
     let Some(t) = tag_for_addon(&inst.root, a) else { return };
-    write_records(&inst.root, vec![Record { did, key: key.clone(), addon: a.clone(), who: t.who, batch: t.batch, via: String::new(), note: String::new(), put: false, mark: None }]);
+    write_records(&inst.root, vec![Record { did, key: key.clone(), addon: a.clone(), who: t.who, batch: t.batch, via: String::new(), note: String::new(), put: false, mark: None, back: false }]);
 }
 
 /// The mods whose file changed from `old` to `new` (an update, a roll back,
@@ -1345,8 +1377,8 @@ mod tests {
 
     /// History's "Put back" of a website-only mod runs as an Undo
     /// (`history_view::get_from_website`): the file that arrives later is
-    /// put back, not a new add of yours. History notes nothing new for it,
-    /// and a group copy shares it as an undo.
+    /// put back, not a new add of yours. History says so in one row, and a
+    /// group copy shares it as an undo.
     #[test]
     fn a_website_only_mod_put_back_by_undo_arrives_as_the_undo() {
         use crate::synccore::{Why, local};
@@ -1371,7 +1403,8 @@ mod tests {
         .join()
         .unwrap();
         assert!(root.join("mods/web-403.jar").is_file());
-        assert!(!entries(&root).iter().any(|f| f.title() == "Web 403"), "History notes nothing new for an Undo: {:?}", entries(&root));
+        let said: Vec<_> = entries(&root).iter().filter(|f| f.title() == "Web 403").map(|f| f.verb()).collect();
+        assert_eq!(said, ["put back"]);
         let edits = local::take(&root);
         let e = edits.iter().find(|e| e.key == crate::synccore::Key::Mod("cf:403".into())).expect("shared with the group");
         assert_eq!((e.why.clone(), e.batch.clone()), (Why::undo_of_last(), asked.batch));
@@ -1602,6 +1635,81 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// Undo on the removal toast, and "Put it back" on the banner: the
+    /// removals' rows went and nothing took their place.
+    #[test]
+    fn files_put_back_are_one_row_in_history() {
+        use crate::backups::Change;
+        record_in_tests();
+        let root = instance("put-back");
+        fs::write(root.join("mods/loose.jar"), "l").unwrap();
+        let mut inst = crate::instances::load(&root).unwrap();
+        inst.addons.retain(|a| a.file_name != "loose.jar");
+        let mut kept = Vec::new();
+        let files = ["a.jar", "b.jar", "loose.jar"].map(String::from);
+        let entry = |f: &str| inst.addons.iter().find(|a| a.file_name == f).cloned();
+        let addons: Vec<Option<Addon>> = files.iter().map(|f| entry(f)).collect();
+        crate::install::remove_many(&mut inst, &files, &mut kept).unwrap();
+        assert_eq!(kept.len(), 3);
+        {
+            let _row = batch(&root, Who::you());
+            for ((original, copy), a) in kept.iter().zip(&addons) {
+                crate::backups::put_back_removed(&mut inst, original, copy, a.as_ref()).unwrap();
+            }
+            inst.save().unwrap();
+        }
+        let sets = crate::backups::history(&root);
+        assert_eq!(sets.len(), 1, "{sets:?}");
+        assert_eq!(sets[0].headline().as_deref(), Some("You put back 3 mods"));
+        assert!(sets[0].files.iter().all(|f| (f.verb(), f.label()) == ("put back", "Put back")));
+        // An older Hopper desktop still reads the panel's answer.
+        let sent = crate::backups::Set::from_json(&sets[0].to_json()).unwrap();
+        assert!(sent.files.iter().all(|f| f.change == Change::Added && f.verb() == "put back"));
+        // Undone in turn: out again, and said so.
+        undo_all(&root);
+        let got = entries(&root);
+        assert!(files.iter().all(|f| !root.join("mods").join(f).exists()));
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert!(got.iter().all(|f| f.change == Change::Removed && f.verb() == "removed"), "{got:?}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// History's own Undo of a removal says so too, a config's as well; an
+    /// undone update stays the one row of the file it set aside.
+    #[test]
+    fn undoing_a_removal_is_in_history() {
+        use crate::backups::Change;
+        record_in_tests();
+        let root = instance("undo-removal");
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::write(root.join("config/x.toml"), "x = 1").unwrap();
+        crate::sync::backup_into(&root, &root.join("config/x.toml")).unwrap();
+        let mut inst = crate::instances::load(&root).unwrap();
+        crate::install::remove(&mut inst, 0).unwrap();
+        undo_all(&root);
+        assert!(root.join("mods/a.jar").is_file() && root.join("config/x.toml").is_file());
+        let got = entries(&root);
+        let mut said: Vec<_> = got.iter().map(|f| (f.name.as_str(), f.verb(), f.change)).collect();
+        said.sort_by_key(|s| s.0);
+        assert_eq!(said.iter().map(|s| (s.0, s.1)).collect::<Vec<_>>(), [("a.jar", "put back"), ("x.toml", "put back")]);
+        assert!(got.iter().any(|f| !f.is_mod() && f.detail() == "config/x.toml"));
+        // A mod's new file put in place of the old one, then undone.
+        let mut inst = crate::instances::load(&root).unwrap();
+        let b = inst.addons.iter().position(|a| a.file_name == "b.jar").unwrap();
+        inst.addons[b].file_id = 1;
+        inst.save().unwrap();
+        let old = inst.addons.remove(b);
+        let tmp = root.join("mods/b-2.jar.hopper-tmp");
+        fs::write(&tmp, "b2").unwrap();
+        let new = Addon { file_name: "b-2.jar".into(), file_id: 2, ..old.clone() };
+        crate::install::replace_addon(&mut inst, Some(old), new, &tmp).unwrap();
+        inst.save().unwrap();
+        let up = entries(&root).into_iter().find(|f| f.name == "b.jar").unwrap();
+        crate::undo::undo(&mut inst, &up).unwrap();
+        assert!(!entries(&root).iter().any(|f| f.change == Change::Added && f.name.starts_with("b")));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn a_sync_names_only_the_mods_it_changed() {
         record_in_tests();
@@ -1647,6 +1755,7 @@ mod tests {
             note: String::new(),
             put: true,
             mark: None,
+            back: false,
         };
         for (when, r) in [(1000, rec("x.jar", Did::Added)), (1004, rec("y.jar", Did::Off)), (1009, rec("z.jar", Did::Off))] {
             let d = root.join(crate::sync::BACKUP_DIR).join(when.to_string());

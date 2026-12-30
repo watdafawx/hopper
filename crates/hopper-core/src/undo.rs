@@ -400,7 +400,8 @@ fn undo_entry(inst: &mut Instance, f: &Saved) -> anyhow::Result<PathBuf> {
             crate::backups::materialize(&f.path)?;
             let own = if jar { crate::backups::own_entry(f) } else { None };
             // What's there now goes to History, so this undo can be undone.
-            if dest.exists() {
+            let mut swapped = dest.exists();
+            if swapped {
                 crate::sync::backup_into(&inst.root, &dest)?;
             }
             if let Some(p) = dest.parent() {
@@ -417,8 +418,10 @@ fn undo_entry(inst: &mut Instance, f: &Saved) -> anyhow::Result<PathBuf> {
             // A removed pack (or its Paxi copy) whose entry went with it:
             // the entry comes back too, or its row would be a nameless file.
             // So does that of a jar the modpack ships and no site knows.
-            if let Some(a) = f.src.as_ref().and_then(|r| r.addon.as_ref()).or(own.as_ref()) {
+            let entry = f.src.as_ref().and_then(|r| r.addon.as_ref()).or(own.as_ref());
+            if let Some(a) = entry {
                 let newer = newer_pack_entry(inst, a, &dest);
+                swapped |= newer.is_some();
                 if let Some(i) = newer {
                     // Like a mod's Undo: the old file takes the newer one's
                     // place, which goes to History.
@@ -435,6 +438,12 @@ fn undo_entry(inst: &mut Instance, f: &Saved) -> anyhow::Result<PathBuf> {
                     inst.addons.push(a.clone());
                     inst.save()?;
                 }
+            }
+            if !swapped {
+                // By its entry only when that is this very file: Undo then
+                // finds it by mod, else by its path.
+                let entry = entry.filter(|a| inst.addon_path(a) == dest && inst.addons.iter().any(|x| x.file_name == a.file_name));
+                crate::actor::note_put_back(&inst.root, &dest, entry);
             }
             forget(f);
             Ok(dest)
@@ -568,6 +577,8 @@ fn put_entry(inst: &mut Instance, new: Addon, tmp: &Path, on: bool) -> anyhow::R
         new.enabled = on;
     }
     let (pid, file) = (new.project_id, new.file_name.clone());
+    // Nothing set aside to show for it: noted as put back, below.
+    let back = old.is_none().then(|| new.clone());
     // A mod kept only on this PC stays kept, also under the older file's key.
     let keys = old.as_ref().map(|o| (crate::groupkey::addon_key(o), crate::groupkey::addon_key(&new)));
     if let Err(e) = crate::install::replace_addon(inst, old, new, tmp) {
@@ -582,7 +593,11 @@ fn put_entry(inst: &mut Instance, new: Addon, tmp: &Path, on: bool) -> anyhow::R
     {
         crate::install::set_enabled(inst, i, on)?;
     }
-    inst.save()
+    inst.save()?;
+    if let Some(a) = back {
+        crate::actor::note_put_back(&inst.root, &inst.addon_path(&a), Some(&a));
+    }
+    Ok(())
 }
 
 /// Puts `file` (one of [`Gone::choices`]) back for entry `f`, whose own
