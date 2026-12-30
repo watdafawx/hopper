@@ -822,6 +822,8 @@ impl ConfigView {
     fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((rel, path, key, typing)) = self.editing.take() else { return };
         self.edit_error = None;
+        // As `leave_edit`: the next Escape is the view's or the dialog's.
+        window.focus(&self.hold, cx);
         let now = self.states.get(&rel).and_then(|s| s.entry(&path, &key)).map(|e| e.value.clone());
         match (self.edit_from.take(), now) {
             (Some(from), Some(now)) if typing == Typing::Value && !configedit::same(&from, &now) => self.set(rel, path, key, from, window, cx),
@@ -2103,6 +2105,15 @@ impl Render for ConfigView {
                 if this.editing.is_some() {
                     cx.stop_propagation();
                     this.cancel_edit(window, cx);
+                }
+            }))
+            // The app's Escape has no key context, so it outranks the field's:
+            // with one open it would close the side panel around it.
+            .on_action(cx.listener(|this, _: &crate::app::ClosePanel, window, cx| {
+                if this.editing.is_some() {
+                    this.cancel_edit(window, cx);
+                } else {
+                    cx.propagate();
                 }
             }))
             .on_action(cx.listener(|this, _: &Cancel, window, cx| {
