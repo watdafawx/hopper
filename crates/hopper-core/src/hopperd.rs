@@ -315,6 +315,9 @@ fn trust_for(base: &str, ca: &str) -> Trust {
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
 const REPLY_WAIT: Duration = Duration::from_secs(20);
 const CALL_WAIT: Duration = Duration::from_secs(30);
+/// The same for a mod update check on a Hopper Server that answers only
+/// once it's done.
+const CHECK_WAIT: Duration = Duration::from_secs(120);
 /// How long the first of several guessed addresses may take to connect,
 /// so a wrong guess doesn't hold pairing up.
 const PROBE_WAIT: Duration = Duration::from_secs(5);
@@ -994,6 +997,27 @@ impl Client {
         self.follow(&id, job)
     }
 
+    /// The panel's update check of a server's mods (`GET mods/updates`), the
+    /// pack's own included; `force` checks again. It takes longer than a
+    /// normal answer may on a big pack, so the panel runs it as a job; one
+    /// too old for that sends the answer itself, once it has it.
+    pub fn mod_updates(&self, id: &str, force: bool) -> anyhow::Result<Value> {
+        let path = Self::server_path(id, if force { "/mods/updates?pack=1&job=1&force=1" } else { "/mods/updates?pack=1&job=1" });
+        let v = reply(self.send_via(Lane::Call, |a| {
+            a.get(&self.url(&path))
+                .config()
+                .timeout_global(Some(CHECK_WAIT))
+                .timeout_recv_response(Some(CHECK_WAIT))
+                .build()
+                .header("Authorization", &self.auth())
+                .call()
+        }))?;
+        match job_id(&v) {
+            Some(job) => self.follow_each(&job, &crate::jobs::Jobs::default().start("update check"), Duration::from_secs(1)),
+            None => Ok(v),
+        }
+    }
+
     /// [`Client::run_job`] for a DELETE; a panel that just answers is done.
     pub fn delete_job(&self, path: &str, job: &crate::jobs::Job) -> anyhow::Result<Value> {
         let v = self.delete(path)?;
@@ -1336,10 +1360,15 @@ impl Client {
     /// Follows a job the panel runs until it ends, showing its detail and
     /// progress in `job`; cancelling `job` cancels it there. Returns its result.
     pub fn follow(&self, remote_job: &str, job: &crate::jobs::Job) -> anyhow::Result<Value> {
+        self.follow_each(remote_job, job, Duration::from_millis(400))
+    }
+
+    /// [`Client::follow`], asking every `pause`.
+    fn follow_each(&self, remote_job: &str, job: &crate::jobs::Job, pause: Duration) -> anyhow::Result<Value> {
         let mut cancelled = false;
         let remote_job = enc(remote_job);
         loop {
-            std::thread::sleep(Duration::from_millis(400));
+            std::thread::sleep(pause);
             if job.is_cancelled() && !cancelled {
                 cancelled = true;
                 let _ = self.post(&format!("/jobs/{remote_job}/cancel"), json!({}));

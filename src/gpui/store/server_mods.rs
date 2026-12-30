@@ -149,7 +149,7 @@ fn pack_newer_remote(c: &Client, r: &Remote) -> Option<String> {
 fn updates_remote(r: &Remote, force: bool) -> anyhow::Result<RemoteUpdates> {
     let c = Client::for_remote(r)?;
     // `pack=1`: the pack's own mods too, each marked `pack`.
-    let v = c.get(&Client::server_path(&r.id, if force { "/mods/updates?force=1&pack=1" } else { "/mods/updates?pack=1" }))?;
+    let v = c.mod_updates(&r.id, force)?;
     let id = |v: &Value| match v {
         Value::String(s) => s.parse().unwrap_or(0),
         Value::Number(n) => n.as_u64().unwrap_or(0),
