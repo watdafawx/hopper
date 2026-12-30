@@ -236,6 +236,16 @@ pub fn title(c: &Crash, stage: Option<Stage>) -> String {
     }
 }
 
+/// What the load bar's line is about: the start, or the run after it.
+fn bar_label(stage: Stage, server: bool) -> &'static str {
+    match (stage, server) {
+        (Stage::World, true) => "While running:",
+        (Stage::World, false) => "While playing:",
+        (_, true) => "Starting the server:",
+        (_, false) => "Starting the game:",
+    }
+}
+
 /// The card for `c`, reading it off the UI thread the first time.
 fn card_of<V: CardHost>(this: &mut V, root: &Path, c: &Crash, cx: &mut Context<V>) -> Option<Rc<Card>> {
     let k = key(c);
@@ -422,7 +432,7 @@ fn load_bar(card: &Card, s: &Shown, play: Option<String>, cx: &App) -> AnyElemen
         .p_4()
         .rounded(theme.radius_lg)
         .bg(theme.secondary)
-        .child(h_flex().gap_2().min_w_0().child(widgets::caption(if card.server { "Starting the server:" } else { "Starting the game:" }, cx).flex_none()).child(ticker))
+        .child(h_flex().gap_2().min_w_0().child(widgets::caption(bar_label(card.stage, card.server), cx).flex_none()).child(ticker))
         .child(div().py_1().child(track))
         .child(label_row)
         .into_any_element()
@@ -1593,7 +1603,15 @@ fn file_row(id: &str, label: &str, path: PathBuf, remote: bool, cx: &App) -> Any
 
 #[cfg(test)]
 mod tests {
-    use super::{pick_name, thousands, turn_off_label, turned_off_text};
+    use super::{Stage, bar_label, pick_name, thousands, turn_off_label, turned_off_text};
+
+    #[test]
+    fn a_crash_after_the_start_is_not_called_a_start() {
+        assert_eq!(bar_label(Stage::World, true), "While running:");
+        assert_eq!(bar_label(Stage::World, false), "While playing:");
+        assert_eq!(bar_label(Stage::Mods, true), "Starting the server:");
+        assert_eq!(bar_label(Stage::Menu, false), "Starting the game:");
+    }
 
     #[test]
     fn a_removed_mod_keeps_its_name() {
