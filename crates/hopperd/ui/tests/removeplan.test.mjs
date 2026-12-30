@@ -66,6 +66,12 @@ test('spare libraries are offered after a removal but not a switch-off', () => {
   assert.deepEqual(banner(newChange('off', ['big'], g, {}), on('lib')).spare, []);
 });
 
+test("a mod of the pack's is never offered but still reported", () => {
+  const g = { needs: [{ file: 'needy', any: ['big'] }], uses: [['big', 'content'], ['big', 'lib'], ['needy', 'big']] };
+  const b = banner(newChange('removed', ['big'], g, {}), on('content', 'lib', 'needy'), (f) => f === 'content' || f === 'needy');
+  assert.deepEqual([b.spare, b.need], [['lib'], ['needy']]);
+});
+
 test('a removal put back turned off is a switch-off from then on', () => {
   // B was off when it was removed; Put it back restores it off. Ars still can't load.
   const g = { needs: [{ file: 'ars', any: ['b'] }], uses: [] };

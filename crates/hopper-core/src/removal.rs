@@ -346,8 +346,11 @@ impl Change {
 
     /// What's wrong now. `has` says where a file is right now: a file that's
     /// back on doesn't count as gone, and a mod that was removed or turned
-    /// off since isn't waiting to load.
-    pub fn banner(&self, has: impl Fn(&str) -> Has) -> Banner {
+    /// off since isn't waiting to load. `packed` says whether the modpack
+    /// ships a file: those are never offered for removal. What needs them is
+    /// only judged by the sites' project info, and a pack ships mods for
+    /// their own sake that another mod happens to list.
+    pub fn banner(&self, has: impl Fn(&str) -> Has, packed: impl Fn(&str) -> bool) -> Banner {
         let on = |f: &str| has(f) == Has::On;
         let gone: Vec<String> = self.gone.iter().filter(|f| !on(f)).cloned().collect();
         let plan = self.graph.plan(&gone);
@@ -359,7 +362,7 @@ impl Change {
             .collect();
         // Put back from History, they're there but still off: turning them on is what's left.
         let kind = if self.kind == Kind::Removed && !gone.is_empty() && gone.iter().all(|f| has(f) == Has::Off) { Kind::Off } else { self.kind };
-        let spare: Vec<String> = if kind == Kind::Removed { plan.spare.into_iter().filter(|f| on(f)).collect() } else { Vec::new() };
+        let spare: Vec<String> = if kind == Kind::Removed { plan.spare.into_iter().filter(|f| on(f) && !packed(f)).collect() } else { Vec::new() };
         Banner { kind, gone, need, spare }
     }
 }
@@ -586,18 +589,18 @@ mod tests {
     #[test]
     fn removing_a_mod_others_need_shows_them_and_clears_when_it_is_back() {
         let c = Change::new(Kind::Removed, s(&["curios"]), curios());
-        let b = c.banner(on(&["ars", "artifacts", "jade"]));
+        let b = c.banner(on(&["ars", "artifacts", "jade"]), |_| false);
         assert_eq!(b.need, ["ars", "artifacts"]);
         assert_eq!(b.gone, ["curios"]);
         // Put it back: nothing left to say.
-        assert!(c.banner(on(&["ars", "artifacts", "jade", "curios"])).is_empty());
+        assert!(c.banner(on(&["ars", "artifacts", "jade", "curios"]), |_| false).is_empty());
     }
 
     #[test]
     fn a_needer_removed_too_leaves_the_banner() {
         let c = Change::new(Kind::Removed, s(&["curios"]), curios());
-        assert_eq!(c.banner(on(&["artifacts"])).need, ["artifacts"]);
-        assert!(c.banner(on(&[])).is_empty());
+        assert_eq!(c.banner(on(&["artifacts"]), |_| false).need, ["artifacts"]);
+        assert!(c.banner(on(&[]), |_| false).is_empty());
     }
 
     #[test]
@@ -607,7 +610,7 @@ mod tests {
         let g2 = Graph { needs: vec![Need { file: "jade".into(), any: s(&["geckolib"]) }], ..Default::default() };
         c.join(s(&["geckolib"]), g2);
         assert!(!c.dismissed, "the next change shows it again");
-        let b = c.banner(on(&["ars", "artifacts", "jade"]));
+        let b = c.banner(on(&["ars", "artifacts", "jade"]), |_| false);
         assert_eq!(b.need, ["ars", "artifacts", "jade"]);
         assert_eq!(b.gone, ["curios", "geckolib"]);
     }
@@ -615,16 +618,26 @@ mod tests {
     #[test]
     fn nothing_needing_it_means_no_banner() {
         let c = Change::new(Kind::Removed, s(&["jade"]), curios());
-        assert!(c.banner(on(&["ars", "artifacts"])).is_empty());
+        assert!(c.banner(on(&["ars", "artifacts"]), |_| false).is_empty());
     }
 
     #[test]
     fn spare_libraries_are_offered_after_a_removal_but_not_a_switch_off() {
         let g = Graph::of_projects(&inst(&[("big", 1, &[2]), ("lib", 2, &[])]));
         let c = Change::new(Kind::Removed, s(&["big"]), g.clone());
-        assert_eq!(c.banner(on(&["lib"])).spare, ["lib"]);
+        assert_eq!(c.banner(on(&["lib"]), |_| false).spare, ["lib"]);
         let off = Change::new(Kind::Off, s(&["big"]), g);
-        assert!(off.banner(on(&["lib"])).is_empty());
+        assert!(off.banner(on(&["lib"]), |_| false).is_empty());
+    }
+
+    #[test]
+    fn a_mod_of_the_packs_is_never_offered_but_still_reported() {
+        let g = Graph::of_projects(&inst(&[("big", 1, &[2, 3]), ("content", 2, &[]), ("lib", 3, &[]), ("needy", 4, &[1])]));
+        let c = Change::new(Kind::Removed, s(&["big"]), g);
+        let b = c.banner(on(&["content", "lib", "needy"]), |f| f == "content" || f == "needy");
+        assert_eq!(b.spare, ["lib"]);
+        // One the pack ships that can't load now is still named.
+        assert_eq!(b.need, ["needy"]);
     }
 
     #[test]
@@ -632,27 +645,27 @@ mod tests {
         // B was off when it was removed; Put it back restores it off. Ars still can't load.
         let g = Graph { needs: vec![Need { file: "ars".into(), any: s(&["b"]) }], ..Default::default() };
         let c = Change::new(Kind::Removed, s(&["b"]), g);
-        let gone = c.banner(on(&["ars"]));
+        let gone = c.banner(on(&["ars"]), |_| false);
         assert_eq!((gone.kind, gone.need.as_slice()), (Kind::Removed, ["ars".to_string()].as_slice()));
         let off = c.banner(|f| match f {
             "ars" => Has::On,
             "b" => Has::Off,
             _ => Has::No,
-        });
+        }, |_| false);
         assert_eq!((off.kind, off.need, off.gone), (Kind::Off, s(&["ars"]), s(&["b"])));
         assert!(off.spare.is_empty());
         // Turned on: nothing left.
-        assert!(c.banner(on(&["ars", "b"])).is_empty());
+        assert!(c.banner(on(&["ars", "b"]), |_| false).is_empty());
     }
 
     #[test]
     fn a_late_graph_only_adds_and_keeps_the_banner_closed() {
         let mut c = Change::new(Kind::Removed, s(&["curios"]), Graph::default());
         c.dismissed = true;
-        assert!(c.banner(on(&["ars"])).is_empty(), "nothing known yet");
+        assert!(c.banner(on(&["ars"]), |_| false).is_empty(), "nothing known yet");
         c.learn(curios());
         assert!(c.dismissed);
-        assert_eq!(c.banner(on(&["ars", "artifacts"])).need, ["ars", "artifacts"]);
+        assert_eq!(c.banner(on(&["ars", "artifacts"]), |_| false).need, ["ars", "artifacts"]);
     }
 
     #[test]

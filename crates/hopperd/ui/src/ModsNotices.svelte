@@ -74,7 +74,7 @@
     const m = modOf(f);
     return !m ? 'no' : m.enabled ? 'on' : 'off';
   };
-  const bn = $derived(change && data ? banner(change, has) : null);
+  const bn = $derived(change && data ? banner(change, has, (f) => !!modOf(f)?.from_pack) : null);
   const labels = $derived(bn && change ? fixLabels(bn.kind, bn.gone.length, bn.need.length) : ['', '']);
   const reload = () => (shared?.reload ? shared.reload() : load());
 

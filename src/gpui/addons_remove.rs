@@ -441,7 +441,8 @@ impl AddonsView {
         let loose = self.remote.then(|| self.store.read(cx).remote_loose(&p.root));
         let here = if loose.is_some() { HashSet::new() } else { mods_here(inst) };
         // Files on their way to History are gone already, as the rows say.
-        Some(p.change.banner(|f| if self.removing.contains(plain(f)) { Has::No } else { file_has(inst, loose, &here, f) }))
+        let has = |f: &str| if self.removing.contains(plain(f)) { Has::No } else { file_has(inst, loose, &here, f) };
+        Some(p.change.banner(has, |f| inst.addon_by_file(f).is_some_and(|a| a.from_pack)))
     }
 
     /// The files the banner already covers: the "required mods are missing"
